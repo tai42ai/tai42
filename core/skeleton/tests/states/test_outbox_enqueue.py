@@ -31,6 +31,7 @@ from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service.unit import current_state_unit
 from tai42_skeleton.tools.state_binding import apply_binding_updates
 
+from .._fakes.settled_attaches import settled
 from .conftest import FakeStatesPg, ProbeKind
 from .fake_service_store import binding_app
 
@@ -216,7 +217,7 @@ async def test_door_binding_updates_with_no_unit_open_enqueue_one_pending_save(
             )
         ]
     )
-    await apply_binding_updates(binding_app(pg_svc), binding, {}, {}, door_id="d1")
+    await apply_binding_updates(binding_app(pg_svc), settled(binding), {}, {}, door_id="d1")
     assert not states_pg.records  # enqueued, not applied
     assert [r["write"]["ops"] for r in states_pg.outbox[1]["records"]] == [[{"op": "set", "path": ["n"], "value": 7}]]
     assert current_state_unit() is None
@@ -268,3 +269,32 @@ def test_record_keys_are_injective_for_any_key_text() -> None:
     b = record_key("s", StateSubject(target_kind="agent", target_name="a", kind="thread", key="b|c"))
     assert a != b
     assert json.loads(subject_key("agent", "a", "thread", 'k"[]')) == ["agent", "a", "thread", 'k"[]']
+
+
+async def test_a_removed_state_takes_its_part_of_a_save_and_leaves_the_rest_in_order(
+    pg_svc: StatesService, states_pg: FakeStatesPg, held_back: list, probe: ProbeKind
+) -> None:
+    for name in ("notes", "other"):
+        await pg_svc.put_declaration(_decl().model_copy(update={"name": name}))
+    async with pg_svc.open_unit() as unit:
+        for value, state in enumerate(("notes", "other", "notes")):
+            write = _write(_subject(), [{"op": "set", "path": ["n"], "value": value}])
+            await unit.stage([write.model_copy(update={"state": state})])
+        shared = int((await unit.commit()).outbox_id or 0)
+    async with pg_svc.open_unit() as unit:
+        await unit.defer_call("echo", {})
+        stateless = int((await unit.commit()).outbox_id or 0)
+    states_pg.outbox[stateless]["status"] = "failed"
+
+    await pg_svc._store.remove_declarations(["other"])
+
+    row = states_pg.outbox[shared]
+    assert row["states"] == ["notes"]
+    assert [item["write"]["ops"][0]["value"] for item in row["records"]] == [0, 2]
+    assert [staged["state"] for staged in row["subjects"]] == ["notes"]
+    assert row["record_keys"] == ['["notes","agent","a","thread","t1"]']
+    assert row["subject_keys"] == ['["agent","a","thread","t1"]']
+
+    await pg_svc._store.remove_declarations(["notes"])
+
+    assert list(states_pg.outbox) == [stateless]

@@ -8,35 +8,43 @@ alone cuts the turn: a little ahead of the budget's end, so the turn may handle 
 own failure. Work the window cannot hold — a fleet recycle roll — is carried outside it, and the
 work the turn owes runs at the bound's exit, after the window closed.
 
-Re-entrancy: only the OUTERMOST tool call of a turn opens a window. A nested call (a nested tool
-dispatch mid-turn) would be cut later than the run it is a part of, so it runs under that run's
-bound: the outer window bounds the whole turn rather than each nested call resetting the clock,
-and so does the bound of any other run that would cut the turn sooner. A detached run (no live caller) and an unset
-budget both run unbounded.
+A tool's own timeout, declared in its meta, stands over the installation's.
+
+Re-entrancy: the OUTERMOST tool call of a turn opens the turn's window, which bounds the whole turn:
+a nested call (a nested tool dispatch mid-turn) that declares no timeout of its own runs under it, and
+the installation's is not read again. One that declares its own opens a window inside it, and the
+sooner cut wins, as it does under the bound of any other run around the turn. A detached run (no live
+caller) and an unset budget both run unbounded.
 """
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from typing import Any
 
+from tai42_kit.settings import own_over
 from tai42_kit.utils.detached_util import in_detached_run
 from tai42_kit.utils.run_bound import RunBound, bounded_run, run_bound
 
 from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
-from tai42_skeleton.settings.turn import turn_settings
+from tai42_skeleton.settings.turn import TurnOwn, turn_settings
 
 
 @dataclass(frozen=True, slots=True)
 class _TurnWindow:
-    """The bound a turn's budget window runs as, and the seconds it was opened with."""
+    """The bound a turn's budget window runs as, and the seconds it was opened with.
+
+    ``cuts`` is ``False`` where a run around the turn is cut sooner: ``bound`` is then that run's.
+    """
 
     bound: RunBound
     seconds: float
+    cuts: bool
 
 
-# The window the outermost tool call of a turn holds; ``None`` outside one.
+# The innermost window open in the turn; ``None`` outside one.
 _turn_window: ContextVar[_TurnWindow | None] = ContextVar("tai42_turn_window", default=None)
 
 _PARKED_QUESTION_ATTR = "tai42_parked_question"
@@ -62,7 +70,7 @@ def spent_budget_error(escape: BaseException) -> TurnTimeoutError | None:
     is no turn of the budget.
     """
     window = _turn_window.get()
-    if window is None or not window.bound.timed_out() or in_detached_run():
+    if window is None or not window.cuts or not window.bound.timed_out() or in_detached_run():
         return None
     if not isinstance(escape, asyncio.CancelledError | TimeoutError):
         return None
@@ -78,12 +86,28 @@ def spent_budget_error(escape: BaseException) -> TurnTimeoutError | None:
     )
 
 
-@asynccontextmanager
-async def turn_budget() -> AsyncIterator[None]:
-    """Arm the turn budget around the wrapped tool execution, for the OUTERMOST call.
+def _turn_timeout_seconds(declared: Any) -> float | None:
+    """The seconds a call of a tool declaring ``declared`` opens a window of, ``None`` where it opens none.
 
-    Reads ``TAI_TURN_TIMEOUT_SECONDS`` at call time. Runs the body unwrapped when the
-    budget is unset or the run is detached (no live caller), and under the bound already around
+    The tool's own where it declares them. Else the installation's for the call that opens the
+    turn, and none for a call nested in an open window.
+    Raises ``ValidationError`` for a declared value the setting itself would refuse.
+    """
+    if declared is None and _turn_window.get() is not None:
+        return None
+    return own_over(turn_settings(), TurnOwn.model_validate({"timeout_seconds": declared})).timeout_seconds
+
+
+@asynccontextmanager
+async def turn_budget(tool_name: str, declared_turn_timeout: Callable[[str], Awaitable[Any]]) -> AsyncIterator[None]:
+    """Arm the turn budget around the wrapped execution of the tool ``tool_name``.
+
+    ``declared_turn_timeout`` answers the timeout the tool declares, ``None`` where it declares
+    none; a detached run does not ask it.
+
+    Reads the tool's own timeout, else ``TAI_TURN_TIMEOUT_SECONDS``, at call time. Runs the body
+    unwrapped when neither is set, when the run is detached (no live caller), or when the call is
+    nested in an open window and declares no timeout of its own; and under the bound already around
     it when that one cuts sooner, an outer call's window included. Otherwise the body runs as a
     bounded run of ``timeout`` seconds, whose owed work runs once the window closed, on return
     and on expiry alike. Expiry cancels the awaiting turn: a turn that handles the cut leaves
@@ -93,16 +117,18 @@ async def turn_budget() -> AsyncIterator[None]:
     thread cannot be interrupted and may run to completion in the background after the caller
     has been answered.
     """
-    timeout = turn_settings().timeout_seconds
-    if timeout is None or in_detached_run():
+    timeout = None if in_detached_run() else _turn_timeout_seconds(await declared_turn_timeout(tool_name))
+    if timeout is None:
         yield
         return
     around = run_bound()
     window_token = None
     try:
         async with bounded_run(timeout) as bound:
-            if bound is not around:
-                window_token = _turn_window.set(_TurnWindow(bound, timeout))
+            cuts = bound is not around
+            # A turn a sooner run cuts is still open, so its nested calls read no timeout of the installation's.
+            if cuts or _turn_window.get() is None:
+                window_token = _turn_window.set(_TurnWindow(bound, timeout, cuts))
             yield
     except TimeoutError as exc:
         spent = None if window_token is None else spent_budget_error(exc)

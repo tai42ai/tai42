@@ -3,8 +3,8 @@
 A gated web route serves its chat page ONLY to a navigation carrying a live entry code
 (``?tai_entry=…``). Codes are operator-minted through the authed management doors, multi-use,
 optionally expiring, revocable, hashed at rest, and guess-throttled. The gate says "someone
-holding a live code" and nothing more — it never says WHO. An ungated route is byte-identical
-to today.
+holding a live code" and nothing more — it never says WHO. An ungated route
+serves its page to every navigation.
 
 The security invariants pinned here: the refusal is UNIFORM — a missing, unknown, expired,
 revoked or throttled code all answer the ONE byte-constant ``entry_refused`` page, so no
@@ -31,7 +31,7 @@ import redis as redis_lib
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.waiting import wait_for_async
-from tai42_e2e.webchat import SESSION_COOKIE, WebChatClient, get_chat_page
+from tai42_e2e.webchat import WebChatClient, get_chat_page, session_cookie_name
 
 from ._bridge_support import BridgeHarness, create_web_tool_route
 
@@ -155,7 +155,7 @@ async def test_a_bare_navigation_on_a_gated_route_is_refused(bridge: BridgeHarne
     refused = await get_chat_page(_base_url(bridge), identity)
     assert refused.status_code == 403, refused.text
     assert _refusal_code(refused.text) == "entry_refused"
-    assert SESSION_COOKIE not in refused.cookies
+    assert session_cookie_name(identity) not in refused.cookies
 
 
 async def test_a_wrong_code_is_refused_identically_to_a_bare_navigation(
@@ -177,8 +177,8 @@ async def test_a_wrong_code_is_refused_identically_to_a_bare_navigation(
     assert missing.text == wrong.text, "a wrong code and a missing code must be byte-identical (no oracle)"
     # No oracle in headers or cookies either: neither refusal mints a session, and the two answers
     # differ only in the volatile Date — a code-dependent header or a wrong-code cookie would leak.
-    assert SESSION_COOKIE not in missing.cookies
-    assert SESSION_COOKIE not in wrong.cookies
+    assert session_cookie_name(identity) not in missing.cookies
+    assert session_cookie_name(identity) not in wrong.cookies
     missing_headers = {k.lower(): v for k, v in missing.headers.items() if k.lower() != "date"}
     wrong_headers = {k.lower(): v for k, v in wrong.headers.items() if k.lower() != "date"}
     assert missing_headers == wrong_headers, "no stable header may differ by code validity (no oracle)"
@@ -248,7 +248,7 @@ async def test_the_navigation_guard_runs_before_the_gate(bridge: BridgeHarness, 
     assert with_none.status_code == 403
     assert _refusal_code(with_valid.text) == "not_a_navigation"
     assert with_valid.text == with_none.text, "the code must not change a non-navigation's refusal"
-    assert SESSION_COOKIE not in with_valid.cookies
+    assert session_cookie_name(identity) not in with_valid.cookies
 
 
 async def test_an_expired_code_becomes_refused(bridge: BridgeHarness, uniq: Callable[[str], str]) -> None:
@@ -383,13 +383,13 @@ async def test_throttle_refuses_uniformly_and_a_clear_bucket_still_admits(
     throttled = await get_chat_page(base, identity, query={"tai_entry": code})
     assert throttled.status_code == 403, throttled.text
     assert _refusal_code(throttled.text) == "entry_refused"
-    assert SESSION_COOKIE not in throttled.cookies
+    assert session_cookie_name(identity) not in throttled.cookies
 
     # A client whose window is clear is admitted with that same valid code.
     _reset_throttle(bridge)
     admitted = await get_chat_page(base, identity, query={"tai_entry": code})
     assert admitted.status_code == 200, admitted.text
-    assert SESSION_COOKIE in admitted.cookies
+    assert session_cookie_name(identity) in admitted.cookies
 
 
 async def test_management_doors_are_authed_and_never_leak_a_raw_code(

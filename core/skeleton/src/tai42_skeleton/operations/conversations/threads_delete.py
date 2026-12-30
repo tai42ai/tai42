@@ -16,14 +16,12 @@ from tai42_contract.sessions import SessionRecord
 from tai42_contract.states import PERSON_KIND, THREAD_KIND
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.conversations.person_thread import person_routes
+from tai42_skeleton.conversations.person_thread import listed_person
 from tai42_skeleton.conversations.persons import PersonEraseRead
 from tai42_skeleton.conversations.thread_ids import (
     RouteThreadId,
-    ThreadIdError,
     parse_thread_id,
     person_thread_id,
-    route_thread_id,
 )
 from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
 from tai42_skeleton.operations.errors import ConflictError, NotSupportedError
@@ -32,6 +30,7 @@ from tai42_skeleton.operations.sessions.session_acts import close_refusal, close
 from tai42_skeleton.states import states_store_configured
 
 from .backend import _require_backend, _thread_not_found
+from .listed_thread import _thread_named
 from .models import ThreadDeleteQuery
 from .routes import _validate_route_name
 from .thread_sessions import closable_thread_sessions, close_thread_sessions
@@ -48,35 +47,21 @@ _pkg = sys.modules["tai42_skeleton.operations.conversations"]
 async def _thread_delete_routes(thread_id: str, route_name: str) -> list[str]:
     """The route indexes ``thread_id`` is forgotten across.
 
-    A route-keyed thread lives under
-    its one ``route_name`` and its id MUST carry that route's ``bridge:{route_name}:`` prefix
-    — a route slug carries no ``:``, so the prefix is unambiguous; the check is the sole guard
-    stopping a delete on one route from reaching another route's thread memory by id, and a
-    mismatch is a loud 400. A LINKED person's aggregated thread (``bridge:@person:{id}``) lives
-    across EVERY route the person wrote under, and the supplied ``route_name`` must be one of
-    them (else a loud 404), so the delete reaches only a thread the person actually holds and
-    every route index carrying it is reclaimed (else a member strands under one). A person
-    thread's routes are the union of the person's addresses' routes and the routes its thread's
-    writes recorded, which also name a route an ``/unlink`` took off the person and a route only a
-    send used. Caller authority is the door's grantable write action — the same grant that
-    creates a route — never derived here.
+    A route-keyed thread lives under its one ``route_name``, which its id must name
+    (:func:`_thread_named`). A person's thread (``bridge:@person:{id}``) lives across EVERY route it is
+    listed on (:func:`listed_person`, the thread of a person a link absorbed included), and the supplied
+    ``route_name`` must be one of them (else a loud 404), so the delete reaches only a thread the route
+    lists and every route index carrying it is reclaimed (else a member strands under one). Caller
+    authority is the door's grantable write action — the same grant that creates a route — never
+    derived here.
     """
-    try:
-        parsed = parse_thread_id(thread_id)
-    except ThreadIdError as exc:
-        raise _not_a_thread_of(thread_id, route_name) from exc
+    parsed = _thread_named(thread_id, route_name)
     if isinstance(parsed, RouteThreadId):
-        if parsed.route_name != route_name:
-            raise _not_a_thread_of(thread_id, route_name)
         return [route_name]
-    persons = _require_backend().persons
-    person = await persons.get_by_id(parsed.person_id)
-    if person is None:
+    listed = await listed_person(_require_backend().persons, parsed.person_id)
+    if listed is None or route_name not in listed.routes:
         raise _thread_not_found(thread_id)
-    routes = person_routes(person) | await persons.thread_routes(parsed.person_id)
-    if route_name not in routes:
-        raise _thread_not_found(thread_id)
-    return sorted(routes)
+    return sorted(listed.routes)
 
 
 def _erase_close_refusal(person_id: str) -> Callable[[SessionRecord], ConflictError | None]:
@@ -191,14 +176,6 @@ async def _erase_person_state(target_kind: str, target_name: str, person_id: str
         await instance.app.states.settle_person_writes(target_kind, target_name, subject_id)
         subjects += [(THREAD_KIND, person_thread_id(subject_id)), (PERSON_KIND, subject_id)]
     return await _clear_subjects([(target_kind, target_name)], subjects)
-
-
-def _not_a_thread_of(thread_id: str, route_name: str) -> BadRequestError:
-    """The 400 for a thread id that is not a thread of ``route_name``."""
-    prefix = route_thread_id(route_name, "")
-    return BadRequestError(
-        f"thread_id {thread_id!r} is not a thread of route {route_name!r}: it must start with {prefix!r}"
-    )
 
 
 async def _delete_thread_checkpoint(thread_id: str) -> None:
@@ -321,8 +298,10 @@ async def delete_conversation_thread(route_name: str, thread_id: str, force: boo
     the records lapse. A route-keyed id MUST carry the route's ``bridge:{route_name}:`` prefix;
     an id belonging to another route is a loud 400, the sole guard stopping a delete on one
     route from wiping another route's memory. A person ``bridge:@person:{id}`` thread whose
-    person is unknown, or whose ``route_name`` is not one of the person's routes, is a loud
-    404. A turn IN FLIGHT on the thread (an ``accepted`` intake still holding a live lease) is
+    person is unknown, or which ``route_name`` does not list, is a loud 404; the thread of a
+    person a link absorbed is forgotten alone, the survivor's standing.
+
+    A turn IN FLIGHT on the thread (an ``accepted`` intake still holding a live lease) is
     a 409: its completion re-writes checkpoint state and re-stamps the indexes behind the
     delete, half-forgetting the memory — retry once it drains. The guard is re-checked under
     the FIFO, before the sessions' close, so a turn admitted while the lock was being taken is

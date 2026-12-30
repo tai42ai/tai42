@@ -2,7 +2,7 @@
 
 The write claims each media its record names before the record is written, drops the claims it made where the write
 is refused or fails (a claim its record's earlier written definition left unsettled stands) and settles its record's
-claims once it is written: a pending upload of the caller is then owned by the record, its life the record's, and a
+claims once it is written: a pending upload of the caller is then owned by the record, kept as its kind sets, and a
 media a record owns stays that record's, the writing record holding its id. A media the outbound store holds is owned
 by no record and lives its own life, the writing record holding its id.
 """

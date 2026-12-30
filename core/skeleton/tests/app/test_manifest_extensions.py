@@ -12,6 +12,7 @@ delimiter), so such a name never binds.
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 import pytest
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
@@ -32,7 +33,7 @@ pytestmark = pytest.mark.usefixtures(clean_server.__name__)
 
 
 def _tools_manifest(
-    *, include: list[str], extensions: dict[str, list[list[str]]], ext_module: str = _EXT_MOD
+    *, include: list[str], extensions: dict[str, list[list[Any]]], ext_module: str = _EXT_MOD
 ) -> Manifest:
     return Manifest.model_validate(
         {
@@ -108,7 +109,7 @@ def test_replace_mcp_rebuilds_tool_extensions():
         TaiMCPConfig(
             title="probed",
             include=[],
-            extensions={"probed_ping": [["loud"]]},
+            extensions={"probed__ping": [["loud"]]},
             config=MCPConfig(type="http", url="http://x/mcp"),
         )
     ]
@@ -116,9 +117,9 @@ def test_replace_mcp_rebuilds_tool_extensions():
 
     # The rebuilt map picks up the hot-added entry, and a registry built from the
     # post-reload manifest carries the combo the MCP tool will bind through.
-    assert manifest.tool_extensions == {"probed_ping": [["loud"]]}
+    assert manifest.tool_extensions == {"probed__ping": [["loud"]]}
     reg = ToolRegistry(manifest.tools_list, manifest.tool_extensions)
-    assert list(reg.tool_extensions_iterator("probed_ping")) == [["loud"]]
+    assert list(reg.tool_extensions_iterator("probed__ping")) == [["loud"]]
 
 
 def test_mcp_tool_binds_with_extension_branch(monkeypatch):
@@ -129,7 +130,7 @@ def test_mcp_tool_binds_with_extension_branch(monkeypatch):
     cfg = TaiMCPConfig(
         title="probed",
         include=[],
-        extensions={"probed_ping": [["loud"]]},
+        extensions={"probed__ping": [["loud"]]},
         config=MCPConfig(type="http", url="http://x/mcp"),
     )
     fake_tool = type(
@@ -153,13 +154,13 @@ def test_mcp_tool_binds_with_extension_branch(monkeypatch):
             return set(await app.tools.get_tools())
 
     tools = asyncio.run(run())
-    assert {"probed_ping", "probed_ping_loud"} <= tools
+    assert {"probed__ping", "probed__ping_loud"} <= tools
 
 
 # -- an MCP server that is down at the start ----------------------------------
 
 
-@pytest.mark.parametrize("include", [[], ["probed_ping"]], ids=["no-include", "tool-listed"])
+@pytest.mark.parametrize("include", [[], ["probed__ping"]], ids=["no-include", "tool-listed"])
 def test_an_extended_tool_of_a_down_mcp_server_binds_when_the_server_returns(monkeypatch, include: list[str]):
     from unittest.mock import AsyncMock
 
@@ -168,7 +169,7 @@ def test_an_extended_tool_of_a_down_mcp_server_binds_when_the_server_returns(mon
     on_a_closed_port = TaiMCPConfig(
         title="probed",
         include=include,
-        extensions={"probed_ping": [["loud"]]},
+        extensions={"probed__ping": [["loud"]]},
         config=MCPConfig(type="http", url="http://127.0.0.1:9/mcp"),
     )
     manifest = Manifest.model_validate({"extensions_modules": [_EXT_MOD], "mcp": [on_a_closed_port.model_dump()]})
@@ -184,7 +185,7 @@ def test_an_extended_tool_of_a_down_mcp_server_binds_when_the_server_returns(mon
     failed, tools, reloaded = asyncio.run(run())
     assert failed == ["probed"]
     assert reloaded["status"] == "ok"
-    assert {"probed_ping", "probed_ping_loud"} <= tools
+    assert {"probed__ping", "probed__ping_loud"} <= tools
 
 
 # -- multiple combos ----------------------------------------------------------
@@ -216,6 +217,37 @@ def test_multiple_combos_bind_independent_and_stacked_branches():
 
 
 # -- one-per-kind -------------------------------------------------------------
+
+
+def test_two_combos_making_one_branch_of_different_settings_are_refused_at_the_bind():
+    manifest = Manifest.model_validate(
+        {
+            "extensions_modules": [_EXT_KINDS],
+            "tools": [
+                {
+                    "title": "fxt",
+                    "module": _EXTENDED_TOOLS,
+                    "include": ["shout"],
+                    "extensions": {
+                        "shout": [
+                            [{"name": "marka", "config": {"n": 1}}],
+                            [{"name": "marka", "config": {"n": 2}}, "markb"],
+                        ]
+                    },
+                }
+            ],
+        }
+    )
+
+    with pytest.raises(CorePluginBootError, match="tool 'shout': two extension combos make its branch 'shout_marka'"):
+        asyncio.run(_bound_tool_names(manifest))
+
+
+def test_a_layer_two_combos_share_is_one_branch():
+    combos = [[{"name": "marka", "config": {"n": 1}}], [{"name": "marka", "config": {"n": 1}}, "markb"]]
+    manifest = _tools_manifest(include=["shout"], extensions={"shout": combos}, ext_module=_EXT_KINDS)
+
+    assert {"shout_marka", "shout_marka_markb"} <= asyncio.run(_bound_tool_names(manifest))
 
 
 def test_two_backends_in_one_combo_rejected():

@@ -102,7 +102,7 @@ async def _prune_terminal_indexes() -> None:
 
     manager = delivery.get_conversations_manager()
     routes, _ = await manager.list_routes()
-    _prune_cursor = await manager.records.prune_expired_terminal_indexes(routes.keys(), _prune_cursor)
+    _prune_cursor = await manager.records.prune_expired_terminal_indexes(routes, _prune_cursor)
 
 
 async def _sweep_loop(interval_seconds: float) -> None:

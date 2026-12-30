@@ -38,10 +38,10 @@ async def test_a_manifest_write_refuses_the_row_and_persists_nothing(monkeypatch
     store = FakeConfigStore(manifest={"mcp": []})
     service, admin, bus = _service(store)
 
-    with pytest.raises(ValueError, match=r"^manifest: tools row ") as excinfo:
+    with pytest.raises(ValueError, match=r"^manifest: tools\.0 names ") as excinfo:
         await service.apply_replace({"tools": [dict(_ROW)]})
 
-    assert str(excinfo.value) == probe.missing_connector_refusal("Chainprobe")
+    assert str(excinfo.value) == probe.MISSING_CONNECTOR_REFUSAL
     assert store.manifest == {"mcp": []}
     assert store.persisted == []
     assert admin.calls == 0
@@ -54,10 +54,10 @@ async def test_an_env_write_over_a_stored_manifest_holding_the_row_is_refused(mo
     store = FakeConfigStore(manifest={"tools": [dict(_ROW)]}, env={})
     service, admin, _bus = _service(store)
 
-    with pytest.raises(ValueError, match=r"^manifest: tools row ") as excinfo:
+    with pytest.raises(ValueError, match=r"^manifest: tools\.0 names ") as excinfo:
         await service.apply_env_change({"NEW_KEY": "v"})
 
-    assert str(excinfo.value) == probe.missing_connector_refusal("Chainprobe")
+    assert str(excinfo.value) == probe.MISSING_CONNECTOR_REFUSAL
     assert store.env == {}
     assert store.env_writes == []
     assert admin.calls == 0

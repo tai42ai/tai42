@@ -37,6 +37,7 @@ from tai42_kit.net import MediaFetchError
 from tai42_kit.net.media_faults import MEDIA_FETCH_AND_INGEST_FAULTS, media_fault_is_transient, media_rejection_reason
 
 from tai42_channel_whatsapp.channel_door import CHANNEL_DOOR_NAME
+from tai42_channel_whatsapp.connection import SendingNumber
 from tai42_channel_whatsapp.correlation import claim_delivery, settle_delivery
 from tai42_channel_whatsapp.inbound.answers import bridge_inbound
 from tai42_channel_whatsapp.inbound.params import MessageContext, merged_params
@@ -47,7 +48,7 @@ logger = logging.getLogger(__name__)
 
 async def handle_media(
     message: dict[str, Any],
-    phone_number_id: str,
+    number: SendingNumber,
     wa_id: str,
     wamid: str,
     context: MessageContext,
@@ -76,7 +77,7 @@ async def handle_media(
     declared_mime = media.get("mime_type")
 
     try:
-        ingested = await _fetch_and_ingest(media, kind, wa_id, wamid)
+        ingested = await _fetch_and_ingest(number, media, kind, wa_id, wamid)
     except MEDIA_FETCH_AND_INGEST_FAULTS as exc:
         if media_fault_is_transient(exc):
             # Transient (a 5xx/timeout/torn read): 5xx the webhook so Meta redelivers — the wamid's
@@ -84,7 +85,7 @@ async def handle_media(
             raise
         reason = media_rejection_reason(exc)
         await _reject_media(
-            phone_number_id,
+            number,
             wa_id,
             wamid,
             kind,
@@ -109,7 +110,7 @@ async def handle_media(
         size=ingested.size,
     )
     await bridge_inbound(
-        phone_number_id,
+        number.phone_number_id,
         wa_id,
         text,
         wamid,
@@ -127,7 +128,9 @@ def _media_caption(media: dict[str, Any]) -> str | None:
     return None
 
 
-async def _fetch_and_ingest(media: dict[str, Any], kind: InboundMediaKind, wa_id: str, wamid: str) -> IngestedMedia:
+async def _fetch_and_ingest(
+    number: SendingNumber, media: dict[str, Any], kind: InboundMediaKind, wa_id: str, wamid: str
+) -> IngestedMedia:
     """Look up the media object, stream its bytes, and ingest them into the served-media store.
 
     Raises the kit fetch faults / contract ingest faults for :func:`handle_media` to classify; a
@@ -138,8 +141,8 @@ async def _fetch_and_ingest(media: dict[str, Any], kind: InboundMediaKind, wa_id
     media_id = media.get("id")
     if not isinstance(media_id, str) or not media_id:
         raise MediaFetchError(host=media_endpoint_host(), status_code=404)
-    meta = await fetch_media_metadata(media_id)
-    async with open_media_download(meta["url"]) as stream:
+    meta = await fetch_media_metadata(number, media_id)
+    async with open_media_download(number, meta["url"]) as stream:
         return await tai42_app.media.ingest_media(
             source=stream.chunks,
             kind_hint=kind,
@@ -147,11 +150,12 @@ async def _fetch_and_ingest(media: dict[str, Any], kind: InboundMediaKind, wa_id
             filename=media.get("filename"),
             declared_size=meta.get("file_size") or stream.content_length,
             origin=MediaOrigin(channel_id="whatsapp", participant_identity=wa_id, message_id=wamid),
+            own=number.settings.media,
         )
 
 
 async def _reject_media(
-    phone_number_id: str,
+    number: SendingNumber,
     wa_id: str,
     wamid: str,
     kind: InboundMediaKind,
@@ -180,14 +184,14 @@ async def _reject_media(
             await tai42_app.conversations.notify_inbound_rejected(
                 channel_id="whatsapp",
                 recipient=wa_id,
-                sender_identity=phone_number_id,
+                sender_identity=number.phone_number_id,
                 kind=kind.value,
                 reason=reason,
             )
     if caption:
         media_params = build_inbound_media_params(door=CHANNEL_DOOR_NAME, kind=kind, mime_type=declared_mime)
         await bridge_inbound(
-            phone_number_id,
+            number.phone_number_id,
             wa_id,
             caption,
             wamid,
@@ -197,7 +201,7 @@ async def _reject_media(
 
 
 async def handle_location(
-    message: dict[str, Any], phone_number_id: str, wa_id: str, wamid: str, context: MessageContext
+    message: dict[str, Any], number: SendingNumber, wa_id: str, wamid: str, context: MessageContext
 ) -> None:
     """Bridge an inbound location as a fresh turn carrying a typed :class:`LocationElement`.
 
@@ -233,7 +237,7 @@ async def handle_location(
         text = "[location]"
 
     await bridge_inbound(
-        phone_number_id,
+        number.phone_number_id,
         wa_id,
         text,
         wamid,
@@ -244,7 +248,7 @@ async def handle_location(
 
 
 async def handle_contacts(
-    message: dict[str, Any], phone_number_id: str, wa_id: str, wamid: str, context: MessageContext
+    message: dict[str, Any], number: SendingNumber, wa_id: str, wamid: str, context: MessageContext
 ) -> None:
     """Bridge inbound contact card(s) as a fresh turn.
 
@@ -267,7 +271,7 @@ async def handle_contacts(
     put_entry_param(contact_params, "contacts_count", str(len(contacts)), door=CHANNEL_DOOR_NAME)
     put_entry_param(contact_params, "contacts", json.dumps(contacts, ensure_ascii=False), door=CHANNEL_DOOR_NAME)
     await bridge_inbound(
-        phone_number_id,
+        number.phone_number_id,
         wa_id,
         text,
         wamid,
@@ -277,7 +281,7 @@ async def handle_contacts(
 
 
 async def handle_reaction(
-    message: dict[str, Any], phone_number_id: str, wa_id: str, wamid: str, context: MessageContext
+    message: dict[str, Any], number: SendingNumber, wa_id: str, wamid: str, context: MessageContext
 ) -> None:
     """Bridge an inbound emoji reaction as a fresh turn.
 
@@ -295,7 +299,7 @@ async def handle_reaction(
     put_entry_param(reaction_params, "reaction_emoji", emoji, door=CHANNEL_DOOR_NAME)
     put_entry_param(reaction_params, "reaction_message_id", reaction.get("message_id"), door=CHANNEL_DOOR_NAME)
     await bridge_inbound(
-        phone_number_id,
+        number.phone_number_id,
         wa_id,
         text,
         wamid,

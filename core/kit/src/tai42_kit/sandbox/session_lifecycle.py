@@ -42,12 +42,30 @@ async def touch_session(sandbox: ManagedSandbox, session_id: str) -> None:
         row = await sandbox.read_session(session_id)
         if row.ttl_seconds is None:
             raise SandboxSessionHasNoTtlError(session_id)
-        expires_at = (sandbox._now() + timedelta(seconds=row.ttl_seconds)).isoformat()
-        outcome = await sandbox.session_ledger.touch(row, expires_at=expires_at)
-        if outcome is ActOutcome.GONE:
-            raise SandboxSessionNotFoundError(session_id)
-        if outcome is ActOutcome.WRITTEN:
+        if await _move_end(sandbox, row, ttl_seconds=row.ttl_seconds):
             return
+
+
+async def read_session_for_command(sandbox: ManagedSandbox, session_id: str, *, run_seconds: float) -> SessionRow:
+    """The session's row, its end moved to its TTL after a command starting now that may run ``run_seconds``.
+
+    A row that is not ``running`` or has no TTL is returned as it is.
+    """
+    while True:
+        row = await sandbox.read_session(session_id)
+        if row.state != "running" or row.ttl_seconds is None:
+            return row
+        if await _move_end(sandbox, row, ttl_seconds=row.ttl_seconds, run_seconds=run_seconds):
+            return row
+
+
+async def _move_end(sandbox: ManagedSandbox, row: SessionRow, *, ttl_seconds: int, run_seconds: float = 0) -> bool:
+    """Move the row's end to its TTL after ``run_seconds`` from now; ``False`` where its TTL was written again since."""
+    expires_at = (sandbox._now() + timedelta(seconds=run_seconds + ttl_seconds)).isoformat()
+    outcome = await sandbox.session_ledger.touch(row, expires_at=expires_at)
+    if outcome is ActOutcome.GONE:
+        raise SandboxSessionNotFoundError(row.id)
+    return outcome is ActOutcome.WRITTEN
 
 
 async def sleep_session(sandbox: ManagedSandbox, session_id: str) -> None:
@@ -62,9 +80,14 @@ async def sleep_session(sandbox: ManagedSandbox, session_id: str) -> None:
             return
 
 
-async def _sleep_running(sandbox: ManagedSandbox, row: SessionRow) -> ActOutcome:
+async def _sleep_running(sandbox: ManagedSandbox, row: SessionRow, *, unless_moved: bool = False) -> ActOutcome:
     """End the compute of the ``running`` ``row`` and write it ``asleep``."""
-    return await _end_compute_and_write(sandbox, row, lambda: sandbox.session_ledger.write_asleep(row, cause="sleep"))
+    return await _end_compute_and_write(
+        sandbox,
+        row,
+        lambda: sandbox.session_ledger.write_asleep(row, cause="sleep"),
+        unless_moved=unless_moved,
+    )
 
 
 async def destroy_session(sandbox: ManagedSandbox, session_id: str, remove_workspace: bool = True) -> None:
@@ -85,12 +108,16 @@ async def destroy_session(sandbox: ManagedSandbox, session_id: str, remove_works
             return
 
 
-async def _destroy_created(sandbox: ManagedSandbox, row: SessionRow, *, remove_disks: bool) -> ActOutcome:
+async def _destroy_created(
+    sandbox: ManagedSandbox, row: SessionRow, *, remove_disks: bool, unless_moved: bool = False
+) -> ActOutcome:
     """End the compute of the ``running`` or ``asleep`` ``row``, its disks where asked, and remove the row.
 
     A wake that took the row while its disks were removed is a failure, never a refusal: the disks are gone.
     """
-    return await _end_compute_and_write(sandbox, row, lambda: _remove_ended(sandbox, row, remove_disks=remove_disks))
+    return await _end_compute_and_write(
+        sandbox, row, lambda: _remove_ended(sandbox, row, remove_disks=remove_disks), unless_moved=unless_moved
+    )
 
 
 async def _remove_ended(sandbox: ManagedSandbox, row: SessionRow, *, remove_disks: bool) -> ActOutcome:
@@ -138,15 +165,20 @@ async def _destroy_lapsed_create(sandbox: ManagedSandbox, row: SessionRow, *, re
 
 
 async def _end_compute_and_write(
-    sandbox: ManagedSandbox, row: SessionRow, write: Callable[[], Awaitable[ActOutcome]]
+    sandbox: ManagedSandbox,
+    row: SessionRow,
+    write: Callable[[], Awaitable[ActOutcome]],
+    *,
+    unless_moved: bool,
 ) -> ActOutcome:
     """End the compute ``row`` records, its disks kept, then run the verb's write; idempotent where it already ended.
 
     On a ``running`` row the end first writes its own entry (:meth:`SessionLedger.begin_end`);
-    where the row is no longer the row as read nothing is ended, and what was found is returned,
-    else what ``write`` returns. Any answer ``write`` returns means a state write of the row has
-    removed the entry; on a raise or a cancellation, the entry's own write among it, the end ends
-    its entry before the failure is raised, a failure to end it noted on it.
+    where the row is no longer the row as read, its expiry too with ``unless_moved``, nothing is
+    ended, and what was found is returned, else what ``write`` returns. Any answer ``write``
+    returns means a state write of the row has removed the entry; on a raise or a cancellation,
+    the entry's own write among it, the end ends its entry before the failure is raised, a
+    failure to end it noted on it.
     """
     ledger = sandbox.session_ledger
     if row.state != "running":
@@ -154,7 +186,7 @@ async def _end_compute_and_write(
     timeout_seconds = sandbox.sandbox_settings().create_timeout_seconds
     token = uuid.uuid4().hex
     try:
-        begun = await ledger.begin_end(row, token=token, timeout_seconds=timeout_seconds)
+        begun = await ledger.begin_end(row, token=token, timeout_seconds=timeout_seconds, unless_moved=unless_moved)
         if begun is not ActOutcome.WRITTEN:
             return begun
         return await _end_compute_then(sandbox, row, write)
@@ -189,8 +221,9 @@ async def remove_workspace(sandbox: ManagedSandbox, workspace_key: str) -> None:
 async def reap(sandbox: ManagedSandbox) -> list[str]:
     """Sleep each persistent session and destroy each ephemeral one whose TTL passed; return the ids acted on.
 
-    Only a ``running`` row is acted on. Each is read again just before its compute is ended, so a
-    session touched or ended since the rows were read is left alone.
+    Only a ``running`` row is acted on. Each is read again just before its compute is ended, and
+    ended only while its end is the one read, so a session touched, given a command or ended since
+    is left alone.
     """
     return await act_on_each(
         [row for row in await sandbox.session_ledger.list_rows() if _is_expired(sandbox, row)],
@@ -215,8 +248,8 @@ async def _reap_row(sandbox: ManagedSandbox, session_id: str, reaped: list[str])
     if row is None or not _is_expired(sandbox, row):
         return
     if row.durability == "persistent":
-        outcome = await _sleep_running(sandbox, row)
+        outcome = await _sleep_running(sandbox, row, unless_moved=True)
     else:
-        outcome = await _destroy_created(sandbox, row, remove_disks=False)
+        outcome = await _destroy_created(sandbox, row, remove_disks=False, unless_moved=True)
     if outcome is ActOutcome.WRITTEN:
         reaped.append(row.id)

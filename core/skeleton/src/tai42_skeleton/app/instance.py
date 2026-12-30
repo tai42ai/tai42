@@ -31,7 +31,7 @@ from tai42_skeleton.access_control.startup import (
     seed_roles,
 )
 from tai42_skeleton.app import bus_settings
-from tai42_skeleton.app.fastmcp_settings import apply_fastmcp_logging, apply_fastmcp_settings
+from tai42_skeleton.app.fastmcp_settings import follow_applied_env
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.connectors import settings as connectors_readiness
 from tai42_skeleton.connectors.meta_log_redactor import (
@@ -175,7 +175,7 @@ async def rehydrate_versioned_presets_if_store_in_use() -> None:
     reloads the persisted presets from their active bodies — clearing the
     ``PresetManager`` spec map + quarantine set wholesale first, then re-registering
     every preset from its store row.
-    A stale preset (foreign name / missing or preset-owned base) is QUARANTINED
+    A stale preset (a taken name / a missing or preset-owned base) is QUARANTINED
     and surfaced as ``conflicted`` rather than raising, so one bad name never
     bricks boot; a genuinely unreachable Postgres still fails the boot/op loudly
     under the handler's ``raise_on_error``. The load is skipped when the skeleton
@@ -197,8 +197,8 @@ async def rehydrate_sub_mcp_apps() -> None:
 
     Reads from the shared store into THIS worker's in-process router.
 
-    ``reset()`` (run on every ``start()``/``reload_config()``) wipes the router's
-    per-worker route cache, so this reloads the durable registrations — the store is
+    ``reset()`` (run on every ``start()``/``reload_config()``) drops the mounts of the
+    generation being built, so this binds the durable registrations to it — the store is
     the source of truth and the router is its cache. Each route is bound through the
     router directly (NOT the write service): rehydration must not re-write the store
     it is reading. The store's route list is snapshotted before iterating so the
@@ -219,25 +219,24 @@ async def _apply_preset_tool_reload(action: str, name: str) -> None:
 
     ``reload`` re-reads the preset's ACTIVE store body and rebinds it — a missing
     store row raises :class:`~tai42_contract.presets.errors.PresetNotFoundError`, so a
-    bogus fan-out fails loudly, and a sibling name conflict propagating out of
-    register surfaces as a real fleet inconsistency.
+    bogus fan-out fails loudly, and a name a foreign tool holds on this worker raises, that
+    tool untouched, as a real fleet inconsistency; the preset reads as conflicted here.
 
-    ``remove`` mirrors the delete route's own conflicted/non-conflicted split so the
-    fan-out never touches a foreign tool: a QUARANTINED name was never registered as
-    a preset (its name may be owned by a foreign tool), so only its quarantine entry
-    is dropped — the foreign tool stays bound; any other name is a live preset whose
-    registration is torn down (idempotent for an absent name). Registered in
-    :func:`build_app` and invoked through ``TaiMCP._run_tool_reload``, which rejects
-    any other action.
+    ``remove`` tears down a registered preset alone and drops the name's conflict, so the
+    fan-out never touches a foreign tool of that name (idempotent for an absent name).
+
+    The clients connected to this worker are told once the act was tried, a failed rebind included:
+    it can leave the preset with no tool. Registered in :func:`build_app` and invoked through
+    ``TaiMCP._run_tool_reload``, which rejects any other action.
     """
-    manager = build_app().preset_manager
-    if action == "reload":
-        await manager.reload(name)
-    elif manager.is_quarantined(name):
-        manager.drop_quarantine(name)
-    else:
-        await manager.remove(name)
-        manager.drop_quarantine(name)
+    app = build_app()
+    try:
+        if action == "reload":
+            await app.preset_manager.reload_or_quarantine(name)
+        else:
+            await app.preset_manager.remove(name)
+    finally:
+        await app.emit_list_changed("tool")
 
 
 def apply_logging_settings() -> None:
@@ -258,17 +257,17 @@ def register_cli_process_state() -> None:
     Called only from the CLI entrypoints, which own their process. The root logger, configured
     before the bridge applies the stored env, is configured again once the bridge has applied it
     and after every config reload. fastmcp's settings, which fastmcp reads when it is imported,
-    are read again once the bridge has applied the stored env
-    (:func:`~tai42_skeleton.app.fastmcp_settings.apply_fastmcp_settings`), and fastmcp's logger is
-    configured again from them. An embedded app touches neither the host's logging nor the
-    host's fastmcp settings. Idempotent: handlers are keyed by their ``module.qualname``, so a
+    are read again on every settings reset, the step every env apply ends with
+    (:func:`~tai42_skeleton.app.fastmcp_settings.follow_applied_env`): a generation's server takes
+    its values as it is built, so the read comes before the build, and a discarded build's
+    values go with its env. An embedded app touches neither the host's logging nor the
+    host's fastmcp settings. Idempotent: handlers and hooks are keyed by their ``module.qualname``, so a
     repeat registration replaces the same entry.
     """
     app = build_app()
     app._on_boot_env_applied(apply_logging_settings)
-    app._on_boot_env_applied(apply_fastmcp_settings)
-    app._on_boot_env_applied(apply_fastmcp_logging)
     app.lifecycle.on_reload(apply_logging_settings)
+    register_settings_reset(follow_applied_env)
 
 
 def _when_access_control_enabled(handler: Callable[[], Any]) -> Callable[[], Any]:
@@ -415,7 +414,23 @@ def _register_platform_registry_entries(app: TaiMCP) -> None:
 
     app.lifecycle.on_startup(register_platform_claiming_kinds)
     app.lifecycle.on_reload(register_platform_claiming_kinds)
+    _register_route_connection_seams(app)
     _register_platform_state_seams(app)
+
+
+def _register_route_connection_seams(app: TaiMCP) -> None:
+    """Register what ties a conversation route to the connection it names, in each epoch's fresh registries.
+
+    The referee answers for the routes naming a connection before it goes; the connect-ask step writes
+    the route that answers the session a connection was made for.
+    """
+    from tai42_skeleton.channels.connect_ask_binding import register_connect_ask_binding
+    from tai42_skeleton.conversations.route_connection_referee import register_route_connection_referee
+
+    app.lifecycle.on_startup(register_route_connection_referee)
+    app.lifecycle.on_reload(register_route_connection_referee)
+    app.lifecycle.on_startup(register_connect_ask_binding)
+    app.lifecycle.on_reload(register_connect_ask_binding)
 
 
 def _register_storage_lifecycles(app: TaiMCP) -> None:
@@ -436,8 +451,8 @@ def _register_platform_state_seams(app: TaiMCP) -> None:
 
     The consumer-lister and attach-validator registries are reset on each start(), so the
     platform-owned entries re-register at boot and on every reload (the public seams are for
-    plugins, which register their own). The consumer listers (hooks/schedules/presets) show a
-    state bound only by one of them as a consumer and refuse its deletion; the attach validator
+    plugins, which register their own). The consumer listers show what holds
+    a state and refuse its deletion while anything does; the attach validator
     keeps a programs template off a state a stored door binding reads or changes through a custom jq.
     """
     from tai42_skeleton.states.consumers import register_platform_consumer_listers
@@ -575,9 +590,10 @@ def build_app() -> TaiMCP:
         app.lifecycle.on_startup(apply_preset_seeds)
         app.lifecycle.on_reload(apply_preset_seeds)
         # Durable sub-MCP registrations rehydrate into this worker's router at boot
-        # AND on every in-place reload (``reset()`` wipes the per-worker route cache),
-        # so a registration survives a restart/reload and a sibling's registration
-        # becomes visible on this worker's next reload. Registered AFTER the preset
+        # AND on every in-place reload (``reset()`` drops the mounts of the generation
+        # being built). A registration made, changed or deleted on a sibling worker needs
+        # no reload to show here: every request for a mount is served from the
+        # registration the store holds then. Registered AFTER the preset
         # handlers (handler dicts run in insertion order): a sub-MCP app may expose a
         # preset tool, whose registration must exist first. No env gate — the
         # in-memory store needs no connection and Redis mode fails loudly under

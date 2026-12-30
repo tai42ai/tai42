@@ -118,6 +118,7 @@ async def test_a_hook_s_binding_rides_its_fire_under_the_fire_s_subject_context(
 
     ((fire, context),) = app.interactions.handed_over
     assert fire.state_binding == binding
+    assert fire.binding_owner == hook.owner
     assert fire.state_context == context
     assert context.candidates is not None
     assert context.candidates.by_kind == {"person": "p-1"}

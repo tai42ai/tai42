@@ -16,7 +16,7 @@ from tai42_skeleton.operations import BadRequestError
 from .._http_requests import http_request
 
 with tai42_app.bound(skeleton_app):
-    from tai42_skeleton.routers import hooks, presets, schedules, storage
+    from tai42_skeleton.routers import hooks, jq_library, presets, schedules, storage
     from tai42_skeleton.routers.conversations import extractors as conversation_extractors
 
 #: The ownership fields the platform writes, and the fingerprint it derives: never a request body's.
@@ -69,6 +69,13 @@ _DOORS: list[tuple[str, _Extractor, dict[str, Any], str, tuple[str, ...]]] = [
     ),
     ("preset-version", presets._extract_save_version, {"description": "d"}, "preset version", _PLATFORM_FIELDS),
     ("file", storage._extract_upload, {"id": "a.txt", "content_text": "x"}, "storage upload", _PLATFORM_FIELDS),
+    (
+        "jq-library-files",
+        jq_library._extract_files,
+        {"files": {"a.jq": "def a: 1;"}},
+        "jq library files",
+        _PLATFORM_FIELDS,
+    ),
 ]
 
 

@@ -13,14 +13,13 @@ from __future__ import annotations
 
 import copy
 import time
-from collections import Counter
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
-from functools import partial
 from typing import Any
 
-from psycopg import AsyncConnection
 from tai42_contract.app import tai42_app
+from tai42_contract.ownership import OwnershipAct, RecordOutOfReachError, UpsertDecision
 from tai42_contract.states.errors import (
     SchemaValidationError,
     StateNotFoundError,
@@ -30,7 +29,8 @@ from tai42_contract.states.errors import (
 )
 from tai42_contract.states.migration import StateMigration
 from tai42_contract.states.models import StateTemplateDocument, WriteOrigin
-from tai42_contract.states.pending import StateTemplateSaved
+from tai42_contract.states.ownership import STATE_TEMPLATE_KIND, StateTemplateOwnership
+from tai42_contract.states.pending import HeldPendingSave, StateTemplateSaved
 from tai42_contract.states.rendered import (
     RenderedAttachment,
     RenderedStateTemplate,
@@ -49,20 +49,30 @@ from tai42_kit.states.templates import (
     effective_parameters,
     validate_template,
 )
-from tai42_kit.utils.data.jq_errors import JqLibraryError
+from tai42_kit.utils.data.jq_library import bound_view
 from tai42_kit.utils.data.jq_settings import jq_settings
 from tai42_kit.utils.render import resolve_schema_body
 
+from tai42_skeleton.ownership import (
+    act_refusals,
+    check_act,
+    creating_owner,
+    owners_upsert,
+    owners_write,
+    records_in_reach,
+)
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.outbox.drain import drain_state
 from tai42_skeleton.states.service.base import _StatesServiceBase
-from tai42_skeleton.states.service.catalog import TemplateEntry
-from tai42_skeleton.states.service.functions import AttachedPrograms, input_programs
+from tai42_skeleton.states.service.catalog import StoredTemplate, TemplateEntry
+from tai42_skeleton.states.service.functions import AttachedPrograms, SharedFunctionError, input_programs
 from tai42_skeleton.states.service.migration import ProgramBinding, check_migration_program
 from tai42_skeleton.states.service.rendered import RenderedEntry, rendered_digest
-from tai42_skeleton.states.service.rows import _SCHEMA_BODY_ADAPTER, _resolve_state_schema
+from tai42_skeleton.states.service.rows import _SCHEMA_BODY_ADAPTER, shown_ownership
+from tai42_skeleton.states.service.template_states import OthersRefusals, attached_refusal, own_states
 from tai42_skeleton.storage.references import assert_templates_usable
 from tai42_skeleton.template.settings import template_cache_settings
+from tai42_skeleton.template.stored_uses import held_by
 
 #: The ``version`` a rendered candidate (a document not stored) carries.
 CANDIDATE_VERSION = "candidate"
@@ -70,7 +80,7 @@ CANDIDATE_VERSION = "candidate"
 
 @dataclass(frozen=True, slots=True)
 class _AttachmentRewrite:
-    """One live attach under a template's new body: the parameters it then stores, the schema its state then has."""
+    """One live attach under a template's new body: its effective parameters, the schema its state then has."""
 
     state: str
     template: str
@@ -100,8 +110,24 @@ class TemplateWrite:
     programs: dict[str, str]
 
 
+@dataclass(frozen=True, slots=True)
+class OwnedTemplate:
+    """A stored template as its read door answers from it: whose it is, and ``jq_source``, its jq file as typed."""
+
+    document: StateTemplateDocument
+    ownership: StateTemplateOwnership
+    jq_source: str | None
+
+
+def stored_template(row: Mapping[str, Any]) -> StoredTemplate:
+    """The template a stored ``row`` holds."""
+    return StoredTemplate(
+        version=int(row["version"]), body=row["body"], programs=row["programs"], ownership=row["ownership"]
+    )
+
+
 class _TemplateMixin(_StatesServiceBase):
-    async def _resolve_template_body(self, name: str, body: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    async def _resolve_template_body(self, name: str, body: dict[str, Any], owner: str) -> tuple[dict[str, Any], bool]:
         """Resolve a stored template body's fragment ``schema`` to the plain fragment dict callers work on.
 
         The ``TemplatedText | dict`` union becomes the plain fragment dict
@@ -109,52 +135,45 @@ class _TemplateMixin(_StatesServiceBase):
         ``(body_with_resolved_schema, was_by_id)``.
 
         An inline dict fragment is used as-is (``was_by_id`` False). A by-id (or inline
-        templated) fragment is rendered and parsed to its schema (``was_by_id`` True); an
-        unfetchable id, or a body that does not render to a JSON object, raises loudly naming the
-        template. The stored body keeps the union — only this in-memory copy carries the resolved
-        fragment.
+        templated) fragment is rendered with the right of ``owner``, the template's, and parsed to its
+        schema (``was_by_id`` True); an unfetchable id, or a body that does not render to a JSON object,
+        raises loudly naming the template. The stored body keeps the union — only this in-memory copy
+        carries the resolved fragment.
         """
         typed = _SCHEMA_BODY_ADAPTER.validate_python(body.get("schema", {}))
         if not isinstance(typed, TemplatedText):
             return body, False
-        fragment = await resolve_schema_body(f"template {name!r} schema", typed)
+        fragment = await resolve_schema_body(f"template {name!r} schema", typed, holder=held_by(owner))
         return {**body, "schema": fragment}, True
 
-    async def _template_at(
-        self, name: str, version: int, body: dict[str, Any], programs: dict[str, str]
-    ) -> StateTemplate:
-        """The validated template ``name`` stored at ``version`` with ``body`` and its rendered ``programs``.
+    async def _template_at(self, name: str, stored: StoredTemplate) -> StateTemplate:
+        """The validated template ``name`` as ``stored``.
 
         An inline-fragment template is validated once per version and held in the catalog
         snapshot; a by-id fragment is resolved and validated on every call, so it always tracks
         the stored resource it names. A body that does not validate raises loudly.
         """
-        template, _entry = await self._validated_entry(name, version, body, programs)
+        template, _entry = await self._validated_entry(name, stored)
         return template
 
-    async def _validated_entry(
-        self, name: str, version: int, body: dict[str, Any], programs: dict[str, str]
-    ) -> tuple[StateTemplate, TemplateEntry]:
-        """The validated template ``name`` at ``version`` and the entry built for that version.
+    async def _validated_entry(self, name: str, stored: StoredTemplate) -> tuple[StateTemplate, TemplateEntry]:
+        """The validated template ``name`` as ``stored`` and the entry built for its version.
 
-        The entry returned is the one for ``version`` even when a concurrent reader has since
+        The entry returned is the one for that version even when a concurrent reader has since
         inserted a higher version, so the caller serves exactly the version it read.
         """
-        cached = self._catalog.template_at(name, version)
+        cached = self._catalog.template_at(name, stored.version)
         if cached is not None and cached.template is not None:
             return cached.template, cached
-        resolved_body, by_id = await self._resolve_template_body(name, body)
+        resolved_body, by_id = await self._resolve_template_body(name, stored.body, stored.ownership.owner)
         template = validate_template(resolved_body)
-        entry = self._catalog.insert_template(
-            name,
-            TemplateEntry(version=version, body=body, programs=programs, template=None if by_id else template),
-        )
+        entry = self._catalog.insert_template(name, TemplateEntry(stored=stored, template=None if by_id else template))
         return template, entry
 
-    async def _template_entry(self, name: str) -> TemplateEntry | None:
-        """The template entry at the stored version (one ``SELECT version`` probe), or ``None`` when absent.
+    async def _stored_template(self, name: str) -> StoredTemplate | None:
+        """The template ``name`` as stored now (one ``SELECT version`` probe), or ``None`` when absent.
 
-        On a miss the row is read and its entry served at the version that read returned, even when a
+        On a miss the row is read and served at the version that read returned, even when a
         concurrent reader in this process has since inserted a newer one.
         """
         version = await self._store.template_version(name)
@@ -163,71 +182,132 @@ class _TemplateMixin(_StatesServiceBase):
             return None
         cached = self._catalog.template_at(name, version)
         if cached is not None:
-            return cached
+            return cached.stored
         row = await self._store.get_template(name)
         if row is None:
             self._catalog.drop_template(name)
             return None
-        _template, entry = await self._validated_entry(name, int(row["version"]), row["body"], row["programs"])
-        return entry
-
-    async def _get_template_or_raise(self, name: str) -> StateTemplate:
-        entry = await self._template_entry(name)
-        if entry is None:
-            raise StateNotFoundError(f"no template {name!r}")
-        return await self._template_at(name, entry.version, entry.body, entry.programs)
+        _template, entry = await self._validated_entry(name, stored_template(row))
+        return entry.stored
 
     async def list_templates(self) -> list[StateTemplateDocument]:
-        """A stored body the model refuses is a fault: the parse's ``ValidationError`` propagates."""
+        """Every stored template, whoever asks.
+
+        A stored body the model refuses is a fault: the parse's ``ValidationError`` propagates.
+        """
         self._ensure_available()
         return [StateTemplateDocument.model_validate(row["body"]) for row in await self._store.list_templates()]
+
+    async def _template_rows_in_reach(self) -> list[dict[str, Any]]:
+        rows = await self._store.list_templates()
+        return [row for row, _ownership in await records_in_reach((row, row["ownership"]) for row in rows)]
+
+    async def templates_in_reach(self) -> list[StateTemplateDocument]:
+        """The stored templates the acting principal reads."""
+        self._ensure_available()
+        return [StateTemplateDocument.model_validate(row["body"]) for row in await self._template_rows_in_reach()]
 
     async def list_templates_catalog(self) -> list[dict[str, Any]]:
         """The template-catalog projection the ``GET /api/state-templates`` list serves.
 
-        Each stored document plus ``attached_to`` (the number of states the template is
-        attached on) and ``shipped_default`` (true when the template carries a seed
-        ``shipped_hash`` — an unedited shipped default). The attach counts are one query
-        over every template. A stored body the model refuses is a fault: the parse's
-        ``ValidationError`` propagates.
+        Each stored document in the acting principal's reach plus ``attached_to_own`` and ``attached_to_others`` (the
+        number of states of the principal's and of others the template is attached on), ``delete_refusal`` (why the
+        principal's delete of it is refused: it is not theirs, or it is attached; else ``None``), ``shipped_default``
+        (true when the template carries a seed ``shipped_hash`` — an unedited shipped default), and its ownership
+        fields. The attached states are one query over every template, and which are the principal's one more. A
+        stored body the model refuses is a fault: the parse's ``ValidationError`` propagates.
         """
         self._ensure_available()
-        counts = await self._store.attached_template_counts()
+        attached = await self._store.attached_template_states()
+        rows = await self._template_rows_in_reach()
+        own = await own_states(self._store, {state for row in rows for state in attached.get(row["id"], ())})
+        not_theirs = await act_refusals(((row["name"], row["ownership"]) for row in rows), OwnershipAct.DELETE)
         catalog: list[dict[str, Any]] = []
-        for row in await self._store.list_templates():
+        for row in rows:
             document = StateTemplateDocument.model_validate(row["body"]).model_dump()
-            document["attached_to"] = counts.get(row["name"], 0)
+            states = attached.get(row["id"], [])
+            yours = own.intersection(states)
+            document["attached_to_own"] = len(yours)
+            document["attached_to_others"] = len(states) - len(yours)
+            refusal = not_theirs[row["name"]]
+            if refusal is None and states:
+                refusal = attached_refusal(row["name"], states, yours)
+            document["delete_refusal"] = None if refusal is None else str(refusal)
             document["shipped_default"] = row["shipped_hash"] is not None
-            catalog.append(document)
+            catalog.append({**document, **shown_ownership(row["ownership"])})
         return catalog
 
-    async def get_template(self, name: str) -> StateTemplateDocument | None:
+    async def get_template(self, name: str) -> StateTemplateDocument:
+        """The stored template ``name``, once its READ is asked."""
         self._ensure_available()
-        entry = await self._template_entry(name)
-        if entry is None:
-            return None
-        await self._template_at(name, entry.version, entry.body, entry.programs)  # loud on a corrupt stored body
-        return StateTemplateDocument.model_validate(entry.body)
+        stored = await self._stored_template(name)
+        if stored is None:
+            raise RecordOutOfReachError(STATE_TEMPLATE_KIND, name)
+        return await self._read_document(name, stored)
 
-    async def _validated_template_write(self, doc: StateTemplateDocument) -> TemplateWrite:
+    async def _read_document(self, name: str, stored: StoredTemplate) -> StateTemplateDocument:
+        await check_act(stored.ownership, OwnershipAct.READ, name=name)
+        await self._template_at(name, stored)  # loud on a corrupt stored body
+        return StateTemplateDocument.model_validate(stored.body)
+
+    async def owned_template(self, name: str) -> OwnedTemplate:
+        """The stored template ``name`` as its row holds it, once its READ is asked."""
+        self._ensure_available()
+        row = await self._template_row(name)
+        document = await self._read_document(name, stored_template(row))
+        return OwnedTemplate(document=document, ownership=row["ownership"], jq_source=row["jq_source"])
+
+    async def ownership_of_template(self, name: str) -> StateTemplateOwnership:
+        """The ownership of the template ``name``, whoever asks; an absent one is refused as one out of reach."""
+        self._ensure_available()
+        return (await self._template_row(name))["ownership"]
+
+    async def _template_row(self, name: str) -> dict[str, Any]:
+        row = await self._store.get_template(name)
+        if row is None:
+            raise RecordOutOfReachError(STATE_TEMPLATE_KIND, name)
+        return row
+
+    def template_write_held(self, name: str) -> AbstractAsyncContextManager[UpsertDecision[StateTemplateOwnership]]:
+        """Hold the template ``name`` for the block, a write of it by its owner; outer to every other lock of the write.
+
+        An existing one is asked its EDIT.
+        """
+        self._ensure_available()
+
+        async def read() -> StateTemplateOwnership | None:
+            row = await self._store.get_template(name)
+            return None if row is None else row["ownership"]
+
+        return owners_upsert(STATE_TEMPLATE_KIND, name, read=read)
+
+    def template_delete_held(self, name: str) -> AbstractAsyncContextManager[StateTemplateOwnership]:
+        """Hold the template ``name`` for the block, its owner's delete; outer to every other lock of the delete."""
+        self._ensure_available()
+        return owners_write(
+            STATE_TEMPLATE_KIND, name, OwnershipAct.DELETE, read=lambda: self.ownership_of_template(name)
+        )
+
+    async def _validated_template_write(self, doc: StateTemplateDocument, owner: str) -> TemplateWrite:
         """Validate a template document for storing.
 
         The fragment ``schema`` is the ``TemplatedText | dict`` union: a by-id fragment is resolved
         for structural validation and every ``check`` / ``template_jq`` / ``reconcile`` body, by id
         or inline, is rendered and compiled here, the point a stored resource can be fetched (an id that cannot
-        be fetched or rendered fails loudly, naming the template). A ``template_jq`` program's text rendered here,
-        as the writer, is the one stored and run. The stored body is the canonical
+        be fetched or rendered fails loudly, naming the template), with the right of ``owner``, the template's.
+        A ``template_jq`` program's text rendered here is the one stored and run; every body compiles in the view
+        the caller has bound. The stored body is the canonical
         document carrying the ORIGINAL union fragment, so a read serves a by-id reference back unchanged.
         Every id the document names that the store lacks raises :class:`TemplateValidationError` first.
         """
         await assert_templates_usable(state_template_template_refs(doc), TemplateValidationError)
         body = doc.model_dump(by_alias=True)
-        resolved_body, _by_id = await self._resolve_template_body(doc.name, body)
+        resolved_body, _by_id = await self._resolve_template_body(doc.name, body, owner)
         template = validate_template(resolved_body)
         rendered: dict[int, str] = {}
 
         async def render(text: TemplatedText) -> str:
-            rendered[id(text)] = await tai42_app.storage.resource_manager.render_templated_text(text)
+            rendered[id(text)] = await tai42_app.storage.resource_manager.render_held_text(text, held_by(owner))
             return rendered[id(text)]
 
         await compile_programs(template, render)
@@ -242,208 +322,181 @@ class _TemplateMixin(_StatesServiceBase):
         doc: StateTemplateDocument,
         *,
         replace: bool,
+        jq_source: str | None = None,
         before_write: Callable[[], Awaitable[object]] | None = None,
         migration: StateMigration | None = None,
         origin: WriteOrigin | None = None,
     ) -> StateTemplateSaved:
-        """Store one template document, as :meth:`put_templates` stores a set.
+        """Store a template document with its jq file's text as typed, ``jq_source``, every live attach validated first.
+
+        A live attach is one made to the record the write replaces: a create has none, and an attachment made to an
+        earlier record under the name keeps its schema and its records, its state's version stamped alone.
+        Under the attachments lock, so what the validators judge cannot change before the write, every registered
+        attach validator runs over each live attach, the state's effective schema composed with the new body (a raise
+        leaves the stored document untouched); overwriting an existing name without ``replace`` raises
+        :class:`TemplateExistsError`. Every attached state's pending saves are applied, then one transaction writes
+        the document and changes each attached state's schema, which refuses for the records it does not fit
+        (:meth:`apply_schema_change`). A state of the template owner's is named by its refusal; those of others that
+        refuse are a count. ``before_write`` runs inside that transaction, after every check has passed: a raise
+        from it leaves the document as it was.
 
         ``migration`` rewrites the records of every state the template is attached to: its program reads the
         attached subtree as the template's other programs do (``$parameters``, ``$declarations`` and the new
         document's sibling defs bound) and returns the new one, and each rewrite's ledger row is completed from
         ``origin``. A program that does not compile raises
         :class:`~tai42_contract.states.errors.MigrationProgramError`, attached or not.
+
+        Every program of the write, the template's and the migration's, composes in the view the caller has bound.
         """
-        return (
-            await self._write_templates(
-                [doc], replace=replace, before_write=before_write, migration=migration, origin=origin
-            )
-        )[0]
-
-    async def put_templates(
-        self,
-        docs: Sequence[StateTemplateDocument],
-        *,
-        replace: bool,
-        before_write: Callable[[], Awaitable[object]] | None = None,
-    ) -> list[StateTemplateDocument]:
-        """Store a set of template documents as one write, validating every live attach before it.
-
-        Every document is validated first; a set where any refuses raises one
-        :class:`TemplateValidationError` naming each refused document (a set of one raises its own), and nothing
-        is written. Then, under the attachments lock so what the validators judge cannot change before the write,
-        every registered attach validator runs over each live attach of each template, the state's effective schema
-        composed with every template of the set at its new body (a raise leaves every stored document untouched);
-        overwriting an existing name without ``replace`` raises :class:`TemplateExistsError`. Every attached
-        state's pending saves are applied, then one transaction writes the documents and changes each attached
-        state's schema, which refuses for the records it does not fit and names the state
-        (:meth:`apply_schema_change`). ``before_write`` runs once inside that transaction, after every check has
-        passed: a raise from it leaves every document as it was.
-        """
-        return [
-            saved.template for saved in await self._write_templates(docs, replace=replace, before_write=before_write)
-        ]
-
-    async def _write_templates(
-        self,
-        docs: Sequence[StateTemplateDocument],
-        *,
-        replace: bool,
-        before_write: Callable[[], Awaitable[object]] | None,
-        migration: StateMigration | None = None,
-        origin: WriteOrigin | None = None,
-    ) -> list[StateTemplateSaved]:
-        """The write :meth:`put_template` and :meth:`put_templates` share."""
         self._ensure_available()
-        validated = await self._validated_template_set(docs)
-        written = {write.template.name: write.template for write in validated}
-        template_docs = {write.template.name: StateTemplateDocument.model_validate(write.body) for write in validated}
-        preludes: dict[str, str] = {}
+        name = doc.name
+        existing = await self._store.get_template(name)
+        ownership = (
+            StateTemplateOwnership(owner=creating_owner(STATE_TEMPLATE_KIND))
+            if existing is None
+            else existing["ownership"]
+        )
+        write = await self._validated_template_write(doc, ownership.owner)
+        written = StateTemplateDocument.model_validate(write.body)
+        prelude = ""
         if migration is not None:
-            for write in validated:
-                name = write.template.name
-                preludes[name] = (await self._render_entry(write.template, write.programs, None)).sibling_prelude
-                await check_migration_program(
-                    f"template {name!r}",
-                    migration,
-                    ProgramBinding(parameters={}, declarations={}, prelude=preludes[name]),
-                )
-        versions: dict[str, int] = {}
-        migrated = dict.fromkeys(written, 0)
+            rendered = await self._render_entry(write.template, write.programs, ownership.owner, None)
+            prelude = rendered.sibling_prelude
+            await check_migration_program(
+                f"template {name!r}", migration, ProgramBinding(parameters={}, declarations={}, prelude=prelude)
+            )
+        migrated = 0
         async with self.attachments_lock():
-            for name in written:
-                await self.refuse_existing_template(name, replace=replace)
-            rewrites: list[_AttachmentRewrite] = []
-            for name, template in written.items():
-                rewrites.extend(await self._attachment_rewrites(template, template_docs[name], written))
-            await self._refuse_functions_of(validated, rewrites)
-            rewrites.sort(key=lambda item: (item.state, item.template))
-            states = sorted({item.state for item in rewrites})
+            await self.refuse_existing_template(name, replace=replace)
+            others = OthersRefusals(name)
+            live = [] if existing is None else await self._store.list_attachments_to_record(existing["id"])
+            rewrites = await self._attachment_rewrites(write.template, written, ownership.owner, live, others)
+            naming = await self._store.list_attachments_of_template(name)
+            await self._refuse_functions_of(write, naming, ownership.owner, others)
+            states = [item.state for item in rewrites]
+            reading = [row["state"] for row in naming]
             deadline = time.monotonic() + states_settings().outbox_drain_timeout_seconds
-            held = {
-                state: await drain_state(self, state, deadline, held="count", scan="template replace")
-                for state in states
-            }
-            # One transaction: every attached declaration is locked (sorted order) before a template
-            # row changes, and each attachment rewrite bumps its declaration's version, so no reader
-            # sees a new template with an attached declaration's old version.
+            held: dict[str, list[HeldPendingSave]] = {}
+            for state in states:
+                with others.judging(state):
+                    held[state] = await drain_state(self, state, deadline, held="count", scan="template replace")
+            others.refuse()
+            # One transaction: every attached declaration is locked (sorted order) before the template
+            # row changes, and each schema change bumps its declaration's version, so no reader
+            # sees the new template with the old version of a declaration that names it.
             async with self._store.begin() as conn:
-                await self._store.lock_declarations(states, conn=conn)
-                for write in validated:
-                    versions[write.template.name] = await self._store.upsert_template(
-                        write.template.name, write.body, None, programs=write.programs, conn=conn
-                    )
+                await self._store.lock_declarations(reading, conn=conn)
+                version = await self._store.upsert_template(
+                    name,
+                    write.body,
+                    None,
+                    programs=write.programs,
+                    jq_source=jq_source,
+                    ownership=ownership,
+                    conn=conn,
+                )
+                if len(reading) > len(states):
+                    await self._store.restamp_attached([name], conn=conn)
                 for item in rewrites:
-                    saved = await self.apply_schema_change(
-                        item.change,
-                        write_row=partial(self._write_attachment_parameters, item),
-                        held_saves=held[item.state],
-                        migration=migration,
-                        binding=ProgramBinding(
-                            path=tuple(item.path),
-                            parameters=item.parameters,
-                            declarations=item.declarations,
-                            prelude=preludes.get(item.template, ""),
-                        ),
-                        origin=origin,
-                        conn=conn,
-                    )
-                    migrated[item.template] += saved.migrated or 0
+                    with others.judging(item.state):
+                        saved = await self.apply_schema_change(
+                            item.change,
+                            held_saves=held[item.state],
+                            migration=migration,
+                            binding=ProgramBinding(
+                                path=tuple(item.path),
+                                parameters=item.parameters,
+                                declarations=item.declarations,
+                                prelude=prelude,
+                            ),
+                            origin=origin,
+                            conn=conn,
+                        )
+                        migrated += saved.migrated or 0
+                others.refuse()
                 if before_write is not None:
                     await before_write()
-        return [
-            StateTemplateSaved(
-                template=template_docs[name],
-                version=versions[name],
-                migrated=None if migration is None else migrated[name],
-            )
-            for name in written
-        ]
+        return StateTemplateSaved(template=written, version=version, migrated=None if migration is None else migrated)
 
-    async def _refuse_functions_of(self, writes: Sequence[TemplateWrite], rewrites: list[_AttachmentRewrite]) -> None:
-        """Refuse the write when a program of it makes a jq function another attachment makes, naming both."""
-        inputs = {one.template.name: input_programs(one.body.get("template_jq"), one.programs) for one in writes}
+    async def _refuse_functions_of(
+        self, write: TemplateWrite, naming: list[dict[str, Any]], owner: str, others: OthersRefusals
+    ) -> None:
+        """Refuse the write when a program of it makes a jq function another attachment makes.
+
+        ``naming`` are the attachments that name the template, whichever record each was made to: the library holds
+        the functions the new programs make on every one, and does not build with two alike.
+        Both are named where every state that shares a function is the caller's; else the refusal is the count of
+        ``others``.
+        """
+        programs = input_programs(write.body.get("template_jq"), write.programs)
         attached = [
             AttachedPrograms(
-                state=item.state,
-                template=item.template,
-                path=tuple(item.path),
-                parameters=item.parameters,
-                declarations=item.declarations,
-                programs=inputs[item.template],
+                state=row["state"],
+                template=row["template"],
+                path=tuple(row["path"]),
+                parameters=effective_parameters(write.template, dict(row["parameters"] or {})),
+                declarations=dict(row["declarations"] or {}),
+                programs=programs,
+                owner=owner,
             )
-            for item in rewrites
+            for row in sorted(naming, key=lambda one: one["state"])
         ]
         try:
-            await self._refuse_shared_functions(attached, replaced=inputs.keys())
-        except JqLibraryError as exc:
-            raise TemplateValidationError(str(exc)) from exc
-
-    async def _write_attachment_parameters(self, item: _AttachmentRewrite, conn: AsyncConnection[Any]) -> None:
-        """The attachment row a template replace writes: its effective parameters under the new body."""
-        await self._store.update_attachment_parameters(item.state, item.template, item.parameters, conn=conn)
-
-    async def _validated_template_set(self, docs: Sequence[StateTemplateDocument]) -> list[TemplateWrite]:
-        """Every document of one write validated, or one :class:`TemplateValidationError` naming each refused one.
-
-        A name given twice refuses the set; a set of one raises its document's own error.
-        """
-        repeated = sorted(name for name, count in Counter(doc.name for doc in docs).items() if count > 1)
-        if repeated:
-            raise TemplateValidationError(f"template(s) {repeated} appear more than once in one write")
-        validated: list[TemplateWrite] = []
-        refused: list[tuple[str, TemplateValidationError]] = []
-        for doc in docs:
-            try:
-                validated.append(await self._validated_template_write(doc))
-            except TemplateValidationError as exc:
-                refused.append((doc.name, exc))
-        if not refused:
-            return validated
-        if len(docs) == 1:
-            raise refused[0][1]
-        first = refused[0][1]
-        raise TemplateValidationError("; ".join(f"template {name!r}: {exc}" for name, exc in refused)) from first
+            await self._refuse_shared_functions(attached, replaced=write.template.name)
+        except SharedFunctionError as exc:
+            for state in sorted(exc.states - await own_states(self._store, exc.states)):
+                others.count(state)
+            raise (others.refusal() or TemplateValidationError(str(exc))) from None
 
     async def _attachment_rewrites(
-        self, template: StateTemplate, template_doc: StateTemplateDocument, written: dict[str, StateTemplate]
+        self,
+        template: StateTemplate,
+        template_doc: StateTemplateDocument,
+        owner: str,
+        rows: list[dict[str, Any]],
+        others: OthersRefusals,
     ) -> list[_AttachmentRewrite]:
-        """What a write of ``template`` at its new body makes of each of its live attaches.
+        """What a write of ``owner``'s ``template`` at its new body makes of its live attaches ``rows``, in state order.
 
-        Each attach's state composes its effective schema with every template of the write, ``written``, at its new
-        body. An attach that no longer validates raises :class:`TemplateInUseError` naming it.
+        An attach that no longer validates raises :class:`TemplateInUseError` naming it, or is counted in ``others``.
         """
+        others.own = await own_states(self._store, [row["state"] for row in rows])
         rewrites: list[_AttachmentRewrite] = []
-        for row in await self._store.list_attachments_of_template(template.name):
-            attachment_declarations = dict(row["declarations"] or {})
-            resolved = effective_parameters(template, dict(row["parameters"] or {}))
-            try:
-                await self._validate_attach_values(template, resolved, attachment_declarations)
-                effective = compose_effective_schema(
-                    await _resolve_state_schema(
-                        f"state {row['state']!r} schema", (await self._require_declaration(row["state"]))["schema"]
-                    ),
-                    [(m, p, pa) for m, p, pa, _d in await self._load_state_attachments(row["state"], override=written)],
-                )
-                await self._run_attach_validators(
-                    row["state"], list(row["path"]), template_doc, attachment_declarations, effective
-                )
-            except (TemplateValidationError, SchemaValidationError) as exc:
-                raise TemplateInUseError(
-                    f"template {template.name!r} cannot be replaced: its attach on state {row['state']!r} "
-                    f"no longer validates: {exc}"
-                ) from exc
-            rewrites.append(
-                _AttachmentRewrite(
-                    state=row["state"],
-                    template=template.name,
-                    path=list(row["path"]),
-                    parameters=resolved,
-                    declarations=attachment_declarations,
-                    effective_schema=effective,
-                )
-            )
+        for row in sorted(rows, key=lambda one: one["state"]):
+            with others.judging(row["state"]):
+                rewrites.append(await self._attachment_rewrite(template, template_doc, owner, row))
+        others.refuse()
         return rewrites
+
+    async def _attachment_rewrite(
+        self, template: StateTemplate, template_doc: StateTemplateDocument, owner: str, row: Mapping[str, Any]
+    ) -> _AttachmentRewrite:
+        state, path = row["state"], list(row["path"])
+        parameters, declarations = dict(row["parameters"] or {}), dict(row["declarations"] or {})
+        entry = await self._require_declaration(state)
+        try:
+            await self._validate_attach_values(template, parameters, declarations, owner)
+            effective = compose_effective_schema(
+                await self._resolve_base_schema(entry),
+                [
+                    (m, p, pa)
+                    for m, p, pa, _d in await self._entry_attachments(entry, override={template.name: template})
+                ],
+            )
+            await self._run_attach_validators(state, path, template_doc, declarations, effective)
+        except (TemplateValidationError, SchemaValidationError) as exc:
+            raise TemplateInUseError(
+                f"template {template.name!r} cannot be replaced: its attach on state {state!r} "
+                f"no longer validates: {exc}"
+            ) from exc
+        return _AttachmentRewrite(
+            state=state,
+            template=template.name,
+            path=path,
+            parameters=effective_parameters(template, parameters),
+            declarations=declarations,
+            effective_schema=effective,
+        )
 
     async def refuse_existing_template(self, name: str, *, replace: bool) -> None:
         """Raise :class:`TemplateExistsError` when a template ``name`` is stored and ``replace`` is not set."""
@@ -452,7 +505,9 @@ class _TemplateMixin(_StatesServiceBase):
             raise TemplateExistsError(f"template {name!r} already exists — upload with replace=true to overwrite it")
 
     async def delete_template(self, name: str, *, before_delete: Callable[[], Awaitable[object]] | None = None) -> None:
-        """Delete a template document; refused while it is attached.
+        """Delete a template document; refused while it is attached, another's state counted and never named.
+
+        An attachment made to an earlier record under the name does not hold it; its state's version is stamped.
 
         Runs under the attachments lock, so no attach or template write lands between the checks and the
         delete. ``before_delete`` runs under the same lock once the document is found and not attached, before
@@ -460,27 +515,26 @@ class _TemplateMixin(_StatesServiceBase):
         """
         self._ensure_available()
         async with self.attachments_lock():
-            if await self._store.get_template(name) is None:
-                raise StateNotFoundError(f"no template {name!r}")
-            attachments = await self._store.list_attachments_of_template(name)
+            row = await self._template_row(name)
+            attachments = await self._store.list_attachments_to_record(row["id"])
             if attachments:
-                states = ", ".join(sorted(m["state"] for m in attachments))
-                raise TemplateInUseError(f"template {name!r} is attached on state(s) {states} — detach it first")
+                states = [attachment["state"] for attachment in attachments]
+                raise attached_refusal(name, states, await own_states(self._store, states))
             if before_delete is not None:
                 await before_delete()
-            await self._store.delete_template(name)
+            await self._store.remove_templates([name])
 
     # -- rendered templates ----------------------------------------------------
-    async def _render_body(self, template: StateTemplate, where: str, text: TemplatedText) -> str:
+    async def _render_body(self, template: StateTemplate, where: str, text: TemplatedText, owner: str) -> str:
         try:
-            return await tai42_app.storage.resource_manager.render_templated_text(text)
+            return await tai42_app.storage.resource_manager.render_held_text(text, held_by(owner))
         except TemplateRenderError as exc:
             raise TemplateValidationError(f"template {template.name!r} {where} {exc}") from exc
 
     async def _render_entry(
-        self, template: StateTemplate, programs: Mapping[str, str], version_prefix: str | None
+        self, template: StateTemplate, programs: Mapping[str, str], owner: str, version_prefix: str | None
     ) -> RenderedEntry:
-        """Render the declarations check of ``template`` and order its input programs.
+        """Render the declarations check of ``template`` with the right of its ``owner`` and order its input programs.
 
         ``programs`` is the rendered text of each of its programs, by name.
         A stored template's served ``version`` is ``"<version_prefix>:<digest>"``, the digest taken
@@ -492,7 +546,7 @@ class _TemplateMixin(_StatesServiceBase):
         order = await compute_pool().run(input_order, inputs, timeout=jq_settings().timeout_seconds)
         check: str | None = None
         if template.declarations is not None and template.declarations.check is not None:
-            check = await self._render_body(template, "declarations check", template.declarations.check)
+            check = await self._render_body(template, "declarations check", template.declarations.check, owner)
         served = RenderedStateTemplate(
             name=template.name,
             description=template.description,
@@ -532,8 +586,8 @@ class _TemplateMixin(_StatesServiceBase):
             cached_at=time.monotonic(),
         )
 
-    async def _rendered(self, template: StateTemplate, programs: Mapping[str, str], version: int) -> RenderedEntry:
-        """``template`` (stored at ``version`` with its rendered ``programs``) as its uses read it.
+    async def _rendered(self, template: StateTemplate, stored: StoredTemplate) -> RenderedEntry:
+        """``template``, validated from ``stored``, as its uses read it.
 
         Served from the rendered-template cache keyed ``(name, version, manager epoch, manager
         generation)`` while fresh; nothing is cached while the manager's cache is off. The served
@@ -542,42 +596,46 @@ class _TemplateMixin(_StatesServiceBase):
         """
         manager = tai42_app.storage.resource_manager
         epoch, generation = manager.epoch, manager.generation
-        prefix = f"{version}:{epoch}.{generation}"
+        prefix = f"{stored.version}:{epoch}.{generation}"
         if not manager.cache_enabled:
-            return await self._render_entry(template, programs, prefix)
-        key = (template.name, version, epoch, generation)
+            return await self._render_entry(template, stored.programs, stored.ownership.owner, prefix)
+        key = (template.name, stored.version, epoch, generation)
         cached = self._rendered_cache.get(key, template_cache_settings().ttl)
         if cached is not None:
             return cached
-        entry = await self._render_entry(template, programs, prefix)
+        entry = await self._render_entry(template, stored.programs, stored.ownership.owner, prefix)
         self._rendered_cache.put(key, entry)
         return entry
 
     async def get_rendered_template(self, name: str) -> RenderedStateTemplate | None:
         """The stored template ``name`` rendered — every body as jq text, the input programs ordered."""
         self._ensure_available()
-        entry = await self._template_entry(name)
-        if entry is None:
+        stored = await self._stored_template(name)
+        if stored is None:
             return None
-        template = await self._template_at(name, entry.version, entry.body, entry.programs)
-        return (await self._rendered(template, entry.programs, entry.version)).served
+        return (await self._rendered(await self._template_at(name, stored), stored)).served
 
     async def rendered_attachments(self, state: str) -> list[RenderedAttachment]:
-        """Every attachment on ``state`` with its rendered template, ordered by template name; loud when undeclared."""
+        """Every attachment on ``state`` whose template stands, rendered, by template name; loud when undeclared.
+
+        ``parameters`` are the effective ones.
+        """
         self._ensure_available()
         entry = await self._catalog.catalog_entry(state)
         if entry is None:
             raise StateNotFoundError(f"no state declared as {state!r}")
         out: list[RenderedAttachment] = []
         for a in entry.attachments:
-            template = await self._template_at(a.template, a.template_version, a.body, a.programs)
-            rendered = await self._rendered(template, a.programs, a.template_version)
+            if a.attached is None:
+                continue
+            template = await self._template_at(a.template, a.attached)
+            rendered = await self._rendered(template, a.attached)
             out.append(
                 RenderedAttachment(
                     state=state,
                     template=rendered.served,
                     path=list(a.path),
-                    parameters=copy.deepcopy(a.parameters),
+                    parameters=effective_parameters(template, copy.deepcopy(a.parameters)),
                     declarations=copy.deepcopy(a.declarations),
                     version=f"{entry.version}:{rendered.served.version}",
                 )
@@ -585,7 +643,12 @@ class _TemplateMixin(_StatesServiceBase):
         return out
 
     async def render_template(self, doc: StateTemplateDocument) -> RenderedStateTemplate:
-        """Render a candidate document that is not stored, validated as a store would (never cached)."""
+        """Render a candidate document that is not stored, validated as a store by the acting principal would.
+
+        Never cached.
+        """
         self._ensure_available()
-        write = await self._validated_template_write(doc)
-        return (await self._render_entry(write.template, write.programs, None)).served
+        owner = creating_owner(STATE_TEMPLATE_KIND)
+        async with bound_view(owner):
+            write = await self._validated_template_write(doc, owner)
+        return (await self._render_entry(write.template, write.programs, owner, None)).served

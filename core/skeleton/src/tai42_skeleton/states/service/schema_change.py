@@ -51,7 +51,7 @@ class _SchemaChangeMixin(_StatesServiceBase):
         self,
         change: SchemaChange,
         *,
-        write_row: WriteRow,
+        write_row: WriteRow | None = None,
         held_saves: list[HeldPendingSave],
         migration: StateMigration | None = None,
         binding: ProgramBinding = WHOLE_DOCUMENT,
@@ -61,6 +61,8 @@ class _SchemaChangeMixin(_StatesServiceBase):
         conn: AsyncConnection[Any] | None = None,
     ) -> ChangedDeclaration:
         """Judge ``change`` over the stored records and write it with ``write_row``, in one transaction.
+
+        ``write_row`` is ``None`` where ``conn`` wrote the row the change comes of, an attached template's.
 
         The caller has drained the state, ``held_saves`` being what that drain counted, and composed the schema
         under the attachments lock it still holds. With records stored, a schema that narrows the stored one

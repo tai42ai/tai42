@@ -26,7 +26,7 @@ class _StubFormChannel(StubAddressing):
     supports_form_notifications = True
 
     async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:
-        return self._outcome(delivery, [])
+        return await self._outcome(delivery, [])
 
     async def notify(self, notification: ChannelNotification) -> SendOutcome:
         await push_probe_record(
@@ -47,7 +47,7 @@ class _StubFormChannel(StubAddressing):
                 ),
             },
         )
-        return self._outcome(notification, ["stub-form-msg-1"])
+        return await self._outcome(notification, ["stub-form-msg-1"])
 
 
 tai42_app.channels.register(STUB_FORM_CHANNEL_NAME, _StubFormChannel())

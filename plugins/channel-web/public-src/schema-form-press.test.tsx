@@ -34,7 +34,7 @@ async function land(kind: ReactionEventKind, response: Response = okUpdate({})):
 const helperDown = (): Response =>
   ({
     ok: false,
-    status: 502,
+    status: 400,
     text: () => Promise.resolve(JSON.stringify({ error: 'helper down' })),
   }) as Response;
 
@@ -420,8 +420,13 @@ describe('a form with a file field', () => {
         ([, init]) => JSON.parse(init?.body as string) as { values: Record<string, unknown> },
       );
     expect(sent).toEqual([
-      { event: { kind: 'field_changed', field: 'file' }, values: { file: 'aGVsbG8=' } },
       {
+        identity: 'site-alpha',
+        event: { kind: 'field_changed', field: 'file' },
+        values: { file: 'aGVsbG8=' },
+      },
+      {
+        identity: 'site-alpha',
         event: { kind: 'field_changed', field: 'note' },
         values: { file: 'aGVsbG8=', note: 'typed' },
       },

@@ -18,10 +18,13 @@ from tai42_contract.interactions import (
     RunEnd,
     RunEndRecord,
     RunFailed,
+    RunFollowUp,
     RunTerminalFailed,
     current_deferred_binding,
+    current_follow_up,
     current_run_face,
     deferred_binding_scope,
+    follow_up_scope,
     outer_run_face,
 )
 from tai42_contract.presets import PresetParkStages
@@ -38,7 +41,14 @@ from tai42_skeleton.tools.stage_frames import (
     stages_dispatched_under,
 )
 
-__all__ = ["answering_run", "capture_run_end_record", "run_end_record_bound", "settle_run_end", "take_run_end"]
+__all__ = [
+    "answering_run",
+    "capture_run_end_record",
+    "follow_up_of",
+    "run_end_record_bound",
+    "settle_run_end",
+    "take_run_end",
+]
 
 
 @dataclass(frozen=True)
@@ -67,13 +77,17 @@ def answering_run() -> Iterator[None]:
 
 
 def _own_id() -> str | None:
-    """The id of a run with no record bound: that of the run the state binding in force belongs to, else that in force.
+    """The id of a run with no record bound: the one its state binding or follow-up names, else the one in force.
 
-    The id in force is another run's where a caller took the run over; the binding in force is never the caller's.
+    The id in force is another run's where a caller took the run over; the binding and the follow-up in force are never
+    the caller's, and each names the run it belongs to.
     """
     deferred = current_deferred_binding()
     if deferred is not None:
         return deferred.run_delivery_id
+    follow_up = current_follow_up()
+    if follow_up is not None:
+        return follow_up.run_delivery_id
     return get_run_delivery_id()
 
 
@@ -84,8 +98,8 @@ def capture_run_end_record() -> RunEndRecord:
     another run does not name.
 
     A run keeps one id for life, whoever drives it: that of the record bound for it, else that of the run the deferred
-    state binding in force belongs to, else the id in force. A question it asks is stored under the id in force, the
-    caller's where a caller took the run over.
+    state binding or the follow-up in force belongs to, else the id in force. A question it asks is stored under the id
+    in force, the caller's where a caller took the run over.
 
     A run opened in another run's face and not resumed there is nested: its record names an id of its own, under
     which its end is delivered where the run that started it does not wait for it, and keeps the stages of the preset
@@ -113,14 +127,20 @@ def capture_run_end_record() -> RunEndRecord:
 def run_end_record_bound(record: RunEndRecord) -> Iterator[None]:
     """Drive the run of ``record`` inside: what it asks keeps its stages, and its end settles by them.
 
-    A deferred state binding in force that names another run is not its own and is withheld; so is any where no question
-    is driven, as when a teardown ends the run this one waited on.
+    A deferred state binding or a follow-up in force that names another run is not its own and is withheld; so is any
+    where no question is driven, as when a teardown ends the run this one waited on.
     """
-    deferred = current_deferred_binding() if _driven_run.get() is not None else None
+    driven = _driven_run.get() is not None
+    deferred = current_deferred_binding() if driven else None
     names_the_run = deferred is not None and deferred.run_delivery_id == record.run_delivery_id
+    follow_up = follow_up_of(current_follow_up() if driven else None, record.run_delivery_id)
     token = _driven_run.set(_DrivenRun(record, current_run_face()))
     try:
-        with deferred_binding_scope(deferred if names_the_run else None), drive_output_stages(record.stages):
+        with (
+            deferred_binding_scope(deferred if names_the_run else None),
+            follow_up_scope(follow_up),
+            drive_output_stages(record.stages),
+        ):
             yield
     finally:
         _driven_run.reset(token)
@@ -144,11 +164,20 @@ async def settle_run_end(result: Any) -> Any:
 
 
 class TakenEnd(NamedTuple):
-    """What a drive ended with: the plain ``result``, the run it is the end of, the state binding that applies to it."""
+    """What a drive ended with: the plain ``result``, the run it is the end of, the state binding that applies to it.
+
+    ``follow_up`` is what follows that run, started where ``result`` is its good end.
+    """
 
     result: Any
     run_delivery_id: str | None
     deferred_binding: DeferredBinding | None
+    follow_up: RunFollowUp | None
+
+
+def follow_up_of(follow_up: RunFollowUp | None, run_delivery_id: str | None) -> RunFollowUp | None:
+    """``follow_up`` where it is that of the run ``run_delivery_id``; ``None`` where it follows another."""
+    return follow_up if follow_up is not None and follow_up.run_delivery_id == run_delivery_id else None
 
 
 async def take_run_end(
@@ -157,22 +186,25 @@ async def take_run_end(
     run_delivery_id: str | None,
     stages: PresetParkStages | None,
     deferred_binding: DeferredBinding | None,
+    follow_up: RunFollowUp | None,
 ) -> TakenEnd:
     """The plain value a drive of ``run_delivery_id``'s question ended with, whose end it is and what applies to it.
 
     A bare ``result`` is that run's own end: ``stages``' terminal stages shape it, a refusal raising the run's
-    :class:`RunTerminalFailed`, and ``deferred_binding`` applies. A ``RunEnd`` is settled whole, its run's stages and
-    state updates applied (:func:`settle_run_end`), and neither applies again; the run it names, the question's where it
-    names none, is the one it is delivered as. A ``RunFailed`` is the failure of the run it names, read the same way. A
-    re-park passes through.
+    :class:`RunTerminalFailed`, and ``deferred_binding`` and ``follow_up`` apply. A ``RunEnd`` is settled whole, its
+    run's stages and state updates applied (:func:`settle_run_end`), and neither applies again; the run it names, the
+    question's where it names none, is the one it is delivered as, and ``follow_up`` goes with it where it follows that
+    run. A ``RunFailed`` is the failure of the run it names, read the same way, and nothing follows it. A re-park passes
+    through.
     """
     if isinstance(result, RunEnd):
-        return TakenEnd(result.result, result.run_delivery_id or run_delivery_id, None)
+        ended = result.run_delivery_id or run_delivery_id
+        return TakenEnd(result.result, ended, None, follow_up_of(follow_up, ended))
     if isinstance(result, RunFailed):
-        return TakenEnd(result, result.run_delivery_id or run_delivery_id, None)
+        return TakenEnd(result, result.run_delivery_id or run_delivery_id, None, None)
     if stages is None or is_nonterminal(result):
-        return TakenEnd(result, run_delivery_id, deferred_binding)
+        return TakenEnd(result, run_delivery_id, deferred_binding, follow_up)
     shaped = await settle_by_stages(stages.terminal, result)
     if isinstance(shaped, RunFailed):
         raise RunTerminalFailed(shaped.outcome)
-    return TakenEnd(shaped, run_delivery_id, deferred_binding)
+    return TakenEnd(shaped, run_delivery_id, deferred_binding, follow_up)

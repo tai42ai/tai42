@@ -1,5 +1,5 @@
 """Channels router: the authed catalog door lists the registered channels, each with its
-declared identity hint, inside the ``{"data": ...}`` envelope."""
+connector or its identity hint, inside the ``{"data": ...}`` envelope."""
 
 from __future__ import annotations
 
@@ -47,15 +47,21 @@ class _HintedChan(_Chan):
     identity_hint = "The number clients text."
 
 
-async def test_list_channels_returns_sorted_entries_with_their_hints(registry) -> None:
+class _ConnectedChan(_HintedChan):
+    connector_id = "acme"
+
+
+async def test_list_channels_returns_sorted_entries_with_their_connector_or_their_hint(registry) -> None:
+    tai42_app.channels.register("c", _ConnectedChan())
     tai42_app.channels.register("b", _Chan())
     tai42_app.channels.register("a", _HintedChan())
     resp = await router.list_channels(_get_request())
     assert response_json(resp) == {
         "data": {
             "channels": [
-                {"name": "a", "identity_hint": "The number clients text."},
-                {"name": "b", "identity_hint": None},
+                {"name": "a", "connector_id": None, "identity_hint": "The number clients text."},
+                {"name": "b", "connector_id": None, "identity_hint": None},
+                {"name": "c", "connector_id": "acme", "identity_hint": None},
             ]
         }
     }

@@ -12,8 +12,26 @@ import pytest
 from .remote_harness import data_response, error_response, run_cli, table_cell, visible
 
 
-def _capture(seen: dict[str, Any], answer: dict[str, Any]):
+def _connector(connector_id: str = "acme", *, connect: str | None = None) -> dict[str, Any]:
+    return {"id": connector_id, "display_name": "Acme", "lines": {"about": None, "connect": connect}}
+
+
+def _read(request: httpx.Request, connector: dict[str, Any] | None = None) -> httpx.Response | None:
+    """What a flow reads before it posts: the connector, and the connection ``c1`` of it."""
+    connector = connector or _connector()
+    if request.method != "GET":
+        return None
+    if request.url.path.startswith("/api/connectors/"):
+        return data_response(connector)
+    if request.url.path == "/api/connections":
+        return data_response({"items": [{"connection_id": "c1", "connector_id": connector["id"]}]})
+    return None
+
+
+def _capture(seen: dict[str, Any], answer: dict[str, Any], connector: dict[str, Any] | None = None):
     def handler(request: httpx.Request) -> httpx.Response:
+        if (read := _read(request, connector)) is not None:
+            return read
         seen["method"] = request.method
         seen["path"] = request.url.path
         seen["body"] = json.loads(request.content) if request.content else None
@@ -34,13 +52,36 @@ def test_connect_sends_the_connector_the_way_and_its_fields(monkeypatch: pytest.
     assert seen["body"] == {"connector_id": "acme", "way": "token", "fields": {"api_key": "k1"}}
 
 
+def test_connect_takes_a_connector_s_name_for_its_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    posted: list[Any] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            assert request.url.path == "/api/connectors/notes"
+            return data_response({"id": "notes_0a1b2c3d", "display_name": "Notes"})
+        posted.append(json.loads(request.content))
+        return data_response({"connection_id": "c1"})
+
+    result = run_cli(monkeypatch, handler, ["connections", "connect", "notes", "--way", "token"])
+    assert result.exit_code == 0, result.output
+    assert posted == [{"connector_id": "notes_0a1b2c3d", "way": "token", "fields": {}}]
+
+
 def test_a_refused_connect_prints_the_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return error_response("you already have a connection of acme", 409)
 
-    result = run_cli(monkeypatch, handler, ["connections", "connect", "acme"])
+    result = run_cli(monkeypatch, handler, ["connections", "connect", "acme", "--way", "token"])
     assert result.exit_code != 0
     assert "you already have a connection of acme" in result.output
+
+
+def test_a_connect_that_names_no_way_is_a_usage_error_before_any_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict = {}
+    result = run_cli(monkeypatch, _capture(seen, {}), ["connections", "connect", "acme"])
+    assert result.exit_code == 2, result.output
+    assert "Missing option '--way'" in visible(result.output)
+    assert seen == {}
 
 
 def test_reconnect_sends_another_way_and_its_fields(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -55,7 +96,7 @@ def test_reconnect_sends_another_way_and_its_fields(monkeypatch: pytest.MonkeyPa
 @pytest.mark.parametrize(
     "argv",
     [
-        ["connections", "connect", "acme"],
+        ["connections", "connect", "acme", "--way", "token"],
         ["connections", "reconnect", "c1"],
         ["connections", "sub-services", "c1", "--enable", "mail"],
     ],
@@ -67,7 +108,9 @@ def test_a_given_return_url_is_sent(monkeypatch: pytest.MonkeyPatch, argv: list[
     assert seen["body"]["return_url"] == "/back"
 
 
-@pytest.mark.parametrize("argv", [["connections", "connect", "acme"], ["connections", "reconnect", "c1"]])
+@pytest.mark.parametrize(
+    "argv", [["connections", "connect", "acme", "--way", "token"], ["connections", "reconnect", "c1"]]
+)
 def test_for_ask_names_the_ask_in_the_flow_s_body_beside_the_return_url(
     monkeypatch: pytest.MonkeyPatch, argv: list[str]
 ) -> None:
@@ -81,9 +124,41 @@ def test_for_ask_names_the_ask_in_the_flow_s_body_beside_the_return_url(
 
 _FLOWS = pytest.mark.parametrize(
     "argv",
-    [["connections", "connect", "acme"], ["connections", "reconnect", "c1"]],
+    [
+        ["connections", "connect", "acme", "--way", "token"],
+        ["connections", "reconnect", "c1"],
+    ],
     ids=["connect", "reconnect"],
 )
+
+_SANDBOX_LINE = "This server is Alice's MCP server. It runs in your sandbox."
+
+
+@_FLOWS
+@pytest.mark.parametrize(
+    ("options", "answer", "sent"), [([], "y\n", True), ([], "n\n", False), (["--yes"], None, True)]
+)
+def test_a_connector_run_in_a_sandbox_is_told_of_and_asked_about_first(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str], options: list[str], answer: str | None, sent: bool
+) -> None:
+    seen: dict = {}
+    handler = _capture(seen, {"flow_id": "f1", "authorize_url": "https://x"}, _connector(connect=_SANDBOX_LINE))
+    result = run_cli(monkeypatch, handler, [*argv, *options], stdin=answer)
+    assert result.exit_code == (0 if sent else 1), result.output
+    assert result.stderr.startswith(f"{_SANDBOX_LINE}\n")
+    assert ("Connect Acme?" in result.stderr) == (not options)
+    assert ("body" in seen) == sent
+    assert result.stdout.strip() == ("https://x" if sent else "")
+
+
+def test_a_reconnect_of_a_connection_not_listed_is_the_server_s_to_refuse(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _read(request) or error_response("connection not found", 404)
+
+    result = run_cli(monkeypatch, handler, ["connections", "reconnect", "missing"])
+    assert result.exit_code == 1
+    assert "connection not found" in result.output
+
 
 _UNANSWERED = pytest.mark.parametrize(
     ("outcome", "line"),
@@ -101,14 +176,12 @@ _UNANSWERED = pytest.mark.parametrize(
 )
 
 
-@_FLOWS
-def test_a_way_given_is_sent_and_one_omitted_is_not(monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> None:
+def test_a_reconnect_that_names_no_way_sends_none(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict = {}
-    handler = _capture(seen, {"connection_id": "c1"})
-    assert run_cli(monkeypatch, handler, argv).exit_code == 0
+    assert (
+        run_cli(monkeypatch, _capture(seen, {"connection_id": "c1"}), ["connections", "reconnect", "c1"]).exit_code == 0
+    )
     assert "way" not in seen["body"]
-    assert run_cli(monkeypatch, handler, [*argv, "--way", "token"]).exit_code == 0
-    assert seen["body"]["way"] == "token"
 
 
 @_FLOWS
@@ -191,17 +264,48 @@ def test_an_unanswered_ask_prints_the_connection_then_its_line_on_stderr_and_exi
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request.method)
-        return data_response(answer)
+        return _read(request) or data_response(answer)
 
     given = [*argv, "--field", "api_key=k1", "--for-ask", "a1"]
     result = run_cli(monkeypatch, handler, given)
     assert (result.exit_code, result.stderr) == (1, f"{line}\n")
     ((name, text),) = outcome.items()
     assert [*result.stdout.splitlines()[-1].split(maxsplit=1)] == [name, text]
-    assert requests == ["POST"]
+    assert requests.count("POST") == 1
     as_json = run_cli(monkeypatch, handler, given, json_output=True)
     assert (as_json.exit_code, as_json.stderr) == (1, f"{line}\n")
     assert json.loads(as_json.stdout) == answer
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["connections", "connect", "acme", "--way", "token", "--for-ask", "a1"],
+        ["connections", "reconnect", "c1", "--for-ask", "a1"],
+        ["connections", "confirm-ask", "c1", "a1"],
+    ],
+    ids=["connect", "reconnect", "confirm-ask"],
+)
+def test_a_question_left_for_the_person_prints_its_text_and_the_command_that_says_yes(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str]
+) -> None:
+    answer = {"connection_id": "c1", "ask": "a1", "ask_confirm": "Give the session this account?"}
+    result = run_cli(monkeypatch, _capture({}, answer), argv)
+    assert (result.exit_code, result.stderr) == (
+        1,
+        "Give the session this account?\nrun tai connections confirm-ask c1 a1 to answer yes\n",
+    )
+    assert result.stdout.splitlines()[2].split() == ["connection_id", "c1"]
+
+
+def test_confirm_ask_sends_the_ask_and_prints_the_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict = {}
+    handler = _capture(seen, {"connection_id": "c1", "ask": "a1"})
+    result = run_cli(monkeypatch, handler, ["connections", "confirm-ask", "c1", "a1"])
+    assert (result.exit_code, result.stderr) == (0, "")
+    assert (seen["method"], seen["path"]) == ("POST", "/api/connections/c1/confirm-ask")
+    assert seen["body"] == {"ask": "a1"}
+    assert [line.split() for line in result.stdout.splitlines()[2:]] == [["connection_id", "c1"], ["ask", "a1"]]
 
 
 @_FLOWS
@@ -210,7 +314,7 @@ def test_an_unanswered_asks_text_keeps_its_line_breaks_and_tabs_on_stderr(
     monkeypatch: pytest.MonkeyPatch, argv: list[str], outcome: str
 ) -> None:
     answer = {"connection_id": "c1", outcome: "line one\n\tline two\x1b"}
-    result = run_cli(monkeypatch, lambda r: data_response(answer), [*argv, "--for-ask", "a1"])
+    result = run_cli(monkeypatch, _capture({}, answer), [*argv, "--for-ask", "a1"])
     assert result.exit_code == 1
     assert result.stderr.endswith(": line one\n\tline two.\n")
 
@@ -227,11 +331,43 @@ def test_sub_services_puts_the_enabled_set(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 @pytest.mark.parametrize(
+    ("options", "sent"),
+    [
+        ([], {}),
+        (["--set", "max_items=5", "--set", "label=north"], {"max_items": 5, "label": "north"}),
+        (["--settings", '{"group": {"names": []}, "max_items": 1}'], {"group": {"names": []}, "max_items": 1}),
+        (["--settings", '{"max_items": 1}', "--set", "max_items=5"], {"max_items": 5}),
+    ],
+    ids=["none", "pairs", "object", "a-pair-over-the-object"],
+)
+def test_settings_puts_what_is_given_as_the_whole(
+    monkeypatch: pytest.MonkeyPatch, options: list[str], sent: dict[str, Any]
+) -> None:
+    seen: dict = {}
+    handler = _capture(seen, {"connection_id": "c1", "settings": sent})
+    result = run_cli(monkeypatch, handler, ["--json", "connections", "settings", "c1", *options])
+    assert result.exit_code == 0, result.output
+    assert (seen["method"], seen["path"]) == ("PUT", "/api/connections/c1/settings")
+    assert seen["body"] == {"settings": sent}
+    assert json.loads(result.output) == {"connection_id": "c1", "settings": sent}
+
+
+def test_settings_are_read_from_a_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    source = tmp_path / "own.json"
+    source.write_text('{"group": {"max_items": 5}}')
+    seen: dict = {}
+    argv = ["connections", "settings", "c1", "--settings-file", str(source)]
+    result = run_cli(monkeypatch, _capture(seen, {"connection_id": "c1", "settings": {}}), argv)
+    assert result.exit_code == 0, result.output
+    assert seen["body"] == {"settings": {"group": {"max_items": 5}}}
+
+
+@pytest.mark.parametrize(
     ("argv", "method", "path", "body"),
     [
         (["connections", "get", "c1"], "GET", "/api/connections/c1", None),
         (["connections", "disconnect", "c1"], "DELETE", "/api/connections/c1", None),
-        (["connections", "share", "c1"], "POST", "/api/connections/c1/share", {"with": "*"}),
+        (["connections", "list-tools", "c1"], "POST", "/api/connections/c1/list-tools", None),
         (["connections", "unshare", "c1"], "POST", "/api/connections/c1/unshare", None),
         (["connections", "reencrypt-tokens"], "POST", "/api/connections/tokens/reencrypt", None),
     ],
@@ -254,40 +390,6 @@ def test_get_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "connection not found" in result.output
 
 
-def test_connectors_lists_each_connector_with_its_ways_in_one_cell(monkeypatch: pytest.MonkeyPatch) -> None:
-    ways = [
-        {"id": "signin", "label": "Sign in", "kind": "oauth", "fields": []},
-        {"id": "token", "label": "API key", "kind": "form", "fields": [{"name": "api_key", "secret": True}]},
-    ]
-    listing = {
-        "connectors": [
-            {
-                "id": "acme",
-                "item": "acme",
-                "display_name": "Acme",
-                "category": "email",
-                "cardinality": "one",
-                "ways": ways,
-                "sub_services": [],
-            }
-        ],
-        "categories": [{"id": "email", "display_name": "Email", "sort_order": 1}],
-    }
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/api/connections/connectors"
-        return data_response(listing)
-
-    result = run_cli(monkeypatch, handler, ["connections", "connectors"])
-    assert result.exit_code == 0, result.output
-    assert result.output.splitlines()[0].split() == ["id", "cardinality", "ways"]
-    assert table_cell(result.output, "id") == "acme"
-    assert table_cell(result.output, "cardinality") == "one"
-    assert json.loads(table_cell(result.output, "ways")) == ways
-    as_json = run_cli(monkeypatch, handler, ["connections", "connectors"], json_output=True)
-    assert json.loads(as_json.output) == listing
-
-
 def test_list_shows_each_connection_with_its_way_and_the_scopes_it_needs(monkeypatch: pytest.MonkeyPatch) -> None:
     listing = {
         "items": [
@@ -303,6 +405,7 @@ def test_list_shows_each_connection_with_its_way_and_the_scopes_it_needs(monkeyp
                 "state_text": "stated",
                 "vendor_revocation": None,
                 "scopes_wanted": ["files.read", "files.write"],
+                "unavailable": "connector acme is not yours or does not exist",
             },
             {"connection_id": "c2", "connector_id": "acme", "way": "token", "scopes_wanted": []},
         ],
@@ -325,6 +428,7 @@ def test_list_shows_each_connection_with_its_way_and_the_scopes_it_needs(monkeyp
         "visibility": "private",
         "owner": "alice",
         "vendor_revocation": "",
+        "unavailable": "connector acme is not yours or does not exist",
     }
     assert result.output.splitlines()[0].split() == list(shown)
     assert {column: table_cell(result.output, column) for column in shown} == shown
@@ -336,14 +440,15 @@ def test_list_shows_each_connection_with_its_way_and_the_scopes_it_needs(monkeyp
 @pytest.mark.parametrize(
     ("verb", "sentence"),
     [
-        ("connectors", "List the services that carry a connector."),
         ("list", "List your connections and the shared ones."),
         ("get", "Show a connection."),
         ("connect", "Connect a service: sign in to it, or give its form fields."),
         ("reconnect", "Reconnect a connection whose sign-in expired or was revoked, or re-make it another way."),
         ("disconnect", "Disconnect a connection."),
         ("sub-services", "Choose which of a service's sub-services a connection enables."),
-        ("share", "Make a connection the deployment's shared one."),
+        ("settings", "Set a connection's own settings; one not given uses the installation's value."),
+        ("confirm-ask", "Say yes to a session's question over a connection already made."),
+        ("list-tools", "List a connection's tools again, as its servers offer them now."),
         ("unshare", "Stop sharing a connection."),
         ("reencrypt-tokens", "Re-encrypt every stored token under the current key."),
     ],
@@ -352,3 +457,29 @@ def test_each_verb_s_help_opens_with_its_sentence(monkeypatch: pytest.MonkeyPatc
     result = run_cli(monkeypatch, _capture({}, {}), ["connections", verb, "--help"])
     assert result.exit_code == 0, result.output
     assert sentence in visible(result.output)
+
+
+def test_reencrypt_tokens_prints_every_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    counts = {
+        "scanned": 3,
+        "reencrypted": 2,
+        "skipped": 1,
+        "failed": 0,
+        "failed_connection_ids": [],
+        "clients_scanned": 2,
+        "clients_reencrypted": 2,
+        "clients_skipped": 0,
+        "clients_failed": 0,
+        "failed_client_row_ids": [],
+        "variables_scanned": 4,
+        "variables_reencrypted": 1,
+        "variables_skipped": 2,
+        "variables_failed": 1,
+        "failed_variable_names": ["API_TOKEN"],
+        "cas_retries": 0,
+    }
+    result = run_cli(monkeypatch, _capture({}, counts), ["connections", "reencrypt-tokens"])
+    assert result.exit_code == 0, result.output
+    for name in counts:
+        assert name in result.output
+    assert "API_TOKEN" in result.output

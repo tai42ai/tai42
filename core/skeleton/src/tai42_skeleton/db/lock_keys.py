@@ -5,7 +5,7 @@ every skeleton store binds the skeleton component's database, so each single-big
 here differs from every other one, the kit's migration-runner key included.
 ``PRESET_LOCK_NAMESPACE``, ``PERSON_LIMIT_LOCK_NAMESPACE``, ``OWNED_RECORD_LOCK_NAMESPACE``,
 ``AGENT_SESSIONS_LOCK_NAMESPACE`` and ``STATE_ATTACHMENTS_LOCK_NAMESPACE`` are each the int32 first
-half of a two-key lock (:func:`tai42_skeleton.db.locks.advisory_name_lock`), a key space PostgreSQL
+half of a two-key lock (:func:`tai42_skeleton.db.locks.advisory_names_lock`), a key space PostgreSQL
 keeps apart from the single-bigint one; they differ from each other, as the states component's
 database may be the skeleton's. A plugin declares its own keys.
 """
@@ -23,7 +23,10 @@ MARKETPLACE_LOCK_KEY: Final = 0x7461695F6D6B7470  # "tai_mktp"
 # last-admin-guarded principal mutation.
 FIRST_PRINCIPAL_LOCK_KEY: Final = 0x4143_5052494E43  # "ACPRINC"
 
-# The namespace every preset create claims its name in (``advisory_name_lock``).
+# The transaction lock serializing the tool-folder moves, each of which judges the tree the one before it left.
+TOOL_FOLDER_MOVE_LOCK_KEY: Final = 0x746C666C64726D76  # "tlfldrmv"
+
+# The namespace every preset write claims the names it binds under in (``advisory_names_lock``).
 PRESET_LOCK_NAMESPACE: Final = 0x70736574  # "pset"
 
 # The namespace a person's counted-limit seams lock the person in (``advisory_name_lock``).
@@ -48,4 +51,5 @@ __all__ = [
     "PERSON_LIMIT_LOCK_NAMESPACE",
     "PRESET_LOCK_NAMESPACE",
     "STATE_ATTACHMENTS_LOCK_NAMESPACE",
+    "TOOL_FOLDER_MOVE_LOCK_KEY",
 ]

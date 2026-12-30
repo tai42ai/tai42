@@ -42,7 +42,17 @@ _SIBLING_PATH = "/api/door-sibling/inbound"
 
 _FLIP_LEAF = "door_public_flip_plugin.routes"
 
-_CORE_BUILD_CACHED = {"system", "schedule", "continuation", "hook", "mcp", "sub-mcp", "api:storage", "api:tools"}
+_CORE_BUILD_CACHED = {
+    "system",
+    "schedule",
+    "continuation",
+    "hook",
+    "code",
+    "mcp",
+    "sub-mcp",
+    "api:storage",
+    "api:tools",
+}
 
 
 def _forget_fixture_packages() -> None:

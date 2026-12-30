@@ -20,13 +20,11 @@ def test_grammar_parses_bare_and_defaulted_refs():
     assert ENV_REF.findall("${A}-${B:x}") == [("A", ""), ("B", ":x")]
 
 
-def test_empty_default_matches_no_arm_and_yields_no_ref():
-    # The grammar's default arm ``(:[^}]+)?`` requires >=1 char after the colon,
-    # so ``${VAR:}`` matches NEITHER the bare nor the defaulted arm and produces
-    # no ref. This pins the current (accidental) semantics; it is not a claim the
-    # grammar should special-case an empty default.
-    assert ENV_REF.findall("${VAR:}") == []
-    assert scan_env_marker_refs({"a": "!ENV ${VAR:}"}) == []
+def test_an_empty_default_is_a_default():
+    assert ENV_REF.findall("${VAR:}") == [("VAR", ":")]
+    ref = EnvMarkerRef(var="VAR", default="", pointer="/a")
+    assert scan_env_marker_refs({"a": "!ENV ${VAR:}"}) == [ref]
+    assert ref.required is False
 
 
 def test_scalar_leaves_walks_nested_dict_and_list():
@@ -99,7 +97,11 @@ def test_marker_prefix_is_owned_here_and_shared_by_the_yaml_loader() -> None:
 
 @pytest.mark.parametrize(
     ("var", "default", "marker"),
-    [("TOKEN", None, "!ENV ${TOKEN}"), ("REGION", "eu-1", "!ENV ${REGION:eu-1}")],
+    [
+        ("TOKEN", None, "!ENV ${TOKEN}"),
+        ("REGION", "eu-1", "!ENV ${REGION:eu-1}"),
+        ("REGION", "", "!ENV ${REGION:}"),
+    ],
 )
 def test_format_and_parse_round_trip(var: str, default: str | None, marker: str) -> None:
     from tai42_kit.utils.data.env_markers import EnvRef, format_env_marker, parse_env_marker
@@ -110,8 +112,8 @@ def test_format_and_parse_round_trip(var: str, default: str | None, marker: str)
 
 @pytest.mark.parametrize(
     ("var", "default"),
-    [("X", ""), ("X", "a}b"), ("A:B", None), ("A{B", None), ("", None)],
-    ids=["empty-default", "brace-in-default", "colon-in-name", "brace-in-name", "empty-name"],
+    [("X", "a}b"), ("A:B", None), ("A{B", None), ("", None)],
+    ids=["brace-in-default", "colon-in-name", "brace-in-name", "empty-name"],
 )
 def test_format_refuses_a_marker_the_grammar_cannot_read_back(var: str, default: str | None) -> None:
     from tai42_kit.utils.data.env_markers import format_env_marker

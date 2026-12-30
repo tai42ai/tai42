@@ -1,10 +1,11 @@
 """Telegram channel settings.
 
-Two groups read the ``CHANNEL_TELEGRAM_`` prefix: :class:`TelegramSettings` (bot
-credential, recipient allowlist + default, webhook secret, HTTP budget, option-tap and
-dedupe windows) and :class:`TelegramCorrelationSettings` (the correlation store's Redis
-connection). Both are exposed through ``@settings_cache`` accessors (dropped on a
-soft restart). Credentials are ``SecretStr`` (masked in repr/logs/model_dump);
+Two groups read the ``CHANNEL_TELEGRAM_`` prefix: :class:`TelegramSettings` (the
+deployment's webhook secret and manager bot, the default connection, recipient allowlist +
+default, HTTP budget, option-tap and dedupe windows) and
+:class:`TelegramCorrelationSettings` (the plugin store's Redis connection). Both are exposed
+through ``@settings_cache`` accessors (dropped on a soft restart). A bot's own token is never
+a setting: it is its connection's. Secrets are ``SecretStr`` (masked in repr/logs/model_dump);
 fields default ``None`` so importing never demands config, and the kit's
 ``require``/``require_secret`` raise loudly at use, naming the missing env var.
 """
@@ -16,17 +17,29 @@ from typing import Annotated
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import NoDecode, SettingsConfigDict
+from tai42_contract.channels import ChannelAddressError
 from tai42_kit.clients import RedisConnectionSettings
-from tai42_kit.settings import TaiBaseSettings, settings_cache
+from tai42_kit.settings import NotConfiguredError, TaiBaseSettings, require, settings_cache
 
 
 class TelegramSettings(TaiBaseSettings):
-    """``CHANNEL_TELEGRAM_*`` settings: bot credential, recipient allowlist, webhook secret, and HTTP budget."""
+    """``CHANNEL_TELEGRAM_*`` settings: what describes the deployment, never one bot."""
 
     model_config = SettingsConfigDict(env_prefix="CHANNEL_TELEGRAM_")
 
-    bot_token: SecretStr | None = Field(
-        default=None, description="Telegram bot token from BotFather, used to call the Bot API."
+    manager_bot_token: SecretStr | None = Field(
+        default=None,
+        description=(
+            "Token of the deployment's manager bot, through which a person creates a bot of their own while "
+            "connecting. Unset, a bot is connected by its token alone."
+        ),
+    )
+    default_connection: str | None = Field(
+        default=None,
+        description=(
+            "Id of the connection whose bot sends a message that belongs to no conversation, as "
+            "`tai connections list` prints it."
+        ),
     )
     allowed_recipients: Annotated[list[str], NoDecode] = Field(
         default_factory=list,
@@ -60,6 +73,7 @@ class TelegramSettings(TaiBaseSettings):
             "Seconds the options of a notification stay tappable; a question with options uses its own answer deadline "
             "instead."
         ),
+        json_schema_extra={"own_of": "channel connection"},
     )
     dedupe_ttl: int = Field(
         default=172_800,
@@ -114,12 +128,9 @@ def telegram_correlation_settings() -> TelegramCorrelationSettings:
     return TelegramCorrelationSettings()
 
 
-def bot_numeric_id(token: str) -> str:
-    """The bot's numeric id — the token's ``<digits>:<secret>`` prefix.
-
-    A token with no ``:`` or a non-numeric prefix is malformed and raises loudly.
-    """
-    prefix, sep, _ = token.partition(":")
-    if not sep or not prefix.isdigit():
-        raise ValueError("CHANNEL_TELEGRAM_BOT_TOKEN is malformed; expected '<numeric bot id>:<secret>'")
-    return prefix
+def require_address_setting(value: str | None, env_name: str) -> str:
+    """The value a send needs to know where it goes; unset raises :class:`ChannelAddressError` naming the setting."""
+    try:
+        return require(value, "the telegram channel", env_name)
+    except NotConfiguredError as exc:
+        raise ChannelAddressError(str(exc)) from exc

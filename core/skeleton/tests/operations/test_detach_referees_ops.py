@@ -67,14 +67,14 @@ def _patch_detach(monkeypatch, attached: set[tuple[str, str]] | None = None) -> 
     pairs = {("status", "t1")} if attached is None else attached
     detached: list[tuple[str, str]] = []
 
-    async def list_attachments(state=None, *, template=None):
+    async def served_attachments(state, *, template=None):
         return [{"state": state, "template": template}] if (state, template) in pairs else []
 
     async def detach(state, template, *, migration, origin):
         detached.append((state, template))
         return StateDetached(version=3)
 
-    monkeypatch.setattr(instance.app._states_facet, "list_attachments", list_attachments)
+    monkeypatch.setattr(instance.app._states_facet, "served_attachments", served_attachments)
     monkeypatch.setattr(instance.app._states_facet, "detach", detach)
     return detached
 

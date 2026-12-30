@@ -12,7 +12,7 @@ from typing import Final
 
 from cachetools import LRUCache
 
-from tai42_kit.utils.data.jq_errors import JqLibraryError
+from tai42_kit.utils.data.jq_errors import JqCompileError
 from tai42_kit.utils.data.jq_library import JqLibrary, current_library, pinned
 from tai42_kit.utils.data.jq_reads import ReadSet
 from tai42_kit.utils.data.jq_reads.program import parse_with_defs
@@ -72,7 +72,7 @@ def _read(library: JqLibrary, text: str, fields: Sequence[str] | None) -> ReadSe
         return ReadSet.whole(f"calls {named}, which no library or template defines", fields=fields)
     try:
         composition = library.compose(text, "")
-    except JqLibraryError as exc:
+    except JqCompileError as exc:
         return ReadSet.whole(str(exc), fields=fields)
     return parse_with_defs(text, [definition.read for definition in composition.defs]).analyse(fields)
 

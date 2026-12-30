@@ -18,6 +18,7 @@ from tai42_contract.channels import ChannelDeliveryError
 from tai42_contract.conversations import InboundRejectionReason
 
 from tai42_channel_whatsapp.client import mark_read
+from tai42_channel_whatsapp.connection import SendingNumber
 from tai42_channel_whatsapp.correlation import claim_delivery, mark_known_contact, mark_reply_window, settle_delivery
 from tai42_channel_whatsapp.inbound.params import MessageContext, message_context
 from tai42_channel_whatsapp.inbound.rejection import notify_rejected
@@ -47,9 +48,9 @@ _NON_CONTENT_NOTICE_TYPES = frozenset({"system", "request_welcome"})
 # type") — the one error notice that names participant content the channel cannot receive.
 _UNSUPPORTED_MESSAGE_TYPE_CODE = 131051
 
-_MessageHandler = Callable[[dict[str, Any], str, str, str, MessageContext], Awaitable[None]]
+_MessageHandler = Callable[[dict[str, Any], SendingNumber, str, str, MessageContext], Awaitable[None]]
 
-# message type → handler with the uniform ``(message, phone_number_id, wa_id, wamid, context)``
+# message type → handler with the uniform ``(message, number, wa_id, wamid, context)``
 # signature. Each media type binds its ``message_type`` onto the shared media handler.
 _HANDLERS: dict[str, _MessageHandler] = {
     "text": handle_text,
@@ -114,7 +115,7 @@ async def _advance_reply_window(
         await mark_reply_window(phone_number_id, wa_id, sent_at)
 
 
-async def handle_message(message: dict[str, Any], value: dict[str, Any]) -> None:
+async def handle_message(message: dict[str, Any], number: SendingNumber) -> None:
     """Resolve one inbound message's pending question, or route it to the bridge, once per ``wamid``.
 
     A message lacking a string id is odd and skipped (logged). A ``wamid`` already handled is
@@ -129,23 +130,22 @@ async def handle_message(message: dict[str, Any], value: dict[str, Any]) -> None
     if claim is None:
         return
     async with settle_delivery(claim):
-        await _handle_claimed_message(message, value, wamid)
+        await _handle_claimed_message(message, number, wamid)
 
 
-async def _handle_claimed_message(message: dict[str, Any], value: dict[str, Any], wamid: str) -> None:
+async def _handle_claimed_message(message: dict[str, Any], number: SendingNumber, wamid: str) -> None:
     """Mark the contact, the reply window and the read receipt, then dispatch the message by its type."""
-    metadata = value.get("metadata")
-    phone_number_id = metadata.get("phone_number_id", "") if isinstance(metadata, dict) else ""
-    wa_id = message.get("from", "")
+    # A person who withholds their number is named by the vendor's id alone.
+    wa_id = message.get("from") or message.get("from_user_id") or ""
 
     message_type: Any = message.get("type")
 
     # Record the known-contact marker and advance the reply window for EVERY authenticated
     # inbound BEFORE the message-type drop: a participant who sent only a photo still opened
     # Meta's window.
-    if phone_number_id and wa_id:
-        await mark_known_contact(phone_number_id, wa_id)
-        await _advance_reply_window(message, message_type, phone_number_id, wa_id, wamid)
+    if wa_id:
+        await mark_known_contact(number, wa_id)
+        await _advance_reply_window(message, message_type, number.phone_number_id, wa_id, wamid)
 
     # Mark the inbound read the moment it lands — the read receipt for every inbound,
     # sent BEFORE the type branches so it covers text, interactive, media, and
@@ -153,11 +153,10 @@ async def _handle_claimed_message(message: dict[str, Any], value: dict[str, Any]
     # while a reply is owed) is owned by the skeleton's refresh loop, not this receipt. A delivery
     # failure is logged, never raised: an error here would 5xx the batch and make Meta
     # redeliver it.
-    if phone_number_id:
-        try:
-            await mark_read(phone_number_id, wamid)
-        except ChannelDeliveryError as exc:
-            logger.warning("whatsapp read receipt for %s failed: %s", wamid, exc)
+    try:
+        await mark_read(number, wamid)
+    except ChannelDeliveryError as exc:
+        logger.warning("whatsapp read receipt for %s failed: %s", wamid, exc)
 
     # Referral (ctwa/QR entry) and the quoted message are message-level and ride on
     # WHATEVER turn or answer this message becomes, regardless of its type. Extract once, thread down.
@@ -165,7 +164,7 @@ async def _handle_claimed_message(message: dict[str, Any], value: dict[str, Any]
 
     handler = _HANDLERS.get(message_type)
     if handler is not None:
-        await handler(message, phone_number_id, wa_id, wamid, context)
+        await handler(message, number, wa_id, wamid, context)
     elif message.get("errors"):
         # A Meta inbound error notice: always surfaced loudly for the operator, never bridged.
         # An unsupported-message-type notice (``code == 131051``) names participant content the
@@ -177,7 +176,7 @@ async def _handle_claimed_message(message: dict[str, Any], value: dict[str, Any]
         unsupported, title = _notice_names_unsupported_type(errors)
         if unsupported:
             await notify_rejected(
-                phone_number_id,
+                number.phone_number_id,
                 wa_id,
                 wamid,
                 kind=title or str(message_type),
@@ -191,5 +190,9 @@ async def _handle_claimed_message(message: dict[str, Any], value: dict[str, Any]
         logger.info("unhandled whatsapp message type %r for %s; not bridged", message_type, wamid)
         if message_type not in _NON_CONTENT_NOTICE_TYPES:
             await notify_rejected(
-                phone_number_id, wa_id, wamid, kind=str(message_type), reason=InboundRejectionReason.UNSUPPORTED_TYPE
+                number.phone_number_id,
+                wa_id,
+                wamid,
+                kind=str(message_type),
+                reason=InboundRejectionReason.UNSUPPORTED_TYPE,
             )

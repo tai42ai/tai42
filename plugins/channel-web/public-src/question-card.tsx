@@ -106,6 +106,8 @@ function resolveBadges(status: StatusWording | null | undefined): BadgeWords {
 }
 
 export interface QuestionCardProps {
+  /** The chat's name, which a form's reaction is posted under. */
+  readonly identity: string;
   readonly question: QuestionItem;
   /** How the question ended, from a `chat.answered` or `chat.settled` frame; null while
    * it has not. */
@@ -235,6 +237,7 @@ function QuestionCountdown({
 }
 
 export function QuestionCard({
+  identity,
   question,
   settled,
   onAnswer,
@@ -301,6 +304,7 @@ export function QuestionCard({
         {question.media !== null ? <MediaItems media={question.media} /> : null}
         {live ? (
           <QuestionControls
+            identity={identity}
             question={question}
             draft={draft}
             onDraft={setDraft}

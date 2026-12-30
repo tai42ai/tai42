@@ -27,6 +27,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 from tai42_contract.app.responses import OpaqueJson
 from tai42_contract.errors import UnavailableError
+from tai42_contract.secrets import SecretText
 from tai42_kit.db import component_store_configured
 
 from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
@@ -60,7 +61,6 @@ from tai42_skeleton.operations import (
 from tai42_skeleton.operations._broadcast import apply_response, roll_outcome_body
 from tai42_skeleton.operations._marketplace_errors import to_operation_error
 from tai42_skeleton.operations.errors import translate_orphan_env_write
-from tai42_skeleton.operations.marketplace_address import address_install_spec, refuse_a_mixed_install
 from tai42_skeleton.operations.response_models.marketplace import (
     AdvisorySnapshot,
     InstalledInventory,
@@ -79,35 +79,23 @@ _NOT_CONFIGURED_NOUN = "marketplace install store"
 
 
 class MarketplaceInstall(BaseModel):
-    """Install a marketplace plugin by ``ref``, or an MCP server from its ``address`` — exactly one of the two.
+    """Install a marketplace plugin by ``ref``.
 
-    By ref: ``version`` pins a version; ``env`` carries env values for any plugin: the settings it
+    ``version`` pins a version; ``env`` carries env values for any plugin: the settings it
     reads, or an item's ``!ENV`` markers. They are written to the env store in the same
     transaction that writes the provides entry (never deferred), and ``secret_keys`` marks the
     given keys secret (appended to ``TAI_ENV_SECRET_KEYS``).
     ``route_mounts`` remaps a route-carrying item's declared base (``{item_name: base}``);
     ``accept_public_routes`` acknowledges that the install's public routes answer WITHOUT
     authentication (required when any public route is declared).
-
-    From an address: an ``mcp-server`` item with its connector is created — ``name`` its name and
-    its connector's id (else one suggested from the host), ``display_name`` and ``description`` the
-    item's, ``icon_url`` its icon, ``category`` the listing's, ``scopes`` the scopes its sign-in
-    requests. A field of one form beside the other is refused.
     """
 
-    ref: str | None = None
+    ref: str
     version: str | None = None
     env: dict[str, str] | None = None
     secret_keys: list[str] | None = None
     route_mounts: dict[str, str] | None = None
     accept_public_routes: bool = False
-    address: str | None = None
-    name: str | None = None
-    display_name: str | None = None
-    description: str | None = None
-    icon_url: str | None = None
-    category: str | None = None
-    scopes: list[str] | None = None
 
 
 class MarketplaceUninstall(BaseModel):
@@ -135,22 +123,14 @@ class MarketplaceUpdate(BaseModel):
 
 
 class MarketplaceInstallPreview(BaseModel):
-    """Preview an install/update by ``ref``, or an install from an ``address``, WITHOUT changing state.
+    """Preview an install/update by ``ref`` WITHOUT changing state.
 
-    The same body and refusals as the install: a ref's target spec resolved and its routes
-    reported with any ``route_mounts`` base overrides applied.
+    The target spec is resolved and its routes reported with any ``route_mounts`` base overrides applied.
     """
 
-    ref: str | None = None
+    ref: str
     version: str | None = None
     route_mounts: dict[str, str] | None = None
-    address: str | None = None
-    name: str | None = None
-    display_name: str | None = None
-    description: str | None = None
-    icon_url: str | None = None
-    category: str | None = None
-    scopes: list[str] | None = None
 
 
 class MarketplaceSearchQuery(BaseModel):
@@ -316,9 +296,7 @@ async def marketplace_installed() -> dict[str, Any]:
     upstream listing vanished or was suspended — is row STATE, not a route
     failure: that row answers ``latest: null``, ``update_available: false``,
     ``missing_upstream: true``, so one dead listing never fails the whole
-    inventory. A row installed from an MCP server's address has no listing to ask: it is
-    listed under its name with ``latest: null``, ``update_available: false``,
-    ``missing_upstream: false``. A transport/garbled-upstream failure still surfaces as a 502,
+    inventory. A transport/garbled-upstream failure still surfaces as a 502,
     and a garbled LOCAL row (a stored spec that no longer validates, a malformed
     stored ref, an unparsable stored version) as a 500 naming the row — serving
     rows without their update picture would be a silent degrade of the spec'd
@@ -351,14 +329,13 @@ async def marketplace_installed() -> dict[str, Any]:
             raise to_operation_error(exc) from exc
         missing_upstream = False
         targets: UpdateTargets | None = None
-        if listing is not None:
-            try:
-                versions = await registry.versions(*listing)
-                targets = update_targets(versions, installed_version=record.version, contract_version=contract)
-            except ListingNotFoundError:
-                missing_upstream = True
-            except MarketplaceError as exc:
-                raise to_operation_error(exc) from exc
+        try:
+            versions = await registry.versions(*listing)
+            targets = update_targets(versions, installed_version=record.version, contract_version=contract)
+        except ListingNotFoundError:
+            missing_upstream = True
+        except MarketplaceError as exc:
+            raise to_operation_error(exc) from exc
         if spec.package is not None:
             compat = declared_compat(spec.package, spec.contract)
         else:
@@ -440,74 +417,29 @@ def render_receipt(receipt: dict[str, Any]) -> dict[str, Any]:
     response_model=InstallResult,
 )
 async def marketplace_install(
-    ref: str | None = None,
+    ref: str,
     version: str | None = None,
-    env: dict[str, str] | None = None,
+    env: dict[str, SecretText] | None = None,
     secret_keys: list[str] | None = None,
     route_mounts: dict[str, str] | None = None,
     accept_public_routes: bool = False,
-    address: str | None = None,
-    name: str | None = None,
-    display_name: str | None = None,
-    description: str | None = None,
-    icon_url: str | None = None,
-    category: str | None = None,
-    scopes: list[str] | None = None,
 ) -> Any:
-    """Resolve, pip install, patch the manifest, reload, and record attribution — or install from an address.
+    """Resolve, pip install, patch the manifest, reload, and record attribution.
 
-    By ref: nothing is pip-installed for a descriptor-only plugin; aborts and unwinds on any
+    Nothing is pip-installed for a descriptor-only plugin; aborts and unwinds on any
     failure (see :meth:`Installer.install`). ``env`` / ``secret_keys`` are stored for any
     plugin in the same transaction that writes its manifest entry. ``route_mounts`` remaps
     declared route bases; ``accept_public_routes`` acknowledges public routes. The result's
     ``routes`` lists every route the install mounted.
     An install-time env change carrying a recycle-class key rolls a worker recycle (the receipt's
     ``reload.recycle``); when it converged and this worker needs its own restart, it recycles
-    itself after replying. From an address: the item created (see
-    :meth:`Installer.install_address`), recorded under its name.
+    itself after replying.
     """
-    refuse_a_mixed_install(
-        ref=ref,
-        address=address,
-        given={
-            "version": version,
-            "env": env,
-            "secret_keys": secret_keys,
-            "route_mounts": route_mounts,
-            "accept_public_routes": accept_public_routes,
-            "name": name,
-            "display_name": display_name,
-            "description": description,
-            "icon_url": icon_url,
-            "category": category,
-            "scopes": scopes,
-        },
-    )
     # OFF gate — BEFORE the fleet PG advisory lock: with no attribution store the
     # install cannot record, so it refuses with a named, machine-readable reason.
     if not component_store_configured(SKELETON_COMPONENT):
         raise NotSupportedError(not_configured_message(_NOT_CONFIGURED_NOUN), extra={"code": _NOT_CONFIGURED_CODE})
-    if address is not None:
-        item_name, spec = await address_install_spec(
-            address,
-            name=name,
-            display_name=display_name,
-            description=description,
-            icon_url=icon_url,
-            category=category,
-            scopes=scopes,
-        )
-        with translate_orphan_env_write():
-            try:
-                receipt = await Installer().install_address(item_name, spec)
-            except MarketplaceError as exc:
-                raise to_operation_error(exc) from exc
-        return render_receipt(receipt)
-    assert ref is not None  # noqa: S101 refuse_a_mixed_install leaves exactly one form
-    # ``translate_orphan_env_write`` maps a combined env+manifest partial failure (an env
-    # write landed while the manifest persist exhausted retries) to a loud 500, so an
-    # install or update never 500s untyped at the boundary.
-    with translate_orphan_env_write():
+    with translate_orphan_env_write(taken_back=True):
         try:
             receipt = await Installer().install(
                 ref,
@@ -530,56 +462,22 @@ async def marketplace_install(
     response_model=InstallPreview,
 )
 async def marketplace_install_preview(
-    ref: str | None = None,
+    ref: str,
     version: str | None = None,
     route_mounts: dict[str, str] | None = None,
-    address: str | None = None,
-    name: str | None = None,
-    display_name: str | None = None,
-    description: str | None = None,
-    icon_url: str | None = None,
-    category: str | None = None,
-    scopes: list[str] | None = None,
 ) -> dict[str, Any]:
     """Resolve a candidate install/update and report its routes WITHOUT changing any state.
 
     The resolved routes per item with ``route_mounts`` overrides applied, the
     collisions against the live registry (excluding the plugin's own routes on an
     update preview), the public routes requiring acceptance, and the ``new`` public
-    rows an update has not already approved (see :meth:`Installer.preview`). An install
-    from an address takes the install's body and refusals (:meth:`Installer.preview_address`).
+    rows an update has not already approved (see :meth:`Installer.preview`).
     """
-    refuse_a_mixed_install(
-        ref=ref,
-        address=address,
-        given={
-            "version": version,
-            "route_mounts": route_mounts,
-            "name": name,
-            "display_name": display_name,
-            "description": description,
-            "icon_url": icon_url,
-            "category": category,
-            "scopes": scopes,
-        },
-    )
     # OFF gate: preview is the install's dry-run; with no attribution store an install
     # cannot proceed, so the preview refuses with the same named reason.
     if not component_store_configured(SKELETON_COMPONENT):
         raise NotSupportedError(not_configured_message(_NOT_CONFIGURED_NOUN), extra={"code": _NOT_CONFIGURED_CODE})
     try:
-        if address is not None:
-            item_name, spec = await address_install_spec(
-                address,
-                name=name,
-                display_name=display_name,
-                description=description,
-                icon_url=icon_url,
-                category=category,
-                scopes=scopes,
-            )
-            return await Installer().preview_address(item_name, spec)
-        assert ref is not None  # noqa: S101 refuse_a_mixed_install leaves exactly one form
         return await Installer().preview(ref, version, route_mounts=route_mounts)
     except MarketplaceError as exc:
         raise to_operation_error(exc) from exc
@@ -599,9 +497,8 @@ async def marketplace_install_preview(
 async def marketplace_uninstall(ref: str) -> Any:
     """Swap in the plugin environment without the plugin, unpatch the manifest and reload, then drop its record.
 
-    Convergent and registry-free (see :meth:`Installer.uninstall`). Refused with a 409 while a connection of a
-    connector the plugin ships is in use, and with the store's 409 naming the holders while a record names a file
-    of one of its skill items.
+    Convergent and registry-free (see :meth:`Installer.uninstall`). Refused with the store's 409
+    naming the holders while a record names a file of one of its skill items.
     """
     # OFF gate — BEFORE the fleet PG advisory lock: with no attribution store there
     # is nothing recorded to uninstall, so it refuses with a named reason.
@@ -636,7 +533,7 @@ async def marketplace_uninstall(ref: str) -> Any:
 async def marketplace_update(
     ref: str,
     version: str | None = None,
-    env: dict[str, str] | None = None,
+    env: dict[str, SecretText] | None = None,
     secret_keys: list[str] | None = None,
     route_mounts: dict[str, str] | None = None,
     accept_public_routes: bool = False,
@@ -656,7 +553,7 @@ async def marketplace_update(
     # update cannot upsert, so it refuses with a named reason.
     if not component_store_configured(SKELETON_COMPONENT):
         raise NotSupportedError(not_configured_message(_NOT_CONFIGURED_NOUN), extra={"code": _NOT_CONFIGURED_CODE})
-    with translate_orphan_env_write():
+    with translate_orphan_env_write(taken_back=True):
         try:
             receipt = await Installer().update(
                 ref,

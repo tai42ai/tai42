@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import secrets
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping
 from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
@@ -27,11 +27,13 @@ from tai42_contract.ownership import OwnershipAct, RecordDisabledError
 from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_contract.template import TemplatedText, TemplateRenderError
 from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
-from tai42_kit.interactions import evaluate_door_contract, parked_entries_for_jq
+from tai42_kit.interactions import door_contract_view, evaluate_door_contract, parked_entries_for_jq
 from tai42_kit.template.stored_names import reads_stored_text
 from tai42_kit.utils.data import run_jq_first
 from tai42_kit.utils.data.jq_errors import JqProgramError
+from tai42_kit.utils.data.jq_library import bound_view
 from tai42_kit.utils.data.jq_util import compile_check
+from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.authz.execution import IdentityBindError, bind_execution_identity
 from tai42_skeleton.hooks.runs.models import (
@@ -52,7 +54,6 @@ from tai42_skeleton.hooks.session_fire import fire_hook_input
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.monitoring import get_monitoring
 from tai42_skeleton.ownership import check_act
-from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.storage.references import assert_templates_recorded, assert_templates_usable
 from tai42_skeleton.template.stored_refs import hook_template_refs
@@ -112,16 +113,19 @@ class BaseHooksManager(ABC):
     async def validate_jq_fields(params: HookParams) -> None:
         """Reject an inline expression that does not render or that the jq compile check refuses, as its fire does.
 
-        A broken condition or door-contract expression would otherwise surface only as a hook
-        that never fires (indistinguishable from a false condition). The fire renders each
-        expression as a template, then runs the program; so does this check, as the writer, for
-        each text that loads no stored file. A text loading one is not rendered here: one naming it
-        by id or by a literal name is checked by the entry against its records; one computing the
-        name is checked at each fire, where every such text renders and compiles. The four
-        door-contract expressions read the run's parked interactions as ``$parked``, so they are
-        compiled with that variable declared.
+        A broken expression would otherwise surface only as a hook that never fires
+        (indistinguishable from a false condition). The fire renders each expression as a
+        template, then runs the program in the hook owner's view of the jq library; so does this
+        check, rendering as the writer, for each text that loads no stored file. A text loading
+        one is not rendered here: one naming it by id or by a literal name is checked by the entry
+        against its records; one computing the name is checked at each fire, where every such text
+        renders and compiles. The four door-contract expressions read the run's parked
+        interactions as ``$parked``, so they are compiled with that variable declared.
         """
-        fields: list[tuple[str, TemplatedText | None, tuple[str, ...]]] = [("condition", params.condition, ())]
+        fields: list[tuple[str, TemplatedText | None, tuple[str, ...]]] = [
+            ("condition", params.condition, ()),
+            ("subject.key_expr", params.subject.key_expr if params.subject is not None else None, ()),
+        ]
         fields += [
             (field, getattr(params, field), (PARKED_VARIABLE,))
             for field in ("start_expr", "cancel_expr", "resume_expr", "extras_expr")
@@ -134,7 +138,8 @@ class BaseHooksManager(ABC):
             except TemplateRenderError as exc:
                 raise ValueError(f"hook {params.name!r}: {field} {exc}") from exc
             try:
-                await compile_check(program, variables=variables)
+                async with bound_view(params.owner):
+                    await compile_check(program, variables=variables)
             except JqProgramError as exc:
                 raise ValueError(f"hook {params.name!r}: {field} is refused: {exc}") from exc
 
@@ -153,7 +158,8 @@ class BaseHooksManager(ABC):
                 return True
 
             try:
-                result = await run_jq_first(raw_condition, payload)
+                async with bound_view(hook.owner):
+                    result = await run_jq_first(raw_condition, payload)
             except Exception as e:
                 # A genuine jq EVALUATION error at fire time must surface loudly
                 # (the registration-time validator's docstring promises this), not
@@ -186,11 +192,18 @@ class BaseHooksManager(ABC):
         ``idempotency_key`` reaches the started tool as its ``TOOL_EXTRA_IDEMPOTENCY_KEY`` extra. A
         session or agent target's fire is one input of a session under that key as its id
         (:func:`~tai42_skeleton.hooks.session_fire.fire_hook_input`), so an attempt made again delivers
-        the input the first delivered; ``tool_kwargs_override`` shapes a tool's run alone.
+        the input the first delivered; ``tool_kwargs_override`` shapes a tool's run alone. The fire's
+        span holds both kwargs with each value the target tool's schema marks a secret wrapped.
         """
         # Imported at call time: the operation module runs a module-level app-lifecycle
         # decorator, so a top-level import would force it to load before the app is bound.
+        from tai42_skeleton.app import instance
         from tai42_skeleton.operations.tool_runs import run_recorded
+
+        async def recorded(tool_kwargs: dict[str, Any] | None) -> dict[str, Any] | None:
+            if not tool_kwargs or hook.target_kind != "tool":
+                return tool_kwargs
+            return await instance.app._tool_binding.recorded_arguments(hook.target_name, tool_kwargs)
 
         writer = get_monitoring().writer
         with writer.start_span(name="hook_run_tool", kind=SpanKind.CHAIN):
@@ -198,8 +211,8 @@ class BaseHooksManager(ABC):
                 metadata={
                     "target_kind": hook.target_kind,
                     "target_name": hook.target_name,
-                    "tool_kwargs": hook.tool_kwargs,
-                    "tool_kwargs_override": tool_kwargs_override,
+                    "tool_kwargs": await recorded(hook.tool_kwargs),
+                    "tool_kwargs_override": await recorded(tool_kwargs_override),
                 }
             )
             async with hook_fire_scope(hook, door):
@@ -215,7 +228,8 @@ class BaseHooksManager(ABC):
                     # evaluator, so the cancel/resume/start/extras it yields are a function of the
                     # event payload and that injected list.
                     parked = await tai42_app.interactions.list_parked_for(hook_context)
-                    outcome = await evaluate_door_contract(hook, payload, parked_entries_for_jq(parked))
+                    async with door_contract_view(hook, hook.owner):
+                        outcome = await evaluate_door_contract(hook, payload, parked_entries_for_jq(parked))
                     tool_input = _hook_tool_input(hook, outcome, tool_kwargs_override)
                     start_spec = (
                         None
@@ -249,6 +263,7 @@ class BaseHooksManager(ABC):
                             ),
                             extras=outcome.extras,
                             state_binding=hook.state_binding,
+                            binding_owner=hook.owner,
                             receives_outcome=False,
                             on_act=_on_act,
                         )
@@ -291,7 +306,9 @@ class BaseHooksManager(ABC):
             return await self._store_hook(params)
         from tai42_skeleton.tools.programs_attach_guard import hook_holder
 
-        async with binding_region(instance.app, params.state_binding, holder=hook_holder(params.name)):
+        async with binding_region(
+            instance.app, params.state_binding, holder=hook_holder(params.name), owner=params.owner
+        ):
             return await self._store_hook(params)
 
     @abstractmethod
@@ -440,18 +457,28 @@ class BaseHooksManager(ABC):
 
     @abstractmethod
     async def list_hook_runs(
-        self, status: HookRunsSection | None, limit: int, after: HookRunsCursor | None
+        self,
+        status: HookRunsSection | None,
+        limit: int,
+        after: HookRunsCursor | None,
+        *,
+        hidden: Collection[tuple[str, str]] = (),
     ) -> HookRunsPage:
         """One page of hook runs after ``after``, ordered as :class:`HookRunsPage` states.
 
         ``outstanding`` lists the pending and running runs, ``failed`` the failed ones and ``None``
-        every run.
+        every run. The runs of a ``hidden`` hook, a ``(topic, name)`` pair, are left out.
         """
         ...
 
     @abstractmethod
-    async def count_hook_runs(self) -> HookRunCounts:
-        """How many hook runs are outstanding and how many are failed."""
+    async def count_hook_runs(self, *, hidden: Collection[tuple[str, str]] = ()) -> HookRunCounts:
+        """How many hook runs are outstanding and how many are failed, those of the ``hidden`` hooks left out."""
+        ...
+
+    @abstractmethod
+    async def get_hook_run(self, run_id: str) -> HookRun | None:
+        """The kept job ``run_id``, ``None`` when there is none."""
         ...
 
     @abstractmethod
@@ -622,9 +649,10 @@ async def _hook_state_context(hook: HookParams, payload: dict[str, Any], door: s
     # by-id text whose stored resource cannot be fetched raises out of the manager and the
     # fire fails loudly like any hook error.
     key_expr = await tai42_app.storage.resource_manager.render_templated_text(subject.key_expr)
-    key = await run_jq_first(key_expr, payload)
+    async with bound_view(hook.owner):
+        key = await run_jq_first(key_expr, payload)
     if not isinstance(key, str) or not key.strip():
-        raise ValueError(f"hook {hook.name!r} subject key_expr {key_expr!r} must yield a non-empty string, got {key!r}")
+        raise ValueError(f"hook {hook.name!r} subject key_expr must yield a non-empty string, got {key!r}")
     return StateContext(
         door=door,
         candidates=SubjectCandidates(

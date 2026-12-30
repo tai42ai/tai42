@@ -8,12 +8,14 @@ presents lives with its factory; this module holds only the runner.
 import asyncio
 from typing import Any, Literal, cast
 
+from fastmcp.exceptions import ToolError
 from pydantic import Field
 from pydantic_settings import SettingsConfigDict
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import CallerAskNoLanding, SuspendedInteraction
 from tai42_contract.tools import UndeclaredPauseError
 from tai42_kit.settings import TaiBaseSettings, settings_cache
+from tai42_kit.utils.data import extract_tool_error, failed_result
 
 
 class BatchMultiParkUnsupportedError(Exception):
@@ -61,6 +63,15 @@ def batch_settings() -> BatchSettings:
     return BatchSettings()
 
 
+async def _run_or_raise(tool_name: str, param: dict[str, Any]) -> Any:
+    """Run one body, an error result it hands back raised as the tool error of its words."""
+    result = await tai42_app.tools.run_tool(tool_name, param, offload_sync=True)
+    failure = failed_result(result)
+    if failure is not None:
+        raise ToolError(extract_tool_error(failure))
+    return result
+
+
 async def _run_one_body(
     tool_name: str,
     param: dict[str, Any],
@@ -69,22 +80,22 @@ async def _run_one_body(
 ) -> Any:
     """Run one body of the batch.
 
-    Under ``fail_fast`` a failure re-raises; otherwise the exception's string takes the
-    result slot so order and length are preserved. An undeclared park is a registration
+    Under ``fail_fast`` a failure raises; otherwise a text saying the call failed and how takes
+    the result slot so order and length are preserved. An undeclared park is a registration
     fault, and a caller ask refused for want of a landing ends the run that asked; neither
     is ever a slot: each re-raises under either mode.
     """
     try:
         if sem:
             async with sem:
-                return await tai42_app.tools.run_tool(tool_name, param)
-        return await tai42_app.tools.run_tool(tool_name, param)
+                return await _run_or_raise(tool_name, param)
+        return await _run_or_raise(tool_name, param)
     except (UndeclaredPauseError, CallerAskNoLanding):
         raise
     except Exception as exc:
         if fail_fast:
             raise
-        return str(exc)
+        return f"The call failed: {str(exc) or type(exc).__name__}"
 
 
 async def _run_parallel(
@@ -155,14 +166,16 @@ async def execute_batch(
 ) -> list[Any] | SuspendedInteraction:
     """Run ``tool_name`` once per param set, returning results in input order.
 
-    With ``fail_fast`` (the default) the first failing item raises loudly and the
-    call aborts; with ``fail_fast=False`` a failing item's error string takes its
-    slot so the result list stays the same length and order as the input.
+    An item fails when the tool raises or hands back an error result. With ``fail_fast`` (the
+    default) the first failing item raises loudly and the call aborts; with ``fail_fast=False``
+    a text saying the item failed and how takes its slot so the result list stays the same
+    length and order as the input.
 
     If a body async-parks it returns the ``SuspendedInteraction`` park SIGNAL. A batch is ONE
     tool call and surfaces ONE park: exactly one parked body PROPAGATES its sentinel (the
     batch parks as a whole, so the caller's park recognition fires rather than the batch
-    reporting a partial result list over a hidden pause). TWO-plus parks are unsupported at
+    reporting a partial result list over a hidden pause), and the answer that resumes it returns
+    no sibling's result. TWO-plus parks are unsupported at
     the batch layer and raise :class:`BatchMultiParkUnsupportedError` loudly, naming the parked
     interactions — the guard keys on the SENTINEL count only, so errored bodies (error
     strings under ``fail_fast=False``) never trip it. The guard does not unwind the

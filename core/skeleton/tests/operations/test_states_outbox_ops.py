@@ -181,14 +181,6 @@ async def test_a_short_page_is_the_last(facet: _Facet) -> None:
     assert facet.listed == [{"status": "failed", "limit": 50, "before": None}]
 
 
-async def test_the_list_refuses_an_unknown_status_loudly(facet: _Facet) -> None:
-    with pytest.raises(
-        ValidationRejectedError, match="status is 'outstanding', 'failed', 'awaiting_outcome' or 'parked'"
-    ):
-        await ops.list_state_pending_saves(status="held")  # pyright: ignore[reportArgumentType]
-    assert facet.listed == []
-
-
 async def test_a_page_size_below_one_is_refused_as_every_paged_door_does(facet: _Facet) -> None:
     with pytest.raises(BadRequestError, match=r"^page_size must be >= 1, got page_size=0$"):
         await ops.list_state_pending_saves(page_size=0)

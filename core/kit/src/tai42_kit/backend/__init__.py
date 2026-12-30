@@ -62,8 +62,11 @@ from tai42_kit.backend.callback import (
     carry_forwarded_fire,
     prepare_backend_kwargs,
 )
+from tai42_kit.backend.callback_run import CALLBACK_OPTION
 from tai42_kit.backend.conformance import check_backend_declarations, check_runtime_declarations, check_tool_surface
+from tai42_kit.backend.follow_up import register_follow_up
 from tai42_kit.backend.inspection_tools import BackendInspection, register_inspection_tools
+from tai42_kit.backend.job_record import recorded_job_kwargs
 from tai42_kit.backend.private_loop import PrivateLoop
 from tai42_kit.backend.queue_labels import QUEUE_LABEL_PATTERN, check_queue_label, derived_queue, queue_label_option
 from tai42_kit.backend.reshaped_threads import bind_future_chaining, future_chaining_bound
@@ -72,15 +75,16 @@ from tai42_kit.backend.schedule_tools import NO_CHANGES, register_schedule_tools
 from tai42_kit.backend.schedule_writes import (
     check_cadence_supported,
     check_name_supported,
+    error_written_since_read,
     fired_kwargs,
     owned_schedule,
     read_stored_ownership,
+    rekeyed_kwargs,
 )
 from tai42_kit.backend.settings import BackendDispatchSettings
 from tai42_kit.backend.shared_loop import SharedLoop
 from tai42_kit.backend.task_options import (
     BACKEND_TASK_OPTS,
-    CALLBACK_OPTION,
     SCHEDULE_OPTS,
     read_task_timing,
     split_task_options,
@@ -89,6 +93,7 @@ from tai42_kit.backend.task_options import (
 from tai42_kit.backend.tool_surface import (
     BACKEND_TOOL_TAG,
     BACKEND_TOOLS,
+    FOLLOW_UP_TOOL,
     INSPECTION_TOOLS,
     NOT_READY,
     SCHEDULE_TOOLS,
@@ -104,6 +109,7 @@ __all__ = [
     "CALLBACK_OPTION",
     "DEFAULT_READY_TIMEOUT_SECONDS",
     "DRAIN_MARGIN_SECONDS",
+    "FOLLOW_UP_TOOL",
     "INSPECTION_TOOLS",
     "NOT_READY",
     "NO_CHANGES",
@@ -150,6 +156,7 @@ __all__ = [
     "check_runtime_declarations",
     "check_tool_surface",
     "derived_queue",
+    "error_written_since_read",
     "fire_schedule_door",
     "fire_schedule_input",
     "fired_kwargs",
@@ -159,9 +166,12 @@ __all__ = [
     "queue_label_option",
     "read_stored_ownership",
     "read_task_timing",
+    "recorded_job_kwargs",
+    "register_follow_up",
     "register_inspection_tools",
     "register_schedule_tools",
     "register_task_branches",
+    "rekeyed_kwargs",
     "split_task_options",
     "take_callback",
 ]

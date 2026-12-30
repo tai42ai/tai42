@@ -37,6 +37,7 @@ ALLOWED_THIRD_PARTY = frozenset(
         "dateutil",
         "dotenv",
         "fastmcp",
+        "filetype",
         "gevent",
         "greenlet",
         "h11",

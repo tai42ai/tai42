@@ -159,11 +159,11 @@ class HostComputes:
         return directory
 
     async def sessions(self) -> list[StandingCompute]:
-        """Every session's compute that stands, not yet held or held."""
+        """Every session's compute that stands, not yet held or held, and each dead one whose removal failed."""
         return await self._read(list_compute_directories(self._sessions))
 
     async def preparations(self) -> list[StandingCompute]:
-        """Every preparation's compute that stands, not yet held or held."""
+        """Every preparation's compute that stands, not yet held or held, and each dead one whose removal failed."""
         return await self._read(list_compute_directories(self._preparations))
 
     async def end_leftovers(self, markers: ComputeMarkers | EnvironmentMarkers, renew: ClaimRenewal) -> None:
@@ -204,7 +204,10 @@ class HostComputes:
         return self._preparations if isinstance(markers, EnvironmentMarkers) else self._sessions
 
     async def _read(self, directories: Iterable[Path]) -> list[StandingCompute]:
-        """The one reading of compute directories: those that stand; a dead one and one with no record are removed."""
+        """The one reading of compute directories: those that stand; a dead one and one with no record are removed.
+
+        A dead one whose removal fails is returned with the failure.
+        """
         directories = list(directories)
         for directory in directories:
             if not _has_record(directory):

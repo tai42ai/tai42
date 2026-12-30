@@ -8,16 +8,24 @@ eviction and broadcast.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Sequence
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, nullcontext
+from typing import Final
 
-from tai42_contract.ownership import OwnershipAct, RecordOutOfReachError
+from tai42_contract.errors import OperationError
+from tai42_contract.ownership import HeldNameGoneError, OwnershipAct, RecordOutOfReachError
 from tai42_contract.storage import StoragePathConflictError, directory_prefix
+from tai42_contract.template import TemplateNotFoundError
+from tai42_kit.ownership import held_name_gone, records_to_remove
+from tai42_kit.utils.error_text import error_text
+from tai42_kit.utils.uncancellable_wait import finish_after_failure, finish_through_cancellation
 
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.operations.storage_provider import require_storage_provider
-from tai42_skeleton.ownership import check_act, owned_writes, owners_upsert, records_in_reach
-from tai42_skeleton.runs.recorded_values import error_text
+from tai42_skeleton.ownership import check_act, check_principal_act, owners_upsert, records_in_reach
+from tai42_skeleton.ownership.standing import owned_writes
+from tai42_skeleton.ownership.transfer_settle import settle_transfers_on
 from tai42_skeleton.storage.configuration_hold import refuse_held_edit, refuse_held_lowering
 from tai42_skeleton.storage.own_door_places import JQ_LIBRARY_PLACE
 from tai42_skeleton.storage.ownership import (
@@ -30,6 +38,7 @@ from tai42_skeleton.storage.ownership import (
     stored_file_ownership,
 )
 from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX, is_reserved_key
+from tai42_skeleton.template.stored_uses import TextHolder
 
 
 class StoredFileClaimedError(FileExistsError):
@@ -45,17 +54,18 @@ class StoredFileClaimedError(FileExistsError):
 
 
 class StoredFileRecordLandingError(Exception):
-    """A create wrote its object but the landing of its claimed record raised.
+    """The landing of a create's claimed record raised once its object was written; the object was removed.
 
-    The record may or may not stand; where it does not, the key holds an object that is no stored
-    file to the doors.
+    The record may or may not stand; one that stands is a stored file with no object, which its
+    owner uploads again or deletes.
     """
 
     def __init__(self, resource_id: str, fault: BaseException) -> None:
         """Name the stored key ``resource_id`` and the landing's ``fault``."""
         self.resource_id = resource_id
         super().__init__(
-            f"stored {resource_id}; the landing of its record raised, so it may or may not stand: {error_text(fault)}"
+            f"the landing of the record of {resource_id} raised, so it may or may not stand; its object was "
+            f"removed: {error_text(fault)}"
         )
 
 
@@ -77,15 +87,35 @@ class StoredFileRecordsRemovalError(Exception):
 _TEXT_ONLY_REFUSAL = "the storage provider holds text only and cannot store this object"
 
 
-def path_conflict_refusal(act: str, resource_id: str, exc: StoragePathConflictError) -> ConflictError:
+class _ObjectWriteBrokenOffError(Exception):
+    """A claimed key's object write ended with no answer whether the object stands; ``fault`` is what ended it."""
+
+    def __init__(self, fault: BaseException) -> None:
+        self.fault = fault
+        super().__init__(repr(fault))
+
+
+#: The longest a create whose object write broke off waits for its record to land.
+_BROKEN_OFF_LANDING_SECONDS: Final = 10.0
+
+
+async def path_conflict_refusal(act: str, resource_id: str, exc: StoragePathConflictError) -> ConflictError:
     """The doors' ``409`` for a write of ``resource_id`` the store's shape refuses.
 
     The ids in the way may sit beneath ``resource_id`` or above it as a file, so the text names
-    them without placing them.
+    them without placing them. It names those the acting principal reads, and says of the others
+    only that they are there.
     """
-    return ConflictError(
-        f"cannot {act} {resource_id!r}: it collides with stored objects: {exc.conflicts_summary()}; delete them first"
-    )
+    records = await stored_file_ownership().get_many(exc.conflicts)
+    keyed = [(conflict, records[conflict]) for conflict in exc.conflicts if conflict in records]
+    readable = [conflict for conflict, _ in await records_in_reach(keyed)]
+    head = f"cannot {act} {resource_id!r}: it collides with stored objects"
+    if not readable:
+        return ConflictError(f"{head} outside your reach")
+    named = StoragePathConflictError(resource_id, readable).conflicts_summary()
+    if len(readable) < len(exc.conflicts):
+        return ConflictError(f"{head}: {named}, and others outside your reach")
+    return ConflictError(f"{head}: {named}; delete them first")
 
 
 @asynccontextmanager
@@ -124,11 +154,21 @@ def _refuse_platform_place(resource_id: str) -> None:
 
 
 async def _claimed_write[T](resource_id: str, write_object: Callable[[], Awaitable[T]]) -> T:
-    """The claimed key's object write; an object that is no stored file at the key is a ``409``, nothing written."""
+    """The claimed key's object write; an object that is no stored file at the key is a ``409``, nothing written.
+
+    A refusal of the write stored nothing and is raised as it is. Any other end of it, a
+    cancellation among them, does not say whether the object stands or still will: it is
+    :class:`_ObjectWriteBrokenOffError`.
+    """
     if await _holds_object(resource_id):
         raise ConflictError(f"cannot store {resource_id!r}: an object that is no stored file holds that key")
-    async with store_refusal_as_bad_request():
-        return await write_object()
+    try:
+        async with store_refusal_as_bad_request():
+            return await write_object()
+    except (OperationError, StoragePathConflictError):
+        raise
+    except (Exception, asyncio.CancelledError) as exc:
+        raise _ObjectWriteBrokenOffError(exc) from None
 
 
 @asynccontextmanager
@@ -137,25 +177,40 @@ async def _claimed_or_held(
 ) -> AsyncIterator[HeldStoredFileRecords]:
     """The store's ``claim_or_hold`` of ``resource_id``, a claim landing at the block's clean exit.
 
-    A block that ends without raising on a key it claimed has written the key's object. A landing
-    the records' home refuses wrote no record: the object is removed by ``remove_object``, the
-    door's removal through the store's delete seam of what its ``write_object`` wrote, and the
-    refusal raised, nothing stored. A landing that raises otherwise is
-    :class:`StoredFileRecordLandingError`, the object left as written.
+    The landing runs to its end through a cancellation of the caller. A block that ends without
+    raising on a key it claimed has written the key's object; a landing that raises then removes it
+    by ``remove_object``, the door's undo of what its ``write_object`` wrote. A record the home
+    refuses raises the refusal, nothing stored; a landing that raises otherwise is
+    :class:`StoredFileRecordLandingError`.
+
+    A block whose object write broke off lands the claim too, then raises what ended the write: the
+    object may stand, or still come to, and only a record lets the owner write the key again or
+    delete it.
     """
-    object_written = False
-    try:
-        async with stored_file_ownership().claim_or_hold(resource_id, ownership) as claim:
+    broken_off: BaseException | None = None
+    async with AsyncExitStack() as holding:
+        claim = await holding.enter_async_context(stored_file_ownership().claim_or_hold(resource_id, ownership))
+        try:
             yield claim
-            object_written = resource_id not in claim.records
-    except StoredFileRecordHomeRefusalError:
-        if object_written:
-            await remove_object()
-        raise
-    except Exception as exc:
-        if not object_written:
-            raise
-        raise StoredFileRecordLandingError(resource_id, exc) from exc
+        except _ObjectWriteBrokenOffError as exc:
+            broken_off = exc.fault
+        created = resource_id not in claim.records
+
+        async def land() -> None:
+            try:
+                await holding.aclose()
+            except Exception as exc:
+                if created:
+                    await remove_object()
+                if created and not isinstance(exc, StoredFileRecordHomeRefusalError):
+                    raise StoredFileRecordLandingError(resource_id, exc) from exc
+                raise
+
+        what = f"the landing of the record of {resource_id}"
+        if broken_off is None:
+            await finish_through_cancellation(land(), what=what)
+        else:
+            await finish_after_failure(land(), broken_off, timeout_seconds=_BROKEN_OFF_LANDING_SECONDS, what=what)
 
 
 async def create_stored_file[T](
@@ -170,9 +225,11 @@ async def create_stored_file[T](
 
     Answers the object's write. A key that is a stored file raises :class:`StoredFileClaimedError`
     with its record, writing nothing; a key holding an object that is no stored file is a ``409``,
-    writing nothing; a create whose object write fails leaves no record; a second create of the key
-    waits for the first to land, then raises :class:`StoredFileClaimedError` with the first's record;
-    a record whose landing raises after the object's write is :class:`StoredFileRecordLandingError`.
+    writing nothing; a create whose object write is refused leaves no record; one whose object write
+    breaks off raises what ended it and leaves the record, a stored file its owner writes again or
+    deletes; a second create of the key waits for the first to land, then raises
+    :class:`StoredFileClaimedError` with the first's record; a record whose landing raises after the
+    object's write is :class:`StoredFileRecordLandingError`, the object removed.
     ``standing`` is entered before the claim and held through it and the object's write. A key
     on or under a platform place (:func:`_refuse_platform_place`) is a ``400``, nothing entered; a key or content the
     provider refuses is a ``400`` in the provider's words, writing nothing and leaving no record.
@@ -196,8 +253,9 @@ async def put_stored_file(
     """Write ``resource_id`` as the stored file ``ownership`` says, whether or not it is one; answer whether one stood.
 
     A key with no record is the create, its claim held through its key's check and its object's
-    write (an object that is no stored file at it is a ``409``, nothing written; a record whose
-    landing raises after the object's write is :class:`StoredFileRecordLandingError`); a stored file
+    write (an object that is no stored file at it is a ``409``, nothing written; an object write that
+    breaks off leaves the record; a record whose landing raises after the object's write is
+    :class:`StoredFileRecordLandingError`, the object removed); a stored file
     takes the object, then the record, while its record is held, a ``409`` writing nothing where
     that would leave a file a configuration holds not shared with ``*``. Runs under no standing:
     the administrator's act. A key on or under a platform place is a ``400``, nothing written;
@@ -285,19 +343,26 @@ async def replace_stored_file_record(
 
 @asynccontextmanager
 async def _owned_removal(files: Sequence[tuple[str, StoredFileOwnership]]) -> AsyncIterator[None]:
-    """The owners' standing and the records' removal as read, held through the objects' delete and landed after it.
+    """The records' removal as read, held through the objects' delete and landed after it.
 
+    The records are held by the store's own locks, their owners' standing read under a share of the
+    guard, and each transfer of one that landed before this delete marked so, before the body; with
+    access control off no standing is read and no transfer marked. No record lock is taken: the store's
+    lock keeps a rewrite from landing meanwhile, and one advisory lock per file would bound a
+    directory's delete by the server's lock table.
     A record that is not as read when the records are locked — gone, or changed since — refuses
     the delete before the body with a ``409`` naming it, nothing deleted; a body that raises leaves
     the records; a removal whose landing raises is :class:`StoredFileRecordsRemovalError`, the
     records as the failure left them.
     """
     resource_ids = [resource_id for resource_id, _ in files]
-    async with owned_writes(FILE_KIND, {record.owner for _, record in files}):
+    async with owned_writes(FILE_KIND, {record.owner for _, record in files}) as share:
         objects_deleted = False
         try:
             async with stored_file_ownership().held(resource_ids) as held:
                 _as_read(held, files, "delete")
+                if share is not None:
+                    await settle_transfers_on(share.connection, FILE_KIND.key, resource_ids, held.records)
                 await held.remove(resource_ids)
                 yield
                 objects_deleted = True
@@ -312,8 +377,9 @@ async def delete_stored_file[T](
 ) -> T:
     """Delete the stored file ``resource_id``, its owner's act: its object, then its record; answer the object's delete.
 
-    ``delete_object`` is handed the owner's standing to enter first; the store's held check runs
-    inside it, on the records as locked, then the object's delete; the record goes with the object.
+    ``delete_object`` is handed the record's hold to enter first: the record locked by its store, its
+    owner's standing read and a transfer of it that landed marked so. The store's held check runs
+    inside it, on the record as locked, then the object's delete; the record goes with the object.
     ``delete_object`` answers an object already absent as deleted: the record is the file's
     existence to the doors. A key
     with no record is out of reach; a record that is not as read when the delete locks it —
@@ -352,14 +418,33 @@ async def delete_stored_files[T](
 ) -> T:
     """Delete the stored files ``files``, each its owner's act on its listed record: their objects, then their records.
 
-    ``delete_objects`` is handed one standing of every owner to enter first; the store's held
-    check runs inside it, on the records as locked, then the objects' delete; the records go with
-    them. Answers the objects' delete.
+    ``delete_objects`` is handed one hold of every record to enter first, as
+    :func:`delete_stored_file`'s is; the store's held check runs inside it, on the records as locked,
+    then the objects' delete; the records go with them. Answers the objects' delete.
     Reads no record again: each record is held as read when the delete locks it; one that is not
     as read — gone, or changed since — refuses the whole delete with a ``409`` naming it, nothing
     deleted.
     """
     return await delete_objects(_owned_removal(files))
+
+
+async def remove_owners_files(
+    owner: str, names: Sequence[str], remove_objects: Callable[[list[str]], Awaitable[None]]
+) -> list[str]:
+    """Remove each stored file of ``names`` that is ``owner``'s, its account ending; answer the keys gone.
+
+    Their objects go, then their records. No standing is asked and no holder refuses: whatever names a
+    removed file fails from then on. The records are held through ``remove_objects``; one that is
+    another's when they are locked is left as it is. A failure of ``remove_objects`` leaves every
+    record, so the removal runs again.
+    """
+    async with stored_file_ownership().held(names) as held:
+        leaving = records_to_remove(owner, names, held.records.items())
+        removed = sorted(resource_id for resource_id, record in leaving.items() if record is not None)
+        if removed:
+            await held.remove(removed)
+            await remove_objects(removed)
+    return list(leaving)
 
 
 async def stored_files_in_reach() -> list[tuple[str, StoredFileOwnership]]:
@@ -371,12 +456,16 @@ class StoredFileUses:
     """The acting principal's uses of stored files as sources, each checked on its record as one read fetched it.
 
     :meth:`read` fetches the records of the keys it has not read yet in one round trip;
-    :meth:`check` checks a key on its record, reading a key not read yet alone first.
+    :meth:`check` checks a key on its record, reading a key not read yet alone first;
+    :meth:`check_held` checks one a stored text names as that text's owner, each pair of them once.
+    The text a render starts from, or the source read, is ``holder``'s, or, with none, the acting principal's.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, holder: TextHolder | None = None) -> None:
         """Start with no record read."""
+        self._holder = holder
         self._records: dict[str, StoredFileOwnership | None] = {}
+        self._held_passed: set[tuple[str, str]] = set()
 
     async def read(self, resource_ids: Collection[str]) -> None:
         """Fetch, in one round trip, the records of those of ``resource_ids`` not read yet; none left reads nothing."""
@@ -400,6 +489,39 @@ class StoredFileUses:
         except RecordOutOfReachError as exc:
             raise FileNotFoundError(resource_id) from exc
 
+    async def check_held(self, resource_id: str, holder_id: str | None) -> None:
+        """Assert the owner of the stored text ``holder_id`` may use the stored file ``resource_id`` it names.
+
+        ``None`` is the text the render starts from, or the record that holds the source read. Refuses
+        as :meth:`check` does; a key that is no stored file is
+        :class:`~tai42_contract.ownership.HeldNameGoneError`. A ``holder_id`` with no
+        record is a text not stored yet: its names are the acting principal's.
+        """
+        owner = await self._owner_of(holder_id, resource_id)
+        if owner is None:
+            await self.check(resource_id)
+            return
+        await self.read((resource_id,))
+        record = self._records[resource_id]
+        if record is None:
+            raise HeldNameGoneError(held_name_gone(FILE_KIND.noun.one, resource_id))
+        asked = (owner, resource_id)
+        if asked in self._held_passed:
+            return
+        try:
+            await check_principal_act(owner, record, OwnershipAct.USE, name=resource_id)
+        except RecordOutOfReachError as exc:
+            raise FileNotFoundError(resource_id) from exc
+        self._held_passed.add(asked)
+
+    async def _owner_of(self, text_id: str | None, resource_id: str) -> str | None:
+        """The owner of the text ``text_id``, its record read with that of ``resource_id``, which it names."""
+        if text_id is None:
+            return None if self._holder is None else await self._holder()
+        await self.read((resource_id, text_id))
+        text = self._records[text_id]
+        return None if text is None else text.owner
+
 
 async def check_stored_file_use(resource_id: str) -> None:
     """Assert the acting principal may use the stored file ``resource_id`` as a source, on its record read now.
@@ -407,6 +529,17 @@ async def check_stored_file_use(resource_id: str) -> None:
     Refuses as :meth:`StoredFileUses.check` does.
     """
     await StoredFileUses().check(resource_id)
+
+
+async def template_ownership(template_id: str) -> StoredFileOwnership:
+    """The record of the stored file ``template_id`` as it stands, asked of nobody's reach.
+
+    A key that is no stored file raises ``TemplateNotFoundError`` in a held name's words.
+    """
+    record = await stored_file_ownership().get(template_id)
+    if record is None:
+        raise TemplateNotFoundError(held_name_gone(FILE_KIND.noun.one, template_id))
+    return record
 
 
 __all__ = [
@@ -420,9 +553,11 @@ __all__ = [
     "delete_stored_files",
     "path_conflict_refusal",
     "put_stored_file",
+    "remove_owners_files",
     "replace_stored_file_record",
     "store_refusal_as_bad_request",
     "stored_files_in_reach",
     "stored_files_under",
+    "template_ownership",
     "write_stored_file",
 ]

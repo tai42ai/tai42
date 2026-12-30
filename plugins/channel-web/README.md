@@ -27,9 +27,8 @@ documentation site covers the platform-level story:
 
 Its only tai-* dependencies are `tai42-contract` (the `Channel` protocol,
 `ChannelDelivery`, `ChannelDeliveryError`, and the `tai42_app` handle) and
-`tai42-kit[redis]` (`HttpxClient`, `RedisClient`, `TaiBaseSettings`, and the
-settings cache). Beyond those it depends on `httpx`, `starlette`, and `pydantic` /
-`pydantic-settings`.
+`tai42-kit[redis]` (`RedisClient`, `TaiBaseSettings`, and the settings cache). Beyond
+those it depends on `starlette` and `pydantic` / `pydantic-settings`.
 
 ## Install
 
@@ -171,8 +170,8 @@ only, in the mint response and the visitor's URL. A code is
 
 - The gate is checked **only where a session would be minted**: the page-door mint
   path and `session/rotate`. An existing valid session for the identity is admitted
-  without a code — a session is an already-granted capability. Code expiry gates
-  **new** entries; revocation and the session TTL are the hard-cut tools.
+  without a code — a session is an already-granted capability. Code expiry and
+  revocation gate new entries; an admitted session lapses by its TTL.
 - A missing, unknown, expired, or revoked code — or a throttled client — is refused
   with **one** HTML page, HTTP `403`, one wording, carrying `entry_refused` in its
   `<meta name="tai42-refusal-code">`. The five cases are indistinguishable: the gate
@@ -180,8 +179,9 @@ only, in the mint response and the visitor's URL. A code is
 - The navigation guard runs **before** the gate check, so a non-navigation is
   refused as `not_a_navigation` regardless of any code it presents — no response ever
   differs by code validity.
-- Guessing is throttled per client bucket (`entry_attempts_per_window` attempts per
-  `entry_throttle_window_seconds`).
+- Guessing is throttled per client bucket: `entry_attempts_per_window` wrong codes per
+  `entry_throttle_window_seconds`, and at the cap every code is refused until the window
+  passes. A right code counts nothing.
 - Every page-door HTML response — the chat page and the refusal pages alike — carries
   `Referrer-Policy: no-referrer`, so a capability URL never leaks through the
   `Referer` header.
@@ -197,10 +197,9 @@ The gate says only **"someone holding a live code"** — never **who**. Forwardi
 link forwards entry: anyone who receives the URL enters. It is not identity; identity
 remains the pairing's or the tool's own.
 
-**Revocation cuts new entries only.** Revoking a code (or letting it expire) stops it
-from admitting the **next** visitor, but an already-admitted session stays valid
-until its own TTL lapses — and activity refreshes that TTL. Revocation is not an
-eviction tool; to cut a live visitor off, end the session.
+Revocation cuts new entries only. A visitor already admitted keeps their session for
+`CHANNEL_WEB_SESSION_TTL_SECONDS` from the time they last opened the page; the operator has
+no act that ends it sooner, and the visitor's own new conversation replaces it.
 
 ### Managing the gate
 
@@ -218,6 +217,17 @@ routes below, these require the platform API key:
   The raw `code` is returned **once**, here, and never again.
 - `DELETE /api/channels/web/gates/{identity}/codes/{code_id}` — revoke a code by its
   hash → `{"data": {"status": "revoked"}}`; an unknown id is a `404` envelope error.
+
+The gate's flag and its codes are the `channel_web_gates` backup section; a restored route
+comes back gated as it was. The section is
+`{"version": 1, "gates": {identity: {"enabled": bool, "codes": [{"code_id", "label", "created_at", "expires_at"}]}}}`,
+one entry per identity with the flag set or a live code; it holds no secret, since a code's
+id is its hash. An import validates the whole section before it writes anything, then stores
+each identity's flag and its codes, each code with the lifetime its `expires_at` leaves; a
+code already past it is not written and is counted under `expired`. An identity whose gate
+is already set — the flag or any code — is left as it is under the import mode `skip`, the
+default, and counted under `skipped_existing`; under `overwrite` its flag and codes are
+replaced.
 
 ## Words
 
@@ -237,6 +247,8 @@ is optional, and a member left unset draws the built-in English:
   question set no `answer.rejected` / `answer.rejected_final`. `subject_message`,
   `subject_answer`, `subject_form` and `subject_request` are the words `{subject}` is
   filled with. The attachment tray's upload sentences are fixed and are not route words.
+  The banner of an ended conversation and the composer's placeholder under it draw
+  `session_ended`; the body shown where the chat store is off draws `not_switched_on`.
 
 A set member is a non-blank text. The chat page door hands the set `transport` members
 to the widget as the `#root` element's `data-words`; a server's error string is never
@@ -279,20 +291,20 @@ Settings are read from the `CHANNEL_WEB_` environment group (see `WebSettings` /
 | `CHANNEL_WEB_PAGE_TITLE` | no (`Chat`) | The chat page's `<title>` |
 | `CHANNEL_WEB_STORE_OFF_TITLE` | no (`Chat is unavailable`) | The heading of the page the chat page door serves while no store is configured |
 | `CHANNEL_WEB_STORE_OFF_TEXT` | no (`This chat is not switched on. Please contact the site owner.`) | The sentence of that page |
-| `CHANNEL_WEB_SESSION_TTL_SECONDS` | no (2592000) | Lifetime of the session cookie and its server-side registration, refreshed on every door that resolves it |
+| `CHANNEL_WEB_SESSION_TTL_SECONDS` | no (2592000) | Lifetime of the session cookie, set when the page loads, and of its server-side registration, renewed by every door that resolves it. |
 | `CHANNEL_WEB_SESSION_PENDING_TTL_SECONDS` | no (600) | Lifetime a *freshly minted* registration gets until its cookie first comes back; then it is promoted to the full TTL |
 | `CHANNEL_WEB_SESSION_COOKIE_SECURE` | no (true) | `Secure` on that cookie, and with it the cookie's name and `Path` (see [Sessions](#sessions)); set false ONLY for a plain-http dev/e2e origin |
-| `CHANNEL_WEB_HTTP_TIMEOUT_SECONDS` | no (30.0) | Answer-forward timeout to the interactions callback door, seconds |
 | `CHANNEL_WEB_MAX_BODY_BYTES` | no (65536) | Bounded-read cap on the message and answer doors; over-cap is a `413` |
+| `CHANNEL_WEB_MAX_ATTACHMENTS_PER_MESSAGE` | no (10) | Most attachments one visitor message may carry; over is a `422`. The size limits are the `MEDIA_INGEST_*` settings |
 | `CHANNEL_WEB_MAX_STREAMS_PER_VISITOR` | no (4) | Concurrent SSE streams one visitor may hold; over is a `503` |
 | `CHANNEL_WEB_MAX_STREAMS_TOTAL` | no (500) | Concurrent SSE streams this process may hold, across all visitors |
-| `CHANNEL_WEB_MAX_ANSWER_RETRIES` | no (5) | How many times a visitor may re-answer one question after a refused or failed forward |
+| `CHANNEL_WEB_MAX_ANSWER_RETRIES` | no (5) | How many times a visitor may re-answer one question after an answer that was refused or failed |
 | `CHANNEL_WEB_TRANSCRIPT_MAX_ENTRIES` | no (1000) | Exact XADD `MAXLEN` cap on a conversation's replay stream |
 | `CHANNEL_WEB_TRANSCRIPT_TTL_SECONDS` | no (2592000) | Idle-transcript TTL, refreshed on every append |
 | `CHANNEL_WEB_BACKLOG_BATCH_ENTRIES` | no (200) | Transcript entries read per page when a stream replays its backlog |
 | `CHANNEL_WEB_KEEPALIVE_SECONDS` | no (15) | SSE keepalive cadence and the live-tail block window |
 | `CHANNEL_WEB_BLOCKING_GRACE_SECONDS` | no (5.0) | Grace added to the tail's outer `wait_for`; a stalled Redis XREAD then raises loudly |
-| `CHANNEL_WEB_ENTRY_ATTEMPTS_PER_WINDOW` | no (10) | [Entry gate](#entry-gate): entry-code guesses one client bucket may make per throttle window |
+| `CHANNEL_WEB_ENTRY_ATTEMPTS_PER_WINDOW` | no (10) | [Entry gate](#entry-gate): wrong entry codes one client bucket may present per throttle window; at the cap every code is refused until the window passes |
 | `CHANNEL_WEB_ENTRY_THROTTLE_WINDOW_SECONDS` | no (300) | [Entry gate](#entry-gate): the throttle window, seconds |
 
 Flood control on these public routes is the app-level rate limiter's; the plugin
@@ -325,19 +337,22 @@ together when they open the chat page:
 together, because a browser honours the `__Host-` prefix only on a cookie that is
 `Secure`, at `Path=/`, and carries no `Domain` — and in exchange no sibling host of
 this origin can plant or overwrite it. So a Secure deployment (the default) mints
-`__Host-tai_web_session` at `/`, and a plain-http one (dev / e2e), which can satisfy
-none of the three conditions, mints the bare `tai_web_session` scoped to
-`/api/channels/web`, where the page, its assets and the chat doors all live. The two
-names are never accepted interchangeably: the mode decides one name, and a cookie
-under the other is not this deployment's.
+`__Host-tai_web_session.<id>` at `/`, and a plain-http one (dev / e2e), which can satisfy
+none of the three conditions, mints the bare `tai_web_session.<id>` scoped to
+`/api/channels/web`, where the page, its assets and the chat doors all live. `<id>` is the
+chat's own: the first sixteen hex characters of the SHA-256 of its identity, so each chat
+has its own cookie. The two forms are never accepted interchangeably: the mode decides one,
+and a cookie under the other is not this deployment's.
 
-Every door reads the cookie, resolves it through the registration, and uses only the
-visitor id — never the cookie value, and never a body or query value. A token with
+Every door reads the cookie of the chat its request names — the page by its path, the
+stream by its query, every other door by the `identity` of its body — and resolves it
+through the registration. The conversation address is the registered visitor id — never the
+cookie value, and never a body or query value. A token with
 no registration behind it is not a session: an invented cookie opens no conversation
 (so it cannot mint a fresh address past the bridge's per-address turn caps), and a
 planted one is replaced rather than adopted when the page loads. Resolving a session
-refreshes both the cookie's `Max-Age` and the registration's TTL. A visitor with no
-session gets `401` + `"code": "session_missing"`, which the page answers by
+renews the registration's TTL; the cookie's `Max-Age` is set when the page loads. A
+visitor with no session gets `401` + `"code": "session_missing"`, which the page answers by
 re-opening the chat URL.
 
 A session is a capability on **one web route**. The registration records the
@@ -345,8 +360,8 @@ identity it was minted on, and a door presented with it on any other identity
 refuses exactly as it refuses an unknown token — the same `401` +
 `"code": "session_missing"`, so no session can be probed for which route it belongs
 to. One browser holding sessions for two routes therefore holds two separate
-conversations, and the chat page of a route the cookie does not serve mints a fresh
-session rather than adopting the foreign one.
+conversations: a mint, a page load or a new conversation in one chat writes that chat's
+cookie alone.
 
 A *freshly minted* registration only lives `SESSION_PENDING_TTL_SECONDS`; the first
 time its cookie comes back it is promoted to the full `SESSION_TTL_SECONDS`. A
@@ -355,7 +370,7 @@ registration per request. Minting is guarded once more: the page mints only for 
 top-level navigation (`Sec-Fetch-Dest: document`, tolerating browsers that omit it),
 so a cross-site subresource cannot overwrite a live visitor's cookie.
 
-`POST /api/channels/web/session/rotate` deletes the old registration and mints a
+`POST /api/channels/web/session/rotate` deletes that chat's old registration and mints a
 fresh token + visitor id for the web route its body names — the page's "new
 conversation". The old token can never address the old conversation again; that
 transcript is untouched and ages out on its own TTL.
@@ -366,7 +381,9 @@ Every route here is public (`authed=False`); the visitor's session cookie is the
 credential, and no door takes a conversation address from a body or query value.
 Every door that names an identity serves it only when the caller's session was
 minted on that same web route, and answers a foreign one exactly as it answers an
-unknown token.
+unknown token. A door that takes a JSON body checks its shape before it looks for the
+session, so a malformed one is answered `400`, `413` or `422` whether or not there is a
+session. The upload door looks for the session before it looks for the file.
 
 - `GET /api/channels/web/chat/{identity}` — the chat page: the HTML shell plus the
   built bundle's hashed `<link>`/`<script>` tags. Mints and registers a session for
@@ -404,7 +421,7 @@ unknown token.
   the visitor's own `chat.message` frame carries on their stream, so a page that
   drew the message optimistically can match the two. An identity the caller's session
   was not minted on → `401`; unroutable identity → `404`; blank text or a body that
-  is not valid JSON → `400`; an unusable identity, an over-long text or a malformed
+  is not valid JSON → `400`; a missing or unusable identity, an over-long text or a malformed
   `client_message_id` → `422`; an over-cap body → `413`; a full thread queue →
   `503`.
 
@@ -431,50 +448,57 @@ unknown token.
   → `400`; an `identity` the caller's session was not minted on → `401`; past a
   concurrent-stream cap → `503`, whose message names which ceiling was hit (this
   session's or the whole server's).
-- `POST /api/channels/web/questions/{interaction_id}/answer` — body `{answer}` →
+- `POST /api/channels/web/questions/{interaction_id}/answer` — body `{identity, answer}` →
   `{status: "answered"}`. The answer is one FINITE scalar (a `text` / `confirm` /
   `select` answer) or a JSON object (a `form` answer, bounded by its serialized UTF-8
   size — at most 32 KiB — rather than the scalar character cap): `400` for a body that
-  is not valid JSON or carries no `answer`, `413` over the body cap, `422` for a value
-  that is neither scalar nor object, an over-long string, a non-finite number, or a
-  form object over its byte cap or carrying a non-finite number (`Infinity`/`NaN`
-  would forward invalid JSON and persist an unparseable transcript frame). The
-  callback door stays authoritative on the answer's format and schema match. The
+  is not valid JSON or carries no `answer`, `413` over the body cap, `422` for a missing or
+  unusable identity or a value that is neither scalar nor object, an over-long string, a non-finite
+  number, or a form object over its byte cap or carrying a non-finite number
+  (`Infinity`/`NaN` would persist an unparseable transcript frame). The platform's claim
+  stays authoritative on the answer's format and schema match. The
   pending record must belong to the caller's own conversation — both its web route identity
   and its address (a foreign one is reported as not found, never as
-  "exists, but not yours"); the answer is then forwarded to the interactions callback
-  and a `chat.answered` frame appended on success. For a question asked as sensitive,
+  "exists, but not yours"); the answer is then claimed in-process, in the deployment that
+  holds the question (`tai42_app.channels.claim_answer`), and a `chat.answered` frame
+  appended on success. No request goes to the interactions callback door, whose rate limit
+  counts only the outside holders of a question's link. For a question asked as sensitive,
   the `chat.answered` frame records that the question was answered and carries no
   answer. An answer that loses to another end → `409`, no `chat.answered` frame (the
   recorded answer is not this visitor's) and a `chat.settled` frame for that end, its
   `"code"` naming it: `already_answered` (answered elsewhere) or `question_closed`
-  (withdrawn); one whose deadline passed before it landed → `409` with `"code":
-  "question_expired"` and no frame (the card lapses on its own clock). A question the
-  caller may not act on — unknown, ended, or another conversation's — is the question
-  doors' one not-found, `404` with `"code": "question_gone"`, which tells no cause. A
-  callback door that refuses the answer → `400` with `"code": "answer_refused"`, and
+  (withdrawn, or no longer taking an answer); one whose deadline passed before it landed →
+  `409` with `"code": "question_expired"` and no frame (the card lapses on its own clock). A
+  question the caller may not act on — unknown, ended, or another conversation's — is the
+  question doors' one not-found, `404` with `"code": "question_gone"`, which tells no cause.
+  An answer that does not fit the question → `400` with `"code": "answer_refused"`, and
   the record is put back so the visitor can re-answer — up to `MAX_ANSWER_RETRIES`
-  re-answers after a refused or failed forward; past that the door answers `400` with
-  `"code": "answer_retries_spent"` before forwarding anything, and the question stays
-  until it ends or expires. An `answer_refused` refusal carries `"reason"`, the callback
-  door's own error, when that door gave one (the widget fills it into the question's
-  `answer.rejected` sentence as `{reason}`); `answer_retries_spent` carries none, so
-  `answer.rejected_final`'s `{reason}` fills empty on this channel. Before
-  the forward, the record's stored callback URL is pinned against the platform's
+  re-answers after an answer that was refused or failed; past that the door answers `400`
+  with `"code": "answer_retries_spent"` before claiming anything, and the question stays
+  until it ends or expires. An `answer_refused` refusal carries `"reason"`, the claim's own
+  sentence (the widget fills it into the question's `answer.rejected` sentence as
+  `{reason}`); `answer_retries_spent` carries none, so `answer.rejected_final`'s `{reason}`
+  fills empty on this channel. An answer whose submit check failed to run, or whose claim
+  raised, puts the record back and answers `500`. A question that ended while its answer was
+  refused or failed answers the `409` of that end instead. Before the claim, the record's stored
+  callback URL, which carries the question's ticket, is pinned against the platform's
   callback prefix (`tai42_app.interactions.callback_url_prefix()`); a record outside
   it, or a deployment with no `TAI_PUBLIC_BASE_URL`, is refused — an `ERROR`
-  log names the interaction, reason and host (never the URL), the claimed record is
-  not restored, nothing is sent, and the door answers `500`. The session's link
+  log names the interaction, reason and host (never the URL), the record is
+  not put back, nothing is claimed, and the door answers `500`. The session's link
   params ride the answer and an over-bound set is refused `422` before the claim.
-  The reaction door (`POST /api/channels/web/questions/{interaction_id}/react`) pins
-  the same stored value before it forwards an event. A reaction for a question that is
-  no longer open — the react door's `404` or `409` — is the question doors' one
-  not-found (`question_gone`); a refused reaction's content or a failed handler
-  (`400`, `413`, `502`) answers the react door's status with its own error as
-  `"error"` and again as `"reason"`, which the widget fills into the form's
-  `update_failed` line; with no error of the door's own the body carries the fixed
-  refusal and no `reason`.
-- `POST /api/channels/web/forms/{token}` — body `{values}`, optionally
+- `POST /api/channels/web/questions/{interaction_id}/react` — body
+  `{identity, event, values}` → the form update; a mid-form reaction of an open form
+  question, made in-process (`tai42_app.channels.react`). The record must belong to the
+  caller's own conversation, its stored callback URL is pinned as the answer door pins it,
+  and it is read, never claimed: a reaction leaves the question open. A body with
+  no `event` or no `values` → `400`; a missing or unusable identity, an `event` that is not
+  an object with a non-blank `kind`, `values` that are not an object, or either over the
+  form answer's bound → `422`. A question that is no longer open is
+  the question doors' one not-found (`question_gone`); an event or values the form does not
+  take, and a failed handler, answer `400` with the platform's own sentence as `"error"`
+  and again as `"reason"`, which the widget fills into the form's `update_failed` line.
+- `POST /api/channels/web/forms/{token}` — body `{identity, values}`, optionally
   `client_message_id` → `{message_id}`; submit an ask-less form card (a `chat.form`
   transcript entry). The token names the card's stored record — key
   `channel:web:form:{token}`, holding the transcript pair, the form's schema, its
@@ -492,11 +516,11 @@ unknown token.
   message — the same settle model as the option chips. `client_message_id` is the
   messages door's retry key, same derivation, same echo. Refusals map as the
   messages door's: `401` no/foreign session, `400` unparseable JSON, `413` over the
-  body cap, `422` malformed values or retry key, `404` unroutable identity, `503`
-  full thread queue.
+  body cap, `422` a missing or unusable identity, malformed values or retry key, `404` unroutable
+  identity, `503` full thread queue.
 - `POST /api/channels/web/session/rotate` — body `{identity}`, optionally
-  `entry_code` → `{status: "rotated"}`; unregisters the old session and sets a
-  freshly minted cookie bound to the web route the body names, with no link
+  `entry_code` → `{status: "rotated"}`; unregisters the old session of the web route the
+  body names and sets a freshly minted cookie bound to that route, with no link
   parameters. No session is required to rotate — anyone may open any route's chat
   page and be minted one there. On a [gated](#entry-gate) identity a rotate carrying
   a missing or dead `entry_code` is refused `403` + `"code": "entry_refused"`.
@@ -539,8 +563,8 @@ date and time picker and answers with the browser's offset — and only the `ext
 interaction's `callback_url`, because only its widget opens one. A `notify` also carries
 the full rich-card vocabulary, appended as one `chat.media` entry the page renders as a card:
 media items rendered by kind (an `image` inline, a `document` as a download card labelled by
-its `filename`, a `video`/`audio` as a native player, a `link` as a safe outbound anchor —
-file kinds are absolute-`https`, each optionally captioned); a flat interactive option list
+its `filename`, a `video`/`audio` as a native player, a `link` as a safe outbound anchor,
+each optionally captioned); a flat interactive option list
 (at most 10) of typed **reply** chips (a tap sends the reply's text as an ordinary visitor
 message, and its authored `id`, when set, rides the send as `params.reply_id`; an optional
 `description` is a secondary line) and **link** actions (a button-styled anchor that opens the
@@ -559,9 +583,9 @@ the form door the submission posts back through. Unlike a question the card has 
 deadline and no answered state: it settles like the option chips — a local "Sent" badge
 for the page session, fillable again on a backlog replay, resubmittable at will (each
 submission is its own participant message), inert on a locked session, and an expired token's
-`404` renders as an inline "no longer available" line. A `data:` image is refused loudly
-(the page renders an image only from an absolute `https` source), and a template
-notification is refused loudly — a template is a vendor construct this channel does not send.
+`404` renders as an inline "no longer available" line. A picture this deployment serves
+reaches the page as its served reference and is drawn under the root the page was served at.
+A template notification is refused loudly — a template is a vendor construct this channel does not send.
 
 ## Security
 
@@ -603,11 +627,10 @@ notification is refused loudly — a template is a vendor construct this channel
   origin only, forbids framing, and the assets door serves only integrity-listed
   files with an explicit content-type (never `text/html`). Its `img-src` admits `https:`
   so a media card renders an agent-sent image from an absolute https source; an `http:`
-  image is refused, matching the contract's https-only rule, and a `data:` image is
-  refused by the channel too (the `data:` the CSP admits is the bundled design system's,
-  not a card image). Inline STYLE is admitted
-  (the bundled overlays inject one `<style>` element for their scroll lock); inline
-  script is not, so an injected string still has no way to run.
+  image is refused, matching the contract's https-only rule. A picture this deployment
+  serves reaches the page as its served reference and is drawn under the root the page was
+  served at, which `'self'` admits. Inline STYLE is admitted (the bundled overlays inject
+  one `<style>` element for their scroll lock); inline script is not, so an injected string still has no way to run.
 - Rendering a remote card image makes the visitor's browser fetch it, which reveals the
   visitor's IP address and request timing to the image host (the page sends no `Referer`).
 - The transcript is a plugin-owned Redis stream with a bounded `MAXLEN` and a
@@ -624,25 +647,22 @@ notification is refused loudly — a template is a vendor construct this channel
   mints and rotates their own visitor id, the messages door keys that cap on the
   request's network client bucket (the same value the public-route limiter derives), not
   on the resettable visitor id.
-- An answer forward that did not land — refused, failed or lost in transport — puts
-  the question back, however often, so every end still reaches the card; the visitor
-  may re-answer it only `MAX_ANSWER_RETRIES` times, checked before the claim: each
-  forward spends a slot of the callback door's own rate limit, which is keyed on this
-  server's egress IP and shared with every other channel's answer forwards. What the
-  visitor is told of a refusal is the callback door's own error, and of a lost forward
-  this plugin's own line keyed by its code (`already_answered`, `question_closed`,
-  `question_expired`) — a reply that is not this platform's error envelope (a proxy or
-  WAF page, a traceback) is logged for the operator and replaced.
+- An answer that did not land — refused or failed — puts the question back, however often,
+  so every end still reaches the card; the visitor may re-answer it only
+  `MAX_ANSWER_RETRIES` times, checked before the claim. What the visitor is told of a
+  refusal is the platform's own sentence, and of an answer that lost to another end this
+  plugin's own line keyed by its code (`already_answered`, `question_closed`,
+  `question_expired`).
 
 ## Limits
 
 | Limit | Consequence |
 |---|---|
 | No default recipient | A web ask must name its target; a recipientless `deliver`/`notify` raises `ChannelDeliveryError` |
-| Media cards + option lists | A `notify` carries text + media items (absolute-`https` images and outbound links, each optionally captioned) and a tappable option list (at most 10 options), as one `chat.media` card; a link item is a safe card link element, not folded body text; a `data:` image or a template notification is refused loudly (an image is https-only; a template is a vendor construct this channel does not send) |
+| Media cards + option lists | A `notify` carries text + media items, each optionally captioned — an image inline (an absolute https source, or a picture this deployment serves), an outbound link — and a tappable option list (at most 10 options), as one `chat.media` card; a link item is a safe card link element, not folded body text; a template notification is refused loudly (a template is a vendor construct this channel does not send) |
 | Bounded replay | The transcript keeps the newest `TRANSCRIPT_MAX_ENTRIES` entries; older ones are trimmed (the bridge holds the durable record) |
-| Single forward attempt | A failed answer forward restores the pending question so the visitor can retry; the door never blind-retries the callback |
-| Bounded re-answering | One question may be re-answered at most `MAX_ANSWER_RETRIES` times; after that the door refuses its answers before forwarding, and the question stays until it ends or expires |
+| Single claim attempt | An answer whose claim failed restores the pending question so the visitor can retry; the door never blind-retries the claim |
+| Bounded re-answering | One question may be re-answered at most `MAX_ANSWER_RETRIES` times; after that the door refuses its answers before the claim, and the question stays until it ends or expires |
 | Cookie-bound conversation | A visitor who clears cookies (or opens another browser) starts a new conversation; there is no account to resume from — an invite link (`?tai_pair=`) re-pairs them in one load |
 | Invite links | The chat URL accepts `?tai_pair=<LINK-code>`; the page submits it once as the first message and strips it. A `tai_pair` value that is not a well-formed code is ignored |
 | Link parameters | The chat URL's query params are captured and delivered to a **tool** target under `params` (jq-reachable); over a bound (16 / key 64 / value 512 / 2KB) is a refused page. `tai_pair`/`tai_entry` are reserved. The platform attaches no trust — a tool checks its own token in its own store |
@@ -655,8 +675,7 @@ notification is refused loudly — a template is a vendor construct this channel
 ## Development
 
 ```bash
-uv venv --python 3.13
-uv pip install --no-sources --group dev --editable .
+uv sync --locked
 uv run --no-sync pytest --cov --cov-report=term-missing
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .

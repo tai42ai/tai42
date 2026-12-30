@@ -13,8 +13,9 @@ from datetime import UTC, datetime, timedelta
 
 from tai42_contract.conversations import ConversationRoute, Person, PersonAddress
 
-from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, SentMessage
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.record_send import SendPlacement
+from tai42_skeleton.conversations.send_models import SentMessage
 from tai42_skeleton.conversations.thread_ids import route_thread_id
 
 from .conftest import LuaEnv, _channel_route, past_deadline

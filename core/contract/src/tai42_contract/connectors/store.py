@@ -1,13 +1,15 @@
-"""Abstract base class for per-connection encrypted-blob persistence.
+"""Abstract base class for the persistence of connections: each one's facts and its sealed secrets.
 
-The store treats the blob as opaque bytes; the AES-GCM boundary lives in the
-implementation's crypto layer.
+The store keeps a connection's facts readable and treats the blob sealing its secrets as opaque
+bytes; the AES-GCM boundary lives in the implementation's crypto layer.
 
 Writes are serialized by a per-connection lock held by the caller
 (lock-on-write). A slow write-back (e.g. a refresh that retries past the lock's
 TTL) can still race a peer on another replica, so ``put`` additionally offers an
 atomic compare-and-set (``expected_blob``) the caller uses to commit only when no
-peer has rotated the stored blob meanwhile.
+peer has rotated the stored blob meanwhile. No write changes a fact and leaves a held secret's
+blob as it was, so that blob stands for the version of the whole connection, its facts among it;
+the session's end alone moves without it.
 
 Every method is ``async``; implementations off-load any blocking I/O inside the
 method so callers ``await`` directly.
@@ -21,105 +23,111 @@ from datetime import datetime
 from typing import Literal
 
 from tai42_contract.connectors.errors import ConnectorError
+from tai42_contract.connectors.models import ConnectionFacts
 from tai42_contract.errors import ErrorKind
 
 
 @dataclass(frozen=True)
 class ConnectionSlot:
-    """The plaintext identity a store keeps beside the ciphertext, to arbitrate a connector's cardinality.
+    """One of the slots of a ``one`` connector: a principal's ``private`` one, or the connector's ``shared`` one.
 
-    ``single`` marks a record its connector's slot arbitrates: the store holds at most one such
-    ``private`` connection per ``(connector_id, owner)`` and at most one such ``shared`` one per
-    ``connector_id``. Every connection of a ``one`` connector is ``single`` but a replaced record
-    written beside its owner's private one, which holds no slot until a write of it claims the slot;
-    a ``many`` connector's connections are never arbitrated.
+    A slot is held by one connection at most, the one whose facts say ``single``.
     """
 
     connector_id: str
     owner: str
     visibility: Literal["private", "shared"]
-    single: bool
 
 
 @dataclass(frozen=True)
-class LiveConnection:
-    """A connection whose session has not lapsed, with its plaintext slot and its ciphertext as stored.
+class StoredConnection:
+    """A connection as the store holds it: its facts, the blob sealing its secrets, and when its session lapses.
 
-    ``single`` is the slot's arbitrated flag as the row holds it: whether the record holds the slot
-    its ``visibility`` names.
+    ``blob`` is empty where the connection was ended with its secrets dropped unread. A session
+    with no ``session_expires_at`` never lapses.
     """
 
-    connection_id: str
-    owner: str
-    visibility: Literal["private", "shared"]
-    single: bool
+    facts: ConnectionFacts
     blob: bytes
+    session_expires_at: datetime | None
 
 
 @dataclass(frozen=True)
 class SlotHolder:
-    """The record holding a ``single`` slot, and whether its session has lapsed."""
+    """The connection holding a slot, and whether its session has lapsed."""
 
     connection_id: str
     lapsed: bool
 
 
+def slot_of(facts: ConnectionFacts) -> ConnectionSlot:
+    """The slot ``facts``' connector, a ``one`` connector, gives a connection of that owner and visibility."""
+    return ConnectionSlot(connector_id=facts.connector_id, owner=facts.owner, visibility=facts.visibility)
+
+
 class ConnectionSlotTakenError(ConnectorError):
-    """A write the store refused because the connector's one slot of that visibility is held."""
+    """A write the store refused because the slot it claims is held."""
 
     __tai_error_kind__ = ErrorKind.CONFLICT
 
     def __init__(self, slot: ConnectionSlot):
-        """Build the error naming the ``slot`` that is held."""
-        super().__init__(
-            f"connector {slot.connector_id!r} already holds a {slot.visibility} connection of {slot.owner!r}"
-        )
+        """Build the error naming the ``slot`` that is held, and its owner where it is a private one."""
+        held = f"connector {slot.connector_id!r} already holds a {slot.visibility} connection"
+        super().__init__(held if slot.visibility == "shared" else f"{held} of {slot.owner!r}")
         self.slot = slot
 
 
+class ConnectionAccountTakenError(ConnectorError):
+    """A write the store refused because another connection of the ``many`` connector holds its account."""
+
+    __tai_error_kind__ = ErrorKind.CONFLICT
+
+    def __init__(self, account_identity: str):
+        """Build the error naming the ``account_identity`` that is connected."""
+        super().__init__(f"{account_identity} is already connected")
+        self.account_identity = account_identity
+
+
 class ConnectorTokenStore(ABC):
-    """Per-connection encrypted-blob persistence.
+    """Per-connection persistence of the facts and the sealed secrets.
 
     Single-namespace: each deployment owns its store, so ``connection_id``
-    (a uuid4) is unique on its own and keys every record.
+    (a uuid4) is unique on its own and keys every record. A session that has lapsed
+    is missing to every read but those that say otherwise.
     """
 
     @abstractmethod
-    async def get(self, connection_id: str, *, include_expired: bool = False) -> bytes | None:
-        """Return the stored blob, or ``None`` if the record is missing.
+    async def get(
+        self, connection_id: str, *, include_expired: bool = False, durable: bool = False
+    ) -> StoredConnection | None:
+        """Return the connection, or ``None`` if it is missing.
 
-        By default a record whose ``session_expires_at`` has passed is treated as
+        By default a connection whose ``session_expires_at`` has passed is treated as
         missing (returns ``None``): token-serving reads and list projections must
         never surface an expired session. ``include_expired=True`` lifts that
-        filter and returns the still-stored blob of an expired record — used ONLY
-        by the doors that reach a lapsed record (the disconnect; a slot claim's purge
-        of a lapsed holder; the share's replacement of the deployment's shared
-        connection), so an expired connection remains removable (revoke upstream +
-        delete blob) instead of stranding its ciphertext forever.
+        filter, so an expired connection remains removable (revoke upstream + delete)
+        instead of stranding its ciphertext forever.
+
+        ``durable=True`` reads the durable store and never a cache in front of it: the
+        read of an act that decides on the connection under its record's lock.
 
         Implementations MUST raise on every failure that is NOT a clean
         "the record does not exist" — never return ``None`` to mask a
-        transient backend error.
+        transient backend error. A malformed ``connection_id`` raises
+        :class:`~tai42_contract.connectors.errors.MalformedConnectionIdError`.
         """
 
     @abstractmethod
     async def put(
-        self,
-        connection_id: str,
-        blob: bytes,
-        *,
-        create_only: bool = False,
-        expected_blob: bytes | None = None,
-        session_expires_at: datetime | None = None,
-        slot: ConnectionSlot | None = None,
+        self, connection: StoredConnection, *, create_only: bool = False, expected_blob: bytes | None = None
     ) -> bool:
-        """Write the blob.
+        """Write the connection whole: its facts, its blob and its session's end.
 
         Returns ``True`` when the write committed, ``False`` when an ``expected_blob`` compare-and-set
         lost (see below).
 
-        ``create_only=True`` requires the record to be new — an existing record
-        at this key raises :class:`ConnectorError` (dup-connection guard).
+        ``create_only=True`` requires the connection to be new — an existing one
+        at this id raises :class:`ConnectorError` (dup-connection guard).
 
         ``expected_blob`` is an atomic compare-and-set guard. When provided, the
         store commits ONLY if the currently-stored blob equals ``expected_blob``;
@@ -134,54 +142,51 @@ class ConnectorTokenStore(ABC):
         intents; passing both raises :class:`ValueError`. When ``expected_blob``
         is ``None`` this is a plain upsert that always commits (returns ``True``).
 
-        ``session_expires_at`` is the effective session/refresh-token expiry the
-        caller computed (provider expiry capped by ``CONNECTORS_MAX_SESSION_TTL``).
-        The store holds opaque ciphertext and cannot read the per-record expiry,
-        so the caller passes it in; the redis-pg store uses it as the Redis TTL
-        and persists it as a column so a cache miss repopulates with the
-        remaining lifetime. ``None`` means no caller-supplied expiry.
-
-        ``slot`` is the connection's plaintext identity (:class:`ConnectionSlot`), persisted
-        alongside the ciphertext so the store arbitrates a ``one`` connector's slots durably. It is
-        required whenever ``expected_blob`` is ``None`` — a ``create_only`` insert or any plain
-        upsert — and a write that would take a held slot raises :class:`ConnectionSlotTakenError`.
-        A compare-and-set replace of an existing record writes the slot it is given and keeps the
-        stored one for ``None``.
+        A connection whose facts say ``single`` claims its slot (:func:`slot_of`): held by another
+        connection, lapsed or live, the write raises :class:`ConnectionSlotTakenError`. A ``many``
+        connector's connection not ``revoked`` that has an ``account_identity`` claims the account: the
+        same write deletes a lapsed connection holding it, and held by a live one it raises
+        :class:`ConnectionAccountTakenError`.
         """
 
     @abstractmethod
     async def delete(self, connection_id: str) -> None:
-        """Hard-delete the stored blob. Idempotent."""
+        """Hard-delete the stored connection. Idempotent."""
 
     @abstractmethod
-    async def live_connections(self) -> list[LiveConnection]:
-        """Every connection whose session has not lapsed, with its slot and ciphertext, in ``connection_id`` order.
+    async def delete_lapsed_slot_holder(self, slot: ConnectionSlot, *, claimant: str) -> StoredConnection | None:
+        """Delete the lapsed connection holding ``slot``, in one statement, and return it as it stood.
 
-        One durable read; a lapsed session is filtered out as ``get`` filters it.
+        ``None``, nothing deleted, where the slot is free, or held by a live connection or by
+        ``claimant``, the connection whose write claims the slot.
         """
 
     @abstractmethod
-    async def live_connection(self, connection_id: str) -> LiveConnection | None:
-        """The connection ``connection_id`` with its slot and ciphertext, or ``None`` while it is missing or lapsed.
+    async def live_connections(self, connector_id: str | None = None) -> list[StoredConnection]:
+        """Every connection whose session has not lapsed, of ``connector_id`` alone where given.
 
-        One durable read; a malformed ``connection_id`` raises as ``get`` does.
+        One durable read, in ``connection_id`` order.
         """
 
     @abstractmethod
-    async def usable_connections(self, connector_id: str, principal: str) -> list[LiveConnection]:
+    async def usable_connections(self, connector_id: str, principal: str) -> list[StoredConnection]:
         """The live connections of ``connector_id`` that ``principal`` may use, in ``connection_id`` order.
 
-        The principal's own ``private`` connections and every ``shared`` one, each with its
-        ciphertext, in one durable read (a lapsed session filtered out as ``get`` filters it); no
-        other principal's private connection is returned.
+        The principal's own ``private`` connections and every ``shared`` one, in one durable read;
+        no other principal's private connection is returned.
+        """
+
+    @abstractmethod
+    async def account_connection(self, connector_id: str, account_identity: str) -> StoredConnection | None:
+        """The live connection of the ``many`` connector ``connector_id`` holding ``account_identity``.
+
+        One durable read; a ``revoked`` connection holds no account.
         """
 
     @abstractmethod
     async def slot_holder(self, slot: ConnectionSlot) -> SlotHolder | None:
-        """The record holding the ``single`` ``slot``, whatever its session, or ``None`` while it is free.
+        """The connection holding ``slot``, whatever its session, or ``None`` while it is free.
 
-        The slot's holder is the record its index arbitrates — the owner's ``private`` one, or the
-        deployment's ``shared`` one — lapsed or live. A lapsed record is served by no read: the
-        private slot it holds is claimed by a write of another record of its owner's as their
-        private one, which purges it, and the shared slot by a share, which replaces it.
+        A lapsed holder is served by no read: a private slot's is deleted by the write of another
+        connection of its owner's that claims the slot, and the shared slot's is replaced by a share.
         """

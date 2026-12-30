@@ -36,6 +36,7 @@ ALLOWED_THIRD_PARTY = frozenset(
         "click",
         "cryptography",
         "dotenv",
+        "filetype",
         "h11",
         "httpcore",
         "httpx",

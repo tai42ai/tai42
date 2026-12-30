@@ -7,12 +7,12 @@ settings read, no network call, no correlation store. :class:`TelegramChannel`
 drives these from its ``deliver`` / ``notify`` paths (see :mod:`.channel`).
 
 Media (:class:`MediaItem`) renders by kind — ``image`` → ``sendPhoto``, ``document`` →
-``sendDocument``, ``video`` → ``sendVideo``, ``audio`` → ``sendAudio`` — while a ``link``
-item renders as a labelled body line. The interactive vocabulary maps onto native
+``sendDocument``, ``video`` → ``sendVideo``, ``audio`` → ``sendAudio``, each an upload — while a
+``link`` item renders as a labelled body line. The interactive vocabulary maps onto native
 affordances: ``options`` / ``sections`` become inline keyboards (callback buttons for
 reply options, native url buttons for link options), a ``footer`` becomes a muted italic
 line (drawing the body as HTML only then), and a ``location`` becomes ``sendVenue`` (name
-AND address) or ``sendLocation`` (a bare pin). An ask's ``reply_markup`` carries one
+AND address) or ``sendLocation``, a lone name or address following it as a text. An ask's ``reply_markup`` carries one
 control per answer format: a form's web_app button, a Tier-1 url button, an options
 keyboard, or a plain-text ask's force_reply.
 
@@ -82,7 +82,7 @@ def _utf16_units(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
-# One display-media kind → its Bot API send method and the JSON key naming the source url.
+# One display-media kind → its Bot API send method and the form field its file rides in.
 # ``link`` is absent (it renders as an appended text line, not a file send).
 _MEDIA_SEND: dict[MediaKind, tuple[str, str]] = {
     MediaKind.IMAGE: ("sendPhoto", "photo"),
@@ -108,47 +108,41 @@ def _link_lines(media: list[MediaItem] | None) -> list[str]:
 
 
 def _reject_unrenderable_media(media: list[MediaItem] | None) -> None:
-    """Refuse media the medium cannot render BY NATURE, before any send.
+    """Refuse a ``data:`` image, before any send: a permanent :class:`ChannelInputError`.
 
-    A file send fetches a public url; an inline ``data:`` image (the only ``data:`` form
-    the contract admits, image-only) has no url to fetch, so it is a permanent
-    :class:`ChannelInputError` (never a retryable delivery failure) — refused up front so a
-    multi-part send never lands its text or earlier items and then fails on an unsendable one.
+    A file is uploaded from the platform's store or from its web address, and an inline image has
+    neither. Refused up front, so a multi-part send never lands its earlier parts and then fails on it.
     """
     for item in _file_media(media):
         if item.url.startswith("data:"):
             raise ChannelInputError(
-                "telegram cannot send an inline data: image; sendPhoto requires a public https url "
+                "telegram cannot send an inline data: image; give it as a stored file or an https url "
                 f"(caption={item.caption!r})"
             )
 
 
-def _media_send(chat_id: str, item: MediaItem) -> tuple[str, dict[str, Any]]:
-    """The ``(method, payload)`` for one file media item (caption included when set)."""
-    method, source_key = _MEDIA_SEND[item.kind]
-    payload: dict[str, Any] = {"chat_id": chat_id, source_key: item.url}
+def _media_send(chat_id: str, item: MediaItem) -> tuple[str, str, dict[str, Any]]:
+    """The ``(method, file field, form fields)`` of one file item's upload (caption included when set)."""
+    method, file_field = _MEDIA_SEND[item.kind]
+    fields: dict[str, Any] = {"chat_id": chat_id}
     if item.caption is not None:
-        payload["caption"] = item.caption
-    return method, payload
+        fields["caption"] = item.caption
+    return method, file_field, fields
 
 
-def _location_send(chat_id: str, location: LocationElement) -> tuple[str, dict[str, Any]]:
-    """The ``(method, payload)`` for a shared location.
+def _location_sends(chat_id: str, location: LocationElement) -> list[tuple[str, dict[str, Any]]]:
+    """The ``(method, payload)`` of each message of a shared location, in order.
 
-    ``sendVenue`` when BOTH a name and an address are present (Telegram's venue send
-    requires a title AND an address), else ``sendLocation`` for a bare pin (any lone
-    name/address rides no native field and is dropped — Telegram exposes no venue send
-    without both).
+    One ``sendVenue`` with a name AND an address, both of which Telegram requires there; else a
+    ``sendLocation``, which carries no text, then the one label given as a message of its own.
     """
+    pin = {"chat_id": chat_id, "latitude": location.latitude, "longitude": location.longitude}
     if location.name is not None and location.address is not None:
-        return "sendVenue", {
-            "chat_id": chat_id,
-            "latitude": location.latitude,
-            "longitude": location.longitude,
-            "title": location.name,
-            "address": location.address,
-        }
-    return "sendLocation", {"chat_id": chat_id, "latitude": location.latitude, "longitude": location.longitude}
+        return [("sendVenue", {**pin, "title": location.name, "address": location.address})]
+    label = location.name if location.name is not None else location.address
+    if label is None:
+        return [("sendLocation", pin)]
+    return [("sendLocation", pin), ("sendMessage", {"chat_id": chat_id, "text": label})]
 
 
 def _fits_callback_data(value: str) -> bool:

@@ -23,26 +23,18 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.channel_doors import SLACK_INBOUND_PATH, TWILIO_INBOUND_PATH, WHATSAPP_INBOUND_PATH, post_inbound
 from tai42_e2e.channel_stubs import TINY_PNG, MediaBlob
 from tai42_e2e.manifests import (
     BRIDGE_TWILIO_CLIENT,
     BRIDGE_TWILIO_FROM,
     BRIDGE_WHATSAPP_CLIENT,
     BRIDGE_WHATSAPP_PHONE_ID,
-    SLACK_BOT_USER_ID,
 )
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.provider_stub import SignedInbound
 
-from ._bridge_support import (
-    SLACK_INBOUND_PATH,
-    TELEGRAM_INBOUND_PATH,
-    TWILIO_INBOUND_PATH,
-    WHATSAPP_INBOUND_PATH,
-    BridgeHarness,
-    post_inbound,
-    wait_channel_send_count,
-)
+from ._bridge_support import TELEGRAM_INBOUND_PATH, BridgeHarness, wait_channel_send_count
 
 # The four channels mock over their in-process stubs; a real selection sends outbound to the live
 # vendor (never the stub) and breaks the deterministic scripted round-trip, so the run
@@ -159,7 +151,7 @@ async def test_slack_file_share_bridges_one_turn(media_bridge: BridgeHarness, un
         media_bridge,
         uniq,
         channel="slack",
-        our_identity=SLACK_BOT_USER_ID,
+        our_identity=media_bridge.slack_our_identity,
         inbound=inbound,
         inbound_path=SLACK_INBOUND_PATH,
         fake=media_bridge.fake_slack,

@@ -15,7 +15,7 @@ from tai42_skeleton.ownership import completer
 
 @pytest.fixture
 def owed(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
-    done: dict[str, list[Any]] = {"told": [], "marked": [], "completed": [], "taken": [], "steps": []}
+    done: dict[str, list[Any]] = {"transferred": [], "completed": [], "taken": [], "steps": []}
     lapsed = {
         "transfers": [SimpleNamespace(id="t-1", kind="gadgets"), SimpleNamespace(id="t-2", kind="gadgets")],
         "ends": [SimpleNamespace(id="e-1"), SimpleNamespace(id="e-2")],
@@ -30,15 +30,11 @@ def owed(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
 
         return take
 
-    async def tell(row: Any, noun: str) -> None:
+    async def transfer(row: Any, holder: str) -> None:
         done["steps"].append(f"work {row.id}")
         if row.id == "t-1":
             raise ConnectionError("feed store down")
-        done["told"].append((row.id, noun))
-
-    async def mark(row_id: str, holder: str) -> bool:
-        done["marked"].append(row_id)
-        return True
+        done["transferred"].append(row.id)
 
     async def complete(row: Any, holder: str) -> None:
         done["steps"].append(f"work {row.id}")
@@ -46,16 +42,9 @@ def owed(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
             raise RuntimeError("vendor down")
         done["completed"].append(row.id)
 
-    registration = SimpleNamespace(kind=SimpleNamespace(noun=SimpleNamespace(one="gadget")))
-    monkeypatch.setattr(
-        completer,
-        "instance",
-        SimpleNamespace(app=SimpleNamespace(ownership=SimpleNamespace(registration=lambda key: registration))),
-    )
     monkeypatch.setattr(completer, "take_untold_transfer", taker("transfers"))
     monkeypatch.setattr(completer, "take_owed_end", taker("ends"))
-    monkeypatch.setattr(completer, "tell_former_owner", tell)
-    monkeypatch.setattr(completer, "mark_transfer_told", mark)
+    monkeypatch.setattr(completer, "complete_transfer", transfer)
     monkeypatch.setattr(completer, "complete_end", complete)
     monkeypatch.setattr(completer, "component_store_configured", lambda _component: True)
     return done
@@ -71,8 +60,7 @@ async def test_a_pass_completes_every_owed_act_and_logs_each_failure_as_its_own(
     with caplog.at_level(logging.ERROR, logger=completer.__name__):
         await completer.complete_once()
 
-    assert owed["told"] == [("t-2", "gadget")]
-    assert owed["marked"] == ["t-2"]
+    assert owed["transferred"] == ["t-2"]
     assert owed["completed"] == ["e-2"]
     assert owed["steps"] == [
         "take t-1",
@@ -97,7 +85,7 @@ async def test_a_pass_completes_every_owed_act_and_logs_each_failure_as_its_own(
     assert len({holder for _, holder, _ in owed["taken"]}) == 1
     messages = [record.getMessage() for record in caplog.records]
     assert messages == [
-        "ownership completer: transfer t-1 is not yet told; a later interval retries",
+        "ownership completer: transfer t-1 is not complete; a later interval retries",
         "ownership completer: principal end e-1 is not complete; a later interval retries",
     ]
 

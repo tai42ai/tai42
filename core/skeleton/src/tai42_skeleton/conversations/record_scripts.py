@@ -26,6 +26,9 @@ _F_ASK_REPLY = "ask_reply"
 # completes. While present the record reads ``target_action`` ``"started"`` and the handing's target,
 # ``unseen_pending`` and ``memory_appended`` over the ``data`` blob's.
 _F_TURN_HANDED = "turn_handed"
+# Present from the end of the session's turn on the record's message (ended, or its input dropped). While present
+# the record reads ``reply_pending`` ``False`` over the ``data`` blob's, whenever the blob is written.
+_F_SESSION_TURN_ENDED = "session_turn_ended"
 # The first status the delivery-status event announces that the record landed in, written by that landing and kept
 # by every later one.
 _F_FIRST_ANNOUNCED = "first_announced_status"
@@ -462,6 +465,14 @@ redis.call('HDEL', KEYS[1], '{_F_TURN_HANDED}')
 return 1
 """
 
+# Record the end of the session's turn on the record's message: 1 written, -1 gone. KEYS[1]=record key.
+_SESSION_TURN_ENDED_LUA = f"""
+-- conversations:record:session_turn_ended
+if redis.call('HEXISTS', KEYS[1], '{_F_DATA}') == 0 then return -1 end
+redis.call('HSET', KEYS[1], '{_F_SESSION_TURN_ENDED}', '1')
+return 1
+"""
+
 # Count one more send attempt on the record: the new count, -1 gone. KEYS[1]=record key.
 _BUMP_ATTEMPT_LUA = f"""
 -- conversations:record:bump_attempt
@@ -740,3 +751,19 @@ local remaining = redis.call('ZCARD', KEYS[1])
 if remaining == 0 then redis.call('ZREM', KEYS[2], ARGV[1]) end
 return {removed, remaining}
 """
+
+# Reclaim one window of a name's thread indexes. The reclamation runs only while no row stands under
+# the name, decided in the same step as the deletes, so a route written under the name meanwhile keeps
+# the threads opened on it.
+# KEYS[1]=the route's row, KEYS[2]=the route's thread index, then each per-thread key that goes with the
+# route: every thread's transcript index, and what else is the route's alone; ARGV = the window's thread
+# ids. Returns -1, deleting nothing, where a row stands, else how many threads left the route's index.
+_DROP_ROUTE_THREADS_LUA = """
+-- conversations:route:drop_threads
+if redis.call('EXISTS', KEYS[1]) == 1 then return -1 end
+for i = 3, #KEYS do redis.call('DEL', KEYS[i]) end
+return redis.call('ZREM', KEYS[2], unpack(ARGV))
+"""
+
+# The drop's reply where a row stands under the name.
+_ROUTE_STANDS = -1

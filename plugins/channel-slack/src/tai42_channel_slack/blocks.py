@@ -30,8 +30,8 @@ DEGRADES to a labelled mrkdwn link line carrying the caption/filename, so the fi
 reachable and never silently dropped.
 
 Slack buttons carry no per-button description, so a :class:`ReplyOption`'s optional
-``description`` is FOLDED into a ``context`` block (the muted small-text line Slack renders
-above the buttons) rather than dropped. A ``header`` MediaItem renders through the same
+``description`` is FOLDED into a ``context`` block (the muted small-text lines Slack renders
+above the buttons, ten to a block) rather than dropped. A ``header`` MediaItem renders through the same
 media builder (image block, or a labelled link line for a non-image kind); a ``footer``
 renders as a muted ``context`` block; a shared ``location`` renders as a ``section`` naming
 the place with an OpenStreetMap link.
@@ -40,6 +40,8 @@ the place with an OpenStreetMap link.
 from __future__ import annotations
 
 import json
+import re
+from itertools import batched
 from typing import Any
 
 from tai42_contract.channels import (
@@ -52,6 +54,7 @@ from tai42_contract.channels import (
 )
 from tai42_contract.interactions.models import LocationElement, MediaItem, MediaKind
 
+from tai42_channel_slack.addresses import wrap_addresses
 from tai42_channel_slack.image_source import is_loadable_image_url
 
 # The ask-path select/suggested-reply tap: ``value`` is the option text verbatim, the
@@ -66,15 +69,20 @@ LINK_ACTION_PREFIX = "tai42_link:"
 
 # Slack Block Kit caps for an actions block of buttons.
 _MAX_OPTION_BUTTONS = 25  # elements per actions block
-_MAX_BUTTON_TEXT_LEN = 75  # a button's plain_text label
+MAX_BUTTON_TEXT_LEN = 75  # a button's plain_text label
 # A button's ``value`` cap (Slack allows 2000). A typical reply envelope (option text plus
 # an optional author id) fits comfortably, but a long option text or id can exceed it — so
 # the guard drops such an option to the text fallback rather than minting a value Slack
 # rejects at send.
-_MAX_BUTTON_VALUE_LEN = 2000
+MAX_BUTTON_VALUE_LEN = 2000
 # ``alt_text`` is accessibility text (not the media content), so it is bounded, never
 # a content field — a caption longer than this is clipped for the alt attribute only.
 _MAX_ALT_TEXT_LEN = 2000
+_MAX_SECTION_TEXT_LEN = 3000
+_MAX_CONTEXT_ELEMENTS = 10
+
+# A Slack code in composed mrkdwn: an escaped character or a ``<…>`` form.
+_CODE = re.compile(r"&(?:amp|lt|gt);|<[^<>]*>")
 
 
 def is_select_action(action_id: str) -> bool:
@@ -140,34 +148,74 @@ def _plain(text: str) -> dict[str, str]:
     return {"type": "plain_text", "text": text}
 
 
-def _mrkdwn_section(text: str) -> dict[str, Any]:
-    return {"type": "section", "text": {"type": "mrkdwn", "text": text}}
+def mrkdwn_text(text: str) -> dict[str, Any]:
+    """The mrkdwn text object for composed ``text``.
 
-
-def _escape_mrkdwn(text: str) -> str:
-    """Escape the three mrkdwn control characters in author/user text.
-
-    Placed in an mrkdwn context so a literal ``&``/``<``/``>`` renders as itself instead of
-    being parsed as markup (or opening a stray ``<…>`` link). The ``&`` pass MUST come
-    first — otherwise the ``&amp;`` the ``<``/``>`` passes introduce would be
-    double-escaped.
+    ``verbatim`` keeps Slack from turning a typed ``@here``, ``#name`` or bare address into a code
+    of its own; the codes written in ``text`` are processed all the same.
     """
+    return {"type": "mrkdwn", "text": text, "verbatim": True}
+
+
+def _mrkdwn_section(text: str) -> dict[str, Any]:
+    return {"type": "section", "text": mrkdwn_text(text)}
+
+
+def escape_mrkdwn(text: str) -> str:
+    """``text`` with Slack's three control characters escaped, so each shows as typed.
+
+    For a text placed inside a code the channel writes (an address, a label); any other text
+    enters through :func:`authored_mrkdwn`.
+    """
+    # ``&`` first, or the entities the other two write would be escaped again.
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def _escape_mrkdwn_url(url: str) -> str:
-    """A url inside an mrkdwn ``<url|…>`` link needs only its ``&`` escaped.
+def authored_mrkdwn(text: str) -> str:
+    """An author's or a person's ``text`` as mrkdwn: escaped, its web addresses links."""
+    return wrap_addresses(text, escape_mrkdwn)
 
-    An unescaped ``&`` — e.g. the OpenStreetMap ``&mlon`` — is read as an HTML entity; the
-    ``<``/``>`` delimiters are ours and the url must keep its own path/query characters.
+
+def _section_cut(text: str, inside_code: str, start: int) -> tuple[int, int]:
+    """Where the section beginning at ``start`` ends, and where the next one begins."""
+    limit = start + _MAX_SECTION_TEXT_LEN
+    for separator in ("\n", " "):
+        cut = inside_code.rfind(separator, start, limit + 1)
+        if cut != -1:
+            return cut, cut + 1
+    cut = limit
+    while inside_code[cut] == "\0":
+        cut -= 1
+    if cut <= start:
+        raise ChannelInputError(
+            f"slack cannot draw this text: one link in it is over {_MAX_SECTION_TEXT_LEN} characters "
+            f"({text[start : start + 80]!r}…)"
+        )
+    return cut, cut
+
+
+def text_section(text: str) -> list[dict[str, Any]]:
+    """The sections drawing composed mrkdwn ``text``, each within Slack's cap; none for a blank text.
+
+    A longer text is split at the last line break within the cap, else at the last space, else at
+    the cap itself, and never inside a code.
     """
-    return url.replace("&", "&amp;")
+    # The text with every code blanked, its first character apart: a cut before a code is allowed.
+    inside_code = _CODE.sub(lambda code: "\1" + "\0" * (len(code[0]) - 1), text)
+    pieces: list[str] = []
+    start = 0
+    while len(text) - start > _MAX_SECTION_TEXT_LEN:
+        end, following = _section_cut(text, inside_code, start)
+        pieces.append(text[start:end])
+        start = following
+    pieces.append(text[start:])
+    return [_mrkdwn_section(piece) for piece in pieces if piece.strip()]
 
 
 def _link_mrkdwn(item: MediaItem) -> str:
     """A ``link`` media item as an mrkdwn hyperlink (``<url|caption>``)."""
-    url = _escape_mrkdwn_url(item.url)
-    return f"<{url}|{_escape_mrkdwn(item.caption)}>" if item.caption else f"<{url}>"
+    url = escape_mrkdwn(item.url)
+    return f"<{url}|{escape_mrkdwn(item.caption)}>" if item.caption else f"<{url}>"
 
 
 def _file_media_mrkdwn(item: MediaItem) -> str:
@@ -179,9 +227,9 @@ def _file_media_mrkdwn(item: MediaItem) -> str:
     filename so the download is identifiable — the file is reachable, never dropped.
     """
     label = item.caption or item.filename or item.kind.value
-    line = f"<{_escape_mrkdwn_url(item.url)}|{_escape_mrkdwn(label)}>"
+    line = f"<{escape_mrkdwn(item.url)}|{escape_mrkdwn(label)}>"
     if item.kind is MediaKind.DOCUMENT and item.filename and item.filename != label:
-        line = f"{line} ({_escape_mrkdwn(item.filename)})"
+        line = f"{line} ({authored_mrkdwn(item.filename)})"
     return line
 
 
@@ -227,7 +275,7 @@ def options_fit_buttons(options: list[str]) -> bool:
     — never a truncated label that would submit a value different from what is shown.
     """
     return len(options) <= _MAX_OPTION_BUTTONS and all(
-        len(option) <= _MAX_BUTTON_TEXT_LEN and len(option) <= _MAX_BUTTON_VALUE_LEN for option in options
+        len(option) <= MAX_BUTTON_TEXT_LEN and len(option) <= MAX_BUTTON_VALUE_LEN for option in options
     )
 
 
@@ -255,17 +303,6 @@ def build_option_blocks(options: list[str] | None) -> list[dict[str, Any]]:
     return [{"type": "actions", "elements": elements}]
 
 
-def options_text_lines(options: list[str]) -> str:
-    """The ask-path options as bulleted suggestion lines for the text fallback.
-
-    Appended by a caller when the options do not fit native buttons (so they are shown,
-    never dropped). Deliberately UNescaped: the sole consumer wraps these lines in a
-    ``plain_text`` section, which Slack never mrkdwn-parses — escaping here would render
-    literal entities to the participant.
-    """
-    return "\n".join(f"• {option}" for option in options)
-
-
 # -- notify/answer-path typed options ----------------------------------------
 
 
@@ -277,10 +314,10 @@ def _option_fits(option: Option) -> bool:
     # A button label must fit Slack's cap; a reply option additionally mints a JSON value
     # envelope that must fit the value cap. A long option text or author id can push the
     # envelope past the cap, so this guards its length rather than assuming it fits.
-    if len(_option_label(option)) > _MAX_BUTTON_TEXT_LEN:
+    if len(_option_label(option)) > MAX_BUTTON_TEXT_LEN:
         return False
     if isinstance(option, ReplyOption):
-        return len(encode_reply_value(option.text, option.id)) <= _MAX_BUTTON_VALUE_LEN
+        return len(encode_reply_value(option.text, option.id)) <= MAX_BUTTON_VALUE_LEN
     return True
 
 
@@ -306,39 +343,38 @@ def _button_for_option(index: int, option: Option) -> dict[str, Any]:
 
 def _descriptions_context(options: list[Option] | list[ReplyOption]) -> list[dict[str, Any]]:
     # Slack buttons carry no description, so a reply option's description is folded into a
-    # muted context block above the buttons (never dropped). Only reply options carry one.
+    # muted context line above the buttons (never dropped). Only reply options carry one.
     elements = [
-        {"type": "mrkdwn", "text": f"*{_escape_mrkdwn(o.text)}* — {_escape_mrkdwn(o.description)}"}
+        mrkdwn_text(f"*{authored_mrkdwn(o.text)}* — {authored_mrkdwn(o.description)}")
         for o in options
         if isinstance(o, ReplyOption) and o.description
     ]
-    return [{"type": "context", "elements": elements}] if elements else []
+    return [
+        {"type": "context", "elements": list(ten)} for ten in batched(elements, _MAX_CONTEXT_ELEMENTS, strict=False)
+    ]
 
 
 def _typed_option_lines(options: list[Option] | list[ReplyOption]) -> str:
     lines: list[str] = []
     for option in options:
         if isinstance(option, LinkOption):
-            lines.append(f"• <{_escape_mrkdwn_url(option.url)}|{_escape_mrkdwn(option.label)}>")
+            lines.append(f"• <{escape_mrkdwn(option.url)}|{escape_mrkdwn(option.label)}>")
         else:
-            line = f"• {_escape_mrkdwn(option.text)}"
+            line = f"• {authored_mrkdwn(option.text)}"
             if option.description:
-                line = f"{line} — {_escape_mrkdwn(option.description)}"
+                line = f"{line} — {authored_mrkdwn(option.description)}"
             lines.append(line)
     return "\n".join(lines)
 
 
 def _option_group_blocks(options: list[Option] | list[ReplyOption], start_index: int) -> list[dict[str, Any]]:
-    # A group of options as [optional descriptions context] + [actions block of buttons],
-    # or a single text-fallback section when a label/value does not fit a button (so the
+    # A group of options as [the descriptions' contexts] + [actions block of buttons],
+    # or as text-fallback sections when a label/value does not fit a button (so the
     # options stay visible, never truncated to submit a different string).
     if not options:
         return []
     if not _typed_options_fit(options):
-        # The fallback lines are mrkdwn (a link option renders as an ``<url|label>`` link),
-        # so they ride an mrkdwn section — a plain_text section would show the markup
-        # literally.
-        return [_mrkdwn_section(_typed_option_lines(options))]
+        return text_section(_typed_option_lines(options))
     buttons = [_button_for_option(start_index + offset, option) for offset, option in enumerate(options)]
     return [*_descriptions_context(options), {"type": "actions", "elements": buttons}]
 
@@ -365,7 +401,7 @@ def build_section_blocks(sections: list[OptionSection] | None) -> list[dict[str,
     blocks: list[dict[str, Any]] = []
     index = 0
     for section in sections:
-        blocks.append(_mrkdwn_section(f"*{_escape_mrkdwn(section.title)}*"))
+        blocks.append(_mrkdwn_section(f"*{authored_mrkdwn(section.title)}*"))
         blocks.extend(_option_group_blocks(section.rows, index))
         index += len(section.rows)
     return blocks
@@ -379,7 +415,7 @@ def flat_options_text_lines(options: list[Option]) -> str:
 def sections_text_lines(sections: list[OptionSection]) -> str:
     """The sectioned options as titled bulleted lines for the message text fallback."""
     blocks: list[str] = [
-        f"{_escape_mrkdwn(section.title)}:\n{_typed_option_lines(section.rows)}" for section in sections
+        f"{authored_mrkdwn(section.title)}:\n{_typed_option_lines(section.rows)}" for section in sections
     ]
     return "\n".join(blocks)
 
@@ -404,7 +440,7 @@ def build_footer_block(footer: str) -> dict[str, Any]:
 
     The short trailing line under an interactive message.
     """
-    return {"type": "context", "elements": [{"type": "mrkdwn", "text": _escape_mrkdwn(footer)}]}
+    return {"type": "context", "elements": [mrkdwn_text(authored_mrkdwn(footer))]}
 
 
 def _fmt_coord(value: float) -> str:
@@ -429,27 +465,16 @@ def build_location_block(location: LocationElement) -> dict[str, Any]:
     """
     lines: list[str] = []
     if location.name:
-        lines.append(f"*{_escape_mrkdwn(location.name)}*")
+        lines.append(f"*{authored_mrkdwn(location.name)}*")
     if location.address:
-        lines.append(_escape_mrkdwn(location.address))
-    osm = _escape_mrkdwn_url(_osm_url(location.latitude, location.longitude))
+        lines.append(authored_mrkdwn(location.address))
+    osm = escape_mrkdwn(_osm_url(location.latitude, location.longitude))
     lines.append(f"<{osm}|View on OpenStreetMap>")
     return _mrkdwn_section("\n".join(lines))
 
 
 def location_text_line(location: LocationElement) -> str:
     """A one-line location summary for the message text fallback."""
-    parts = [_escape_mrkdwn(part) for part in (location.name, location.address) if part]
-    # The OSM url is a bare (auto-linked) url here, not inside an ``<url|…>`` link, so it
-    # keeps its literal ``&`` — escaping it would break the query Slack hands the browser.
-    parts.append(_osm_url(location.latitude, location.longitude))
+    parts = [authored_mrkdwn(part) for part in (location.name, location.address) if part]
+    parts.append(f"<{escape_mrkdwn(_osm_url(location.latitude, location.longitude))}>")
     return " — ".join(parts)
-
-
-def text_section(text: str) -> dict[str, Any]:
-    """A ``section`` block carrying ``text`` as plain_text.
-
-    The message/question body shown above media and option blocks (Slack renders blocks,
-    not the ``text`` field, once blocks are present).
-    """
-    return {"type": "section", "text": _plain(text)}

@@ -26,6 +26,7 @@ from tai42_contract.interactions import RunFailed
 from tai42_kit.interactions.park_adoption import is_chained_park_key
 from tai42_kit.interactions.park_index import Barrier, DriveInProgressError, DriveLease
 from tai42_kit.interactions.park_wait import leave_waited_runs
+from tai42_kit.llm.checkpoint.retention import ThreadRetention
 from tai42_kit.llm.thread_write import write_thread_messages
 
 from tai42_skeleton.interactions.kill import abort_parked_step
@@ -36,7 +37,12 @@ from tai42_skeleton.operations.model_call.pause.errors import PauseBarrierNotFou
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.middleware import answered_message, paused_slots, run_markers
 from tai42_skeleton.operations.model_call.thread_lease import held_for_takedown
-from tai42_skeleton.operations.model_call.thread_store import CallThread, mark_minted_thread_finished, thread_saver
+from tai42_skeleton.operations.model_call.thread_store import (
+    CallThread,
+    end_retention,
+    mark_minted_thread_finished,
+    thread_saver,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -90,10 +96,28 @@ async def _left_on_thread(thread_key: str, held: CheckpointTuple, members: Itera
     return left
 
 
-async def _latest(thread_key: str) -> tuple[BaseCheckpointSaver[Any], Any, CheckpointTuple | None]:
-    """The saver of the thread ``thread_key`` names, its config and its latest checkpoint, else ``None``."""
+async def live_entry(barrier: Barrier) -> dict[str, Any] | None:
+    """The entry of the first member of ``barrier`` the index still holds live, ``None`` where it holds none.
+
+    What a step's entries say of its thread and its run is the same for each.
+    """
+    index = pause_index()
+    for member in barrier.expected:
+        entry = await index.read_entry(member)
+        if entry is not None and index.tombstone_kind(entry) == "live":
+            return entry
+    return None
+
+
+async def _latest(
+    thread_key: str, retention: ThreadRetention | None = None
+) -> tuple[BaseCheckpointSaver[Any], Any, CheckpointTuple | None]:
+    """The saver of the thread ``thread_key`` names, its config and its latest checkpoint, else ``None``.
+
+    What the saver writes is kept by ``retention``, the installation's for ``None``.
+    """
     provider, stored_name = split_thread_key(thread_key)
-    saver = await thread_saver(provider)
+    saver = await thread_saver(provider, retention)
     config: Any = {"configurable": {"thread_id": stored_name}}
     return saver, config, await saver.aget_tuple(config)
 
@@ -104,16 +128,19 @@ async def thread_left(thread_key: str) -> ThreadLeft:
     return ThreadLeft() if held is None else await _left_on_thread(thread_key, held, ())
 
 
-async def write_member_ends(thread_key: str, barrier: Barrier, cause: str) -> ThreadLeft:
+async def write_member_ends(
+    thread_key: str, barrier: Barrier, cause: str, retention: ThreadRetention | None
+) -> ThreadLeft:
     """Write each member's place in the step's thread: its buffered answer, else ``withdrawn: <cause>``.
 
     The thread is held from the read to the write, the step's own lease held before it. A thread whose store holds no
-    checkpoint is written nothing; a member whose place the thread no longer holds as a pause is passed over. Returns
-    what the thread held marked beyond the members, for :func:`end_left`.
+    checkpoint is written nothing; a member whose place the thread no longer holds as a pause is passed over. The write
+    is kept by ``retention``, the installation's for ``None``. Returns what the thread held marked beyond the members,
+    for :func:`end_left`.
     """
     provider, stored_name = split_thread_key(thread_key)
     async with held_for_takedown(CallThread(provider=provider, stored_name=stored_name, given=stored_name)):
-        saver, config, held = await _latest(thread_key)
+        saver, config, held = await _latest(thread_key, retention)
         if held is None:
             logger.info("model call: thread %s no longer holds its paused step; nothing is written", thread_key)
             return ThreadLeft()
@@ -185,7 +212,7 @@ async def _abort_left_step(paused: PausedStep) -> Barrier | None:
     except DriveInProgressError:
         return None
     try:
-        await abort_step(lease, LEFT_STEP_CAUSE, entry=None)
+        await abort_step(lease, LEFT_STEP_CAUSE)
     except DriveInProgressError:
         return barrier
     finally:
@@ -218,10 +245,10 @@ async def end_left(questions: Iterable[str], pause: DrivePause, thread: ThreadLe
     await detach_claims({**thread.claims, **pause.claims})
 
 
-async def finish_minted_thread(entry: Mapping[str, Any]) -> None:
-    """Mark the thread of ``entry`` finished where it was minted for the run, the run having ended."""
+async def finish_minted_thread(entry: Mapping[str, Any], retention: ThreadRetention | None) -> None:
+    """Mark the thread of ``entry`` finished by ``retention`` where it was minted for the run, which has ended."""
     if entry["minted"]:
-        await mark_minted_thread_finished(entry["provider"], entry["stored_name"])
+        await mark_minted_thread_finished(entry["provider"], entry["stored_name"], retention)
 
 
 async def end_step(lease: DriveLease, barrier: Barrier, cause: str, *, entry: Mapping[str, Any]) -> RunFailed:
@@ -230,18 +257,20 @@ async def end_step(lease: DriveLease, barrier: Barrier, cause: str, *, entry: Ma
     Its thread is written, the thread minted for the run marked finished, and what the thread held marked beyond the
     step taken down. ``entry`` is an entry of the step.
     """
-    left = await write_member_ends(lease.thread_id, barrier, cause)
-    await finish_minted_thread(entry)
+    retention = end_retention(entry)
+    left = await write_member_ends(lease.thread_id, barrier, cause, retention)
+    await finish_minted_thread(entry, retention)
     await end_left((), DrivePause(), left)
     return aborted_outcome(cause)
 
 
-async def abort_step(lease: DriveLease, cause: str, *, entry: Mapping[str, Any] | None) -> None:
+async def abort_step(lease: DriveLease, cause: str) -> None:
     """End the one step ``lease`` holds as a takedown, with no run told: its thread written, the step aborted.
 
     The step first leaves the runs it waits on, as every step the kit ends does; a run left with nobody waiting on it
-    ends. What its thread held marked beyond the step is taken down after. ``entry`` is an entry of the step, by which a
-    thread minted for the run is marked finished; ``None`` where none is left.
+    ends. What its thread held marked beyond the step is taken down after. The thread is written by the retention the
+    step's entry declares, the installation's where no entry is left. It is not marked finished: whoever ended the run
+    marks a thread minted for it.
 
     Raises:
         PauseBarrierNotFoundError: The step's barrier is gone.
@@ -252,8 +281,10 @@ async def abort_step(lease: DriveLease, cause: str, *, entry: Mapping[str, Any] 
     barrier = await index.read_barrier(lease.thread_id, lease.step)
     if barrier is None:
         raise PauseBarrierNotFoundError(lease.thread_id, lease.step)
+    entry = await live_entry(barrier)
     await leave_waited_runs(index, lease.thread_id, lease.step, barrier, cause)
-    left = await write_member_ends(lease.thread_id, barrier, cause)
+    retention = None if entry is None else end_retention(entry)
+    left = await write_member_ends(lease.thread_id, barrier, cause, retention)
     ended = aborted_outcome(cause)
     await index.finalize(
         lease,
@@ -262,8 +293,6 @@ async def abort_step(lease: DriveLease, cause: str, *, entry: Mapping[str, Any] 
         value=ended,
         fields_read=barrier.fields_read(),
     )
-    if entry is not None:
-        await finish_minted_thread(entry)
     await end_left((), DrivePause(), left)
 
 
@@ -275,6 +304,7 @@ __all__ = [
     "end_left",
     "end_step",
     "finish_minted_thread",
+    "live_entry",
     "thread_left",
     "write_member_ends",
 ]

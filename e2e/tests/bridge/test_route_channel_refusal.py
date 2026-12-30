@@ -1,11 +1,11 @@
 """A conversation route to a channel must name a channel a plugin registered, and the channel
-listing carries each channel's hint for the route's identity.
+listing says what a route on each channel names its account by.
 
 A channel route naming a channel no plugin registered is a 400 that names it and stores no
 route, whether it is created over HTTP or with ``tai conversations create``. ``GET
-/api/channels`` lists every registered channel sorted by name with its declared
-``identity_hint``: the channel plugins' own sentences, ``null`` for the stub channels, which
-declare none."""
+/api/channels`` lists every registered channel sorted by name with its ``connector_id``,
+the connector whose connections are the channel's accounts, and its declared ``identity_hint``, a channel
+plugin's own sentence; each is ``null`` for a channel that declares none."""
 
 from __future__ import annotations
 
@@ -14,9 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from tai42_channel_twilio import TwilioChannel
 from tai42_channel_web import WebChannel
-from tai42_channel_whatsapp import WhatsAppChannel
 
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tai_cli import run_tai
@@ -108,16 +106,18 @@ async def test_a_route_to_an_unregistered_channel_is_refused_by_the_cli(
     await stack.api(stack.port_b).get(f"/api/conversations/{route}", expect=404)
 
 
-async def test_the_listing_carries_each_channels_identity_hint(working_signal_stack: tuple[TaiStack, str]) -> None:
+async def test_the_listing_carries_each_channels_connector_and_identity_hint(
+    working_signal_stack: tuple[TaiStack, str],
+) -> None:
     stack, _ = working_signal_stack
 
     listing = await stack.api(stack.port_a).get("/api/channels")
 
     assert listing == {
         "channels": [
-            *({"name": name, "identity_hint": None} for name in _STUB_CHANNELS),
-            {"name": "twilio", "identity_hint": TwilioChannel.identity_hint},
-            {"name": "web", "identity_hint": WebChannel.identity_hint},
-            {"name": "whatsapp", "identity_hint": WhatsAppChannel.identity_hint},
+            *({"name": name, "connector_id": None, "identity_hint": None} for name in _STUB_CHANNELS),
+            {"name": "twilio", "connector_id": "twilio", "identity_hint": None},
+            {"name": "web", "connector_id": None, "identity_hint": WebChannel.identity_hint},
+            {"name": "whatsapp", "connector_id": "whatsapp", "identity_hint": None},
         ]
     }

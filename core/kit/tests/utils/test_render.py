@@ -7,6 +7,7 @@ returns.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
 from typing import Any
 
@@ -32,11 +33,19 @@ class _FakeResourceManager:
 
     def __init__(self) -> None:
         self.calls: list[tuple[TemplatedText, tuple[str, ...]]] = []
+        self.held: list[tuple[TemplatedText, str]] = []
         self.resources: dict[str, str] = {}
         self.fault: Exception | None = None
 
     async def render_templated_text(self, text: TemplatedText, locales: tuple[str, ...] = ()) -> str:
         self.calls.append((text, locales))
+        return self._rendered(text)
+
+    async def render_held_text(self, text: TemplatedText, holder: Callable[[], Awaitable[str]]) -> str:
+        self.held.append((text, await holder()))
+        return self._rendered(text)
+
+    def _rendered(self, text: TemplatedText) -> str:
         if self.fault is not None:
             raise self.fault
         if text.id is not None:
@@ -106,6 +115,31 @@ async def test_resolve_schema_body_by_id_renders_and_parses(manager: _FakeResour
     }
 
 
+async def _alice() -> str:
+    return "alice"
+
+
+async def test_resolve_schema_body_a_record_holds_renders_in_its_holder_s_right(manager: _FakeResourceManager) -> None:
+    manager.resources["s"] = '{"type": "object"}'
+    text = TemplatedText(id="s")
+    assert await resolve_schema_body("f", text, holder=_alice) == {"type": "object"}
+    assert (manager.held, manager.calls) == ([(text, "alice")], [])
+
+
+async def test_resolve_schema_body_a_record_holds_is_refused_naming_the_record_and_the_stored_id(
+    manager: _FakeResourceManager,
+) -> None:
+    manager.resources["s"] = "not json at all"
+    with pytest.raises(
+        SchemaBodyError, match=r"^template 'demo' schema: its stored id 's' did not render to valid JSON"
+    ):
+        await resolve_schema_body("template 'demo' schema", TemplatedText(id="s"), holder=_alice)
+    with pytest.raises(
+        SchemaBodyError, match=r"^template 'demo' schema references stored id 'absent', which could not be fetched"
+    ):
+        await resolve_schema_body("template 'demo' schema", TemplatedText(id="absent"), holder=_alice)
+
+
 async def test_resolve_schema_body_by_id_unfetchable_raises(manager: _FakeResourceManager) -> None:
     with pytest.raises(SchemaBodyError) as caught:
         await resolve_schema_body("myfield", TemplatedText(id="absent"))
@@ -132,10 +166,20 @@ async def test_resolve_text_body_none_and_plain_text(manager: _FakeResourceManag
 
 async def test_resolve_text_body_renders_inline_and_stored(manager: _FakeResourceManager) -> None:
     manager.resources["map"] = ".temp"
-    assert await resolve_text_body("output_map", TemplatedText(id="map"), locales=("he",)) == ".temp"
+    assert await resolve_text_body("output_map", TemplatedText(id="map")) == ".temp"
     inline = TemplatedText(content="{x: .y}")
     assert await resolve_text_body("output_map", inline) == "{x: .y}|[]"
-    assert manager.calls == [(TemplatedText(id="map"), ("he",)), (inline, ())]
+    assert manager.calls == [(TemplatedText(id="map"), ()), (inline, ())]
+
+
+async def test_resolve_text_body_renders_a_held_body_in_its_holder_s_right(manager: _FakeResourceManager) -> None:
+    async def alice() -> str:
+        return "alice"
+
+    manager.resources["map"] = ".temp"
+    held = TemplatedText(id="map")
+    assert await resolve_text_body("output_map", held, holder=alice) == ".temp"
+    assert (manager.held, manager.calls) == ([(held, "alice")], [])
 
 
 async def test_resolve_text_body_unrenderable_names_the_field_and_the_id(manager: _FakeResourceManager) -> None:

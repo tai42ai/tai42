@@ -132,6 +132,7 @@ class ClaudeCodeSettings(TaiBaseSettings):
         default=3600,
         gt=0,
         description="The longest a turn's engine runs.",
+        json_schema_extra={"own_of": "agent template"},
     )
     exec_timeout_seconds: int = Field(
         default=60,

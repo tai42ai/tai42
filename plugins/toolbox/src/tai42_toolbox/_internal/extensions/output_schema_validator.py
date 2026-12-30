@@ -8,13 +8,13 @@ The composed signature the extension presents lives with its factory; this modul
 holds only the runner.
 """
 
-import inspect
 from collections.abc import Callable
 from typing import Any
 
 from tai42_contract.app import tai42_app
 from tai42_contract.secrets import contains_secrets, unwrap_secrets
 from tai42_kit.utils.data.json_schema_util import validate_against_json_schema
+from tai42_kit.utils.off_loop_call import call_off_loop
 
 
 async def enforce_output_schema(
@@ -28,9 +28,7 @@ async def enforce_output_schema(
 
     A mismatch raises; the value of a result that carries a secret is not quoted in it.
     """
-    result = func(*args, **kwargs)
-    if inspect.isawaitable(result):
-        result = await result
+    result = await call_off_loop(func, *args, **kwargs)
 
     def check(value: Any) -> None:
         validate_against_json_schema(unwrap_secrets(value), schema, redact_value=contains_secrets(value))

@@ -18,6 +18,7 @@ from tai42_kit.settings import (
     TaiBaseSettings,
     declare_env_reader,
     env_file_reads_suspended,
+    judged_settings_env,
     settings_value_refusals,
 )
 from tai42_kit.settings.reader_descriptions import declarations_kept
@@ -395,6 +396,48 @@ def test_a_declared_reader_s_env_file_is_read_unless_its_reads_are_suspended(
     assert _refused(monkeypatch, {}) == [f"NEUTRAL_READER_PORT: {_NOT_AN_INTEGER}"]
     with env_file_reads_suspended("neutral.env"):
         assert _refused(monkeypatch, {}) == []
+
+
+def test_a_declared_reader_s_env_file_interpolates_the_judged_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "neutral.env").write_text("NEUTRAL_READER_PORT=${NEUTRAL_VALUE}\n")
+    monkeypatch.setenv("NEUTRAL_VALUE", "2")
+    declare_env_reader(_Reader)
+
+    assert settings_value_refusals() == frozenset()
+    with judged_settings_env({"NEUTRAL_VALUE": "x"}):
+        assert [refusal.text for refusal in settings_value_refusals()] == [f"NEUTRAL_READER_PORT: {_NOT_AN_INTEGER}"]
+
+
+@pytest.mark.parametrize(
+    ("name", "line"),
+    [
+        ("NEUTRAL_SIZE", f"NEUTRAL_SIZE: {_NOT_AN_INTEGER}"),
+        ("NEUTRAL_NAMES", "NEUTRAL_NAMES: not valid JSON"),
+        ("NEUTRAL_SECOND", f"NEUTRAL_SECOND: {_NOT_AN_INTEGER}"),
+        ("TAI_DEFAULT_NEUTRAL_PORT", f"TAI_DEFAULT_NEUTRAL_PORT: {_NOT_AN_INTEGER}"),
+        ("NEUTRAL_READER_PORT", f"NEUTRAL_READER_PORT: {_NOT_AN_INTEGER}"),
+        ("NEUTRAL_READER_PART__SIZE", "NEUTRAL_READER_PART__SIZE: the value is refused (int_parsing)"),
+    ],
+    ids=["a group's", "undecoded", "second name", "the default namespace's", "a reader's", "a reader's delimited"],
+)
+def test_the_env_judged_in_the_block_is_the_one_refused(monkeypatch: pytest.MonkeyPatch, name: str, line: str) -> None:
+    declare_env_reader(_Reader)
+
+    with judged_settings_env({name: "x"}):
+        assert {refusal.text for refusal in settings_value_refusals()} == {line}
+    monkeypatch.setenv(name, "x")
+    with judged_settings_env({}):
+        assert settings_value_refusals() == frozenset()
+
+
+def test_a_reader_s_refusal_in_the_block_names_the_declared_class() -> None:
+    declare_env_reader(_Reader)
+
+    with judged_settings_env({"NEUTRAL_READER_PORT": "x"}):
+        assert [refusal.group for refusal in settings_value_refusals()] == [_Reader]
 
 
 def test_a_reader_whose_declaration_was_dropped_judges_nothing(monkeypatch: pytest.MonkeyPatch) -> None:

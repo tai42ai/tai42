@@ -26,7 +26,7 @@ _ENTRY = {
     "config": {"type": "http", "url": "https://example.com/mcp"},
     "include": [],
     "exclude": [],
-    "extensions": {"acme_send": [["cache"]]},
+    "extensions": {"acme__send": [["cache"]]},
 }
 
 
@@ -36,7 +36,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeConfigStore]:
     bus = FakeBus(origin="serve-test")
     enable_bus(monkeypatch)
     monkeypatch.setattr(instance.app, "_bus", bus)
-    admin = FakeReloadAdmin(served={"acme": ["acme_send", "acme_read"]})
+    admin = FakeReloadAdmin(served={"acme": ["acme__send", "acme__read"]})
     monkeypatch.setattr(ConfigService, "from_app", classmethod(lambda cls: _service(store, admin=admin, bus=bus)[0]))
 
     async def no_bodies(_facet: Any) -> dict[str, PresetBody]:
@@ -62,10 +62,10 @@ def client() -> TestClient:
 
 
 def test_the_tool_filter_writes_only_the_two_lists(store: FakeConfigStore, client: TestClient) -> None:
-    response = client.put("/api/mcp-config/entries/acme/tool-filter", json={"include": ["acme_send"]})
+    response = client.put("/api/mcp-config/entries/acme/tool-filter", json={"include": ["acme__send"]})
 
     assert response.status_code == 200
-    assert store.manifest["mcp"] == [{**_ENTRY, "include": ["acme_send"], "exclude": []}]
+    assert store.manifest["mcp"] == [{**_ENTRY, "include": ["acme__send"], "exclude": []}]
 
 
 def test_the_tool_filter_on_an_unknown_title_is_404(store: FakeConfigStore, client: TestClient) -> None:
@@ -79,10 +79,10 @@ def test_the_tool_filter_on_an_unknown_title_is_404(store: FakeConfigStore, clie
 @pytest.mark.parametrize(
     "body",
     [
-        pytest.param({"include": ["acme_send"], "exclude": ["acme_read"]}, id="both-lists"),
+        pytest.param({"include": ["acme__send"], "exclude": ["acme__read"]}, id="both-lists"),
         pytest.param({"include": [""]}, id="empty-name"),
-        pytest.param({"exclude": ["acme_send", "acme_send"]}, id="duplicate-name"),
-        pytest.param({"include": "acme_send"}, id="not-a-list"),
+        pytest.param({"exclude": ["acme__send", "acme__send"]}, id="duplicate-name"),
+        pytest.param({"include": "acme__send"}, id="not-a-list"),
     ],
 )
 def test_the_tool_filter_refuses_a_malformed_body_with_422(
@@ -91,7 +91,7 @@ def test_the_tool_filter_refuses_a_malformed_body_with_422(
     response = client.put("/api/mcp-config/entries/acme/tool-filter", json=body)
 
     assert response.status_code == 422
-    assert "acme_send" not in response.text
+    assert "acme__send" not in response.text
     assert store.persisted == []
 
 

@@ -90,3 +90,13 @@ async def test_the_facet_forwards_pending_messages_to_the_app():
     facet = ConversationsFacet(app)  # pyright: ignore[reportArgumentType]
     assert await facet.pending_messages(after="lead") == []
     assert app.seen == "lead"
+
+
+async def test_a_pairing_message_is_pending_to_no_turn(store):
+    now = time.time()
+    await create_record(store, _accepted("lead", now, "first"), intake_token="w")
+    pairing = _accepted("p1", now + 1, "/link").model_copy(update={"multichannel": True, "pairing": True})
+    await create_record(store, pairing, intake_token="w")
+    await create_record(store, _accepted("f2", now + 2, "third"), intake_token="w")
+
+    assert [m.message_id for m in await pending_messages(after="lead")] == ["f2"]

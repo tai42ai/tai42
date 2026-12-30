@@ -43,7 +43,7 @@ from tai42_skeleton.tools.binding_save import validate_binding
 from .._fakes.template_renderer import FakeTemplateRenderer
 from .conftest import FakeStatesPg
 
-pytestmark = pytest.mark.usefixtures("door_context")
+pytestmark = pytest.mark.usefixtures("door_context", "acting_deployment")
 
 _SUBJECT = StateSubject(target_kind="agent", target_name="a", kind="thread", key="t1")
 
@@ -262,9 +262,11 @@ async def test_the_binding_validation_resolves_an_attached_states_named_referenc
     facet: StatesFacet, states_pg: FakeStatesPg
 ) -> None:
     # Templates already attached, two named injections, a named update with an adapter, and a custom
-    # injection and update (compiled, no statement): the validation reads each template's attachment, reads
-    # the state's catalog version once to learn whether it holds a programs template (the custom slots
-    # ask), and resolves the three named references with ONE version read.
+    # injection and update (compiled, no statement): the validation asks the writer's use of the state with
+    # ONE read of its row, reads the state's catalog version once per template to find its attachment and
+    # once to learn whether the state holds a programs template (the custom slots ask), resolves the
+    # three named references with ONE version read, and reads the state's version once to ask its owner's
+    # use of the templates.
     binding = StateBinding(
         states=[
             StateAttach(
@@ -288,8 +290,10 @@ async def test_the_binding_validation_resolves_an_attached_states_named_referenc
     states_pg.executed.clear()
     await validate_binding(app, binding, holder=None)  # type: ignore[arg-type]
     assert [sql.split(" WHERE ")[0] for sql, _params in states_pg.executed] == [
-        "SELECT state, template, path, parameters, declarations, updated_at FROM state_attachments",
-        "SELECT state, template, path, parameters, declarations, updated_at FROM state_attachments",
+        "SELECT version, subject_kinds, default_subject_kind, ownership FROM state_declarations",
+        "SELECT version FROM state_declarations",
+        "SELECT version FROM state_declarations",
         "SELECT version FROM state_declarations",
         "SELECT name, version FROM state_declarations",
+        "SELECT version FROM state_declarations",
     ]

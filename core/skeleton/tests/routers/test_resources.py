@@ -10,6 +10,7 @@ from fastmcp.utilities.types import Image
 
 import tai42_skeleton.operations.resources as resources_ops
 import tai42_skeleton.routers.resources as router
+from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.template import ResourceManager
 
 from .._fakes.content_fixtures import (
@@ -91,6 +92,7 @@ def _bind_recording(monkeypatch, objects: dict[str, bytes]) -> InMemoryBytesStor
         provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(resources_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=manager)))

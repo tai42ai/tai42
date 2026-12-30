@@ -300,3 +300,20 @@ async def test_feed_keys_are_scoped_by_the_interactions_key_prefix(monkeypatch, 
     assert set(fake_redis._lists) == {"tenant-b:notifications:feed", "tenant-b:notifications:identity:root"}
     stored = json.loads(fake_redis._lists["tenant-b:notifications:feed"][0])
     assert stored["message"] == "scoped"
+
+
+async def test_an_identity_s_feed_is_removed_whole_and_no_other(sink_redis) -> None:
+    await notifications_sink.record_notification("for-alice", address=ALICE, owner="root")
+
+    await notifications_sink.remove_identity_feed("alice")
+    await notifications_sink.remove_identity_feed("nobody")
+
+    assert await notifications_sink.read_notifications("alice", deployment_wide=False) == []
+    assert len(await notifications_sink.read_notifications("root", deployment_wide=False)) == 1
+
+
+async def test_removing_a_feed_with_no_interactions_store_opens_no_connection(monkeypatch) -> None:
+    monkeypatch.setattr(notifications_sink, "interactions_store_configured", lambda: False)
+    monkeypatch.setattr(notifications_sink, "client_ctx", None)
+
+    await notifications_sink.remove_identity_feed("alice")

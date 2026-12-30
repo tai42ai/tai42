@@ -19,7 +19,7 @@ from ...interactions._recorded_states_platform import writes_its_result, written
 from ._asking_platform import AskingPlatform, ask_call, asking_platform, step
 from ._rig import DURABLE
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "access_control_off")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "every_preset_has_an_owner", "access_control_off")
 
 
 @pytest.fixture

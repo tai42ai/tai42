@@ -26,7 +26,7 @@ _DISCOVERED: dict[str, Any] = {
 def _entry(**overrides: object) -> dict[str, object]:
     entry: dict[str, object] = {
         "item": "remote",
-        "cardinality": "one",
+        "plugin": "remote-tools",
         "display_name": "Remote",
         "connector": _DISCOVERED,
     }

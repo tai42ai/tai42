@@ -7,7 +7,7 @@ from tai42_contract.tool_meta import FolderRecord, ToolMetaRecord
 
 
 class ToolMetaListView(BaseModel):
-    """The whole tool-metadata overlay in one read: the flat folder tree plus every per-tool row."""
+    """The tool-metadata overlay in one read: the flat folder tree plus the row of every tool in the caller's reach."""
 
     folders: list[FolderRecord]
     meta: list[ToolMetaRecord]

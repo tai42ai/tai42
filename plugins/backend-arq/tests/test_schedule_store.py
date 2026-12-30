@@ -6,14 +6,18 @@ from typing import Any
 
 import meteorjson
 import pytest
-from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRecord, ScheduleRowError
-from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG
+from tai42_contract.backend import CrontabCadence, IntervalCadence, OwnedSchedule, ScheduleRecord, ScheduleRowError
+from tai42_kit.utils.schedule_subject import (
+    SCHEDULE_DOOR_ARG,
+    SCHEDULE_RUNS_AS_ARG,
+    SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
+)
 
 from tai42_backend_arq import scheduler
 from tai42_backend_arq.records import ScheduleStoreFormatError
 from tai42_backend_arq.schedule_store import ArqScheduleStore
 
-from .conftest import SCHEDULE_OWNERSHIP, handle_of
+from .conftest import SCHEDULE_OWNERSHIP, DeleteOnLockRedis, handle_of
 
 
 class _NoJob:
@@ -170,6 +174,75 @@ async def test_a_fire_error_of_a_schedule_not_stored_writes_nothing(redis: Any) 
     assert redis._store == {}
 
 
+_FAILED = ScheduleRowError(message="the target is down", at_iso="2026-02-03T00:00:00+00:00")
+_OLDER = ScheduleRowError(message="older", at_iso="2026-01-01T00:00:00+00:00")
+_AT_ONCE = ScheduleRowError(message="written at the read's moment", at_iso=_REFUSAL.at_iso)
+_NEWER = ScheduleRowError(message="newer", at_iso="2026-02-02T00:00:00+00:00")
+
+
+@pytest.mark.parametrize("outcome", [_FAILED, None], ids=["fails", "works"])
+@pytest.mark.parametrize("held", [None, _REFUSAL, _OLDER], ids=["cleared", "as-read", "older"])
+async def test_a_fire_s_outcome_replaces_an_error_not_written_since_the_fire_s_read(
+    redis: Any, held: ScheduleRowError | None, outcome: ScheduleRowError | None
+) -> None:
+    store = ArqScheduleStore()
+    await store.write(_record(IntervalCadence(every=60)))
+    await store.set_fire_error("every-min", held)
+
+    assert await store.set_fire_outcome("every-min", outcome, read=_REFUSAL) is True
+    stored = await store.read("every-min")
+    assert stored is not None
+    assert stored.error == outcome
+
+
+@pytest.mark.parametrize("outcome", [_FAILED, None], ids=["fails", "works"])
+@pytest.mark.parametrize(
+    ("held", "read"),
+    [(_NEWER, _REFUSAL), (_AT_ONCE, _REFUSAL), (_REFUSAL, None)],
+    ids=["newer", "at-once", "none-read"],
+)
+async def test_an_error_written_since_the_fire_s_read_stands_over_its_outcome(
+    redis: Any, held: ScheduleRowError, read: ScheduleRowError | None, outcome: ScheduleRowError | None
+) -> None:
+    store = ArqScheduleStore()
+    await store.write(_record(IntervalCadence(every=60)))
+    await store.set_fire_error("every-min", held)
+
+    assert await store.set_fire_outcome("every-min", outcome, read=read) is True
+    stored = await store.read("every-min")
+    assert stored is not None
+    assert stored.error == held
+
+
+@pytest.mark.parametrize("outcome", [_FAILED, None], ids=["fails", "works"])
+async def test_a_fire_s_outcome_of_a_schedule_not_stored_writes_nothing(
+    redis: Any, outcome: ScheduleRowError | None
+) -> None:
+    assert await ArqScheduleStore().set_fire_outcome("gone", outcome, read=None) is False
+    assert redis._store == {}
+
+
+@pytest.mark.parametrize("outcome", [_FAILED, None], ids=["fails", "works"])
+async def test_a_fire_s_outcome_neither_waits_on_the_watchdog_s_later_failure_nor_touches_it(
+    redis: Any, outcome: ScheduleRowError | None
+) -> None:
+    store = ArqScheduleStore()
+    await store.write(_record(IntervalCadence(every=60)))
+    await store.set_fire_error("every-min", _OLDER)
+    recovery = {"recovery_error": "probe failed", "recovery_failed_at": "2026-03-01T00:00:00+00:00"}
+    await redis.hset("arq:schedule:every-min", mapping=recovery)
+
+    assert await store.set_fire_outcome("every-min", outcome, read=_OLDER) is True
+    stored = await store.read("every-min")
+    assert stored is not None
+    assert stored.error == ScheduleRowError(message="probe failed", at_iso="2026-03-01T00:00:00+00:00")
+
+    await redis.hdel("arq:schedule:every-min", *recovery)
+    cleared = await store.read("every-min")
+    assert cleared is not None
+    assert cleared.error == outcome
+
+
 @pytest.mark.parametrize("paused", [None, b"yes"], ids=["missing", "unknown"])
 async def test_a_stored_schedule_without_a_readable_paused_flag_raises_naming_it(
     redis: Any, paused: bytes | None
@@ -186,24 +259,39 @@ async def test_a_stored_schedule_without_a_readable_paused_flag_raises_naming_it
         await store.read("every-min")
 
 
-async def test_the_ownership_is_stored_beside_the_definition_and_rewritten_alone(redis: Any) -> None:
+def _keyed(**fields: Any) -> OwnedSchedule:
+    """The stored schedule's ownership with ``fields`` changed, as the one ownership check reads it."""
+    return OwnedSchedule.model_validate({**SCHEDULE_OWNERSHIP.model_dump(), **fields})
+
+
+async def test_set_ownership_writes_the_fields_and_the_key_pair_and_keeps_the_rest(redis: Any) -> None:
     store = ArqScheduleStore()
     await store.write(_record(IntervalCadence(every=60)))
-    stored = await store.read("every-min")
-    assert stored is not None
-    assert stored.ownership == SCHEDULE_OWNERSHIP
-    shared = SCHEDULE_OWNERSHIP.model_copy(update={"visibility": "shared", "shared_with": "*"})
-    before = dict(redis._store["arq:schedule:every-min"])
-    assert await store.set_ownership("every-min", shared) is True
-    after = redis._store["arq:schedule:every-min"]
-    assert {key: value for key, value in after.items() if key != b"ownership"} == {
-        key: value for key, value in before.items() if key != b"ownership"
-    }
-    reread = await store.read("every-min")
-    assert reread is not None
-    assert reread.ownership == shared
-    assert await store.set_ownership("gone", shared) is False
-    assert "arq:schedule:gone" not in redis._store
+    before = await store.read("every-min")
+    assert before is not None
+    assert before.ownership == SCHEDULE_OWNERSHIP
+    enqueued = list(redis.enqueued)
+
+    keyed = _keyed(runs_as="key-1", runs_as_fingerprint="fp-1", visibility="shared", shared_with=["bob"])
+    assert await store.set_ownership("every-min", keyed) is True
+    assert await store.read("every-min") == before.model_copy(
+        update={
+            "ownership": keyed.stored_ownership(),
+            "kwargs": {**before.kwargs, SCHEDULE_RUNS_AS_ARG: "key-1", SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp-1"},
+        }
+    )
+
+    assert await store.set_ownership("every-min", _keyed()) is True
+    assert await store.read("every-min") == before
+    assert redis.enqueued == enqueued
+
+
+async def test_an_owner_act_on_a_schedule_deleted_meanwhile_stores_nothing(redis: Any, bind_pool: Any) -> None:
+    store = ArqScheduleStore()
+    await store.write(_record(IntervalCadence(every=60)))
+    bind_pool(DeleteOnLockRedis(redis, "arq:schedule:every-min"))
+    assert await store.set_ownership("every-min", _keyed(enabled=False)) is False
+    assert "arq:schedule:every-min" not in redis._store
 
 
 async def test_a_stored_schedule_without_its_ownership_raises_naming_it(redis: Any) -> None:

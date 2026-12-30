@@ -96,7 +96,7 @@ async def test_a_call_the_identity_s_authorization_refuses_reaches_the_model_in_
     assert _NOT_A_SEGMENT in through_preset, through_preset
 
 
-async def test_a_tool_deleted_while_the_run_goes_reaches_the_model_as_no_such_tool(
+async def test_a_tool_deleted_while_the_run_goes_reaches_the_model_as_an_unknown_tool(
     model_call_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     api = model_call_stack.api()
@@ -115,8 +115,8 @@ async def test_a_tool_deleted_while_the_run_goes_reaches_the_model_as_no_such_to
     )
 
     assert deleted in deleting, deleting
-    assert f"No such tool: {deleted}." in direct, direct
-    assert f"No such tool: {deleted}." in through_preset, through_preset
+    assert f"unknown tool: {deleted}" in direct, direct
+    assert f"unknown tool: {deleted}" in through_preset, through_preset
 
 
 async def test_a_reach_tool_called_with_arguments_its_schema_refuses_is_the_tool_s_error(

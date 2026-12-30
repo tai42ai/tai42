@@ -10,11 +10,11 @@ login's, a grant's) asks for that issuer.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
-from tai42_contract.connectors.errors import ConnectorClientRequiredError
+from tai42_contract.connectors.errors import ConnectorClientRequiredError, ConnectorError
 from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord
 from tai42_contract.connectors.providers import ConnectorDescriptor, OAuthSignIn
 from tai42_contract.errors import ErrorKind
@@ -27,6 +27,9 @@ from tai42_skeleton.connectors.store import client_store
 ClientSource = Literal["manual", "document", "dynamic"]
 
 OFFLINE_ACCESS = "offline_access"
+
+# Who sets an installed item's connector its client credentials, as the refusal names them.
+_INSTALLED_CLIENT_SETTER = "an administrator"
 
 
 @dataclass(frozen=True)
@@ -68,6 +71,17 @@ class ResolvedClient:
     client_row_id: str | None = None
 
 
+class NoOAuthWayError(ConnectorError):
+    """The connector declares no ``oauth`` way, so it has no sign-in to resolve."""
+
+    __tai_error_kind__ = ErrorKind.BAD_INPUT
+
+    def __init__(self, connector_id: str) -> None:
+        """Refuse the sign-in of the connector ``connector_id``."""
+        super().__init__(f"connector {connector_id} has no oauth way")
+        self.connector_id = connector_id
+
+
 class OAuthIssuerMismatchError(OAuthError):
     """The login redirect's ``iss`` is not the issuer the login was started with, or is missing where required."""
 
@@ -83,8 +97,9 @@ class OAuthAuthorizationCancelledError(OAuthError):
 class GrantUnservableError(Exception):
     """A stored grant can no longer be refreshed or revoked under its connector's current sign-in.
 
-    The grant belongs to another authorization server than the sign-in names; nothing carrying a
-    secret or a token was sent. A refresh takes the terminal transition.
+    The connector offers no sign-in any more, or the grant belongs to another authorization server
+    than the sign-in names; nothing carrying a secret or a token was sent. A refresh takes the
+    terminal transition.
     """
 
 
@@ -101,15 +116,16 @@ class GrantAuthorization:
 # -- endpoints -----------------------------------------------------------------------------------
 
 
-def _sign_in(descriptor: ConnectorDescriptor) -> OAuthSignIn:
+def sign_in_of(descriptor: ConnectorDescriptor) -> OAuthSignIn:
+    """The sign-in of ``descriptor``'s ``oauth`` way; raises :class:`NoOAuthWayError` where it declares none."""
     sign_in = descriptor.sign_in
     if sign_in is None:
-        raise RuntimeError(f"connector {descriptor.id!r} has no oauth way: it has no authorization")
+        raise NoOAuthWayError(descriptor.id)
     return sign_in
 
 
 def _declared(descriptor: ConnectorDescriptor) -> ResolvedAuthorization:
-    sign_in = _sign_in(descriptor)
+    sign_in = sign_in_of(descriptor)
     endpoints, issuer = sign_in.endpoints, sign_in.issuer
     if endpoints is None or issuer is None:
         raise RuntimeError(f"connector {descriptor.id!r} has a discovered sign-in, not a declared one")
@@ -138,9 +154,9 @@ async def resolve_authorization(
     Declared: from the sign-in's endpoints and issuer. Discovered: from :func:`discover` of the
     connector's MCP URL, bound to the caller's ``bound_issuer``; a bound issuer the server does not
     list raises ``OAuthDiscoveryError(step="issuer-mismatch")``. A connector with no oauth way
-    raises ``RuntimeError`` (a caller bug).
+    raises :class:`NoOAuthWayError`.
     """
-    if not _sign_in(descriptor).is_discovered:
+    if not sign_in_of(descriptor).is_discovered:
         return _declared(descriptor)
     found = await discover(descriptor.discovery_url, fresh=fresh, bound_issuer=bound_issuer)
     return ResolvedAuthorization(
@@ -170,24 +186,47 @@ async def resolve_client(
     redirect_uri: str | None = None,
     client_id: str | None = None,
     origin: str | None = None,
+    scopes: Sequence[str] = (),
+    record: ConnectionRecord | None = None,
+    stored: Sequence[client_store.StoredClientRow] | None = None,
 ) -> ResolvedClient:
     """Resolve the client a door authenticates as.
 
     * ``client_id`` given (a grant's client, or the client a login started with): this
       deployment's client-identity document when ``client_id`` is its URL, else the stored client
-      of that id at ``resolved.issuer``; a missing or dead row raises.
-    * ``redirect_uri`` given (a new flow from deployment ``origin``), the first that applies: the
-      connector's vendor app for the issuer; the client-identity document, when the server
-      supports it and ``origin`` is a document origin; a usable dynamic client registered for
-      ``redirect_uri``; a client registered now at the server's registration endpoint.
+      of that id at ``resolved.issuer``, among ``stored`` where the caller read the connector's rows
+      before their deletion; a missing or dead row raises.
+    * ``redirect_uri`` given (a new flow from deployment ``origin`` asking for ``scopes``), the first
+      that applies: the stored client of the grant of ``record``, the connection a reconnect renews,
+      while a flow can still use it; the connector's vendor app for the issuer; the client-identity
+      document, when the server supports it and ``origin`` is a document origin; a usable dynamic
+      client registered for ``redirect_uri``, where the connector's own scopes cover ``scopes``; a
+      client registered now at the server's registration endpoint for the connector's scopes and
+      ``scopes``. A server may hold a client to the scopes it was registered with, so while
+      ``record`` wants a further scope no dynamic client stored before is used.
     * neither, or none of these: :class:`ConnectorClientRequiredError`.
     """
     issuer = resolved.issuer
     if client_id is not None:
-        return await _client_of_grant(descriptor, issuer, client_id)
+        return await _client_of_grant(descriptor, issuer, client_id, stored)
     if redirect_uri is not None:
-        return await _client_for_flow(descriptor, resolved, issuer, redirect_uri, origin)
-    raise ConnectorClientRequiredError(descriptor.id, "the record holds no grant to resolve a stored client from")
+        return await _client_for_flow(descriptor, resolved, redirect_uri, origin, scopes, record)
+    raise await _client_required(descriptor, issuer, "the record holds no grant to resolve a stored client from")
+
+
+async def _client_required(
+    descriptor: ConnectorDescriptor, issuer: str, detail: str | None = None
+) -> ConnectorClientRequiredError:
+    """The refusal of a sign-in with no client, naming who sets one: a custom connector's owner by display name."""
+    # Imported here: the custom connectors' modules and the access control's reach this one.
+    from tai42_skeleton.access_control.management import shown_principal_name
+    from tai42_skeleton.connectors.custom.store import read_custom_connector
+    from tai42_skeleton.connectors.providers.registry import CustomSource, list_connectors
+
+    custom = {each.descriptor.id for each in list_connectors() if isinstance(each.source, CustomSource)}
+    record = await read_custom_connector(descriptor.id) if descriptor.id in custom else None
+    who = _INSTALLED_CLIENT_SETTER if record is None else await shown_principal_name(record.owner)
+    return ConnectorClientRequiredError(descriptor.id, issuer=issuer, who=who, detail=detail)
 
 
 def _document_client(client_id: str) -> ResolvedClient:
@@ -204,40 +243,58 @@ def _stored(found: client_store.StoredClient) -> ResolvedClient:
     )
 
 
-async def _client_of_grant(descriptor: ConnectorDescriptor, issuer: str, client_id: str) -> ResolvedClient:
+async def _client_of_grant(
+    descriptor: ConnectorDescriptor,
+    issuer: str,
+    client_id: str,
+    stored: Sequence[client_store.StoredClientRow] | None,
+) -> ResolvedClient:
     if client_document.is_own_client_document(client_id):
         return _document_client(client_id)
-    found = await client_store.active_client_store().get(descriptor.id, issuer, client_id)
+    if stored is None:
+        found = await client_store.active_client_store().get(descriptor.id, issuer, client_id)
+    else:
+        found = client_store.client_of(stored, issuer, client_id)
     if found is None:
-        raise ConnectorClientRequiredError(descriptor.id, f"the client {client_id!r} of {issuer!r} is no longer stored")
+        raise await _client_required(descriptor, issuer, f"the client {client_id!r} is no longer stored")
     if found.dead:
-        raise ConnectorClientRequiredError(
-            descriptor.id, f"the authorization server {issuer!r} refused the client {client_id!r}"
-        )
+        raise await _client_required(descriptor, issuer, f"the sign-in service refused the client {client_id!r}")
     return _stored(found)
 
 
 async def _client_for_flow(
     descriptor: ConnectorDescriptor,
     resolved: ResolvedAuthorization,
-    issuer: str,
     redirect_uri: str,
     origin: str | None,
+    scopes: Sequence[str],
+    record: ConnectionRecord | None,
 ) -> ResolvedClient:
+    issuer = resolved.issuer
+    grant = None if record is None else record.grant
+    wants_more = record is not None and bool(record.scopes_wanted)
+    held_client_id = (
+        grant.client_id if grant is not None and not wants_more and same_issuer(grant.issuer, issuer) else None
+    )
     store = client_store.active_client_store()
-    found = await store.find_for_flow(descriptor.id, issuer, redirect_uri)
-    if found is not None and found.source == "manual":
+    found = await store.find_for_flow(descriptor.id, issuer, redirect_uri, held_client_id=held_client_id)
+    if found is not None and (found.source == "manual" or found.client_id == held_client_id):
         return _stored(found)
-    if resolved.client_id_document_supported and origin is not None and client_document.eligible(origin):
+    without_stored = client_document.client_of_flow(
+        origin,
+        registration_published=resolved.registration_endpoint is not None,
+        client_document_accepted=resolved.client_id_document_supported,
+    )
+    if without_stored == "document" and origin is not None:
         return _document_client(client_document.client_document_url(origin))
-    if found is not None:
+    own_scopes = requested_scopes(descriptor, descriptor.sub_services, resolved)
+    if found is not None and not wants_more and set(scopes) <= set(own_scopes):
         return _stored(found)
-    if resolved.registration_endpoint is None:
-        raise ConnectorClientRequiredError(
-            descriptor.id, f"the authorization server {issuer!r} offers no registration and no client is set"
-        )
-    scopes = requested_scopes(descriptor, descriptor.sub_services, resolved)
-    registered = await registration.register_client(descriptor, resolved, redirect_uri, scopes=scopes)
+    if without_stored == "none":
+        raise await _client_required(descriptor, issuer)
+    registered = await registration.register_client(
+        descriptor, resolved, redirect_uri, scopes=_unique([*own_scopes, *scopes])
+    )
     return _stored(await store.add_dynamic(descriptor.id, issuer, registered))
 
 
@@ -247,11 +304,16 @@ async def _client_for_flow(
 async def resolve_for_grant(descriptor: ConnectorDescriptor, grant: ConnectionGrant | None) -> GrantAuthorization:
     """Resolve how a stored grant is refreshed or revoked under ``descriptor``'s sign-in as it is now.
 
-    Raises :class:`GrantUnservableError` when the grant belongs to another authorization server than
-    the sign-in names (a declared issuer the grant was not issued by; a server that no longer lists
-    the grant's issuer). ``OAuthDiscoveryError`` otherwise propagates: the grant may still recover.
+    Raises :class:`GrantUnservableError` when the connector has no ``oauth`` way any more, and when
+    the grant belongs to another authorization server than the sign-in names (a declared issuer the
+    grant was not issued by; a server that no longer lists the grant's issuer).
+    ``OAuthDiscoveryError`` otherwise propagates: the grant may still recover.
     """
-    if not _sign_in(descriptor).is_discovered:
+    try:
+        sign_in = sign_in_of(descriptor)
+    except NoOAuthWayError as exc:
+        raise GrantUnservableError(str(exc)) from exc
+    if not sign_in.is_discovered:
         declared = _declared(descriptor)
         if grant is not None and not same_issuer(grant.issuer, declared.issuer):
             raise GrantUnservableError(

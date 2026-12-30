@@ -36,6 +36,7 @@ ALLOWED_THIRD_PARTY = frozenset(
         "click",
         "cryptography",
         "dotenv",
+        "filetype",
         "h11",
         "httpcore",
         "httpx",
@@ -54,6 +55,7 @@ ALLOWED_THIRD_PARTY = frozenset(
         "python_multipart",
         "redis",
         "referencing",
+        "regex",
         "rich",
         "rpds",
         # ruamel (YAML) reaches the graph through tai42_kit.utils.data.

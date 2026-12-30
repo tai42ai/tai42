@@ -1,7 +1,7 @@
 /**
  * The stateful core of the form renderer: the value/errors/options/slots/step state, and
  * the change / page-advance / submit handlers. A REACTING form (one that declares
- * `reactions` and carries an `interactionId`) rounds-trips each declared event to this
+ * `reactions` and carries a `reactionTarget`) rounds-trips each declared event to this
  * plugin's own reaction door and applies the returned update; only the latest response is
  * applied, and a failed round-trip surfaces LOUDLY and holds the form open, never a stale
  * value. A static form fires no reaction and submits its value as entered. A submitted
@@ -51,15 +51,21 @@ import type {
   ReactionEventKind,
 } from '@/transcript-model';
 
+/** What the reaction door is addressed by: the chat's name and the question's interaction id. */
+export interface ReactionTarget {
+  readonly identity: string;
+  readonly interactionId: string;
+}
+
 export interface ReactingFormInput {
   readonly schema: JsonSchema;
   readonly formData: FormPrefill | null;
   readonly pages: readonly FormPage[] | null;
   /** The form's reaction triggers, or `null` for a static form (an ask-less card). */
   readonly reactions: FormReactions | null;
-  /** The interaction id the reaction door is addressed by, or `null` when the form does
-   * not react. A reaction fires only when both this and `reactions` are set. */
-  readonly interactionId: string | null;
+  /** Where a reaction is posted, or `null` when the form does not react. A reaction fires
+   * only when both this and `reactions` are set. */
+  readonly reactionTarget: ReactionTarget | null;
   readonly sending: boolean;
   /** The caller's per-field words, keyed by property name: a field's picker placeholder
    * (`choiceLabel`) and the sentence (`invalid`) that replaces the validator's word for an
@@ -187,7 +193,7 @@ interface ReactionRunner {
  * failure loudly (returning `null` so a gated page/submit holds). `pages` are the form's
  * resolved pages, whose image slots the update parser vets. */
 function useReactionRunner(
-  interactionId: string | null,
+  target: ReactionTarget | null,
   pages: readonly FormPage[],
   applyUpdate: (update: FormUpdate) => void,
 ): ReactionRunner {
@@ -198,12 +204,18 @@ function useReactionRunner(
     event: ReactionEvent,
     partial: Record<string, unknown>,
   ): Promise<FormUpdate | null> => {
-    if (interactionId === null) return null;
+    if (target === null) return null;
     const mine = ++seq.current;
     setReacting(event.kind);
     setReactionError(null);
     try {
-      const update = await reactToForm(interactionId, event, partial, imageSlotsOf(pages));
+      const update = await reactToForm(
+        target.identity,
+        target.interactionId,
+        event,
+        partial,
+        imageSlotsOf(pages),
+      );
       if (mine !== seq.current) return update;
       applyUpdate(update);
       return update;
@@ -237,11 +249,13 @@ interface HandlerContext {
 }
 
 interface AnswerChecks {
+  /** Turn a stepped form to the first page holding a field of `errors`. */
+  readonly turnToRefused: (errors: SchemaFormErrors) => void;
   /** Check the shown page's fields of `answer` with `options` as their choices; show what
    * fails and report whether the page passes. */
   readonly pagePasses: (answer: unknown, options: OptionMap) => boolean;
   /** Check the whole of what is `filled` with `options` as its fields' choices; show what fails
-   * (turning a stepped form to the first page carrying one), or `send` the answer it gives. */
+   * and turn to it, or `send` the answer it gives. */
   readonly sendPassing: (
     filled: unknown,
     options: OptionMap,
@@ -261,6 +275,14 @@ function makeAnswerChecks(ctx: HandlerContext): AnswerChecks {
     st.setErrors(found);
     return Object.keys(found).length === 0;
   };
+  const turnToRefused = (errors: SchemaFormErrors): void => {
+    if (!stepped) return;
+    const target = firstPageWithError(
+      resolvedPages.map((shown) => ({ fields: fieldNamesOf(shown.elements) })),
+      errors,
+    );
+    if (target !== -1) setPageIndex(target);
+  };
   const sendPassing: AnswerChecks['sendPassing'] = (filled, options, send) => {
     const checked = checkAnswer(schema, options, filled, fieldWording);
     const found = checked.errors;
@@ -269,29 +291,28 @@ function makeAnswerChecks(ctx: HandlerContext): AnswerChecks {
       send(checked.answer);
       return;
     }
-    const target = stepped
-      ? firstPageWithError(
-          resolvedPages.map((shown) => ({ fields: fieldNamesOf(shown.elements) })),
-          found,
-        )
-      : -1;
-    if (target !== -1) setPageIndex(target);
+    turnToRefused(found);
   };
-  return { pagePasses, sendPassing };
+  return { turnToRefused, pagePasses, sendPassing };
 }
 
 /** The change / advance / submit / back handlers for one open form. Each gating path (a
  * declared field-change / page-advance / submit reaction) runs the reaction first and acts
- * only once it accepts; a failed or refusing reaction holds the form where it is. */
+ * only once it accepts; a failed reaction holds the form where it is, a refusing one turns it
+ * to the first page holding a refused field. */
 function makeHandlers(
   ctx: HandlerContext,
 ): Pick<ReactingForm, 'onChange' | 'onBack' | 'onNext' | 'onSubmit'> {
   const { schema, reactions, page, st, runner, setPageIndex, armStepMove, onSubmit } = ctx;
-  const { pagePasses, sendPassing } = makeAnswerChecks(ctx);
+  const { turnToRefused, pagePasses, sendPassing } = makeAnswerChecks(ctx);
   const gateThen = (event: ReactionEvent, proceed: (update: FormUpdate) => void): void => {
     void (async () => {
       const update = await runner.fireReaction(event, isRecord(st.value) ? st.value : {});
-      if (update === null || Object.keys(update.errors).length > 0) return;
+      if (update === null) return;
+      if (Object.keys(update.errors).length > 0) {
+        turnToRefused(update.errors);
+        return;
+      }
       proceed(update);
     })();
   };
@@ -349,13 +370,13 @@ function makeHandlers(
 }
 
 export function useReactingForm(input: ReactingFormInput): ReactingForm {
-  const { schema, formData, pages, reactions, interactionId, sending, fieldWording, onSubmit } =
+  const { schema, formData, pages, reactions, reactionTarget, sending, fieldWording, onSubmit } =
     input;
   const resolvedPages = resolvePages(schema, pages);
   const stepped = resolvedPages.length > 1;
   const [pageIndex, setPageIndex] = useState(0);
   const st = useFormState(schema, formData);
-  const runner = useReactionRunner(interactionId, resolvedPages, st.applyUpdate);
+  const runner = useReactionRunner(reactionTarget, resolvedPages, st.applyUpdate);
   const readiness = useFormReadiness();
   const { pageRef, headingRef, armStepMove } = useStepFocus(pageIndex);
   // `resolvePages` always yields at least one page; the fallback never renders.

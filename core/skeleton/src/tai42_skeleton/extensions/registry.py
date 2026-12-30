@@ -7,6 +7,7 @@ from typing import Any
 
 from tai42_contract.extensions import ExtensionKind
 from tai42_contract.manifest import ExtensionElement
+from tai42_contract.tools import ExtensionToolRefsExtractor
 from tai42_kit.utils.data.json_schema_util import (
     InvalidJsonSchemaError,
     JsonSchemaValidationError,
@@ -81,6 +82,7 @@ class ExtensionRegistry(BaseRegistry):
         self._pauses: dict[str, bool] = {}
         self._declares_output_schema: dict[str, bool] = {}
         self._config_schemas: dict[str, dict[str, Any] | None] = {}
+        self._tool_refs: dict[str, ExtensionToolRefsExtractor | None] = {}
 
     def register_extension(
         self,
@@ -92,13 +94,14 @@ class ExtensionRegistry(BaseRegistry):
         pauses: bool = False,
         declares_output_schema: bool = False,
         config_schema: dict[str, Any] | None = None,
+        tool_refs: ExtensionToolRefsExtractor | None = None,
     ):
         """Register extension ``func`` under ``name`` with its ``kind``; a duplicate name raises.
 
         ``config_schema`` is the JSON Schema of the settings the factory's ``config`` parameter
         receives. A factory taking ``config`` must declare one and a factory without ``config``
         must not; the schema must hold the JSON Schema rules and describe an object. Any breach
-        raises and registers nothing.
+        raises and registers nothing. ``tool_refs`` reads the tool names a branch's kwargs blob composes.
         """
         # The registry is rebuilt fresh on every start/reload, so a name already
         # present within one build is a genuine collision (two extensions claiming
@@ -113,6 +116,7 @@ class ExtensionRegistry(BaseRegistry):
         self._pauses[name] = pauses
         self._declares_output_schema[name] = declares_output_schema
         self._config_schemas[name] = deepcopy(config_schema)
+        self._tool_refs[name] = tool_refs
         self._available_extensions.add(name)
 
     def extension(
@@ -125,6 +129,7 @@ class ExtensionRegistry(BaseRegistry):
         pauses: bool = False,
         declares_output_schema: bool = False,
         config_schema: dict[str, Any] | None = None,
+        tool_refs: ExtensionToolRefsExtractor | None = None,
     ):
         """Decorator form of :meth:`register_extension` (the ``app.extensions`` facet body); bare or with arguments.
 
@@ -135,6 +140,7 @@ class ExtensionRegistry(BaseRegistry):
         ``pauses`` marks an extension every branch of which can pause, whatever its base declares.
         ``declares_output_schema`` marks an extension that declares the wrapped tool's output shape.
         ``config_schema`` is the JSON Schema of the settings the factory's ``config`` parameter receives.
+        ``tool_refs`` reads the tool names a kwargs blob handed to a branch composes.
         """
         if f and callable(f):
             return self.extension(
@@ -144,6 +150,7 @@ class ExtensionRegistry(BaseRegistry):
                 pauses=pauses,
                 declares_output_schema=declares_output_schema,
                 config_schema=config_schema,
+                tool_refs=tool_refs,
             )(f)
 
         def decorator(func):
@@ -155,6 +162,7 @@ class ExtensionRegistry(BaseRegistry):
                 pauses=pauses,
                 declares_output_schema=declares_output_schema,
                 config_schema=config_schema,
+                tool_refs=tool_refs,
             )
             return func
 
@@ -209,6 +217,14 @@ class ExtensionRegistry(BaseRegistry):
         name = extension_name(element)
         try:
             return self._config_schemas[name]
+        except KeyError:
+            raise TaiValidationError(f"Extension '{name}' is not registered.") from None
+
+    def tool_refs(self, element: ExtensionElement) -> ExtensionToolRefsExtractor | None:
+        """The declared tool-references extractor of combo ``element``'s extension, ``None`` when it declares none."""
+        name = extension_name(element)
+        try:
+            return self._tool_refs[name]
         except KeyError:
             raise TaiValidationError(f"Extension '{name}' is not registered.") from None
 

@@ -22,8 +22,10 @@ from tai42_agents.claude_code.engine.protocol import (
     CallResultFrame,
     DescribeFrame,
     DescribeResultFrame,
+    ToolPermission,
 )
 from tai42_agents.claude_code.kind.delivery import Delivery, UnsendableFrameError
+from tai42_agents.claude_code.kind.permission_question import permission_question
 
 RequestFrame = CallFrame | DescribeFrame | AskFrame
 RequestAnswer = CallResultFrame | DescribeResultFrame | AskRaisedFrame
@@ -110,8 +112,9 @@ class EngineRequests:
             if result.ok:
                 return CallResultFrame(call_id=frame.call_id, ok=True, result=result.result)
             return _failed(frame, result.error or _NO_CAUSE)
+        asked = frame.question
         ask_id = await runtime.ask(
-            frame.question,
+            await permission_question(asked) if isinstance(asked, ToolPermission) else asked,
             AnswerFormat(frame.answer_format),
             options=None if frame.options is ABSENT else frame.options,
             schema=None if frame.schema is ABSENT else frame.schema,

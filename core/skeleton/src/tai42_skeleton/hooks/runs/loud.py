@@ -10,7 +10,7 @@ import logging
 from typing import Any
 
 from .metrics import hook_run_metrics
-from .models import HookRun
+from .models import COMMITTED_CLAIMS, HookRun
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +41,9 @@ async def report_failed(run: HookRun) -> None:
         error,
         intent,
     )
+    ways_on = "discarded" if run.acted in COMMITTED_CLAIMS else "retried or discarded"
     await notify_failed_run(
-        f"A hook run failed and is held until it is retried or discarded. Run {run.id}, hook {run.hook} "
+        f"A hook run failed and is held until it is {ways_on}. Run {run.id}, hook {run.hook} "
         f"on {run.topic}, {run.attempts} attempt(s), acted={run.acted or '-'}: {error}",
         run,
     )

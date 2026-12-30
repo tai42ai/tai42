@@ -10,6 +10,8 @@ leaves is admitted as the input act admits one, claiming no media. The reply win
 only for a start program. The handing is the route record's: from it the record reads ``target_action`` ``"started"``,
 so the session's next turn stops there. The binding's updates apply at the turn's end under the context stored with the
 input, whichever holder ends it; what they hold for the reply's outcome is settled on the replies that name the turn.
+The message's working sign runs from the handing to the turn's end or its take-back, from which its record owes no
+reply.
 """
 
 from __future__ import annotations
@@ -20,9 +22,10 @@ from dataclasses import dataclass
 from tai42_contract.conversations import ConversationRoute, Person, door_channel
 from tai42_contract.states import StateContext
 from tai42_kit.interactions.door_contract import parked_entries_for_jq
-from tai42_kit.interactions.start_program import evaluate_start_program
+from tai42_kit.interactions.start_program import evaluate_start_program, raised_as_start_program_error
+from tai42_kit.utils.data.jq_library import bound_view
 
-from tai42_skeleton.conversations import cache
+from tai42_skeleton.conversations import cache, working_signal
 from tai42_skeleton.conversations.language import conversation_locales
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.outcome_settle import settle_replied_turn_writes
@@ -47,13 +50,15 @@ class _OpenedRouteTurn:
     def __init__(
         self,
         *,
-        message_id: str,
+        route: ConversationRoute,
+        record: ConversationRecord,
         shaped: ShapedInput,
         shaped_by_route: bool,
         binding: InputBinding | None,
         unseen: ThreadUnseen,
     ) -> None:
-        self._message_id = message_id
+        self._route = route
+        self._record = record
         self._input = shaped
         self._shaped_by_route = shaped_by_route
         self._binding = binding
@@ -72,7 +77,14 @@ class _OpenedRouteTurn:
         return self._binding
 
     async def hand(self) -> None:
-        await hand_turn(self._message_id, self._unseen, self._unseen.waiting)
+        await hand_turn(self._record.message_id, self._unseen, self._unseen.waiting)
+        working_signal.start_turn(self._record, self._route)
+
+
+async def _end_answering(message_id: str) -> None:
+    """End the working sign of ``message_id``'s message and the reply its record owes; a record gone owes none."""
+    working_signal.stop(message_id)
+    await cache.get_conversations_manager().records.end_session_turn(message_id)
 
 
 async def _turn_replies(message_id: str, reply_ids: Sequence[str]) -> list[ConversationRecord]:
@@ -137,10 +149,11 @@ async def _start_program_input(
     """The input the route's start program builds over the turn's payload; ``None`` where it builds none.
 
     The payload is a tool target's, its ``params`` read from the route's record of the message and the messages the
-    turn gathered read back from the thread. A failure of the program, or an input the session does not take, raises
+    turn gathered read back from the thread; the program composes in the route owner's view of the jq library. A
+    failure of the program, or an input the session does not take, raises
     :class:`~tai42_kit.interactions.start_program.StartProgramError`; any other failure of its run propagates as itself.
     """
-    window = await read_turn_reply_window(door_channel(record.door), record.our_identity, record.client_address)
+    window = await read_turn_reply_window(door_channel(route.door), route.our_identity, record.client_address)
     parked = parked_entries_for_jq(await list_parked_for(scope.context))
     payload = turn_payload(
         route,
@@ -159,7 +172,9 @@ async def _start_program_input(
         reply_window=window,
         unseen=unseen,
     )
-    contract = await evaluate_start_program(route, payload, parked)
+    with raised_as_start_program_error():
+        async with bound_view(route.owner):
+            contract = await evaluate_start_program(route, payload, parked)
     start = contract.start
     if start is None:
         return None
@@ -205,13 +220,13 @@ class RouteTurns:
             shaped = built
         binding = None
         if state_binding is not None and scope is not None:
-            bound = await bind_input(accessors._app(), state_binding, scope.context, shaped)
+            bound = await bind_input(accessors._app(), state_binding, scope.context, shaped, owner=route.owner)
             with refused_as_binding_failure():
-                await _admit_input(opening, bound, shaped.attachments)
-            shaped = bound
-            binding = InputBinding(state_binding=state_binding, state_context=scope.context)
+                await _admit_input(opening, bound.shaped, shaped.attachments)
+            shaped, binding = bound.shaped, bound.binding
         return _OpenedRouteTurn(
-            message_id=record.message_id,
+            route=route,
+            record=record,
             shaped=shaped,
             shaped_by_route=scope is not None,
             binding=binding,
@@ -219,11 +234,13 @@ class RouteTurns:
         )
 
     async def settle(self, message_id: str, reply_ids: Sequence[str]) -> None:
-        """Settle, on the replies of ``reply_ids`` that name it, what the turn on ``message_id``'s message held."""
+        """End the turn on ``message_id``'s message; what it held is settled on the ``reply_ids`` that name it."""
+        await _end_answering(message_id)
         await settle_replied_turn_writes(message_id, lambda: _turn_replies(message_id, reply_ids))
 
     async def take_back(self, message_id: str) -> None:
-        """Take back the handing of ``message_id``'s message; a record that is gone hands nothing again."""
+        """Take back the handing of ``message_id``'s message, no reply owed; a record gone hands nothing again."""
+        await _end_answering(message_id)
         await take_back_turn(message_id)
 
 

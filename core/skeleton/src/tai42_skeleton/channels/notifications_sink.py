@@ -30,7 +30,8 @@ Every feed is a bounded newest-first ring: each push trims it (LTRIM) to
 silent truncation of an error. A per-identity feed carries a rolling TTL
 (``channels_settings().notifications_feed_ttl_seconds``) refreshed on every push, so a key
 minted one-per-distinct-identity cannot accumulate forever; the deployment-wide feed carries
-none, so a quiet period never drops it.
+none, so a quiet period never drops it. A per-identity feed is deleted whole where its id is given
+to another account.
 
 Loud by contract: a Redis failure or a malformed stored record propagates — no swallowed error,
 no silent fallback.
@@ -214,6 +215,10 @@ class NotificationSink:
                 by_id.setdefault(stored["id"], stored)
         return sorted(by_id.values(), key=lambda stored: stored["created_at"], reverse=True)
 
+    async def remove_identity_feed(self, r: Redis, identity: str) -> None:
+        """Delete ``identity``'s feed; one that is not there is nothing to delete."""
+        await r.delete(self._identity_feed_key(identity))
+
 
 def _notification_sink() -> NotificationSink:
     """The sink over the interactions key prefix, bounded by the channels feed settings read now."""
@@ -293,3 +298,14 @@ async def read_notifications(identity: str, *, deployment_wide: bool) -> list[di
     sink = _notification_sink()
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
         return await sink.read(r, identity, deployment_wide=deployment_wide)
+
+
+async def remove_identity_feed(identity: str) -> None:
+    """Delete ``identity``'s feed; without an interactions store there is no feed.
+
+    Every Redis failure propagates loudly.
+    """
+    if not interactions_store_configured():
+        return
+    async with client_ctx(RedisClient, interactions_settings().redis) as r:
+        await _notification_sink().remove_identity_feed(r, identity)

@@ -43,6 +43,7 @@ def _binding_for(fn, *, policies: dict[str, ToolRetryPolicy] | None = None) -> T
     # picture, exercised separately through the real bind path.
     app_mock.preset_manager.is_registered.return_value = False
     binding = ToolBinding(app_mock)
+    app_mock._tool_binding = binding
     binding.get_tool = async_returning(function_tool_running(fn))
     return binding
 

@@ -19,7 +19,7 @@ from tai42_backend_rq import task_door, worker_pools
 from .conftest import backend_tools, finished_job, stub_app
 
 _REFUSED = "cannot wait for another job's result from inside a job: chain it with a callback instead"
-_WAITS = ("sample_tool_sync_task", "backend_task_result")
+_WAITS = ("the sync_task branch of 'sample_tool'", "backend_task_result")
 _POOLS = (worker_pools.CustomRQWorker, worker_pools.CustomRQSimpleWorker)
 
 tools = backend_tools()

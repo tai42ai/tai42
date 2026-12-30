@@ -19,7 +19,8 @@ import asyncio
 import copy
 import re
 from collections.abc import Callable, Mapping
-from typing import Any
+from functools import cached_property
+from typing import Any, Final
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage
@@ -27,19 +28,18 @@ from pydantic import BaseModel
 from tai42_contract.tools import TOOL_NAME_MAX_LEN
 
 from tai42_kit.llm._carry import (
-    NO_KEY,
     carried,
     declared_names,
     field_names,
-    is_blank,
     parameters,
     refuse,
     refuse_twice,
-    set_client_option,
 )
 from tai42_kit.llm._model_cache import ModelCache
+from tai42_kit.llm._ollama_client import OLLAMA_CLIENT_OVERRIDES, ollama_client_options, ollama_key_elsewhere
 from tai42_kit.llm._provider_build import Connection, ProviderBuild, declared, provider_build
 from tai42_kit.llm._secret_kwargs import KwargsCacheKey, unwrap_secret_kwargs
+from tai42_kit.llm._vendor_class import with_hooks
 from tai42_kit.llm.image_blocks import image_handing_class
 from tai42_kit.llm.model_label import model_label
 from tai42_kit.llm.replay import replay_chat_model_class
@@ -82,7 +82,7 @@ async def get_llm_async(provider: str, **kwargs) -> BaseChatModel:
 def get_llm(provider: str, **kwargs) -> BaseChatModel:
     """Build (or return the cached) chat model for ``provider`` with the given kwargs.
 
-    A model is kept for the event loop it was asked for on.
+    A model is kept for the event loop and the connection scope it was asked for under.
 
     A set ``reasoning_effort`` is validated against the built model's declared
     capability after construction: the generic effort lever reaches the provider
@@ -129,7 +129,23 @@ def _anthropic_class() -> type[Any]:
 
 
 def _build_anthropic_chat(cls: type[Any], kwargs: dict[str, Any]) -> BaseChatModel:
-    return _chat_model_class("anthropic", cls)(**carried("anthropic", kwargs, cls, _anthropic_call_parameters))
+    own = with_hooks(cls, _OwnHttpClient)
+    return _chat_model_class("anthropic", own)(**carried("anthropic", kwargs, cls, _anthropic_call_parameters))
+
+
+class _OwnHttpClient:
+    """Gives an Anthropic chat model a synchronous HTTP client of its own.
+
+    The library's is one for every model of an address in the process.
+    """
+
+    @cached_property
+    def _client(self: Any) -> Any:
+        from anthropic import Client, DefaultHttpxClient
+
+        # Given none, the SDK makes the client one of its own.
+        http_client = DefaultHttpxClient(proxy=self.anthropic_proxy) if self.anthropic_proxy else None
+        return Client(**self._client_params, http_client=http_client)
 
 
 def _mistral_class() -> type[Any]:
@@ -292,13 +308,6 @@ def _renamed(provider: str, kwargs: dict[str, Any], names: dict[str, str]) -> di
 _OLLAMA_NAMES = {"max_tokens": "num_predict", "reasoning_effort": "reasoning"}
 
 
-def chat_setting_names(provider: str, name: str) -> frozenset[str]:
-    """Every name ``provider``'s chat build takes the setting ``name`` under."""
-    renamed = _OLLAMA_NAMES if provider == "ollama" else {}
-    names = field_names(chat_build(provider).import_class(), renamed.get(name, name)) | {name}
-    return names | {flat for flat, own in renamed.items() if own in names}
-
-
 def _build_ollama_chat(cls: type[Any], kwargs: dict[str, Any]) -> BaseChatModel:
     """A ``ChatOllama`` built from flat settings.
 
@@ -308,12 +317,8 @@ def _build_ollama_chat(cls: type[Any], kwargs: dict[str, Any]) -> BaseChatModel:
     constructor name outside its declared fields, so every other name must be one of them.
     """
     renamed = _renamed("ollama", kwargs, _OLLAMA_NAMES)
-    _ollama_client_options("ollama", renamed)
+    ollama_client_options("ollama", renamed)
     return _chat_model_class("ollama", cls)(**carried("ollama", renamed, cls, frozenset()))
-
-
-# The containers whose entries reach Ollama's HTTP clients: shared, then per client.
-_OLLAMA_CLIENT_OVERRIDES = ("sync_client_kwargs", "async_client_kwargs")
 
 
 def ollama_connection(cls: type[Any]) -> Connection:
@@ -323,77 +328,9 @@ def ollama_connection(cls: type[Any]) -> Connection:
     takes the flat ``api_key``, or a key in another form (:func:`ollama_key_elsewhere`).
     """
     return Connection(
-        declared(cls, "base_url", "client_kwargs", *_OLLAMA_CLIENT_OVERRIDES),
+        declared(cls, "base_url", "client_kwargs", *OLLAMA_CLIENT_OVERRIDES),
         frozenset({"api_key"}),
         ollama_key_elsewhere,
-    )
-
-
-def _ollama_client_options(provider: str, kwargs: dict[str, Any]) -> None:
-    """Move ``timeout`` and ``api_key`` into Ollama's ``client_kwargs`` (its HTTP clients' options).
-
-    ``api_key`` becomes a bearer ``authorization`` header; credentials in the ``base_url`` (with or
-    without a scheme) become the ``Authorization`` header the library's own ``parse_url_with_auth`` gives
-    them, set here too so that a per-client override holding its own headers keeps them. The same option
-    set another way — in ``client_kwargs`` or a per-client ``sync_client_kwargs`` / ``async_client_kwargs``
-    (header names compared without letter case), or as both an ``api_key`` and address credentials — is
-    refused as given twice, so the sync and the async client never send different values. The stand-in
-    key (:data:`NO_KEY`) is the exception: a client given a key keeps it, and one given none gets the stand-in.
-    """
-    if "timeout" in kwargs:
-        set_client_option(
-            provider,
-            kwargs,
-            ("client_kwargs", "timeout"),
-            kwargs.pop("timeout"),
-            flat="timeout",
-            also=_OLLAMA_CLIENT_OVERRIDES,
-        )
-    address_key = _ollama_address_authorization(kwargs)
-    if "api_key" in kwargs:
-        if address_key is not None:
-            refuse_twice(provider, "api_key", "base_url")
-        api_key = kwargs.pop("api_key")
-        key, flat, stand_in = f"Bearer {api_key}", "api_key", api_key == NO_KEY
-    elif address_key is not None:
-        key, flat, stand_in = address_key, "base_url", False
-    else:
-        return
-    set_client_option(
-        provider,
-        kwargs,
-        ("client_kwargs", "headers", "authorization"),
-        key,
-        flat=flat,
-        header=True,
-        also=_OLLAMA_CLIENT_OVERRIDES,
-        keep=stand_in,
-    )
-
-
-def _ollama_address_authorization(kwargs: Mapping[str, Any]) -> str | None:
-    """The ``Authorization`` value of the credentials in Ollama's ``base_url``, or ``None`` where it has none.
-
-    The address is read with the library's own ``parse_url_with_auth``.
-    """
-    from langchain_ollama._utils import parse_url_with_auth  # pyright: ignore[reportMissingImports]
-
-    _, url_auth = parse_url_with_auth(kwargs.get("base_url"))
-    return url_auth["Authorization"] if url_auth else None
-
-
-def ollama_key_elsewhere(kwargs: Mapping[str, Any]) -> bool:
-    """Whether ``kwargs`` give both of Ollama's HTTP clients a key other than ``api_key``.
-
-    Credentials in the ``base_url`` reach both. An ``authorization`` header reaches a client from its own
-    override's headers, or from the shared ones where its override holds no headers.
-    """
-    if _ollama_address_authorization(kwargs) is not None:
-        return True
-    shared = kwargs.get("client_kwargs") or {}
-    headers = [{**shared, **(kwargs.get(override) or {})}.get("headers") or {} for override in _OLLAMA_CLIENT_OVERRIDES]
-    return all(
-        any(name.lower() == "authorization" and not is_blank(value) for name, value in own.items()) for own in headers
     )
 
 
@@ -463,6 +400,29 @@ def openai_connection(cls: type[Any]) -> Connection:
     )
 
 
+def _openai_sdk_clients(model: Any) -> list[tuple[Any, Any]]:
+    """The OpenAI clients an OpenAI or xAI chat model has, each with the model's own headers.
+
+    xAI's chat-completions call and its responses call go through different ones. A model whose key is an async
+    function has no sync client.
+    """
+    completions = [calls._client for calls in (model.client, model.async_client) if calls is not None]
+    roots = [root for root in (model.root_client, model.root_async_client) if root is not None]
+    return [(client, model.default_headers) for client in (*completions, *roots)]
+
+
+def _anthropic_sdk_clients(model: Any) -> list[tuple[Any, Any]]:
+    """The two clients of an Anthropic chat model, made here, each with the headers the model gives it."""
+    headers = model._client_params["default_headers"]
+    return [(model._client, headers), (model._async_client, headers)]
+
+
+# The flat settings under the names Hugging Face's endpoint takes.
+_HUGGINGFACE_ENDPOINT_NAMES = {
+    "model": "repo_id",
+    "base_url": "endpoint_url",
+    "api_key": "huggingfacehub_api_token",
+}
 # The flat settings Hugging Face's chat build takes its address and its key under.
 _HUGGINGFACE_CONNECTION = Connection(frozenset({"base_url"}), frozenset({"api_key"}))
 
@@ -471,24 +431,29 @@ _CHAT_BUILDS: dict[str, ProviderBuild[BaseChatModel]] = {
         _anthropic_class,
         lambda cls: Connection(declared(cls, "base_url", "anthropic_proxy"), declared(cls, "api_key")),
         _build_anthropic_chat,
+        header_reading_clients=_anthropic_sdk_clients,
     ),
     "mistral": ProviderBuild(
         _mistral_class,
         lambda cls: Connection(declared(cls, "base_url", "client", "async_client"), declared(cls, "api_key")),
         _build_mistral_chat,
     ),
-    "openai": ProviderBuild(_openai_class, openai_connection, _build_openai_chat),
+    "openai": ProviderBuild(
+        _openai_class, openai_connection, _build_openai_chat, header_reading_clients=_openai_sdk_clients
+    ),
     "google": ProviderBuild(_google_class, google_connection, _build_google_chat),
     "xai": ProviderBuild(
         _xai_class,
         lambda cls: Connection(declared(cls, "base_url", "http_client", "http_async_client"), declared(cls, "api_key")),
         _build_xai_chat,
+        header_reading_clients=_openai_sdk_clients,
     ),
-    "ollama": ProviderBuild(_ollama_class, ollama_connection, _build_ollama_chat),
+    "ollama": ProviderBuild(_ollama_class, ollama_connection, _build_ollama_chat, _OLLAMA_NAMES),
     "huggingface": ProviderBuild(
         _huggingface_class,
         lambda _cls: _HUGGINGFACE_CONNECTION,
         lambda cls, kwargs: _build_huggingface_chat(cls, **kwargs),
+        _HUGGINGFACE_ENDPOINT_NAMES,
     ),
 }
 
@@ -506,10 +471,7 @@ def _validate_reasoning_effort(llm: BaseChatModel, effort: Any) -> None:
     profile = getattr(llm, "profile", None) or {}
     levels = profile.get("reasoning_effort_levels")
     if isinstance(levels, list) and levels and effort not in levels:
-        raise ValueError(
-            f"reasoning_effort {effort!r} is not a declared level for model {model_label(llm)!r}; "
-            f"declared levels: {levels}"
-        )
+        raise ValueError(f"reasoning_effort: its value is not a level the model declares; declared levels: {levels}")
 
 
 def supports_native_structured_output(provider: str) -> bool:
@@ -582,19 +544,33 @@ def native_structured_output_kwargs(provider: str, name: str, schema: dict[str, 
     raise ValueError(f"Unsupported chat model provider: '{provider}'")
 
 
-def native_binding_makes_tools_strict(provider: str, llm: BaseChatModel) -> bool:
-    """Whether ``provider``'s native structured output, bound to ``llm``, makes every tool bound beside it strict.
+# The series a Gemini model's name gives; some names, such as an alias of the latest release, give none.
+_GEMINI_SERIES = re.compile(r"gemini-(\d+)")
+# The first Gemini series that takes structured output and tools in one request.
+_GEMINI_NATIVE_BESIDE_TOOLS = 3
 
-    A strict tool has every field of its arguments made required, and a schema the strict form does not
-    take is refused by the provider. ``openai``/``xai`` are bound so on the chat-completions call, not on
-    the responses call. The ``match`` names every provider :func:`_build_llm` builds; an unknown one is
-    refused loudly.
+
+def native_beside_tools_refusal(provider: str, llm: BaseChatModel) -> str | None:
+    """Why ``provider``'s native structured output, bound to ``llm``, cannot stand beside tools, or ``None``.
+
+    ``openai``/``xai`` make every tool strict on the chat-completions call, not on the responses call: a strict
+    tool has every field of its arguments made required, and a schema the strict form does not take is refused by
+    the provider. A ``google`` model of a Gemini series before the third refuses the two together; one whose name
+    gives no series is taken to accept them. The ``match`` names every provider :func:`_build_llm` builds; an
+    unknown one is refused loudly.
     """
     match provider:
         case "openai" | "xai":
-            return not getattr(llm, "use_responses_api", False)
-        case "anthropic" | "google" | "mistral" | "ollama" | "huggingface":
-            return False
+            if getattr(llm, "use_responses_api", False):
+                return None
+            return "its native binding would make the call's tools strict"
+        case "google":
+            series = _GEMINI_SERIES.search(model_label(llm))
+            if series is None or int(series[1]) >= _GEMINI_NATIVE_BESIDE_TOOLS:
+                return None
+            return "it takes no native structured output beside tools"
+        case "anthropic" | "mistral" | "ollama" | "huggingface":
+            return None
     raise ValueError(f"Unsupported chat model provider: '{provider}'")
 
 
@@ -734,8 +710,12 @@ def requires_leading_user_turn(provider: str) -> bool:
     raise ValueError(f"Unsupported chat model provider: '{provider}'")
 
 
+#: Every content-block key that marks a prompt-caching breakpoint.
+CACHE_MARK_KEYS: Final = frozenset({"cache_control", "prompt_cache_breakpoint"})
+
+
 def cache_mark_key(provider: str) -> str | None:
-    """The content-block key that marks a prompt-caching breakpoint for ``provider``, or ``None``.
+    """The key of :data:`CACHE_MARK_KEYS` that ``provider``'s own API takes, or ``None``.
 
     ``anthropic`` hoists a block's ``cache_control``; ``openai`` takes a block's
     ``prompt_cache_breakpoint``. Every other provider takes no per-block mark. The ``match``

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Collection, Iterator
 from datetime import UTC, datetime
 from typing import Any
 
@@ -17,7 +17,22 @@ from tai42_contract.backend import (
     ScheduleRowError,
     UnsupportedScheduleError,
 )
-from tai42_contract.ownership import ExistenceQuery, OwnerRewrite, RecordDisabledError, RecordOutOfReachError
+from tai42_contract.conversation_target import ConversationTargetKind
+from tai42_contract.ownership import (
+    ExistenceQuery,
+    KindNoun,
+    LockRecords,
+    OwnedKind,
+    OwnedKindRegistration,
+    OwnedRecord,
+    OwnerRewrite,
+    OwnershipLevel,
+    RecordDisabledError,
+    RecordOutOfReachError,
+    RemovedRecords,
+    UnknownShareeError,
+)
+from tai42_contract.sessions import AGENT_TEMPLATE_KIND, SESSION_KIND
 
 from tai42_kit.backend import SCHEDULE_TOOLS, UnsupportedBackendTool, register_schedule_tools, worker_fire
 from tai42_kit.backend.schedule_tools import NO_CHANGES, split_fired_target
@@ -33,6 +48,11 @@ from tai42_kit.utils.schedule_subject import (
 )
 
 from .surface_fakes import ACTING, OWNER, OWNERSHIP, TOOL_ARG, FakeStore, SurfaceApp, SurfaceTools, surface_settings
+
+#: A kind whose records serve tools.
+_MACROS = OwnedKind(
+    level=OwnershipLevel.TEAM, key="macros", feature="macros", noun=KindNoun(one="macro", many="macros")
+)
 
 
 @pytest.fixture
@@ -582,9 +602,195 @@ async def test_share_and_unshare_write_the_sharing_alone(tools: SurfaceTools, st
     assert store.writes == []
 
 
+async def test_a_share_asks_whom_it_names_and_a_refused_one_shares_nothing(
+    tools: SurfaceTools, store: FakeStore, app: SurfaceApp
+) -> None:
+    store.seed("mine")
+    await tools["backend_share_schedule"]("mine", ["bob"])
+    await tools["backend_unshare_schedule"]("mine")
+    assert app.ownership.shares == [["bob"], None]
+
+    app.ownership.share_refusal = UnknownShareeError("bbo")
+    with pytest.raises(UnknownShareeError, match=r"^principal bbo does not exist$"):
+        await tools["backend_share_schedule"]("mine", ["bbo"])
+    assert store.schedules["mine"].ownership == OWNERSHIP
+
+
+async def test_a_share_keeps_the_key_the_schedule_runs_as(tools: SurfaceTools, store: FakeStore) -> None:
+    pair: dict[str, Any] = {SCHEDULE_RUNS_AS_ARG: "key-1", SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp-1"}
+    kept = store.seed("mine", **pair).kwargs
+    await tools["backend_share_schedule"]("mine", ["bob"])
+    assert store.schedules["mine"].kwargs == kept
+
+
+async def test_a_delete_lets_the_media_of_the_stored_input_go(
+    tools: SurfaceTools, store: FakeStore, app: SurfaceApp
+) -> None:
+    store.seed("plain")
+    store.seed("wordless", backend_schedule_input={"text": "hi", "attachments": []})
+    store.seed("nightly", backend_schedule_input={"text": "hi", "attachments": ["m1", "m2"]})
+    for name in ("plain", "wordless", "nightly"):
+        assert await tools["backend_delete_schedule"](name) == {"status": "deleted", "name": name}
+    assert store.schedules == {}
+    assert app.media.let_go == [("schedule", "nightly", ["m1", "m2"], [], "let go")]
+
+
+async def test_a_delete_reads_its_schedule_once(tools: SurfaceTools, store: FakeStore) -> None:
+    store.seed("digest", backend_schedule_input={"text": "hi", "attachments": ["m1"]})
+    assert await tools["backend_delete_schedule"]("digest") == {"status": "deleted", "name": "digest"}
+    assert store.reads == ["digest"]
+
+
+async def test_a_delete_that_fails_keeps_the_media(tools: SurfaceTools, store: FakeStore, app: SurfaceApp) -> None:
+    store.seed("nightly", backend_schedule_input={"text": "hi", "attachments": ["m1"]})
+    store.fail_delete = "nightly"
+    with pytest.raises(RuntimeError, match=r"^delete of nightly failed$"):
+        await tools["backend_delete_schedule"]("nightly")
+    assert app.media.let_go == [("schedule", "nightly", ["m1"], [], "kept")]
+
+
 def test_the_tools_register_the_schedule_kind_over_the_store(tools: SurfaceTools, app: SurfaceApp) -> None:
     (registration,) = app.ownership.registered
     assert registration.kind is SCHEDULE_KIND
+    assert registration.share_route == "/api/schedules/{schedule_name}/share"
+
+
+async def test_the_registration_removes_the_named_schedules_of_one_owner_with_their_media(
+    tools: SurfaceTools, store: FakeStore, app: SurfaceApp
+) -> None:
+    store.seed("mine")
+    store.seed("bobs", ownership=_BOBS)
+    store.seed("bobs-new", ownership=_BOBS)
+    store.seed("bobs-digest", ownership=_BOBS, backend_schedule_input={"text": "hi", "attachments": ["m1"]})
+    (registration,) = app.ownership.registered
+    assert registration.remove_with_owner is not None
+    names = ["bobs", "bobs-digest", "mine"]
+    assert list(await registration.remove_with_owner("bob", names)) == ["bobs", "bobs-digest"]
+    assert set(store.schedules) == {"mine", "bobs-new"}
+    assert app.media.let_go == [("schedule", "bobs-digest", ["m1"], [], "let go")]
+    assert list(await registration.remove_with_owner("bob", names)) == ["bobs", "bobs-digest"]
+
+
+async def _no_lock(_names: Collection[str]) -> None:
+    return None
+
+
+def _told(app: SurfaceApp, lock: LockRecords = _no_lock) -> Callable[[RemovedRecords], Awaitable[None]]:
+    (registration,) = app.ownership.registered
+    told = registration.told
+    assert told is not None
+    return lambda removed: told(removed, lock)
+
+
+@pytest.mark.parametrize(
+    ("target_kind", "target_name", "removed"),
+    [
+        ("agent", "helper", RemovedRecords(kind=AGENT_TEMPLATE_KIND, names=("other", "helper"))),
+        ("session", "s-1", RemovedRecords(kind=SESSION_KIND, names=("s-1",))),
+        ("tool", "greet_later", RemovedRecords(kind=_MACROS, names=("greet",), served_names=("greet", "greet_later"))),
+    ],
+    ids=["agent", "session", "tool"],
+)
+async def test_a_schedule_naming_a_removed_thing_is_paused_with_its_words_on_the_row(
+    tools: SurfaceTools,
+    store: FakeStore,
+    app: SurfaceApp,
+    target_kind: ConversationTargetKind,
+    target_name: str,
+    removed: RemovedRecords,
+) -> None:
+    store.seed("names-it", target_kind=target_kind, target_name=target_name, ownership=_BOBS)
+    store.seed("names-another", target_kind=target_kind, target_name="still-there")
+    other_kind: ConversationTargetKind = "agent" if target_kind == "tool" else "tool"
+    store.seed("names-its-namesake", target_kind=other_kind, target_name=target_name)
+
+    await _told(app)(removed)
+
+    paused = store.schedules.pop("names-it")
+    assert paused.paused is True
+    assert paused.error is not None
+    assert paused.error.message == f"{target_kind} {target_name} does not exist (deleted)"
+    assert paused.error.at_iso is not None
+    assert [(row.paused, row.error) for row in store.schedules.values()] == [(False, None), (False, None)]
+
+
+async def test_a_tool_s_schedule_is_told_by_the_names_served_and_not_by_the_record_s(
+    tools: SurfaceTools, store: FakeStore, app: SurfaceApp
+) -> None:
+    store.seed("nightly", target_name="greet")
+    await _told(app)(RemovedRecords(kind=_MACROS, names=("greet",)))
+    assert (store.schedules["nightly"].paused, store.schedules["nightly"].error) == (False, None)
+
+
+async def test_a_store_holding_no_paused_schedule_records_the_removed_thing_s_words_alone(app: SurfaceApp) -> None:
+    store = FakeStore(holds_paused=False)
+    _register(store, app)
+    store.seed("nightly", target_kind="agent", target_name="helper")
+
+    await _told(app)(RemovedRecords(kind=AGENT_TEMPLATE_KIND, names=("helper",)))
+
+    row = store.schedules["nightly"]
+    assert row.paused is False
+    assert row.error is not None
+    assert row.error.message == "agent helper does not exist (deleted)"
+
+
+async def test_the_schedules_naming_a_removed_thing_are_locked_before_any_is_written(
+    tools: SurfaceTools, store: FakeStore, app: SurfaceApp
+) -> None:
+    for name in ("a", "b"):
+        store.seed(name, target_kind="agent", target_name="helper")
+    store.seed("c", target_kind="agent", target_name="still-there")
+    locked: list[tuple[list[str], list[bool]]] = []
+
+    async def lock(names: Collection[str]) -> None:
+        locked.append((list(names), [row.paused for row in store.schedules.values()]))
+
+    await _told(app, lock)(RemovedRecords(kind=AGENT_TEMPLATE_KIND, names=("helper",)))
+    await _told(app, lock)(RemovedRecords(kind=AGENT_TEMPLATE_KIND, names=("unnamed",)))
+
+    assert locked == [(["a", "b"], [False, False, False])]
+    assert [row.paused for row in store.schedules.values()] == [True, True, False]
+
+
+async def test_a_schedule_edited_or_deleted_before_its_lock_is_left_as_it_is(
+    tools: SurfaceTools, store: FakeStore, app: SurfaceApp
+) -> None:
+    for name in ("deleted", "mended", "unchanged"):
+        store.seed(name, target_kind="agent", target_name="helper")
+
+    async def written_meanwhile(_names: Collection[str]) -> None:
+        store.seed("mended", target_kind="agent", target_name="still-there")
+        await store.delete("deleted")
+
+    await _told(app, written_meanwhile)(RemovedRecords(kind=AGENT_TEMPLATE_KIND, names=("helper",)))
+
+    rows = {name: (row.paused, row.error and row.error.message) for name, row in store.schedules.items()}
+    assert rows == {"mended": (False, None), "unchanged": (True, "agent helper does not exist (deleted)")}
+    assert store.fire_error_writes == ["unchanged"]
+
+
+async def _held(registration: OwnedKindRegistration, name: str) -> OwnedRecord:
+    return dict(await registration.records_named([name]))[name]
+
+
+async def test_a_change_of_owner_empties_the_key_the_schedule_runs_as_and_an_enable_keeps_it(
+    tools: SurfaceTools, store: FakeStore, app: SurfaceApp
+) -> None:
+    pair: dict[str, Any] = {SCHEDULE_RUNS_AS_ARG: "key-1", SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp-1"}
+    keyed = store.seed("nightly", text="hi", **pair)
+    (registration,) = app.ownership.registered
+    await registration.write_enabled("nightly", await _held(registration, "nightly"), False)
+    assert store.schedules["nightly"].kwargs == keyed.kwargs
+
+    moved_at = datetime(2026, 1, 1, tzinfo=UTC)
+    await registration.rewrite_owner(
+        OwnerRewrite(name="nightly", owner="carol", transferred_by="root", transferred_at=moved_at),
+        await _held(registration, "nightly"),
+    )
+    moved = store.schedules["nightly"]
+    assert moved.ownership.owner == "carol"
+    assert moved.kwargs == {key: value for key, value in keyed.kwargs.items() if key not in pair}
 
 
 async def test_the_registration_lists_rewrites_and_enables_through_the_store(
@@ -598,14 +804,16 @@ async def test_the_registration_lists_rewrites_and_enables_through_the_store(
     assert [row.name for row in page] == ["bobs", "mine"]
     moved_at = datetime(2026, 1, 1, tzinfo=UTC)
     await registration.rewrite_owner(
-        OwnerRewrite(name="bobs", owner="carol", transferred_by="root", transferred_at=moved_at)
+        OwnerRewrite(name="bobs", owner="carol", transferred_by="root", transferred_at=moved_at),
+        await _held(registration, "bobs"),
     )
     assert store.schedules["bobs"].ownership.owner == "carol"
     assert store.schedules["bobs"].ownership.transferred_by == "root"
-    await registration.write_enabled("mine", False)
+    mine = await _held(registration, "mine")
+    await registration.write_enabled("mine", mine, False)
     assert store.schedules["mine"].ownership.enabled is False
     with pytest.raises(RecordOutOfReachError):
-        await registration.write_enabled("gone", True)
+        await registration.write_enabled("gone", mine, True)
 
 
 _INPUT_STAMP = {"backend_schedule_input": {"text": "the nightly digest", "attachments": []}}

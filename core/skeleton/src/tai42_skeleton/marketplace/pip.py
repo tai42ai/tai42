@@ -51,6 +51,7 @@ from typing import Protocol
 
 from packaging.version import InvalidVersion, Version
 from tai42_kit.net import fetch_url
+from tai42_kit.utils.error_text import named_error_text
 
 from tai42_skeleton.marketplace.errors import (
     ArtifactIntegrityError,
@@ -59,7 +60,6 @@ from tai42_skeleton.marketplace.errors import (
     RegistryResponseError,
     RegistryUnreachableError,
 )
-from tai42_skeleton.runs.recorded_values import named_error_text
 
 
 class PipRunner(Protocol):

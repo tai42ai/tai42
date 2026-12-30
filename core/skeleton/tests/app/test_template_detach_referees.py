@@ -123,14 +123,16 @@ async def test_preset_referee_reads_every_version_of_every_preset_in_one_stateme
 # -- conversation configs ----------------------------------------------------
 
 
-def _patch_configs(monkeypatch, configs: dict[tuple[str, str], TargetConversationConfig]) -> None:
+def _patch_configs(
+    monkeypatch, configs: dict[tuple[str, str], TargetConversationConfig], *, unreadable: int = 0
+) -> None:
     import tai42_skeleton.conversations.cache as cache_mod
     from tai42_skeleton.conversations.managers.redis_conversations_manager import RedisConversationsManager
     from tai42_skeleton.conversations.settings import ConversationsSettings
 
     class _FakeConfigStore:
         async def list(self) -> tuple[dict[tuple[str, str], TargetConversationConfig], int]:
-            return configs, 0
+            return configs, unreadable
 
     # A durable manager so the referee proceeds past its feature-off guard.
     manager = RedisConversationsManager(ConversationsSettings())
@@ -157,6 +159,12 @@ async def test_conversation_config_referee_blocks_on_binding_config(monkeypatch)
         )
     ]
     assert await template_detach_referees._conversation_config_detach_referee("status", "t2") == []
+
+
+async def test_conversation_config_referee_raises_on_an_unreadable_config(monkeypatch) -> None:
+    _patch_configs(monkeypatch, {}, unreadable=1)
+    with pytest.raises(RuntimeError, match="1 stored conversation config"):
+        await template_detach_referees._conversation_config_detach_referee("status", "t1")
 
 
 async def test_conversation_config_referee_feature_off_is_empty(monkeypatch) -> None:

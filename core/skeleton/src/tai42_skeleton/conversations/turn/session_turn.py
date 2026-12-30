@@ -8,7 +8,8 @@ message the turn cannot deliver is the route's failed turn of the address with i
 route's catalogue — ``rejected_unsupported_type`` for its content, ``unavailable`` for every other refusal; a structured
 event, which no participant sent, is answered from no catalogue. A message is delivered as the input its record's id
 names, so once a session holds that input the turn is the session's, whatever fails after: the record names the session,
-and its reply is the session's later replies, each naming the record.
+and its reply is the session's later replies, each naming the record. The route's working sign ends before the
+hand-over: from there the sign is the session's turn's.
 """
 
 from __future__ import annotations
@@ -23,9 +24,12 @@ from typing import TYPE_CHECKING, Final
 from tai42_contract.conversations import ConversationRoute
 from tai42_contract.errors import OperationError
 from tai42_contract.interactions import MediaItem
+from tai42_contract.ownership import HeldNameGoneError
 from tai42_contract.sessions import SessionInput
+from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.authz.identity import CallerIdentity
+from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.thread_ids import thread_address
 from tai42_skeleton.conversations.turn.attachment_media import UnservedAttachmentError, served_attachment_ids
@@ -39,7 +43,6 @@ from tai42_skeleton.operations.sessions.input_seam import input_session
 from tai42_skeleton.operations.sessions.session_acts import stop_input
 from tai42_skeleton.operations.sessions.session_map import RecordKeyClaim
 from tai42_skeleton.operations.sessions.turn_wait import until_input_ended
-from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.sessions.input_content import InputContentRefusedError
 
 if TYPE_CHECKING:
@@ -114,7 +117,7 @@ async def session_took(record: ConversationRecord) -> SessionTaken | None:
     return None if session_id is None else SessionTaken(session_id, input_id)
 
 
-def _refusal(exc: OperationError | UnservedAttachmentError) -> _FailedOutcome:
+def _refusal(exc: OperationError | HeldNameGoneError | UnservedAttachmentError) -> _FailedOutcome:
     """The failed turn of a refusal: ``rejected_unsupported_type`` for the input's content, else ``unavailable``."""
     if isinstance(exc, (InputContentRefusedError, MediaRefusedError, UnservedAttachmentError)):
         return _FailedOutcome(
@@ -157,8 +160,11 @@ async def _delivered(
             "inbound_kind": record.inbound_kind,
         },
     )
+    working_signal.stop(record.message_id)
     try:
         handed = await hand_over(request)
+    except HeldNameGoneError as exc:
+        return _refusal(exc)
     except OperationError as exc:
         if exc.status == _INTERNAL:
             raise

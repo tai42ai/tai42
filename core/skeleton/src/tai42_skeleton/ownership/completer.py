@@ -5,10 +5,10 @@ tick. Its lock, a Redis ``SET NX PX`` of the interval's length, spares a second 
 one interval and holds nothing once a tick outlasts it: each act's hold and its fence keep two completers
 from both writing one record. It takes, one at a time and each once a pass, every transfer not yet told
 and every ended principal's record owed a step or a tell whose hold has lapsed, holding each only while
-it completes it from where it stopped: a transfer's former owner told, an end's steps run and its
-readers told. A failure on one act is that act's, logged, its hold lapsing with the lease so a later
-interval takes it again, and the loop goes on; a failure outside an act's completion raises and the loop
-restarts at the next tick.
+it completes it from where it stopped: a transfer settled where its owner rewrite was cut and its
+former owner told, an end's steps run and its readers told. A failure on one act is that act's,
+logged, its hold lapsing with the lease so a later interval takes it again, and the loop goes on; a
+failure outside an act's completion raises and the loop restarts at the next tick.
 """
 
 from __future__ import annotations
@@ -23,14 +23,13 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.db import component_store_configured
 
-from tai42_skeleton.app import instance
 from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.ownership.end_rows import take_owed_end
 from tai42_skeleton.ownership.end_steps import complete_end
 from tai42_skeleton.ownership.holds import new_holder_token
 from tai42_skeleton.ownership.settings import ownership_complete_settings
-from tai42_skeleton.ownership.tells import tell_former_owner
-from tai42_skeleton.ownership.transfer_rows import mark_transfer_told, take_untold_transfer
+from tai42_skeleton.ownership.team_thing_transfer import complete_transfer
+from tai42_skeleton.ownership.transfer_rows import take_untold_transfer
 
 logger = logging.getLogger(__name__)
 
@@ -64,14 +63,12 @@ async def complete_once() -> None:
     holder = new_holder_token()
     async for transfer in _each_taken(take_untold_transfer, holder):
         try:
-            noun = instance.app.ownership.registration(transfer.kind).kind.noun.one
-            await tell_former_owner(transfer, noun)
-            await mark_transfer_told(transfer.id, holder)
+            await complete_transfer(transfer, holder)
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.error(
-                "ownership completer: transfer %s is not yet told; a later interval retries", transfer.id, exc_info=True
+                "ownership completer: transfer %s is not complete; a later interval retries", transfer.id, exc_info=True
             )
     async for end in _each_taken(take_owed_end, holder):
         try:

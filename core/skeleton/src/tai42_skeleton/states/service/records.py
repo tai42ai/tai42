@@ -15,6 +15,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from psycopg import AsyncConnection
+from tai42_contract.ownership import OwnershipAct, PrincipalId
 from tai42_contract.states.errors import (
     InvalidPathError,
     StateNotFoundError,
@@ -49,8 +50,8 @@ from tai42_skeleton.states.outbox.drain import (
     drained,
 )
 from tai42_skeleton.states.outbox.keys import record_key
-from tai42_skeleton.states.outbox.models import OutboxPending
 from tai42_skeleton.states.service.base import _StatesServiceBase
+from tai42_skeleton.states.service.gate import GatedEntries, ask_attached_templates, undeclared_refused
 from tai42_skeleton.states.service.rows import _page_limit, _subject_from_row
 from tai42_skeleton.states.service.unit import current_state_unit
 from tai42_skeleton.states.store import make_cursor, make_row_cursor, split_row_cursor, store_settings_retention
@@ -85,18 +86,36 @@ def _record(state: str, subject: StateSubject, view: dict[str, Any]) -> StateRec
     )
 
 
+def _next_cursor(rows: Sequence[dict[str, Any]], page: int) -> str | None:
+    """The cursor of the page after ``rows``, in subject order; ``None`` where they do not fill ``page``."""
+    if len(rows) < page:
+        return None
+    last = rows[-1]
+    return make_cursor(last["target_kind"], last["target_name"], last["subject_kind"], last["subject_key"])
+
+
 class _RecordMixin(_StatesServiceBase):
     async def read(
-        self, state: str, subject: StateSubject, *, conn: AsyncConnection[Any] | None = None
+        self,
+        state: str,
+        subject: StateSubject,
+        *,
+        principal: PrincipalId | None = None,
+        conn: AsyncConnection[Any] | None = None,
     ) -> StateRecord | None:
         """The record for ``subject`` (resolving a fold), or ``None`` when none exists.
 
         An unknown person or a target mismatch is a refusal, never an empty document. With ``conn``
         the read joins the caller's transaction (a attach reconciler reading its own in-flight
-        merges).
+        merges) and asks nothing; without it the state's USE is asked of ``principal``, the acting one where
+        ``None``.
         """
         self._ensure_available()
-        await self._admit_subject(state, subject)
+        if conn is None:
+            scalars = await self._asked_scalars(state, OwnershipAct.USE, principal=principal)
+            await self._validate_subject_admitted(scalars.subject_kinds, state, subject)
+        else:
+            await self._admit_subject(state, subject)
         view = await self._projected_record_view(state, subject, conn=conn)
         return None if view is None else _record(state, subject, view)
 
@@ -132,7 +151,9 @@ class _RecordMixin(_StatesServiceBase):
         return await self._written(
             state,
             subject,
-            lambda own: self._replace_completed(state, subject, data, origin=completed, conn=own),
+            lambda own, entries: self._replace_completed(
+                state, subject, data, origin=completed, conn=own, entries=entries
+            ),
         )
 
     @staticmethod
@@ -144,18 +165,21 @@ class _RecordMixin(_StatesServiceBase):
         return _record(state, subject, view)
 
     async def _written(
-        self, state: str, subject: StateSubject, write: Callable[[AsyncConnection[Any]], Awaitable[StateRecord]]
+        self,
+        state: str,
+        subject: StateSubject,
+        write: Callable[[AsyncConnection[Any], GatedEntries], Awaitable[StateRecord]],
     ) -> StateRecord:
-        """The record ``write`` lands and reads back in one transaction, after the subject's pending saves."""
-        keys = [record_key(state, subject)]
+        """The record ``write`` lands and reads back in one transaction, after the subject's pending saves.
 
-        async def in_own_transaction() -> StateRecord:
-            async with self._store.begin() as conn:
-                if await self._store.outbox_check_records(conn, keys):
-                    raise OutboxPending(keys)
-                return await write(conn)
-
-        return await drained(self, in_own_transaction)
+        ``write`` asks the acting principal through the entries it is given; one a pending save holds up is asked
+        before the save is met.
+        """
+        return await self._after_pending_saves(
+            [record_key(state, subject)],
+            lambda own: write(own, GatedEntries(self._catalog)),
+            asked=[(state, None)],
+        )
 
     async def _replace_completed(
         self,
@@ -167,13 +191,15 @@ class _RecordMixin(_StatesServiceBase):
         conn: AsyncConnection[Any],
         validate: bool = True,
         admit_erasing: bool = False,
+        entries: GatedEntries | None = None,
     ) -> StateRecord:
         """The store replace under an already-completed origin, and the record it leaves, on ``conn``'s transaction.
 
         ``validate=False`` leaves the document's check to the caller.
         The subject is admitted inside the write transaction from the locked declaration's kinds, so a
         replay after the state was re-declared is refused by the declaration it would land under.
-        ``admit_erasing`` is the outbox replay's: a person under its erase mark is admitted.
+        ``admit_erasing`` is the outbox replay's: a person under its erase mark is admitted. ``entries`` asks the
+        writer; ``None``, a platform write, asks nothing.
         """
 
         async def _validate_subject_in_txn(subject_kinds: list[str], canonical: StateSubject) -> None:
@@ -181,16 +207,17 @@ class _RecordMixin(_StatesServiceBase):
                 subject_kinds, state, subject, canonical, admit_erasing=admit_erasing
             )
 
-        await self._store.replace(
-            state,
-            subject,
-            data,
-            origin=origin,
-            catalog=self._catalog,
-            validate_subject_in_txn=_validate_subject_in_txn,
-            validate=validate,
-            conn=conn,
-        )
+        with undeclared_refused(state, entries):
+            await self._store.replace(
+                state,
+                subject,
+                data,
+                origin=origin,
+                catalog=entries or self._catalog,
+                validate_subject_in_txn=_validate_subject_in_txn,
+                validate=validate,
+                conn=conn,
+            )
         return _record(state, subject, await self._store.read_record_view(state, subject, conn=conn))
 
     async def merge(
@@ -218,8 +245,8 @@ class _RecordMixin(_StatesServiceBase):
             return self._staged_record(unit, state, subject)
         completed = self._complete_origin(origin)
 
-        async def merged(conn: AsyncConnection[Any]) -> StateRecord:
-            await self._apply_completed(state, subject, ops, op_id=None, origin=completed, conn=conn)
+        async def merged(conn: AsyncConnection[Any], entries: GatedEntries) -> StateRecord:
+            await self._apply_completed(state, subject, ops, op_id=None, origin=completed, conn=conn, entries=entries)
             return _record(state, subject, await self._store.read_record_view(state, subject, conn=conn))
 
         return await self._written(state, subject, merged)
@@ -260,7 +287,12 @@ class _RecordMixin(_StatesServiceBase):
         completed = self._complete_origin(origin)
         if conn is not None:
             return await self._apply_completed(state, subject, ops, op_id=op_id, origin=completed, conn=conn)
-        return await drained(self, lambda: self._apply_completed(state, subject, ops, op_id=op_id, origin=completed))
+        return await drained(
+            self,
+            lambda: self._apply_completed(
+                state, subject, ops, op_id=op_id, origin=completed, entries=GatedEntries(self._catalog)
+            ),
+        )
 
     async def _apply_completed(
         self,
@@ -273,10 +305,12 @@ class _RecordMixin(_StatesServiceBase):
         conn: AsyncConnection[Any] | None = None,
         validate: bool = True,
         admit_erasing: bool = False,
+        entries: GatedEntries | None = None,
     ) -> ApplyResult:
         """The store apply under an already-completed origin; ``validate=False`` leaves the check to the caller.
 
-        ``admit_erasing`` is the outbox replay's: a person under its erase mark is admitted.
+        ``admit_erasing`` is the outbox replay's: a person under its erase mark is admitted. ``entries`` asks the
+        writer; ``None``, a platform write, asks nothing.
         """
         if not ops:
             return ApplyResult(applied=False, data=None, seq=None, skipped=[])
@@ -289,17 +323,18 @@ class _RecordMixin(_StatesServiceBase):
                 subject_kinds, state, subject, canonical, admit_erasing=admit_erasing
             )
 
-        applied, data, seq, skipped = await self._store.apply_ops(
-            state,
-            subject,
-            ops,
-            op_id=op_id,
-            origin=origin,
-            catalog=self._catalog,
-            validate_subject_in_txn=_validate_subject_in_txn,
-            validate=validate,
-            conn=conn,
-        )
+        with undeclared_refused(state, entries):
+            applied, data, seq, skipped = await self._store.apply_ops(
+                state,
+                subject,
+                ops,
+                op_id=op_id,
+                origin=origin,
+                catalog=entries or self._catalog,
+                validate_subject_in_txn=_validate_subject_in_txn,
+                validate=validate,
+                conn=conn,
+            )
         return ApplyResult(
             applied=applied,
             data=data,
@@ -311,7 +346,7 @@ class _RecordMixin(_StatesServiceBase):
         """Apply an ordered write set as ONE transaction, one :class:`ApplyResult` per item in input order.
 
         Opens ``store.begin()`` ONCE and dispatches each item on the shared connection — an ``ops``
-        item through :meth:`apply`, a ``template_jq`` item through :meth:`apply_template_jq` (its
+        item as :meth:`apply` writes it, a ``template_jq`` item as :meth:`apply_template_jq` does (its
         outcome mapped onto the item's :class:`ApplyResult`) — so items on one subject read each
         other's uncommitted writes in the order they are applied. Items are applied STABLY sorted by
         ``(state, subject)`` so two concurrent multi-state batches take the per-declaration locks in
@@ -322,17 +357,18 @@ class _RecordMixin(_StatesServiceBase):
         out of the transaction, rolling the WHOLE batch back — no partial write survives, loud.
         ``op_id`` idempotency holds per item (a replayed key returns ``applied=False`` while its
         siblings land). An empty list returns ``[]`` without opening a transaction; the transaction's
-        connection stays hidden behind this seam.
+        connection stays hidden behind this seam. Each item's state is asked of the item's ``principal``.
         """
         self._ensure_available()
         if not writes:
             return []
-        return await self._commit_writes(writes)
+        return await self._commit_batch(writes)
 
     async def erase(self, state: str, subject: StateSubject, *, origin: WriteOrigin) -> None:
         """Erase ``subject``'s record, recording the write; what the ambient unit staged is saved first."""
         self._ensure_available()
-        await self._admit_subject(state, subject)
+        scalars = await self._used_scalars(state, [None])
+        await self._validate_subject_admitted(scalars.subject_kinds, state, subject)
         await self._land_staged()
         completed = self._complete_origin(origin)
         await drained(self, lambda: self._store.erase_subject(state, subject, origin=completed))
@@ -378,6 +414,7 @@ class _RecordMixin(_StatesServiceBase):
         self._ensure_available()
         if mode not in FOLD_MODES:
             raise SubjectFoldError(f"unknown fold mode {mode!r} (supported: merge, switch)")
+        await self._used_scalars(state, [None])
         completed = self._complete_origin(origin)
         await self._land_staged()
         # A fold rewrites the subjects' identity: both subjects' pending saves land first, and a
@@ -411,27 +448,20 @@ class _RecordMixin(_StatesServiceBase):
         """One keyset page of a state's subjects, ordered by the full subject identity.
 
         The order is ``(target_kind, target_name, kind, key)``. With ``conn`` the read joins the
-        caller's transaction (a attach reconciler paging its own in-flight merges).
+        caller's transaction (a attach reconciler paging its own in-flight merges) and asks nothing.
         """
         self._ensure_available()
         page = _page_limit(limit)
-        if await self._store.declaration_version(state) is None:
-            raise StateNotFoundError(f"no state declared as {state!r}")
+        if conn is None:
+            await self._asked_scalars(state, OwnershipAct.USE)
         # A transaction-threaded page (a reconciler's own in-flight merges) is read as the transaction sees it.
         held = (
             [] if conn is not None else await drain_state(self, state, _deadline(), held="skip", scan="list_subjects")
         )
         rows = await self._store.list_subjects(state, kind=kind, limit=page, cursor=cursor, conn=conn)
-        next_cursor = (
-            make_cursor(
-                rows[-1]["target_kind"], rows[-1]["target_name"], rows[-1]["subject_kind"], rows[-1]["subject_key"]
-            )
-            if len(rows) == page
-            else None
-        )
         return {
             "subjects": [_subject_from_row(state, r) for r in rows],
-            "next_cursor": next_cursor,
+            "next_cursor": _next_cursor(rows, page),
             "held": [h.model_dump(mode="json") for h in held],
         }
 
@@ -447,20 +477,12 @@ class _RecordMixin(_StatesServiceBase):
         page = _page_limit(limit)
         if not isinstance(filters, dict) or not filters:
             raise ValueValidationError("search needs a non-empty filters object (a JSONB containment document)")
-        if await self._store.declaration_version(state) is None:
-            raise StateNotFoundError(f"no state declared as {state!r}")
+        await self._asked_scalars(state, OwnershipAct.USE)
         held = await drain_state(self, state, _deadline(), held="skip", scan="search")
         rows = await self._store.search_records(state, filters, limit=page, cursor=cursor)
-        next_cursor = (
-            make_cursor(
-                rows[-1]["target_kind"], rows[-1]["target_name"], rows[-1]["subject_kind"], rows[-1]["subject_key"]
-            )
-            if len(rows) == page
-            else None
-        )
         return {
             "matches": [_subject_from_row(state, r) for r in rows],
-            "next_cursor": next_cursor,
+            "next_cursor": _next_cursor(rows, page),
             "held": [h.model_dump(mode="json") for h in held],
         }
 
@@ -469,15 +491,13 @@ class _RecordMixin(_StatesServiceBase):
 
         Uses the catalog's cached per-version validator — the SAME object a write validates with — so
         the answer matches what a store write would accept, with no schema recompile. A non-object
-        ``data`` is a loud client error; an undeclared state raises :class:`StateNotFoundError`; an
-        unresolvable ``$ref`` in the effective schema raises loudly.
+        ``data`` is a loud client error; an unresolvable ``$ref`` in the effective schema raises loudly.
         """
         self._ensure_available()
         if not isinstance(data, dict):
             raise ValueValidationError("a record document must be a JSON object")
-        entry = await self._catalog.catalog_entry(state)
-        if entry is None:
-            raise StateNotFoundError(f"no state declared as {state!r}")
+        entry = await self._asked_entry(state, OwnershipAct.USE)
+        await ask_attached_templates(entry)
         reasons = document_reasons(entry.validator, data)
         return RecordValidation(fits=not reasons, reasons=reasons)
 
@@ -493,13 +513,10 @@ class _RecordMixin(_StatesServiceBase):
         """
         self._ensure_available()
         page = _page_limit(limit)
-        if await self._store.declaration_version(state) is None:
-            raise StateNotFoundError(f"no state declared as {state!r}")
+        await self._used_scalars(state, [None])
         held = await drain_state(self, state, _deadline(), held="skip", scan="check_records")
         # The drain may wait long: the schema is the one standing when the page is read.
-        entry = await self._catalog.catalog_entry(state)
-        if entry is None:
-            raise StateNotFoundError(f"no state declared as {state!r}")
+        entry = await self._require_declaration(state)
         rows = await self._store.list_records(state, kind=kind, limit=page, cursor=cursor)
         items = [
             RecordCheckItem(
@@ -515,14 +532,7 @@ class _RecordMixin(_StatesServiceBase):
             for row in rows
             if (reasons := document_reasons(entry.validator, row["data"]))
         ]
-        next_cursor = (
-            make_cursor(
-                rows[-1]["target_kind"], rows[-1]["target_name"], rows[-1]["subject_kind"], rows[-1]["subject_key"]
-            )
-            if len(rows) == page
-            else None
-        )
-        return RecordCheckPage(checked=len(rows), items=items, next_cursor=next_cursor, held=held)
+        return RecordCheckPage(checked=len(rows), items=items, next_cursor=_next_cursor(rows, page), held=held)
 
     async def writes(
         self, state: str, subject: StateSubject, *, limit: int | None = None, cursor: str | None = None
@@ -536,6 +546,7 @@ class _RecordMixin(_StatesServiceBase):
         self._ensure_available()
         page = _page_limit(limit)
         before = None if cursor is None else split_row_cursor(cursor)
+        await self._asked_scalars(state, OwnershipAct.USE)
         rows = await drained(self, lambda: self._store.writes(state, subject, limit=page, before=before))
         items = [
             WriteEntry(
@@ -562,7 +573,7 @@ class _RecordMixin(_StatesServiceBase):
         """The explicit retention sweep — delete every record past its state's effective retention.
 
         Also prunes the op-idempotency ledger past its own retention window: this externally
-        scheduled sweep is the ledger's only prune, so a deployment that never runs it keeps a
+        scheduled sweep alone prunes it by age, so a deployment that never runs it keeps a
         growing ``state_applied_ops`` exactly as it keeps un-pruned records. A misconfigured
         global default is refused loudly before any delete; a failing prune raises. Every state's
         pending saves are applied first; a record that a save not yet applied writes is kept, a parked
@@ -615,7 +626,7 @@ class _RecordMixin(_StatesServiceBase):
         scalars = await self._store.declaration_scalars(state)
         if scalars is None:
             raise StateNotFoundError(f"no state declared as {state!r}")
-        subject_kinds = scalars[1]
+        subject_kinds = scalars.subject_kinds
         row_list = list(rows)
         for index, row in enumerate(row_list):
             try:

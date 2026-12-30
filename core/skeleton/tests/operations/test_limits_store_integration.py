@@ -40,7 +40,10 @@ async def test_a_person_s_row_is_written_read_cleared_and_removed(person: str) -
     assert await store.get(person) == PersonLimitsOverride()
 
     written = PersonLimitsOverride(
-        max_open_sessions=2, network_reach="tools-only", environment_reach="base", disk_class="fast"
+        max_open_sessions=2,
+        network_reach="tools-only",
+        environment_reach="base",
+        share_with_everyone=False,
     )
     async with store.held(person) as held:
         assert held.override == PersonLimitsOverride()
@@ -49,9 +52,9 @@ async def test_a_person_s_row_is_written_read_cleared_and_removed(person: str) -
 
     async with store.held(person) as held:
         assert held.override == written
-        cleared = {"network_reach": None, "environment_reach": None, "disk_class": None, "idle_shutdown_seconds": 60}
-        await held.put(held.override.model_copy(update=cleared))
-    assert await store.get(person) == PersonLimitsOverride(max_open_sessions=2, idle_shutdown_seconds=60)
+        cleared = {"network_reach": None, "environment_reach": None, "share_with_everyone": None}
+        await held.put(held.override.model_copy(update={**cleared, "max_lifetime_seconds": 60}))
+    assert await store.get(person) == PersonLimitsOverride(max_open_sessions=2, max_lifetime_seconds=60)
 
     await store.remove(person)
     assert await store.get(person) == PersonLimitsOverride()
@@ -103,7 +106,28 @@ async def test_a_second_write_of_one_person_waits_for_the_first(person: str) -> 
     assert order == ["first", "second"]
 
 
-@pytest.mark.parametrize("unadmitted", [{"max_agents": 0}, {"environment_reach": "open"}, {"disk_class": ""}])
+async def test_a_write_waiting_for_the_one_that_clears_the_last_field_is_stored(person: str) -> None:
+    store = PostgresPersonLimits()
+    async with store.held(person) as held:
+        await held.put(PersonLimitsOverride(max_agents=3))
+    clearing_holds = asyncio.Event()
+
+    async def clears() -> None:
+        async with store.held(person) as held:
+            clearing_holds.set()
+            await asyncio.sleep(HOLD_SECONDS)
+            await held.put(PersonLimitsOverride())
+
+    async def sets(field: str) -> None:
+        await wait_reached(clearing_holds, "the clearing write's hold")
+        async with store.held(person) as held:
+            await held.put(held.override.model_copy(update={field: 2}))
+
+    await asyncio.gather(clears(), sets("max_open_sessions"), sets("max_agents"))
+    assert await store.get(person) == PersonLimitsOverride(max_open_sessions=2, max_agents=2)
+
+
+@pytest.mark.parametrize("unadmitted", [{"max_agents": 0}, {"environment_reach": "open"}])
 async def test_the_table_refuses_a_value_no_setting_admits(person: str, unadmitted: dict[str, Any]) -> None:
     store = PostgresPersonLimits()
     with pytest.raises(psycopg.errors.CheckViolation):

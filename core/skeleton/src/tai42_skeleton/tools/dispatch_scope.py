@@ -5,8 +5,8 @@ around the dispatch — at the outermost dispatch the door admission and the run
 around every dispatch the ambient invoked-tool deposit, the run-attribution stamp, the turn
 budget, a registered preset's version stamp and the door/preset state binding.
 
-The scope knows ONLY the tool name, its declared run kind and, for a registered preset, its
-active version; it never inspects what a preset wraps — the platform stays agnostic to preset
+The scope knows ONLY the tool name, its declared run kind and turn timeout and, for a registered
+preset, its active version; it never inspects what a preset wraps — the platform stays agnostic to preset
 contents.
 """
 
@@ -37,8 +37,9 @@ from tai42_skeleton.states.context import state_context
 from tai42_skeleton.states.outbox.drain import run_entry_drain
 from tai42_skeleton.tools.attribution import stamp_preset_attribution, stamp_run_attribution
 from tai42_skeleton.tools.door_run import DoorRun, door_run, outermost_run
+from tai42_skeleton.tools.failed_result import result_failure
 from tai42_skeleton.tools.run_admission import AdmittedRun, admit_outermost_dispatch
-from tai42_skeleton.tools.state_binding import merge_bindings
+from tai42_skeleton.tools.state_binding import merge_bindings, run_attaches
 from tai42_skeleton.tools.turn_budget import turn_budget
 
 if TYPE_CHECKING:
@@ -59,7 +60,8 @@ class DispatchScope:
 
     Invariant every door's dispatch shares: binding UPDATES apply ONLY on a real output, a rule the
     outermost dispatch's :class:`~tai42_skeleton.tools.door_run.DoorRun` owns. :meth:`observe`
-    takes the run's value, a park signal by its type. It forwards to the door run when this dispatch is
+    takes the body's return, whose type alone says that the call failed, and the run's value made of it,
+    a park signal by its type. It forwards to the door run when this dispatch is
     the outermost one, and records on the runs-index row when one was opened — never for a
     nested dispatch, or with the store OFF.
     """
@@ -70,14 +72,21 @@ class DispatchScope:
         self._attempt_sink = attempt_sink
         self._door: DoorRun | None = None
 
-    def observe(self, result: object) -> None:
-        """Record the in-process ``result`` on the door run and the runs-index row; a ``RunEnd`` as its output."""
-        if isinstance(result, RunEnd):
-            result = result.result
+    def observe(self, returned: object, value: object) -> None:
+        """Record the run on the door run and the runs-index row: ``value``, made of the body's return ``returned``.
+
+        A ``RunEnd`` is recorded as its output, and a failed call's result as a failure, with its text on the row.
+        """
+        failure = result_failure(returned)
+        if isinstance(value, RunEnd):
+            value = value.result
         if self._door is not None:
-            self._door.observe(result)
+            if failure is None:
+                self._door.observe(value)
+            else:
+                self._door.observe_failure()
         if self._run is not None:
-            self._run.observe(result)
+            self._run.observe(value, error=None if failure is None else failure.text)
 
     def note_attempt(self, outcome: dict[str, Any]) -> None:
         """Record one attempt's outcome on the run's row, or on the nested call's entry that collects them."""
@@ -120,6 +129,7 @@ async def dispatch_scope(
     arguments: dict[str, Any] | None = None,
     *,
     run_kind: Callable[[str], Awaitable[ToolRunKind]],
+    declared_turn_timeout: Callable[[str], Awaitable[Any]],
     continues_chain: Sequence[str] | None = None,
     extras: Mapping[str, Any] | None = None,
 ) -> AsyncIterator[DispatchScope]:
@@ -134,8 +144,9 @@ async def dispatch_scope(
     Then it opens the :func:`tool_call_frame` for the dispatch (which owns the ambient call
     chain, extras, and — at an outermost run start — the run-delivery identity and address),
     deposits the ambient invoked-tool seam (CARRYING FORWARD any door binding a prior deposit
-    left on it, read-then-set), enters the run-attribution stamp and the turn budget, and, at
-    the outermost dispatch, the runs-index row: its kind the tool's declared run kind, its tool
+    left on it, read-then-set), enters the run-attribution stamp and the turn budget
+    (:func:`turn_budget`, ``declared_turn_timeout`` answering the timeout the dispatched tool
+    declares), and, at the outermost dispatch, the runs-index row: its kind the tool's declared run kind, its tool
     ``key``, its door and the principal and key it acts as off the bound context, its preset where
     ``key`` is a REGISTERED preset with a retained active version. The row's id is deposited on a copy of the
     door's context for the dispatch, so every write staged inside it names its run; nothing
@@ -170,7 +181,10 @@ async def dispatch_scope(
     attempts_token = _call_attempts.set(None)
     prior = current_tool_invocation()
     door_binding = prior.state_binding if prior is not None else None
-    invocation_token = set_current_tool_invocation(ToolInvocation(tool_name=key, state_binding=door_binding))
+    door_owner = prior.binding_owner if prior is not None else None
+    invocation_token = set_current_tool_invocation(
+        ToolInvocation(tool_name=key, state_binding=door_binding, binding_owner=door_owner)
+    )
     connection_notes: AbstractContextManager[None] = (
         noting_connections(scope.note_connection) if outermost else nullcontext()
     )
@@ -191,7 +205,7 @@ async def dispatch_scope(
                     stamp_run_attribution(),
                     connection_notes,
                 ):
-                    async with turn_budget():
+                    async with turn_budget(key, declared_turn_timeout):
                         manager = app.preset_manager
                         is_preset = manager.is_registered(key)
                         version = manager.active_version(key) if is_preset else None
@@ -199,12 +213,13 @@ async def dispatch_scope(
                         # The runs-index row encloses the door run, so a failed update is the row's
                         # failure as it is the door's.
                         async with (
-                            _outermost_run(admitted, key, version, arguments, scope),
+                            _outermost_run(app, admitted, key, version, arguments, scope),
                             _outermost_door_run(
                                 app,
                                 key,
                                 arguments,
                                 door_binding,
+                                door_owner,
                                 scope,
                                 outermost=outermost,
                                 run_delivery_id=None if continues_chain is not None else get_run_delivery_id(),
@@ -219,6 +234,7 @@ async def dispatch_scope(
 
 @asynccontextmanager
 async def _outermost_run(
+    app: TaiMCP,
     admitted: AdmittedRun | None,
     key: str,
     version: int | None,
@@ -233,6 +249,7 @@ async def _outermost_run(
     if admitted is None:
         yield
         return
+    recorded = None if arguments is None else await app._tool_binding.recorded_arguments(key, arguments)
     async with record_outermost_run(
         kind=admitted.kind,
         door=admitted.context.door,
@@ -240,7 +257,7 @@ async def _outermost_run(
         key=acting_key(),
         tool=key,
         preset=(key, version) if version is not None else None,
-        arguments=arguments,
+        arguments=recorded,
     ) as run:
         scope._run = run
         if run.run_id is None:
@@ -256,6 +273,7 @@ async def _outermost_door_run(
     key: str,
     arguments: dict[str, Any] | None,
     door_binding: StateBinding | None,
+    door_owner: str | None,
     scope: DispatchScope,
     *,
     outermost: bool,
@@ -274,7 +292,7 @@ async def _outermost_door_run(
         return
     manager = app.preset_manager
     preset_binding = manager.get_spec(key).state_binding if manager.is_registered(key) else None
-    merged = merge_bindings(door_binding, preset_binding)
+    merged = merge_bindings(run_attaches(door_binding, owner=door_owner), run_attaches(preset_binding, preset=key))
     run_input = arguments if arguments is not None else {}
     async with door_run(app, merged, run_input, key, run_delivery_id=run_delivery_id) as run:
         scope._door = run

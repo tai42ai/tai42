@@ -10,11 +10,14 @@ spends its budget reports ``truncated`` LOUDLY rather than silently cutting the 
 from __future__ import annotations
 
 import time
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 import pytest
 
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.record_pages import RouteSearchPosition
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
 from .conftest import create_record, standing_person
@@ -128,7 +131,8 @@ async def test_a_filtered_listing_pages_over_matches(line_record_store):
         _ROUTE, limit=2, after=first.next, status=frozenset({DeliveryStatus.FAILED})
     )
 
-    assert first.total == 3
+    # The total is this page's own matches, not the listing's.
+    assert (first.total, second.total) == (2, 1)
     assert len(first.threads) == 2
     assert [thread.thread_id for thread in second.threads] == ["bridge:line:+1555000"]
 
@@ -294,8 +298,10 @@ async def test_a_match_written_ahead_of_a_route_search_between_pages_repeats_non
     second, _ = await line_record_store.search_route_messages(_ROUTE, limit=2, after=first.next, q="widget")
 
     assert [record.message_id for record in first.records] == ["m3", "m2"]
+    last, _ = await line_record_store.search_route_messages(_ROUTE, limit=2, after=second.next, q="widget")
+
     assert [record.message_id for record in second.records] == ["m1", "m0"]
-    assert second.next is None
+    assert (last.records, last.next) == ([], None)
 
 
 async def test_search_route_messages_reports_truncated_on_budget(line_record_store, monkeypatch):
@@ -346,6 +352,159 @@ async def test_search_route_messages_bounds_the_thread_dimension_on_empty_indexe
     assert found.records == []
     assert found.total == 0
     assert found.truncated is True
+
+
+async def test_a_route_search_goes_on_past_a_whole_budget_of_empty_threads(
+    line_record_store, line_record_redis, monkeypatch
+):
+    monkeypatch.setattr(records_module, "_FILTER_THREAD_SCAN", 2)
+    await create_record(
+        line_record_store, _record("m0", created_at=1.0, thread_id="bridge:line:+1000", inbound_text="widget")
+    )
+    route_key = ConversationsSettings().keyspace.route_threads_key(_ROUTE)
+    for index in range(4):
+        line_record_redis._zsets[route_key][f"bridge:line:+{index}"] = 10.0 + index
+
+    pages = await _pages(
+        lambda after: line_record_store.search_route_messages(_ROUTE, limit=10, after=after, q="widget")
+    )
+
+    assert [(page.examined, page.truncated) for page in pages] == [(0, True), (0, True), (1, False)]
+    assert _message_ids(pages) == ["m0"]
+
+
+async def test_a_route_search_finishes_the_thread_it_stopped_in_once_that_thread_has_moved_up(line_record_store):
+    now = time.time()
+    for index in range(4):
+        await create_record(
+            line_record_store,
+            _record(f"m{index}", created_at=now + index, thread_id="bridge:line:+1000", inbound_text="widget"),
+        )
+    first, _ = await line_record_store.search_route_messages(_ROUTE, limit=2, q="widget")
+    await create_record(
+        line_record_store, _record("m9", created_at=now + 9, thread_id="bridge:line:+1000", inbound_text="widget")
+    )
+    second, _ = await line_record_store.search_route_messages(_ROUTE, limit=2, after=first.next, q="widget")
+
+    assert [record.message_id for record in first.records] == ["m3", "m2"]
+    assert [record.message_id for record in second.records] == ["m1", "m0"]
+
+
+async def test_a_route_search_place_survives_its_token(line_record_store):
+    for index in range(2):
+        await create_record(
+            line_record_store,
+            _record(f"m{index}", created_at=1.0 + index, thread_id=f"bridge:line:+100{index}", inbound_text="widget"),
+        )
+    first, _ = await line_record_store.search_route_messages(_ROUTE, limit=1, q="widget")
+
+    assert first.next is not None
+    whole_thread = RouteSearchPosition(thread=first.next.thread, record=None)
+    for place in (first.next, whole_thread):
+        assert RouteSearchPosition.from_token(place.to_token()) == place
+
+
+# -- the three ends of a bounded scan ----------------------------------------
+
+
+async def _pages(read: Callable[[Any], Awaitable[tuple[Any, int]]]) -> list[Any]:
+    """Every page of a listing, each read after the last one's ``next``."""
+    pages = [(await read(None))[0]]
+    while pages[-1].next is not None:
+        assert len(pages) < 20
+        pages.append((await read(pages[-1].next))[0])
+    return pages
+
+
+def _message_ids(pages: list[Any]) -> list[str]:
+    return [record.message_id for page in pages for record in page.records]
+
+
+@pytest.fixture(params=["thread filter", "transcript search", "route search"])
+async def scan(request, line_record_store, monkeypatch) -> Callable[..., Awaitable[list[Any]]]:
+    """Every page of one bounded scan over candidates ``m0``, ``m1``, ... newest first, a match where told.
+
+    Called with ``matching`` (each candidate's truth, newest first), the page's ``limit`` and the scan's ``budget``.
+    """
+    status = frozenset({DeliveryStatus.FAILED})
+
+    async def _run(matching: list[bool], *, limit: int, budget: int) -> list[Any]:
+        monkeypatch.setattr(records_module, "_FILTER_THREAD_SCAN", budget if request.param == "thread filter" else 500)
+        monkeypatch.setattr(records_module, "_FILTER_RECORD_SCAN", budget)
+        for index, matches in enumerate(matching):
+            await create_record(
+                line_record_store,
+                _record(
+                    f"m{index}",
+                    created_at=1000.0 - index,
+                    thread_id=f"bridge:line:+{index}" if request.param == "thread filter" else _THREAD,
+                    inbound_text="widget" if matches else "other",
+                    delivery_status=DeliveryStatus.FAILED if matches else DeliveryStatus.DELIVERED,
+                ),
+            )
+        reads = {
+            "thread filter": lambda after: line_record_store.list_route_threads(
+                _ROUTE, limit=limit, after=after, status=status
+            ),
+            "transcript search": lambda after: line_record_store.list_thread_records(
+                _ROUTE, _THREAD, limit=limit, after=after, newest_first=True, q="widget"
+            ),
+            "route search": lambda after: line_record_store.search_route_messages(
+                _ROUTE, limit=limit, after=after, q="widget"
+            ),
+        }
+        return await _pages(reads[request.param])
+
+    return _run
+
+
+def _found(page: Any) -> list[str]:
+    """The candidates a page of any of the scans found, by their number."""
+    if hasattr(page, "threads"):
+        return [thread.thread_id.rsplit("+", 1)[-1] for thread in page.threads]
+    return [record.message_id.removeprefix("m") for record in page.records]
+
+
+async def test_a_match_past_the_first_budget_is_reached_by_paging(scan):
+    pages = await scan([False, False, False, False, True], limit=10, budget=2)
+
+    assert [_found(page) for page in pages] == [[], [], ["4"]]
+    assert [page.truncated for page in pages] == [True, True, False]
+    assert [page.examined for page in pages] == [2, 2, 1]
+    assert [page.total for page in pages] == [0, 0, 1]
+
+
+async def test_a_page_that_fills_stops_the_scan_there(scan):
+    pages = await scan([True, False, True, False, True], limit=2, budget=10)
+
+    assert [_found(page) for page in pages] == [["0", "2"], ["4"]]
+    assert [page.examined for page in pages] == [3, 2]
+    assert [page.truncated for page in pages] == [False, False]
+
+
+async def test_a_page_that_fills_on_the_last_candidate_is_followed_by_one_empty_page(scan):
+    pages = await scan([False, True], limit=1, budget=10)
+
+    assert [_found(page) for page in pages] == [["1"], []]
+    assert [page.examined for page in pages] == [2, 0]
+    assert [page.truncated for page in pages] == [False, False]
+
+
+async def test_a_budget_spent_on_the_last_candidate_ends_the_listing(scan):
+    [page] = await scan([False, True], limit=10, budget=2)
+
+    assert _found(page) == ["1"]
+    assert (page.examined, page.truncated) == (2, False)
+
+
+async def test_an_unfiltered_page_examines_what_it_serves(line_record_store):
+    for index in range(3):
+        await create_record(line_record_store, _record(f"m{index}", created_at=1.0 + index, thread_id=_THREAD))
+
+    transcript, _ = await line_record_store.list_thread_records(_ROUTE, _THREAD, limit=2)
+    threads, _ = await line_record_store.list_route_threads(_ROUTE, limit=2)
+
+    assert (transcript.examined, threads.examined) == (2, 1)
 
 
 # -- a scan walks the live index by position ---------------------------------
@@ -409,19 +568,19 @@ async def test_a_thread_created_during_a_route_search_is_scanned_once(line_recor
             line_record_store,
             _record(f"m{index}", created_at=now + index, thread_id=f"bridge:line:+100{index}", inbound_text="widget"),
         )
-    scan = type(line_record_store)._scan_thread_for_matches
+    load = type(line_record_store)._load_searched_record
     calls = 0
 
-    async def _scan_then_create(self, r, route_name, thread_id, needle, record_budget):
+    async def _load_then_create(self, r, message_id):
         nonlocal calls
         calls += 1
         if calls == 2:
             await create_record(
                 self, _record("m9", created_at=now + 9, thread_id="bridge:line:+1009", inbound_text="widget")
             )
-        return await scan(self, r, route_name, thread_id, needle, record_budget)
+        return await load(self, r, message_id)
 
-    monkeypatch.setattr(type(line_record_store), "_scan_thread_for_matches", _scan_then_create)
+    monkeypatch.setattr(type(line_record_store), "_load_searched_record", _load_then_create)
 
     found, _ = await line_record_store.search_route_messages(_ROUTE, limit=10, q="widget")
 

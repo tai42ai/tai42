@@ -18,6 +18,8 @@ import type { MediaItem } from '@/transcript-model';
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 const DAY = 86_400_000;
@@ -177,6 +179,7 @@ function transcript(
 ): ReactElement {
   return (
     <Transcript
+      identity="site-alpha"
       entries={entries}
       settled={new Map()}
       typing={false}
@@ -205,6 +208,42 @@ function renderTranscript(
 function setGeometry(el: HTMLElement, scrollHeight: number, clientHeight: number): void {
   Object.defineProperty(el, 'scrollHeight', { value: scrollHeight, configurable: true });
   Object.defineProperty(el, 'clientHeight', { value: clientHeight, configurable: true });
+}
+
+/** The heights every element is laid out with, set before a render so its mount reaches the
+ * tail. */
+function layOut(scrollHeight: number, clientHeight: number): void {
+  vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(scrollHeight);
+  vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(clientHeight);
+}
+
+/** A ResizeObserver a case fires by hand: `resize` reports a size change of one element to
+ * every live observer watching it. */
+function stubResizeObserver(): { resize: (el: Element) => void } {
+  const live = new Map<ResizeObserver, { targets: Set<Element>; fire: () => void }>();
+  vi.stubGlobal(
+    'ResizeObserver',
+    class implements ResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        live.set(this, { targets: new Set(), fire: () => callback([], this) });
+      }
+      observe(el: Element): void {
+        live.get(this)?.targets.add(el);
+      }
+      unobserve(el: Element): void {
+        live.get(this)?.targets.delete(el);
+      }
+      disconnect(): void {
+        live.get(this)?.targets.clear();
+      }
+    },
+  );
+  return {
+    resize: (el) =>
+      act(() => {
+        for (const { targets, fire } of live.values()) if (targets.has(el)) fire();
+      }),
+  };
 }
 
 /** A pending confirm question on the transcript, keyed by its entry id. */
@@ -297,10 +336,10 @@ describe('Transcript', () => {
 
   it('offers jump-to-latest once the reader scrolls away, counting what they miss', async () => {
     const user = userEvent.setup();
+    layOut(1000, 100);
     const { rerender } = renderTranscript([said('a', NOW), said('b', NOW)]);
     const region = screen.getByTestId('transcript');
 
-    setGeometry(region, 1000, 100);
     region.scrollTop = 0;
     fireEvent.scroll(region);
 
@@ -314,11 +353,115 @@ describe('Transcript', () => {
     expect(region.scrollTop).toBe(1000);
   });
 
+  it.each(['the scroll box', 'the entry list'])(
+    'keeps the newest message in view when %s changes height while at the tail',
+    (changed) => {
+      const { resize } = stubResizeObserver();
+      renderTranscript([said('a', NOW), said('b', NOW)]);
+      const region = screen.getByTestId('transcript');
+      const list = screen.getByTestId('transcript-entries');
+      expect(region).toContainElement(list);
+
+      setGeometry(region, 1400, 100);
+      region.scrollTop = 0;
+      resize(changed === 'the scroll box' ? region : list);
+
+      expect(region.scrollTop).toBe(1400);
+      expect(screen.queryByTestId('jump-to-latest')).not.toBeInTheDocument();
+    },
+  );
+
+  it('leaves a reader who scrolled away where they are when the content grows', () => {
+    const { resize } = stubResizeObserver();
+    layOut(1000, 100);
+    renderTranscript([said('a', NOW), said('b', NOW)]);
+    const region = screen.getByTestId('transcript');
+    region.scrollTop = 200;
+    fireEvent.scroll(region);
+
+    setGeometry(region, 1400, 100);
+    resize(screen.getByTestId('transcript-entries'));
+
+    expect(region.scrollTop).toBe(200);
+    expect(screen.getByTestId('jump-to-latest')).toBeInTheDocument();
+  });
+
+  it('keeps following when the content grows again before the event of its own scroll', () => {
+    const { resize } = stubResizeObserver();
+    renderTranscript([said('a', NOW), said('b', NOW)]);
+    const region = screen.getByTestId('transcript');
+    const list = screen.getByTestId('transcript-entries');
+
+    setGeometry(region, 1400, 100);
+    resize(list);
+    // The browser delivers a scroll's event in the next frame, by when the content has
+    // grown again, and once more before that frame's resize is observed.
+    setGeometry(region, 1600, 100);
+    fireEvent.scroll(region);
+    expect(screen.queryByTestId('jump-to-latest')).not.toBeInTheDocument();
+    setGeometry(region, 1800, 100);
+    resize(list);
+
+    expect(region.scrollTop).toBe(1800);
+    expect(screen.queryByTestId('jump-to-latest')).not.toBeInTheDocument();
+  });
+
+  it('lets go of a reader who scrolls away in the frame the content grows in', () => {
+    const { resize } = stubResizeObserver();
+    layOut(1000, 100);
+    renderTranscript([said('a', NOW), said('b', NOW)]);
+    const region = screen.getByTestId('transcript');
+    const list = screen.getByTestId('transcript-entries');
+
+    // One frame: the reader's scroll event, then the resize, with no task between them.
+    act(() => {
+      region.scrollTop = 600;
+      region.dispatchEvent(new Event('scroll'));
+      setGeometry(region, 1400, 100);
+      resize(list);
+    });
+
+    expect(region.scrollTop).toBe(600);
+    expect(screen.getByTestId('jump-to-latest')).toBeInTheDocument();
+  });
+
+  it('leaves the browser to anchor the view only for a reader who scrolled away', () => {
+    layOut(1000, 100);
+    renderTranscript([said('a', NOW), said('b', NOW)]);
+    const region = screen.getByTestId('transcript');
+    expect(region).toHaveClass('tcw-transcript--following');
+
+    region.scrollTop = 0;
+    fireEvent.scroll(region);
+    expect(region).not.toHaveClass('tcw-transcript--following');
+  });
+
+  it('follows the end again once the reader scrolls back to it', () => {
+    const { resize } = stubResizeObserver();
+    layOut(1000, 100);
+    renderTranscript([said('a', NOW), said('b', NOW)]);
+    const region = screen.getByTestId('transcript');
+    const list = screen.getByTestId('transcript-entries');
+    region.scrollTop = 200;
+    fireEvent.scroll(region);
+    region.scrollTop = 500;
+    fireEvent.scroll(region);
+    expect(screen.getByTestId('jump-to-latest')).toBeInTheDocument();
+
+    region.scrollTop = 900;
+    fireEvent.scroll(region);
+    expect(screen.queryByTestId('jump-to-latest')).not.toBeInTheDocument();
+    setGeometry(region, 1400, 100);
+    resize(list);
+
+    expect(region.scrollTop).toBe(1400);
+  });
+
   it('returns a detached reader to the tail on their own send, unread-free', () => {
+    layOut(1000, 100);
     const { rerender } = renderTranscript([said('a', NOW)]);
     const region = screen.getByTestId('transcript');
 
-    setGeometry(region, 1000, 100);
     region.scrollTop = 0;
     fireEvent.scroll(region);
     expect(screen.getByTestId('jump-to-latest')).toBeInTheDocument();

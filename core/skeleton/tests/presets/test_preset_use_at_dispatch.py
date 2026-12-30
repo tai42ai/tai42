@@ -2,8 +2,8 @@
 
 A dispatch of a preset, or of one of its extension branches, is a use of the preset asked of the
 one ownership check before anything runs: a disabled preset, or one out of the caller's reach, is
-refused with no dispatch scope opened and no body run. A tool that is no preset reads no ownership
-record. The ownership refusal comes before the tier fence's.
+refused as a name no tool holds, with no dispatch scope opened and no body run. A tool that is no
+preset reads no ownership record. The ownership refusal comes before the tier fence's.
 """
 
 from __future__ import annotations
@@ -14,9 +14,9 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
-from tai42_contract.ownership import RecordDisabledError, RecordOutOfReachError
 from tai42_contract.presets import PresetOwnership, PresetSpec
 from tai42_contract.tools import ClientToolError
+from tai42_contract.versioning.models import DocumentRecord
 from tests.tools._client_handle_counter import BODY_RUNS
 
 import tai42_skeleton.operations._authority as authority
@@ -24,8 +24,9 @@ import tai42_skeleton.tools.binding.dispatch as dispatch_module
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations.presets import ownership as preset_ownership
 from tai42_skeleton.ownership import check as check_module
+from tai42_skeleton.presets.store import PresetStoreView
+from tai42_skeleton.tools.binding.errors import UnreachedToolError
 from tai42_skeleton.tools.dispatch_scope import dispatch_scope
 
 from .._fakes.caller_identity import bound_caller_identity
@@ -63,8 +64,7 @@ async def _store(name: str, base_tool: str, ownership: PresetOwnership, **spec: 
         extensions=extensions,
         ownership=ownership,
     )
-    body = await app.presets.store.get_active_body(name)
-    await app.preset_manager.register(name, body.base_tool, body.fixed_kwargs, body.extensions, body.description)
+    await app.preset_manager.reload(name)
 
 
 @pytest.fixture
@@ -86,13 +86,13 @@ def opened_scopes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 def ownership_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """The name of every preset ownership record a dispatch reads from the store."""
     reads: list[str] = []
-    stored = preset_ownership.stored_ownership
+    stored = PresetStoreView.get_preset
 
-    async def _counting(name: str) -> PresetOwnership:
+    async def _counting(view: PresetStoreView, name: str) -> DocumentRecord:
         reads.append(name)
-        return await stored(name)
+        return await stored(view, name)
 
-    monkeypatch.setattr(preset_ownership, "stored_ownership", _counting)
+    monkeypatch.setattr(PresetStoreView, "get_preset", _counting)
     return reads
 
 
@@ -113,7 +113,7 @@ def test_a_disabled_preset_is_refused_at_run_tool_before_any_scope(
 ) -> None:
     async def body() -> None:
         await _store("p", "five_fields", _DISABLED, a=1, b="x")
-        with pytest.raises(RecordDisabledError, match=r"^preset p is disabled$"):
+        with pytest.raises(UnreachedToolError, match=r"^unknown tool: p$"):
             await app.tools.run_tool("p", {})
 
     _in_app(body)
@@ -129,7 +129,7 @@ def test_a_preset_out_of_the_caller_s_reach_is_refused_at_run_tool(
         await _store("p", "five_fields", PresetOwnership(owner="alice"), a=1, b="x")
         with (
             bound_caller_identity("bob"),
-            pytest.raises(RecordOutOfReachError, match=r"^preset p is not yours or does not exist$"),
+            pytest.raises(UnreachedToolError, match=r"^unknown tool: p$"),
         ):
             await app.tools.run_tool("p", {})
 
@@ -139,10 +139,10 @@ def test_a_preset_out_of_the_caller_s_reach_is_refused_at_run_tool(
 
 
 @pytest.mark.usefixtures("ownership_gate_off")
-def test_a_branch_of_a_disabled_preset_is_refused_naming_the_preset(versioning_pg: FakeVersioningPg) -> None:
+def test_a_branch_of_a_disabled_preset_is_refused_in_its_own_name(versioning_pg: FakeVersioningPg) -> None:
     async def body() -> None:
         await _store("shouty", "echo", _DISABLED, extensions=[["exta"]])
-        with pytest.raises(RecordDisabledError, match=r"^preset shouty is disabled$"):
+        with pytest.raises(UnreachedToolError, match=r"^unknown tool: shouty_exta$"):
             await app.tools.run_tool("shouty_exta", {"text": "hi"})
 
     _in_app(body)
@@ -184,7 +184,7 @@ def test_the_ownership_refusal_comes_before_the_tier_fence(
     async def body() -> None:
         app.tools.register_tier("five_fields", "fenced")
         await _store("p", "five_fields", _DISABLED, a=1, b="x")
-        with pytest.raises(RecordDisabledError, match=r"^preset p is disabled$"):
+        with pytest.raises(UnreachedToolError, match=r"^unknown tool: p$"):
             await app.tools.run_tool("p", {})
 
     _in_app(body)
@@ -197,9 +197,9 @@ def test_a_disabled_preset_is_refused_at_the_client_tool_handle_before_its_body(
     async def body() -> None:
         await _store("p", "five_fields", _DISABLED, a=1, b="x")
         (handle,) = await app.tools.get_client_tools(["p"])
-        with pytest.raises(ClientToolError, match=r"^preset p is disabled$") as caught:
+        with pytest.raises(ClientToolError, match=r"^unknown tool: p$") as caught:
             await handle.invoke({})
-        assert isinstance(caught.value.__cause__, RecordDisabledError)
+        assert isinstance(caught.value.__cause__, UnreachedToolError)
 
     _in_app(body)
     assert BODY_RUNS == {}

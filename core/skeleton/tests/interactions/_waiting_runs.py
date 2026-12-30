@@ -57,6 +57,8 @@ def door_of(run: str, **over: Any) -> RunDoor:
             door="api:tools", candidates=ABOUT, thread=None, actor="alice", turn_id=f"turn-{run}"
         ),
         caller_ask_landing=None,
+        record_frames=(),
+        follow_up=None,
     )
     return door.model_copy(update=over)
 

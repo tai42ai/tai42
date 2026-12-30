@@ -29,7 +29,9 @@ from tai42_contract.extensions import ExtensionKind
 from tai42_contract.hooks import TopicVerifierBinding
 from tai42_contract.interactions import AskAnswer
 from tai42_contract.template import TemplatedText
+from tai42_contract.tools import ComposedToolRef
 from tai42_kit.utils.data import makefun_func_name
+from tai42_kit.utils.off_loop_call import call_off_loop
 from tai42_kit.utils.render import resolve_schema_body
 
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
@@ -92,7 +94,15 @@ def _check_wrapped_params(params: Mapping[str, inspect.Parameter]) -> None:
             )
 
 
-@tai42_app.extensions.extension(kind=ExtensionKind.TRANSFORMER, name="ask_external", config_schema=_CONFIG_SCHEMA)
+def _composed_tools(extended_tool: str, kwargs: dict[str, Any]) -> list[ComposedToolRef]:
+    """The tool an external question names: the wrapped one, with its own arguments."""
+    arguments = {name: value for name, value in kwargs.items() if name not in _CONTROL_PARAMS}
+    return [ComposedToolRef(name=extended_tool, site="the wrapped tool", tool_kwargs=arguments)]
+
+
+@tai42_app.extensions.extension(
+    kind=ExtensionKind.TRANSFORMER, name="ask_external", config_schema=_CONFIG_SCHEMA, tool_refs=_composed_tools
+)
 def ask_external(
     func: Callable[..., Any], name: str, description: str, config: dict[str, Any] | None = None
 ) -> Callable[..., Any]:
@@ -129,12 +139,7 @@ def ask_external(
             raise TaiValidationError("'callback_url' is supplied by ask_external; a caller cannot pass it")
 
         async def build(callback_url: str) -> str:
-            # The wrapped tool may be sync or async; await only when it returns a
-            # coroutine (mirroring the monitor extension).
-            result = func(callback_url=callback_url, **tool_kwargs)
-            if inspect.isawaitable(result):
-                return await result
-            return result
+            return await call_off_loop(func, callback_url=callback_url, **tool_kwargs)
 
         resolved_schema = await resolve_schema_body("ask_external answer_schema", answer_schema)
         answered = await ask(
@@ -175,20 +180,14 @@ def ask_external(
     )
     composed_sig = inspect.Signature(parameters=composed, return_annotation=Any)
 
-    raw_name = f"{name}_{ask_external.__name__}"
-    safe_name = makefun_func_name(raw_name)
-    branch = create_function(
+    return create_function(
         func_signature=composed_sig,
         # makefun's ``func_impl`` is annotated ``Callable[[Any], Any]`` but it
         # drives the separate presented signature above; our keyword-only impl is
         # valid at runtime.
         func_impl=cast("Callable[[Any], Any]", wrapper),
-        func_name=safe_name,
-        qualname=safe_name,
+        # A refused argument is told under this name.
+        func_name=makefun_func_name(name),
         module_name=func.__module__,
         doc=description,
     )
-    # The branch loop registers a branch by its ``__name__``; restore the raw
-    # intended name so a hyphenated name isn't collapsed to its makefun alias.
-    branch.__name__ = raw_name
-    return branch

@@ -10,9 +10,12 @@ from __future__ import annotations
 
 from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.template import TemplateRenderError
+from tai42_kit.utils.data.jq_errors import JqLibraryError
+from tai42_kit.utils.data.jq_library import bound_view
 
 from tai42_skeleton.access_control.policy import render_condition
 from tai42_skeleton.access_control.standing import Standing
+from tai42_skeleton.authz.identity import acting_account
 from tai42_skeleton.authz.token_free import TokenFreeConditionError, assert_token_free_evaluable
 
 
@@ -32,14 +35,15 @@ class ExecutionConditionError(TokenFreeConditionError):
         self.principal = principal
 
 
-async def _assert_condition_evaluable(policy: AccessPolicy, *, principal: str) -> None:
+async def _assert_condition_evaluable(policy: AccessPolicy, *, principal: str, account: str) -> None:
     """Assert that ``policy``'s condition, rendered, can be evaluated by a tokenless background execution.
 
     Rendered with the identical render enforcement runs, since that text — not the stored
     template reference — is what a fire evaluates. A render failure is a loud refusal,
     NEVER read as "no condition": it would hide the very identity references being scanned
-    for. Only author-fixable failures become :class:`ExecutionConditionError`; an
-    infrastructure fault propagates as itself.
+    for. The text composes in the jq library view of ``account``, the one the key acts as. Only
+    author-fixable failures become :class:`ExecutionConditionError`; an infrastructure fault
+    propagates as itself.
     """
     if policy.condition is None:
         # Nothing configured, so nothing to scan. A PRESENT-but-empty condition is NOT this
@@ -56,8 +60,9 @@ async def _assert_condition_evaluable(policy: AccessPolicy, *, principal: str) -
     if not condition:
         return
     try:
-        await assert_token_free_evaluable(condition)
-    except TokenFreeConditionError as exc:
+        async with bound_view(account):
+            await assert_token_free_evaluable(condition)
+    except (TokenFreeConditionError, JqLibraryError) as exc:
         raise ExecutionConditionError(
             f"the policy condition of {principal!r} is unusable at a fire: {exc}", principal=principal
         ) from exc
@@ -81,6 +86,7 @@ async def assert_runs_as_evaluable(standing: Standing) -> None:
     rendered then. Callers must already have established that access control is enabled;
     this does not check.
     """
-    await _assert_condition_evaluable(standing.policy, principal=standing.principal)
+    account = acting_account(standing.principal, standing.owner)
+    await _assert_condition_evaluable(standing.policy, principal=standing.principal, account=account)
     if standing.owner is not None and standing.owner_policy is not None:
-        await _assert_condition_evaluable(standing.owner_policy, principal=standing.owner)
+        await _assert_condition_evaluable(standing.owner_policy, principal=standing.owner, account=account)

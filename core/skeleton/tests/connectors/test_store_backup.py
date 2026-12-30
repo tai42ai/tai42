@@ -1,28 +1,29 @@
 """Store-level connector backup: categories + connections SQL round-trips.
 
-Postgres is faked at the kit ``client_ctx`` seam (a stateful in-memory model of
-the connector_category + connector_connections tables); no real database is
-touched.
+Postgres is faked at the kit ``client_ctx`` seam (stateful in-memory models of
+the tables); no real database is touched.
 """
 
 from __future__ import annotations
 
 import base64
-import uuid
+import json
+from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from psycopg.errors import UniqueViolation
 from tai42_contract.backup import BackupSectionReport
+from tai42_contract.connectors.models import ConnectionGrant
+from tai42_contract.connectors.store import StoredConnection
 from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.clients.testing import client_ctx_by_class
 from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.connectors.store.backup as store_backup
-import tai42_skeleton.connectors.store.redis_pg as redis_pg
+import tai42_skeleton.connectors.store.client_store as client_store
 from tai42_skeleton.connectors.oauth import crypto
 from tai42_skeleton.connectors.oauth.crypto import ConnectorBlobUnreadableError
 from tai42_skeleton.connectors.store.backup import (
@@ -33,72 +34,22 @@ from tai42_skeleton.connectors.store.backup import (
     import_connector_connections,
     import_connector_oauth_clients,
 )
+from tai42_skeleton.connectors.store.client_store import ConnectorClientStore
+from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
 
+from ._connections_pg import FakePg, FlakyRedis, _violation, stored, wire_store
 from .client_store_fake import FakeClientStore
 from .conftest import CID, CID2
-
-# The partial unique index a ``one`` connector's second private connection of an owner trips.
-_PRIVATE_SLOT_INDEX = "connector_connections_private_slot"
 
 # Default creation time stamped on a fake row that was seeded without an explicit
 # one, so the created_at-bearing export SELECTs always have a value to serialize.
 _DEFAULT_CREATED_AT = datetime(2020, 1, 1, tzinfo=UTC)
 
 
-class _SlotUniqueViolation(UniqueViolation):
-    """A UniqueViolation carrying the private slot index's name, as psycopg raises it
-    when a ``one`` connector's slot is held."""
-
-    diag: Any = SimpleNamespace(constraint_name=_PRIVATE_SLOT_INDEX)
-
-
-class _OtherUniqueViolation(UniqueViolation):
-    """A UniqueViolation for a constraint OTHER than a slot index — the importer must
-    re-raise this loudly rather than swallow it per-row."""
-
-    diag: Any = SimpleNamespace(constraint_name="connector_connections_pkey")
-
-
-# -- Stateful fake Postgres modelling the connector tables -------------------
-
-
-def _conn(
-    blob: bytes,
-    exp: datetime | None = None,
-    *,
-    ver: int = 1,
-    connector_id: str = "acme",
-    owner: str = "user:alice",
-    visibility: str = "private",
-) -> dict[str, Any]:
-    """A ``connector_connections`` row: the ciphertext, its expiry and version, and its slot."""
-    return {
-        "connector_id": connector_id,
-        "owner": owner,
-        "visibility": visibility,
-        "single": True,
-        "blob": blob,
-        "exp": exp,
-        "ver": ver,
-    }
-
-
-class _FakeTxn:
-    """A savepoint stand-in: propagates any exception (like psycopg's transaction
-    context, which rolls back to the savepoint and re-raises)."""
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *exc):
-        return False
-
-
 class _FakeCursor:
     def __init__(self, pg: _FakePg) -> None:
         self._pg = pg
         self._result_all: list = []
-        self._result_one: Any = None
 
     async def __aenter__(self):
         return self
@@ -110,7 +61,6 @@ class _FakeCursor:
         norm = " ".join(sql.split())
         self._pg.executed.append(norm)
         self._result_all = []
-        self._result_one = None
         pg = self._pg
         if norm.startswith("SELECT id, display_name, sort_order"):
             self._result_all = [
@@ -127,43 +77,11 @@ class _FakeCursor:
                 "sort_order": sort_order,
                 "created_at": created_at,
             }
-        elif norm.startswith("SELECT connection_id, connector_id, owner, visibility, single, encrypted_blob"):
-            self._result_all = [
-                (uuid.UUID(k), r["connector_id"], r["owner"], r["visibility"], r["single"], r["blob"], r["exp"])
-                for k, r in sorted(pg.connections.items())
-            ]
-        elif norm.startswith("SELECT connection_id FROM connector_connections WHERE connection_id = ANY"):
-            wanted = {str(u) for u in params[0]}
-            self._result_all = [(uuid.UUID(k),) for k in pg.connections if k in wanted]
-        elif norm.startswith("INSERT INTO connector_connections"):
-            # The store's upsert: params = (conn_uuid, connector_id, owner, visibility, single, blob, exp),
-            # RETURNING cache_version; a held private slot of a ``one`` connector trips its index.
-            if pg.raise_on_conn_insert is not None:
-                raise pg.raise_on_conn_insert
-            conn_uuid, connector_id, owner, visibility, single, blob, exp = params
-            cid = str(conn_uuid)
-            for other_cid, r in pg.connections.items():
-                if (
-                    other_cid != cid
-                    and single
-                    and r["single"]
-                    and visibility == "private"
-                    and (r["connector_id"], r["owner"], r["visibility"]) == (connector_id, owner, visibility)
-                ):
-                    raise _SlotUniqueViolation()
-            version = pg.connections[cid].get("ver", 1) + 1 if cid in pg.connections else 1
-            pg.connections[cid] = _conn(
-                bytes(blob), exp, ver=version, connector_id=connector_id, owner=owner, visibility=visibility
-            ) | {"single": single}
-            self._result_one = (version,)
         else:
             raise AssertionError(f"unhandled SQL in fake: {norm!r}")
 
     async def fetchall(self):
         return self._result_all
-
-    async def fetchone(self):
-        return self._result_one
 
 
 class _FakeConn:
@@ -184,49 +102,13 @@ class _FakeConn:
     def cursor(self):
         return _FakeCursor(self._pg)
 
-    def transaction(self):
-        return _FakeTxn()
-
-
-class _FakeRedis:
-    """The pooled Redis client the token store's cache write-back reaches.
-
-    ``warm`` maps a record key to its cached hash fields; ``eval`` models the store's two
-    version-fenced Lua scripts — the set-if-newer write (installs the blob + version when
-    the key is absent or older) and the tombstone (a version-only marker when the key is
-    absent or not newer)."""
-
-    def __init__(self) -> None:
-        self.warm: dict[str, dict[str, bytes]] = {}
-        self.evals: list[str] = []
-
-    async def eval(self, script, numkeys, *args):
-        if "DEL" in script:
-            key, _ver_field, version, _expireat = args
-            self.evals.append(key)
-            current = self.warm.get(key, {}).get("ver")
-            if current is not None and int(current) > int(version):
-                return 0
-            self.warm[key] = {"ver": str(int(version)).encode()}
-            return 1
-        key, _ver_field, _blob_field, blob, version, _expireat = args
-        self.evals.append(key)
-        current = self.warm.get(key, {}).get("ver")
-        if current is not None and int(current) >= int(version):
-            return 0
-        self.warm[key] = {"blob": bytes(blob), "ver": str(int(version)).encode()}
-        return 1
-
 
 class _FakePg:
+    """The ``connector_category`` table."""
+
     def __init__(self) -> None:
         self.categories: dict[str, dict] = {}
-        self.connections: dict[str, dict] = {}
         self.executed: list[str] = []
-        self.redis = _FakeRedis()
-        # When set to an exception, the next connector_connections INSERT raises
-        # it — used to drive the non-slot UniqueViolation re-raise path.
-        self.raise_on_conn_insert: Any = None
 
     def connection(self):
         return _FakeConn(self)
@@ -235,18 +117,13 @@ class _FakePg:
 @pytest.fixture
 def pg(monkeypatch):
     fake = _FakePg()
-
-    fake_client_ctx = client_ctx_by_class({PostgresClient: fake, RedisClient: fake.redis})
-    monkeypatch.setattr(store_backup, "client_ctx", fake_client_ctx)
-    monkeypatch.setattr(redis_pg, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(store_backup, "client_ctx", client_ctx_by_class({PostgresClient: fake}))
     return fake
 
 
-def _wipe(pg: _FakePg) -> None:
-    """Empty every table in place (simulate a fresh target) while keeping the
-    fixture's ``client_ctx`` binding pointed at the same fake."""
-    pg.categories.clear()
-    pg.connections.clear()
+@pytest.fixture
+def connections(monkeypatch) -> tuple[FlakyRedis, FakePg]:
+    return wire_store(monkeypatch)
 
 
 # -- connector_category ------------------------------------------------------
@@ -259,7 +136,7 @@ async def test_categories_round_trip(pg):
     payload = await export_connector_categories()
     assert {c["id"] for c in payload["categories"]} == {"data", "other"}
 
-    _wipe(pg)
+    pg.categories.clear()
     report = await import_connector_categories(payload)
     assert report == BackupSectionReport(created=2, updated=0, skipped=0, details={"skipped_existing": 0})
     assert pg.categories["data"]["display_name"] == "Data"
@@ -270,7 +147,7 @@ async def test_categories_reimport_is_idempotent_updates(pg):
     pg.categories["data"] = {"id": "data", "display_name": "Data", "sort_order": 4}
     payload = await export_connector_categories()
 
-    _wipe(pg)
+    pg.categories.clear()
     first = await import_connector_categories(payload)
     assert first == BackupSectionReport(created=1, updated=0, skipped=0, details={"skipped_existing": 0})
 
@@ -291,7 +168,7 @@ async def test_categories_created_at_preserved_on_restore(pg):
     pg.categories["data"] = {"id": "data", "display_name": "Data", "sort_order": 1, "created_at": seeded}
     payload = await export_connector_categories()
 
-    _wipe(pg)
+    pg.categories.clear()
     await import_connector_categories(payload)
 
     assert pg.categories["data"]["created_at"] == seeded
@@ -300,65 +177,54 @@ async def test_categories_created_at_preserved_on_restore(pg):
 # -- connector_connections ---------------------------------------------------
 
 
-def _seed_encrypted(pg: _FakePg, *, connection_id: str, owner: str, plaintext: bytes) -> bytes:
-    blob = crypto.encrypt(plaintext, aad=connection_id)
-    pg.connections[connection_id] = _conn(blob, owner=owner)
-    return blob
-
-
-def _entry(connection_id: str, blob: bytes, *, owner: str = "user:alice") -> dict[str, Any]:
-    """A backup entry of a private connection of the ``one`` connector ``acme``."""
+def _entry(connection: StoredConnection) -> dict[str, Any]:
+    """The backup entry of ``connection``."""
     return {
-        "connection_id": connection_id,
-        "connector_id": "acme",
-        "owner": owner,
-        "visibility": "private",
-        "single": True,
-        "session_expires_at": None,
-        "encrypted_blob_b64": base64.b64encode(blob).decode("ascii"),
+        **connection.facts.model_dump(mode="json"),
+        "session_expires_at": None
+        if connection.session_expires_at is None
+        else connection.session_expires_at.isoformat(),
+        "encrypted_blob_b64": base64.b64encode(connection.blob).decode("ascii"),
     }
 
 
-async def test_connections_round_trip_blob_identical(pg):
-    exp = datetime(2030, 6, 1, tzinfo=UTC)
-    blob = crypto.encrypt(b"secret-token", aad=CID)
-    pg.connections[CID] = _conn(blob, exp)
+async def test_connections_come_back_whole(connections):
+    _, table = connections
+    ends = datetime(2100, 6, 1, tzinfo=UTC)
+    whole = stored(
+        CID,
+        crypto.encrypt(b"secret-token", aad=CID),
+        ends,
+        visibility="shared",
+        account_identity="acc-1",
+        details={"email": "alice@acme.test"},
+        settings={"max_items": 5, "group": {"names": ["a", "b"]}},
+        enabled_sub_services=["mail"],
+        granted_scopes=["mail.read"],
+        access_token_expires_at=ends,
+        grant=ConnectionGrant(issuer="https://id.acme.test", client_id="c-1"),
+        transferred_by="user:bob",
+        transferred_at=ends,
+    )
+    bare = stored(CID2, b"", single=None, state="revoked", state_text="Acme was changed")
+    table.keep(whole, bare)
 
     payload = await export_connector_connections()
-    assert len(payload) == 1
-    entry = payload[0]
-    assert entry["connection_id"] == CID
-    assert (entry["connector_id"], entry["owner"], entry["visibility"], entry["single"]) == (
-        "acme",
-        "user:alice",
-        "private",
-        True,
-    )
-    assert entry["session_expires_at"] == exp.isoformat()
-    # Ciphertext is base64 of the exact stored bytes — never decrypted.
-    assert base64.b64decode(entry["encrypted_blob_b64"]) == blob
 
-    # Wipe and restore.
-    _wipe(pg)
-    report = await import_connector_connections(payload)
-    assert report == BackupSectionReport(created=1, updated=0, skipped=0, details={"skipped_existing": 0})
-
-    restored = pg.connections[CID]
-    assert restored["blob"] == blob  # byte-for-byte identical
-    assert (restored["connector_id"], restored["owner"]) == ("acme", "user:alice")
-    assert restored["exp"] == exp
+    # The secrets are base64 of the exact stored bytes, never decrypted.
+    assert payload == [_entry(whole), _entry(bare)]
+    table.rows.clear()
+    report = await import_connector_connections(json.loads(json.dumps(payload)))
+    assert report == BackupSectionReport(created=2, updated=0, skipped=0, details={"skipped_existing": 0})
+    assert (table.held(CID), table.held(CID2)) == (whole, bare)
 
 
-async def test_restored_blob_undecryptable_under_wrong_kek_raises(pg, monkeypatch):
+async def test_restored_blob_undecryptable_under_wrong_kek_raises(connections, monkeypatch):
     """A restore under a DIFFERENT CONNECTORS_KEK yields intact-but-dead
     ciphertext: decrypt fails LOUDLY (an unreadable blob), never a silent skip."""
-    blob = crypto.encrypt(b"secret-token", aad=CID)
-    pg.connections[CID] = _conn(blob, None)
-
-    payload = await export_connector_connections()
-    _wipe(pg)
-    await import_connector_connections(payload)
-    restored = pg.connections[CID]["blob"]
+    _, table = connections
+    await import_connector_connections([_entry(stored(CID, crypto.encrypt(b"secret-token", aad=CID)))])
+    restored = table.held(CID).blob
 
     # Same KEK still decrypts the restored ciphertext.
     assert crypto.decrypt(restored, aad=CID) == b"secret-token"
@@ -371,27 +237,31 @@ async def test_restored_blob_undecryptable_under_wrong_kek_raises(pg, monkeypatc
         crypto.decrypt(restored, aad=CID)
 
 
-async def test_connections_slot_collision_on_different_id_is_reported(pg):
-    """Importing a second private connection of a ``one`` connector for an owner that already
-    holds one trips the slot index, reported as a per-row error — never silent — while other
-    rows still restore."""
-    _seed_encrypted(pg, connection_id=CID, owner="user:alice", plaintext=b"a")
-    cid3 = "33333333-3333-4333-8333-333333333333"
-    payload = [_entry(CID2, b"b"), _entry(cid3, b"c", owner="user:bob")]
+@pytest.mark.parametrize(
+    ("facts", "refusal"),
+    [
+        ({}, "connector 'acme' already holds a private connection of 'user:alice'"),
+        ({"visibility": "shared"}, "connector 'acme' already holds a shared connection"),
+        ({"single": None, "account_identity": "acc-1"}, "acc-1 is already connected"),
+    ],
+)
+async def test_a_claim_another_connection_holds_is_reported_while_the_rest_restore(connections, facts, refusal):
+    _, table = connections
+    held = stored(CID, **facts)
+    table.keep(held)
+    other = stored("33333333-3333-4333-8333-333333333333", owner="user:bob")
 
-    report = await import_connector_connections(payload)
-    assert report.created == 1  # the clean row restored
-    assert report.skipped == 1  # the colliding row rejected
-    assert len(report.errors) == 1
-    assert "already holds a private connection of 'user:alice'" in report.errors[0]
-    assert CID2 in report.errors[0]
-    assert cid3 in pg.connections
-    assert CID2 not in pg.connections
+    report = await import_connector_connections([_entry(stored(CID2, b"clash", **facts)), _entry(other)])
+
+    assert (report.created, report.skipped) == (1, 1)
+    assert report.errors == [f"connection '{CID2}': {refusal}"]
+    assert table.held(other.facts.connection_id) == other
+    assert (CID2 in table.rows, table.held(CID)) == (False, held)
 
 
-async def test_connections_reimport_counts_updates(pg):
-    blob = crypto.encrypt(b"tok", aad=CID)
-    pg.connections[CID] = _conn(blob, None)
+async def test_connections_reimport_counts_updates(connections):
+    _, table = connections
+    table.keep(stored(CID))
     payload = await export_connector_connections()
 
     # Re-import over the existing row under overwrite: it's an update, not a create.
@@ -399,96 +269,66 @@ async def test_connections_reimport_counts_updates(pg):
     assert report == BackupSectionReport(created=0, updated=1, skipped=0, details={"skipped_existing": 0})
 
 
-async def test_connections_reimport_under_skip_leaves_existing(pg):
-    """Under ``skip`` (the default) an already-present connection is left untouched —
-    counted as a clean skip, never re-upserted."""
-    blob = crypto.encrypt(b"tok", aad=CID)
-    pg.connections[CID] = _conn(blob, None)
-    payload = await export_connector_connections()
+async def test_connections_reimport_under_skip_leaves_existing(connections):
+    """Under ``skip`` (the default) an already-present connection is left as it stands, its cache
+    entry too — counted as a clean skip, never written again."""
+    redis, table = connections
+    kept = stored(CID, b"kept")
+    await RedisPgConnectorTokenStore().put(kept, create_only=True)
+    entry, version = await redis.entry(CID), table.version(CID)
 
-    report = await import_connector_connections(payload)
+    report = await import_connector_connections([_entry(stored(CID, b"backed-up"))])
+
     assert report == BackupSectionReport(created=0, updated=0, skipped=0, details={"skipped_existing": 1})
+    assert (table.held(CID), table.version(CID), await redis.entry(CID)) == (kept, version, entry)
 
 
-_REC_KEY = f"connectors:rec:{CID}"
+async def test_restored_credentials_are_served_and_refreshed(connections):
+    """A restore into a running deployment is what the next read serves, over the entry cached
+    before it, and the refresh that follows is kept."""
+    store = RedisPgConnectorTokenStore()
+    restored = stored(CID, b"backed-up")
+    await store.put(replace(restored, blob=b"before"), create_only=True)
+
+    await import_connector_connections([_entry(restored)], "overwrite")
+    assert await store.get(CID) == restored
+
+    refreshed = replace(restored, blob=b"refreshed")
+    assert await store.put(refreshed, expected_blob=b"backed-up") is True
+    assert await store.get(CID) == refreshed
 
 
-async def test_import_writes_the_restored_blob_back_at_the_new_version(pg):
-    """A restore into a running deployment moves each restored connection's warm cache entry
-    to the restored ciphertext at the row's new ``cache_version`` — ``get`` serves a cached
-    blob on a HIT with no read-side version check, so a warm entry must not keep the
-    pre-import token."""
-    blob = crypto.encrypt(b"fresh-token", aad=CID)
-    pg.connections[CID] = _conn(blob, None)
-    payload = await export_connector_connections()
-    pg.redis.warm[_REC_KEY] = {"blob": b"stale", "ver": b"1"}
+async def test_import_takes_a_lapsed_connection_out_of_the_cache(connections):
+    lapsed = stored(CID, b"lapsed", datetime(2000, 1, 1, tzinfo=UTC))
+    store = RedisPgConnectorTokenStore()
+    await store.put(stored(CID, b"before"), create_only=True)
 
-    await import_connector_connections(payload, "overwrite")
+    await import_connector_connections([_entry(lapsed)], "overwrite")
 
-    assert pg.connections[CID]["ver"] == 2
-    assert pg.redis.warm[_REC_KEY] == {"blob": blob, "ver": b"2"}
+    assert await store.get(CID) is None
+    assert await store.get(CID, include_expired=True) == lapsed
 
 
-async def test_import_tombstones_an_expired_restored_row(pg):
-    """An expired restored row leaves a version-only tombstone at its new version, so no stale
-    blob can be served or re-installed."""
-    past = datetime(2000, 1, 1, tzinfo=UTC)
-    blob = crypto.encrypt(b"lapsed", aad=CID)
-    pg.connections[CID] = _conn(blob, past)
-    payload = await export_connector_connections()
-    pg.redis.warm[_REC_KEY] = {"blob": b"stale", "ver": b"1"}
-
-    await import_connector_connections(payload, "overwrite")
-
-    assert pg.redis.warm[_REC_KEY] == {"ver": b"2"}
-
-
-async def test_skip_leaves_warm_cache_untouched(pg):
-    """Under ``skip`` an existing connection is not re-upserted, so its warm cache
-    entry — serving the connection that is being left in place — is not touched."""
-    blob = crypto.encrypt(b"fresh-token", aad=CID)
-    pg.connections[CID] = _conn(blob, None)
-    payload = await export_connector_connections()
-    pg.redis.warm[_REC_KEY] = {"blob": blob, "ver": b"1"}
-
-    await import_connector_connections(payload)  # skip is the default
-
-    assert pg.redis.evals == []
-    assert pg.redis.warm[_REC_KEY] == {"blob": blob, "ver": b"1"}
-
-
-async def test_import_writes_back_on_the_canonical_id(pg):
-    """A backup carrying a non-canonical connection_id (uppercase) is restored and cached under
-    the CANONICAL key ``get()`` reads."""
-    payload = [_entry(CID.upper(), b"z")]
-
-    await import_connector_connections(payload)
-
-    assert CID in pg.connections
-    assert pg.redis.warm[_REC_KEY] == {"blob": b"z", "ver": b"1"}
-
-
-async def test_import_cache_write_back_failure_raises_after_the_commit(pg, monkeypatch):
+async def test_import_cache_write_back_failure_raises_after_the_commit(connections):
     """A Redis failure during the write-back raises — the durable restore already stands."""
-
-    async def redis_down(*args):
-        raise RuntimeError("redis down")
-
-    monkeypatch.setattr(pg.redis, "eval", redis_down)
-    payload = [_entry(CID, b"z")]
-    with pytest.raises(RuntimeError, match="redis down"):
-        await import_connector_connections(payload)
-    assert pg.connections[CID]["blob"] == b"z"
+    redis, table = connections
+    redis.down = {"eval"}
+    connection = stored(CID)
+    with pytest.raises(ConnectionError, match="redis eval is down"):
+        await import_connector_connections([_entry(connection)])
+    assert table.held(CID) == connection
 
 
-async def test_connections_non_slot_unique_violation_raises(pg):
-    """A UniqueViolation whose constraint is NOT a slot index must
-    RE-RAISE loudly, never be swallowed into per-row errors (which would hide an
-    unrelated durable-constraint failure as a benign skip)."""
-    payload = [_entry(CID, b"x")]
-    pg.raise_on_conn_insert = _OtherUniqueViolation()
+async def test_another_unique_violation_aborts_the_section(connections, monkeypatch):
+    """A violation of an index that is no claim is a fault, never hidden as one row's refusal."""
+    _, table = connections
+
+    def _violates(new: dict[str, Any]) -> None:
+        raise _violation("connector_connections_pkey")
+
+    monkeypatch.setattr(table, "check_indexes", _violates)
     with pytest.raises(UniqueViolation):
-        await import_connector_connections(payload)
+        await import_connector_connections([_entry(stored(CID))])
 
 
 # -- connector_oauth_clients (through the client store's own methods) ------------------------
@@ -552,3 +392,73 @@ async def test_client_rows_import_through_the_store_and_count_each_outcome(
         assert {row.client_row_id for row in client_store_fake.rows} == {kept.client_row_id, fresh.client_row_id}
     restored = {row.client_row_id: row for row in client_store_fake.rows}
     assert restored[fresh.client_row_id].encrypted_blob == fresh.encrypted_blob
+
+
+class _ClientsTable:
+    """The ``connector_oauth_clients`` table a restore writes; the ``fails_at``-th insert raises.
+
+    It commits as psycopg does: a block of ``transaction()`` begun with none open commits as it
+    ends, one begun inside another is a savepoint, and what the connection still holds commits as
+    it goes back to the pool; an error undoes the block it leaves.
+    """
+
+    def __init__(self, fails_at: int) -> None:
+        self.rows: list[Any] = []
+        self._work: list[Any] = []
+        self._fails_at = fails_at
+        self._open = 0
+
+    @asynccontextmanager
+    async def _undone_by_an_error(self):
+        before = list(self._work)
+        try:
+            yield self
+        except BaseException:
+            self._work = before
+            raise
+
+    @asynccontextmanager
+    async def connection(self):
+        async with self._undone_by_an_error():
+            yield self
+        self.rows = list(self._work)
+
+    @asynccontextmanager
+    async def transaction(self):
+        self._open += 1
+        try:
+            async with self._undone_by_an_error():
+                yield self
+        finally:
+            self._open -= 1
+        if not self._open:
+            self.rows = list(self._work)
+
+    @asynccontextmanager
+    async def cursor(self):
+        yield self
+
+    async def execute(self, sql: str, params: tuple) -> None:
+        if sql.startswith("INSERT"):
+            if len(self._work) + 1 == self._fails_at:
+                raise ConnectionError("the database went away")
+            self._work.append(params[0])
+
+    async def fetchall(self) -> list[tuple]:
+        return []
+
+
+async def test_a_restore_that_fails_midway_leaves_no_client_row(client_store_fake: FakeClientStore, monkeypatch):
+    rows = [
+        client_store_fake.add_row(
+            connector_id="remote", issuer="https://as.example.com", client_id=name, source="dynamic"
+        )
+        for name in ("a", "b", "c")
+    ]
+    table = _ClientsTable(fails_at=3)
+    monkeypatch.setattr(client_store, "client_ctx", client_ctx_by_class({PostgresClient: table}))
+
+    with pytest.raises(ConnectionError, match="the database went away"):
+        await ConnectorClientStore().restore(rows, overwrite=False)
+
+    assert table.rows == []

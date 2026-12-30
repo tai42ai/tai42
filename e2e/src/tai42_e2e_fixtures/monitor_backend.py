@@ -1,19 +1,21 @@
-"""A fixture monitoring backend that records span opens, run attribution, and span cost.
+"""A fixture monitoring backend that records span opens, events, run attribution, and span cost.
 
 Every outermost dispatch opens its ``run`` span through the active writer and holds it
 current, so a span opened under it belongs to the run's trace (the ``monitor`` builtin tool
 extension suppresses itself there). The shared run chokepoint (``ToolBinding.run_tool``)
 wraps a run in ``attribute_run`` (over ``trace_attributes``) so the run's spans open INSIDE
 the ambient ``RunAttribution`` scope, and a tool may open a span of its own through the
-active writer and report model cost on it via ``Span.update(usage=...)``. With the default
-no-op backend all three go nowhere observable, so this fixture backend makes them visible
-OFFLINE by RPUSHing a record onto a harness probe channel a spec reads back through ``stack.records``:
+active writer and report model cost on it via ``Span.update(usage=...)``; an event is posted
+onto a trace by its ids. With the default no-op backend all four go nowhere observable, so
+this fixture backend makes them visible OFFLINE by RPUSHing a record onto a harness probe
+channel a spec reads back through ``stack.records``:
 
 * ``e2e:rec:monitor_spans`` — one record per opened span (its input encoded by the kit
   encoder, so a ``SecretValue`` reads ``[secret]`` exactly as a real writer records it),
   STAMPED with the active run attribution (tags/metadata) when a ``trace_attributes`` block
   is entered, so a spec proves the span fell INSIDE the attribution scope (not merely that
   the scope was entered).
+* ``e2e:rec:monitor_events`` — one record per event, with the trace and the span it was posted under.
 * ``e2e:rec:trace_attrs`` — one record per entered ``trace_attributes`` block.
 * ``e2e:rec:span_cost`` — one record per ``Span.update(usage=...)`` cost emission, stamped with
   the run attribution its span opened under, so a spec proves whose cost it is.
@@ -41,13 +43,14 @@ from typing import Any
 
 import redis
 from tai42_contract.app import tai42_app
-from tai42_contract.monitoring import MonitoringLevel, Span, SpanKind, TokenUsage, TraceContext
+from tai42_contract.monitoring import DEFAULT_LEVEL, MonitoringLevel, Span, SpanKind, TokenUsage, TraceContext
 from tai42_kit.monitoring import encode_payload
 from tai42_skeleton.monitoring.noop import NoOpMonitoring, NoOpSpan, NoOpWriter
 
 # The probe lists the harness reads records off (logical DB 0), mirroring the ``e2e:rec:{key}``
 # shape the ``e2e_record`` tool writes.
 _SPAN_RECORD_KEY = "e2e:rec:monitor_spans"
+_EVENT_RECORD_KEY = "e2e:rec:monitor_events"
 _TRACE_ATTRS_KEY = "e2e:rec:trace_attrs"
 _SPAN_COST_KEY = "e2e:rec:span_cost"
 
@@ -132,7 +135,7 @@ class _RecordingSpan(NoOpSpan):
 
 
 class _RecordingWriter(NoOpWriter):
-    """A writer that records span opens, trace attribution, and span cost (and nothing else)."""
+    """A writer that records span opens, events, trace attribution, and span cost (and nothing else)."""
 
     def open_span(
         self,
@@ -188,6 +191,26 @@ class _RecordingWriter(NoOpWriter):
             yield span
         finally:
             span.end()
+
+    def create_event(
+        self,
+        *,
+        name: str,
+        level: MonitoringLevel = DEFAULT_LEVEL,
+        trace_context: TraceContext | None = None,
+        input_: Any = None,
+        output: Any = None,
+        status_message: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        record = {
+            "name": name,
+            "level": level.value,
+            "input": encode_payload(input_),
+            "trace_id": None if trace_context is None else trace_context.trace_id,
+            "parent_span_id": None if trace_context is None else trace_context.parent_span_id,
+        }
+        _push(_EVENT_RECORD_KEY, record)
 
     @contextmanager
     def use_span(self, span: Span) -> Iterator[None]:

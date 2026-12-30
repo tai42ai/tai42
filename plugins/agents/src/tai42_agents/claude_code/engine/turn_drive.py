@@ -41,7 +41,6 @@ from .background_work import WORK_FINISHED
 from .connect_report import ConnectReport
 from .delivery import Delivery
 from .engine_turns import EngineTurns, Held, ReadItem, ReadResult, origin_kind
-from .env_prefix import ENV_PREFIX
 from .error_codes import ErrorCode
 from .figures import ConversationCost
 from .input_message import input_message
@@ -546,8 +545,8 @@ class TurnDrive:
         if await turn.clock.runs_out():
             seconds = self._turn_timeout_seconds
             text = (
-                f"the turn ran longer than {ENV_PREFIX}TURN_TIMEOUT_SECONDS "
-                f"({int(seconds) if seconds == int(seconds) else seconds}); it was stopped"
+                f"the turn ran longer than its timeout of {int(seconds) if seconds == int(seconds) else seconds} "
+                "seconds; it was stopped"
             )
             await self._stop(turn, because=error_event(ErrorCode.TURN_TIMEOUT, text))
 

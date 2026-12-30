@@ -133,13 +133,14 @@ the pin. Bake all six as fixed constants a caller can neither supply nor overrid
 }
 ```
 
-The preset's exposed schema is then `question` and `timeout` and nothing else. Do not add an
-`extensions` key: an explicit empty `"extensions": []` is rejected — omit the field.
+The preset's exposed schema is then `question` and `timeout` and nothing else. It needs no
+`extensions`: an empty `"extensions": []` means none, as leaving the field out does.
 
 **Exposure.** `confirm_stripe_payment`, `reconcile_stripe_payments` and the raw
-`create_stripe_checkout_ask_external` composed tool must **never** be exposed in `user_tools` or any
+`create_stripe_checkout_ask_external` composed tool must **never** be exposed to a user or in any
 agent toolset — they hold the bridge secret and answer payment asks. Agents get the money-pinned
-preset over the composed tool, never the tool itself.
+preset over the composed tool, never the tool itself. The manifest's `user_tools` is no fence: the
+platform keeps that list and shows it, and withholds no tool by it.
 
 **Livemode.** Both bridge tools assert a session's `livemode` against the mode of the
 Stripe connection's key (`sk_live_`/`rk_live_` → live, `sk_test_`/`rk_test_` → test) and refuse
@@ -275,7 +276,9 @@ returns the endpoint and its **one-time signing secret**:
 
 **The signing secret is revealed by Stripe only at creation.** This tool RETURNS it and writes it
 nowhere — no config, no env, no file. Persisting it (through the platform's config API) is the
-caller's job; a lost secret cannot be re-fetched. The `url` is where Stripe delivers events *to*
+caller's job; a lost secret cannot be re-fetched. Call the tool directly, never as a background run:
+a background run records its result with the secret masked as `[secret]` and hands the value to
+nobody, so the endpoint has to be deleted and created again. The `url` is where Stripe delivers events *to*
 us, so it is validated as an `https` URL with a host and is **not** run through the outbound
 callback pin (that pin guards URLs this process dials; this one is dialed by Stripe). The
 created endpoint's `livemode` is asserted against the key's mode.
@@ -305,8 +308,7 @@ closed) — never a silently-unauthenticated request.
 ## Development
 
 ```bash
-uv venv --python 3.13
-uv pip install --no-sources --extra dev --editable .
+uv sync --locked --extra dev
 uv run --no-sync pytest --cov --cov-report=term-missing
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .

@@ -28,10 +28,6 @@ async def _save(tools: list[str]) -> None:
     await preset_ops.save_version(
         name="p",
         fixed_kwargs={"tools": tools},
-        extensions=None,
-        output_schema=None,
-        output_schema_provided=False,
-        description=None,
     )
 
 

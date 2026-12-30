@@ -205,8 +205,8 @@ class FakeBus(GracefulExit):
         self._self_row = _row(origin, WorkerKind.serve, pid=1, generation=1, pttl_ms=fresh)
         self._remote_rows = [_row(o, WorkerKind.serve, pid=2, generation=1, pttl_ms=fresh) for o in (remotes or [])]
         self._busless = remotes is None
-        # The reload payload each remote states, by name; a remote left out states a clean reload.
-        self.remote_payloads: dict[str, dict[str, Any]] = {}
+        # The payload each remote states, by name; a remote left out states a clean reload.
+        self.remote_payloads: dict[str, Any] = {}
         self.publish_calls: list[tuple[dict[str, Any], list[str] | None, LocalApplyResult | None]] = []
         self.validate_calls: list[list[str] | None] = []
         # The pre-apply expected-membership snapshot each publish carried, recorded

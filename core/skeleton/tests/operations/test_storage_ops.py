@@ -19,6 +19,7 @@ from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import OpOutcome
+from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,
@@ -39,7 +40,7 @@ from tai42_skeleton.operations.storage import (
     storage_info,
     upload_resource,
 )
-from tai42_skeleton.storage.ownership import StoredFileOwnership
+from tai42_skeleton.storage.ownership import StoredFileOwnership, stored_ids_starting_with
 from tai42_skeleton.template import HolderUnreadableError, PartialDirectoryDeleteError, ResourceManager
 from tai42_skeleton.template.errors import NoStorageProviderError
 
@@ -99,7 +100,9 @@ def install(monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership):
                 provider,
                 on_evicted=instance.app._fire_template_evicted,
                 held_templates=app_held_templates,
+                held_alone=agent_holders_of,
                 stored_uses=EveryStoredIdUsable,
+                stored_ids_starting_with=stored_ids_starting_with,
             ),
         )
         monkeypatch.setattr(instance.app, "_bus", FakeBus())
@@ -269,7 +272,9 @@ def held_store(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             provider,
             on_evicted=evicted.append,
             held_templates=app_held_templates,
+            held_alone=agent_holders_of,
             stored_uses=EveryStoredIdUsable,
+            stored_ids_starting_with=stored_ids_starting_with,
         ),
     )
     monkeypatch.setattr(instance.app, "_bus", bus)
@@ -375,7 +380,9 @@ async def test_a_partial_directory_delete_still_broadcasts_evict(monkeypatch: py
             provider,
             on_evicted=evicted.append,
             held_templates=app_held_templates,
+            held_alone=agent_holders_of,
             stored_uses=EveryStoredIdUsable,
+            stored_ids_starting_with=stored_ids_starting_with,
         ),
     )
     monkeypatch.setattr(instance.app, "_bus", bus)
@@ -457,7 +464,9 @@ async def test_a_partial_directory_delete_broadcasts_after_the_owner_share_is_re
             provider,
             on_evicted=lambda _: None,
             held_templates=app_held_templates,
+            held_alone=agent_holders_of,
             stored_uses=EveryStoredIdUsable,
+            stored_ids_starting_with=stored_ids_starting_with,
         ),
     )
     monkeypatch.setattr(instance.app, "_bus", bus)
@@ -543,7 +552,7 @@ def test_projection_destructive_hints() -> None:
     assert app.tools.registered["storage_info"]["annotations"] is None  # read
 
 
-async def test_upload_resource_path_conflict_maps_to_409(install) -> None:
+async def test_upload_resource_path_conflict_maps_to_409(install, files) -> None:
     from tai42_contract.storage import StoragePathConflictError
 
     from tai42_skeleton.operations import ConflictError
@@ -553,6 +562,7 @@ async def test_upload_resource_path_conflict_maps_to_409(install) -> None:
             raise StoragePathConflictError(path, ["a/b/c.j2"])
 
     install(_ConflictingStorage())
+    files.own("a/b/c.j2")
     with pytest.raises(ConflictError) as exc:
         await upload_resource("a/b", content_text="hi")
     assert exc.value.status == 409

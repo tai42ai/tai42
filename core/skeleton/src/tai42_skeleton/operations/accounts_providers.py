@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tai42_contract.accounts import AccountsProvider
+from tai42_contract.accounts import AccountsProvider, LoginAttachingProvider
 
 
 def active_accounts_providers() -> list[tuple[str, AccountsProvider]]:
@@ -18,4 +18,20 @@ def active_accounts_providers() -> list[tuple[str, AccountsProvider]]:
     return [(name, provider) for name, provider in sorted(recorded.items()) if isinstance(provider, AccountsProvider)]
 
 
-__all__ = ["active_accounts_providers"]
+def active_login_attaching_provider() -> LoginAttachingProvider | None:
+    """The provider the setup door attaches the owner's login through, or ``None`` where it can attach none.
+
+    The first live one, in :func:`active_accounts_providers`' order, that can attach an interactive
+    login and offers a login method; one that is off offers none.
+    """
+    return next(
+        (
+            provider
+            for _name, provider in active_accounts_providers()
+            if isinstance(provider, LoginAttachingProvider) and provider.login_methods()
+        ),
+        None,
+    )
+
+
+__all__ = ["active_accounts_providers", "active_login_attaching_provider"]

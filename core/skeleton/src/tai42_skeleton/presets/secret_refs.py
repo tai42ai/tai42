@@ -19,9 +19,9 @@ reference in its place: :func:`take_out_secrets` takes each such value out of a 
 :func:`put_back_secrets` reads the references again at those places alone.
 
 The read views :func:`redact_baked_secrets` and :func:`mask_all_baked_secrets` mask a
-baked value a read-scoped principal must not see, walking the base tool's input schema
-with the tool-argument schema walker
-(:mod:`tai42_skeleton.tools.binding.secret_arguments`).
+baked value a read-scoped principal must not see, the first as the base tool's input schema
+says it is a secret. :func:`keep_masked_values` is their
+inverse at a write: a mask sent back stands for the stored value it was read over.
 """
 
 from __future__ import annotations
@@ -32,15 +32,11 @@ from copy import deepcopy
 from typing import Any
 
 from tai42_contract.secrets import SECRET_PLACEHOLDER, SecretValue
+from tai42_kit.utils.data.argument_schema import ArgumentSchema, PlaceReading
 from tai42_kit.utils.data.env_markers import escape_json_pointer_token, is_env_marker, parse_env_marker
 
-from tai42_skeleton.tools.binding.secret_arguments import (
-    _candidates,
-    _child_array_schema,
-    _child_object_schema,
-    _is_array_schema,
-    _is_object_schema,
-)
+#: The place of a sent value the stored kwargs do not hold; a stored ``None`` is a value.
+_NOT_STORED = object()
 
 #: A secret's place in a JSON-shaped structure, key by key, and the reference it is read by.
 type SecretPlace = tuple[list[str | int], str]
@@ -152,16 +148,10 @@ def redact_baked_secrets(fixed_kwargs: dict[str, Any], base_parameters: Mapping[
     A read-view transform for the preset read doors (``get_preset`` / ``get_version`` /
     ``list_versions``): the stored body and the bind / execute paths keep the real
     value — only the value handed to a read-scoped principal is masked. ``base_parameters``
-    is the base tool's input JSON schema; the walk pairs each baked value with its
-    effective schema exactly as
-    :func:`~tai42_skeleton.tools.binding.secret_arguments.reveal_for_validation` does
-    (``properties`` / ``items`` /
-    ``prefixItems`` / ``additionalProperties`` / ``anyOf`` / ``oneOf`` / ``allOf`` / ``$ref``
-    resolved within the schema's own ``$defs``) and replaces every value under a SECRET
-    string leaf — a pydantic ``SecretStr`` renders ``{"type": "string", "format":
-    "password", "writeOnly": true}``, and either marker (``format: password`` or
-    ``writeOnly: true``) on any admissible branch marks the leaf secret — with the
-    platform mask (:data:`~tai42_contract.secrets.SECRET_PLACEHOLDER`).
+    is the base tool's input JSON schema; a value it says is a secret
+    (:class:`~tai42_kit.utils.data.argument_schema.ArgumentSchema`) reads as the platform mask
+    (:data:`~tai42_contract.secrets.SECRET_PLACEHOLDER`). One option of a union is enough: a value a
+    caller could route to a secret option is never surfaced in the clear.
 
     An ``!ENV ${VAR[:default]}`` marker is left verbatim: it is a reference the store
     keeps, never a baked credential, so masking it would hide nothing and lose the
@@ -174,52 +164,19 @@ def redact_baked_secrets(fixed_kwargs: dict[str, Any], base_parameters: Mapping[
     store directly and is never routed through this seam — masking there would corrupt a
     restore.
     """
-    properties = base_parameters.get("properties") if isinstance(base_parameters, Mapping) else None
-    if not isinstance(properties, Mapping):
-        properties = {}
-    return {
-        key: _redact_value(value, properties.get(key), base_parameters, frozenset())
-        for key, value in fixed_kwargs.items()
-    }
+    schema = ArgumentSchema(base_parameters)
+    arguments = schema.arguments()
+    return {key: _redact_value(value, schema, schema.below(arguments, key)) for key, value in fixed_kwargs.items()}
 
 
-def _redact_value(value: Any, schema: Any, root: Mapping[str, Any], seen: frozenset[str]) -> Any:
-    """Mask ``value`` when it sits under a SECRET leaf of ``schema``; descend containers otherwise.
-
-    A marker string is left verbatim at a secret leaf (a reference, not a credential).
-    ``root`` is the whole input schema every ``$ref`` resolves within; ``seen`` guards
-    ``$ref`` cycles. A permissive or non-matching schema leaves ``value`` untouched.
-    """
-    candidates = _candidates(schema, root, seen)
-    if _leaf_is_secret(candidates):
-        if is_env_marker(value):
-            return value
-        return SECRET_PLACEHOLDER
+def _redact_value(value: Any, schema: ArgumentSchema, reading: PlaceReading) -> Any:
+    if reading.secret:
+        return value if is_env_marker(value) else SECRET_PLACEHOLDER
     if isinstance(value, Mapping):
-        objects = [c for c in candidates if _is_object_schema(c)]
-        if not objects:
-            return value
-        return {
-            key: _redact_value(child, _child_object_schema(objects, key), root, seen) for key, child in value.items()
-        }
+        return {key: _redact_value(child, schema, schema.below(reading, str(key))) for key, child in value.items()}
     if isinstance(value, (list, tuple)):
-        arrays = [c for c in candidates if _is_array_schema(c)]
-        if not arrays:
-            return value
-        return [
-            _redact_value(child, _child_array_schema(arrays, index), root, seen) for index, child in enumerate(value)
-        ]
+        return [_redact_value(child, schema, schema.below(reading, index)) for index, child in enumerate(value)]
     return value
-
-
-def _leaf_is_secret(candidates: list[Any]) -> bool:
-    """Whether ANY concrete (``$ref``- and union-expanded) branch marks this position secret.
-
-    A single secret branch is enough: ``str | None`` over a ``SecretStr`` (``anyOf``
-    of a ``format: password`` branch and a ``null`` branch) is masked, and a value a
-    caller could route to a secret branch is never surfaced in the clear.
-    """
-    return any(_is_secret_schema(cand) for cand in candidates)
 
 
 def mask_all_baked_secrets(fixed_kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -245,18 +202,60 @@ def _mask_all(value: Any) -> Any:
     return SECRET_PLACEHOLDER
 
 
-def _is_secret_schema(schema: Any) -> bool:
-    """Whether a concrete schema declares a stored-secret string leaf.
+def keep_masked_values(sent: dict[str, Any], stored: Mapping[str, Any]) -> dict[str, Any]:
+    """Return ``sent`` with every mask in it replaced by the value ``stored`` holds at the same place.
 
-    ``SecretStr`` renders ``format: password`` AND ``writeOnly: true``; either marker
-    alone also declares a write-only credential leaf whose baked value a read must mask.
+    A read answers a baked credential as :data:`~tai42_contract.secrets.SECRET_PLACEHOLDER`, so a writer who
+    sends the read's kwargs back sends the mask where the credential stays as it is. A list's entry is the
+    stored one at its place while both lists have one length and the entry reads as that one, its masks
+    aside. Entries that read alike cannot be told apart, so they keep the stored order. A mask with no
+    stored value at its place raises :class:`ValueError` naming the place. The inputs are never mutated.
     """
-    return isinstance(schema, Mapping) and (schema.get("format") == "password" or schema.get("writeOnly") is True)
+    return _keep_masked(sent, stored, "")
+
+
+def _keep_masked(sent: Any, stored: Any, pointer: str) -> Any:
+    if sent == SECRET_PLACEHOLDER:
+        if stored is _NOT_STORED:
+            raise ValueError(
+                f"the value at {pointer} is the mask {SECRET_PLACEHOLDER} and stands for no stored value: "
+                "send the value itself"
+            )
+        return stored
+    if isinstance(sent, Mapping):
+        held = stored if isinstance(stored, Mapping) else {}
+        return {
+            key: _keep_masked(value, held.get(key, _NOT_STORED), f"{pointer}/{escape_json_pointer_token(str(key))}")
+            for key, value in sent.items()
+        }
+    if isinstance(sent, (list, tuple)):
+        paired = isinstance(stored, (list, tuple)) and len(stored) == len(sent)
+        return [
+            _keep_masked(
+                value,
+                stored[index] if paired and _reads_as(value, stored[index]) else _NOT_STORED,
+                f"{pointer}/{index}",
+            )
+            for index, value in enumerate(sent)
+        ]
+    return sent
+
+
+def _reads_as(sent: Any, stored: Any) -> bool:
+    """Whether a read of ``stored`` could answer ``sent``: equal but for its masks, none of them over a reference."""
+    if sent == SECRET_PLACEHOLDER:
+        return not is_env_marker(stored)
+    if isinstance(sent, Mapping) and isinstance(stored, Mapping):
+        return sent.keys() == stored.keys() and all(_reads_as(value, stored[key]) for key, value in sent.items())
+    if isinstance(sent, (list, tuple)) and isinstance(stored, (list, tuple)):
+        return len(sent) == len(stored) and all(map(_reads_as, sent, stored))
+    return sent == stored
 
 
 __all__ = [
     "ReferencedSecret",
     "SecretPlace",
+    "keep_masked_values",
     "mask_all_baked_secrets",
     "put_back_secrets",
     "redact_baked_secrets",

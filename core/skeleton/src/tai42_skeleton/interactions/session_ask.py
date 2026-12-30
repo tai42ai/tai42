@@ -29,17 +29,19 @@ from tai42_skeleton.interactions.ask.prepared import AskDraft, AskShape, Prepare
 from tai42_skeleton.interactions.ask.session_frames import session_ask_frames
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
+from tai42_skeleton.tools.stage_frames import current_record_frames
 
 #: The platform's one continuation every session ask is stored toward.
 SESSION_ANSWER_TOOL: Final = "session_answer"
 
 
 class AnsweredAddress(NamedTuple):
-    """The participant address a session's turn answers: its channel, the recipient and the route's identity there."""
+    """The participant address a session's turn answers: its channel, the recipient, the route's identity and name."""
 
     channel: str
     recipient: str
     sender_identity: str | None
+    route_name: str | None
 
 
 class AnsweredConversation(NamedTuple):
@@ -149,7 +151,7 @@ async def draft_session_ask(
     Its ``form`` is checked as the in-app inbox checks one and nothing of a channel: the delivery decides what the
     channel takes.
     """
-    channel, recipient, sender_identity = place.address or (None, None, None)
+    channel, recipient, sender_identity, route_name = place.address or (None, None, None, None)
     validation = await validate.validate_ask_arguments(
         shape.question,
         answer_format=answer_format,
@@ -177,6 +179,7 @@ async def draft_session_ask(
         continuation_identity=place.identity,
         continuation_fingerprint=place.fingerprint,
         continuation_state_context=place.state_context,
+        record_frames=current_record_frames(),
     )
     return await draft_ask(
         validation,
@@ -187,6 +190,7 @@ async def draft_session_ask(
         channel=channel,
         recipient=recipient,
         sender_identity=sender_identity,
+        route_name=route_name,
         mode="async",
         timeout=None,
         expiry_at=expiry_at,
@@ -210,10 +214,15 @@ async def deliver_session_ask(prepared: PreparedAsk, session_id: str) -> None:
 
 
 async def session_ask_held(interaction_id: str) -> bool:
-    """Whether the machinery holds the session's ask ``interaction_id``: its persist landed and its state is kept."""
+    """Whether the session's ask ``interaction_id`` reached the machinery: its state is held, or its withdrawn mark.
+
+    A person's cancel leaves the mark alone, and its end reaches the session by the ask's continuation.
+    """
     store = InteractionStore(interactions_settings().key_prefix)
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
-        return await store.get_state(r, interaction_id) is not None
+        if await store.get_state(r, interaction_id) is not None:
+            return True
+        return await store.withdrawn_mark(r, interaction_id) is not None
 
 
 __all__ = [

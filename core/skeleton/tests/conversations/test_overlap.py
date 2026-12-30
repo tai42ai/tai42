@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import time
 from contextlib import asynccontextmanager
+from typing import Any, cast
 
 import pytest
 from tai42_contract.conversations import (
@@ -34,7 +35,9 @@ from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStat
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import record as record_module
+from tai42_skeleton.conversations.turn import schedule as schedule_module
 from tai42_skeleton.conversations.turn.payload import turn_payload
+from tai42_skeleton.conversations.turn_handing import TurnHanding
 
 from .conftest import (
     NO_REPLY_WINDOW,
@@ -50,10 +53,13 @@ from .conftest import (
     _store,
     _wire,
     _wire_tool,
+    create_record,
     echo,
     record_is,
     serve_tool,
 )
+from .pairing_harness import ASSISTANT_TARGET, mint_via_link, pairing_channel_route, person_store, seed_target_config
+from .session_delivery import every_target_stands
 
 _OUR = "+15550001111"
 _ADDR = "+15550002222"
@@ -368,6 +374,7 @@ async def test_a_text_then_a_photo_inside_the_window_are_one_session_input_with_
         update={"target_kind": "session", "target_name": "s-1"}
     )
     _wire(monkeypatch, FakeManager(route), FakeChannel())
+    every_target_stands(monkeypatch)
     monkeypatch.setattr(hand_over_module, "deliver_input", _deliver)
     monkeypatch.setattr(hand_over_module, "find_input", _unheld)
     monkeypatch.setattr(session_turn_module, "until_input_ended", _turn_ended)
@@ -863,6 +870,219 @@ def test_the_tool_payload_is_byte_identical_under_deliver_one():
     assert payload["message"] == "one"
 
 
+# -- what a turn carries of the messages overtaken before it ------------------
+
+
+_CARRY_THREAD = "bridge:line:carry"
+_CARRY_BASE = 1_700_000_000.0
+
+
+def _overtaken(message_id: str, at: float, outcome: DeliveryStatus, successor_id: str) -> ConversationRecord:
+    return _waiting(message_id, at).model_copy(update={"delivery_status": outcome, "successor_id": successor_id})
+
+
+def _waiting(message_id: str, at: float, text: str | None = None, **over: object) -> ConversationRecord:
+    record = record_module._new_record(
+        route=_echo_route(OverlapPolicy(deliver="all")),
+        message_id=message_id,
+        thread_id=_CARRY_THREAD,
+        client_address=_ADDR,
+        caller_principal=None,
+        provider_message_id=f"P-{message_id}",
+        inbound_text=text or f"text {message_id}",
+        delivery_status=DeliveryStatus.ACCEPTED,
+        **over,  # type: ignore[arg-type]
+    )
+    created_at = _CARRY_BASE + at
+    return record.model_copy(update={"created_at": created_at, "updated_at": created_at})
+
+
+async def _seed_carried(*records: ConversationRecord) -> None:
+    for record in records:
+        lease = "w" if record.delivery_status is DeliveryStatus.ACCEPTED else None
+        await create_record(_store(), record, intake_token=lease)
+
+
+def _ids(records: list[ConversationRecord]) -> list[str]:
+    return [record.message_id for record in records]
+
+
+async def test_a_turn_carries_every_message_overtaken_on_the_way_to_it(conversations_env, monkeypatch):
+    route = _echo_route(OverlapPolicy(deliver="all"))
+    _wire(monkeypatch, FakeManager(route), FakeChannel())
+    lead = _waiting("lead", 5)
+    await _seed_carried(
+        _overtaken("a", 1, DeliveryStatus.SUPERSEDED, "b"),
+        _overtaken("b", 2, DeliveryStatus.SUPERSEDED, "lead"),
+        _overtaken("m", 3, DeliveryStatus.MERGED, "b"),
+        lead,
+        _waiting("f", 6),
+    )
+
+    batch = await overlap_module.resolve_batch(route, lead)
+
+    assert batch is not None
+    assert (_ids(batch.superseded), _ids(batch.members)) == (["a", "b", "m"], ["lead", "f"])
+    assert overlap_module.turn_text(route, batch, "text lead") == "\n\n".join(
+        f"text {message_id}" for message_id in ("a", "b", "m", "lead", "f")
+    )
+    delivered = await overlap_module.delivered_batch(route, lead)
+    assert (_ids(delivered.superseded), _ids(delivered.members)) == (["a", "b", "m"], ["lead", "f"])
+
+
+async def test_what_a_completed_or_a_handed_turn_carried_is_carried_by_no_later_one(conversations_env, monkeypatch):
+    route = _echo_route(OverlapPolicy(deliver="all"))
+    _wire(monkeypatch, FakeManager(route), FakeChannel())
+    lead = _waiting("lead", 7)
+    await _seed_carried(
+        _overtaken("a", 1, DeliveryStatus.SUPERSEDED, "done"),
+        _waiting("done", 2).model_copy(update={"delivery_status": DeliveryStatus.SILENT}),
+        _overtaken("b", 3, DeliveryStatus.SUPERSEDED, "handed"),
+        _overtaken("handed", 4, DeliveryStatus.SUPERSEDED, "lead"),
+        _overtaken("m", 5, DeliveryStatus.MERGED, "handed"),
+        lead,
+    )
+    await _store().mark_turn_handed(
+        "handed", TurnHanding(target=("session", "s-1"), unseen_pending=[], memory_appended=None)
+    )
+
+    batch = await overlap_module.resolve_batch(route, lead)
+
+    assert batch is not None
+    assert batch.superseded == []
+
+
+def test_each_carried_message_s_entry_has_its_own_params():
+    route = _tool_route(OverlapPolicy(deliver="all"), start_expr=".")
+    dropped = _waiting("m1", 1, inbound_params={"ref": "r-1"})
+    lead = _waiting("m2", 2, inbound_params={"ref": "r-2"})
+    batch = overlap_module.Batch(lead=lead, members=[lead], superseded=[dropped])
+
+    payload = turn_payload(
+        route,
+        "text m1\n\ntext m2",
+        _ADDR,
+        _CARRY_THREAD,
+        record=lead,
+        batch=batch,
+        person=None,
+        locales=(),
+        params={"ref": "r-2"},
+        form=None,
+        form_tag=None,
+        attachments=None,
+        location=None,
+        reply_window=NO_REPLY_WINDOW,
+        unseen=NO_UNSEEN,
+    )
+
+    assert [entry["params"] for entry in cast("list[dict[str, Any]]", payload["messages"])] == [{"ref": "r-2"}]
+    assert [entry["params"] for entry in cast("list[dict[str, Any]]", payload["superseded"])] == [{"ref": "r-1"}]
+
+
+# -- a pairing message is a turn of its own -----------------------------------
+
+
+@pytest.mark.parametrize("text", ["/link", "/unlink", "join with LINK-ABCD1234"])
+async def test_a_pairing_message_is_gathered_into_no_turn_and_ends_the_gather_before_it(
+    conversations_env, monkeypatch, text
+):
+    route = _echo_route(OverlapPolicy(deliver="all"))
+    _wire(monkeypatch, FakeManager(route), FakeChannel())
+    lead, pairing = _waiting("lead", 1), _waiting("p", 3, text, multichannel=True)
+    after = _waiting("after", 4)
+    await _seed_carried(lead, _waiting("f", 2), pairing, after)
+
+    first = await overlap_module.resolve_batch(route, lead)
+    own = await overlap_module.resolve_batch(route, pairing)
+    last = await overlap_module.resolve_batch(route, after)
+
+    assert first is not None
+    assert own is not None
+    assert last is not None
+    assert [_ids(batch.members) for batch in (first, own, last)] == [["lead", "f"], ["p"], ["after"]]
+    # The turn reads the door's own text, never the stored, masked one.
+    assert overlap_module.turn_text(route, own, text) == text
+
+
+@pytest.mark.parametrize("deliver", ["one", "all"])
+async def test_a_pairing_message_overtakes_no_turn_and_none_overtakes_it(conversations_env, monkeypatch, deliver):
+    # Three messages on a cancelling route: one running, a pairing message and one more behind it.
+    monkeypatch.setenv("CONVERSATIONS_OVERLAP_CANCEL_POLL_SECONDS", "0.02")
+    caps_module._CAPS_CACHE.clear()
+    route = _echo_route(OverlapPolicy(running="cancel", deliver=deliver))
+    _wire(monkeypatch, FakeManager(route), FakeChannel())
+    agent = BlockingTool()
+    serve_tool(monkeypatch, agent)
+    watched: list[str] = []
+    real_watch = overlap_module.cancel_watch
+
+    @asynccontextmanager
+    async def _recording_watch(route, batch):
+        watched.append(batch.lead.message_id)
+        async with real_watch(route, batch):
+            yield
+
+    monkeypatch.setattr(overlap_module, "cancel_watch", _recording_watch)
+    settings = ConversationsSettings()
+    marker_key = settings.keyspace.overlap_cancel_key(_CARRY_THREAD)
+
+    async def _schedule(record: ConversationRecord, text: str) -> asyncio.Future[ConversationRecord]:
+        caps = caps_module.get_turn_caps()
+        caps.reserve_thread_slot(record.thread_id)
+        await create_record(_store(), record, intake_token="w")
+        return await schedule_module._schedule_turn(
+            caps, route=route, intake=record, text=text, intake_token="w", deliver_on_completion=False
+        )
+
+    running = await _schedule(_waiting("one", 1), "text one")
+    await asyncio.wait_for(agent.entered.wait(), WAIT_TIMEOUT_S)
+    pairing = await _schedule(_waiting("p", 2, "/link", multichannel=True), "/link")
+    marker = await overlap_module._read_cancel_marker(settings, marker_key)
+    assert marker is not None
+    assert marker.message_id == "one"
+    last = await _schedule(_waiting("two", 3), "text two")
+    agent.release.set()
+    records = [await asyncio.wait_for(turn, WAIT_TIMEOUT_S) for turn in (running, pairing, last)]
+    await _settle()
+
+    assert records[1].delivery_status is DeliveryStatus.PENDING_DELIVERY
+    assert records[1].answer == "echo: /link"
+    assert records[2].answer_status == "answered"
+    assert watched == ["one", "two"]
+
+
+@pytest.mark.parametrize("running", ["continue", "cancel"])
+async def test_a_code_sent_behind_a_running_turn_of_a_gathering_route_is_redeemed(
+    conversations_env, monkeypatch, running
+):
+    seed_target_config(conversations_env)
+    minting = pairing_channel_route(route_name="line-b", our_identity="+15550009999")
+    code = await mint_via_link(monkeypatch, conversations_env, minting, address="+15550003333")
+    route = pairing_channel_route(route_name="line").model_copy(
+        update={"overlap": OverlapPolicy(running=running, deliver="all")}
+    )
+    agent = BlockingTool()
+    _wire(monkeypatch, FakeManager(route, minting), FakeChannel())
+    serve_tool(monkeypatch, agent)
+
+    await _accept("one", "P1")
+    await asyncio.wait_for(agent.entered.wait(), WAIT_TIMEOUT_S)
+    redeem_id = await _accept(f"join {code}", "P2")
+    agent.release.set()
+    await _settle()
+
+    redeemed = await _record(redeem_id)
+    assert (redeemed.pairing, redeemed.inbound_text) == (True, "join LINK-********")
+    assert agent.calls == ["one"]  # the code reached no target
+    persons = [
+        await person_store().get_person(ASSISTANT_TARGET, door="channel:twilio", our_identity=identity, address=address)
+        for identity, address in ((_OUR, _ADDR), ("+15550009999", "+15550003333"))
+    ]
+    assert persons[0] is not None
+    assert persons[0] == persons[1]
+
+
 # -- cross-worker: the watcher reads the shared marker ------------------------
 
 
@@ -897,8 +1117,6 @@ async def test_a_marker_a_sibling_worker_set_cancels_the_running_turn(conversati
 async def test_a_channel_overlap_terminal_spawns_no_delivery(conversations_env, monkeypatch, status):
     spawned: list[str] = []
     monkeypatch.setattr("tai42_skeleton.conversations.turn.schedule.spawn_delivery", lambda mid: spawned.append(mid))
-    from tai42_skeleton.conversations.turn import schedule as schedule_module
-
     record = _msg_record("m9", 1.0, "one")
     terminal = ConversationRecord.model_validate(
         record.model_dump() | {"delivery_status": status.value, "answer_status": None, "successor_id": "lead"}

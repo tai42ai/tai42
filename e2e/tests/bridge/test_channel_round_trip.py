@@ -11,15 +11,11 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, post_inbound
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT
 from tai42_e2e.recorded_sends import wait_one_send
 
-from ._bridge_support import (
-    TWILIO_INBOUND_PATH,
-    BridgeHarness,
-    default_twilio_identity,
-    post_inbound,
-)
+from ._bridge_support import BridgeHarness, default_twilio_identity
 
 # FakeTwilio is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL, not in CI.
 pytestmark = [

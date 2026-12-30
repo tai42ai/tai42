@@ -70,6 +70,24 @@ def test_recording_lifecycle_keeps_each_hook_kind_in_order() -> None:
     assert lifecycle.post_swap_hooks == lifecycle.fleet_op_applied_hooks == [_hook]
 
 
+def test_recording_lifecycle_keeps_each_periodic_loops_cancel() -> None:
+    lifecycle = RecordingLifecycle()
+
+    async def cancel() -> None: ...
+
+    lifecycle.register_periodic_loop(cancel)
+    assert lifecycle.periodic_loops == [cancel]
+    assert lifecycle.registrations()["periodic_loops"] == [cancel]
+
+
+def test_recording_lifecycle_counts_the_drain_exemptions_asked_of_it() -> None:
+    lifecycle = RecordingLifecycle()
+    assert lifecycle.drain_exemptions == 0
+    lifecycle.exempt_current_request_from_drain()
+    lifecycle.exempt_current_request_from_drain()
+    assert lifecycle.drain_exemptions == 2
+
+
 @pytest.fixture
 def plugin_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     package = tmp_path / "stand_in_plugin"

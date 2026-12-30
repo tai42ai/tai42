@@ -2,15 +2,16 @@
 
 :func:`validate_attach_path` refuses a path that is not a list of non-empty object keys with
 :class:`~tai42_contract.states.errors.AttachConflictError`. An attach supplies parameter values and
-declarations for one template; its EFFECTIVE parameters
-(:func:`effective_parameters`) are the template's defaults overlaid by the supplied values: the map
-an attach stores and the runtime sees. :func:`validate_attach_values` checks each effective value
-against its parameter's schema, every no-default parameter supplied, and the declarations against
-the template's declarations schema and its optional ``check`` program, a validated template and its
-stored document answering alike, loud with
+declarations for one template; its EFFECTIVE parameters (:func:`effective_parameters`) are the
+template's defaults overlaid by the supplied values: the map a program, a check and a render read,
+filled at each read; an attachment holds the supplied values alone. :func:`validate_attach_values`
+checks each effective value against its parameter's schema, every no-default parameter supplied, and
+the declarations against the template's declarations schema and its optional ``check`` program, a
+validated template and its stored document answering alike, loud with
 :class:`~tai42_contract.states.errors.TemplateValidationError` on the first failure. The ``check``
-is rendered through the renderer the caller gives (:data:`~tai42_kit.states.templates.programs.ProgramRender`)
-and evaluated with the effective parameters bound as ``$parameters``.
+is rendered through the renderer the caller gives
+(:data:`~tai42_kit.states.templates.programs.ProgramRender`) and evaluated, in the view of the jq
+library its caller binds, with the effective parameters bound as ``$parameters``.
 :func:`validate_reconcile_input` checks the close input of a declarations update against the
 template's ``reconcile.input``, its schema and its optional ``check``. Needs the kit's ``jq`` extra
 when a template carries a ``check``.
@@ -53,7 +54,7 @@ def validate_attach_path(path: Any) -> None:
 
 
 def effective_parameters(template: AttachedTemplate, parameters: dict[str, Any] | None) -> dict[str, Any]:
-    """The parameter map an attach stores: ``template``'s defaults overlaid by the supplied ``parameters``."""
+    """``template``'s defaults as they stand, overlaid by ``parameters``, the values an attach supplied."""
     defaults = {name: copy.deepcopy(p.default) for name, p in template.parameters.items() if p.has_default}
     return {**defaults, **dict(parameters or {})}
 

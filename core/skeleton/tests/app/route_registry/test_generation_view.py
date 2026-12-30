@@ -15,7 +15,7 @@ class _Registry:
         self.version = 1
         self.listed: list[int] = []
 
-    def live_routes(self) -> list[str]:
+    def serving_routes(self) -> list[str]:
         self.listed.append(self.version)
         return list(self.routes)
 
@@ -51,8 +51,8 @@ def test_a_record_taken_while_the_value_builds_is_read_by_the_next_read() -> Non
     # The version is read BEFORE the build, so the value can only ever UNDER-claim: a route
     # recorded while it builds leaves the held version behind the registry's.
     class _Racing(_Registry):
-        def live_routes(self) -> list[str]:
-            listed = super().live_routes()
+        def serving_routes(self) -> list[str]:
+            listed = super().serving_routes()
             if len(self.listed) == 1:
                 self.routes.append("/raced")
                 self.version += 1

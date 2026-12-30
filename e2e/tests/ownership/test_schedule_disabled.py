@@ -26,7 +26,6 @@ from ._ownership_support import (
     SCHEDULES,
     as_key,
     fires_beyond,
-    holds_paused,
     schedule_states,
     seed_principal,
     slug,
@@ -80,7 +79,7 @@ async def test_a_disabled_schedule_does_not_fire_whatever_its_pause(
         await act_on_team_thing(root, SCHEDULES.kind_key, name, "enable")
         await _fires_again(stack, name, "enabled schedule")
 
-        if holds_paused(stack):
+        if stack.infra.variants.backend.holds_paused_schedules:
             assert await _paused_by_its_owner(stack, maker, name) == {"status": "paused", "name": name}
             await act_on_team_thing(root, SCHEDULES.kind_key, name, "disable")
             assert await _states_of(stack, maker, name) == (True, False)

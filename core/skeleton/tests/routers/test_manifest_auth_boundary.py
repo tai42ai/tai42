@@ -24,6 +24,7 @@ _ROUTES = [
     Route("/api/mcp-status/{title}/reload", router.reload_mcp, methods=["POST"]),
     Route("/api/mcp-status/{title}/advertised-tools", router.list_mcp_advertised_tools, methods=["GET"]),
     Route("/api/mcp-config/entries/{title}/tool-filter", router.set_mcp_tool_filter, methods=["PUT"]),
+    Route("/api/mcp-config/entries/{title}/settings", router.set_mcp_server_settings, methods=["PUT"]),
 ]
 _STANCES = {
     r"/api/manifest": AUTHED,
@@ -35,6 +36,7 @@ _STANCES = {
     r"/api/mcp-status/[^/]+/reload": AUTHED,
     r"/api/mcp-status/[^/]+/advertised-tools": AUTHED,
     r"/api/mcp-config/entries/[^/]+/tool-filter": AUTHED,
+    r"/api/mcp-config/entries/[^/]+/settings": AUTHED,
 }
 
 
@@ -81,3 +83,8 @@ def test_list_mcp_advertised_tools_rejected_without_auth(monkeypatch):
 def test_set_mcp_tool_filter_rejected_without_auth(monkeypatch):
     client = boundary_client(monkeypatch, _ROUTES, _STANCES)
     assert client.put("/api/mcp-config/entries/some_title/tool-filter", json={}).status_code in (401, 403)
+
+
+def test_set_mcp_server_settings_rejected_without_auth(monkeypatch):
+    client = boundary_client(monkeypatch, _ROUTES, _STANCES)
+    assert client.put("/api/mcp-config/entries/some_title/settings", json={}).status_code in (401, 403)

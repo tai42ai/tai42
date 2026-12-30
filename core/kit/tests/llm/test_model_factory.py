@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, SecretStr
 
 from tai42_kit.llm import classifier, embedding, models
 from tai42_kit.llm._secret_kwargs import KwargsCacheKey, unwrap_secret_kwargs
+from tai42_kit.llm.call_settings import settings_for_call
 from tai42_kit.llm.classifier import (
     ChoiceAnswer,
     ChoiceQuestion,
@@ -30,6 +31,7 @@ from tai42_kit.llm.classifier import (
     ScoreQuestion,
 )
 from tai42_kit.llm.replay import ModelCallNotRecordedError, ReplayChatModelMixin, ReplayEmbeddingsMixin
+from tai42_kit.llm.settings import ClassifierSettings, EmbeddingSettings, LLMSettings
 
 from ._model_replay import files, read_json, set_replay
 
@@ -336,6 +338,95 @@ def test_build_llm_openai_in_a_replay_mode_answers_from_recordings(monkeypatch, 
 def test_build_llm_unsupported_provider_raises():
     with pytest.raises(ValueError, match="Unsupported chat model provider"):
         models._build_llm("nope")
+
+
+_HELD_KEY = "held-key-0123456789"
+_GIVEN = "given-value"
+
+
+def _chat_refusal(provider: str, given: dict[str, Any]) -> str:
+    """The refusal of ``given`` over a deployment of ``provider`` whose key is set, which shows no value of either."""
+    deployment = LLMSettings(model="held-model", api_key=SecretStr(_HELD_KEY))
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("LLM_PROVIDER_LLM", provider)
+        with pytest.raises(ValueError) as raised:  # noqa: PT011 - each caller asserts the text
+            models.get_llm(provider, **settings_for_call(provider, deployment, given))
+    refusal = str(raised.value)
+    assert type(raised.value) is ValueError
+    assert not [shown for shown in (_HELD_KEY[:8], _HELD_KEY[-8:], _GIVEN, "held-model") if shown in refusal]
+    return refusal
+
+
+@pytest.mark.parametrize(
+    ("provider", "given", "refusal"),
+    [
+        ("google", {"temperature": 99.0}, "google: temperature: its value is refused"),
+        ("google", {"top_p": 99.0}, "google: top_p: its value is refused"),
+        (
+            "openai",
+            {"temperature": _GIVEN},
+            "openai: temperature: Input should be a valid number, unable to parse string as a number",
+        ),
+        (
+            "anthropic",
+            {"base_url": [_GIVEN]},
+            "anthropic: base_url: Input should be a valid string",
+        ),
+        (
+            "ollama",
+            {"max_tokens": _GIVEN},
+            "ollama: max_tokens: Input should be a valid integer, unable to parse string as an integer",
+        ),
+        ("huggingface", {"api_key": [_GIVEN]}, "huggingface: api_key: Input should be a valid string"),
+        (
+            "openai",
+            {"openai_proxy": _GIVEN},
+            "openai: the value of one of these settings is refused: api_key, model, openai_proxy",
+        ),
+    ],
+)
+def test_a_setting_the_library_refuses_is_named_and_no_value_is_shown(provider, given, refusal):
+    assert _chat_refusal(provider, given) == refusal
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "mistral", "openai", "google", "xai", "ollama", "huggingface"])
+@pytest.mark.parametrize("misshapen", [[_GIVEN], [1], _GIVEN, 1, True])
+def test_model_kwargs_that_are_no_object_are_refused_by_name(provider, misshapen):
+    refusal = _chat_refusal(provider, {"model_kwargs": misshapen})
+    assert refusal == f"{provider}: model_kwargs: must be an object of settings by their names"
+
+
+@pytest.mark.parametrize(
+    ("provider", "given", "refusal"),
+    [
+        ("openai", {"model": [_GIVEN]}, "openai: model: its value is refused"),
+        (
+            "huggingface",
+            {"model": [_GIVEN]},
+            "huggingface: the value of one of these settings is refused: api_key, model",
+        ),
+        ("google", {"media_resolution": [_GIVEN]}, "google: media_resolution: its value is refused"),
+        ("ollama", {"client_kwargs": [_GIVEN]}, "ollama: client_kwargs: its value is refused"),
+        ("ollama", {"base_url": [_GIVEN]}, "ollama: base_url: its value is refused"),
+        ("openai", {"http_client": 1}, "openai: http_client: its value is refused"),
+        (
+            "openai",
+            {"base_url": "http://host:port"},
+            "openai: the value of one of these settings is refused: api_key, base_url, model",
+        ),
+    ],
+)
+def test_a_value_the_library_fails_on_is_refused_by_name(provider, given, refusal):
+    assert _chat_refusal(provider, given) == refusal
+
+
+@pytest.mark.parametrize(
+    ("provider", "deployment"),
+    [("openai", LLMSettings()), ("openai", EmbeddingSettings()), ("typesafe", ClassifierSettings())],
+)
+def test_settings_that_name_the_provider_are_refused(provider, deployment):
+    with pytest.raises(ValueError, match=f"^{provider}: provider: is not a setting of the model; "):
+        settings_for_call(provider, deployment, {"provider": "google"})
 
 
 def test_system_prompt_cache_mark_marks_only_a_marking_provider():

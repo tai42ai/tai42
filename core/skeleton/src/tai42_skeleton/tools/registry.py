@@ -21,7 +21,15 @@ class ToolRegistry(BaseRegistry):
         self._requested_tools: set[str] = set(requested_tools)
         self._tools: dict[str, list[list[ExtensionElement]]] = defaultdict(list)
         self._extend_tools: dict[str, str] = {}
+        # The combos attached to a name by configuration; they outlive the tool bound under it.
+        self._attached: dict[str, list[list[ExtensionElement]]] = {}
         self._register_tools(tool_extensions)
+        for base, combos in tool_extensions.items():
+            self.attach(base, combos)
+
+    def attach(self, name: str, combos: Sequence[Sequence[ExtensionElement]]) -> None:
+        """Attach ``combos`` to ``name``, in place of those attached: what a bind of ``name`` extends it with."""
+        self._attached[name] = [list(combo) for combo in combos]
 
     def register_extend_tool(self, tool_name, extend_tool_name):
         """Record that ``extend_tool_name`` was produced from base ``tool_name``."""
@@ -61,7 +69,8 @@ class ToolRegistry(BaseRegistry):
     def unregister_tool_base(self, tool_name: str) -> list[str]:
         """Tear a base tool down, returning the removed branch names.
 
-        Drops its combos, its extension BRANCH tools, and its selection entry.
+        Drops the combos it was registered with, its extension BRANCH tools, and its selection
+        entry; the combos attached to its name stay for its next bind.
         ``_extend_tools`` always holds a base SELF-ENTRY ``tool_name ->
         tool_name`` (every bound tool records itself, including the base where
         ``curr_name == orig_name``) which is load-bearing for ``missing_tools``.
@@ -99,10 +108,10 @@ class ToolRegistry(BaseRegistry):
         return self.base_of(name) != name
 
     def tool_extensions_iterator(self, tool_name: str) -> Iterator[list[ExtensionElement]]:
-        """Iterate the extension combos registered for ``tool_name`` (empty for an unknown name)."""
+        """Iterate the combos ``tool_name`` was registered with, else those attached to it; none for an unknown name."""
         # ``.get`` — reading an unknown name must not plant an empty defaultdict
         # entry that later shows up in ``missing_tools``.
-        yield from self._tools.get(tool_name, [])
+        yield from self._tools.get(tool_name, self._attached.get(tool_name, []))
 
     def _register_tools(self, tool_extensions: dict[str, list[list[ExtensionElement]]]) -> None:
         # Selection request -> a bare ``[]`` present-check combo per name.

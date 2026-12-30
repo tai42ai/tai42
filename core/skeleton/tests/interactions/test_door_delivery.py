@@ -18,6 +18,8 @@ from tai42_contract.interactions import (
     RunDoor,
     RunEnd,
     RunFailed,
+    RunFollowUp,
+    SuspendedInteraction,
     current_deferred_binding,
     deferred_binding_scope,
 )
@@ -33,6 +35,7 @@ from tai42_skeleton.interactions.waiter_frame import waiter_frame
 from tai42_skeleton.runs.chokepoint import resume_origin
 from tai42_skeleton.states.context import current_state_context, state_context
 
+from .._fakes.settled_attaches import settled
 from .._interactions_store import configure_interactions_store
 from ._continuation_support import bind_identity_without_authentication, make_wired, seed_due
 from ._neutral_driver import neutral_driver, park_seams
@@ -101,7 +104,7 @@ async def _end_at(end: Any, door: RunDoor | None) -> None:
 @pytest.fixture
 def driving() -> Iterator[None]:
     """The platform's drive of another run's question ``iid-1``."""
-    theirs = DeferredBinding(binding=_BINDING, run_input={}, door_id="firing", run_delivery_id="rd-firing")
+    theirs = DeferredBinding(attaches=settled(_BINDING), run_input={}, door_id="firing", run_delivery_id="rd-firing")
     with (
         resume_origin("iid-1"),
         run_delivery(RunDelivery("rd-firing", DeliveryAddress(tool="firing_address", context=None))),
@@ -113,7 +116,7 @@ def driving() -> Iterator[None]:
 
 def _door(name: str = "waiting", *, address: bool = True, bound_as: str | None = None, about: Any = _ABOUT) -> RunDoor:
     """The door ``name``: its run ``rd-<name>``, its address where it has one, and the binding of run ``bound_as``."""
-    binding = DeferredBinding(binding=_BINDING, run_input={}, door_id=name, run_delivery_id=bound_as or "")
+    binding = DeferredBinding(attaches=settled(_BINDING), run_input={}, door_id=name, run_delivery_id=bound_as or "")
     return RunDoor(
         run_delivery_id=f"rd-{name}",
         delivery=DeliveryAddress(tool=f"{name}_address", context=None) if address else None,
@@ -122,6 +125,8 @@ def _door(name: str = "waiting", *, address: bool = True, bound_as: str | None =
         fingerprint="fp-w",
         state_context=StateContext(door="api:tools", candidates=about, thread=None, actor="alice"),
         caller_ask_landing=None,
+        record_frames=(),
+        follow_up=None,
     )
 
 
@@ -154,6 +159,25 @@ async def test_an_end_that_names_its_run_goes_out_under_that_run_with_no_binding
     ]
     assert tools.fires[1]["reply"] == "It failed."
     assert updated == []
+
+
+@pytest.mark.usefixtures("driving", "wired")
+async def test_what_follows_the_doors_run_starts_once_its_good_end_is_sent_and_after_no_other(tools: _Tools) -> None:
+    follow_up = RunFollowUp(tool="next_tool", context={"to": "there"}, run_delivery_id="rd-waiting")
+    door = _door().model_copy(update={"follow_up": follow_up})
+
+    await _end_at(RunFailed(outcome={"why": "no"}), door)
+    await _end_at(RunEnd(run_delivery_id="rd-named", result="another's"), door)
+    await _end_at(SuspendedInteraction(interaction_id="asks", interaction_ids=["asks"]), door)
+    assert [fire for fire in tools.fires if fire["tool"] == "next_tool"] == []
+
+    await _end_at("done", door)
+    assert tools.fires[-1] == {
+        "tool": "next_tool",
+        "to": "there",
+        "result": "done",
+        "completion_id": run_completion_id("rd-waiting"),
+    }
 
 
 @pytest.mark.usefixtures("driving", "wired")

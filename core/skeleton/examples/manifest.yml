@@ -2,8 +2,9 @@
 #
 # Start the server with `tai serve --manifest-path <this file>` (or set
 # TAI_MANIFEST_PATH in the env as the flag's default). Every section is optional —
-# an empty manifest ({}) boots a bare MCP server with no tools. For a minimal
-# runnable app, see hello/ next to this file.
+# an empty manifest ({}) serves the platform's own operation tools and none of
+# yours; `api_tools: {enabled: false}` serves none. For a minimal runnable app, see
+# hello/ next to this file.
 #
 # The `*_module(s)` entries are Python import paths; importing them runs their
 # `@tai42_app.*` registration decorators (tools, agents, storage, monitoring, ...).
@@ -19,8 +20,7 @@ lifecycle_modules:          # modules with on_startup / on_reload handlers
   # mechanism the shared_secret webhook verifier below uses). The skeleton ships NO
   # concrete identity provider, so a deployment with access control enabled MUST
   # name one here; removing or replacing this line SWAPS the authn backend (e.g. for
-  # an OIDC/SAML provider plugin). This is also the module the metrics entrypoint
-  # imports so `/metrics` token verification can resolve the provider.
+  # an OIDC/SAML provider plugin).
   - tai42_identity_redis.redis_api_key_provider
   # The builtin `shared_secret` webhook verifier registers via a lifecycle module
   # (import-only); opt it in to lock a `universal_webhook` topic with a header
@@ -42,8 +42,9 @@ default_routers: all
 # once (no double-mount). Leave empty for a stock deployment.
 routers_modules: []
 middlewares_modules: []     # modules adding your own middlewares
-  # The app-level rate limiter is registered automatically — always on, so a public
-  # route never ships without flood control. Its coverage is DERIVED from the route
+  # The app-level rate limiter is registered automatically, and limits once
+  # TAI_RATE_LIMIT_REDIS_URL or TAI_DEFAULT_REDIS_URL is set; without either it is
+  # off and the boot warns. Its coverage is DERIVED from the route
   # registry: every route registered `authed=False` is throttled, a plugin's new
   # public route included, with no list to keep in step. Tune or turn off a route
   # family's budget via TAI_RATE_LIMIT_* env (every family enabled by default).
@@ -80,11 +81,13 @@ extensions_modules: []      # modules registering tool extensions
 #     module: tai42_skeleton.tools.builtin.get_pairing_code  # get_pairing_code (mint a channel pair code)
 #   - title: conversation-language
 #     module: tai42_skeleton.tools.builtin.conversation_language  # state_conversation_language (a run states its conversation's language)
+#   - title: working-signal
+#     module: tai42_skeleton.tools.builtin.working_signal  # signal_working (a run shows or stops its conversation's typing indicator)
 #   - title: conversation-doors
 #     module: tai42_skeleton.tools.builtin.doors  # send_conversation_message / send_conversation_event (self-call a route under the run's identity)
 #
-# Management tools (run_tool, reload_config, update_manifest, list_hooks,
-# the mcp/template/resource families, notify_user, ...) are not builtin
+# Management tools (reload_config, update_manifest, list_hooks, the
+# mcp/template/resource families, notify_user, ...) are not builtin
 # modules. Those capabilities live in the operations layer and PROJECT onto the
 # MCP tool surface directly from the operations registry — configure them with
 # the `api_tools` block, not a `tools[].module` entry:
@@ -121,7 +124,8 @@ mcp:
       args: [some-mcp-server]
       env: {}
 
-# --- Curated end-user built-in tools (optional) -----------------------------
-# Names of built-in tools offered to end users; empty = none. MCP tools always
-# pass through regardless of this list.
+# --- A list of tool names (optional) ----------------------------------------
+# Kept and shown as it is written; it keeps no tool from anyone. Which of the
+# platform's operations are tools is decided by `api_tools`, and which tools of a
+# module or an MCP server by its entry's `include` and `exclude`.
 user_tools: []

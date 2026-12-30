@@ -18,7 +18,13 @@ import pytest
 from pydantic import SecretStr
 
 from tai42_kit.llm import call_settings, classifier, embedding, models
-from tai42_kit.llm.call_settings import NO_KEY, DeploymentSettings, settings_for_call, settings_for_call_async
+from tai42_kit.llm.call_settings import (
+    NO_KEY,
+    OWN_CHANNEL,
+    DeploymentSettings,
+    settings_for_call,
+    settings_for_call_async,
+)
 from tai42_kit.llm.classifier import ClassifyRequest, ClassifyResponse, NoulAnswer, NoulQuestion
 from tai42_kit.llm.settings import ClassifierSettings, EmbeddingSettings, LLMSettings
 
@@ -808,9 +814,9 @@ async def test_a_provider_switch_while_the_merge_waits_for_its_thread_gives_the_
 def test_a_call_to_its_own_address_carries_no_extra_parameter_of_the_deployment() -> None:
     deployment = EmbeddingSettings(model="m", model_kwargs={"user": "u-1"})
     given = {"base_url": _CALLER_ADDRESS, "api_key": _CALLER_KEY}
-    assert settings_for_call("openai", deployment, given) == {"model": "m", **given}
+    assert settings_for_call("openai", deployment, given) == {"model": "m", **given, OWN_CHANNEL: True}
     own = {**given, "model_kwargs": {"user": "u-2"}}
-    assert settings_for_call("openai", deployment, own) == {"model": "m", **own}
+    assert settings_for_call("openai", deployment, own) == {"model": "m", **own, OWN_CHANNEL: True}
 
 
 # -- an Ollama key given for one of its two clients -------------------------------------------------------

@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from tai42_kit.backend import PrivateLoop
+from tai42_kit.clients import connection_scope
 from tai42_kit.llm import checkpoint_registry, classifier, embedding, models
 from tai42_kit.loop_bound import release_loop_bound_resources
 
@@ -35,6 +36,7 @@ class _Client:
     """Stands in for a built client; an ``object()`` takes no weak reference."""
 
 
+@pytest.mark.parametrize("scope", [None, "a"])
 @pytest.mark.parametrize(
     ("module", "builder", "get"),
     [
@@ -44,12 +46,13 @@ class _Client:
     ],
 )
 def test_a_closed_loops_clients_are_let_go(
-    monkeypatch: pytest.MonkeyPatch, module: Any, builder: str, get: Callable[..., Any]
+    monkeypatch: pytest.MonkeyPatch, module: Any, builder: str, get: Callable[..., Any], scope: str | None
 ) -> None:
     monkeypatch.setattr(module, builder, lambda provider, **kw: _Client())
 
     async def built() -> weakref.ref[_Client]:
-        return weakref.ref(await get("p", model="m"))
+        connection_scope.set(scope)
+        return weakref.ref(await get("typesafe" if module is classifier else "openai", model="m"))
 
     loop = PrivateLoop()
     client = loop.run(built())

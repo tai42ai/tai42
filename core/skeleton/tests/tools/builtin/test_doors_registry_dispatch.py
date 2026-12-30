@@ -17,6 +17,7 @@ import pytest
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.conversations.turn.errors import UnauthenticatedApiCallerError
+from tai42_skeleton.interactions.run_completion import run_completion_id
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
@@ -66,19 +67,22 @@ def test_message_door_validates_a_well_shaped_call_and_refuses_a_mis_shaped_one(
     _run(run())
 
 
-def test_message_door_admits_a_uuid4_reply_to_message_id_and_refuses_any_other() -> None:
+def test_message_door_admits_any_delivered_message_id_and_refuses_a_blank_one() -> None:
     async def run() -> None:
         async with app.app_context(Manifest.model_validate(_DOORS_MANIFEST)):
             base = {"route_name": "chat", "external_user_id": "u-7", "text": "hi"}
-            # A version-4 UUID string passes validation and reaches the door's refusal of the
-            # unauthenticated run.
-            with pytest.raises(UnauthenticatedApiCallerError):
-                await app.tools.run_tool(
-                    "send_conversation_message",
-                    {**base, "reply_to_message_id": "3f2b8c1e-5a4d-4e6f-9b7a-1c2d3e4f5a6b"},
-                )
-            # A malformed id and a UUID of another version are refused by the validator itself.
-            for refused in ("not-a-uuid", "3f2b8c1e-5a4d-1e6f-9b7a-1c2d3e4f5a6b"):
+            # The id of a turn's answer or an operator's message, a session's reply, the line a session
+            # owes and a paused run's late answer each reach the door's refusal of the unauthenticated run.
+            for delivered in (
+                "3f2b8c1e-5a4d-4e6f-9b7a-1c2d3e4f5a6b",
+                "session-s-1-4",
+                "session-s-1-input-i-2",
+                run_completion_id("run-1"),
+            ):
+                with pytest.raises(UnauthenticatedApiCallerError):
+                    await app.tools.run_tool("send_conversation_message", {**base, "reply_to_message_id": delivered})
+            # A blank id and one that is no text are refused by the validator itself.
+            for refused in ("", " ", 7):
                 with pytest.raises(ToolArgumentsRefusedError):
                     await app.tools.run_tool("send_conversation_message", {**base, "reply_to_message_id": refused})
 

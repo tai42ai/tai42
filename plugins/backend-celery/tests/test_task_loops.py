@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import inspect
+import logging
 import threading
 from collections.abc import Callable
 from typing import Any, cast
@@ -17,6 +18,8 @@ import pytest
 from tai42_kit.backend import private_loop
 from tai42_kit.backend.private_loop import Task
 from tai42_kit.backend.testing import sleep_then
+from tai42_kit.clients import PooledClient, advance_client_epoch
+from tai42_kit.loop_bound import release_loop_bound_resources
 
 from tai42_backend_celery.core.task_loops import PrivateLoops
 
@@ -262,3 +265,138 @@ def _current_loop() -> asyncio.AbstractEventLoop | None:
         return asyncio.get_event_loop_policy().get_event_loop()
     except RuntimeError:
         return None
+
+
+_LOGGER = "tai42_backend_celery.core.task_loops"
+
+
+class _Connections:
+    """A pooled client whose connections are the names it was leased for, and the ones closed since."""
+
+    def __init__(self, *, close_fails: bool = False) -> None:
+        self.closed: list[str] = []
+        self.closing_may_end = threading.Event()
+        self.closing_may_end.set()
+        connections = self
+
+        class _Client(PooledClient[str]):
+            async def _create(self, **kwargs: Any) -> str:
+                return kwargs["url"]
+
+            async def _close(self, client: str) -> None:
+                await asyncio.to_thread(connections.closing_may_end.wait, 5)
+                connections.closed.append(client)
+                if close_fails:
+                    raise RuntimeError("connection close failed")
+
+        self._client = _Client()
+
+    async def use(self, name: str) -> asyncio.AbstractEventLoop:
+        """Use the connection ``name`` as a job does; return the job's loop."""
+        async with self._client.current(url=name):
+            return asyncio.get_running_loop()
+
+    async def use_through_a_reload(self, name: str) -> asyncio.AbstractEventLoop:
+        """Use the connection ``name``, then see the configuration reloaded before the job ends."""
+        loop = await self.use(name)
+        advance_client_epoch()
+        assert self.closed == []
+        return loop
+
+
+@pytest.fixture
+def real_release(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The loops release the kit's resources for real as they close."""
+    monkeypatch.setattr(private_loop, "release_loop_bound_resources", release_loop_bound_resources)
+
+
+async def _reload() -> None:
+    """Retire the client epoch as a reload does: on the thread of a running loop."""
+    advance_client_epoch()
+
+
+@pytest.mark.usefixtures("stub_app", "real_release")
+def test_a_job_s_loop_closes_the_retired_connections_as_the_job_gives_it_back_and_serves_the_next() -> None:
+    connections = _Connections()
+    loops = PrivateLoops()
+
+    ran_on = loops.run(connections.use_through_a_reload("old"))
+
+    assert connections.closed == ["old"]
+    assert loops.run(connections.use("new")) is ran_on
+    assert connections.closed == ["old"]
+    loops.close()
+    assert connections.closed == ["old", "new"]
+
+
+@pytest.mark.usefixtures("stub_app", "real_release")
+def test_a_reload_closes_a_free_loop_with_its_connections_and_the_next_job_makes_its_own() -> None:
+    connections = _Connections()
+    loops = PrivateLoops()
+    free = loops.run(connections.use("old"))
+    connections.closing_may_end.clear()
+
+    asyncio.run(_reload())
+
+    assert loops.count == 0
+    assert loops.run(connections.use("new")) is not free
+    connections.closing_may_end.set()
+    loops.close()
+    assert free.is_closed()
+    assert sorted(connections.closed) == ["new", "old"]
+
+
+@pytest.mark.usefixtures("stub_app", "real_release")
+def test_a_failed_close_of_retired_connections_is_logged_and_the_job_keeps_its_result(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    connections = _Connections(close_fails=True)
+    loops = PrivateLoops()
+
+    with caplog.at_level(logging.ERROR, logger=_LOGGER):
+        ran_on = loops.run(connections.use_through_a_reload("old"))
+
+    assert [record.getMessage() for record in caplog.records if record.name == _LOGGER] == [
+        "closing what a retired configuration left on a job's event loop failed"
+    ]
+    assert loops.run(_running_loop()) is ran_on
+    loops.close()
+
+
+@pytest.mark.usefixtures("stub_app", "real_release")
+def test_a_failed_close_of_a_free_loop_at_a_reload_is_logged_and_the_loop_closes(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    connections = _Connections(close_fails=True)
+    loops = PrivateLoops()
+    free = loops.run(connections.use("old"))
+
+    with caplog.at_level(logging.ERROR, logger=_LOGGER):
+        asyncio.run(_reload())
+        loops.close()
+
+    assert [record.getMessage() for record in caplog.records if record.name == _LOGGER] == [
+        "closing a free job loop after a configuration reload failed"
+    ]
+    assert free.is_closed()
+
+
+@pytest.mark.usefixtures("stub_app", "real_release")
+def test_a_free_loop_no_thread_could_close_at_a_reload_closes_the_retired_connections_after_its_next_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connections = _Connections()
+    loops = PrivateLoops()
+    free = loops.run(connections.use("old"))
+
+    def _no_thread(self: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(threading.Thread, "start", _no_thread)
+        asyncio.run(_reload())
+
+    assert connections.closed == []
+    assert loops.run(_running_loop()) is free
+    assert connections.closed == ["old"]
+    loops.close()

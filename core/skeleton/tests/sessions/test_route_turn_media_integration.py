@@ -34,8 +34,9 @@ from tai42_skeleton.sessions.input_binding import InputBinding
 from tai42_skeleton.sessions.input_shaping import ShapedInput
 from tai42_skeleton.sessions.inputs import input_of_turn
 from tai42_skeleton.sessions.route_turn import RouteTurnOpening
-from tai42_skeleton.settings.media_ingest import media_ingest_settings
+from tai42_skeleton.settings.media_ingest import media_retention_settings
 
+from .._fakes.settled_attaches import settled
 from .conftest import (
     SESSIONS_DOOR,
     SentReplies,
@@ -52,7 +53,7 @@ _NOTE = "note"
 _PRINCIPAL = DEPLOYMENT_IDENTITY.principal or "deployment"
 # A binding holding no update: the route shaped the input, so the input record keeps what it shaped.
 _SHAPING = InputBinding(
-    state_binding=StateBinding(states=[StateAttach(state="status")]),
+    attaches=settled(StateBinding(states=[StateAttach(state="status")])),
     state_context=StateContext(
         door="channel:line",
         candidates=SubjectCandidates(target_kind="session", target_name="s-1"),
@@ -206,7 +207,7 @@ async def test_a_media_a_neutral_record_holds_is_handed_again_on_another_thread_
     monkeypatch.setenv("MEDIA_INGEST_PENDING_TTL_SECONDS", "1")
     reset_all_settings()
     media_id = await _noted_file(media_store, notes, settled=True)
-    pending_life_ends = time.time() + media_ingest_settings().pending_ttl_seconds
+    pending_life_ends = time.time() + media_retention_settings().pending_ttl_seconds
     _program_adds(world, media_id)
 
     first = await _turn_on(world, replies)

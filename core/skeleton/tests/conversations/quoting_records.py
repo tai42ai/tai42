@@ -10,7 +10,8 @@ from typing import Any
 
 from tai42_contract.conversations import ReplyTo, ReplyToStatus
 
-from tai42_skeleton.conversations.models import AskReply, AskSend, ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.send_models import AskReply, AskSend
 
 QUOTED_TEXT = "the words a reply quoted"
 

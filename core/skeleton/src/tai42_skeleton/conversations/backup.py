@@ -31,7 +31,7 @@ from tai42_skeleton.conversations.managers.base_conversations_manager import (
     BaseConversationsManager,
     DoorFlipRefusedError,
 )
-from tai42_skeleton.conversations.route_writes import RouteBindRefusedError, restore_route
+from tai42_skeleton.conversations.route_writes import RouteAccountTakenError, RouteBindRefusedError, restore_route
 from tai42_skeleton.tools.binding_save import is_binding_refusal
 
 logger = logging.getLogger(__name__)
@@ -89,8 +89,8 @@ async def _authorize_row(route: ConversationRoute, scan: RunsAsScan, report: Bac
     try:
         # The write rule, then a usable, token-free-evaluable key under the row's bound
         # fingerprint, which a key reminted since the backup no longer carries. Not asserted:
-        # that the key is the owner's (a transferred route keeps its former owner's key, which
-        # its fire's bind refuses) and the pass-role half (this route is admin-only fenced).
+        # that the key is the owner's (its fire's bind asks that) and the pass-role half (this route is
+        # admin-only fenced).
         await scan.assert_usable("route", route.runs_as, bound_fingerprint=route.runs_as_fingerprint)
     except (RunsAsWriteError, IdentityAuthorityError, TokenFreeConditionError) as exc:
         # A property of the ROW, so it is rejected per row. Other types (a corrupt stored
@@ -109,8 +109,8 @@ async def _write_row(
 ) -> None:
     """Write ``route`` through the route write service, recording it or its per-row refusal.
 
-    The write runs the route's save rules (the bind check, the expressions, the canonical
-    ``(channel, our_identity)`` claim) and mints a fresh callback secret (shown once); export
+    The write runs the route's save rules (the connection it names, the bind check, the expressions,
+    the canonical ``(channel, our_identity)`` claim) and mints a fresh callback secret (shown once); export
     carried no secret. A refusal of the route itself is a per-row rejection in the report; any
     other failure (a store or transport fault) propagates as the section's failure.
     created/updated follows the pre-restore snapshot, not the store's return.
@@ -121,7 +121,7 @@ async def _write_row(
         report.errors.append(f"route {route.route_name!r}: {'; '.join(exc.lines)}")
         report.skipped += 1
         return
-    except (ValueError, DoorFlipRefusedError) as exc:
+    except (ValueError, RouteAccountTakenError, DoorFlipRefusedError) as exc:
         report.errors.append(f"route {route.route_name!r}: {exc}")
         report.skipped += 1
         return
@@ -150,7 +150,8 @@ async def import_conversation_routes(
     ``runs_as`` put to the write rule and its key asserted usable and token-free-evaluable
     against the LIVE policy store
     (pass-role skipped — the restore door is admin-fenced), then written through the route
-    write service the create door uses (the bind check, the expressions, the canonical
+    write service the create door uses (the connection a channel route names, its identity taken from it
+    anew, the bind check, the expressions, the canonical
     ``(channel, our_identity)`` claim, the store's door-flip refusal). A row failing any of these
     is a per-row rejection in the report, never an aborted restore of the rest; a store or
     transport failure fails the section, which keeps the report of the rows before it. The target's

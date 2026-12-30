@@ -48,6 +48,7 @@ from tai42_cli.commands import (
     checkpoints,
     config,
     connections,
+    connectors,
     conversations,
     doors,
     extensions,
@@ -83,6 +84,7 @@ from tai42_cli.commands import (
     tool_meta,
     tools,
     traces,
+    variables,
 )
 from tai42_cli.context import AppContext
 from tai42_cli.render import write_text
@@ -287,6 +289,7 @@ _REMOTE_GROUPS: list[tuple[typer.Typer, str]] = [
     (model.app, "model"),
     (extensions.app, "extensions"),
     (connections.app, "connections"),
+    (connectors.app, "connectors"),
     (conversations.app, "conversations"),
     (hooks.app, "hooks"),
     (channels.app, "channels"),
@@ -295,6 +298,7 @@ _REMOTE_GROUPS: list[tuple[typer.Typer, str]] = [
     (notifications.app, "notifications"),
     (storage.app, "storage"),
     (sandbox.app, "sandbox"),
+    (variables.app, "variables"),
     (resources.app, "resources"),
     (fleet.app, "fleet"),
     (manifest.app, "manifest"),

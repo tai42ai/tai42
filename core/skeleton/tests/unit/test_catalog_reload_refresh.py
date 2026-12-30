@@ -36,7 +36,7 @@ class _Mixin(TaiMCPLifecycleMixin):
             kwargs={"name": "reload-under-test"},
         )
 
-    def _mcp_tools(self, config, tools, preset_names):  # abstract in the mixin
+    def _mcp_tools(self, config, tools):  # abstract in the mixin
         pass
 
     async def start(self, manifest):
@@ -135,8 +135,7 @@ async def test_reload_registries_audits_dropped_plugin_routes(monkeypatch: pytes
 
 
 def test_reload_result_omits_skipped_tools_when_all_bind(monkeypatch: pytest.MonkeyPatch) -> None:
-    # When every advertised tool binds, the reload result carries NO ``skipped_tools``
-    # key — mirroring the omit-when-empty shape of ``preset_conflicts``.
+    # When every advertised tool binds, the reload result carries NO ``skipped_tools`` key.
     import asyncio
     from unittest.mock import AsyncMock
 
@@ -164,7 +163,7 @@ def test_reload_result_omits_skipped_tools_when_all_bind(monkeypatch: pytest.Mon
             result = await reload_gate.run(lambda: app.admin.reload_mcp("svc"), reimports=False)
 
             assert result["status"] == "ok"
-            assert "svc_good" in result["tools"]
+            assert "svc__good" in result["tools"]
             assert "skipped_tools" not in result
 
     asyncio.run(run())

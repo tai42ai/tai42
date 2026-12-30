@@ -28,7 +28,7 @@ from tai42_contract.manifest import ExtensionElement, normalize_extension_combo
 from tai42_cli.client import ApiClient
 from tai42_cli.commands._route_columns import ROUTE_TABLE_SHAPES
 from tai42_cli.context import AppContext
-from tai42_cli.render import one_line, print_json, print_records, print_result, write_text
+from tai42_cli.render import one_line, print_json, print_records, print_result, strip_control, write_exact, write_text
 
 # The set of ``(method, path)`` routes every imported remote command declares it
 # invokes. The parity gate reads this after importing the command modules and
@@ -300,12 +300,12 @@ def unreadable_path(path: str | Path, exc: OSError, *, param_hint: str) -> typer
 
 
 def read_text_file(path: str | Path, *, param_hint: str) -> str:
-    """The whole text of the file at ``path``, decoded as UTF-8.
+    """The whole text of the file at ``path``, decoded as UTF-8, its line breaks as they are.
 
     A missing, unreadable or non-UTF-8 file raises a usage error naming the option.
     """
     try:
-        return Path(path).read_text(encoding="utf-8")
+        return Path(path).read_text(encoding="utf-8", newline="")
     except OSError as exc:
         raise unreadable_path(path, exc, param_hint=param_hint) from exc
     except UnicodeDecodeError as exc:
@@ -384,6 +384,22 @@ def refuse_value_with_its_clear(option: str, *, given: bool, cleared: bool) -> N
     """Refuse ``option`` given together with its ``--clear-*`` twin: setting and removing a field at once."""
     if given and cleared:
         raise typer.BadParameter(f"pass either {option} or --clear-{option.removeprefix('--')}, not both")
+
+
+def unset_options(
+    body: Mapping[str, Any], names: Iterable[str], options: Mapping[str, tuple[str, Any]]
+) -> dict[str, Any]:
+    """The body keys the ``--unset`` ``names`` clear, each as sent; an option given beside its own unset is refused.
+
+    ``options`` maps each name to its body key and the value that clears it.
+    """
+    cleared: dict[str, Any] = {}
+    for name in names:
+        key, empty = options[name]
+        if key in body:
+            raise typer.BadParameter(f"pass either --{name} or --unset {name}, not both")
+        cleared[key] = empty
+    return cleared
 
 
 def load_text_arg(
@@ -575,8 +591,13 @@ def print_download(
     """
     with ctx_obj.client() as client:
         body = client.request_raw(method, path, json=json_body, params=params).content
-    typer.echo(body, nl=False)  # noqa: TID251 a download is written exact
+    write_exact(body)
     return body
+
+
+def ask(question: str) -> None:
+    """Ask ``question`` on stderr; anything but a yes aborts the command."""
+    typer.confirm(strip_control(one_line(question)), abort=True, err=True)
 
 
 def echo_stderr(message: str) -> None:

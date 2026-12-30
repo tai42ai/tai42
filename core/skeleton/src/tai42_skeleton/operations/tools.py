@@ -5,7 +5,7 @@ Also exposes the live app-management tools (run, reload, and remove a tool).
 Reads:
 
 * ``list_tools`` — the sorted registered tool names.
-* ``tool_tags`` — the per-tool description, native tags, visibility and badges.
+* ``tool_tags`` — the per-tool description, native tags, visibility, badges and owner.
 * ``tool_schema`` — one tool's input/output/description (unknown name → 404).
 * ``tools_schema`` — the same schema view for every tool, keyed by name.
 
@@ -44,7 +44,8 @@ for a name that never resolved at all (a caller's own typo, which the response a
 for arguments the tool asked for refuses before it runs (the caller's input too),
 the typed-``OperationError`` passthrough (the tool's own answer, delivered to the caller
 intact — a projected operation's ``ToolError`` raised from one answers that typed error, so a
-leaving ``503`` or a landed change's owed completion keeps its status and body), and a RESOLVE that fails for
+leaving ``503`` or a landed change's owed completion keeps its status and body, and a ``ToolError``
+of a refusal's kind answers that kind's status), and a RESOLVE that fails for
 anything OTHER than an unknown tool — that raise leaves the door untouched, neither enveloped
 nor logged, so a registry that cannot answer surfaces as itself.
 """
@@ -54,7 +55,6 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from fastmcp.exceptions import ToolError
 from pydantic import BaseModel, Field
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import SCHEDULE_BRANCH_SUFFIX
@@ -65,9 +65,11 @@ from tai42_contract.secrets import unwrap_secrets
 from tai42_contract.states import StateSubject
 from tai42_contract.states.errors import StatePendingSaveFailedError, StatePendingSaveTimeoutError
 from tai42_contract.tools import TOOL_META_BADGES, TOOL_META_HIDDEN, UndeclaredPauseError
+from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.app.bus import FleetResult
 from tai42_skeleton.app.bus.ops import ReloadTool, RemoveTool
+from tai42_skeleton.app.lifecycle.errors import UnknownToolKindError
 from tai42_skeleton.app.writer_exit import WorkerLeavingError
 from tai42_skeleton.interactions.terminal_failure import FAILED_TERMINAL_MESSAGE, failed_outcome_detail
 from tai42_skeleton.operations import (
@@ -89,11 +91,10 @@ from tai42_skeleton.operations.response_models.tools import (
     ToolsSchemaMap,
     ToolTagListResponse,
 )
-from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.states import api_context
 from tai42_skeleton.tools.binding import UnknownToolError
 from tai42_skeleton.tools.run_value import ToolResultEncodingError
-from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError, typed_answer
 
 if TYPE_CHECKING:
     from fastmcp.tools import Tool
@@ -134,7 +135,7 @@ class ToolReloadRequest(BaseModel):
     Optionally restricting the fleet fan-out to specific ``targets``.
     """
 
-    kind: str = Field(min_length=1, description='The tool kind (e.g. "example_tool").')
+    kind: str = Field(min_length=1, description='The tool kind (e.g. "preset").')
     name: str = Field(min_length=1, description="The tool name.")
     targets: list[str] | None = Field(default=None, description="Workers to restrict the fan-out to.")
 
@@ -174,18 +175,25 @@ async def list_tools() -> list[str]:
 async def tool_tags() -> list[dict]:
     """The per-tool description and native ``tags`` plus the plugin-declared visibility and capability badges.
 
-    One ``{name, description, tags, hidden, badges, schedulable}`` entry per tool in the caller's reach, ``tags`` and
-    ``badges`` each sorted for a stable wire order. ``description`` is the tool's own declared description
+    One ``{name, description, tags, hidden, badges, schedulable, owner}`` entry per tool in the caller's reach,
+    ``tags`` and ``badges`` each sorted for a stable wire order. ``description`` is the tool's own declared description
     (null when it declares none). ``hidden`` is the tool's OWN declaration, read from the
     FastMCP ``meta`` under ``TOOL_META_HIDDEN`` (a tool that never declared it is
     not hidden); ``badges`` is likewise the tool's OWN declared INFORMATIONAL capability badges,
     read from ``meta`` under ``TOOL_META_BADGES`` (a tool that declared none carries an empty list).
     The tool_meta overlay's tri-state override and its own badge set are merged on top
     client-side; this read exposes only the declaration. ``schedulable`` is whether the tool's
-    ``<name>_schedule_task`` vehicle is in the caller's reach, so a client never spells the suffix. Additive to
+    ``<name>_schedule_task`` vehicle is in the caller's reach, so a client never spells the suffix. ``owner`` is
+    the owner of the preset or the custom connector behind the tool, or behind the tool it is a branch of; null
+    for a tool nobody owns. A tool whose record was deleted during the read is left out. Additive to
     the flat names contract; a tool with no tags carries an empty list.
     """
+    from tai42_skeleton.operations.owned_tools import records_behind
+
     tools = await _tools_in_reach()
+    behind = await records_behind(tools)
+    owners = {name: record.owner for name, record in behind.items() if record is not None}
+    gone = behind.keys() - owners.keys()
     return [
         {
             "name": name,
@@ -194,8 +202,10 @@ async def tool_tags() -> list[dict]:
             "hidden": (tool.meta or {}).get(TOOL_META_HIDDEN) is True,
             "badges": sorted((tool.meta or {}).get(TOOL_META_BADGES) or []),
             "schedulable": f"{name}{SCHEDULE_BRANCH_SUFFIX}" in tools,
+            "owner": owners.get(name),
         }
         for name, tool in sorted(tools.items())
+        if name not in gone
     ]
 
 
@@ -286,8 +296,8 @@ async def run_tool(tool_name: str, arguments: dict[str, object], subject: StateS
     than raising. A tool that never parks answers ``result`` carrying its value.
 
     A dispatch naming a preset is a use of the preset, which the dispatch seam asks of the one
-    ownership check before anything runs: a disabled preset answers
-    ``409 preset <name> is disabled``, one out of the caller's reach a ``404``.
+    ownership check before anything runs: a disabled preset, or one out of the caller's reach,
+    answers ``404 unknown tool: <name>``.
     """
     # Resolve the name first: an unknown tool is a loud 404 (matching the schema route),
     # told apart from a tool that raises DURING execution. Only the unknown-tool error is
@@ -295,7 +305,7 @@ async def run_tool(tool_name: str, arguments: dict[str, object], subject: StateS
     # registry that cannot answer surfaces as itself rather than as a verdict about the
     # tool. In the DISPATCH phase below every raise is enveloped instead: a structured 500
     # carrying the caught error (unless it is a typed operation error, or a projected
-    # ``ToolError`` raised from one), never an opaque "Internal Server Error".
+    # ``ToolError`` raised from one or of a refusal's kind), never an opaque "Internal Server Error".
     try:
         await tai42_app.tools.get_tool(tool_name)
     except UnknownToolError as exc:
@@ -317,19 +327,13 @@ async def run_tool(tool_name: str, arguments: dict[str, object], subject: StateS
                 receives_outcome=True,
             )
             return _run_tool_return(outcome)
-        except OperationError:
-            # A typed operation error is the tool's own answer (e.g. a PermissionDeniedError 403);
-            # flattening it into ``OperationFailedError`` would report a refusal as a crash.
-            raise
-        except ToolError as exc:
-            # A projected operation's typed refusal crosses the projection as a ``ToolError``
-            # raised from it: the door answers the typed error beneath (its status and body, the
-            # leaving 503 included). A bare raise keeps that error's own cause and traceback.
-            cause = exc.__cause__
-            if isinstance(cause, OperationError):
-                raise cause  # noqa: B904
-            raise _dispatch_failure(tool_name, exc) from exc
         except Exception as exc:
+            # A typed operation error is the tool's own answer (e.g. a PermissionDeniedError 403);
+            # flattening it into ``OperationFailedError`` would report a refusal as a crash. A bare
+            # raise keeps that error's own cause and traceback.
+            answer = typed_answer(exc)
+            if answer is not None:
+                raise answer  # noqa: B904
             raise _dispatch_failure(tool_name, exc) from exc
 
 
@@ -418,6 +422,14 @@ def _pending_save_refusal(exc: StatePendingSaveFailedError | StatePendingSaveTim
     return UnavailableError(error_text(exc), extra=exc.extra)
 
 
+async def _reload_or_refuse(kind: str, action: str, name: str) -> dict[str, Any]:
+    """This worker's tool ``action``; a kind with no reloader is the caller's error."""
+    try:
+        return await tai42_app.admin.run_tool_reload(kind, action, name)
+    except UnknownToolKindError as exc:
+        raise BadRequestError(str(exc)) from exc
+
+
 @operation(
     summary="Reload one app tool from its stored definition",
     tags=["tools"],
@@ -425,9 +437,10 @@ def _pending_save_refusal(exc: StatePendingSaveFailedError | StatePendingSaveTim
     reload_gated=True,
     request_model=ToolReloadRequest,
     response_model=FleetResult,
+    errors=[BadRequestError],
 )
 async def reload_tool(kind: str, name: str, targets: list[str] | None = None) -> Any:
-    """Re-register one app tool (e.g. kind "example_tool") from its current stored definition.
+    """Re-register one app tool (e.g. kind "preset") from its current stored definition.
 
     Applied on this worker and broadcast to the fleet (all workers, or only
     ``targets``); each worker re-reads the definition itself, so the op carries only
@@ -436,7 +449,7 @@ async def reload_tool(kind: str, name: str, targets: list[str] | None = None) ->
     return await broadcast(
         ReloadTool(op="reload_tool", kind=kind, name=name),
         targets,
-        lambda: tai42_app.admin.run_tool_reload(kind, "reload", name),
+        lambda: _reload_or_refuse(kind, "reload", name),
     )
 
 
@@ -447,9 +460,10 @@ async def reload_tool(kind: str, name: str, targets: list[str] | None = None) ->
     reload_gated=True,
     request_model=ToolReloadRequest,
     response_model=FleetResult,
+    errors=[BadRequestError],
 )
 async def remove_tool(kind: str, name: str, targets: list[str] | None = None) -> Any:
-    """Remove one app tool (e.g. kind "example_tool") from the live registry.
+    """Remove one app tool (e.g. kind "preset") from the live registry.
 
     Applied on this worker and broadcast to the fleet (all workers, or only
     ``targets``); the response embeds the per-worker fleet report.
@@ -457,5 +471,5 @@ async def remove_tool(kind: str, name: str, targets: list[str] | None = None) ->
     return await broadcast(
         RemoveTool(op="remove_tool", kind=kind, name=name),
         targets,
-        lambda: tai42_app.admin.run_tool_reload(kind, "remove", name),
+        lambda: _reload_or_refuse(kind, "remove", name),
     )

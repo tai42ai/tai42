@@ -1,8 +1,8 @@
-"""The atomic claims that resolve an ask — its answer, its withdrawal — and the continuation-due enqueue.
+"""The atomic claims that end an ask — its answer, its session's withdrawal — and the continuation-due enqueue.
 
-Claim-and-record an answer, or a withdrawal, under WATCH/MULTI, and — for an async park whose
-continuation fires — enqueue the durable, consumer-agnostic continuation-due record in the same
-transaction.
+Claim-and-record an answer, or claim-and-prune a withdrawn ask, under WATCH/MULTI, and — for an async
+park whose continuation fires — enqueue the durable, consumer-agnostic continuation-due record in the
+same transaction.
 """
 
 from __future__ import annotations
@@ -17,9 +17,11 @@ from redis.asyncio import Redis
 from redis.exceptions import WatchError
 from tai42_contract.interactions import InteractionResponse
 
+from tai42_skeleton.interactions.expiry import is_expiry
+
 from . import events, records, serde, ttl
 from .address import ADDRESS_FIELDS, AskAddress
-from .writes_base import AskTo, _StoreWritesBase
+from .writes_base import _PruneFields, _StoreWritesBase
 
 # The state-hash fields an answer claim reads, in one HMGET.
 _ANSWER_CLAIM_FIELDS = (
@@ -37,6 +39,8 @@ _ANSWER_CLAIM_FIELDS = (
     "deferred_binding",
     "session",
     "deferred_output_stages",
+    "record_frames",
+    "follow_up",
     "continuation_tool",
     "continuation_identity",
     "continuation_fingerprint",
@@ -50,23 +54,17 @@ _ANSWER_CLAIM_FIELDS = (
 
 
 @dataclass(frozen=True)
-class _AnswerClaim:
-    """The denormalized state-hash fields ``record_answer`` reads in its immediate (pre-MULTI) phase.
+class _AnswerClaim(_PruneFields):
+    """What a claim's MULTI writes from: a prune's fields and the ask's denormalized continuation.
 
-    Plus the group's post-decrement ``remaining`` count — the inputs the MULTI queue writes
-    from.
+    ``entry_ids`` are read for a withdrawal alone: an answer leaves the list as it is.
     """
 
+    remaining: int
     sensitive: bool
-    address: AskAddress
-    media_ids: list[str]
-    park_thread_id: str | None
-    to: AskTo
-    subjects: str | None
     asked_by: list[str] | None
     chain_keys: str | None
     delivery: str | None
-    run_delivery_id: str | None
     continuation_tool: str | None
     continuation_identity: str | None
     continuation_fingerprint: str | None
@@ -75,11 +73,8 @@ class _AnswerClaim:
     deferred_binding: str | None
     session: str | None
     deferred_output_stages: str | None
-    channel: str | None
-    recipient: str | None
-    sender_identity: str | None
-    timeout_at: datetime
-    remaining: int
+    record_frames: str | None
+    follow_up: str | None
 
 
 class _StoreAnswerWrites(_StoreWritesBase):
@@ -123,9 +118,9 @@ class _StoreAnswerWrites(_StoreWritesBase):
 
         When the question was marked ``sensitive`` at ``add`` time, the answered
         state records ONLY ``{"status": "answered"}`` — the response body is never
-        written into the durable hash. The reply-key RPUSH is unchanged, so the
-        blocked waiter still receives the full answer; only the persisted record
-        drops the body.
+        written into the durable hash. The platform's own expiry marker holds no
+        answer and is. The reply-key RPUSH is unchanged, so the blocked waiter still
+        receives the full answer; only the persisted record drops the body.
 
         Returns ``True`` when this call claimed the answer, ``False`` when the
         interaction was missing or already answered (a lost duplicate race) —
@@ -171,34 +166,25 @@ class _StoreAnswerWrites(_StoreWritesBase):
         continuation_horizon: int | None = None,
         continuation_first_attempt_at_ms: int | None = None,
     ) -> bool:
-        """Atomically claim a pending ask as withdrawn for ``cause``, the claim an answer makes.
+        """Atomically claim a pending ask as withdrawn for ``cause`` and prune it, every stored copy of it with it.
 
-        The state keeps ``{"status": "withdrawn", "withdrawn_cause": cause}`` and the response,
-        the ask leaves every index an answer frees it from, and the removed event rides tagged
-        ``cancelled`` for a person's cancel, ``withdrawn`` for every other cause. Given the
-        continuation-due timing, an async park's continuation-due record is enqueued in the same
+        The ask keeps its withdrawn mark alone, holding ``cause`` until its deadline, and the removed
+        event rides tagged ``cancelled`` for a person's cancel, ``withdrawn`` for every other cause.
+        Given the continuation-due timing, an async park's continuation-due record is enqueued in the same
         MULTI with ``response`` (its ``answered_by`` the withdrawal's provenance), so its
         continuation fires as an answer's does; without it nothing fires. No caller is woken: a
         withdrawn ask has no answer.
 
         Returns ``True`` when this call withdrew the ask, ``False`` when it was missing or already
-        resolved — nothing is written then. A response whose JSON the store cannot hold and
-        read back (a non-finite float in it, or a value nested too deep) raises
-        :class:`~tai42_skeleton.utils.finite_json.UnstorableJsonError` before anything is written.
+        resolved — nothing is written then.
         """
         if not cause.strip():
             raise ValueError("record_withdrawal(): a withdrawal names its cause")
-        response_json = serde.response_json(response)
         fires = continuation_horizon is not None or continuation_first_attempt_at_ms is not None
 
         def queue(pipe: Any, claim: _AnswerClaim) -> None:
-            interaction_id = response.interaction_id
-            mapping = {"status": "withdrawn", "withdrawn_cause": cause}
-            if not claim.sensitive:
-                mapping["response"] = response_json
             reason = "cancelled" if cause == "cancelled" else "withdrawn"
-            event = events._event_fields(events.REMOVED_EVENT, interaction_id, group_id, claim.address, reason=reason)
-            self._queue_resolution(pipe, claim, interaction_id, group_id, mapping, event)
+            self._queue_prune(pipe, response.interaction_id, group_id, claim, reason=reason, mark=cause)
             if fires:
                 self._queue_continuation_due(
                     pipe, claim, response, continuation_horizon, continuation_first_attempt_at_ms
@@ -211,6 +197,7 @@ class _StoreAnswerWrites(_StoreWritesBase):
             queue,
             fires=fires,
             due_timing=(continuation_horizon, continuation_first_attempt_at_ms),
+            withdraws=True,
         )
 
     async def mark_withdrawn_before_persist(self, r: Redis, interaction_id: str, cause: str, *, until_ms: int) -> bool:
@@ -247,8 +234,9 @@ class _StoreAnswerWrites(_StoreWritesBase):
         *,
         fires: bool,
         due_timing: tuple[int | None, int | None],
+        withdraws: bool = False,
     ) -> bool:
-        """Read a pending ask's claim and queue its resolution in one WATCHed MULTI; ``False`` if not pending."""
+        """Read a pending ask's claim and queue its end in one WATCHed MULTI; ``False`` if not pending."""
         state_key = self.state_key(interaction_id)
         count_key = self.count_key(group_id)
         async with r.pipeline() as pipe:
@@ -260,7 +248,14 @@ class _StoreAnswerWrites(_StoreWritesBase):
                     # new open question.
                     await pipe.watch(state_key, count_key)
                     claim = await self._read_answer_claim(
-                        pipe, state_key, count_key, group_id, interaction_id, *due_timing, fires=fires
+                        pipe,
+                        state_key,
+                        count_key,
+                        group_id,
+                        interaction_id,
+                        *due_timing,
+                        fires=fires,
+                        withdraws=withdraws,
                     )
                     if claim is None:
                         await pipe.reset()
@@ -284,6 +279,7 @@ class _StoreAnswerWrites(_StoreWritesBase):
         continuation_first_attempt_at_ms: int | None,
         *,
         fires: bool,
+        withdraws: bool,
     ) -> _AnswerClaim | None:
         """Read + validate the denormalized fields the claim needs.
 
@@ -292,7 +288,7 @@ class _StoreAnswerWrites(_StoreWritesBase):
         derives the post-decrement ``remaining`` count,
         returning a frozen ``_AnswerClaim`` or ``None`` when the status is missing or resolved.
         ``fires`` says whether the resolution fires an async park's continuation, which then
-        needs its continuation-due timing.
+        needs its continuation-due timing; ``withdraws`` whether it takes the ask's list entries.
         MULTI queues, it cannot read — so this is the immediate (pre-MULTI) phase.
         """
         # The count is read BEFORE the state: ``count_key`` is set-or-extended to cover the
@@ -386,11 +382,14 @@ class _StoreAnswerWrites(_StoreWritesBase):
             deferred_binding=deferred_binding,
             session=state["session"],
             deferred_output_stages=deferred_output_stages,
+            record_frames=state["record_frames"],
+            follow_up=state["follow_up"],
             channel=state["channel"],
             recipient=state["recipient"],
             sender_identity=state["sender_identity"],
             timeout_at=datetime.fromisoformat(timeout_at),
             remaining=int(current) - 1,
+            entry_ids=await self._read_entry_ids(pipe, group_id, interaction_id) if withdraws else [],
         )
 
     def _queue_answer_writes(
@@ -416,9 +415,10 @@ class _StoreAnswerWrites(_StoreWritesBase):
         state_key = self.state_key(interaction_id)
         reply_key = self.reply_key(interaction_id)
         # A sensitive question persists only the answered status — the body is
-        # deliberately never written to the durable hash.
+        # deliberately never written to the durable hash. An expiry holds no answer,
+        # and without it an expired question could not be told from an answered one.
         answered_mapping = {"status": "answered"}
-        if not claim.sensitive:
+        if not claim.sensitive or is_expiry(response):
             answered_mapping["response"] = response_json
         event = events._event_fields(events.ANSWERED_EVENT, interaction_id, group_id, claim.address)
         self._queue_resolution(pipe, claim, interaction_id, group_id, answered_mapping, event)
@@ -445,11 +445,11 @@ class _StoreAnswerWrites(_StoreWritesBase):
         mapping: dict[str, str],
         event: dict[str, str],
     ) -> None:
-        """Enqueue a resolved ask's state ``mapping``, its leaving every pending index, and its stream ``event``.
+        """Enqueue an answered ask's state ``mapping``, its leaving every pending index, and its stream ``event``.
 
         The ``hset``, ``decr``, open/expiry/thread/media index removals, the event, the at-zero
-        group cleanup, and the settle the end (``answered`` or ``withdrawn``, the ``mapping``'s
-        status) owes a channel that delivered the question before its deadline.
+        group cleanup, and the ``answered`` settle owed to a channel that delivered the question
+        before its deadline.
         """
         state_key = self.state_key(interaction_id)
         count_key = self.count_key(group_id)
@@ -488,7 +488,7 @@ class _StoreAnswerWrites(_StoreWritesBase):
             sender_identity=claim.sender_identity,
             to=claim.to,
             timeout_at=claim.timeout_at,
-            end="answered" if mapping["status"] == "answered" else "withdrawn",
+            end="answered",
             now_ms=ttl.now_ms(),
         )
 
@@ -534,6 +534,8 @@ class _StoreAnswerWrites(_StoreWritesBase):
             answered_by=response.answered_by,
             deadline_ms=deadline_ms,
             session=claim.session,
+            record_frames=claim.record_frames,
+            follow_up=claim.follow_up,
         )
         pipe.hset(due_key, mapping=due_mapping)
         pipe.expire(due_key, due_ttl)

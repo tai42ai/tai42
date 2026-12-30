@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from tai42_contract.presets import PresetBody, PresetOwnership
+from tai42_kit.presets.testing import StoredPresets
 
 from tai42_skeleton.app import instance
 
@@ -13,6 +14,14 @@ DEPLOYMENT_PRESET = PresetOwnership(owner="deployment")
 
 #: :data:`DEPLOYMENT_PRESET` as the versioned store holds it on a preset document.
 DEPLOYMENT_PRESET_FIELDS = DEPLOYMENT_PRESET.model_dump(mode="json")
+
+
+def deployment_presets(*names: str) -> StoredPresets:
+    """The presets facet of a stand-in app that stores ``names``, each the deployment's and fixing no argument."""
+    presets = StoredPresets()
+    for name in names:
+        presets.put(name, owner=DEPLOYMENT_PRESET.owner)
+    return presets
 
 
 async def store_preset_body(

@@ -21,6 +21,7 @@ from tai42_contract.access_control.models import AccessPolicy, JqAuthContext
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.access_control.policy import PolicyEnforcer, policy_is_empty
+from tai42_skeleton.access_control.policy_rows import ACCOUNT_ANCHOR_CLAIM
 from tai42_skeleton.access_control.user import effective_scopes, is_admin_policy
 
 if TYPE_CHECKING:
@@ -79,29 +80,31 @@ class Standing:
     principal_is_admin: bool
 
 
+def account_anchor(policy: AccessPolicy) -> str:
+    """What a binding to the account of ``policy`` anchors to: its per-create anchor, ``""`` for one with none."""
+    anchor = policy.policy_data.get(ACCOUNT_ANCHOR_CLAIM)
+    return anchor if isinstance(anchor, str) else ""
+
+
 def _fingerprint_matches(policy: AccessPolicy, bound_fingerprint: str) -> bool:
-    """Whether the LIVE ``policy`` still carries the per-mint fingerprint a binding anchored to.
+    """Whether the LIVE ``policy`` still carries the identity a binding anchored to.
 
-    A ``user_id`` is reusable across a revoke+remint; the fingerprint is not, so a reminted
-    key never inherits an old record's authority.
+    A ``user_id`` is reusable, a key's across a revoke and a remint and an account's across a removal and a
+    create; the identity is not, so neither ever inherits what was bound to the one before it. A minted key's is
+    its per-mint fingerprint; an account's, never minted, its :func:`account_anchor`.
 
-    A FINGERPRINT-LESS principal (an account user — never minted, so no per-mint identity
-    exists) binds with ``bound_fingerprint == ""`` and matches a live policy that carries NO
-    fingerprint: there is no mint identity to anchor, and the authority checks around this
-    equality (policy exists, not disabled) remain the refusal surface. Every other combination
-    stays fail-closed: a MINTED key's stored fingerprint never matches ``""``, and a bound
-    fingerprint never matches a policy that has since lost or changed its own. Account ids are
-    never re-minted (``usr-<random>`` per create), so a fingerprint-less park cannot be
-    replayed onto a recreated principal.
+    An account with no anchor — the deployment's own principal, the first owner — binds and matches ``""``. Every
+    other combination is fail-closed: a MINTED key's stored fingerprint never matches ``""`` or an account's
+    anchor, and a bound value never matches a policy that has since lost or changed its own.
 
     A minted key whose stored ``policy_data`` fingerprint was stripped or emptied (store
-    corruption, or an admin-only policy edit) reads as fingerprint-less here and binds on the
+    corruption, or an admin-only policy edit) reads as an account here and binds on the
     ephemeral rebuild seam; durable fire records captured a real fingerprint at write time and
     still refuse it.
     """
     stored = policy.policy_data.get(KEY_FINGERPRINT_CLAIM)
-    if bound_fingerprint == "" and stored is None:
-        return True
+    if stored is None:
+        return account_anchor(policy) == bound_fingerprint
     return stored == bound_fingerprint
 
 

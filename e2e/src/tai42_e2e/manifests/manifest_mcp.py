@@ -19,8 +19,16 @@ from tai42_e2e.topology import StackConfig, StackResources, Topology
 if TYPE_CHECKING:
     from tai42_e2e.variants import Variants
 
-# The manifest title the mounted server's tools are prefixed with on this server's MCP
-# surface (``postgres_<verb>_<schema>_<table>``).
+
+def served_tool_name(title: str, tool: str) -> str:
+    """The name the tool ``tool`` of a manifest ``mcp`` entry titled ``title`` is served under.
+
+    Both parts are given as they are served: lower case, ``_`` for ``-``."""
+    return f"{title}__{tool}"
+
+
+# The manifest title the mounted server's tools are served under
+# (``postgres__<verb>_<schema>_<table>``).
 POSTGRES_MCP_TITLE = "postgres"
 
 
@@ -39,11 +47,9 @@ POSTGRES_MCP_PROBE_ROW_NAME = "b8-seed-widget"
 
 
 def postgres_mcp_tool_name(verb: str) -> str:
-    """The name a generated per-table CRUD tool for the probe relation binds under on THIS
-    server's MCP surface: the package names each tool ``<verb>_<schema>_<table>`` and the
-    mount prefixes it with the manifest title (``normalized_name`` lowercases and prefixes,
-    yielding ``postgres_<verb>_<schema>_<table>``)."""
-    return f"{POSTGRES_MCP_TITLE}_{verb}_{POSTGRES_MCP_PROBE_SCHEMA}_{POSTGRES_MCP_PROBE_TABLE}"
+    """The served name of the generated ``verb`` tool for the probe relation: the package
+    names each tool ``<verb>_<schema>_<table>``."""
+    return served_tool_name(POSTGRES_MCP_TITLE, f"{verb}_{POSTGRES_MCP_PROBE_SCHEMA}_{POSTGRES_MCP_PROBE_TABLE}")
 
 
 def build_postgres_mcp_stack(res: StackResources, variants: Variants) -> StackConfig:
@@ -113,15 +119,14 @@ def build_postgres_mcp_stack(res: StackResources, variants: Variants) -> StackCo
     )
 
 
-# The manifest title the managed server's tools are prefixed with on this server's MCP
-# surface (``resilience_<tool>``); also the ``{title}`` the reload / status ops key on.
+# The manifest title the managed server's tools are served under (``resilience__<tool>``);
+# also the ``{title}`` the reload / status ops key on.
 RESILIENCE_MCP_TITLE = "resilience"
 
 
 def resilience_mcp_tool_name(name: str) -> str:
-    """The name a managed-server tool binds under on THIS server's MCP surface: the mount
-    prefixes each tool with the manifest title (``resilience_<tool>``)."""
-    return f"{RESILIENCE_MCP_TITLE}_{name}"
+    """The served name of a managed-server tool on the resilience stack."""
+    return served_tool_name(RESILIENCE_MCP_TITLE, name)
 
 
 def build_resilience_mcp_stack(res: StackResources, variants: Variants, *, mcp_url: str) -> StackConfig:
@@ -163,8 +168,7 @@ def build_resilience_mcp_stack(res: StackResources, variants: Variants, *, mcp_u
     )
 
 
-# The manifest title the misbehaving server's tools are prefixed with on this server's MCP
-# surface (``misbehaving_<tool>``).
+# The manifest title the misbehaving server's tools are served under (``misbehaving__<tool>``).
 MISBEHAVING_MCP_TITLE = "misbehaving"
 
 # A per-call dispatch timeout small enough that the ``hang`` tool's sleep trips it within a
@@ -173,9 +177,8 @@ MISBEHAVING_MCP_CALL_TIMEOUT_SECONDS = "2"
 
 
 def misbehaving_mcp_tool_name(name: str) -> str:
-    """The name a misbehaving-server tool binds under on THIS server's MCP surface: the mount
-    prefixes each tool with the manifest title (``misbehaving_<tool>``)."""
-    return f"{MISBEHAVING_MCP_TITLE}_{name}"
+    """The served name of a misbehaving-server tool."""
+    return served_tool_name(MISBEHAVING_MCP_TITLE, name)
 
 
 def build_misbehaving_mcp_stack(res: StackResources, variants: Variants) -> StackConfig:
@@ -227,13 +230,13 @@ def build_misbehaving_mcp_stack(res: StackResources, variants: Variants) -> Stac
 
 
 # The manifest title the replicas pair mounts the managed server under; its tools bind as
-# ``acme_<tool>`` on both replicas' MCP surfaces.
+# ``acme__<tool>`` on both replicas' MCP surfaces.
 REPLICAS_MCP_TITLE = "acme"
 
 
 def replicas_mcp_tool_name(name: str) -> str:
-    """The name a managed-server tool binds under on the replicas pair (``acme_<tool>``)."""
-    return f"{REPLICAS_MCP_TITLE}_{name}"
+    """The served name of a managed-server tool on the replicas pair."""
+    return served_tool_name(REPLICAS_MCP_TITLE, name)
 
 
 def build_replicas_mcp_stack(res: StackResources, variants: Variants, *, mcp_url: str) -> StackConfig:

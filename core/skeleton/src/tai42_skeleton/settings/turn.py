@@ -8,7 +8,7 @@ override applied by the CLI bootstrap is honoured.
 
 from pydantic import Field
 from pydantic_settings import SettingsConfigDict
-from tai42_kit.settings import TaiBaseSettings, settings_cache
+from tai42_kit.settings import TaiBaseSettings, own_model_of, settings_cache
 
 
 class TurnSettings(TaiBaseSettings):
@@ -34,7 +34,12 @@ class TurnSettings(TaiBaseSettings):
             "killed while parked on an unanswered question names that question "
             "in the error."
         ),
+        json_schema_extra={"own_of": "tool"},
     )
+
+
+class TurnOwn(own_model_of(TurnSettings)):
+    """A tool's own values over the installation's :class:`TurnSettings`."""
 
 
 @settings_cache

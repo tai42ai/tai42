@@ -32,6 +32,7 @@ from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import LocalApplyResult, OpOutcome
+from tai42_skeleton.app.lifecycle.errors import UnknownToolKindError
 from tai42_skeleton.app.writer_exit import WorkerLeavingError
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import (
@@ -685,6 +686,19 @@ async def test_remove_tool_untargeted_applies_locally_and_broadcasts(monkeypatch
         )
     ]
     assert result["results"][0]["payload"] == {"status": "removed"}
+
+
+@pytest.mark.parametrize("act", [tools_ops.reload_tool, tools_ops.remove_tool])
+async def test_an_unknown_kind_is_the_callers_error_naming_the_kinds_that_work(monkeypatch: pytest.MonkeyPatch, act):
+    class _UnknownKindAdmin(_Admin):
+        async def run_tool_reload(self, kind: str, action: str, name: str) -> object:
+            raise UnknownToolKindError(kind, ["preset"])
+
+    bus = _install(monkeypatch, admin=_UnknownKindAdmin())
+    with pytest.raises(BadRequestError, match=r"^unknown tool kind 'composed'; the kinds are: preset$"):
+        await act("composed", "f1")
+    assert bus.publish_calls == []
+    assert BadRequestError in operation_metadata_of(act).error_classes
 
 
 async def test_reload_tool_local_apply_raise_aborts_broadcast(monkeypatch: pytest.MonkeyPatch) -> None:

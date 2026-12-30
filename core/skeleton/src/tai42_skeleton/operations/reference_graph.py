@@ -2,7 +2,7 @@
 
 The one walk over a kwargs blob (every name it composes, as registry references), the
 references a typed value and the settings name through it, the uses / used_by maps every
-stored walk builds from it, and the routes bound to a preset.
+stored walk builds from it, and the stored conversation routes and those bound to a preset.
 """
 
 from __future__ import annotations
@@ -12,6 +12,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
+from tai42_contract.conversations import TargetConversationConfig
+from tai42_contract.conversations.routes import ConversationRoute
 from tai42_contract.presets import PRESET_KIND, PresetBody
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ComposedToolRef, TemplateRef
@@ -410,20 +412,43 @@ class StoredPresets:
         return compositions
 
 
-async def routes_bound_to(names: set[str]) -> dict[str, Any]:
-    """Every conversation route whose ``tool`` target is one of ``names``, keyed by route name.
+async def stored_routes() -> tuple[dict[str, ConversationRoute], int]:
+    """Every conversation route keyed by route name, with the count of stored rows that could not be read.
 
-    A ``tool``-target route binds a preset as its target; a write that changes or removes the
-    preset — or a preset that composes it — can strand it. A deployment without the routes
-    capability holds none.
+    A deployment without the routes capability holds none.
     """
     from tai42_skeleton.conversations import get_conversations_manager
     from tai42_skeleton.operations import NotSupportedError
 
     try:
-        routes, _ = await get_conversations_manager().list_routes()
+        return await get_conversations_manager().list_routes()
     except NotSupportedError:
+        return {}, 0
+
+
+async def stored_target_configs() -> dict[tuple[str, str], TargetConversationConfig]:
+    """Every conversation target config keyed by ``(target kind, target name)``; a non-durable backend holds none.
+
+    A stored row that cannot be read raises.
+    """
+    from tai42_skeleton.conversations.cache import get_conversations_manager
+
+    manager = get_conversations_manager()
+    if not manager.durable:
         return {}
+    configs, unreadable = await manager.target_configs.list()
+    if unreadable:
+        raise RuntimeError(f"{unreadable} stored conversation config(s) could not be read")
+    return configs
+
+
+async def routes_bound_to(names: set[str]) -> dict[str, ConversationRoute]:
+    """Every conversation route whose ``tool`` target is one of ``names``, keyed by route name.
+
+    A ``tool``-target route binds a preset as its target; a write that changes or removes the
+    preset — or a preset that composes it — can strand it.
+    """
+    routes, _ = await stored_routes()
     return {
         route.route_name: route
         for route in routes.values()

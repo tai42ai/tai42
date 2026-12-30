@@ -3,7 +3,8 @@
 Proves the ends of a turn's loop against the ACTUAL functions the doors run: the target seam
 (``target._target_outcome``) starts the loop for the intake record once a target will run, so a
 queued turn and a manual-mode thread show nothing; the turn's end stops it on every outcome, and
-``_deliver_channel`` stops it the instant the answer is about to send.
+``_deliver_channel`` stops it the instant the answer is about to send. The sign of a message a session took runs from
+the handing of the session's turn to the turn's end or its take-back, the record owing no reply from there.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import contextlib
 import time
 
 import pytest
-from tai42_contract.conversations import channel_door
+from tai42_contract.conversations import ConversationRoute, channel_door
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 
 from tai42_skeleton.app import instance as instance_module
@@ -22,6 +23,7 @@ from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.caps import TurnCaps
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.route_turn import RouteTurns
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import schedule as schedule_module
@@ -40,9 +42,12 @@ from .conftest import (
     create_record,
     echo,
     fixed_settings,
+    opened_route_turn,
     serve_tool,
 )
 from .delivery_harness import no_grace_timers
+from .session_route_wiring import delivered_message, session_route, stored_record, turn_opening, wire_session_route
+from .thread_records import THREAD_BASE_EPOCH, seed
 
 
 class _SignalChannel:
@@ -110,10 +115,17 @@ async def test_the_target_seam_starts_the_working_signal_for_the_intake_record(c
     # The single target seam every door's turn runs through must start the loop with the intake
     # record — proven against the REAL turn driven by a real accept.
     started: list[ConversationRecord] = []
-    monkeypatch.setattr(working_signal, "start_turn", lambda record: started.append(record))
+    routes: list[ConversationRoute] = []
+
+    def _start_turn(record: ConversationRecord, route: ConversationRoute) -> None:
+        started.append(record)
+        routes.append(route)
+
+    monkeypatch.setattr(working_signal, "start_turn", _start_turn)
 
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    route = _channel_route(target_kind="tool")
+    _wire(monkeypatch, FakeManager(route), channel)
     _wire_tool(monkeypatch, echo)
 
     message_id = await turn_module.accept(
@@ -131,6 +143,7 @@ async def test_the_target_seam_starts_the_working_signal_for_the_intake_record(c
     assert [r.message_id for r in started] == [message_id]
     assert started[0].door == channel_door("twilio")
     assert started[0].provider_message_id == "PID1"
+    assert routes == [route]
 
 
 class _ToolAwaitingTheIndicator(EchoTool):
@@ -233,7 +246,7 @@ async def test_deliver_channel_stops_the_records_working_signal_loop(conversatio
     record = _answered_channel_record("m-deliver", "hello")
     await create_record(store, record)
 
-    working_signal.start_turn(record)
+    working_signal.start_turn(record, _channel_route())
     task = working_signal._SIGNALS[record.message_id].task
     assert task is not None
     # Let the loop assert once and settle onto its (real, long) refresh sleep.
@@ -242,7 +255,7 @@ async def test_deliver_channel_stops_the_records_working_signal_loop(conversatio
 
     stored = await store.get_record(record.message_id)
     assert stored is not None
-    await delivery_channel_module._deliver_channel(store, stored, "worker-1")
+    await delivery_channel_module._deliver_channel(store, stored, "worker-1", store.settings)
 
     with contextlib.suppress(asyncio.CancelledError):
         await task
@@ -276,3 +289,52 @@ async def test_the_turns_end_stops_its_working_signal_on_every_outcome(outcome, 
     schedule_module._spawn_delivery_on_success(_finished_turn(outcome), "m-turn")  # type: ignore[arg-type]
 
     assert stopped == ["m-turn"]
+
+
+async def _session_turn_handed(conversations_env, monkeypatch) -> _SignalChannel:
+    """A session's turn handed the message ``m1`` of its route, the indicator shown."""
+    conversations_env.seed_route("line")
+    wire_session_route(monkeypatch, session_route())
+    signal_channel = _SignalChannel()
+    monkeypatch.setattr(instance_module, "_app", _SignalApp(signal_channel))
+    await seed(delivered_message("m1", THREAD_BASE_EPOCH))
+    opened = await opened_route_turn(turn_opening("m1"))
+    assert not working_signal.has_loop("m1")
+
+    await opened.hand()
+
+    await wait_reached(signal_channel.asserted, "the session's turn shown")
+    return signal_channel
+
+
+async def test_a_session_s_turn_on_a_route_with_the_indicator_off_shows_nothing(conversations_env, monkeypatch):
+    conversations_env.seed_route("line")
+    wire_session_route(monkeypatch, session_route().model_copy(update={"working_signal_max_seconds": 0}))
+    signal_channel = _SignalChannel()
+    monkeypatch.setattr(instance_module, "_app", _SignalApp(signal_channel))
+    await seed(delivered_message("m1", THREAD_BASE_EPOCH))
+    opened = await opened_route_turn(turn_opening("m1"))
+
+    await opened.hand()
+
+    assert not working_signal.has_loop("m1")
+    await _settle()
+    assert signal_channel.calls == []
+
+
+@pytest.mark.parametrize("end", ["settled", "taken back"])
+async def test_the_working_signal_runs_while_the_session_s_turn_on_the_message_does(
+    conversations_env, monkeypatch, end
+):
+    signal_channel = await _session_turn_handed(conversations_env, monkeypatch)
+    assert working_signal.has_loop("m1")
+    assert (await stored_record("m1")).reply_pending is True
+
+    if end == "settled":
+        await RouteTurns().settle("m1", [])
+    else:
+        await RouteTurns().take_back("m1")
+
+    await wait_reached(signal_channel.cleared, "the indicator cleared")
+    assert not working_signal.has_loop("m1")
+    assert (await stored_record("m1")).reply_pending is False

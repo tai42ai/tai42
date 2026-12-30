@@ -9,7 +9,9 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from fastmcp.exceptions import ValidationError as ArgumentsRefusedError
 from fastmcp.tools import Tool
+from mcp.types import CallToolResult, TextContent
 from pydantic import SecretStr, TypeAdapter, ValidationError
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import (
@@ -26,16 +28,26 @@ from tai42_contract.extensions import ExtensionKind
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.secrets import SecretValue
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY
+from tai42_contract.tools import ComposedToolRef
 
-from tai42_kit.backend import ASYNC_TASK_EXTENSION, BACKEND_TASK_OPTS, SYNC_TASK_EXTENSION, register_task_branches
+from tai42_kit.backend import (
+    ASYNC_TASK_EXTENSION,
+    BACKEND_TASK_OPTS,
+    FOLLOW_UP_TOOL,
+    SYNC_TASK_EXTENSION,
+    register_task_branches,
+)
 from tai42_kit.backend.job_arguments import JobArgumentError
 from tai42_kit.backend.job_context import running_job
 from tai42_kit.utils.data import json_schema_to_pydantic_model
 from tai42_kit.utils.schedule_subject import (
+    FOLLOW_UP_ARG,
     SCHEDULE_CONTRACT_ARG,
     SCHEDULE_RUNS_AS_ARG,
     SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
     SCHEDULE_STAMPED_DOOR_OPTS,
+    SCHEDULE_STATE_BINDING_ARG,
+    SCHEDULE_STATE_BINDING_REQUEST_KEY,
     ReservedScheduleKeyError,
     platform_schedule_write,
 )
@@ -101,10 +113,35 @@ def test_a_task_branch_takes_the_tools_parameters_plus_every_task_option(
     branch: Callable[..., Callable[..., Any]], extension: str
 ) -> None:
     minted = branch(extension)
-    assert minted.__name__ == f"sample_tool_{extension}"
     params = inspect.signature(minted).parameters
     assert set(params) == {"x", "note", "count", *BACKEND_TASK_OPTS, "priority"}
     assert params["countdown"].kind is inspect.Parameter.KEYWORD_ONLY
+
+
+@pytest.mark.parametrize("extension", [SYNC_TASK_EXTENSION, ASYNC_TASK_EXTENSION, SCHEDULE_EXTENSION])
+@pytest.mark.usefixtures("branch")
+async def test_a_branch_refuses_a_wrong_argument_naming_the_tool(app: BranchApp, extension: str) -> None:
+    _kind, factory = app.extensions.registered[extension]
+    minted = Tool.from_function(factory(plain_tool, "plain-tool", ""), name="served")
+    with pytest.raises(ArgumentsRefusedError, match=r"validation errors? for call\[plain_tool\]"):
+        await minted.run({"a": "word"})
+
+
+@pytest.mark.usefixtures("branch")
+def test_a_task_branch_names_its_follow_up_tool_and_a_schedule_branch_names_none(app: BranchApp) -> None:
+    assert set(app.extensions.tool_refs) == {SYNC_TASK_EXTENSION, ASYNC_TASK_EXTENSION}
+    for reads in app.extensions.tool_refs.values():
+        named = reads("sample_tool", {"x": 1, "callback_kwargs": {"tool": "follow_up"}})
+        assert named == [ComposedToolRef(name="follow_up", site="callback_kwargs.tool")]
+        for unnamed in ({"x": 1}, {"callback_kwargs": None}, {"callback_kwargs": {"expr": {"content": "."}}}):
+            assert reads("sample_tool", unnamed) == []
+
+
+@pytest.mark.usefixtures("branch")
+def test_a_callback_off_its_shape_is_refused_without_its_value(app: BranchApp) -> None:
+    with pytest.raises(ValueError, match=r"^callback_kwargs: ") as caught:
+        app.extensions.tool_refs[ASYNC_TASK_EXTENSION]("sample_tool", {"callback_kwargs": {"tool": ["hidden"]}})
+    assert "hidden" not in str(caught.value)
 
 
 async def test_a_submit_hands_the_door_the_prepared_kwargs_the_options_and_the_callback(
@@ -121,6 +158,11 @@ async def test_a_submit_hands_the_door_the_prepared_kwargs_the_options_and_the_c
         "x": 3,
         "note": "hi",
         _TOOL_NAME_ARG: "sample_tool",
+        FOLLOW_UP_ARG: {
+            "tool": FOLLOW_UP_TOOL,
+            "context": {"callback": CallbackSchema(tool="follow_up").model_dump(mode="json"), "queue": None},
+            "run_delivery_id": None,
+        },
     }
     # An option left ``None`` was not given; the door's own option rides with the platform's.
     assert submitted.options == {"countdown": 9, "priority": 2}
@@ -262,10 +304,18 @@ async def test_the_sync_branch_raises_a_jobs_own_failure_as_it_is(
     assert excinfo.value is failure
 
 
+async def test_the_sync_branch_answers_a_jobs_error_result_as_the_error_result_it_is(
+    branch: Callable[..., Callable[..., Any]], door: FakeTaskDoor
+) -> None:
+    failed = CallToolResult(content=[TextContent(type="text", text="no such page")], isError=True)
+    door.result = failed.model_dump(mode="json", by_alias=True)
+    assert await branch(SYNC_TASK_EXTENSION)(3) == failed
+
+
 async def test_the_sync_branch_refuses_inside_a_job_and_queues_nothing(
     branch: Callable[..., Callable[..., Any]], door: FakeTaskDoor
 ) -> None:
-    with running_job(), pytest.raises(RuntimeError, match="sample_tool_sync_task cannot wait"):
+    with running_job(), pytest.raises(RuntimeError, match=r"^the sync_task branch of 'sample_tool' cannot wait"):
         await branch(SYNC_TASK_EXTENSION)(3)
     assert door.submitted == []
 
@@ -296,7 +346,6 @@ def test_the_schedule_branch_takes_the_schedule_options_and_the_stamped_keys(
     branch: Callable[..., Callable[..., Any]],
 ) -> None:
     minted = branch(SCHEDULE_EXTENSION)
-    assert minted.__name__ == "sample_tool_schedule_task"
     params = inspect.signature(minted).parameters
     assert set(params) == {"x", "note", "count", SCHEDULE_NAME_KEY, SCHEDULE_CADENCE_KEY, *SCHEDULE_STAMPED_DOOR_OPTS}
     assert inspect.signature(minted).return_annotation is inspect.Signature.empty
@@ -336,6 +385,37 @@ async def test_the_schedule_branch_writes_one_running_record_naming_the_tool(
     assert record.kwargs[SCHEDULE_CONTRACT_ARG] == contract
     # The new record is owned by the acting principal, its ownership never a job kwarg.
     assert record.ownership == OWNERSHIP
+
+
+async def test_the_schedule_branch_takes_the_create_door_s_state_binding_and_stores_it_for_the_fire(
+    branch: Callable[..., Callable[..., Any]], writer: FakeStore
+) -> None:
+    binding = {"states": [{"state": "status"}]}
+    minted = Tool.from_function(branch(SCHEDULE_EXTENSION, plain_tool))
+    with platform_schedule_write():
+        await minted.run(
+            {
+                "a": 7,
+                "backend_schedule_name": "nightly",
+                "backend_schedule": _HOURLY,
+                SCHEDULE_STATE_BINDING_REQUEST_KEY: binding,
+            }
+        )
+    [record] = writer.writes
+    assert record.kwargs == {"a": 7, "b": "x", SCHEDULE_STATE_BINDING_ARG: binding}
+
+
+async def test_a_tool_with_a_state_binding_parameter_of_its_own_still_takes_a_schedule_branch(
+    branch: Callable[..., Callable[..., Any]], writer: FakeStore
+) -> None:
+    def binds(a: int, state_binding: dict[str, Any] | None = None) -> int:
+        return a
+
+    minted = branch(SCHEDULE_EXTENSION, binds)
+    with platform_schedule_write():
+        await minted(7, backend_schedule_name="nightly", backend_schedule=_HOURLY)
+    [record] = writer.writes
+    assert record.kwargs == {"a": 7}
 
 
 async def test_the_schedule_branch_stores_a_new_name_owned_by_the_owner_the_write_decided(

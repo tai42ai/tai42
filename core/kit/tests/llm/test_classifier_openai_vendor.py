@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 from tai42_kit.llm import classifier
+from tai42_kit.llm.call_settings import settings_for_call
 from tai42_kit.llm.classifier import (
     ChoiceAnswer,
     ClassifyResponse,
@@ -21,6 +22,7 @@ from tai42_kit.llm.classifier import (
     classifier_build,
     get_classifier,
 )
+from tai42_kit.llm.settings import ClassifierSettings
 
 from .typesafe_vendor_stub import sample_classify_request
 
@@ -88,6 +90,12 @@ def test_composition_round_trips_through_invoke_and_ainvoke(noop_monitoring):
             usage=ClassifyUsage(input_tokens=7, output_tokens=11),
             request_id="req-vendor",
         )
+
+
+def test_a_client_the_library_refuses_is_refused_at_the_build_naming_the_setting():
+    given = settings_for_call("openai", ClassifierSettings(model="m"), {"http_client": 1})
+    with pytest.raises(ValueError, match=r"^openai: http_client: its value is refused$"):
+        get_classifier("openai", **given)
 
 
 def test_connection_names():

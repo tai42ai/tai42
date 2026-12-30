@@ -25,15 +25,11 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, post_inbound
 from tai42_e2e.manifests import BRIDGE_SYNC_DOOR_WAIT_SECONDS, BRIDGE_TWILIO_CLIENT
 from tai42_e2e.waiting import wait_for_async
 
-from ._bridge_support import (
-    TWILIO_INBOUND_PATH,
-    BridgeHarness,
-    post_inbound,
-    wait_send_to,
-)
+from ._bridge_support import BridgeHarness, wait_send_to
 
 # The twilio signed inbound is the 'twilio' mock leg.
 pytestmark = [
@@ -88,7 +84,7 @@ async def test_a_contended_thread_lease_refuses_a_bounded_sync_door_then_release
         reply_expr=f'"{held_answer}"',
     )
     # 1. Drive the held turn on A. The door acks 204 once the intake record is written and
-    #    the turn is scheduled; the turn task then acquires the lease and enters the model.
+    #    the turn is scheduled; the turn task then acquires the lease and runs the tool.
     inbound = bridge.twilio_inbound(our_identity=identity, client=client, text=uniq("l26-in"), port=port_a)
     assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound, port=port_a)).status_code == 204
 

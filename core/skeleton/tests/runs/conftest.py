@@ -128,6 +128,7 @@ class _FakeCursor:
                 started_at,
                 session_id,
                 turn,
+                connections,
             ) = params
             if any(r["run_id"] == run_id for r in pg.rows):
                 raise UniqueViolation("duplicate run_id")
@@ -152,10 +153,9 @@ class _FakeCursor:
                     "cost_usd": None,
                     "input_tokens": None,
                     "output_tokens": None,
-                    # The JSONB NOT NULL DEFAULT '[]' columns are left at their default by the
-                    # START insert (the SQL never names them).
+                    "connections": connections.obj,
+                    # The START insert does not name these JSONB NOT NULL DEFAULT '[]' columns.
                     "attempts": [],
-                    "connections": [],
                     "resumed_interactions": [],
                     "order_key": str(uuid.uuid4()),
                 }

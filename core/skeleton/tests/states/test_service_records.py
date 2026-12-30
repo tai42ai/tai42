@@ -8,9 +8,9 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
+from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.states.errors import (
     InvalidPathError,
-    StateNotFoundError,
     StatesNotConfiguredError,
     SubjectFoldError,
     ValueValidationError,
@@ -136,7 +136,7 @@ async def test_list_subjects_pages_with_a_next_cursor(svc: StatesService) -> Non
 
 
 async def test_list_subjects_undeclared_raises(svc: StatesService) -> None:
-    with pytest.raises(StateNotFoundError):
+    with pytest.raises(RecordOutOfReachError):
         await svc.list_subjects("nope")
 
 
@@ -157,7 +157,7 @@ async def test_search_refuses_empty_filters(svc: StatesService) -> None:
 
 
 async def test_search_undeclared_raises(svc: StatesService) -> None:
-    with pytest.raises(StateNotFoundError):
+    with pytest.raises(RecordOutOfReachError):
         await svc.search("nope", {"n": 1})
 
 
@@ -268,7 +268,7 @@ async def test_validate_record_non_object_refusal_matches_the_store_free_validat
 
 
 async def test_validate_record_undeclared_raises(svc: StatesService) -> None:
-    with pytest.raises(StateNotFoundError):
+    with pytest.raises(RecordOutOfReachError):
         await svc.validate_record("nope", {"n": 1})
 
 
@@ -319,7 +319,7 @@ async def test_check_records_pages_with_a_next_cursor(svc: StatesService) -> Non
 
 
 async def test_check_records_undeclared_raises(svc: StatesService) -> None:
-    with pytest.raises(StateNotFoundError):
+    with pytest.raises(RecordOutOfReachError):
         await svc.check_records("nope")
 
 
@@ -345,7 +345,7 @@ async def test_prune_expired_also_sweeps_the_op_ledger(svc: StatesService, monke
     store: FakeStatesStore = svc._store  # type: ignore[assignment]
     store.op_ledger_stale = 4
     await svc.prune_expired()
-    # The state-retention sweep is the op ledger's only prune; it runs it with the op window.
+    # The state-retention sweep prunes the op ledger by age, with the op window.
     assert store.prune_ops_days == 30
 
 

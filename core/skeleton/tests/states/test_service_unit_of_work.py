@@ -48,6 +48,7 @@ from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service.unit import current_state_unit
 from tai42_skeleton.tools.state_binding import apply_binding_updates
 
+from .._fakes.settled_attaches import settled
 from .conftest import FakeStatesPg, ProbeKind
 from .fake_service_store import binding_app
 
@@ -466,7 +467,7 @@ async def test_binding_updates_write_the_store_directly_with_no_unit_open(
     pg_svc: StatesService, states_pg: FakeStatesPg
 ) -> None:
     await pg_svc.put_declaration(_decl())
-    await apply_binding_updates(binding_app(pg_svc), _n7_binding(), {}, {}, door_id="d1")
+    await apply_binding_updates(binding_app(pg_svc), settled(_n7_binding()), {}, {}, door_id="d1")
     assert states_pg.records  # no unit open — the write lands in the store directly
     view = await pg_svc.read("notes", _subject())
     assert view is not None
@@ -480,7 +481,7 @@ async def test_binding_updates_stage_into_an_open_unit_read_back_and_a_discard_c
     # does: stage into it (read-your-writes within the drive), never write around it; a discard clears it.
     await pg_svc.put_declaration(_decl())
     async with pg_svc.open_unit() as unit:
-        await apply_binding_updates(binding_app(pg_svc), _n7_binding(), {}, {}, door_id="d1")
+        await apply_binding_updates(binding_app(pg_svc), settled(_n7_binding()), {}, {}, door_id="d1")
         assert not states_pg.records  # staged into the unit, not written around it
         view = await pg_svc.read("notes", _subject())
         assert view is not None
@@ -492,7 +493,7 @@ async def test_binding_updates_stage_into_an_open_unit_read_back_and_a_discard_c
 async def test_binding_updates_commit_lands_through_the_unit(pg_svc: StatesService) -> None:
     await pg_svc.put_declaration(_decl())
     async with pg_svc.open_unit() as unit:
-        await apply_binding_updates(binding_app(pg_svc), _n7_binding(), {}, {}, door_id="d1")
+        await apply_binding_updates(binding_app(pg_svc), settled(_n7_binding()), {}, {}, door_id="d1")
         result = await unit.commit()
     assert result.outbox_id is not None
     view = await pg_svc.read("notes", _subject())

@@ -60,12 +60,37 @@ def test_scheduled_fire_with_key_and_contract_drives_the_door(app, monkeypatch: 
     # The stamped identity is bound and the door is driven receiver-less; the contract's ``start_expr``
     # replaces the base arguments, and the tool runs under the ``schedule`` subject context.
     assert app.interactions.binds == [("schedule", "svc", "fp-1")]
-    # The bind held, so the fire clears the error the row held.
+    # The fire worked, so it clears the error the row held.
     assert store.fire_errors == [("nightly", None)]
     assert app.interactions.visit_calls[0].receives_outcome is False
     assert app.interactions.visit_calls[0].context.door == "schedule"
     assert app.interactions.visit_calls[0].context.candidates.by_kind == {"person": "p-1"}
     assert app.tools.run_calls == [("greet", {"greeting": "hi"})]
+
+
+def test_scheduled_fire_whose_tool_fails_records_it_on_the_schedule_s_row(app, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = RecordingFireStore(
+        StoredSchedule(
+            name="nightly",
+            cadence=IntervalCadence(every=60),
+            paused=False,
+            ownership=SCHEDULE_OWNERSHIP,
+            error=ScheduleRowError(message="an earlier refusal"),
+        )
+    )
+    monkeypatch.setattr(app.tools, "run_error", RuntimeError("the tool is down"))
+    with fire_store_on(store), pytest.raises(RuntimeError, match="the tool is down"):
+        perform_tool_job(
+            **{
+                rq_settings().tool_name_arg: "greet",
+                SCHEDULE_DOOR_ARG: "nightly",
+                SCHEDULE_TARGET_KIND_ARG: "tool",
+                SCHEDULE_RUNS_AS_ARG: "svc",
+                SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp-1",
+            },
+        )
+    ((name, error),) = store.fire_errors
+    assert (name, error.message) == ("nightly", "the tool is down")
 
 
 def test_task_job_runs_as_the_continuation_door_on_its_carried_context(app) -> None:

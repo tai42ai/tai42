@@ -66,14 +66,17 @@ from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.states.outbox.keys import subject_keys_of
 
 from .._fakes.mcp_surface import clean_server
+from .._fakes.settled_attaches import settled
 from .._interactions_store import configure_interactions_store
 from ._continuation_support import bind_no_identity, resume_tool_app, visit_candidates, visit_state_context
 from ._neutral_driver import NeutralDriver, neutral_driver
+from ._owed_record_time import now_ms
 
 _MOD = "tests.app._fixtures.resume_tool"
 
-#: How long after the drive began a record made due at once may be due: well short of the delay a claim gives it.
-_DUE_NOW_MS = 10_000
+#: How long after its claim a record not made due at once is due.
+_CLAIM_DELAY_MS = int(InteractionsSettings().redelivery_delay_seconds * 1000)
+
 
 pytestmark = pytest.mark.usefixtures(clean_server.__name__)
 
@@ -612,7 +615,9 @@ async def test_a_live_resume_applies_the_updates_of_the_binding_under_the_run_it
         applied.append((*applied_over, idempotency_scope))
 
     monkeypatch.setattr(run_completion, "apply_binding_updates", _apply)
-    deferred = DeferredBinding(binding=binding, run_input={"x": 1}, door_id="door-1", run_delivery_id="rd-asker")
+    deferred = DeferredBinding(
+        attaches=settled(binding), run_input={"x": 1}, door_id="door-1", run_delivery_id="rd-asker"
+    )
     park = _caller_park(store, "i1", run_delivery_id="rd-answerer").model_copy(update={"deferred_binding": deferred})
     await store.add(fake_redis, park, idle_ttl=86400, to="caller")
     async with resume_tool_app():
@@ -620,7 +625,7 @@ async def test_a_live_resume_applies_the_updates_of_the_binding_under_the_run_it
             target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload={"value": 1})], start=None, extras={}
         )
 
-    assert applied == [(binding, {"x": 1}, outcome.result, "door-1", "rd-asker")]
+    assert applied == [(settled(binding), {"x": 1}, outcome.result, "door-1", "rd-asker")]
 
 
 # --- the effective (hidden-field-dropped) FORM answer ----------------------------------
@@ -950,7 +955,6 @@ async def test_a_live_resume_that_raises_leaves_its_record_due_now_and_the_park_
         run_delivery_id="rid-1",
     )
     async with resume_tool_app(resumer):
-        before = int(datetime.now(UTC).timestamp() * 1000)
         with pytest.raises(OutcomeWriteRefusedError):
             await visit_module.visit(
                 target_name="t",
@@ -962,7 +966,7 @@ async def test_a_live_resume_that_raises_leaves_its_record_due_now_and_the_park_
         assert rekeys == []
         assert unmade == []
         assert await _due_present(store, fake_redis, "i1")
-        assert await fake_redis.zscore(store.continuation_due_index_key, "i1") <= before + _DUE_NOW_MS
+        assert await fake_redis.zscore(store.continuation_due_index_key, "i1") <= now_ms()
 
         await _redeliver(store, fake_redis, "i1")
 
@@ -1094,7 +1098,6 @@ async def test_receiverless_resume_subject_tracks_the_terminal(store, fake_redis
 async def test_plain_raise_with_receiver_makes_the_record_due_now_and_propagates(store, fake_redis):
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
     async with resume_tool_app():
-        before = int(datetime.now(UTC).timestamp() * 1000)
         with pytest.raises(RuntimeError, match="resume drive blew up"):
             await visit_module.visit(
                 target_name="t",
@@ -1105,7 +1108,7 @@ async def test_plain_raise_with_receiver_makes_the_record_due_now_and_propagates
             )
     # The receiver reads the raise; the end was not recorded, so the answer is delivered again with no receiver.
     assert await _due_present(store, fake_redis, "i1")
-    assert await fake_redis.zscore(store.continuation_due_index_key, "i1") <= before + _DUE_NOW_MS
+    assert await fake_redis.zscore(store.continuation_due_index_key, "i1") <= now_ms()
 
 
 @pytest.mark.parametrize("receives_outcome", [True, False], ids=["receiver", "receiver-less"])
@@ -1121,7 +1124,7 @@ async def test_a_cancelled_drives_record_is_due_now_with_a_receiver_alone_and_th
 
     monkeypatch.setattr(continuation_module, "_run_continuation", _held)
     async with resume_tool_app():
-        before = int(datetime.now(UTC).timestamp() * 1000)
+        before = now_ms()
         visiting = asyncio.create_task(
             visit_module.visit(
                 target_name="t",
@@ -1139,13 +1142,16 @@ async def test_a_cancelled_drives_record_is_due_now_with_a_receiver_alone_and_th
 
     assert await _due_present(store, fake_redis, "i1")
     due_at = await fake_redis.zscore(store.continuation_due_index_key, "i1")
-    assert (due_at <= before + _DUE_NOW_MS) is receives_outcome
+    if receives_outcome:
+        assert due_at <= now_ms()
+    else:
+        assert due_at >= before + _CLAIM_DELAY_MS
 
 
 async def test_a_plain_raise_with_no_receiver_leaves_the_record_at_its_own_time_and_propagates(store, fake_redis):
     await store.add(fake_redis, _caller_park(store, "i1", run_delivery_id="rid-1"), idle_ttl=86400, to="caller")
     async with resume_tool_app():
-        before = int(datetime.now(UTC).timestamp() * 1000)
+        before = now_ms()
         with pytest.raises(RuntimeError, match="resume drive blew up"):
             await visit_module.visit(
                 target_name="t",
@@ -1156,7 +1162,7 @@ async def test_a_plain_raise_with_no_receiver_leaves_the_record_at_its_own_time_
                 receives_outcome=False,
             )
     assert await _due_present(store, fake_redis, "i1")
-    assert await fake_redis.zscore(store.continuation_due_index_key, "i1") > before + _DUE_NOW_MS
+    assert await fake_redis.zscore(store.continuation_due_index_key, "i1") >= before + _CLAIM_DELAY_MS
 
 
 async def test_park_resume_failed_delivers_failed(store, fake_redis):

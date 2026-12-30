@@ -12,12 +12,16 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping, Sequence
     from contextlib import AbstractAsyncContextManager
+
+    from fastmcp.tools.base import Tool
+    from tai42_contract.manifest import ExtensionElement
 
     from tai42_skeleton.config.deployment_env import DeploymentOwnership
     from tai42_skeleton.config.service.exclusion import WriteSpan
     from tai42_skeleton.config.service.results import _FleetPublisher, _LiveSurfaceChecks, _ManifestStore, _ReloadAdmin
+    from tai42_skeleton.manifest import Manifest
 
 
 class _ConfigServiceBase(ABC):
@@ -37,7 +41,7 @@ class _ConfigServiceBase(ABC):
     def _resolve(self, document: Mapping[str, Any]) -> dict[str, Any]:
         """The RESOLVED projection of a PRESERVED document.
 
-        ``!ENV`` markers are materialized against the current process env.
+        ``!ENV`` markers are materialized against the env judged at the call.
         """
 
     @abstractmethod
@@ -69,11 +73,37 @@ class _ConfigServiceBase(ABC):
         """Hold the process-wide config-write lock, then the config store's exclusive write span."""
 
     @abstractmethod
+    def _typed_projection(self, document: Mapping[str, Any], env: Mapping[str, str]) -> Manifest:
+        """The ``Manifest`` of a PRESERVED document resolved against ``env``, its combos not dry-run."""
+
+    @abstractmethod
+    def _refuse_unbindable_combos(
+        self,
+        tool_extensions: Mapping[str, Sequence[Sequence[ExtensionElement]]],
+        placed: Iterable[tuple[str, str, Sequence[ExtensionElement]]],
+        served: Mapping[str, Tool],
+    ) -> None:
+        """Refuse extension combos, their settings resolved, that would not bind.
+
+        ``tool_extensions`` is every combo by tool: two of one tool that make different branches of one
+        name raise ``ValueError``. ``placed`` is each combo to dry-run as ``(path, tool, combo)``, over the
+        tool ``served`` holds under its name: a refused one raises ``ValueError`` naming its path.
+        """
+
+    @abstractmethod
+    def _refuse_unbound_extensions(self, document: Mapping[str, Any], env: Mapping[str, str]) -> None:
+        """Refuse a ``document``, resolved against ``env``, that extends a tool it shows nothing binds."""
+
+    @abstractmethod
     async def deployment_ownership(self, op_name: str) -> DeploymentOwnership:
         """The keys the deployment owns across the fleet for ``op_name``, read from the bus census."""
 
     @abstractmethod
-    async def _refuse_held_unpicks(
+    async def read_deployment_settings(self, op_name: str) -> dict[str, str]:
+        """The settings the deployment holds now: the env every worker sharing the store converges to."""
+
+    @abstractmethod
+    async def _refuse_left_out_tools(
         self,
         before: Mapping[str, Any],
         after: Mapping[str, Any],
@@ -81,4 +111,4 @@ class _ConfigServiceBase(ABC):
         *,
         env: Mapping[str, str] | None = None,
     ) -> None:
-        """Refuse a write whose MCP selection change would stop picking a tool something still uses."""
+        """Refuse a write that stops picking a tool something still uses, or extends one it shows nothing binds."""

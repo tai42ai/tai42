@@ -20,7 +20,7 @@ from tai42_contract.sandbox import (
 )
 
 from tai42_kit.process_testing import kill_process, process_is_gone
-from tai42_kit.sandbox import run_host_process
+from tai42_kit.sandbox import HostExecHandle, run_host_process
 from tai42_kit.sandbox.exec_deadline import DeadlineVerdict
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
@@ -536,3 +536,18 @@ async def test_a_run_whose_output_a_descendant_holds_at_its_timeout_notes_the_ho
                 WAIT_TIMEOUT_S,
             )
     assert excinfo.value.__notes__ == [OUTPUT_HELD_NOTE]
+
+
+async def test_an_exec_with_no_deadline_runs_until_it_exits_and_takes_input_meanwhile() -> None:
+    process = await spawn("cat", stdin=True)
+    handle = HostExecHandle(process, deadline=None)
+    await handle.write_stdin(b"ab")
+    assert await anext(handle.output) == SandboxStreamChunk(stream="stdout", data=b"ab")
+    await handle.close_stdin()
+    assert await drain(handle.output) == [SandboxStreamExit(exit_code=0)]
+
+
+async def test_a_kill_ends_an_exec_with_no_deadline() -> None:
+    handle = HostExecHandle(await spawn("sh", "-c", "exec sleep 30"), deadline=None)
+    await handle.kill()
+    assert await drain(handle.output) == [SandboxStreamExit(exit_code=-signal.SIGKILL)]

@@ -28,7 +28,7 @@ from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations.errors import NotSupportedError
 
-from .conftest import FakeManager, _channel_route, create_record, serve_stores
+from .conftest import FakeManager, _channel_route, create_record, serve_routes, serve_stores
 from .fake_record_redis import FakeRecordRedis
 
 
@@ -38,6 +38,7 @@ def fake(monkeypatch) -> FakeRecordRedis:
     redis = FakeRecordRedis()
     monkeypatch.setattr(mode_module, "client_ctx", client_ctx_yielding(redis))
     monkeypatch.setattr(records_module, "client_ctx", client_ctx_yielding(redis))
+    serve_routes(monkeypatch)
     return redis
 
 
@@ -179,6 +180,7 @@ async def test_drop_route_threads_reclaims_every_thread_mode_override(fake) -> N
     await _store().set_mode("bridge:line:+15550002222", "manual")
     await _store().set_mode("bridge:line:+15550003333", "agent")
 
+    fake.drop_route("line")
     await store.drop_route_threads("line")
 
     assert settings.keyspace.mode_key("bridge:line:+15550002222") not in fake._strings

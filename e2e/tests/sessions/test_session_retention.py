@@ -1,9 +1,10 @@
 """The retention: an ended session removed by the walk once its ``removal_at`` passed, the kind's ``remove`` called once
 per session — at the close, or at the removal of an expired session nobody closed. ``removal_at`` is written at the
-end and moved to the close's by the owner's close of an expired session, never by a change of the retention setting
-after it; an expired session is not removed under a files act in flight, a ``remove`` written behind a files act's
-``wake`` is executed after it, and a removed session's files door answers ``404``. Its inputs' media goes with it:
-served while the session is kept, reclaimed by the media reaper after its removal.
+end, past the template's own retention where it sets one, and moved to the close's by the owner's close of an expired
+session, never by a change of the retention setting after it; an expired session is not removed under a files act in
+flight, a ``remove`` written behind a files act's ``wake`` is executed after it, and a removed session's files door
+answers ``404``. Its inputs' media goes with it: served while the session is kept, reclaimed by the media reaper after
+its removal.
 
 The once-removing kind raises at every call of ``remove`` after its first for a session, so a second
 call leaves the session in place with ``remove_failed``; the removing kind raises at its first call
@@ -80,6 +81,19 @@ async def test_a_closed_session_is_removed_past_its_removal_at_with_no_second_re
         404,
         f"session {session_id} is not yours or does not exist",
     )
+
+
+async def test_a_template_s_own_retention_wins_over_the_deployment_s_at_the_expiry_and_at_the_close(
+    sessions_retention_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    api = person(sessions_retention_stack, uniq)
+    session_id = await opened(api, await template(api, uniq, retention_seconds=LONG_RETENTION_SECONDS))
+    await event(api, session_id, "session.expired", deadline=EXPIRY_DEADLINE)
+    expired = await api.get(f"/api/sessions/{session_id}")
+    assert _retained(expired["expires_at"], expired["removal_at"]) == timedelta(seconds=LONG_RETENTION_SECONDS)
+    await api.post(f"/api/sessions/{session_id}/close", json={})
+    closed = await state(api, session_id, "closed")
+    assert _retained(closed["closed_at"], closed["removal_at"]) == timedelta(seconds=LONG_RETENTION_SECONDS)
 
 
 async def test_the_owner_s_close_of_an_expired_session_moves_its_removal_at_to_the_close_s(

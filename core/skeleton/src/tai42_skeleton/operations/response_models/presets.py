@@ -12,6 +12,7 @@ from typing import Any
 from pydantic import BaseModel, Field, RootModel
 from tai42_contract.app.responses import FanoutSummary
 from tai42_contract.presets import PresetInputMap, PresetOutputMap, PresetOwnership
+from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
 from tai42_contract.versioning.models import DocumentVersion
 
@@ -20,9 +21,11 @@ class PresetRecordView(PresetOwnership):
     """A preset's record row: its ownership fields, its identity and its active body.
 
     ``extensions`` is the ordered extension combos; ``conflicted`` marks a quarantined record with its
-    ``conflicted_reason`` (``null`` when clean); ``uses`` / ``used_by`` are the sorted other presets in the
-    caller's reach that this body composes and that compose it. ``input_map`` / ``output_map`` are the
-    stored jq programs (inline text or a stored-body reference), ``null`` when unset.
+    ``conflicted_reason`` (``null`` when clean) and ``displaced_from`` the name another tool or preset took
+    from it (``null`` when none did), a conflict a rename ends; ``uses`` / ``used_by`` are the sorted other
+    presets in the caller's reach that this body composes and that compose it. ``input_map`` / ``output_map``
+    are the stored jq programs (inline text or a stored-body reference) and ``state_binding`` the stored
+    states each run reads and writes, ``null`` when unset.
     """
 
     name: str
@@ -34,8 +37,10 @@ class PresetRecordView(PresetOwnership):
     input_schema: TemplatedText | dict[str, Any] | None
     input_map: PresetInputMap
     output_map: PresetOutputMap
+    state_binding: StateBinding | None
     conflicted: bool
     conflicted_reason: str | None
+    displaced_from: str | None
     uses: list[str]
     used_by: list[str]
 

@@ -28,6 +28,8 @@ from tai42_contract.backend import (
     ScheduleOwnership,
     ScheduleRecord,
 )
+from tai42_contract.states import StateAttach, StateBinding, StateSubject
+from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app import tool_referees
 from tai42_skeleton.app.instance import app
@@ -112,7 +114,9 @@ async def test_a_typed_interval_dispatches_the_vehicle():
 
 async def test_the_branch_receives_the_dumped_cadence_under_the_contract_key():
     async with app.app_context(_manifest()):
-        dispatch, arguments = await schedules_ops._resolve_schedule_dispatch("demo_report", {}, _CRON, "morning")
+        dispatch, arguments = await schedules_ops._resolve_schedule_dispatch(
+            "demo_report", {}, _CRON, "morning", subject=None, state_binding=None, contract=None
+        )
     assert dispatch == "demo_report_schedule_task"
     assert arguments[SCHEDULE_CADENCE_KEY] == _CRON.model_dump(mode="json")
 
@@ -125,11 +129,51 @@ async def test_explicit_schedule_name_is_honored():
 
 
 async def test_the_derived_name_fingerprints_the_cadence():
-    a = derived_schedule_name("demo_report", {}, _CRON)
-    b = derived_schedule_name("demo_report", {}, CrontabCadence(minute="5", hour="9"))
+    fires = {"subject": None, "state_binding": None, "contract": None}
+    a = derived_schedule_name("demo_report", {}, _CRON, **fires)
+    b = derived_schedule_name("demo_report", {}, CrontabCadence(minute="5", hour="9"), **fires)
     assert a.startswith("demo_report_")
     assert a != b
-    assert a == derived_schedule_name("demo_report", {}, CrontabCadence(minute="0", hour="9"))
+    assert a == derived_schedule_name("demo_report", {}, CrontabCadence(minute="0", hour="9"), **fires)
+
+
+_SUBJECT_A: dict[str, Any] = {
+    "subject": StateSubject(target_kind="agent", target_name="helper", kind="thread", key="a")
+}
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {},
+        {"subject": StateSubject(target_kind="agent", target_name="helper", kind="thread", key="b")},
+        {**_SUBJECT_A, "start_expr": TemplatedText(content="{payload: 1}")},
+        {**_SUBJECT_A, "cancel_expr": TemplatedText(content="null")},
+        {**_SUBJECT_A, "resume_expr": TemplatedText(content="null")},
+        {**_SUBJECT_A, "extras_expr": TemplatedText(content="{}")},
+    ],
+    ids=["no-subject", "subject", "start_expr", "cancel_expr", "resume_expr", "extras_expr"],
+)
+async def test_unnamed_schedules_that_fire_differently_both_stay(other: dict[str, Any]) -> None:
+    async with app.app_context(_manifest()):
+        for fires in (_SUBJECT_A, other, _SUBJECT_A):
+            await schedules_ops.create_schedule("tool", "demo_report", {}, cadence=_CRON, **fires)
+        first, second, again = (call["name"] for call in _captured())
+    assert first != second
+    assert first == again
+
+
+async def test_the_derived_name_fingerprints_the_state_binding() -> None:
+    fires = {"subject": None, "contract": None}
+    names = {
+        derived_schedule_name("demo_report", {}, _CRON, state_binding=binding, **fires)
+        for binding in (
+            None,
+            StateBinding(states=[StateAttach(state="notes")]),
+            StateBinding(states=[StateAttach(state="tasks")]),
+        )
+    }
+    assert len(names) == 3
 
 
 async def test_missing_branch_raises_the_extension_error():

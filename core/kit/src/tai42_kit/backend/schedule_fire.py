@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal
 
+from tai42_contract.access_control import acting_principal
 from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration
 from tai42_contract.errors import ErrorKind
@@ -29,9 +30,10 @@ from tai42_contract.interactions import ToolHandOver
 from tai42_contract.interactions.door_contract import ParkableDoorMixin
 from tai42_contract.sessions import SessionOrigin, SessionOriginRecord
 
-from tai42_kit.interactions import DOOR_START_DEFAULT, evaluate_door_contract, parked_entries_for_jq
+from tai42_kit.interactions import DOOR_START_DEFAULT, door_contract_view, evaluate_door_contract, parked_entries_for_jq
 from tai42_kit.interactions.door_contract import DOOR_EXPRESSION_FAILURES
 from tai42_kit.interactions.record_fire import record_input_fire
+from tai42_kit.interactions.start_program import raised_as_start_program_error
 from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_NAME, schedule_subject_context
 from tai42_kit.utils.state_context import current_state_context
 
@@ -66,6 +68,7 @@ async def fire_schedule_door(
     *,
     subject: StateSubject | None,
     state_binding: StateBinding | None,
+    binding_owner: str | None,
     contract: ParkableDoorMixin | None,
     receives_outcome: bool,
 ) -> VisitOutcome:
@@ -74,8 +77,10 @@ async def fire_schedule_door(
     Deposits the ``schedule`` subject context, fetches the run's parked interactions over it, evaluates
     ``contract`` (an absent contract is the empty one — start the base ``arguments``, cancel/resume
     nothing) with ``$parked`` bound, and hands the visit's request over, with ``state_binding`` applied
-    around the start alone. ``receives_outcome`` is ``True`` for the run-once create (a live HTTP receiver takes
-    the outcome inline) and ``False`` for a recurring worker fire (receiver-less — a park is
+    around the start alone; ``binding_owner`` is the owner of the schedule that holds the
+    binding and the contract, ``None`` where the caller gave them. The contract's programs compose in
+    that principal's view of the jq library. ``receives_outcome`` is ``True`` for the run-once create (a live
+    HTTP receiver takes the outcome inline) and ``False`` for a recurring worker fire (receiver-less — a park is
     subject-tracked and a ``to="caller"`` resume fires the run's own delivery).
 
     An expression of ``contract`` that fails raises :class:`ScheduleExpressionError` with its own words; whatever
@@ -85,11 +90,12 @@ async def fire_schedule_door(
         context = current_state_context()
         parked = await tai42_app.interactions.list_parked_for(context)
         try:
-            outcome = await evaluate_door_contract(
-                contract or ParkableDoorMixin(),
-                arguments,
-                parked_entries_for_jq(parked),
-            )
+            async with door_contract_view(contract, _programs_owner(binding_owner)):
+                outcome = await evaluate_door_contract(
+                    contract or ParkableDoorMixin(),
+                    arguments,
+                    parked_entries_for_jq(parked),
+                )
         except DOOR_EXPRESSION_FAILURES as exc:
             raise ScheduleExpressionError(str(exc)) from exc
         start = _schedule_start(dispatch_name, arguments, outcome)
@@ -101,6 +107,7 @@ async def fire_schedule_door(
                 start=start,
                 extras=outcome.extras,
                 state_binding=state_binding,
+                binding_owner=binding_owner,
                 receives_outcome=receives_outcome,
             )
         )
@@ -115,6 +122,7 @@ async def fire_schedule_input(
     input_id: str,
     subject: StateSubject | None,
     state_binding: StateBinding | None,
+    binding_owner: str | None,
     contract: ParkableDoorMixin | None,
 ) -> HandedInput | None:
     """Hand one schedule fire at a session or an agent target over as one input; ``None`` where none is built.
@@ -124,27 +132,37 @@ async def fire_schedule_input(
     fire is the schedule door's and whose agent target's session the map keys by the schedule's name; ``None`` is a
     run-once create's fire, the caller's own act under the door it entered by, which takes no entry of the map.
     ``input_id`` is the fire's identity, the input's id: a recurring fire's is the id of the job that runs it, so the
-    job run again delivers the input it delivered. A failed program, a failed injection of the binding and every
-    refusal of the input's write raise.
+    job run again delivers the input it delivered. ``binding_owner`` is the owner of the schedule
+    that holds the binding and the contract, ``None`` where the caller gave them: the start program
+    composes in that principal's view of the jq library. A failed program, a failed injection of
+    the binding and every refusal of the input's write raise.
     """
     with schedule_subject_context(subject):
-        fire = await record_input_fire(
-            target_kind,
-            target_name,
-            origin=None
-            if schedule is None
-            else SessionOrigin(record=SessionOriginRecord(kind="schedule", name=schedule), key=schedule),
-            input_id=input_id,
-            default_input=schedule_input,
-            document=schedule_input.model_dump(mode="json"),
-            contract=contract,
-            state_binding=state_binding,
-            context=current_state_context(),
-        )
+        with raised_as_start_program_error():
+            async with door_contract_view(contract, _programs_owner(binding_owner)):
+                fire = await record_input_fire(
+                    target_kind,
+                    target_name,
+                    origin=None
+                    if schedule is None
+                    else SessionOrigin(record=SessionOriginRecord(kind="schedule", name=schedule), key=schedule),
+                    input_id=input_id,
+                    default_input=schedule_input,
+                    document=schedule_input.model_dump(mode="json"),
+                    contract=contract,
+                    state_binding=state_binding,
+                    binding_owner=binding_owner,
+                    context=current_state_context(),
+                )
         if fire is not None and schedule is not None:
             return await tai42_app.interactions.hand_over_record_input(fire)
     # A run-once fire is its caller's act: its input is written under the door the create entered by.
     return None if fire is None else await tai42_app.interactions.hand_over_record_input(fire)
+
+
+def _programs_owner(binding_owner: str | None) -> str | None:
+    """Whose the fire's programs are: ``binding_owner``'s, or, of a fire no schedule holds, its caller's."""
+    return acting_principal() if binding_owner is None else binding_owner
 
 
 def _schedule_start(

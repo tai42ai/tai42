@@ -387,17 +387,23 @@ async def test_a_stranded_turn_uses_the_route_reply_texts_error_when_set(convers
 async def test_a_stranded_turn_falls_back_to_the_default_when_the_route_lookup_fails(
     conversations_env, monkeypatch, caplog
 ):
-    # A route lookup that fails (manager unavailable, route gone, exception) must never make
-    # this repair path less robust: it falls back to the built-in default reply.
+    # A failed route lookup of the repaired line's wording must never make this repair path less
+    # robust: it falls back to the built-in default reply.
     agent = EchoTool()
     channel = FakeChannel()
     manager = FakeManager(_channel_route(target_kind="tool"))
     _wire(monkeypatch, manager, channel)
 
-    async def _boom(name: str):
-        raise RuntimeError("route store unavailable")
+    route = _channel_route(target_kind="tool")
+    lookups = iter([RuntimeError("route store unavailable")])
 
-    monkeypatch.setattr(manager, "get_route", _boom)
+    async def _fails_once(name: str):
+        fault = next(lookups, None)
+        if fault is not None:
+            raise fault
+        return route
+
+    monkeypatch.setattr(manager, "get_route", _fails_once)
     serve_tool(monkeypatch, agent)
     store = _store()
     await _create_stranded_intake(store, conversations_env, "stranded")

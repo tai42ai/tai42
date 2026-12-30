@@ -7,9 +7,15 @@ compiles every expression that loads a stored file; the restore asks only the re
 none of those; both compile the expressions that load no stored file.
 Its refusals are typed so each caller classifies them by exact type:
 :class:`RouteBindRefusedError` (the target cannot bind the route), :class:`RouteWriteRefusedError`
-(an expression the jq compile check refuses, an ``our_identity`` that is not an address or is already
-routed), and :class:`DoorFlipRefusedError` from the store's own write. Anything else is not a
-refusal of the route and propagates.
+(an expression the jq compile check refuses, an ``our_identity`` that is not an address, a connection
+the route may not name), :class:`RouteAccountTakenError` (another route answers for the account), and
+:class:`DoorFlipRefusedError` from the store's own write. Anything else is not a refusal of the route
+and propagates.
+
+A route on a channel whose accounts are connections of a connector names its connection, and its
+``our_identity`` is that connection's account identity, taken anew at each write; on any other channel
+the route's own body gives ``our_identity``. The connection must be the route owner's own or a shared
+one; its state is not read.
 """
 
 from __future__ import annotations
@@ -17,15 +23,25 @@ from __future__ import annotations
 import secrets
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Literal
 
 from tai42_contract.app import tai42_app
-from tai42_contract.conversations import ConversationRoute, conversation_door_kind, door_channel
+from tai42_contract.conversations import (
+    ChannelConversationRoute,
+    ChannelConversationRouteCreate,
+    ConversationRoute,
+    conversation_door_kind,
+    door_channel,
+)
 from tai42_contract.template import TemplatedText, TemplateRenderError
 from tai42_kit.template.stored_names import reads_stored_text
 from tai42_kit.utils.data.jq_errors import JqProgramError
+from tai42_kit.utils.data.jq_library import bound_view
 from tai42_kit.utils.data.jq_util import compile_check
 
-from tai42_skeleton.conversations.address import canonical_address
+from tai42_skeleton.channels.registry import resolve_channel
+from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError, load_connection
+from tai42_skeleton.conversations.address import answers_for, canonical_address
 from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
 from tai42_skeleton.conversations.target_validators import active_target_candidate_body, target_bind_refusal_lines
 from tai42_skeleton.storage.references import assert_templates_recorded, assert_templates_usable
@@ -39,6 +55,10 @@ _DOOR_EXPR_VARIABLES = ("parked",)
 _REPLY_EXPR_VARIABLES = ("asks", "parked", "turn")
 
 
+#: The member of a channel route's body that gives its account.
+AccountField = Literal["connection_id", "our_identity"]
+
+
 class RouteBindRefusedError(Exception):
     """A route whose target cannot bind it: the platform's and the target owner's refusal lines."""
 
@@ -50,7 +70,29 @@ class RouteBindRefusedError(Exception):
 
 
 class RouteWriteRefusedError(ValueError):
-    """A route the write refuses for its own content: an expression, its ``our_identity``, or its claim."""
+    """A route the write refuses for its own content: an expression, its ``our_identity``, or its connection.
+
+    ``extra`` names the refused ``field`` where the refusal is about the route's account.
+    """
+
+    def __init__(self, message: str, *, field: AccountField | None = None) -> None:
+        """Build the refusal ``message``, about ``field`` where one is given."""
+        super().__init__(message)
+        self.extra: dict[str, object] = {} if field is None else {"field": field}
+
+
+class RouteAccountTakenError(Exception):
+    """A channel route whose account another route of the channel answers for, whoever owns the two.
+
+    ``extra`` names the ``field`` that gives the account.
+    """
+
+    def __init__(self, account: str, route_name: str, *, field: AccountField) -> None:
+        """Record the ``account`` and the route that holds it, joined into the message, and the ``field``."""
+        self.account = account
+        self.route_name = route_name
+        self.extra: dict[str, object] = {"field": field}
+        super().__init__(f"{account} is routed by {route_name}")
 
 
 @dataclass(frozen=True)
@@ -87,14 +129,18 @@ def _route_exprs(route: ConversationRoute) -> list[tuple[str, TemplatedText, tup
     return [(field, text, variables) for field, text, variables in exprs if text is not None]
 
 
-async def _assert_expr_compiles(field: str, text: TemplatedText, variables: tuple[str, ...]) -> None:
-    """Render ``text`` and compile it, declaring ``variables``; a render or compile fault refuses, naming the field."""
+async def _assert_expr_compiles(owner: str, field: str, text: TemplatedText, variables: tuple[str, ...]) -> None:
+    """Render ``text`` and compile it in ``owner``'s view of the jq library, declaring ``variables``.
+
+    A render or compile fault refuses, naming the field.
+    """
     try:
         program = await tai42_app.storage.resource_manager.render_templated_text(text)
     except TemplateRenderError as exc:
         raise RouteWriteRefusedError(f"{field} {exc}") from exc
     try:
-        await compile_check(program, variables=variables)
+        async with bound_view(owner):
+            await compile_check(program, variables=variables)
     except JqProgramError as exc:
         raise RouteWriteRefusedError(f"{field} is refused: {exc}") from exc
 
@@ -103,48 +149,100 @@ async def _assert_stored_exprs_compile(route: ConversationRoute) -> None:
     """Render and compile each expression that reads a stored file (by id, or by an inline body that loads one)."""
     for field, text, variables in _route_exprs(route):
         if reads_stored_text(text):
-            await _assert_expr_compiles(field, text, variables)
+            await _assert_expr_compiles(route.owner, field, text, variables)
 
 
 async def _assert_inline_exprs_compile(route: ConversationRoute) -> None:
     """Render and compile each expression the row carries whole, loading no stored file by any name."""
     for field, text, variables in _route_exprs(route):
         if not reads_stored_text(text):
-            await _assert_expr_compiles(field, text, variables)
+            await _assert_expr_compiles(route.owner, field, text, variables)
+
+
+def channel_connector_id(channel: str) -> str | None:
+    """The connector whose connections are the accounts of the registered channel ``channel``, or ``None``."""
+    return getattr(resolve_channel(channel), "connector_id", None)
+
+
+async def routed_identity(create: ChannelConversationRouteCreate, *, owner: str) -> str:
+    """The ``our_identity`` the route of the body ``create``, owned by ``owner``, is stored with.
+
+    Raises :class:`RouteWriteRefusedError` where the body names its account otherwise than its
+    channel takes it, or names a connection ``owner`` may not route.
+    """
+    if create.our_identity is not None and channel_connector_id(_channel_of(create)) is not None:
+        raise RouteWriteRefusedError(
+            "our_identity is written from the connection: give connection_id", field="our_identity"
+        )
+    return await _account_identity(create, owner=owner)
+
+
+def _channel_of(route: ChannelConversationRouteCreate) -> str:
+    channel = door_channel(route.door)
+    assert channel is not None  # noqa: S101 a channel route's door names a channel
+    return channel
+
+
+async def _account_identity(route: ChannelConversationRouteCreate, *, owner: str) -> str:
+    """The identity of the account ``route`` answers for: its connection's, or the one it gives itself."""
+    channel = _channel_of(route)
+    connector_id = channel_connector_id(channel)
+    if connector_id is None:
+        if route.connection_id is not None:
+            raise RouteWriteRefusedError(
+                f"a {channel} route names no connection: {channel} has no connector", field="connection_id"
+            )
+        if route.our_identity is None:
+            raise RouteWriteRefusedError(f"a {channel} route needs an identity: set our_identity", field="our_identity")
+        return route.our_identity
+    if route.connection_id is None:
+        raise RouteWriteRefusedError(f"a {channel} route needs a connection: set connection_id", field="connection_id")
+    return await _connection_identity(route.connection_id, channel=channel, connector_id=connector_id, owner=owner)
+
+
+async def _connection_identity(connection_id: str, *, channel: str, connector_id: str, owner: str) -> str:
+    """The account identity of ``connection_id``, a connection of ``connector_id`` that ``owner`` may use."""
+    not_yours = f"connection {connection_id} is not yours"
+    try:
+        facts = (await load_connection(connection_id)).facts
+    except ConnectionNotFoundError as exc:
+        raise RouteWriteRefusedError(not_yours, field="connection_id") from exc
+    if not facts.shared and facts.owner != owner:
+        raise RouteWriteRefusedError(not_yours, field="connection_id")
+    if facts.connector_id != connector_id:
+        raise RouteWriteRefusedError(f"connection {connection_id} is not a {channel} connection", field="connection_id")
+    if facts.account_identity is None:
+        raise RouteWriteRefusedError(f"connection {connection_id} has no account identity", field="connection_id")
+    return facts.account_identity
 
 
 async def _unclaimed_channel_identity(
-    manager: BaseConversationsManager, *, route_name: str, channel: str, our_identity: str
+    manager: BaseConversationsManager, *, route_name: str, channel: str, our_identity: str, field: AccountField
 ) -> str:
     """The canonical ``our_identity`` a ``channel`` row is STORED under.
 
-    Refused when another route already claims that ``(channel, identity)`` pair. Inbound routing
+    Refused (:class:`RouteAccountTakenError`) when another route already claims that ``(channel, identity)``
+    pair. Inbound routing
     matches the canonical form, so a second claimant would make every message to that identity
-    unresolvable; it is refused here at the write instead.
+    unresolvable; it is refused here at the write instead. ``field`` is the one that gave the account.
     """
     try:
         identity = canonical_address(our_identity)
     except ValueError as exc:
-        raise RouteWriteRefusedError(f"invalid our_identity: {exc}") from exc
+        raise RouteWriteRefusedError(f"invalid our_identity: {exc}", field=field) from exc
     routes, _ = await manager.list_routes()
     for row in routes.values():
-        if (
-            row.route_name != route_name
-            and door_channel(row.door) == channel
-            and row.our_identity is not None
-            and canonical_address(row.our_identity) == identity
-        ):
-            raise RouteWriteRefusedError(
-                f"channel {channel!r} identity {identity!r} is already routed by {row.route_name!r}"
-            )
+        if row.route_name != route_name and answers_for(row, channel, identity):
+            raise RouteAccountTakenError(identity, row.route_name, field=field)
     return identity
 
 
 async def write_route(route: ConversationRoute, *, manager: BaseConversationsManager) -> RouteWriteResult:
     """Write ``route`` (an upsert) from the route door: each stored file it names is the writer's use of it.
 
-    The door proves each stored id the writer may use and renders and compiles the expressions
-    that name one, in the writer's reach; the rest is :func:`_write_route_checked`.
+    A channel route's ``our_identity`` is the one :func:`routed_identity` gave for its body. The door
+    proves each stored id the writer may use and renders and compiles the expressions that name
+    one, in the writer's reach; the rest is :func:`_write_route_checked`.
     """
     await _assert_bindable(route)
     await assert_templates_usable(route_template_refs(route), RouteWriteRefusedError)
@@ -157,9 +255,12 @@ async def restore_route(route: ConversationRoute, *, manager: BaseConversationsM
 
     A restore is no principal's use of those files and renders none of them: an expression that
     loads one, by id or by a literal or computed name, is rendered and compiled at each turn as
-    the route's key, where a failure is the turn's.
+    the route's key, where a failure is the turn's. A channel route's ``our_identity`` is taken anew from
+    the connection it names, for its owner; one whose channel is not registered is written as it stands.
     The rest is :func:`_write_route_checked`.
     """
+    if isinstance(route, ChannelConversationRoute) and _channel_of(route) in tai42_app.channels.names():
+        route = route.model_copy(update={"our_identity": await _account_identity(route, owner=route.owner)})
     await _assert_bindable(route)
     await assert_templates_recorded(route_template_refs(route), RouteWriteRefusedError)
     return await _write_route_checked(route, manager=manager)
@@ -179,7 +280,11 @@ async def _write_route_checked(route: ConversationRoute, *, manager: BaseConvers
     channel = door_channel(route.door)
     if channel is not None and route.our_identity is not None:
         update["our_identity"] = await _unclaimed_channel_identity(
-            manager, route_name=route.route_name, channel=channel, our_identity=route.our_identity
+            manager,
+            route_name=route.route_name,
+            channel=channel,
+            our_identity=route.our_identity,
+            field="our_identity" if route.connection_id is None else "connection_id",
         )
     # Signs the api-door callback; a ``channel`` row and a poll-only api row (no callback
     # declared) sign nothing and carry no secret.
@@ -194,4 +299,13 @@ async def _write_route_checked(route: ConversationRoute, *, manager: BaseConvers
     return RouteWriteResult(created=created, route=stored, callback_secret=callback_secret)
 
 
-__all__ = ["RouteBindRefusedError", "RouteWriteRefusedError", "RouteWriteResult", "restore_route", "write_route"]
+__all__ = [
+    "RouteAccountTakenError",
+    "RouteBindRefusedError",
+    "RouteWriteRefusedError",
+    "RouteWriteResult",
+    "channel_connector_id",
+    "restore_route",
+    "routed_identity",
+    "write_route",
+]

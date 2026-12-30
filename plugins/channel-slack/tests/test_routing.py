@@ -13,16 +13,16 @@ from typing import Any
 import pytest
 from tai42_contract.channels import InboundAnswerOutcome
 from tai42_contract.conversations import InboundRejectionReason
-from tai42_kit.settings import reset_all_settings
 
 from tai42_channel_slack.inbound.events import slack_inbound
 
 from .conftest import (
-    TEST_ALLOWED_RECIPIENT,
     TEST_BOT_USER_ID,
     TEST_DEFAULT_RECIPIENT,
     TEST_SIGNING_SECRET,
+    TEST_WORKSPACE_ID,
     body_json,
+    make_bot,
     make_request,
     seed_correlation,
     signed_headers,
@@ -31,7 +31,7 @@ from .conftest import (
 pytestmark = pytest.mark.usefixtures("slack_env")
 
 _THREAD_TS = "1712345678.000100"
-_CORR_KEY = f"channel:slack:corr:{_THREAD_TS}"
+_CORR_KEY = f"channel:slack:corr:{TEST_WORKSPACE_ID}:{TEST_DEFAULT_RECIPIENT}:{_THREAD_TS}"
 _CALLBACK = "http://gateway/api/interactions/callback/ticket-7"
 _DEDUPE_KEY = "channel:slack:event:Ev001"
 
@@ -41,7 +41,14 @@ def _signed(body: bytes):
 
 
 def _event_body(event: dict[str, Any], event_id: str = "Ev001") -> bytes:
-    return json.dumps({"type": "event_callback", "event_id": event_id, "event": event}).encode()
+    return json.dumps(
+        {
+            "type": "event_callback",
+            "event_id": event_id,
+            "authorizations": [{"team_id": TEST_WORKSPACE_ID}],
+            "event": event,
+        }
+    ).encode()
 
 
 def _message(**overrides: Any) -> dict[str, Any]:
@@ -58,14 +65,14 @@ def _message(**overrides: Any) -> dict[str, Any]:
 
 
 async def test_uncorrelated_routed_message_reaches_accept_with_bridge_args(fake_redis, stub_conversations):
-    # our_identity = bot user id, client_address = event channel, provider_message_id
+    # our_identity = the workspace id, client_address = event channel, provider_message_id
     # = event_id.
     response = await slack_inbound(_signed(_event_body(_message(channel="C0OUTSIDE"))))
 
     assert body_json(response) == {"status": "accepted"}
     (call,) = stub_conversations.accept_calls
     assert call["channel"] == "slack"
-    assert call["our_identity"] == TEST_BOT_USER_ID
+    assert call["our_identity"] == TEST_WORKSPACE_ID
     assert call["client_address"] == "C0OUTSIDE"
     # The provider attests the channel id, so the accountable turn-cap key is that same
     # attested address — no separate keying.
@@ -108,7 +115,7 @@ async def test_a_blank_message_gets_one_unreadable_notice_and_no_turn(text, fake
     (rejected,) = stub_conversations.rejected_calls
     assert rejected["channel_id"] == "slack"
     assert rejected["recipient"] == TEST_DEFAULT_RECIPIENT
-    assert rejected["sender_identity"] == TEST_BOT_USER_ID
+    assert rejected["sender_identity"] == TEST_WORKSPACE_ID
     assert rejected["kind"] == "text"
     assert rejected["reason"] is InboundRejectionReason.UNREADABLE
     assert _DEDUPE_KEY in fake_redis.store  # acked, claim kept
@@ -142,13 +149,13 @@ async def test_pending_question_reply_resolves_ask_and_never_bridges(fake_redis,
 async def test_expired_thread_reply_bridges_not_ignored(fake_redis, http_script, stub_conversations):
     # A thread reply whose pending question expired (no correlation entry) is a
     # correlation MISS and must bridge, not silently ignore.
-    event = _message(channel=TEST_ALLOWED_RECIPIENT, thread_ts=_THREAD_TS, text="following up")
+    event = _message(thread_ts=_THREAD_TS, text="following up")
     response = await slack_inbound(_signed(_event_body(event)))
 
     assert body_json(response) == {"status": "accepted"}
     assert http_script.requests == []  # no forward: nothing correlated
     (call,) = stub_conversations.accept_calls
-    assert call["client_address"] == TEST_ALLOWED_RECIPIENT
+    assert call["client_address"] == TEST_DEFAULT_RECIPIENT
     assert call["text"] == "following up"
 
 
@@ -199,36 +206,6 @@ async def test_dedupe_hit_short_circuits_before_second_bridge(fake_redis, stub_c
     assert len(stub_conversations.accept_calls) == 1
 
 
-async def test_bot_user_id_unset_on_bridge_route_is_loud_misconfig(fake_redis, stub_conversations, monkeypatch):
-    # A bridge route with no bot user id set: the branch that needs it as
-    # our_identity raises loudly and releases the claim (Slack retries).
-    monkeypatch.delenv("CHANNEL_SLACK_BOT_USER_ID")
-    reset_all_settings()
-
-    with pytest.raises(ValueError, match="CHANNEL_SLACK_BOT_USER_ID"):
-        await slack_inbound(_signed(_event_body(_message())))
-
-    assert stub_conversations.accept_calls == []
-    assert _DEDUPE_KEY not in fake_redis.store
-
-
-async def test_bot_user_id_unset_does_not_block_ask_path(fake_redis, channels, stub_conversations, monkeypatch):
-    # The forward path needs no bot user id: a correlated reply still resolves via the
-    # ladder when CHANNEL_SLACK_BOT_USER_ID is unset (the id rides only into the bridge
-    # context the ladder uses on a terminal 404, not the forward).
-    monkeypatch.delenv("CHANNEL_SLACK_BOT_USER_ID")
-    reset_all_settings()
-    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
-    channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
-
-    event = _message(thread_ts=_THREAD_TS, text="yes")
-    response = await slack_inbound(_signed(_event_body(event)))
-
-    assert body_json(response) == {"status": "forwarded"}
-    assert stub_conversations.accept_calls == []
-    assert channels.inbound_calls[0].bridge.our_identity == ""  # unset id degrades to empty
-
-
 async def test_an_over_bound_params_set_bridges_without_params_and_is_counted(fake_redis, stub_conversations, caplog):
     # Slack redelivers a 5xx forever, so the door DROPS an over-bound set: the participant's
     # message still bridges (without params), one WARNING names the door, and the drop is counted.
@@ -245,7 +222,13 @@ async def test_an_over_bound_params_set_bridges_without_params_and_is_counted(fa
     over_bound = {f"k{i}": "v" for i in range(17)}
     with caplog.at_level("WARNING"):
         response = await bridge_message(
-            "U-BOT", "C-1", "hello", "Ev-1", medium_message_id="1.2", reply_to_medium_message_id=None, params=over_bound
+            make_bot(),
+            "C-1",
+            "hello",
+            "Ev-1",
+            medium_message_id="1.2",
+            reply_to_medium_message_id=None,
+            params=over_bound,
         )
 
     assert body_json(response) == {"status": "accepted"}

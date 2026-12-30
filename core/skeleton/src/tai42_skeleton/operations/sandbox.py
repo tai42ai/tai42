@@ -17,10 +17,21 @@ carries NO consumer concept — the platform's own resolved knobs only.
 from __future__ import annotations
 
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
 from tai42_contract.sandbox import network_openness
 
 from tai42_skeleton.operations import operation
 from tai42_skeleton.operations.response_models.sandbox import SandboxInfo
+
+#: The sandbox family's door: the identity's router and the profiles' serve under it.
+API_SANDBOX_DOOR = DoorDeclaration(
+    name="api:sandbox",
+    identity="caller",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner=__name__,
+)
 
 
 @operation(summary="Get the sandbox identity and resolved policy", tags=["sandbox"], response_model=SandboxInfo)

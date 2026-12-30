@@ -42,7 +42,8 @@ class UnknownAudienceError(ValueError):
         super().__init__(f"audience {audience} names no principal")
 
 
-async def _resolve(principal: str) -> Addressee:
+async def addressee_of(principal: str) -> Addressee:
+    """``principal`` as an address; one no principal bears raises :class:`UnknownAudienceError`."""
     from tai42_skeleton.access_control import management
     from tai42_skeleton.access_control.settings import access_control_settings
 
@@ -75,8 +76,8 @@ async def clamp_write_audience(audience: str | None) -> Addressee | None:
     identity = bound_identity()
     confined_to = None if identity is None or identity.principal_is_admin else identity.principal
     if audience is None:
-        return None if confined_to is None else await _resolve(confined_to)
-    addressee = await _resolve(audience)
+        return None if confined_to is None else await addressee_of(confined_to)
+    addressee = await addressee_of(audience)
     if (
         confined_to is not None
         and addressee.principal != confined_to

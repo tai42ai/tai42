@@ -149,6 +149,21 @@ def test_app_context_client_uses_resolved_values(monkeypatch: pytest.MonkeyPatch
         client.close()
 
 
+def test_app_context_client_of_a_named_server_leaves_the_resolved_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(context.API_KEY_ENV, raising=False)
+
+    ctx = context.AppContext(
+        json_output=False, server_override="http://override", api_key_stdin=False, timeout_override=None
+    )
+    client = ctx.client(anonymous=True, server="https://named")
+    try:
+        assert str(client._client.base_url) == "https://named"
+        assert "x-api-key" not in client._client.headers
+        assert ctx.server_url == "http://override"
+    finally:
+        client.close()
+
+
 # --- read timeout ---------------------------------------------------------
 
 

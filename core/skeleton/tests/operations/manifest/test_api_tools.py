@@ -108,7 +108,7 @@ async def test_update_api_tools_naming_no_face_400_before_anything_persists(
         await manifest_ops.update_api_tools(**{f"{curation}_add": ["ghost"]})
 
     assert str(caught.value).startswith(
-        f"invalid api_tools config: api_tools.{curation} names no operation face: ['ghost']; "
+        f"invalid api_tools config: api_tools.{curation}.0: no operation face has this name; "
         "the operations' faces are ["
     )
     assert store.persisted == []

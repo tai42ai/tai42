@@ -1,10 +1,11 @@
-"""The kit's async Redis clients connect from an empty context, never their caller's.
+"""The kit's Redis clients connect from an empty context, never their caller's.
 
 A transport keeps the context it was opened in for the connection's life, and a pooled
 connection outlives the caller whose command opened it. Each case opens a connection from
 a caller whose context holds a marker object and checks the marker is collected once the
-caller is gone while the connection stays pooled. The server is an in-process stub that
-answers every command the client sends while it connects and pings.
+caller is gone while the connection stays pooled. A sync socket keeps no context, so the
+sync cases read what the socket open sees of its caller. The server is an in-process stub
+that answers every command the client sends while it connects and pings.
 """
 
 from __future__ import annotations
@@ -30,11 +31,14 @@ from redis.asyncio.connection import (
     SSLConnection,
     UnixDomainSocketConnection,
 )
+from redis.connection import Connection as SyncConnection
+from redis.connection import SSLConnection as SyncSSLConnection
+from redis.connection import UnixDomainSocketConnection as SyncUnixDomainSocketConnection
 
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl import redis as redis_impl
-from tai42_kit.clients.impl.redis import RedisClient, async_redis_from_url, redis_from_url_kwargs
-from tai42_kit.clients.impl.redis_connections import EmptyContextConnectionPool
+from tai42_kit.clients.impl.redis import KitSyncRedis, RedisClient, async_redis_from_url, redis_from_url_kwargs
+from tai42_kit.clients.impl.redis_connections import EmptyContextConnectionPool, kit_sync_connection_class
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from ._redis_pool_kwargs import comparable_connection_kwargs
@@ -328,3 +332,41 @@ async def test_a_caller_cancelled_as_its_socket_opens_leaves_no_open_connection_
             assert await redis.ping() is True
         finally:
             await redis.aclose()
+
+
+@pytest.mark.parametrize("own_class", [False, True], ids=["redis-py's class", "a pool owner's class"])
+async def test_a_sync_connections_connect_and_reconnect_see_nothing_of_their_caller(
+    monkeypatch: pytest.MonkeyPatch, own_class: bool
+) -> None:
+    seen: list[object] = []
+    open_socket = SyncConnection._connect
+
+    def recording(self: SyncConnection) -> object:
+        seen.append(_caller.get(None))
+        return open_socket(self)
+
+    monkeypatch.setattr(SyncConnection, "_connect", recording)
+
+    class _OwnConnection(SyncConnection):
+        pass
+
+    async with _tcp_stub() as stub:
+        redis = KitSyncRedis.from_url(stub.url, connection_class=_OwnConnection if own_class else SyncConnection)
+
+        def ping_twice() -> None:
+            assert redis.ping() is True
+            redis.connection_pool.disconnect()
+            assert redis.ping() is True
+
+        reset = _caller.set(_Marker())
+        try:
+            await asyncio.to_thread(ping_twice)
+        finally:
+            _caller.reset(reset)
+            await asyncio.to_thread(redis.close)
+    assert seen == [None, None]
+
+
+@pytest.mark.parametrize("base", [SyncConnection, SyncSSLConnection, SyncUnixDomainSocketConnection])
+def test_every_sync_connection_class_has_an_empty_context_connect(base: type[SyncConnection]) -> None:
+    assert kit_sync_connection_class(base)._connect is not base._connect

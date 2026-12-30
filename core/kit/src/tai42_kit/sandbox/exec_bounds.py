@@ -5,7 +5,7 @@ stream's exit item, carries ``output_truncated`` with the bytes dropped — neve
 shorter output. A one-shot exec's output is kept to the bound by :class:`OneShotOutput`, whose
 runner kills the exec at it; an interactive exec's stream is held to it by
 :class:`BoundedExecHandle`, the exec killed at the bound and the rest of its stream drained and
-counted as dropped.
+counted as dropped. An interactive exec with no deadline is under no output bound.
 """
 
 from __future__ import annotations
@@ -14,6 +14,8 @@ import asyncio
 from collections.abc import AsyncIterator
 
 from tai42_contract.sandbox import ExecResult, SandboxExecHandle, SandboxStreamChunk, SandboxStreamExit
+
+from tai42_kit.sandbox.exec_deadline import timing_out_as
 
 
 class OneShotOutput:
@@ -77,12 +79,14 @@ class OneShotOutput:
 
 
 class BoundedExecHandle(SandboxExecHandle):
-    """An interactive exec whose output stream holds the exec output bound."""
+    """An interactive exec whose output stream holds the exec output bound, its timeout named by its whole time."""
 
-    def __init__(self, inner: SandboxExecHandle, *, max_bytes: int) -> None:
-        """Bound ``inner``'s output to ``max_bytes``."""
+    def __init__(self, inner: SandboxExecHandle, *, max_bytes: int, timeout_seconds: float) -> None:
+        """Bound ``inner``'s output to ``max_bytes``; its timeout is raised as one of ``timeout_seconds``."""
         self._inner = inner
         self._max_bytes = max_bytes
+        self._timeout_seconds = timeout_seconds
+        self._output_iter: AsyncIterator[SandboxStreamChunk | SandboxStreamExit] | None = None
 
     async def write_stdin(self, data: bytes) -> None:
         """Deliver ``data`` to the exec's stdin."""
@@ -94,34 +98,37 @@ class BoundedExecHandle(SandboxExecHandle):
 
     @property
     def output(self) -> AsyncIterator[SandboxStreamChunk | SandboxStreamExit]:
-        """The exec's stream, cut at the bound, its exit item carrying the truncation."""
-        return self._bounded()
+        """The exec's stream, cut at the bound, its exit item carrying the truncation, iterated once."""
+        if self._output_iter is None:
+            self._output_iter = self._bounded()
+        return self._output_iter
 
     async def _bounded(self) -> AsyncIterator[SandboxStreamChunk | SandboxStreamExit]:
         seen = 0
         dropped = 0
         killed = False
-        async for item in self._inner.output:
-            if isinstance(item, SandboxStreamExit):
+        with timing_out_as(self._timeout_seconds):
+            async for item in self._inner.output:
+                if isinstance(item, SandboxStreamExit):
+                    if killed:
+                        yield item.model_copy(update={"output_truncated": True, "output_bytes_dropped": dropped})
+                    else:
+                        yield item
+                    return
                 if killed:
-                    yield item.model_copy(update={"output_truncated": True, "output_bytes_dropped": dropped})
-                else:
+                    dropped += len(item.data)
+                    continue
+                room = self._max_bytes - seen
+                if len(item.data) <= room:
+                    seen += len(item.data)
                     yield item
-                return
-            if killed:
-                dropped += len(item.data)
-                continue
-            room = self._max_bytes - seen
-            if len(item.data) <= room:
-                seen += len(item.data)
-                yield item
-                continue
-            if room > 0:
-                yield item.model_copy(update={"data": item.data[:room]})
-            dropped += len(item.data) - max(room, 0)
-            seen = self._max_bytes
-            killed = True
-            await self._inner.kill()
+                    continue
+                if room > 0:
+                    yield item.model_copy(update={"data": item.data[:room]})
+                dropped += len(item.data) - max(room, 0)
+                seen = self._max_bytes
+                killed = True
+                await self._inner.kill()
 
     async def kill(self) -> None:
         """Terminate the exec."""

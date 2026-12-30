@@ -142,7 +142,7 @@ async def test_an_event_turn_on_a_channel_route_names_the_address_its_reply_goes
 @pytest.mark.parametrize(
     ("target", "address"),
     [
-        pytest.param({"address": "u-7"}, "alice/u-7", id="by address"),
+        pytest.param({"address": "alice/u-7"}, "alice/u-7", id="by address"),
         pytest.param({"thread_id": _PERSON_THREAD}, "alice/u-8", id="by thread id"),
     ],
 )

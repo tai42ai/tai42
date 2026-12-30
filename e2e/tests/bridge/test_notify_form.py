@@ -25,7 +25,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-import re
 import uuid
 from collections.abc import Callable
 from typing import Any, cast
@@ -36,22 +35,22 @@ import redis as redis_lib
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from tai42_e2e.asks import ask_over
+from tai42_e2e.channel_doors import WHATSAPP_INBOUND_PATH, post_inbound
 from tai42_e2e.channel_stubs import TINY_PNG
 from tai42_e2e.manifests import (
     BRIDGE_TWILIO_CLIENT,
     BRIDGE_WHATSAPP_PHONE_ID,
-    BRIDGE_WHATSAPP_WABA_ID,
 )
+from tai42_e2e.media_references import MEDIA_REFERENCE
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.recording_proxy import TargetServer
 from tai42_e2e.webchat import WebChatClient
 
 from ._bridge_support import (
-    WHATSAPP_INBOUND_PATH,
+    WHATSAPP_FLOW_DATA_PATH,
     BridgeHarness,
     flow_components_of_type,
-    post_inbound,
     wait_failed_records,
     wait_send_to,
     whatsapp_flow_action_request,
@@ -60,6 +59,8 @@ from ._bridge_support import (
 # The FakeWhatsApp legs are the whatsapp seam's mock legs; the web + capability legs have no
 # whatsapp seam and run everywhere.
 _whatsapp_mock_leg = pytest.mark.leg("mock", "whatsapp")
+# A form notified, or a question asked, with no sender goes out from the channel's default account.
+_from_the_default_account = pytest.mark.usefixtures("bridge_default_accounts")
 
 # The payload map a form-recording tool route uses: keyed by the submission's own
 # ``topic`` value (each leg sends a unique marker there), recording the rendered
@@ -143,12 +144,12 @@ async def _recorded_form_turn(bridge: BridgeHarness, topic_marker: str) -> dict[
     return decoded
 
 
-async def _post_form(
-    bridge: BridgeHarness, token: str, values: dict[str, Any], *, cookies: dict[str, str]
-) -> httpx.Response:
-    """POST one submission to the web form door as the session ``cookies`` presents."""
-    async with httpx.AsyncClient(timeout=15.0, cookies=cookies) as client:
-        return await client.post(f"{_base_url(bridge)}/api/channels/web/forms/{token}", json={"values": values})
+async def _post_form(web: WebChatClient, token: str, values: dict[str, Any]) -> httpx.Response:
+    """POST one submission of the form ``token`` to the web form door, as the visitor ``web``."""
+    async with httpx.AsyncClient(timeout=15.0, cookies=web.cookies) as client:
+        return await client.post(
+            f"{web.base_url}/api/channels/web/forms/{token}", json={"identity": web.identity, "values": values}
+        )
 
 
 def _stack_redis_get(bridge: BridgeHarness, key: str) -> str | None:
@@ -177,7 +178,7 @@ def _whatsapp_pending_key(phone_number_id: str, wa_id: str) -> str:
 
 def _whatsapp_schema_sidecar_key(schema_hash: str) -> str:
     """The whatsapp plugin's durable schema sidecar key beside the published-flow id."""
-    return f"channel:whatsapp:flow-schema:{BRIDGE_WHATSAPP_WABA_ID}:{schema_hash}"
+    return f"channel:whatsapp:flow-schema:{schema_hash}"
 
 
 pytestmark = pytest.mark.needs("kind:identity")
@@ -237,7 +238,7 @@ async def test_web_form_card_submit_resubmit_foreign_404_and_no_schema_validatio
     # verbatim and its ``message`` is the ``label: value`` text rendered from the STORED
     # schema's titles.
     first_marker = uniq("l27-web-a")
-    submitted = await _post_form(bridge, token, {"topic": first_marker, "count": 4}, cookies=web.cookies)
+    submitted = await _post_form(web, token, {"topic": first_marker, "count": 4})
     assert submitted.status_code == 200, submitted.text
     assert submitted.json()["data"]["message_id"]
     first_turn = await _recorded_form_turn(bridge, first_marker)
@@ -250,7 +251,7 @@ async def test_web_form_card_submit_resubmit_foreign_404_and_no_schema_validatio
     # RESUBMIT: the record is read, never claimed — the second submission is its own
     # second participant turn, and the SAME tag rides it (the record is not consumed).
     second_marker = uniq("l27-web-b")
-    resubmitted = await _post_form(bridge, token, {"topic": second_marker, "count": 5}, cookies=web.cookies)
+    resubmitted = await _post_form(web, token, {"topic": second_marker, "count": 5})
     assert resubmitted.status_code == 200, resubmitted.text
     second_turn = await _recorded_form_turn(bridge, second_marker)
     assert second_turn["form"] == {"topic": second_marker, "count": 5}
@@ -262,8 +263,8 @@ async def test_web_form_card_submit_resubmit_foreign_404_and_no_schema_validatio
         _base_url(bridge), identity, store_url=bridge.stack.resources.redis_url
     )
     assert foreign_page.status_code == 200, foreign_page.text
-    foreign_refusal = await _post_form(bridge, token, {"topic": "x", "count": 1}, cookies=foreign.cookies)
-    unknown_refusal = await _post_form(bridge, uuid.uuid4().hex, {"topic": "x", "count": 1}, cookies=web.cookies)
+    foreign_refusal = await _post_form(foreign, token, {"topic": "x", "count": 1})
+    unknown_refusal = await _post_form(web, uuid.uuid4().hex, {"topic": "x", "count": 1})
     assert foreign_refusal.status_code == 404, foreign_refusal.text
     assert unknown_refusal.status_code == 404, unknown_refusal.text
     assert foreign_refusal.json() == unknown_refusal.json()
@@ -272,7 +273,7 @@ async def test_web_form_card_submit_resubmit_foreign_404_and_no_schema_validatio
     # checks them against the stored schema, so they bridge verbatim as the turn's form.
     violating_marker = uniq("l27-web-c")
     violating = {"topic": violating_marker, "count": "not-a-number", "extra": {"nested": True}}
-    accepted = await _post_form(bridge, token, violating, cookies=web.cookies)
+    accepted = await _post_form(web, token, violating)
     assert accepted.status_code == 200, accepted.text
     violating_turn = await _recorded_form_turn(bridge, violating_marker)
     assert violating_turn["form"] == violating
@@ -337,6 +338,7 @@ async def test_web_form_reply_part_opens_the_card_prefilled(bridge: BridgeHarnes
 
 
 @_whatsapp_mock_leg
+@_from_the_default_account
 @pytest.mark.needs(
     "kind:channels:whatsapp",
     "probe-tools",
@@ -417,10 +419,8 @@ async def test_whatsapp_notify_form_sends_namespaced_flow_and_reply_bridges_coer
     assert turn["form_tag"] == form_tag
 
 
-_STORED_REFERENCE_RE = re.compile(r"/api/interactions/media/[A-Za-z0-9_-]{43}")
-
-
 @_whatsapp_mock_leg
+@_from_the_default_account
 @pytest.mark.needs(
     "kind:channels:whatsapp",
     "helper:whatsapp",
@@ -447,7 +447,7 @@ async def test_whatsapp_notify_form_embeds_a_picture_given_as_a_stored_reference
         },
     )
     image_send = await wait_one_send(bridge.fake_whatsapp, shot)
-    found = _STORED_REFERENCE_RE.search(image_send["payload"]["image"]["link"])
+    found = MEDIA_REFERENCE.search(image_send["payload"]["image"]["link"])
     assert found is not None, image_send["payload"]
     stored_reference = found.group(0)
 
@@ -482,6 +482,7 @@ async def test_whatsapp_notify_form_embeds_a_picture_given_as_a_stored_reference
 
 
 @_whatsapp_mock_leg
+@_from_the_default_account
 @pytest.mark.needs(
     "kind:channels:whatsapp",
     "helper:whatsapp",
@@ -548,6 +549,7 @@ async def test_whatsapp_notify_form_reply_never_touches_a_pending_ask_on_the_sam
 
 
 @_whatsapp_mock_leg
+@_from_the_default_account
 @pytest.mark.needs(
     "kind:channels:whatsapp",
     "probe-tools",
@@ -594,6 +596,7 @@ async def test_whatsapp_notify_form_schema_sidecar_miss_degrades_reply_to_raw_va
 
 
 @_whatsapp_mock_leg
+@_from_the_default_account
 @pytest.mark.needs(
     "kind:channels:whatsapp",
     "probe-tools",
@@ -639,7 +642,7 @@ async def test_whatsapp_notify_form_refuses_a_bad_email_inside_the_form_then_bri
     flow_token = parameters["flow_token"]
     assert flow_token.startswith("tai42-nf:")
     created = next(flow for flow in bridge.fake_whatsapp.flows if flow["id"] == parameters["flow_id"])
-    assert created["endpoint_uri"] == bridge.stack.config.env["CHANNEL_WHATSAPP_FLOW_ENDPOINT_URI"]
+    assert created["endpoint_uri"] == f"{_base_url(bridge)}{WHATSAPP_FLOW_DATA_PATH}"
     flow_json = json.loads(created["flow_json"])
     screen_data = parameters["flow_action_payload"]["data"]
 
@@ -688,6 +691,7 @@ async def test_whatsapp_notify_form_refuses_a_bad_email_inside_the_form_then_bri
 
 
 @_whatsapp_mock_leg
+@_from_the_default_account
 @pytest.mark.needs(
     "kind:channels:whatsapp",
     "probe-tools",
@@ -754,6 +758,7 @@ async def test_whatsapp_notify_form_refuses_in_the_callers_error_line_and_carrie
 
 
 @_whatsapp_mock_leg
+@_from_the_default_account
 @pytest.mark.needs(
     "kind:channels:whatsapp",
     "helper:whatsapp",

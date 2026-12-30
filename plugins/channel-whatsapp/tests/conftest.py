@@ -16,31 +16,72 @@ import time
 from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 import pytest
+from pydantic import SecretStr
 from redis.exceptions import LockNotOwnedError
 from starlette.requests import Request
 from starlette.responses import Response
 from tai42_contract.app import tai42_app
+from tai42_contract.app.facets.routing import HostedUiPaths
 from tai42_contract.channels import ChannelDelivery
+from tai42_contract.connectors.models import (
+    ConnectionCredential,
+    ConnectionFacts,
+    ConnectionRefusal,
+    ConnectionState,
+    ResolvedConnection,
+)
+from tai42_contract.connectors.service import ConnectionConflictError
+from tai42_contract.connectors.steps import ConnectionSteps
 from tai42_contract.interactions import FormReactionEvent, FormShapeError, QuestionFormat
 from tai42_kit.clients.impl.http import HttpxClient
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.clients.testing import ClientsByClass, queued_response
 from tai42_kit.conversations.testing import CorrelationStoreRedis, StubChannels, StubConversations
+from tai42_kit.plugins.testing import RecordingLifecycle
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.settings.testing import settings_env_cleared
 
+from tai42_channel_whatsapp.connection import SendingNumber
 from tai42_channel_whatsapp.correlation import reserve_pending
+from tai42_channel_whatsapp.deployment import keep_mount_base
 from tai42_channel_whatsapp.flows import build_form_flow
 from tai42_channel_whatsapp.flows_components import payload_labels
 
+# The number the default connection stands for.
+CONNECTION_ID = "00000000-0000-4000-8000-000000000001"
+PHONE_NUMBER_ID = "10000000000001"
+WABA_ID = "WABA-100"
+ACCESS_TOKEN = "test-access-token"
+
+MOUNT_BASE = "/api/channels/whatsapp"
+PUBLIC_URL = "https://app.example"
+
 
 class _StubHttp:
+    """The ``http`` facet: registered routes, the mount base, and the public address a test may unset."""
+
     def __init__(self) -> None:
         self.routes: list[SimpleNamespace] = []
+        self.public_url: str | None = PUBLIC_URL
+
+    def mount_base(self) -> str:
+        return MOUNT_BASE
+
+    def public_base_url(self) -> str | None:
+        return self.public_url
+
+    def hosted_ui(self) -> HostedUiPaths:
+        return HostedUiPaths(
+            login_path="/login",
+            claim_fragment_key="claim",
+            invite_query_key="invite",
+            oauth_callback_path="/oauth/callback",
+            connectors_path="/connectors",
+        )
 
     def custom_route(
         self,
@@ -132,6 +173,116 @@ class _StubConversations(StubConversations):
         return call["outcome"]
 
 
+def make_connection(
+    connection_id: str = CONNECTION_ID,
+    phone_number_id: str = PHONE_NUMBER_ID,
+    *,
+    waba_id: str = WABA_ID,
+    access_token: str = ACCESS_TOKEN,
+    state: ConnectionState = "connected",
+    settings: dict[str, Any] | None = None,
+) -> ResolvedConnection:
+    """One WhatsApp number's connection as the resolver hands it out."""
+    made_at = datetime(2026, 1, 1, tzinfo=UTC)
+    return ResolvedConnection(
+        id=connection_id,
+        connector_id="whatsapp",
+        connector_display_name="WhatsApp",
+        way="paste",
+        kind="form",
+        owner="alice",
+        shared=False,
+        account_identity=phone_number_id,
+        details={"waba_id": waba_id, "display_phone_number": "+1 555-111-2222"},
+        settings=settings or {},
+        enabled_sub_services=[],
+        state=state,
+        state_text="refused by the service" if state == "error" else None,
+        single=None,
+        created_at=made_at,
+        credential_written_at=made_at,
+        credential=ConnectionCredential(
+            fields={"access_token": SecretStr(access_token), "pin": SecretStr("123456")},
+        ),
+    )
+
+
+class _StubConnectors:
+    """The ``connectors`` facet over the connections a test holds; :func:`make_connection`'s stands from the start.
+
+    ``hold`` adds or replaces a connection and ``drop`` removes one; ``refuse`` makes the resolvers
+    refuse one with a text, its facts still listed. A ``revoked`` connection takes no error write and
+    is no account's connection. Every read lands in ``reads`` as ``(<method>, <argument>)``, every
+    error write in ``error_writes`` as ``(<connection id>, <text>)``.
+    """
+
+    def __init__(self) -> None:
+        self.held: dict[str, ResolvedConnection] = {}
+        self.refusals: dict[str, str] = {}
+        self.reads: list[tuple[Literal["account", "id", "list"], str]] = []
+        self.error_writes: list[tuple[str, str]] = []
+        self.registered_steps: dict[str, ConnectionSteps] = {}
+        self.hold(make_connection())
+
+    def hold(self, connection: ResolvedConnection) -> None:
+        self.held[connection.id] = connection
+
+    def drop(self, connection_id: str) -> None:
+        del self.held[connection_id]
+
+    def refuse(self, connection_id: str, text: str) -> None:
+        self.refusals[connection_id] = text
+
+    def register_connection_steps(self, connector_id: str, steps: ConnectionSteps) -> None:
+        self.registered_steps[connector_id] = steps
+
+    def _served(self, connection: ResolvedConnection | None) -> ResolvedConnection | ConnectionRefusal | None:
+        if connection is not None and connection.id in self.refusals:
+            return ConnectionRefusal(self.refusals[connection.id])
+        return connection
+
+    async def resolve_by_account(
+        self, connector_id: str, account_identity: str
+    ) -> ResolvedConnection | ConnectionRefusal | None:
+        self.reads.append(("account", account_identity))
+        for connection in self.held.values():
+            named = (connection.connector_id, connection.account_identity) == (connector_id, account_identity)
+            if named and connection.state != "revoked":
+                return self._served(connection)
+        return None
+
+    async def resolve_by_id(self, connection_id: str) -> ResolvedConnection | ConnectionRefusal | None:
+        self.reads.append(("id", connection_id))
+        return self._served(self.held.get(connection_id))
+
+    async def list_connections(self, connector_id: str) -> list[ConnectionFacts]:
+        self.reads.append(("list", connector_id))
+        return [
+            ConnectionFacts(
+                connection_id=connection.id,
+                connector_id=connection.connector_id,
+                connector_display_name=connection.connector_display_name,
+                way=connection.way,
+                kind=connection.kind,
+                owner=connection.owner,
+                account_identity=connection.account_identity,
+                details=connection.details,
+                state=connection.state,
+                state_text=connection.state_text,
+                single=connection.single,
+                created_at=connection.created_at,
+                credential_written_at=connection.credential_written_at,
+            )
+            for connection in self.held.values()
+            if connection.connector_id == connector_id
+        ]
+
+    async def write_error(self, connection_id: str, text: str) -> None:
+        if self.held[connection_id].state == "revoked":
+            raise ConnectionConflictError(f"connection {connection_id} is revoked")
+        self.error_writes.append((connection_id, text))
+
+
 class _StubMedia:
     """Stands in for the skeleton's ``app.media`` served-media facet.
 
@@ -165,6 +316,7 @@ class _StubMedia:
         filename: str | None,
         declared_size: int | None,
         origin: Any,
+        own: Any = None,
     ) -> Any:
         self.ingest_calls.append(
             {
@@ -174,6 +326,7 @@ class _StubMedia:
                 "filename": filename,
                 "declared_size": declared_size,
                 "origin": origin,
+                "own": own,
             }
         )
         if self.ingest_error is not None:
@@ -231,10 +384,13 @@ class _StubApp:
         self.conversations = _StubConversations()
         self.media = _StubMedia()
         self.interactions = _StubInteractions()
+        self.connectors = _StubConnectors()
+        self.lifecycle = RecordingLifecycle()
 
 
 _stub_app = _StubApp()
 tai42_app.bind(_stub_app)
+keep_mount_base(MOUNT_BASE)
 
 
 class FakeHttpx:
@@ -381,6 +537,8 @@ def stub_app() -> Iterator[_StubApp]:
     _stub_app.conversations = _StubConversations()
     _stub_app.media = _StubMedia()
     _stub_app.interactions = _StubInteractions()
+    _stub_app.connectors = _StubConnectors()
+    _stub_app.http.public_url = PUBLIC_URL
     channels.reset()
 
 
@@ -390,11 +548,12 @@ def channels(stub_app: _StubApp) -> StubChannels:
 
 
 _ENV_VARS = (
-    "CHANNEL_WHATSAPP_ACCESS_TOKEN",
+    "CHANNEL_WHATSAPP_APP_ID",
     "CHANNEL_WHATSAPP_APP_SECRET",
     "CHANNEL_WHATSAPP_VERIFY_TOKEN",
     "CHANNEL_WHATSAPP_API_BASE_URL",
-    "CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID",
+    "CHANNEL_WHATSAPP_SIGNUP_CONFIG_ID",
+    "CHANNEL_WHATSAPP_DEFAULT_CONNECTION",
     "CHANNEL_WHATSAPP_ALLOWED_RECIPIENTS",
     "CHANNEL_WHATSAPP_REDIS_URL",
     "CHANNEL_WHATSAPP_HTTP_TIMEOUT_SECONDS",
@@ -404,7 +563,6 @@ _ENV_VARS = (
 # Test fixtures shared across suites.
 APP_SECRET = "test-app-secret"
 VERIFY_TOKEN = "test-verify-token"
-PHONE_NUMBER_ID = "10000000000001"
 WA_ID = "15559990001"
 ALLOWED_A = "15551230001"
 ALLOWED_B = "15551230002"
@@ -412,16 +570,26 @@ ALLOWED_B = "15551230002"
 
 @pytest.fixture
 def whatsapp_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setenv("CHANNEL_WHATSAPP_ACCESS_TOKEN", "test-access-token")
     monkeypatch.setenv("CHANNEL_WHATSAPP_APP_SECRET", APP_SECRET)
     monkeypatch.setenv("CHANNEL_WHATSAPP_VERIFY_TOKEN", VERIFY_TOKEN)
-    monkeypatch.setenv("CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID", PHONE_NUMBER_ID)
+    monkeypatch.setenv("CHANNEL_WHATSAPP_DEFAULT_CONNECTION", CONNECTION_ID)
     monkeypatch.setenv("CHANNEL_WHATSAPP_ALLOWED_RECIPIENTS", f"{ALLOWED_A},{ALLOWED_B}")
     monkeypatch.setenv("CHANNEL_WHATSAPP_REDIS_URL", "redis://test/0")
     # The cached settings singletons must never leak a previous test's env.
     reset_all_settings()
     yield
     reset_all_settings()
+
+
+@pytest.fixture
+def number() -> SendingNumber:
+    """The default connection's number, as a call from it carries it."""
+    return SendingNumber(
+        connection_id=CONNECTION_ID,
+        phone_number_id=PHONE_NUMBER_ID,
+        waba_id=WABA_ID,
+        access_token=SecretStr(ACCESS_TOKEN),
+    )
 
 
 @pytest.fixture
@@ -846,8 +1014,9 @@ _UNLISTED = "15559999999"
 
 
 def _accepted(wamid: str = "wamid.OUT", wa_id: str = ALLOWED_A) -> httpx.Response:
-    """A Cloud-API accept carrying one message id and the recipient's ``wa_id``."""
-    return queued_response(200, json={"contacts": [{"input": wa_id, "wa_id": wa_id}], "messages": [{"id": wamid}]})
+    """A Cloud-API accept carrying one message id and the recipient: a number's ``wa_id``, an id's ``user_id``."""
+    echoed = "user_id" if "." in wa_id else "wa_id"
+    return queued_response(200, json={"contacts": [{"input": wa_id, echoed: wa_id}], "messages": [{"id": wamid}]})
 
 
 # --- WhatsApp Flow lifecycle helpers (shared across the form suites) ----------------
@@ -905,7 +1074,7 @@ def _flow_cache_key(schema_hash: str, endpoint_uri: str | None = None) -> str:
 
 def _flow_schema_cache_key(schema_hash: str) -> str:
     """The schema sidecar key stored beside the published Flow's id."""
-    return f"channel:whatsapp:flow-schema:{WABA_ID}:{schema_hash}"
+    return f"channel:whatsapp:flow-schema:{schema_hash}"
 
 
 def _flow_lock_key(schema_hash: str) -> str:
@@ -1006,17 +1175,6 @@ def phone_footer_payload(
     """The footer payload of ``screen`` as the phone sends it (:func:`phone_payload`)."""
     payload = screen["layout"]["children"][-1]["on-click-action"]["payload"]
     return phone_payload(screen, payload, entered, data, undrawn=undrawn)
-
-
-#: The WhatsApp Business Account id :func:`waba_env` configures.
-WABA_ID = "WABA-100"
-
-
-@pytest.fixture
-def waba_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The channel configured with the WhatsApp Business Account :data:`WABA_ID`."""
-    monkeypatch.setenv("CHANNEL_WHATSAPP_WABA_ID", WABA_ID)
-    reset_all_settings()
 
 
 def form_delivery(schema: dict[str, Any], **overrides: Any) -> Any:

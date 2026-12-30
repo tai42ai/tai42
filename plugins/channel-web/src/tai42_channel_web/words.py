@@ -104,7 +104,7 @@ class TransportWords(_Words):
     answer_retries_spent: ReplyText | None = Field(
         default=None,
         description="The question's answers were refused or lost as often as a visitor may re-answer it; this "
-        "answer was not forwarded. Drawn when the send set no sentence.",
+        "answer was not taken. Drawn when the send set no sentence.",
     )
     subject_message: ReplyText | None = Field(default=None, description="The {subject} of a chat message.")
     subject_answer: ReplyText | None = Field(default=None, description="The {subject} of a question's answer.")

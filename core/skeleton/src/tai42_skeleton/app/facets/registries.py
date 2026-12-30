@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from tai42_skeleton.access_control.user import TaiUser
-from tai42_skeleton.connectors.connect_ask_steps import register_connect_ask_step
 from tai42_skeleton.extensions.registry import extension_name
 from tai42_skeleton.sessions.kind_registry import installed_kind, kind_item, register_agent_kind
 from tai42_skeleton.template.reads import template_reads
@@ -22,17 +21,14 @@ if TYPE_CHECKING:
     from tai42_contract.access_control.identity import IdentityProvider
     from tai42_contract.agent_kinds import AgentKind
     from tai42_contract.backend import Backend
-    from tai42_contract.connectors.connect_ask import ConnectAskStep
-    from tai42_contract.connectors.installed import InstalledConnector
-    from tai42_contract.connectors.models import ResolvedConnection
-    from tai42_contract.connectors.store import ConnectorTokenStore
     from tai42_contract.extensions import ExtensionKind
     from tai42_contract.manifest import ExtensionElement
     from tai42_contract.monitoring import Monitoring
+    from tai42_contract.ownership import OwnedRecord
     from tai42_contract.sandbox import Sandbox, SandboxPolicy
     from tai42_contract.storage import Storage
     from tai42_contract.template import ImageReference, TemplateEviction
-    from tai42_contract.tools import TemplateDeleteReferee
+    from tai42_contract.tools import ExtensionToolRefsExtractor, TemplateDeleteReferee
     from tai42_contract.webhooks import WebhookVerifier
 
     from tai42_skeleton.template import ResourceManager
@@ -153,6 +149,12 @@ class StorageFacet(_Facet):
         """Record, into the yielded set, the id of every stored template a render in the block resolves or probes."""
         return template_reads()
 
+    async def template_ownership(self, template_id: str) -> OwnedRecord:
+        """The ownership record of the stored template ``template_id``; ``TemplateNotFoundError`` where none stands."""
+        from tai42_skeleton.storage.stored_files import template_ownership
+
+        return await template_ownership(template_id)
+
     def register_template_delete_referee(self, referee: TemplateDeleteReferee) -> None:
         """Register a referee consulted before a stored object is deleted; a double registration raises."""
         self._app._template_delete_referee_registry.register(referee)
@@ -192,6 +194,7 @@ class ExtensionsFacet(_Facet):
         pauses: bool = False,
         declares_output_schema: bool = False,
         config_schema: dict[str, Any] | None = None,
+        tool_refs: ExtensionToolRefsExtractor | None = None,
     ) -> Callable[..., Any]:
         """Register an extension of ``kind`` (or return the decorator when called bare)."""
         return self._app._extension_registry.extension(
@@ -202,6 +205,7 @@ class ExtensionsFacet(_Facet):
             pauses=pauses,
             declares_output_schema=declares_output_schema,
             config_schema=config_schema,
+            tool_refs=tool_refs,
         )
 
     def declares_output_schema(self, element: ExtensionElement) -> bool:
@@ -267,37 +271,6 @@ class WebhookVerifiersFacet(_Facet):
         Offered instead of free text; empty when no verifier lifecycle module is loaded.
         """
         return self._app._webhook_verifier_registry.names()
-
-
-class ConnectorsFacet(_Facet):
-    """``app.connectors`` — the installed connectors' registration, the store and the resolvers (``AppConnectors``)."""
-
-    def register_connector(self, entry: InstalledConnector) -> None:
-        """Register an installed item's connector."""
-        return self._app._register_connector(entry)
-
-    def register_connect_ask_step(self, step: ConnectAskStep) -> None:
-        """Register a step a session's connect ask waits on before it is answered."""
-        register_connect_ask_step(step)
-
-    @property
-    def token_store(self) -> ConnectorTokenStore:
-        """The connection store."""
-        return self._app._token_store
-
-    async def resolve_connection(
-        self, connector_id: str, principal: str, connection: str | None = None
-    ) -> ResolvedConnection:
-        """``principal``'s connection of ``connector_id`` under the one state rule."""
-        return await self._app._resolve_connection(connector_id, principal, connection)
-
-    async def resolve_shared_connection(self, setting: str, connection_id: str) -> ResolvedConnection:
-        """The shared connection ``setting`` names; refused with no execution identity bound."""
-        return await self._app._resolve_shared_connection(setting, connection_id)
-
-    async def resolve_named_connection(self, connection_id: str, principal: str) -> ResolvedConnection:
-        """The connection a listing act names, ``principal``'s own or the deployment's shared one."""
-        return await self._app._resolve_named_connection(connection_id, principal)
 
 
 class AccountsFacet(_Facet):

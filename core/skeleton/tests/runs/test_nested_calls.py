@@ -11,7 +11,8 @@ import asyncio
 import hashlib
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -24,14 +25,16 @@ from tai42_contract.connectors.models import ResolvedConnection
 from tai42_contract.errors import ErrorKind
 from tai42_contract.interactions import SuspendedInteraction
 from tai42_contract.monitoring import TokenUsage
-from tai42_contract.secrets import SecretValue, unwrap_secrets
+from tai42_contract.secrets import SecretText, SecretValue, unwrap_secrets
 from tai42_contract.tools import ClientToolError, ToolRetryPolicy, report_dispatch_usage
+from tai42_kit.monitoring import RunTraceRoot, open_run_trace
 from tai42_kit.time_testing import park_until_first_done, wait_reached
 
 from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
+from tai42_skeleton.runs import chokepoint
 from tai42_skeleton.runs.connections_used import note_connection_used
-from tai42_skeleton.runs.nested_calls import entry_json
-from tai42_skeleton.runs.recorded_values import RowJson
+from tai42_skeleton.runs.nested_calls import entry_json, nested_call_entry
+from tai42_skeleton.runs.recorded_values import RowJson, json_value
 from tai42_skeleton.settings.turn import TurnSettings
 from tai42_skeleton.tools import run_value
 from tai42_skeleton.tools import turn_budget as turn_budget_module
@@ -46,10 +49,11 @@ from .._textless_errors import textless_errors
 from ..operations.model_call._rig import RigStores, bind_rig_stores, on_the_platform
 from ..sessions.conftest import resolved_connection
 
-pytestmark = pytest.mark.usefixtures("door_context", "preset_use_admitted", "preset_manager_restored")
+pytestmark = pytest.mark.usefixtures(
+    "door_context", "preset_use_admitted", "every_preset_has_an_owner", "preset_manager_restored"
+)
 
 _ANSWERED = {"attempt": 1, "outcome": "success"}
-
 
 #: What the entry holds of each tool's result: a media object, a ``ToolResult`` and a secret in the body's return.
 _RESULTS = {
@@ -160,6 +164,12 @@ async def platform(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Platform]:
             return {"token": SecretValue("0ther-s3cr3t")}
 
         @app.tools.tool(force=True)
+        async def seal(name: str, value: SecretText) -> int:
+            """Answer the length of a value held secret."""
+            assert isinstance(value, str)
+            return len(value)
+
+        @app.tools.tool(force=True)
         async def picture() -> Image:
             """Answer a picture."""
             return Image(data=b"png", format="png")
@@ -211,6 +221,54 @@ async def test_a_tool_called_by_a_tool_is_one_entry_of_the_run_s_row(platform: _
     ]
 
 
+async def test_a_nested_call_s_digest_is_of_the_arguments_as_recorded_and_its_tool_gets_them_as_given(
+    platform: _Platform,
+) -> None:
+    arguments = {"name": "a", "value": "s3cr3t"}
+    assert await platform.app.tools.run_tool("relay", {"tool": "seal", "arguments": arguments}) == len("s3cr3t")
+    [entry] = platform.calls
+    assert entry["arguments_digest"] == _digest({"name": "a", "value": "[secret]"})
+
+
+async def test_a_run_s_input_holds_a_marked_argument_as_the_placeholder_and_its_tool_gets_it_as_given(
+    platform: _Platform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inputs: list[Any] = []
+
+    @contextmanager
+    def opened(*, input_: Any) -> Iterator[RunTraceRoot]:
+        inputs.append(input_)
+        with open_run_trace(input_=input_) as root:
+            yield root
+
+    monkeypatch.setattr(chokepoint, "open_run_trace", opened)
+    assert await platform.app.tools.run_tool("seal", {"name": "a", "value": "s3cr3t"}) == len("s3cr3t")
+    assert [json_value(input_) for input_ in inputs] == [{"name": "a", "value": "[secret]"}]
+
+
+async def test_a_call_cancelled_while_its_arguments_are_read_for_the_record_is_an_entry(
+    platform: _Platform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reading = asyncio.Event()
+    binding = platform.app._tool_binding
+    read = binding.recorded_arguments
+
+    async def held(key: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if key == "echo":
+            reading.set()
+            await asyncio.Event().wait()
+        return await read(key, arguments)
+
+    monkeypatch.setattr(binding, "recorded_arguments", held)
+    running = asyncio.create_task(platform.app.tools.run_tool("relay", {"tool": "echo"}))
+    await wait_reached(reading, "the read of the nested call's arguments")
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    [entry] = platform.calls
+    assert (entry["name"], entry["arguments_digest"], entry["ok"]) == ("echo", None, False)
+
+
 async def test_a_nested_call_s_result_is_reduced_by_its_own_dispatch_alone(
     platform: _Platform, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -230,6 +288,15 @@ async def test_a_nested_call_s_result_is_reduced_by_its_own_dispatch_alone(
 def test_a_part_held_encoded_goes_into_the_entry_s_json_as_it_is() -> None:
     entry = {"ok": True, "result": RowJson(b'{"held":  [1,2]}'), "error": 'it "broke"'}
     assert entry_json(entry) == b'{"ok": true, "result": {"held":  [1,2]}, "error": "it \\"broke\\""}'
+
+
+@pytest.mark.parametrize("given", [{}, {"principal": "Carol"}])
+def test_an_entry_names_whom_the_call_ran_as_only_where_it_is_given(given: dict[str, str]) -> None:
+    entry = nested_call_entry(
+        call_id=None, name="echo", arguments_digest=None, outcome={"ok": True}, attempts=[], cost_usd=None,
+        connection=None, **given,
+    )  # fmt: skip
+    assert {name: value for name, value in entry.items() if name == "principal"} == given
 
 
 async def test_a_tool_that_raises_leaves_its_error_s_text_on_the_run_s_row(platform: _Platform) -> None:

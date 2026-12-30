@@ -19,7 +19,7 @@ from mcp import types
 from mcp.server import Server
 
 from .background_work import Binding
-from .bridge_names import BRIDGE_SERVER_NAME, BRIDGE_TOOL_PREFIX
+from .bridge_names import BRIDGE_SERVER_NAME, BRIDGE_TOOL_PREFIX, engine_tool_name
 from .error_codes import ErrorCode
 from .platform_waits import PlatformWaits
 from .protocol import (
@@ -93,6 +93,14 @@ class BridgeServer:
     def hook_matchers(self) -> dict[HookEvent, list[HookMatcher]]:
         """The hook that announces each call of this server's tools."""
         return {"PreToolUse": [HookMatcher(matcher=f"{BRIDGE_TOOL_PREFIX}.*", hooks=[self.announce_call])]}
+
+    def platform_tool(self, engine_name: str) -> str | None:
+        """The platform's name of the listed tool the engine calls ``engine_name``, ``None`` where it is none of them.
+
+        Of the tools its spelling gives one name, the engine keeps the first listed.
+        """
+        listed = (tool.name for tool in self._reach if self._definitions.get(tool.name) is not None)
+        return next((name for name in listed if engine_tool_name(name) == engine_name), None)
 
     # --- The subprocess's life --------------------------------------------------------------
 

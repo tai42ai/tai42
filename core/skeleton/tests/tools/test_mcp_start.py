@@ -10,20 +10,25 @@ import threading
 import time
 import warnings
 from collections.abc import AsyncIterator, Awaitable, Callable
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from tai42_contract.errors import ClientConnectError
+from tai42_kit.clients import client_ctx
+from tai42_kit.clients.impl.mcp import FastMCPClient
 from tai42_kit.fork_gate import fork_gate
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, park_until, poll_until
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.tools import mcp_start
-from tai42_skeleton.tools.mcp_start import McpStartPending, StartId, start_listing
+from tai42_skeleton.tools.mcp_start import McpStartPending, StartClient, StartId, start_listing
 
 from .._fork_timing import fork_and_time, forks_guarded
 from ..app.lifecycle._doubles import _mixin
+from ..app.lifecycle._stdio_servers import end_every_bounded_connect, stdio_servers_in
 from ..connectors.credential_path import bind_as_serving, job_loop, owner_loop
 
 # A scope a caller sets around its wait, as a request sets its identity.
@@ -637,3 +642,24 @@ async def test_a_stdio_start_a_reimporting_reload_asks_for_forks_as_the_reloads_
 
     assert waited < WAIT_TIMEOUT_S
     assert "fork gate: a fork" not in caplog.text
+
+
+@pytest.mark.usefixtures("serving_here", "loop_resources_released")
+async def test_a_start_on_its_own_client_is_not_ended_by_the_clients_connect_bound(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def listed_on(client_cls: type[FastMCPClient]) -> list[str]:
+        async def run() -> list[str]:
+            async with client_ctx(client_cls, fresh=True, config=entry.model_dump()) as client:
+                return [tool.name for tool in await client.list_tools()]
+
+        return await start_listing(
+            run, title="srv", key=client_cls, wait=None, lifetime=WAIT_TIMEOUT_S, on_late_outcome=_Hook()
+        )
+
+    with stdio_servers_in(tmp_path, monkeypatch) as servers:
+        end_every_bounded_connect(monkeypatch)
+        entry = servers.entry()
+        with pytest.raises(ClientConnectError, match="MCP_CLIENT_CONNECT_TIMEOUT_SECONDS"):
+            await listed_on(FastMCPClient)
+        assert await listed_on(StartClient) == ["ping"]

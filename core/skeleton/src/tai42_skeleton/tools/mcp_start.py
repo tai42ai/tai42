@@ -39,28 +39,49 @@ import logging
 import os
 import threading
 from collections.abc import Awaitable, Callable, Hashable
+from dataclasses import dataclass
 from typing import Any, final
 
+from fastmcp.exceptions import ToolError
+from tai42_kit.clients.impl.mcp import FastMCPClient
 from tai42_kit.fork_gate import fork_gate
+from tai42_kit.utils.error_text import named_error_text
 
-from tai42_skeleton.runs.recorded_values import named_error_text
 from tai42_skeleton.tools.mcp_health import redact_probe_error
 
 logger = logging.getLogger(__name__)
 
 
+class StartClient(FastMCPClient):
+    """The client a start opens: its connect is bounded by the start's lifetime alone.
+
+    ``MCP_CLIENT_CONNECT_TIMEOUT_SECONDS`` does not apply to it.
+    """
+
+    def _connect_seconds(self, **kwargs: Any) -> float | None:
+        return None
+
+
 @final
 class StartId:
-    """Names one start: the same object rides its :class:`McpStartPending` and is handed to its late-outcome hook."""
+    """Names one start: the same object rides its :class:`McpStartPending` and is handed to its late-outcome hook.
 
-    __slots__ = ()
+    ``ended`` is set once the start is over, before its late-outcome hook is called.
+    """
+
+    __slots__ = ("ended",)
+
+    def __init__(self) -> None:
+        """Name a start that has not ended."""
+        self.ended = False
 
 
-class McpStartPending(Exception):  # noqa: N818 - a start still in progress, an outcome a caller records
+class McpStartPending(ToolError):  # noqa: N818 - a start still in progress, an outcome a caller records
     """The caller stopped waiting for an MCP server start that is still in progress.
 
     The start goes on up to the start budget ``lifetime``; its outcome reaches the caller's late-outcome hook
-    with ``start``, the start's :class:`StartId`.
+    with ``start``, the start's :class:`StartId`. A tool error, so its text is a caller's even where error
+    details are masked.
     """
 
     def __init__(self, title: str, wait: float, lifetime: float, *, start: StartId) -> None:
@@ -146,15 +167,41 @@ def outcome_text(outcome: object) -> str:
     return "listed"
 
 
+@dataclass(frozen=True)
+class _StartBudget:
+    """The budget a start runs under: its end cancels the start."""
+
+    title: str
+    lifetime: float
+    timeout: asyncio.Timeout
+
+    def error(self) -> TimeoutError:
+        """The failure of a start that outran the budget."""
+        return TimeoutError(f"MCP server '{self.title}' did not start within the start budget {self.lifetime}s")
+
+
+_BUDGET: contextvars.ContextVar[_StartBudget] = contextvars.ContextVar("mcp_start_budget")
+
+
+def outrun_budget_error() -> TimeoutError | None:
+    """The failure of the start the caller runs in once its budget has ended it, else ``None``.
+
+    What a cancellation caught inside a start is: the budget's end, or a cancel of the start itself.
+    """
+    budget = _BUDGET.get(None)
+    return budget.error() if budget is not None and budget.timeout.expired() else None
+
+
 async def _bounded[T](run: Callable[[], Awaitable[T]], title: str, lifetime: float) -> T:
     """Run one start, torn down only when it outruns the start budget."""
-    budget = asyncio.timeout(lifetime)
+    budget = _StartBudget(title, lifetime, asyncio.timeout(lifetime))
+    _BUDGET.set(budget)
     try:
-        async with budget:
+        async with budget.timeout:
             return await run()
     except TimeoutError as exc:
-        if budget.expired():
-            raise TimeoutError(f"MCP server '{title}' did not start within the start budget {lifetime}s") from exc
+        if budget.timeout.expired():
+            raise budget.error() from exc
         raise
 
 
@@ -201,6 +248,7 @@ def _hand_late[T](
     """
 
     def deliver(done: asyncio.Task[Any]) -> None:
+        start_id.ended = True
         if done.cancelled():
             logger.info("MCP server '%s' start cancelled before it completed", title)
             return

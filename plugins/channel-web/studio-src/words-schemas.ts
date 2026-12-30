@@ -120,7 +120,7 @@ export const TRANSPORT_MEMBERS = [
     name: 'answer_retries_spent',
     label: 'Answer retries spent',
     description:
-      "The question's answers were refused or lost as often as a visitor may re-answer it; this answer was not forwarded. Drawn when the send set no sentence.",
+      "The question's answers were refused or lost as often as a visitor may re-answer it; this answer was not taken. Drawn when the send set no sentence.",
   },
   {
     name: 'subject_message',

@@ -3,12 +3,13 @@
 At startup (after manifest load) and on every reload this iterates the
 :class:`OperationRegistry` and registers each SURVIVING operation as a
 first-class tool through the normal tool binding, so extensions wrap it, presets
-bake over it, ``user_tools`` curates it, and ``tai tools run`` / agents dispatch
-it. Each tool is the operation's face, named by its declared ``tool_name`` where it
-gives one, else by the operation's name, its arguments the operation's own.
+bake over it, and ``tai tools run`` / agents dispatch it. Each tool
+is the operation's face, named by its declared ``tool_name`` where it gives one, else by
+the operation's name, its arguments the operation's own.
 Curation is by ``api_tools`` only (``enabled`` / ``include`` / ``exclude`` /
 ``expose_destructive``), whose names are the faces'; it is registered ``force=True`` so
-the per-module ``tools[]`` gate never double-filters a projected tool.
+the per-module ``tools[]`` gate never double-filters a projected tool. The manifest's
+``user_tools`` is a list kept and shown, and keeps no tool from anyone.
 
 An operation is a tool only where the generation being built serves its route: the tool is a
 face of that route, decided under the route's own permission, so an operation whose router the
@@ -41,6 +42,7 @@ from tai42_contract.tools import TOOL_META_PAUSES, TOOL_META_RUN_KIND
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE, reload_gate
 from tai42_skeleton.app.route_registry import route_registry
 from tai42_skeleton.app.writer_exit import WriterExitScope, writer_exit_scope
+from tai42_skeleton.manifest.curated_operation import CuratedOperation, KeptOut
 from tai42_skeleton.operations.registry import OperationRegistry, operation_registry
 
 if TYPE_CHECKING:
@@ -169,16 +171,47 @@ def _make_tool(op: OperationMetadata) -> Callable[..., Awaitable[object]]:
 def refuse_curation_naming_no_face(config: ApiToolsConfig, faces: Collection[str]) -> None:
     """Raise ``ValueError`` when ``config.include`` or ``config.exclude`` holds a name that is none of ``faces``.
 
-    ``include`` is judged first.
+    ``include`` is judged first. A refused name is told by its place alone: an ``!ENV`` marker may have given it.
     """
     known = frozenset(faces)
     for curation, names in (("include", config.include), ("exclude", config.exclude)):
-        unknown = sorted(set(names) - known)
+        unknown = [f"api_tools.{curation}.{index}" for index, name in enumerate(names) if name not in known]
         if unknown:
             raise ValueError(
-                f"api_tools.{curation} names no operation face: {unknown!r}; "
-                f"the operations' faces are {sorted(known)!r}"
+                f"{', '.join(unknown)}: no operation face has this name; the operations' faces are {sorted(known)!r}"
             )
+
+
+def _withheld_reason(op: OperationMetadata, config: ApiToolsConfig) -> KeptOut | None:
+    """What keeps ``op`` off the tool surface under ``config``, or ``None`` if nothing of ``config`` does."""
+    tier1 = _tier1_reason(op)
+    if tier1 is not None:
+        return KeptOut(f"the tool is a hardcode-blocked {tier1} (tier 1)", None)
+    if not config.enabled:
+        return KeptOut("the tool is an operation's and api_tools.enabled is false", "set api_tools.enabled to true")
+    if op.face_name in config.exclude:
+        return KeptOut("the tool is on the exclude list of api_tools", "take it off that list")
+    if op.face_name in config.include:
+        return None
+    if is_tier2(op):
+        return KeptOut(
+            "the tool is authority-changing (tier 2) and is off the default surface", "add it to api_tools.include"
+        )
+    if op.destructive and not config.expose_destructive:
+        return KeptOut(
+            "the tool is destructive and api_tools.expose_destructive is false",
+            "set api_tools.expose_destructive to true, add it to api_tools.include",
+        )
+    return None
+
+
+def curated_operation(name: str, config: ApiToolsConfig, registry: OperationRegistry) -> CuratedOperation | None:
+    """What ``config`` makes of the committed operation whose face is ``name``, ``None`` where no operation has it.
+
+    Whether the operation's route is served is not judged.
+    """
+    op = next((op for op in registry.all() if op.face_name == name), None)
+    return None if op is None else CuratedOperation(_withheld_reason(op, config))
 
 
 def _selected_operations(
@@ -189,7 +222,6 @@ def _selected_operations(
     ``include`` and ``exclude`` name faces; the caller has checked both against the staged faces.
     """
     include = set(config.include)
-    exclude = set(config.exclude)
     selected: list[OperationMetadata] = []
 
     for op in registry.all_staged():
@@ -215,24 +247,9 @@ def _selected_operations(
             else:
                 logger.info("operations projection: %r is not projected: its route is not served", face)
             continue
-        if face in exclude:
-            logger.info("operations projection: %r excluded by api_tools.exclude", face)
-            continue
-        if face in include:
-            selected.append(op)
-            continue
-        if is_tier2(op):
-            logger.info(
-                "operations projection: %r is authority-changing (tier 2) and is off the default "
-                "surface; add it to api_tools.include to project it",
-                face,
-            )
-            continue
-        if op.destructive and not config.expose_destructive:
-            logger.info(
-                "operations projection: %r is destructive and api_tools.expose_destructive is false; not projected",
-                face,
-            )
+        withheld = _withheld_reason(op, config)
+        if withheld is not None:
+            logger.info("operations projection: %r is not projected: %s", face, withheld.cause)
             continue
         selected.append(op)
 

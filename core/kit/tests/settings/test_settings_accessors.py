@@ -28,6 +28,13 @@ def test_logging_settings_accessor_builds():
     assert isinstance(logging_settings(), LoggingSettings)
 
 
+def test_the_call_timeout_says_which_tool_calls_it_limits():
+    description = MCPClientSettings.model_fields["call_timeout_seconds"].description
+    assert description is not None
+    assert "made through the kit's LangChain helper" in description
+    assert "limits no other tool call" in description
+
+
 def test_mcp_client_settings_accessor_builds_defaults():
     s = mcp_client_settings()
     assert isinstance(s, MCPClientSettings)

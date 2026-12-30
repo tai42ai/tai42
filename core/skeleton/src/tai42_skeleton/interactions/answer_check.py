@@ -1,13 +1,11 @@
-"""The one answer check every interactions door reaches.
+"""The one check of an answer against its question's format.
 
 ``check_answer(question, answer)`` validates an answer against a
 :class:`~tai42_contract.interactions.QuestionFormat` (the answer format plus its payload),
-raising :class:`~tai42_contract.interactions.AnswerMismatchError` on a mismatch and returning
-``None`` when the answer conforms. The authenticated answer door, the external/typed callback
-door, a resumed run's ``visit`` and plugins all call this through the
-``tai42_app.interactions.check_answer`` facet, so every surface applies identical rules per
-format. ``read_reply_text(question, reply)`` reads a person's typed reply as the answer it gives,
-by that same check, on every door a person answers on.
+raising :class:`~tai42_contract.interactions.AnswerMismatchError` on a mismatch, or where the
+answer holds a character no store keeps, and returning the answer the consumer receives when it
+conforms. ``read_reply_text(question, reply)`` reads a person's typed reply as the answer it gives,
+by that same check.
 """
 
 from __future__ import annotations
@@ -24,6 +22,7 @@ from jsonschema.exceptions import best_match
 from jsonschema.protocols import Validator
 from jsonschema.validators import extend, validator_for
 from tai42_contract.interactions import AnswerFormat, AnswerMismatchError, QuestionFormat
+from tai42_kit.utils.error_text import REFUSED_CHARACTER, failure_text
 
 from tai42_skeleton.interactions.form_shapes import FORM_FORMAT_CHECKER, scan_form_shapes
 from tai42_skeleton.interactions.schema_rules import answer_validator
@@ -46,7 +45,8 @@ def _schema_error_field(exc: Exception) -> str | None:
     if isinstance(json_path, str) and json_path not in ("", "$"):
         # Drop the ``$`` root and a leading ``.`` so a top-level field reads as
         # ``count`` rather than ``$.count``; a nested path keeps its dotted shape.
-        return json_path[1:].removeprefix(".")
+        # A key's lone surrogate has no UTF-8, so a refusal naming it as it is could not be sent.
+        return failure_text(json_path[1:].removeprefix("."))
     return None
 
 
@@ -154,15 +154,16 @@ def schema_mismatch(answer: Any, schema: dict) -> tuple[str, str | None] | None:
 _REPLY_NOUN = "the reply"
 
 
-def _parts_of(value: Any, path: tuple[str | int, ...] = ()) -> Iterator[tuple[tuple[str | int, ...], Any]]:
+def _parts_of(value: Any) -> Iterator[tuple[tuple[str | int, ...], Any]]:
     """Every part of ``value`` — itself, then each member and item, depth first — with its path."""
-    yield path, value
-    if isinstance(value, dict):
-        for key, member in value.items():
-            yield from _parts_of(member, (*path, key))
-    elif isinstance(value, list):
-        for index, item in enumerate(value):
-            yield from _parts_of(item, (*path, index))
+    pending: list[tuple[tuple[str | int, ...], Any]] = [((), value)]
+    while pending:
+        path, part = pending.pop()
+        yield path, part
+        if isinstance(part, dict):
+            pending.extend(((*path, key), member) for key, member in reversed(part.items()))
+        elif isinstance(part, list):
+            pending.extend(((*path, index), part[index]) for index in reversed(range(len(part))))
 
 
 def _judged_part_paths(exc: jsonschema.ValidationError, answer: Any) -> list[tuple[str | int, ...]]:
@@ -306,8 +307,25 @@ _ANSWER_CHECKS: dict[AnswerFormat, Callable[[QuestionFormat, Any], Any]] = {
 }
 
 
+def _refuse_unstorable_characters(answer: Any) -> None:
+    """Raise ``AnswerMismatchError`` where a text or a key of ``answer`` holds a character no store keeps.
+
+    The error's field is the text's, or that of the object holding the key.
+    """
+    for path, part in _parts_of(answer):
+        texts = part if isinstance(part, dict) else (part,)
+        for text in texts:
+            found = REFUSED_CHARACTER.search(text) if isinstance(text, str) else None
+            if found is not None:
+                message = f"answer holds a character that cannot be stored (U+{ord(found[0]):04X})"
+                field = _schema_error_field(jsonschema.ValidationError(message, path=path))
+                raise AnswerMismatchError(message, field=field)
+
+
 def check_answer(question: QuestionFormat, answer: Any) -> Any:
     """Validate ``answer`` against ``question``; raise ``AnswerMismatchError`` on a mismatch.
+
+    An answer that fits and holds a character no store keeps is refused the same way.
 
     RETURNS the answer the consumer receives when it conforms — identical to the input for
     every format but FORM, which returns the answer with conditionally-hidden fields removed
@@ -318,7 +336,9 @@ def check_answer(question: QuestionFormat, answer: Any) -> Any:
     check = _ANSWER_CHECKS.get(question.answer_format)
     if check is None:
         raise RuntimeError(f"unhandled answer_format: {question.answer_format}")
-    return check(question, answer)
+    effective = check(question, answer)
+    _refuse_unstorable_characters(effective)
+    return effective
 
 
 #: Each reading a person's reply is read in, by the name its reason is led by.

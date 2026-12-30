@@ -2,14 +2,15 @@
  * The words panel on a web route's drill-in: it loads the route's words into one input
  * per member, saves the set inputs (an empty input is left unset) through the replace
  * door, clears them through the clear door after a confirm, shows a refused save's field
- * error on that field, and surfaces every other failure loudly. Where the web channel's
- * routes are not mounted it shows its unavailable card and makes no request.
+ * error on that field, surfaces every other failure loudly, and offers each write only to a
+ * caller who may make it. Where the web channel's routes are not mounted it shows its
+ * unavailable card and makes no request.
  */
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
-import { renderWordsPanel, withFailedRoll } from './test-utils';
+import { renderWordsPanel, scopedProjection, withFailedRoll } from './test-utils';
 
 function apiError(message: string, status: number): Error {
   return Object.assign(new Error(message), { name: 'ApiError', status });
@@ -82,10 +83,10 @@ describe('WordsPanel — loading', () => {
     expect(getWords).toHaveBeenCalledTimes(1);
   });
 
-  it('shows the unavailable card and makes no request where the channel is not mounted', () => {
+  it('shows the unavailable card and makes no request where the channel is not mounted', async () => {
     const getWords = vi.fn();
     const { request } = renderWordsPanel({ getWords }, { base: null });
-    expect(screen.getByRole('heading', { name: 'Words' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Words' })).toBeInTheDocument();
     expect(screen.getByText('Words unavailable')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Save words' })).not.toBeInTheDocument();
     expect(request).not.toHaveBeenCalled();
@@ -303,5 +304,28 @@ describe('WordsPanel — clearing', () => {
 
     expect(await within(dialog).findByText('clear boom')).toBeInTheDocument();
     expect(within(dialog).getByText('clear words')).toBeInTheDocument();
+  });
+});
+
+describe('WordsPanel — what the caller may write', () => {
+  it.each([
+    ['neither write to a reader', ['GET'], { save: false, clear: false }],
+    ['the save alone to a caller who may only save', ['GET', 'PUT'], { save: true, clear: false }],
+    [
+      'the clear alone to a caller who may only clear',
+      ['GET', 'DELETE'],
+      { save: false, clear: true },
+    ],
+  ])('offers %s', async (_label, methods, offered) => {
+    renderWordsPanel(
+      { getWords: vi.fn().mockResolvedValue(SET_WORDS) },
+      {
+        base: '/api/chat-alt',
+        projection: scopedProjection({ '/api/chat-alt/words/{identity}': methods }),
+      },
+    );
+    expect(await screen.findByLabelText('Busy')).toHaveValue('Please wait a moment.');
+    expect(screen.queryByRole('button', { name: 'Save words' }) !== null).toBe(offered.save);
+    expect(screen.queryByRole('button', { name: 'Clear words' }) !== null).toBe(offered.clear);
   });
 });

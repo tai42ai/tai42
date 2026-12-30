@@ -276,7 +276,7 @@ def test_template_jq_reference_refuses(raw: dict[str, Any]) -> None:
 def test_template_jq_call_carries_a_name_and_its_args() -> None:
     call = TemplateJqCall(name="alpha.rows", args={"cursor": None, "count": 3})
     assert TemplateJqCall.model_validate(call.model_dump()) == call
-    assert call.model_dump() == {"name": "alpha.rows", "args": {"cursor": None, "count": 3}}
+    assert call.model_dump() == {"name": "alpha.rows", "args": {"cursor": None, "count": 3}, "principal": None}
     assert TemplateJqCall(name="total").args == {}
     with pytest.raises(ValidationError):
         call.name = "other"  # type: ignore[misc]

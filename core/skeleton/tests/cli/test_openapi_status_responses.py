@@ -188,6 +188,7 @@ _EXPECTED_503_DECLARED_AND_GATE: set[tuple[str, str]] = {
 # soft-restarts the fleet, holds the writer's exit: its leaving refusal sits beside the gate's own.
 # The backup import is refused whole the same way.
 _EXPECTED_503_GATE_AND_LEAVING: set[tuple[str, str]] = {
+    ("PUT", "/api/mcp-config/entries/{title}/settings"),
     ("POST", "/api/backup/import"),
     ("DELETE", "/api/agents-config/entries/{title}"),
     ("DELETE", "/api/mcp-config/entries/{title}"),
@@ -404,6 +405,7 @@ _EXPECTED_RELOAD_GATED: set[tuple[str, str]] = {
     ("POST", "/api/mcp-config/entries"),
     ("DELETE", "/api/mcp-config/entries/{title}"),
     ("PUT", "/api/mcp-config/entries/{title}/tool-filter"),
+    ("PUT", "/api/mcp-config/entries/{title}/settings"),
     ("POST", "/api/mcp-config/secret-env"),
     ("POST", "/api/mcp-status/reload-failed"),
     ("POST", "/api/mcp-status/{title}/deregister"),
@@ -475,12 +477,17 @@ _EXPECTED_READS_BODY: set[tuple[str, str]] = {
     ("PUT", "/api/config/profiles/{name}"),
     ("POST", "/api/config/profiles/{name}/rollback"),
     ("POST", "/api/connections/start"),
+    ("POST", "/api/connections/{connection_id}/confirm-ask"),
     ("POST", "/api/connections/{connection_id}/reconnect"),
     ("PUT", "/api/connections/{connection_id}/sub-services"),
+    ("PUT", "/api/connections/{connection_id}/settings"),
     ("POST", "/api/connections/{connection_id}/share"),
     ("POST", "/api/connections/oauth/complete"),
-    ("POST", "/api/marketplace/discover"),
-    ("PUT", "/api/marketplace/items/{item}/connectors/{connector}/vendor-app"),
+    ("POST", "/api/connectors"),
+    ("POST", "/api/connectors/discover"),
+    ("PUT", "/api/connectors/{connector_id}"),
+    ("POST", "/api/connectors/{connector_id}/share"),
+    ("PUT", "/api/connectors/{connector_id}/vendor-app"),
     ("POST", "/api/conversations/{route_name}"),
     ("POST", "/api/conversations/{route_name}/share"),
     ("POST", "/api/conversations/{route_name}/events"),
@@ -499,9 +506,11 @@ _EXPECTED_READS_BODY: set[tuple[str, str]] = {
     ("POST", "/api/interactions/{interaction_id}/answer"),
     ("POST", "/api/interactions/{interaction_id}/react"),
     ("PUT", "/api/jq-library/files"),
+    ("POST", "/api/jq-library/files/{key:path}/share"),
     ("POST", "/api/setup"),
     ("POST", "/api/auth/principals"),
     ("PUT", "/api/auth/principals/{user_id}"),
+    ("DELETE", "/api/auth/principals/{user_id}"),
     ("PUT", "/api/limits/{person}"),
     ("POST", "/api/ownership/team-things/{kind}/{name:path}/transfer"),
     ("POST", "/api/login/claim"),
@@ -517,19 +526,24 @@ _EXPECTED_READS_BODY: set[tuple[str, str]] = {
     ("POST", "/api/mcp-status/{title}/deregister"),
     ("POST", "/api/mcp-status/{title}/reload"),
     ("PUT", "/api/mcp-config/entries/{title}/tool-filter"),
+    ("PUT", "/api/mcp-config/entries/{title}/settings"),
     ("POST", "/api/notifications"),
     ("POST", "/api/presets"),
     ("POST", "/api/presets/validate"),
+    ("POST", "/api/presets/{name}/versions/validate"),
     ("POST", "/api/presets/{name}/rename"),
     ("POST", "/api/presets/{name}/rollback"),
     ("POST", "/api/presets/{name}/share"),
     ("POST", "/api/presets/{name}/versions"),
     ("PUT", "/api/presets/{name}/versions/{version}/tags"),
     ("PUT", "/api/state-templates/{name}"),
+    ("POST", "/api/state-templates/{name}/share"),
     ("PUT", "/api/states/{name}"),
+    ("POST", "/api/states/{name}/share"),
     ("DELETE", "/api/states/{name}/attachments/{template}"),
     ("PUT", "/api/states/{name}/attachments/{template}"),
     ("PATCH", "/api/states/{name}/attachments/{template}"),
+    ("POST", "/api/states/{name}/attachments/{template}/check"),
     ("POST", "/api/states/{name}/records/search"),
     ("POST", "/api/states/{name}/records/validate"),
     ("PUT", "/api/states/{name}/records/{target_kind}/{target_name}/{kind}/{key}"),
@@ -540,6 +554,9 @@ _EXPECTED_READS_BODY: set[tuple[str, str]] = {
     ("POST", "/api/render-template"),
     ("POST", "/api/resources/get"),
     ("POST", "/api/run-tool"),
+    ("POST", "/api/sandbox/profiles"),
+    ("PUT", "/api/sandbox/profiles/{name}"),
+    ("POST", "/api/sandbox/profiles/{name}/share"),
     ("POST", "/api/schedules"),
     ("POST", "/api/schedules/{schedule_name}/share"),
     ("POST", "/api/storage/resources"),
@@ -557,6 +574,9 @@ _EXPECTED_READS_BODY: set[tuple[str, str]] = {
     ("POST", "/api/tools/{name}/extensions"),
     ("POST", "/api/tools/{name}/extensions/combos"),
     ("POST", "/api/upload-template"),
+    ("POST", "/api/variables"),
+    ("PUT", "/api/variables/{name}"),
+    ("POST", "/api/variables/{name}/share"),
 }
 
 
@@ -593,11 +613,12 @@ def test_callback_documents_its_error_statuses(spec: dict, api_routes: list[Rout
     # The callback door declares the full set it answers: 400 (malformed JSON body),
     # 401 (failed verification), 404 (unknown/expired ticket), 409 (a caller ask,
     # answerable only by its calling run), 413 (oversized body/query), 500 (verifier
-    # error). Pinned as ground truth so a change to the declared set trips here.
+    # error), 502 (a submit check that failed). Pinned as ground truth so a change to
+    # the declared set trips here.
     (callback,) = [m for m in api_routes if m.path == "/api/interactions/callback/{ticket}"]
-    assert set(callback.error_statuses) == {400, 401, 404, 409, 413, 500}
+    assert set(callback.error_statuses) == {400, 401, 404, 409, 413, 500, 502}
     responses = spec["paths"]["/api/interactions/callback/{ticket}"]["post"]["responses"]
-    for status in ("400", "401", "404", "409", "413", "500"):
+    for status in ("400", "401", "404", "409", "413", "500", "502"):
         assert status in responses, f"callback POST is missing the {status} response"
 
 
@@ -645,6 +666,7 @@ _OFF_GATE_501_DOORS: set[tuple[str, str]] = {
     ("POST", "/api/connections/start"),
     ("POST", "/api/presets"),
     ("POST", "/api/presets/validate"),
+    ("POST", "/api/presets/{name}/versions/validate"),
     ("PUT", "/api/presets/{name}/versions/{version}/tags"),
     ("POST", "/api/auth/api-keys"),
     ("PUT", "/api/auth/api-keys/{user_id}"),
@@ -992,6 +1014,32 @@ def test_conversation_route_reads_serve_the_door_kind_view(spec: dict) -> None:
         {"$ref": "#/components/schemas/ChannelConversationRouteView"},
     ]
     _assert_door_variants(spec, "ApiConversationRouteView", "ChannelConversationRouteView")
+
+
+_COMPLETED = {"data": {"kind": "success", "connection_id": "c1", "return_url": "/connectors"}}
+_CANCELLED = {"data": {"kind": "cancelled", "message": "Sign-in cancelled."}}
+_FAILED = {"data": {"kind": "failed", "reason": "this sign-in is no longer valid: start again"}}
+_NOT_CONFIGURED = {"data": {"kind": "not_configured"}}
+
+
+@pytest.mark.parametrize(
+    ("status", "answered", "elsewhere"),
+    [
+        ("200", [_COMPLETED, _CANCELLED], [_FAILED, _NOT_CONFIGURED]),
+        ("400", [_FAILED, _NOT_CONFIGURED], [_COMPLETED, _CANCELLED, {"error": "state is required"}]),
+    ],
+)
+def test_the_sign_in_completion_documents_the_body_each_status_answers(
+    spec: dict, status: str, answered: list[dict], elsewhere: list[dict]
+) -> None:
+    response = spec["paths"]["/api/connections/oauth/complete"]["post"]["responses"][status]
+    schema = {**response["content"]["application/json"]["schema"], "components": spec["components"]}
+    validator = Draft202012Validator(schema)
+    for body in answered:
+        validator.validate(body)
+    for body in elsewhere:
+        with pytest.raises(ValidationError):
+            validator.validate(body)
 
 
 def test_the_route_catalog_declares_the_500_of_a_process_that_serves_no_routes(spec: dict) -> None:

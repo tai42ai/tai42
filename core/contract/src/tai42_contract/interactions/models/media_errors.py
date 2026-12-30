@@ -37,7 +37,7 @@ class MediaTypeNotAllowedError(MediaError):
 
 
 class MediaStoreUnavailableError(MediaError):
-    """No blob provider is registered, or the provider write raised a store-boundary error.
+    """No blob provider is registered, or the provider write raised.
 
     The honest loud absence — an inbound media is NEVER silently dropped when no store backs it.
     On a read: the media's record exists and no blob provider is registered to load its bytes.

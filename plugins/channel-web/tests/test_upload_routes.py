@@ -20,7 +20,7 @@ from tai42_contract.interactions import (
     MediaTooLargeError,
     MediaTypeNotAllowedError,
 )
-from tai42_kit.interactions import media_ingest_cap_settings
+from tai42_kit.interactions import media_ingest_settings
 
 import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
 from tai42_channel_web.routes.limits import UPLOAD_RATE_LIMIT_BUDGET, UPLOAD_RATE_LIMIT_FAMILY
@@ -72,6 +72,7 @@ class _IngestStub:
         filename: str | None,
         declared_size: int | None,
         origin: Any,
+        own: Any = None,
     ) -> IngestedMedia:
         collected = bytearray()
         async for chunk in source:
@@ -84,6 +85,7 @@ class _IngestStub:
                 "filename": filename,
                 "declared_size": declared_size,
                 "origin": origin,
+                "own": own,
             }
         )
         if self.error is not None:
@@ -365,8 +367,8 @@ def test_upload_route_declares_body_bound(no_web_env):
     # pre-sniff ceiling) plus the multipart framing around a cap-sized file, so such a file
     # reaches the seam rather than the backstop. BodyLimitMiddleware honours this bound for
     # the matched door (skeleton-tested); the door's responsibility is the declaration.
-    assert _UPLOAD_DECLARED.max_body_bytes == media_ingest_cap_settings().max_cap + _UPLOAD_MULTIPART_OVERHEAD_BYTES
-    assert 0 < _UPLOAD_MULTIPART_OVERHEAD_BYTES < media_ingest_cap_settings().max_cap
+    assert _UPLOAD_DECLARED.max_body_bytes == media_ingest_settings().max_cap + _UPLOAD_MULTIPART_OVERHEAD_BYTES
+    assert 0 < _UPLOAD_MULTIPART_OVERHEAD_BYTES < media_ingest_settings().max_cap
     assert _UPLOAD_DECLARED.reads_body is True
     assert _UPLOAD_DECLARED.reload_gated is False
     assert _UPLOAD_DECLARED.success_status == 200

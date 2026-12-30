@@ -6,8 +6,9 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from typing import Any
 
-from tai42_contract.connectors.store import ConnectionSlot
+from tai42_contract.connectors.store import ConnectionSlot, StoredConnection
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.settings import reset_all_settings
@@ -18,6 +19,7 @@ from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
 
 from .._env_gated_tiers import require_real_pg, require_real_redis
 from .._platform_chains import apply_platform_chains
+from ._connections_pg import stored
 
 
 @dataclass
@@ -32,9 +34,13 @@ class TokenStoreRun:
         self.cids.append(value)
         return value
 
-    def slot(self, owner: str = "user:alice", visibility: str = "private", *, single: bool = True) -> ConnectionSlot:
-        """A slot of this run's connector (scoped by the per-run connector id)."""
-        return ConnectionSlot(connector_id=self.token, owner=owner, visibility=visibility, single=single)  # type: ignore[arg-type]
+    def connection(self, blob: bytes, *, connection_id: str | None = None, **facts: Any) -> StoredConnection:
+        """A connection of this run's connector, under a fresh id where none is given; ``facts`` as ``stored`` takes."""
+        return stored(connection_id or self.cid(), blob, connector_id=self.token, **facts)
+
+    def slot(self, owner: str = "user:alice", *, shared: bool = False) -> ConnectionSlot:
+        """A slot of this run's connector."""
+        return ConnectionSlot(connector_id=self.token, owner=owner, visibility="shared" if shared else "private")
 
     async def drop_connections(self) -> None:
         """Drop this run's durable connection rows (scoped by its connector) and every Redis cache key it touched
@@ -43,7 +49,7 @@ class TokenStoreRun:
         if self.cids:
             async with client_ctx(RedisClient, connector_store_settings().redis) as client:
                 for cid in self.cids:
-                    await client.delete(self.store._rec_key(cid))
+                    await client.delete(self.store._cache.key(cid))
 
 
 @asynccontextmanager
@@ -56,7 +62,7 @@ async def real_token_store_run(token_prefix: str, *, needs: str) -> AsyncIterato
     require_real_redis(needs, env="CONNECTOR_STORE_REDIS_URL")
     reset_all_settings()
     await apply_platform_chains()
-    run = TokenStoreRun(store=RedisPgConnectorTokenStore(), token=f"{token_prefix}-{uuid.uuid4().hex[:12]}")
+    run = TokenStoreRun(store=RedisPgConnectorTokenStore(), token=f"{token_prefix}_{uuid.uuid4().hex[:12]}")
     try:
         yield run
     finally:

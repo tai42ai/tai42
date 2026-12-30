@@ -1,8 +1,7 @@
-"""What the e2e sets drive ``tai session`` with: the command run or driven as a seeded key, and its table read back."""
+"""What the e2e sets drive ``tai session`` with: the command run or driven as a seeded key."""
 
 from __future__ import annotations
 
-import re
 import subprocess
 from collections.abc import Callable
 from contextlib import AbstractContextManager
@@ -53,11 +52,4 @@ def person_cli(stack: TaiStack, uniq: Callable[[str], str], cwd: Path) -> tuple[
     return key.api(stack.base_url()), SessionCli(stack.base_url(), key, cwd)
 
 
-def table_rows(printed: str) -> list[dict[str, str]]:
-    """The rows of a table the CLI printed, each its cells by their column, read at the columns' places."""
-    header, rule, *lines = printed.splitlines()
-    places = [found.span() for found in re.finditer("-+", rule)]
-    return [{header[start:end].strip(): line[start:end].strip() for start, end in places} for line in lines]
-
-
-__all__ = ["SessionCli", "person_cli", "table_rows"]
+__all__ = ["SessionCli", "person_cli"]

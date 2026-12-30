@@ -1,12 +1,14 @@
 """A call's arguments checked and read before anything is written or run, and the loop's parts built from them.
 
 Every refusal of the call's input is raised here, so the route and the tool face refuse alike. What the loop reads is
-kept as :class:`LoopFields`, the call's fields with ``instructions`` rendered and ``response_format`` resolved: a pause
-stores them and its resume builds the same loop again from them.
+kept as :class:`LoopFields`, the call's fields with its texts rendered and ``response_format`` resolved: a pause stores
+them and its resume builds the same loop again from them. What the call sets of its own is stored as it set it, and laid
+over the installation's settings at each build.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -23,8 +25,16 @@ from tai42_kit.llm.checkpoint import (
     check_checkpoint_thread_name,
     checkpoint_provider,
 )
+from tai42_kit.llm.checkpoint.retention import ThreadRetention
+from tai42_kit.llm.models import chat_build
 from tai42_kit.llm.platform_tools import check_unique_tool_names
-from tai42_kit.llm.settings import llm_provider_settings
+from tai42_kit.llm.settings import (
+    ContextOverflowEffective,
+    ContextOverflowOwn,
+    ThreadRetentionOwn,
+    llm_loop_settings,
+    llm_provider_settings,
+)
 from tai42_kit.llm.structured import (
     InvalidResponseFormatError,
     StructuredOutputUnsupportedError,
@@ -45,14 +55,14 @@ from tai42_skeleton.operations.model_call.errors import CallerAskRefusedError
 from tai42_skeleton.operations.model_call.input import ModelCallArguments, ModelCallInputBody, ToolsReach
 from tai42_skeleton.operations.model_call.names import minted_thread_name, stored_thread_name
 from tai42_skeleton.operations.model_call.pause.index import pause_index_configured
-from tai42_skeleton.operations.model_call.thread_store import CallThread, refuse_foreign_checkpoint
+from tai42_skeleton.operations.model_call.thread_store import CallThread, drive_retention, refuse_foreign_checkpoint
 from tai42_skeleton.operations.model_call.tools import ModelTools, model_tools
 from tai42_skeleton.settings.model_call import model_call_settings
-from tai42_skeleton.tools.binding.errors import UnknownToolError
+from tai42_skeleton.tools.binding.errors import UnknownToolError, UnreachedToolError
 
 
 class LoopFields(BaseModel):
-    """The call's fields the loop reads: ``instructions`` rendered, ``response_format`` resolved, bounds resolved."""
+    """The call's fields its loop and thread read: texts rendered, ``response_format`` and ``max_steps`` resolved."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -62,15 +72,21 @@ class LoopFields(BaseModel):
     response_format: dict[str, Any] | None
     tools: ToolsReach | None
     presets: list[PresetSpec]
+    stop_after_tools: list[str]
+    structured_output_retries: int | None
     max_steps: int
+    context_overflow: ContextOverflowOwn | None
+    thread_retention: ThreadRetentionOwn | None
     system_content_kwargs: dict[str, Any] | None
 
 
 @dataclass(frozen=True)
 class LoopParts:
-    """The loop's model, its tools and its structured rail, built from its fields.
+    """The loop's model, its tools, its structured rail and its context settings, built from its fields.
 
     ``provider`` is the one the model was built for: the fields', or the deployment's for a call that names none.
+    ``summary_llm`` writes the summary of a long conversation; ``None`` where the context settings
+    write no summary or name no model for it.
     """
 
     fields: LoopFields
@@ -78,6 +94,8 @@ class LoopParts:
     llm: BaseChatModel
     tools: ModelTools
     rail: StructuredOutputRailMiddleware | None
+    context_overflow: ContextOverflowEffective
+    summary_llm: BaseChatModel | None
 
 
 @dataclass(frozen=True)
@@ -90,17 +108,50 @@ class PreparedCall:
     input: CheckedInput
 
 
+def _with_model(provider: str, llm_kwargs: dict[str, Any], model: str) -> dict[str, Any]:
+    """``llm_kwargs`` of a ``provider`` model with ``model`` in place of the one they name."""
+    names = chat_build(provider).setting_names("model")
+    others = {name: value for name, value in llm_kwargs.items() if name not in names}
+    # A provider may take the model's name in here too.
+    if nested := others.get("model_kwargs"):
+        others["model_kwargs"] = {name: value for name, value in nested.items() if name not in names}
+    return {**others, "model": model}
+
+
 async def build_loop_parts(fields: LoopFields) -> LoopParts:
-    """The model, the tools and the rail of ``fields``; two names the loop would bind as one raise."""
+    """The model, the tools, the rail, the context settings and the summary's own model of ``fields``.
+
+    Two names the loop would bind as one raise, and so do own context settings that break a rule of theirs.
+    """
+    context_overflow = ContextOverflowEffective.of(fields.context_overflow)
+    retries = fields.structured_output_retries
     provider, llm = await chat_model_for_call(fields.llm_provider, fields.llm_kwargs)
+    summary_llm = None
+    summarizes = "summarization" in context_overflow.context_overflow.methods
+    if summarizes and (summary_name := context_overflow.summarization.model):
+        _, summary_llm = await chat_model_for_call(provider, _with_model(provider, fields.llm_kwargs, summary_name))
     tools = await model_tools(fields.tools, fields.presets)
     rail = (
-        structured_output_rail(llm, provider, fields.response_format, binds_tools=bool(tools.handles))
+        structured_output_rail(
+            llm,
+            provider,
+            fields.response_format,
+            binds_tools=bool(tools.handles),
+            retries=llm_loop_settings().structured_output_retries if retries is None else retries,
+        )
         if fields.response_format is not None
         else None
     )
     check_unique_tool_names([*tools.names, *(rail.tool_names if rail is not None else [])])
-    return LoopParts(fields=fields, provider=provider, llm=llm, tools=tools, rail=rail)
+    return LoopParts(
+        fields=fields,
+        provider=provider,
+        llm=llm,
+        tools=tools,
+        rail=rail,
+        context_overflow=context_overflow,
+        summary_llm=summary_llm,
+    )
 
 
 def _refuse_threadless(arguments: ModelCallArguments, given: ModelCallInputBody) -> None:
@@ -122,6 +173,26 @@ async def _rendered(field: str, text: TemplatedText) -> str:
         return await render_templated_text(text)
     except TemplateRenderError as exc:
         raise BadRequestError(f"{field} {exc}") from exc
+
+
+async def _with_summary_prompt_rendered(own: ContextOverflowOwn | None) -> ContextOverflowOwn | None:
+    """``own`` with its summary prompt rendered, so a resume does not depend on a stored template."""
+    if own is None or own.summarization is None:
+        return own
+    given: TemplatedText | None = dict(own.summarization)["summary_prompt"]
+    if given is None:
+        return own
+    text = await _rendered("context_overflow.summarization.summary_prompt", given)
+    # The loop renders the prompt it is given: as a value of that render, never its source, the text stays as it is.
+    prompt = TemplatedText(content="{{ text }}", kwargs={"text": text})
+    return own.model_copy(update={"summarization": own.summarization.model_copy(update={"summary_prompt": prompt})})
+
+
+def _refuse_unbound_stops(stops: Sequence[str], bound: Sequence[str]) -> None:
+    """Refuse a stop after a tool the call does not bind."""
+    for name in stops:
+        if name not in bound:
+            raise BadRequestError(f"stop_after_tools names {name!r}, which is no tool or preset of this call")
 
 
 async def _input_text(given: ModelCallInputBody) -> str | None:
@@ -147,7 +218,9 @@ async def _resolved_response_format(arguments: ModelCallArguments) -> dict[str, 
     return body
 
 
-def _call_thread(arguments: ModelCallArguments, pausable: bool) -> tuple[CallThread | None, bool]:
+def _call_thread(
+    arguments: ModelCallArguments, pausable: bool, retention: ThreadRetention | None
+) -> tuple[CallThread | None, bool]:
     """The thread the call runs on, and whether the call can pause there.
 
     The thread is the caller's, else one minted where a tool of the call's reach may pause and the thread can. A
@@ -170,9 +243,12 @@ def _call_thread(arguments: ModelCallArguments, pausable: bool) -> tuple[CallThr
             stored_name=stored_thread_name(principal, arguments.thread),
             given=arguments.thread,
             checkpoint=arguments.checkpoint,
+            retention=retention,
         )
     else:
-        thread = CallThread(provider=provider, stored_name=minted_thread_name(principal), given=None)
+        thread = CallThread(
+            provider=provider, stored_name=minted_thread_name(principal), given=None, retention=retention
+        )
     can_pause = thread.can_pause() and pause_index_configured()
     if thread.minted and not (pausable and can_pause):
         return None, False
@@ -192,6 +268,10 @@ async def prepare_call(arguments: ModelCallArguments) -> PreparedCall:
     given = arguments.input or ModelCallInputBody()
     text = await _input_text(given)
     _refuse_threadless(arguments, given)
+    if arguments.stop_after_tools and arguments.response_format is not None:
+        raise BadRequestError(
+            "stop_after_tools cannot stand beside response_format: a turn that ends on a tool has no answer to shape"
+        )
     fields = LoopFields(
         llm_provider=arguments.llm_provider,
         llm_kwargs=dict(arguments.llm_kwargs or {}),
@@ -201,16 +281,24 @@ async def prepare_call(arguments: ModelCallArguments) -> PreparedCall:
         response_format=await _resolved_response_format(arguments),
         tools=arguments.tools,
         presets=list(arguments.presets or []),
+        stop_after_tools=list(arguments.stop_after_tools or []),
+        structured_output_retries=arguments.structured_output_retries,
         max_steps=arguments.max_steps or model_call_settings().default_max_steps,
+        context_overflow=await _with_summary_prompt_rendered(arguments.context_overflow),
+        thread_retention=arguments.thread_retention,
         system_content_kwargs=arguments.system_content_kwargs,
     )
     try:
         parts = await build_loop_parts(fields)
+        retention = drive_retention(fields.thread_retention)
+    except UnreachedToolError:
+        raise
     except UnknownToolError as exc:
-        raise BadRequestError(f"unknown tool {exc.tool_name}") from exc
+        raise UnreachedToolError(exc.tool_name) from exc
     except (ValueError, StructuredOutputUnsupportedError) as exc:
         raise BadRequestError(str(exc)) from exc
-    thread, can_pause = _call_thread(arguments, parts.tools.pausable)
+    _refuse_unbound_stops(fields.stop_after_tools, parts.tools.names)
+    thread, can_pause = _call_thread(arguments, parts.tools.pausable, retention)
     refuse_caller_ask_without_landing(arguments.tools)
     if thread is not None:
         await refuse_foreign_checkpoint(thread)

@@ -8,8 +8,7 @@ from __future__ import annotations
 
 from tai42_contract.agent_kinds import AgentKind
 from tai42_kit.sandbox.network import EngineHostsDeclarationError, declared_engine_hosts
-
-from tai42_skeleton.runs.recorded_values import error_text
+from tai42_kit.utils.error_text import error_text
 
 
 class KindDeclarationError(Exception):

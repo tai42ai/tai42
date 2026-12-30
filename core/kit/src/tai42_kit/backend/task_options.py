@@ -17,9 +17,9 @@ from typing import Any
 from tai42_contract.backend.scheduling import SCHEDULE_CADENCE_KEY, SCHEDULE_NAME_KEY
 
 from tai42_kit.backend.callback import CallbackSchema, carry_forwarded_fire
-
-#: The task option naming the follow-up tool chained onto a job's result.
-CALLBACK_OPTION = "callback_kwargs"
+from tai42_kit.backend.callback_run import CALLBACK_OPTION
+from tai42_kit.backend.follow_up import task_follow_up
+from tai42_kit.utils.schedule_subject import FOLLOW_UP_ARG
 
 #: The task options of the sync and async branch tools every backend honours, by name and annotation.
 BACKEND_TASK_OPTS: dict[str, Any] = {
@@ -53,13 +53,15 @@ def take_callback(options: dict[str, Any], kwargs: dict[str, Any]) -> CallbackSc
     A callback given as a plain mapping is validated into a :class:`CallbackSchema` (an invalid
     one raises ``ValidationError``). ``kwargs`` are the job's prepared kwargs: the forwarded door
     pair the follow-up job needs is read from them
-    (:func:`~tai42_kit.backend.callback.carry_forwarded_fire`).
+    (:func:`~tai42_kit.backend.callback.carry_forwarded_fire`). The callback is stamped onto them
+    too, as what follows the task's run where it pauses (:func:`~tai42_kit.backend.follow_up.task_follow_up`).
     """
     raw = options.pop(CALLBACK_OPTION, None)
     if raw is None:
         return None
     callback = raw if isinstance(raw, CallbackSchema) else CallbackSchema.model_validate(raw)
     carry_forwarded_fire(callback, kwargs)
+    kwargs[FOLLOW_UP_ARG] = task_follow_up(callback, options.get("queue")).model_dump(mode="json")
     return callback
 
 

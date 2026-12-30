@@ -442,7 +442,8 @@ class DockerSandbox(ManagedSandbox):
         base_image = str(definition.base_image)
         await self._ready_engine("egress", base_image)
         async with self._engine.typed_errors():
-            base_user = (await docker.images.inspect(base_image))["Config"]["User"]
+            # An engine may leave the field out for an image that names no user.
+            base_user = (await docker.images.inspect(base_image))["Config"].get("User", "")
         context = build_context(environment_dockerfile(definition, base_user))
         async with contextlib.AsyncExitStack() as build:
             async with self._filter_installed(docker) as reach:
@@ -472,6 +473,10 @@ class DockerSandbox(ManagedSandbox):
                     raise
                 return None
         return str(shown["Id"])
+
+    async def _environment_stands(self, cache_key: str, environment: ReadyEnvironment) -> bool:
+        docker = await self._engine.client()
+        return await self._image_id(docker, str(environment.provider_ref["image"])) is not None
 
     async def _remove_environment(self, cache_key: str) -> None:
         """Delete the image tag of ``cache_key``; one already gone is removed, and an image no build tagged is left."""
@@ -599,7 +604,7 @@ class DockerSandbox(ManagedSandbox):
 
         Never a volume or an unkeyed container. A session container in any other state, as the one
         list call reads it, no longer stands: it is removed by its id there, logged at warning naming
-        its key where this call removed it, and not listed.
+        its key where this call removed it, and not listed; one whose removal fails is listed with the failure.
         """
         docker = await self._engine.client()
         async with self._engine.typed_errors():
@@ -616,21 +621,24 @@ class DockerSandbox(ManagedSandbox):
             )
             ref: ProviderRef = {"container": container.id}
             state = container["State"]
-            if state in _STANDING_STATES:
-                listed.append(
-                    ListedCompute(
-                        workspace_key=markers.workspace_key,
-                        durability=markers.durability,
-                        row_id=markers.row_id,
-                        provider_ref=ref,
-                    )
+            failure: SandboxError | None = None
+            if state not in _STANDING_STATES:
+                failure = await remove_fallen_compute(
+                    lambda ref=ref: self._destroy_compute(ref),
+                    owner=markers.owner,
+                    descriptor=container.id,
+                    why=f"its state is {state}",
                 )
-                continue
-            await remove_fallen_compute(
-                lambda ref=ref: self._destroy_compute(ref),
-                owner=markers.owner,
-                descriptor=container.id,
-                why=f"its state is {state}",
+                if failure is None:
+                    continue
+            listed.append(
+                ListedCompute(
+                    workspace_key=markers.workspace_key,
+                    durability=markers.durability,
+                    row_id=markers.row_id,
+                    provider_ref=ref,
+                    removal_failure=failure,
+                )
             )
         return listed
 

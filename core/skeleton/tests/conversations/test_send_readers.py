@@ -34,9 +34,9 @@ from tai42_skeleton.conversations.turn.overlap import _gather_superseded
 from tai42_skeleton.conversations.turn.record import _superseded_record
 from tai42_skeleton.conversations.turn_handing import TurnHanding
 from tai42_skeleton.operations import BadRequestError
-from tai42_skeleton.operations.conversations.operator_send import _person_target
+from tai42_skeleton.operations.conversations.operator_send import _resolve_operator_target
 
-from .conftest import FakeChannel, _FakeApp, create_record
+from .conftest import RETENTION, FakeChannel, _FakeApp, create_record
 from .linked_erase import CHAT, LINE, LINE_B, channel_address, person, states_pg, world
 
 pytestmark = pytest.mark.usefixtures(world.__name__, states_pg.__name__)
@@ -176,13 +176,15 @@ async def test_the_superseded_gather_finds_the_record_behind_a_run_of_newer_send
 async def _deliver_marker(store, message_id: str) -> None:
     """Deliver the api marker ``message_id`` as the delivery worker does: it reaches ``delivered``."""
     assert await store.claim_delivery(message_id, time.time(), "worker-1", 120) == 1
-    assert await store.mark_delivered(message_id, [], 1, time.time(), "worker-1") == 1
+    assert await store.mark_delivered(message_id, [], 1, time.time(), "worker-1", retention_ttl_seconds=RETENTION) == 1
 
 
 async def _fail_marker(store, message_id: str) -> None:
     """Fail the api marker ``message_id`` as the delivery worker does once its attempts run out."""
     assert await store.claim_delivery(message_id, time.time(), "worker-1", 120) == 1
-    assert (await store.mark_failed(message_id, 1, time.time(), "worker-1", sends=[])).code == 1
+    assert (
+        await store.mark_failed(message_id, 1, time.time(), "worker-1", sends=[], retention_ttl_seconds=RETENTION)
+    ).code == 1
 
 
 async def _leave_marker_pending(store, message_id: str) -> None:
@@ -295,16 +297,16 @@ async def test_the_completion_on_a_route_that_is_gone_is_refused(world):
 async def test_an_operator_send_with_no_address_targets_where_the_person_wrote_from(world):
     thread = await _person_on_two_routes(world)
 
-    target = await _person_target(world.lua_env.manager, LINE, thread, _P, None)
+    route, conversation, address = await _resolve_operator_target(world.lua_env.manager, LINE, thread, None)
 
-    assert target == (LINE_B.route_name, _A)
+    assert (route.route_name, conversation, address) == (LINE_B.route_name, thread, _A)
 
 
 async def test_an_operator_send_with_no_address_to_a_thread_of_sends_only_asks_for_an_address(world):
     thread = await _sends_only_person(world)
 
     with pytest.raises(BadRequestError) as refused:
-        await _person_target(world.lua_env.manager, LINE, thread, _P, None)
+        await _resolve_operator_target(world.lua_env.manager, LINE, thread, None)
 
     assert str(refused.value) == (
         f"thread {thread!r} holds no record to infer a send address from; pass an explicit address"
@@ -349,12 +351,12 @@ async def test_an_event_by_thread_id_goes_to_an_address_the_person_still_holds(w
         world.lua_env.store, LINE, _event(thread), "svc"
     )
 
-    assert (resolved_thread, address) == (thread, _A)
+    assert (resolved_thread, address) == (route_thread_id(LINE.route_name, _A), _A)
 
 
 async def test_an_event_by_thread_id_is_refused_once_the_only_address_that_wrote_has_unlinked(world):
     await world.routes(LINE)
-    await world.seed(person(_P, channel_address(LINE, _A), channel_address(LINE, _B)))
+    await world.seed(person(_P, channel_address(LINE, _A), channel_address(LINE, _B), channel_address(LINE, _X)))
     thread = person_thread_id(_P)
     await create_record(
         world.lua_env.store, _inbound("from-a", LINE, thread, _A, time.time() - 100), route=LINE, intake_token="w"
@@ -374,7 +376,7 @@ async def test_an_event_by_thread_id_to_the_thread_of_a_person_being_erased_is_n
     )
     assert await world.persons.mark_erasing(_P)
 
-    with pytest.raises(ThreadNotFoundError, match="names no person"):
+    with pytest.raises(ThreadNotFoundError, match="no thread"):
         await _resolve_event_thread(world.lua_env.store, LINE, _event(thread), "svc")
 
 

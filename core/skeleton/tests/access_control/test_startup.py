@@ -736,15 +736,15 @@ async def test_check_fenced_routes_resolvable_raises_when_a_fence_does_not_resol
 def _record_unresolvable_routes() -> None:
     """Record into the generation being built one fenced and one raw-path route that do not resolve to themselves.
 
-    Each is shadowed by a same-owner sibling of the same shape that the index lists first.
+    Each is shadowed by a same-owner sibling of the same shape registered before it.
     """
     from tai42_skeleton.app.route_registry import route_registry
 
     record_route(route_registry, ProbeRoute("/probe-fence/{a}"))
     record_route(route_registry, ProbeRoute("/probe-fence/{b}", action="fenced"))
-    record_route(route_registry, ProbeRoute("/probe-raw/{key}"))
-    route_registry.mark_raw_path_matched("/probe-raw/")
     record_route(route_registry, ProbeRoute("/probe-raw/{a}"))
+    record_route(route_registry, ProbeRoute("/probe-raw/{key}"))
+    route_registry.mark_raw_path_matched("/probe-raw/{key}")
 
 
 _AUDITS = [

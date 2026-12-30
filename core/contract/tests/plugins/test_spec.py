@@ -730,7 +730,7 @@ def test_spec_rejects_mixed_mcp_server_and_other_kinds():
 
 
 def _installed(block: dict[str, Any], item: str) -> dict[str, Any]:
-    return {"item": item, "cardinality": "one", "display_name": item.title(), "connector": block}
+    return {"item": item, "plugin": item, "display_name": item.title(), "connector": block}
 
 
 def test_manifest_connectors_round_trip(connector_block: Callable[..., dict[str, Any]]):

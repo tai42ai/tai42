@@ -37,6 +37,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from fastmcp.exceptions import ToolError
 from pydantic import ValidationError
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import (
@@ -54,6 +55,7 @@ from tai42_contract.template import TemplateBodyError
 from tai42_kit.backend.testing import StoredTemplates
 from tai42_kit.utils.data import JqEvaluationError
 from tai42_kit.utils.schedule_export import assert_platform_schedule_export
+from tai42_kit.utils.schedule_subject import SCHEDULE_INPUT_ARG
 
 from tai42_skeleton.authz.resolver import OperationSurfaceUnsettledError
 from tai42_skeleton.operations import (
@@ -61,13 +63,15 @@ from tai42_skeleton.operations import (
     NotFoundError,
     NotSupportedError,
     OperationFailedError,
+    record_target,
     schedule_creation,
 )
 from tai42_skeleton.operations import schedules as schedules_ops
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.tools.binding import UnknownToolError
+from tai42_skeleton.tools.binding.errors import UnreachedToolError
 from tai42_skeleton.tools.programs_attach_guard import schedule_holder
-from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError, refusals_as_tool_errors
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.binding_save_seam import patch_binding_save
@@ -126,14 +130,27 @@ class _FakeScheduleInteractions:
     async def hand_over_to_tool(self, fire):
         return await visit_handed_over(self.visit, fire)
 
-    async def visit(self, *, target_name, cancel, resume, start, extras, state_binding=None, receives_outcome=True):
+    async def visit(
+        self,
+        *,
+        target_name,
+        cancel,
+        resume,
+        start,
+        extras,
+        state_binding=None,
+        binding_owner=None,
+        receives_outcome=True,
+    ):
         from tai42_contract.interactions import VisitOutcome
         from tai42_contract.tools import ToolInvocation, reset_current_tool_invocation, set_current_tool_invocation
 
         result = None
         if start is not None:
             token = (
-                set_current_tool_invocation(ToolInvocation(tool_name=target_name, state_binding=state_binding))
+                set_current_tool_invocation(
+                    ToolInvocation(tool_name=target_name, state_binding=state_binding, binding_owner=binding_owner)
+                )
                 if state_binding is not None
                 else None
             )
@@ -283,6 +300,38 @@ async def test_create_maps_unknown_tool_raised_for_another_name_to_structured_50
         await schedules_ops.create_schedule("tool", "send", {})
     assert caught.value.message == "schedule creation failed (unknown tool some_inner_tool)"
     assert_one_error_logged(caplog, schedule_creation.logger.name, "No such tool: some_inner_tool.")
+
+
+async def test_create_answers_the_dispatch_gate_s_refusal_of_another_name_as_it_is(install, caplog) -> None:
+    refused = UnreachedToolError("some_inner_tool", "tool some_inner_tool does not exist (deleted)")
+    install(_FakeTools(_MARKERS | {"send"}, run_exc=refused))
+    with (
+        caplog.at_level(logging.DEBUG, logger=schedule_creation.logger.name),
+        pytest.raises(UnreachedToolError) as caught,
+    ):
+        await schedules_ops.create_schedule("tool", "send", {})
+    assert caught.value is refused
+    assert_nothing_logged(caplog, schedule_creation.logger.name)
+
+
+async def test_create_answers_a_refusal_of_the_scheduled_tool_itself_as_a_400(install) -> None:
+    install(_FakeTools(_MARKERS | {"send"}, run_exc=UnreachedToolError("send")))
+    with pytest.raises(BadRequestError):
+        await schedules_ops.create_schedule("tool", "send", {})
+
+
+async def test_create_answers_a_tool_error_raised_from_a_typed_error_as_that_error(install, caplog) -> None:
+    refusal = NotFoundError("preset not found: alpha")
+    with pytest.raises(ToolError) as projected, refusals_as_tool_errors():
+        raise refusal
+    install(_FakeTools(_MARKERS | {"send"}, run_exc=projected.value))
+    with (
+        caplog.at_level(logging.DEBUG, logger=schedule_creation.logger.name),
+        pytest.raises(NotFoundError) as caught,
+    ):
+        await schedules_ops.create_schedule("tool", "send", {})
+    assert caught.value is refusal
+    assert_nothing_logged(caplog, schedule_creation.logger.name)
 
 
 @pytest.mark.parametrize(("refusing", "error"), [("send", BadRequestError), ("inner", OperationFailedError)])
@@ -437,6 +486,47 @@ async def test_create_binds_the_platform_s_schedule_write_around_the_recurring_d
     assert out == "ok"
     assert seen["in_write"] is True
     assert in_platform_schedule_write() is False
+
+
+async def test_a_tool_schedule_written_over_one_with_a_stored_input_lets_that_one_s_files_go(
+    install, monkeypatch
+) -> None:
+    steps: list[tuple[str, str]] = []
+
+    class _StoredInputTools(_FakeTools):
+        async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras: object = None):
+            if key == "backend_get_schedule":
+                return {
+                    "name": arguments["name"],
+                    "kwargs": {SCHEDULE_INPUT_ARG: {"text": "old", "attachments": ["m-old"]}},
+                }
+            steps.append(("write", key))
+            return await super().run_tool(key, arguments, offload_sync=offload_sync, extras=extras)
+
+    async def _marked(media_id: str, *, kind: str, record_id: str) -> None:
+        steps.append(("mark", f"{kind}/{record_id}/{media_id}"))
+
+    async def _released(media_id: str, *, kind: str, record_id: str) -> None:
+        steps.append(("release", f"{kind}/{record_id}/{media_id}"))
+
+    async def _ok(tool_name, arguments):
+        return None
+
+    install(_StoredInputTools(_MARKERS | {"send", "send_schedule_task"}, run_result="ok"))
+    monkeypatch.setattr(record_target, "let_go_owned_media", _marked)
+    monkeypatch.setattr(record_target, "release_owned_media", _released)
+    monkeypatch.setattr(schedules_ops, "authorize_submitted_tool", _ok)
+
+    out = await schedules_ops.create_schedule(
+        "tool", "send", {"to": "x"}, cadence=_EVERY_MINUTE, schedule_name="morning"
+    )
+
+    assert out == "ok"
+    assert steps == [
+        ("mark", "schedule/morning/m-old"),
+        ("write", "send_schedule_task"),
+        ("release", "schedule/morning/m-old"),
+    ]
 
 
 async def test_create_denied_tool_is_refused_before_scheduling(install, monkeypatch) -> None:
@@ -658,6 +748,7 @@ async def test_run_once_schedule_applies_binding_around_start_without_injecting_
         async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras: object = None):
             inv = current_tool_invocation()
             seen["binding"] = inv.state_binding if inv is not None else None
+            seen["owner"] = inv.binding_owner if inv is not None else None
             seen["args"] = dict(arguments)
             return "ok"
 
@@ -672,6 +763,7 @@ async def test_run_once_schedule_applies_binding_around_start_without_injecting_
 
     await schedules_ops.create_schedule("tool", "mytool", {}, state_binding=binding)
     assert "state_binding" not in seen["args"]  # NOT leaked into the base tool's arguments
+    assert seen["owner"] is None  # no schedule is stored: it is the caller's
     assert seen["binding"] == binding  # deposited on the ambient invocation for the chokepoint
 
 
@@ -685,7 +777,18 @@ class _OutcomeInteractions(_FakeScheduleInteractions):
     def __init__(self, outcome: object) -> None:
         self._outcome = outcome
 
-    async def visit(self, *, target_name, cancel, resume, start, extras, state_binding=None, receives_outcome=True):
+    async def visit(
+        self,
+        *,
+        target_name,
+        cancel,
+        resume,
+        start,
+        extras,
+        state_binding=None,
+        binding_owner=None,
+        receives_outcome=True,
+    ):
         return self._outcome
 
 

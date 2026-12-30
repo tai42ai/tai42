@@ -21,10 +21,16 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
-import httpx
 import pytest
 
-from tai42_e2e.manifests import BRIDGE_TWILIO_FROM, BRIDGE_WHATSAPP_PHONE_ID
+from tai42_e2e.channel_doors import (
+    SLACK_INBOUND_PATH,
+    TWILIO_INBOUND_PATH,
+    WHATSAPP_INBOUND_PATH,
+    post_inbound,
+    telegram_inbound_path,
+)
+from tai42_e2e.manifests import BRIDGE_TWILIO_FROM, BRIDGE_WHATSAPP_PHONE_ID, TELEGRAM_BOT_ID, channel_account_fields
 from tai42_e2e.probe_records import record_values
 from tai42_e2e.provider_stub import SignedInbound
 from tai42_e2e.route_reply_texts import UNSUPPORTED_TEXT
@@ -56,13 +62,6 @@ async def _rejected_reasons(stack: TaiStack, probe: str) -> list[str]:
     return await wait_for_async(
         recorded, deadline=12.0, message="the conversations_inbound_rejected event never fired the hook"
     )
-
-
-async def _post(stack: TaiStack, path: str, inbound: SignedInbound) -> httpx.Response:
-    """POST a synthesized inbound to replica B's channel door; return the raw response."""
-    url = f"{stack.origin(stack.port_b)}{path}"
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        return await client.post(url, content=inbound.body, headers=inbound.headers)
 
 
 async def _register_reject_hook(
@@ -114,7 +113,7 @@ async def _assert_rejects_once(
     probe = uniq("rej-probe")
     await _register_reject_hook(stack, uniq, probe=probe, client_address=recipient)
 
-    resp = await _post(stack, path, inbound)
+    resp = await post_inbound(stack, path, inbound)
     assert resp.status_code in (200, 204), resp.text
 
     async def _notice_landed() -> list[dict] | None:
@@ -133,7 +132,7 @@ async def _assert_rejects_once(
     # twilio MessageSid)
     # BEFORE any notify/emit, so it produces no second notice and no second event — asserted straight
     # after the ack, which the door only returns once the redelivery is fully (and inertly) processed.
-    resp2 = await _post(stack, path, redelivery)
+    resp2 = await post_inbound(stack, path, redelivery)
     assert resp2.status_code in (200, 204), resp2.text
     assert len(_notices_to(fake, recipient, recipient_field)) == 1, "a deduped redelivery sent a second notice"
     assert record_values(stack, probe) == ["unsupported_type"]
@@ -164,7 +163,7 @@ async def test_slack_nameless_file_is_rejected_once(
     await _assert_rejects_once(
         stack,
         uniq,
-        path="/api/channels/slack/inbound",
+        path=SLACK_INBOUND_PATH,
         inbound=inbound,
         fake=fake_slack,
         recipient=channel,
@@ -196,7 +195,7 @@ async def test_slack_share_with_no_comment_is_rejected_once(
     await _assert_rejects_once(
         stack,
         uniq,
-        path="/api/channels/slack/inbound",
+        path=SLACK_INBOUND_PATH,
         inbound=_share(),
         fake=fake_slack,
         recipient=channel,
@@ -233,7 +232,7 @@ async def test_whatsapp_unsupported_type_notice_is_rejected_once(
     await _assert_rejects_once(
         stack,
         uniq,
-        path="/api/channels/whatsapp/inbound",
+        path=WHATSAPP_INBOUND_PATH,
         inbound=inbound,
         fake=fake_whatsapp,
         recipient=wa_id,
@@ -260,22 +259,22 @@ async def test_whatsapp_non_content_notice_sends_no_reply(
     )
     # The door awaits inbound processing before it acks, so once 200 lands the message is fully
     # handled: a non-content notice takes the log-only branch, calling neither notify nor the event.
-    resp = await _post(stack, "/api/channels/whatsapp/inbound", inbound)
+    resp = await post_inbound(stack, WHATSAPP_INBOUND_PATH, inbound)
     assert resp.status_code == 200, resp.text
     assert _notices_to(fake_whatsapp, wa_id, "to") == [], "a non-content notice must send no participant reply"
 
 
-@pytest.mark.needs("kind:channels:twilio", "helper:channel-fake:twilio", "setting:CHANNEL_TWILIO_AUTH_TOKEN")
+@pytest.mark.needs("kind:channels:twilio", "helper:channel-fake:twilio")
 async def test_twilio_blank_inbound_is_rejected_once(
     media_bridge_stack: tuple[TaiStack, str], fake_twilio: Any, uniq: Callable[[str], str]
 ) -> None:
     """An inbound with an empty ``Body`` and no media carries nothing the channel can read — a shared
     location arrives this way — so it gets the generic notice + event, never a turn."""
     stack, _root = media_bridge_stack
-    path = "/api/channels/twilio/inbound"
+    path = TWILIO_INBOUND_PATH
     human_number = f"+1650{uuid.uuid4().int % 10**7:07d}"
     inbound = fake_twilio.build_inbound(
-        auth_token=stack.config.env["CHANNEL_TWILIO_AUTH_TOKEN"],
+        auth_token=channel_account_fields("twilio")["auth_token"],
         public_url=f"{stack.origin(stack.port_b)}{path}",
         twilio_number=BRIDGE_TWILIO_FROM,
         human_number=human_number,
@@ -302,7 +301,7 @@ async def _assert_telegram_refuses_and_acks(
     probe = uniq("rej-probe")
     await _register_reject_hook(stack, uniq, probe=probe, client_address=chat_id)
 
-    resp = await _post(stack, "/api/channels/telegram/inbound", inbound)
+    resp = await post_inbound(stack, telegram_inbound_path(TELEGRAM_BOT_ID), inbound)
     assert resp.status_code == 200, resp.text
     assert resp.json()["data"]["status"] == "ignored"
 

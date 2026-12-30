@@ -14,9 +14,9 @@ from tai42_contract.connectors.providers import connector_ways_refusal
 from tai42_contract.plugins import PluginItem
 
 _FIELDS: list[dict[str, Any]] = [
-    {"key": "region", "label": "Region", "target": "header"},
-    {"key": "base_url", "label": "Base URL", "target": "header", "required": False},
-    {"key": "token", "label": "Token", "target": "header", "secret": True},
+    {"key": "region", "label": "Region", "target": "env"},
+    {"key": "base_url", "label": "Base URL", "target": "env", "required": False},
+    {"key": "token", "label": "Token", "target": "env", "secret": True},
 ]
 
 
@@ -52,7 +52,7 @@ def _refusal(key: str) -> str:
 def test_an_entry_naming_a_secret_field_or_a_key_the_way_lacks_is_refused_at_install(
     hosts: list[Any], key: str
 ) -> None:
-    assert connector_ways_refusal("neutral-kind", _connector(hosts)) == _refusal(key)
+    assert connector_ways_refusal("plugin item neutral-kind", _connector(hosts)) == _refusal(key)
     with pytest.raises(ValidationError, match=_refusal(key)):
         PluginItem.model_validate(
             {

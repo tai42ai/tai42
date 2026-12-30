@@ -30,7 +30,7 @@ class _Pipeline:
     def _validate(self, mutator: Any) -> None:
         document = copy.deepcopy(self._document)
         mutator(document)
-        validated_manifest(document)
+        validated_manifest(document, document)
         if self._refusal is not None:
             raise self._refusal
 

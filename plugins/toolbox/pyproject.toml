@@ -69,6 +69,13 @@ dev = [
     "ruff>=0.6",
     "pyright>=1.1.389",
     "trustme>=1.1",             # loopback TLS certs for the HTTPS-proxy test path
+    # The proxy routing suites run on uvloop as well as asyncio.
+    "uvloop>=0.22; sys_platform != 'win32'",
+    # The clients those suites run through a proxy.
+    "httpx>=0.28",
+    "requests>=2.32",
+    # The extension tests build the protocol's own tool result.
+    "mcp>=1",
     # The plugin-spec test parses the plugin descriptor.
     "pyyaml>=6",
 ]
@@ -106,8 +113,8 @@ ignore = ["N815", "TRY003"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["C901", "PLR0912", "PLR0915", "RET", "PERF", "FURB", "T20", "D", "TRY", "ERA", "S101", "S102", "S104", "S105", "S106", "S107", "S108", "S112", "S113", "S311", "S324", "S603", "S607", "N801", "N802", "N806", "N814"]
-# RoutingSocket mirrors the stdlib socket.socket(family, type, proto, fileno) signature for drop-in use.
-"src/tai42_toolbox/_internal/extensions/socket_routing.py" = ["A001", "A002"]
+# The routed getaddrinfo mirrors the stdlib socket.getaddrinfo signature for drop-in use.
+"src/tai42_toolbox/_internal/extensions/socket_routing.py" = ["A002"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "tai42_skeleton".msg = "tai42-toolbox is contract-facing: it never imports tai42-skeleton."

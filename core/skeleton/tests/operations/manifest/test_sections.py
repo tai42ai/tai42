@@ -249,6 +249,82 @@ async def test_remove_tools_entry_happy_and_404(monkeypatch: pytest.MonkeyPatch)
         await manifest_ops.remove_tools_entry("ghost")
 
 
+@pytest.mark.parametrize("section", ["tools", "agents"])
+async def test_a_removal_by_a_title_two_entries_carry_is_a_400_naming_it(
+    monkeypatch: pytest.MonkeyPatch, section: str
+) -> None:
+    entries = [_tools_entry("twin", module="pkg.one"), _tools_entry("b"), _tools_entry("twin", module="pkg.two")]
+    store = _MutateStore(manifest={section: entries})
+    admin = _ReloadAdmin()
+    _install_mutate_pipeline(monkeypatch, store=store, admin=admin)
+    remove = {"tools": manifest_ops.remove_tools_entry, "agents": manifest_ops.remove_agents_entry}[section]
+
+    with pytest.raises(BadRequestError, match=f"invalid {section} config: 2 entries carry the title 'twin'"):
+        await remove("twin")
+
+    assert store.persisted == []
+    assert store.manifest[section] == entries
+    assert admin.calls == 0
+
+
+@pytest.mark.parametrize(
+    ("include", "exclude", "refusal"),
+    [
+        pytest.param(["acme__send"], ["acme__read"], "set include or exclude, not both", id="both-lists"),
+        pytest.param([""], [], "include names must be non-empty", id="empty-name"),
+        pytest.param([], ["acme__send", "acme__send"], "exclude names must not repeat", id="repeated-name"),
+    ],
+)
+async def test_the_tool_selection_is_refused_by_the_operation_as_by_its_route(
+    monkeypatch: pytest.MonkeyPatch, include: list[str], exclude: list[str], refusal: str
+) -> None:
+    store = _MutateStore(manifest={"mcp": [_mcp_entry("acme")]})
+    admin = _ReloadAdmin(served={"acme": ["acme__send", "acme__read"]})
+    _install_mutate_pipeline(monkeypatch, store=store, admin=admin)
+
+    with pytest.raises(BadRequestError, match=refusal) as refused:
+        await manifest_ops.set_mcp_tool_filter("acme", include, exclude)
+
+    assert "acme__send" not in str(refused.value)
+    assert store.persisted == []
+    assert admin.calls == 0
+
+
+async def test_the_server_settings_set_the_given_values_and_unset_the_rest(monkeypatch: pytest.MonkeyPatch) -> None:
+    held = {**_mcp_entry("acme"), "include": ["acme__send"], "probe_timeout_seconds": 9}
+    store = _MutateStore(manifest={"mcp": [held, _mcp_entry("other")]})
+    _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
+
+    await manifest_ops.set_mcp_server_settings("acme", call_timeout_seconds=600, schema_max_depth=8)
+
+    entry = {**_mcp_entry("acme"), "include": ["acme__send"], "call_timeout_seconds": 600, "schema_max_depth": 8}
+    assert store.manifest["mcp"] == [entry, _mcp_entry("other")]
+
+    await manifest_ops.set_mcp_server_settings("acme")
+
+    assert store.manifest["mcp"] == [{**_mcp_entry("acme"), "include": ["acme__send"]}, _mcp_entry("other")]
+
+
+async def test_the_server_settings_of_an_unknown_title_are_a_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _MutateStore(manifest={"mcp": [_mcp_entry("acme")]})
+    _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
+
+    with pytest.raises(NotFoundError, match="unknown mcp entry title: 'ghost'"):
+        await manifest_ops.set_mcp_server_settings("ghost", schema_max_depth=8)
+
+    assert store.persisted == []
+
+
+async def test_a_server_setting_of_zero_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _MutateStore(manifest={"mcp": [_mcp_entry("acme")]})
+    _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
+
+    with pytest.raises(BadRequestError, match="invalid server settings"):
+        await manifest_ops.set_mcp_server_settings("acme", call_timeout_seconds=0)
+
+    assert store.persisted == []
+
+
 async def test_add_agents_entries_happy_and_collision_and_replace(monkeypatch: pytest.MonkeyPatch) -> None:
     store = _MutateStore(manifest={"agents": [_agents_entry("a")]})
     _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
@@ -279,6 +355,7 @@ def test_entry_ops_are_destructive_and_reload_gated() -> None:
     for op in (
         manifest_ops.add_mcp_entries,
         manifest_ops.remove_mcp_entry,
+        manifest_ops.set_mcp_server_settings,
         manifest_ops.add_tools_entries,
         manifest_ops.remove_tools_entry,
         manifest_ops.add_agents_entries,

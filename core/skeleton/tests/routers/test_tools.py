@@ -135,6 +135,7 @@ async def test_tool_tags_map(install):
                 "hidden": False,
                 "badges": [],
                 "schedulable": False,
+                "owner": None,
             },
             {
                 "name": "beta",
@@ -143,6 +144,7 @@ async def test_tool_tags_map(install):
                 "hidden": False,
                 "badges": [],
                 "schedulable": False,
+                "owner": None,
             },
         ]
     }

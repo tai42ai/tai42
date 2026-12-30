@@ -5,9 +5,9 @@ Over ``ownership_stack`` (access control on, the fixture plugin's owned kinds lo
 - on every registered team-thing kind, the plugin's board among them, a disable writes ``enabled: false``, an enable
   ``enabled: true``, and a transfer with no ``to`` makes the record the caller's;
 - a transfer to a person's principal named — a hand-provisioned ``human`` principal, a member's second principal —
-  makes it theirs with ``runs_as`` kept;
-- a route transferred away from its live owner refuses its next turn at the bind, its ``runs_as`` its former
-  owner's key, until its new owner names a key of their own;
+  makes it theirs, naming no key to run as;
+- a route transferred away from its live owner refuses its next turn at the bind, for it names no key, until its
+  new owner names one of their own;
 - a receiver that is a service principal is refused ``400``, one that has ended ``409``, nothing written;
 - a retried default transfer answers ``404`` (the record is the caller's own then), and one to the receiver it
   already reached ``409 … is <to>'s already`` with ``transferred_at`` unmoved and no second notification;
@@ -24,7 +24,6 @@ from datetime import datetime
 from typing import Any
 
 import pytest
-from tai42_skeleton.authz.execution import RUNS_AS_NOT_HELD
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.keys import mint_key_for
@@ -45,6 +44,7 @@ from ._ownership_support import (
     create_team_thing,
     notifications_with_message,
     seed_principal,
+    seed_team_thing_maker,
     sign_in_person,
     slug,
     transfer_told,
@@ -66,9 +66,8 @@ async def test_the_three_acts_reach_every_registered_team_thing_kind(
 ) -> None:
     stack = ownership_stack
     admin = await sign_in_person(stack, uniq, role="admin")
-    maker = seed_principal(stack, uniq)
-    name = slug(uniq, "acted")
-    await create_team_thing(stack, kind_key, maker, name)
+    maker = seed_team_thing_maker(stack, uniq, kind_key)
+    name = await create_team_thing(stack, kind_key, maker, slug(uniq, "acted"))
 
     disabled = await act_on_team_thing(admin.key, kind_key, name, "disable")
     assert disabled == {"name": name, "kind": kind_key, "owner": maker.owner_id, "enabled": False}
@@ -81,7 +80,7 @@ async def test_the_three_acts_reach_every_registered_team_thing_kind(
 
 
 @pytest.mark.parametrize("kind", list(FIRE_LATER_KINDS.values()), ids=list(FIRE_LATER_KINDS))
-async def test_a_transfer_to_a_named_person_s_principal_keeps_runs_as(
+async def test_a_transfer_to_a_named_person_s_principal_empties_runs_as(
     ownership_stack: TaiStack, uniq: Callable[[str], str], kind: OwnedKindDoors
 ) -> None:
     stack = ownership_stack
@@ -90,14 +89,14 @@ async def test_a_transfer_to_a_named_person_s_principal_keeps_runs_as(
     root = stack.api()
     receiver, _display = await create_principal(root, uniq, kind="human")
     receiver_key = root.with_token((await mint_key_for(root, uniq, receiver))[1])
-    name = slug(uniq, "kept-key")
+    name = slug(uniq, "moved-key")
     await create_owned(stack, kind, maker, name)
 
     moved = await act_on_team_thing(admin.key, kind.kind_key, name, "transfer", to=receiver)
 
     assert (moved["owner"], moved["transferred_by"]) == (receiver, admin.principal)
     row = (await kind.listed(receiver_key))[name]
-    assert (row["owner"], row["runs_as"]) == (receiver, maker.key_id), row
+    assert (row["owner"], row["runs_as"]) == (receiver, None), row
     assert name not in await kind.listed(as_key(stack, maker))
 
 
@@ -138,7 +137,7 @@ async def test_a_route_transferred_away_from_its_live_owner_runs_no_turn_until_i
 
     refused = await _route_turn(stack, route, uniq, admin.key)
     assert refused["answer_status"] == "error", refused
-    assert f"door's identity cannot be bound: {RUNS_AS_NOT_HELD}" in refused["error"], refused
+    assert "door's identity cannot be bound: it names no key" in refused["error"], refused
     await ROUTES.create(admin.key, route, admin.key_id, _silent_probe_route(route), 200)
     assert _ran(await _route_turn(stack, route, uniq, admin.key))
 
@@ -257,10 +256,10 @@ async def test_each_act_on_a_shared_enabled_record_or_a_personal_kind_s_record_a
 ) -> None:
     stack = ownership_stack
     admin = await sign_in_person(stack, uniq, role="admin")
-    maker = seed_principal(stack, uniq)
+    maker = await sign_in_person(stack, uniq, role="editor")
     shared, notebook = slug(uniq, "shared"), slug(uniq, "notebook")
-    await create_owned(stack, PRESETS, maker, shared)
-    await PRESETS.share(as_key(stack, maker), shared, "*")
+    await PRESETS.create(maker.account, shared, None, {}, 200)
+    await PRESETS.share(maker.account, shared, "*")
     await create_plugin_record(stack, maker.token, "notebook", notebook)
 
     refused = await act_on_team_thing(admin.key, PRESETS.kind_key, shared, act, expect=404)

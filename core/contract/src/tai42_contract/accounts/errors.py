@@ -91,9 +91,12 @@ class LastAdminError(Exception):
 
 
 class PrincipalEndRefusedError(Exception):
-    """A principal's end that holds things and has nobody to receive them; refused, nothing written."""
+    """A principal's end refused over what the principal holds, nothing written.
 
-    # Nobody can receive what the principal holds — a state conflict.
+    Nobody can receive what it holds, or it owns things and no choice to keep or delete them was made.
+    """
+
+    # What the principal holds forbids the end as asked — a state conflict.
     __tai_error_kind__ = ErrorKind.CONFLICT
 
 

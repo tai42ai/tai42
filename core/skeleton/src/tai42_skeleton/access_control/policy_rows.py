@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from tai42_contract.access_control import DISABLED_CLAIM, KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 from tai42_kit.clients.impl.postgres import Json
@@ -20,17 +21,27 @@ if TYPE_CHECKING:
 # The policy body shape enforcement reads and the management surface writes.
 POLICY_COLUMNS = "scopes, policy_data, condition"
 
+# The ``policy_data`` claim naming one creation of an account: a removed account's id may be created
+# again, its anchor may not. Its value is never a key's fingerprint, each of which is a bare hex.
+ACCOUNT_ANCHOR_CLAIM = "account_anchor"
+ACCOUNT_ANCHOR_PREFIX = "account:"
+
+
+def new_account_anchor() -> str:
+    """The anchor of an account created now."""
+    return f"{ACCOUNT_ANCHOR_PREFIX}{uuid4().hex}"
+
 
 # The server-owned ``policy_data`` anchors a client may never write or strip: the per-mint
-# key fingerprint (a binding's identity), the owner claim (a key belongs to a principal for
-# its whole life) and the ``disabled`` projection (written only by the principal's disabled
-# writer). An edit or rollback drops any incoming value and carries the stored one forward,
-# and an edit whose ``disabled`` value is not the stored state is refused
-# (:func:`_refuse_disabled_change`); the key mint stamps the fingerprint and the owner itself
-# and refuses a supplied ``disabled`` (:func:`refuse_disabled_claim_at_mint`). A row that was
-# never minted carries no fingerprint or owner, and an enabled principal's row carries no
-# ``disabled`` claim. An edit also carries a principal's role pointer (:func:`_edit_carried_claims`).
-_SERVER_OWNED_POLICY_CLAIMS = (KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM, DISABLED_CLAIM)
+# key fingerprint and an account's per-create anchor (a binding's identity), the owner claim (a key
+# belongs to a principal for its whole life) and the ``disabled`` projection (written only by the
+# principal's disabled writer). An edit or rollback drops any incoming value and carries the stored
+# one forward, and an edit whose ``disabled`` value is not the stored state is refused
+# (:func:`_refuse_disabled_change`); the key mint stamps the fingerprint and the owner itself and
+# refuses a supplied ``disabled`` (:func:`refuse_disabled_claim_at_mint`). A row that was never
+# minted carries no fingerprint or owner, and an enabled principal's row carries no ``disabled``
+# claim. An edit also carries a principal's role pointer (:func:`_edit_carried_claims`).
+_SERVER_OWNED_POLICY_CLAIMS = (KEY_FINGERPRINT_CLAIM, ACCOUNT_ANCHOR_CLAIM, OWNER_USER_ID_CLAIM, DISABLED_CLAIM)
 
 # The refusal of a policy edit whose ``disabled`` claim differs from the stored state.
 DISABLED_NOT_POLICY_CONTENT_MESSAGE = (
@@ -143,10 +154,10 @@ async def resolve_policy_update(
         body["scopes"] = updates["scopes"]
     if "policy_data" in updates:
         # An edit rewrites policy_data wholesale, but the server-owned anchors (the per-mint
-        # fingerprint, the owner claim and the disabled projection) and a principal's role are
-        # carried from the stored row: a client can never write or strip them, a hook bound to an
-        # edited (not reminted) key keeps resolving, and the principal's enabled state and role
-        # never change.
+        # fingerprint, the account anchor, the owner claim and the disabled projection) and a
+        # principal's role are carried from the stored row: a client can never write or strip them,
+        # a hook bound to an edited (not reminted) key keeps resolving, and the principal's enabled
+        # state and role never change.
         new_policy_data = dict(updates["policy_data"] or {})
         _refuse_disabled_change(new_policy_data, body["policy_data"])
         stored = body["policy_data"]

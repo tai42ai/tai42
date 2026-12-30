@@ -16,6 +16,7 @@ from tai42_cli.commands._common import (
     app_context,
     covers,
     echo_stderr,
+    emit_records,
     emit_result,
     load_json_object_arg,
     read_text_file,
@@ -47,7 +48,7 @@ def list_templates(ctx: typer.Context) -> None:
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
         data = client.get("/api/templates")
-    emit_result(ctx_obj, data)
+    emit_records(ctx_obj, data, route=("GET", "/api/templates"))
 
 
 @app.command("get")
@@ -130,9 +131,10 @@ def render_template(
     text: Annotated[str | None, typer.Option("--text", help=_TEXT_HELP)] = None,
     text_file: Annotated[str | None, typer.Option("--text-file", help=_TEXT_FILE_HELP)] = None,
 ) -> None:
-    """Render a templated text by id or inline content with kwargs.
+    r"""Render a templated text by id or inline content with kwargs.
 
-    Example: ``tai templates render --text '{"id": "prompts/greeting.md", "kwargs": {"name": "Ada"}}'``
+    Example: ``tai templates render \
+    --text '{"id": "prompts/greeting.md", "kwargs": {"name": "Ada"}}'``
     """
     ctx_obj = app_context(ctx)
     text_obj = load_json_object_arg(text, text_file, param_hint="--text", file_param_hint="--text-file")

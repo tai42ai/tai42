@@ -9,11 +9,12 @@ import asyncio
 import pytest
 from tai42_contract.presets import PresetSpec
 from tai42_contract.presets.errors import PresetNameConflictError
+from tai42_contract.tools import ToolAlreadyRegisteredError
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 
-from .._fakes.preset_ownership import DEPLOYMENT_PRESET
+from .._fakes.preset_ownership import DEPLOYMENT_PRESET, store_preset_body
 from ._manager_fixtures import FakeVersioningPg, _create_versioned, _manifest
 
 pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
@@ -84,5 +85,102 @@ def test_edit_path_reload_failure_restores_old_registration(versioning_pg: FakeV
             assert await app.tools.run_tool("wv", {"text": "hi"}) == "hi"
             assert await app.tools.run_tool("wv_exta", {"text": "hi"}) == "hi|a"
             assert mgr.get_spec("wv").extensions == [["exta"]]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("name", ["svc__ping", "relay_"])
+def test_register_rejects_a_name_a_served_tool_name_could_be_read_from(versioning_pg: FakeVersioningPg, name: str):
+    async def run():
+        async with app.app_context(_manifest()):
+            with pytest.raises(ValueError, match=f"^preset name {name} must not hold __ or end in _$"):
+                await app.preset_manager.register(name, "echo", {}, [], "d")
+
+    asyncio.run(run())
+
+
+def test_reload_of_a_name_another_tool_holds_leaves_that_tool(versioning_pg: FakeVersioningPg):
+    async def run():
+        async with app.app_context(_manifest()):
+            await store_preset_body("weather", "echo")
+            with pytest.raises(PresetNameConflictError):
+                await app.preset_manager.reload("weather")
+            assert await app.tools.run_tool("weather", {"city": "x"}) == {"city": "x", "units": "metric"}
+            assert not app.preset_manager.is_registered("weather")
+
+    asyncio.run(run())
+
+
+def test_a_tool_that_takes_the_name_while_the_preset_is_built_keeps_it(
+    versioning_pg: FakeVersioningPg, monkeypatch: pytest.MonkeyPatch
+):
+    async def run():
+        async with app.app_context(_manifest()):
+            mgr = app.preset_manager
+
+            async def rival(text: str) -> str:
+                """Answer the text."""
+                return text
+
+            bake = mgr._bake
+
+            async def bake_behind_a_rival(name, body):
+                tool = await bake(name, body)
+                app.tools.tool(rival, force=True)
+                return tool
+
+            monkeypatch.setattr(mgr, "_bake", bake_behind_a_rival)
+            with pytest.raises(PresetNameConflictError):
+                await mgr.register("rival", "weather", {}, [], "d")
+            assert not mgr.is_registered("rival")
+            assert await app.tools.run_tool("rival", {"text": "hi"}) == "hi"
+
+    asyncio.run(run())
+
+
+def test_remove_spares_a_tool_no_preset_is_registered_under(versioning_pg: FakeVersioningPg):
+    async def run():
+        async with app.app_context(_manifest()):
+            await app.preset_manager.remove("weather")
+            assert await app.tools.run_tool("weather", {"city": "x"}) == {"city": "x", "units": "metric"}
+
+    asyncio.run(run())
+
+
+def test_a_name_that_binds_is_never_conflicted(versioning_pg: FakeVersioningPg):
+    async def run():
+        async with app.app_context(_manifest()):
+            mgr = app.preset_manager
+            await store_preset_body("late", "absent_tool")
+            await mgr.rehydrate()
+            assert mgr.is_quarantined("late")
+
+            async def absent_tool(text: str) -> str:
+                """Answer the text."""
+                return text
+
+            app.tools.tool(absent_tool, force=True)
+            await mgr.reload("late")
+            assert not mgr.is_quarantined("late")
+
+    asyncio.run(run())
+
+
+def test_a_preset_whose_branch_name_another_tool_holds_is_refused_and_leaves_that_tool(
+    versioning_pg: FakeVersioningPg,
+):
+    async def run():
+        async with app.app_context(_manifest()):
+
+            async def wv_exta(text: str) -> str:
+                """Answer the text."""
+                return text
+
+            app.tools.tool(wv_exta, force=True)
+            with pytest.raises(ToolAlreadyRegisteredError):
+                await app.preset_manager.register("wv", "weather", {}, [["exta"]], "d")
+            assert not app.preset_manager.is_registered("wv")
+            assert "wv" not in await app.tools.get_tools()
+            assert await app.tools.run_tool("wv_exta", {"text": "hi"}) == "hi"
 
     asyncio.run(run())

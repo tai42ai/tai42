@@ -18,6 +18,7 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Protocol
 
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.utils.error_text import named_error_text
 
 from tai42_skeleton.app.bus.life import WorkerBusLifeMixin
 from tai42_skeleton.app.bus.models import (
@@ -32,7 +33,6 @@ from tai42_skeleton.app.bus.models import (
     _utcnow_iso,
 )
 from tai42_skeleton.config.deployment_env import published_deployment_keys, published_env_readers
-from tai42_skeleton.runs.recorded_values import named_error_text
 
 logger = logging.getLogger(__name__)
 

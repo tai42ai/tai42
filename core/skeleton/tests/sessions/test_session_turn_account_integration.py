@@ -13,6 +13,7 @@ from tai42_contract.agent_kinds import Acknowledged, EngineState, FinalMessage, 
 from tai42_contract.sessions import SessionInput, SessionOrigin, SessionOriginRecord
 from tai42_contract.states import StateAttach, StateBinding, StateContext, StateUpdate
 from tai42_kit.utils.data import run_jq_first
+from tai42_kit.utils.data.jq_library import NO_LIBRARY, pinned
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
@@ -22,6 +23,7 @@ from tai42_skeleton.sessions import address_reply
 from tai42_skeleton.sessions.address_reply import SessionReply
 from tai42_skeleton.sessions.input_binding import InputBinding
 
+from .._fakes.settled_attaches import settled
 from .conftest import (
     ENGINE_ORIGIN,
     SESSIONS_DOOR,
@@ -34,7 +36,7 @@ from .conftest import (
 pytestmark = pytest.mark.integration
 
 _BOUND = InputBinding(
-    state_binding=StateBinding(states=[StateAttach(state="status", updates=[StateUpdate(template_jq="mark")])]),
+    attaches=settled(StateBinding(states=[StateAttach(state="status", updates=[StateUpdate(template_jq="mark")])])),
     state_context=StateContext(door="channel:line", candidates=None, thread="bridge:line:alice", turn_id="m-1"),
 )
 
@@ -42,15 +44,21 @@ _BOUND = InputBinding(
 type Read = list[tuple[str, Any]]
 
 
+async def _current_user() -> Any:
+    """The account ``$current_user`` reads in the context of the act that asks."""
+    with pinned(NO_LIBRARY):
+        return await run_jq_first("$current_user", {})
+
+
 @pytest.fixture
 def read(world: SessionWorld, monkeypatch: pytest.MonkeyPatch) -> Read:
     acts: Read = []
 
     async def send(reply: SessionReply) -> None:
-        acts.append(("reply", await run_jq_first("$current_user", {})))
+        acts.append(("reply", await _current_user()))
 
     async def apply(*args: Any) -> None:
-        acts.append(("updates", await run_jq_first("$current_user", {})))
+        acts.append(("updates", await _current_user()))
 
     monkeypatch.setattr(address_reply, "_sender", send)
     monkeypatch.setattr(world.route_turns, "apply", apply)

@@ -811,6 +811,31 @@ async def test_what_rides_with_a_waiting_message_waits_with_it_and_reaches_the_t
     assert ("m1", "user") in [(line.record_id, line.role) for line in after.lines]
 
 
+@pytest.mark.parametrize("waits_on", ["intake", "the-queue"])
+async def test_a_message_overtaken_by_an_overtaken_message_waits_with_the_message_that_ends_the_chain(thread, waits_on):
+    last = _intake("c3", THREAD_BASE_EPOCH + 3) if waits_on == "intake" else _before_kind("c3", THREAD_BASE_EPOCH + 3)
+    await seed(
+        _started("c0", THREAD_BASE_EPOCH),
+        _client("s1", THREAD_BASE_EPOCH + 1, status="superseded", target=None, target_action=None, successor_id="s2"),
+        _client("s2", THREAD_BASE_EPOCH + 2, status="superseded", target=None, target_action=None, successor_id="c3"),
+        last,
+    )
+
+    unseen = await _read(queued=("c3",) if waits_on == "the-queue" else ())
+
+    assert (_ids(unseen), unseen.waiting) == ([], ("s1", "s2", "c3"))
+
+
+async def test_a_message_overtaken_by_an_overtaken_message_is_unseen_as_the_one_that_overtook_it(thread):
+    await seed(
+        _started("c0", THREAD_BASE_EPOCH),
+        _client("s1", THREAD_BASE_EPOCH + 1, status="superseded", target=None, target_action=None, successor_id="s2"),
+        _client("s2", THREAD_BASE_EPOCH + 2, status="superseded", target=None, target_action=None, successor_id=OWN),
+    )
+
+    assert _ids(await _read()) == ["s1", "s2"]
+
+
 @pytest.mark.parametrize(
     ("older", "expected"),
     [("ended-before-the-kind", ["a"]), ("started", [])],

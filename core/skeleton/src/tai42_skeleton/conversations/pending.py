@@ -3,7 +3,8 @@
 A body running inside a conversation turn asks this — through ``tai42_app.conversations`` — to
 learn whether a newer message is waiting, so it can yield before an irreversible step. It reads
 the same thread index the turn engine batches over (``accepted_after``), so the seam and the
-batch gather share ONE implementation and can never disagree on what is pending.
+batch gather share ONE read of what is pending. A pairing message is a turn of its own, so no turn
+gives way to one.
 """
 
 from __future__ import annotations
@@ -18,8 +19,8 @@ async def pending_messages(*, after: str) -> list[PendingMessage]:
 
     ``after`` is a message_id — the asking turn's own lead. Its record fixes the route, the
     thread and the acceptance moment to read past; a strictly-later ``accepted`` participant
-    ``message`` record on that thread becomes a :class:`PendingMessage` carrying its verbatim
-    ``inbound_text`` and its thread-index score (the epoch seconds it was accepted at). An ``after``
+    ``message`` record on that thread, no pairing message, becomes a :class:`PendingMessage` carrying
+    its ``inbound_text`` and its thread-index score (the epoch seconds it was accepted at). An ``after``
     that names no record reads as an empty list.
     """
     store = cache.get_conversations_manager().records
@@ -30,4 +31,5 @@ async def pending_messages(*, after: str) -> list[PendingMessage]:
     return [
         PendingMessage(message_id=record.message_id, text=record.inbound_text, accepted_at=record.created_at)
         for record in records
+        if not record.pairing
     ]

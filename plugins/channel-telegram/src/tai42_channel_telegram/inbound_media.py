@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 from typing import NamedTuple
 
-from starlette.responses import JSONResponse, Response
+from starlette.responses import Response
 from tai42_contract.app import tai42_app
 from tai42_contract.conversations import InboundMediaKind, InboundRejectionReason
 from tai42_contract.interactions import (
@@ -21,10 +21,10 @@ from tai42_contract.interactions import (
 from tai42_kit.conversations.inbound_media import build_inbound_media_params, inbound_media_placeholder
 from tai42_kit.net import open_media_stream
 from tai42_kit.net.media_faults import MEDIA_FETCH_AND_INGEST_FAULTS, media_fault_is_transient, media_rejection_reason
-from tai42_kit.settings import require_secret
 
 from tai42_channel_telegram.channel_door import CHANNEL_DOOR_NAME
-from tai42_channel_telegram.client import TelegramFilePermanentError, get_file
+from tai42_channel_telegram.client import TelegramRefusedError, get_file
+from tai42_channel_telegram.connections import Bot
 from tai42_channel_telegram.correlation import claim_delivery, settle_delivery
 from tai42_channel_telegram.inbound_bridge import (
     _bridge,
@@ -32,12 +32,15 @@ from tai42_channel_telegram.inbound_bridge import (
     _inbound_locale,
     _message_medium_id,
     _no_message_id,
-    _our_identity,
+    _provider_message_id,
     _resolve_or_bridge,
 )
-from tai42_channel_telegram.settings import TelegramSettings
+from tai42_channel_telegram.settings import telegram_settings
 
 logger = logging.getLogger(__name__)
+
+#: The most a bot may download through ``getFile``.
+_BOT_DOWNLOAD_MAX_BYTES = 20 * 1024 * 1024
 
 
 class _MediaMember(NamedTuple):
@@ -60,7 +63,6 @@ class _MediaMember(NamedTuple):
 class _MediaMessage(NamedTuple):
     """A message carrying one media member to fetch, ingest, and bridge as a typed attachment."""
 
-    chat: dict[str, object]
     chat_id: int
     member: _MediaMember
     caption: str | None
@@ -152,18 +154,19 @@ def _resolve_media(message: dict[str, object]) -> _MediaMember | None:
 
 
 async def _bridge_media(
-    settings: TelegramSettings, media: _MediaMessage, message: dict[str, object], update: dict[str, object]
+    bot: Bot, media: _MediaMessage, message: dict[str, object], update: dict[str, object]
 ) -> Response:
     """Fetch one Telegram media member, ingest it into served media, then resolve or bridge the turn.
 
+    A file declared over the bot download bound is refused ``TOO_LARGE`` unfetched. For any other,
     ``getFile`` resolves the ``file_id`` to a file path; the bytes stream from
     ``{api_base_url}/file/bot{token}/{file_path}`` (the token rides the URL PATH — the kit's
     URL-free faults keep it out of every error/log) through the ONE ``ingest_media`` chokepoint,
     which caps, sniffs, stores, and mints a served reference. The ingest happens FIRST; the turn is
     then routed by the same reply-correlation the text path uses (:func:`_resolve_or_bridge`): a
-    reply to a still-pending ask from a recipient chat resolves that ask with the caption/placeholder
-    text and the parity ``media_*`` params (the answer ladder carries no typed attachment, so the
-    attachment rides only the bridge fallthrough), otherwise the typed :class:`MediaItem` turn bridges.
+    reply to a still-pending ask resolves that ask with the caption/placeholder text and the parity ``media_*``
+    params (the answer ladder carries no typed attachment, so the attachment rides only the bridge
+    fallthrough), otherwise the typed :class:`MediaItem` turn bridges.
 
     A TRANSIENT failure (a ``getFile`` transport fault / 5xx / 408 / 429, a stream-open
     connect/timeout/5xx/408/429, or a torn body read) RAISES so Telegram redelivers (``update_id``
@@ -174,26 +177,29 @@ async def _bridge_media(
     rejected media that was a reply to a pending ask never resolves it — the ask stays pending and
     the participant is told the media could not be received.
     """
-    our_identity = _our_identity(settings)
-    if isinstance(our_identity, JSONResponse):
-        return our_identity
-    token = require_secret(settings.bot_token, "the telegram channel", "CHANNEL_TELEGRAM_BOT_TOKEN")
-    update_id = update["update_id"]
     medium_message_id = _message_medium_id(message)
     if medium_message_id is None:
         return _no_message_id()
 
     member = media.member
+    if member.declared_size is not None and member.declared_size > _BOT_DOWNLOAD_MAX_BYTES:
+        return await _reject_media(
+            bot, media, update, InboundRejectionReason.TOO_LARGE, medium_message_id=medium_message_id
+        )
     try:
-        file_path = await get_file(token, member.file_id)
-    except TelegramFilePermanentError as exc:
+        file_path = await get_file(bot.token, member.file_id)
+    except TelegramRefusedError as exc:
         logger.warning("telegram inbound: getFile permanently failed for chat_id=%s: %s", media.chat_id, exc)
         return await _reject_media(
-            settings, media, update, InboundRejectionReason.COULD_NOT_RECEIVE, medium_message_id=medium_message_id
+            bot, media, update, InboundRejectionReason.COULD_NOT_RECEIVE, medium_message_id=medium_message_id
         )
 
-    file_url = f"{settings.api_base_url}/file/bot{token}/{file_path}"
-    origin = MediaOrigin(channel_id="telegram", participant_identity=str(media.chat_id), message_id=str(update_id))
+    file_url = f"{telegram_settings().api_base_url}/file/bot{bot.token}/{file_path}"
+    origin = MediaOrigin(
+        channel_id="telegram",
+        participant_identity=str(media.chat_id),
+        message_id=_provider_message_id(bot, update),
+    )
     try:
         async with open_media_stream(file_url) as stream:
             ingested = await tai42_app.media.ingest_media(
@@ -203,13 +209,12 @@ async def _bridge_media(
                 filename=member.filename,
                 declared_size=member.declared_size or stream.content_length,
                 origin=origin,
+                own=bot.settings.media,
             )
     except MEDIA_FETCH_AND_INGEST_FAULTS as exc:
         if media_fault_is_transient(exc):
             raise
-        return await _reject_media(
-            settings, media, update, media_rejection_reason(exc), medium_message_id=medium_message_id
-        )
+        return await _reject_media(bot, media, update, media_rejection_reason(exc), medium_message_id=medium_message_id)
 
     text = media.caption or inbound_media_placeholder(member.kind, filename=ingested.item.filename, voice=member.voice)
     params = build_inbound_media_params(
@@ -224,8 +229,7 @@ async def _bridge_media(
         size=ingested.size,
     )
     return await _resolve_or_bridge(
-        settings,
-        media.chat,
+        bot,
         media.chat_id,
         text,
         message,
@@ -237,7 +241,7 @@ async def _bridge_media(
 
 
 async def _reject_media(
-    settings: TelegramSettings,
+    bot: Bot,
     media: _MediaMessage,
     update: dict[str, object],
     reason: InboundRejectionReason,
@@ -248,7 +252,7 @@ async def _reject_media(
 
     Routes through the shared ``notify_inbound_rejected`` chokepoint (the single participant
     notice + operator event). The notice is claimed under its own delivery key
-    (``f"{update_id}:rejected"``) and marked handled once the chokepoint returns: a redelivery
+    (the bot's ``{update_id}:rejected``) and marked handled once the chokepoint returns: a redelivery
     driven by a transient fault in the caption's bridge never repeats the notice. The chokepoint
     logs a failed send of the notice and does not raise, so it is not sent again; a fault the
     chokepoint propagates (a route-resolution store fault) releases the notice's claim, so the
@@ -256,17 +260,14 @@ async def _reject_media(
     served media does not exist, so no ``media_id``/sha/size/filename and never the raw vendor
     filename, only the kind and the vendor-declared mime. No caption -> notice + ack.
     """
-    our_identity = _our_identity(settings)
-    if isinstance(our_identity, JSONResponse):
-        return our_identity
     member = media.member
-    claim = await claim_delivery(f"{update['update_id']}:rejected")
+    claim = await claim_delivery(bot.id, f"{update['update_id']}:rejected")
     if claim is not None:
         async with settle_delivery(claim):
             await tai42_app.conversations.notify_inbound_rejected(
                 channel_id="telegram",
                 recipient=str(media.chat_id),
-                sender_identity=our_identity,
+                sender_identity=bot.id,
                 kind=member.kind.value,
                 reason=reason,
                 locale=_inbound_locale(update),
@@ -278,7 +279,7 @@ async def _reject_media(
             door=CHANNEL_DOOR_NAME, kind=member.kind, mime_type=member.declared_mime
         )
         return await _bridge(
-            settings,
+            bot,
             media.chat_id,
             media.caption,
             update,

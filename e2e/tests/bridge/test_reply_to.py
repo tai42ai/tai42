@@ -26,11 +26,17 @@ import pytest
 import redis
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
+from tai42_e2e.channel_doors import (
+    SLACK_INBOUND_PATH,
+    SLACK_INTERACTIVE_PATH,
+    TWILIO_INBOUND_PATH,
+    WHATSAPP_INBOUND_PATH,
+    post_inbound,
+)
 from tai42_e2e.channel_stubs import TINY_PNG, MediaBlob
 from tai42_e2e.manifests import (
     BRIDGE_WHATSAPP_PHONE_ID,
     SLACK_ALLOWED_RECIPIENTS,
-    SLACK_BOT_USER_ID,
     SLACK_DEFAULT_RECIPIENT,
     TELEGRAM_DEFAULT_RECIPIENT,
 )
@@ -41,13 +47,8 @@ from tai42_e2e.waiting import wait_absent_async, wait_for_async
 from tai42_e2e.webchat import WebChatClient
 
 from ._bridge_support import (
-    SLACK_INBOUND_PATH,
-    SLACK_INTERACTIVE_PATH,
     TELEGRAM_INBOUND_PATH,
-    TWILIO_INBOUND_PATH,
-    WHATSAPP_INBOUND_PATH,
     BridgeHarness,
-    post_inbound,
     thread_delete_path,
     tool_text,
     transcript_path,
@@ -64,6 +65,7 @@ pytestmark = [
         "store:redis",
     ),
     pytest.mark.leg("mock", "telegram", "slack", "twilio", "whatsapp"),
+    pytest.mark.usefixtures("media_bridge_default_accounts"),
 ]
 
 # An https callback with no server behind it: the api-door legs wait inline, so it is never dialled.
@@ -128,8 +130,8 @@ async def _tool_route(
 ) -> AsyncIterator[str]:
     """A channel route on ``(channel, identity)`` serving ``tool``, deleted on exit.
 
-    An ask and a notify go from the channel's own sending identity, and only one route may hold
-    a ``(channel, our_identity)`` pair, so each leg on that identity takes it in turn."""
+    An ask and a notify that name no sender go from the channel's default account, and only one route
+    may hold a ``(channel, our_identity)`` pair, so each leg on that account takes it in turn."""
     route_name = uniq("rt-route").replace("_", "-")
     runs_as = uniq("rt-exec")
     await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
@@ -372,7 +374,12 @@ async def test_a_slack_thread_reply_under_the_bot_message_is_found(
     bridge = media_bridge
     channel, key, notice = SLACK_ALLOWED_RECIPIENTS[0], uniq("rt-slack"), uniq("rt-slack-notice")
     async with _tool_route(
-        bridge, uniq, channel="slack", identity=SLACK_BOT_USER_ID, tool="e2e_record_and_reply", start=_quote_start(key)
+        bridge,
+        uniq,
+        channel="slack",
+        identity=bridge.slack_our_identity,
+        tool="e2e_record_and_reply",
+        start=_quote_start(key),
     ):
         result = await _call_tool(bridge, "notify_user", {"message": notice, "channel": "slack", "recipient": channel})
         assert "notification sent via 'slack'" in tool_text(result)
@@ -469,7 +476,7 @@ async def test_a_slack_button_tap_hands_the_asker_the_tapped_message(
         bridge,
         uniq,
         channel="slack",
-        identity=SLACK_BOT_USER_ID,
+        identity=bridge.slack_our_identity,
         tool="e2e_record_and_reply",
         start=_quote_start(uniq("rt-slack-tap-turn")),
     ):

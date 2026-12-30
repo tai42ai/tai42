@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, ClassVar
 
-from pydantic import BaseModel, Discriminator, RootModel, Tag
+from pydantic import BaseModel, Discriminator, Field, RootModel, Tag
 from tai42_contract.conversations import (
     ROUTE_KIND,
     ApiConversationRouteCreate,
@@ -12,14 +12,29 @@ from tai42_contract.conversations import (
     ConversationDoor,
     ConversationMode,
     ConversationTargetKind,
+    PersonAddress,
     TargetConversationConfig,
     route_door_tag,
 )
+from tai42_contract.interactions import NON_BLANK_PATTERN
 from tai42_contract.ownership import OwnedKind, OwnedRecord
 
 from tai42_skeleton.conversations.mode import ModeSource
-from tai42_skeleton.conversations.models import AskReplyView, AskSendView, ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.record_pages import TranscriptOrder
+from tai42_skeleton.conversations.send_models import AskReplyView, AskSendView
+
+
+class RouteConnectionView(BaseModel):
+    """The connection a route names, beside the identity of its account.
+
+    ``refusal`` is why the route's owner cannot use it now, ``null`` where they can; it is absent on a
+    route the caller does not own.
+    """
+
+    connection_id: str
+    account_identity: str
+    refusal: str | None = None
 
 
 class ApiConversationRouteView(ApiConversationRouteCreate, OwnedRecord):
@@ -28,16 +43,25 @@ class ApiConversationRouteView(ApiConversationRouteCreate, OwnedRecord):
     The client-supplied fields plus the ownership fields and the server-derived
     ``runs_as_fingerprint``, with ``callback_secret`` OMITTED — reads always strip it, so the view
     never advertises a field the wire withholds. The one-time ``callback_secret`` is returned
-    separately by the create door.
+    separately by the create door. ``connection`` is always ``null``.
     """
 
     ownership_kind: ClassVar[OwnedKind] = ROUTE_KIND
 
+    connection: RouteConnectionView | None = None
+
 
 class ChannelConversationRouteView(ChannelConversationRouteCreate, OwnedRecord):
-    """A stored ``channel`` conversation route as every read serves it: plus its ownership fields."""
+    """A stored ``channel`` conversation route as every read serves it: plus its ownership fields.
+
+    ``our_identity`` is always present; ``connection`` is the one it names, ``null`` where it names none.
+    """
 
     ownership_kind: ClassVar[OwnedKind] = ROUTE_KIND
+
+    # Narrowing the field is sound: the model is frozen, which the type checker does not read.
+    our_identity: Annotated[str, Field(pattern=NON_BLANK_PATTERN)]  # pyright: ignore[reportIncompatibleVariableOverride, reportGeneralTypeIssues]
+    connection: RouteConnectionView | None = None
 
 
 #: A stored conversation route as every read serves it, discriminated on its door's kind.
@@ -110,8 +134,9 @@ class ThreadSummaryRow(BaseModel):
 class ThreadSummaryEnvelope(BaseModel):
     """A page of thread summaries.
 
-    ``next_cursor`` is ``null`` on the last page; ``truncated`` is ``true`` when a filtered scan spent its
-    budget before the page filled; ``unreadable`` counts the threads with no readable record, omitted
+    ``next_cursor`` is ``null`` on the last page; ``examined`` counts the threads this page looked at;
+    ``truncated`` is ``true`` when a filtered scan spent its budget before the page filled, so more matches
+    may lie past ``next_cursor``; ``unreadable`` counts the threads with no readable record, omitted
     from the page.
     """
 
@@ -119,6 +144,7 @@ class ThreadSummaryEnvelope(BaseModel):
     total: int
     page_size: int
     next_cursor: str | None
+    examined: int
     truncated: bool
     unreadable: int = 0
 
@@ -126,9 +152,12 @@ class ThreadSummaryEnvelope(BaseModel):
 class TranscriptEnvelope(BaseModel):
     """A page of a thread's records (whole records for the route's owner, else the caller_view subset).
 
-    ``order`` is the direction served; ``next_cursor`` is ``null`` on the last page; ``unreadable`` counts
-    the members whose row was gone or unparseable, omitted from the page; ``person_id`` names the linked
-    person a person thread aggregates (``null`` for a route-keyed thread).
+    ``order`` is the direction served; ``next_cursor`` is ``null`` on the last page; ``examined`` counts the
+    records this page looked at; ``truncated`` is ``true`` when a search spent its budget before the page
+    filled, so more matches may lie past ``next_cursor``; ``unreadable`` counts the members whose row was
+    gone or unparseable, omitted from the page. ``person_id`` names the linked person a person thread
+    belongs to now and ``person_addresses`` their addresses on the routes the caller reads, each with those
+    of its routes (both ``null`` for a route-keyed thread).
     """
 
     items: list[ConversationRecordView]
@@ -136,22 +165,27 @@ class TranscriptEnvelope(BaseModel):
     page_size: int
     next_cursor: str | None
     order: TranscriptOrder
+    examined: int
     truncated: bool
     unreadable: int = 0
     person_id: str | None
+    person_addresses: list[PersonAddress] | None
 
 
 class MessageSearchEnvelope(BaseModel):
     """A page of a route's message-search matches (whole for the route's owner, else the caller_view subset).
 
-    ``next_cursor`` is ``null`` on the last page; ``unreadable`` counts the scanned members whose row was
-    gone or unparseable, omitted from the results.
+    ``next_cursor`` is ``null`` on the last page; ``examined`` counts the records this page looked at;
+    ``truncated`` is ``true`` when the scan spent its budget before the page filled, so more matches may lie
+    past ``next_cursor``; ``unreadable`` counts the scanned members whose row was gone or unparseable,
+    omitted from the results.
     """
 
     items: list[ConversationRecordView]
     total: int
     page_size: int
     next_cursor: str | None
+    examined: int
     truncated: bool
     unreadable: int = 0
 
@@ -233,9 +267,11 @@ class ThreadMessageAck(BaseModel):
 class ThreadModeView(BaseModel):
     """A thread's control mode and where it comes from.
 
-    ``source`` is ``thread`` for a per-thread override or ``route`` for the route default.
+    ``thread_id`` is the conversation the asked thread stands for now. ``source`` is
+    ``thread`` for a per-thread override or ``route`` for the route default.
     """
 
+    thread_id: str
     mode: ConversationMode
     source: ModeSource
 

@@ -1,4 +1,5 @@
-"""The settle a case reads of a recording channel: the one it was told, however often, and none of two that differ."""
+"""What a case reads of a recording channel and routes on it: the one settle it was told, however often, and none of
+two that differ; a route naming its account by one of the two ways."""
 
 from __future__ import annotations
 
@@ -8,7 +9,7 @@ from typing import Any, cast
 
 import pytest
 
-from tai42_e2e.channel_recordings import wait_channel_settle
+from tai42_e2e.channel_recordings import recording_route_body, wait_channel_settle
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_fixtures.recording_channel_names import recording_key
 
@@ -41,3 +42,19 @@ async def test_a_settle_that_differs_from_the_first_fails(field: str) -> None:
     stack = _stack(_DELIVER, _WITHDRAWN, {**_WITHDRAWN, field: "another"})
     with pytest.raises(AssertionError, match="alice was told different settles"):
         await wait_channel_settle(stack, _RECIPIENT)
+
+
+@pytest.mark.parametrize("account", [{"our_identity": "desk"}, {"connection_id": "connection-1"}])
+def test_a_route_names_its_account_by_the_one_given(account: dict[str, str]) -> None:
+    body = recording_route_body(
+        channel="recording", target_kind="tool", target_name="echo", runs_as="alice-key", **account
+    )
+    assert {key: body[key] for key in ("our_identity", "connection_id") if key in body} == account
+
+
+@pytest.mark.parametrize("accounts", [{}, {"our_identity": "desk", "connection_id": "connection-1"}])
+def test_a_route_naming_no_account_or_two_is_refused(accounts: dict[str, str]) -> None:
+    with pytest.raises(ValueError, match="our_identity or by connection_id"):
+        recording_route_body(
+            channel="recording", target_kind="tool", target_name="echo", runs_as="alice-key", **accounts
+        )

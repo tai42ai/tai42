@@ -13,7 +13,7 @@ from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStat
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
-from .conftest import create_record, sent, sent_ids, store_on_fake_redis
+from .conftest import RETENTION, create_record, sent, sent_ids, serve_routes, store_on_fake_redis
 from .delivery_harness import pass_delivery_lease
 from .fake_record_redis import FakeRecordRedis
 
@@ -210,6 +210,7 @@ def test_a_non_overlap_record_forbids_a_successor():
     [(DeliveryStatus.MERGED, "merge_record"), (DeliveryStatus.SUPERSEDED, "supersede_record")],
 )
 async def test_an_overlap_terminal_transitions_only_from_intake(monkeypatch, status, transition):
+    serve_routes(monkeypatch)
     fake = FakeRecordRedis()
     fake.seed_route("line")
     store = store_on_fake_redis(monkeypatch, fake, ConversationRecordStore)
@@ -228,6 +229,7 @@ async def test_an_overlap_terminal_transitions_only_from_intake(monkeypatch, sta
 
 @pytest.mark.parametrize("transition", ["merge_record", "supersede_record"])
 async def test_an_overlap_terminal_reports_a_missing_record(monkeypatch, transition):
+    serve_routes(monkeypatch)
     store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
     status = DeliveryStatus.MERGED if transition == "merge_record" else DeliveryStatus.SUPERSEDED
     assert await getattr(store, transition)(_channel_merged("gone", status=status)) == -1
@@ -409,8 +411,8 @@ async def test_a_shed_record_is_created_terminal_with_the_retention_ttl(monkeypa
     # It is terminal at birth: it carries the retention TTL, and no transition moves it.
     assert fake.ttl_ms[settings.keyspace.record_key("m1")] == settings.answer_retention_ttl_seconds * 1000
     assert await store.claim_delivery("m1", time.time(), "tok", 120) == 0
-    assert await store.mark_delivered("m1", [], 1, time.time(), "tok") == -2
-    assert (await store.mark_failed("m1", 1, time.time(), "tok", sends=[])).code == -2
+    assert await store.mark_delivered("m1", [], 1, time.time(), "tok", retention_ttl_seconds=RETENTION) == -2
+    assert (await store.mark_failed("m1", 1, time.time(), "tok", sends=[], retention_ttl_seconds=RETENTION)).code == -2
 
 
 async def test_an_intake_record_never_expires(monkeypatch):
@@ -458,6 +460,34 @@ async def test_answer_parts_round_trip(monkeypatch):
     assert payload.answer == "hi\n\nthe picture"
     assert payload.parts is not None
     assert [p.message for p in payload.parts] == ["hi", "the picture"]
+
+
+async def test_a_masked_part_round_trips_with_the_text_it_delivers(monkeypatch):
+    from tai42_contract.conversations import AnswerPart
+
+    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    part = AnswerPart(message="LINK-********", delivery_text="LINK-ABCD1234")
+    await create_record(store, _record(answer="LINK-********", answer_parts=[part], multichannel=True, pairing=True))
+
+    got = await store.get_record("m1")
+    assert got is not None
+    assert (got.answer_parts, got.multichannel, got.pairing) == ([part], True, True)
+    assert got.delivered_answer() == ("LINK-ABCD1234", None)
+
+
+async def test_a_session_turn_that_ended_before_its_record_completed_leaves_no_reply_pending(monkeypatch):
+    serve_routes(monkeypatch)
+    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    await create_record(store, _intake(), intake_token="w")
+    assert await store.end_session_turn("m1") is True
+
+    silent = _record(delivery_status=DeliveryStatus.SILENT, answer_status=None, answer=None, reply_pending=True)
+    assert await store.complete_silent(silent) == 1
+    got = await store.get_record("m1")
+    assert got is not None
+    assert got.delivery_status is DeliveryStatus.SILENT
+    assert got.reply_pending is False
+    assert await store.end_session_turn("gone") is False
 
 
 async def test_all_media_answer_round_trip_and_empty_answer_consumers(monkeypatch):
@@ -517,14 +547,17 @@ async def test_claim_delivery_is_exactly_once(monkeypatch):
 async def test_claim_delivery_skips_terminal_record(monkeypatch):
     store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
     await create_record(store, _record())
-    await store.mark_delivered("m1", [], 1, time.time(), "tok")
+    await store.mark_delivered("m1", [], 1, time.time(), "tok", retention_ttl_seconds=RETENTION)
     assert await store.claim_delivery("m1", time.time(), "tok", 120) == 0
 
 
 async def test_channel_provisional_then_receipt_delivered(monkeypatch):
+    serve_routes(monkeypatch)
     store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
     await create_record(store, _record())
-    assert await store.mark_provisional("m1", sent("out-1"), 1, time.time(), "tok") == 1
+    assert (
+        await store.mark_provisional("m1", sent("out-1"), 1, time.time(), "tok", retention_ttl_seconds=RETENTION) == 1
+    )
     got = await store.get_record("m1")
     assert got is not None
     assert got.delivery_status is DeliveryStatus.PROVISIONAL
@@ -539,9 +572,10 @@ async def test_channel_provisional_then_receipt_delivered(monkeypatch):
 
 
 async def test_receipt_failed_marks_failed(monkeypatch):
+    serve_routes(monkeypatch)
     store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
     await create_record(store, _record())
-    await store.mark_provisional("m1", sent("out-1"), 1, time.time(), "tok")
+    await store.mark_provisional("m1", sent("out-1"), 1, time.time(), "tok", retention_ttl_seconds=RETENTION)
     assert await store.ingest_receipt("m1", "out-1", DeliveryReceipt.FAILED, time.time()) == 1
     got = await store.get_record("m1")
     assert got is not None
@@ -549,9 +583,10 @@ async def test_receipt_failed_marks_failed(monkeypatch):
 
 
 async def test_receipt_conflicts_with_opposite_terminal(monkeypatch):
+    serve_routes(monkeypatch)
     store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
     await create_record(store, _record())
-    await store.mark_delivered("m1", [], 1, time.time(), "tok")
+    await store.mark_delivered("m1", [], 1, time.time(), "tok", retention_ttl_seconds=RETENTION)
     # A late FAILED receipt on an already-delivered record is a conflict, not an override.
     assert await store.ingest_receipt("m1", "out-1", DeliveryReceipt.FAILED, time.time()) == -2
 
@@ -559,9 +594,13 @@ async def test_receipt_conflicts_with_opposite_terminal(monkeypatch):
 async def test_mark_delivered_idempotent_and_failed_guard(monkeypatch):
     store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
     await create_record(store, _record())
-    assert await store.mark_delivered("m1", [], 1, time.time(), "tok") == 1
-    assert await store.mark_delivered("m1", [], 1, time.time(), "tok") == 0  # already delivered
-    assert (await store.mark_failed("m1", 1, time.time(), "tok", sends=[])).code == -2  # cannot fail a delivered record
+    assert await store.mark_delivered("m1", [], 1, time.time(), "tok", retention_ttl_seconds=RETENTION) == 1
+    assert (
+        await store.mark_delivered("m1", [], 1, time.time(), "tok", retention_ttl_seconds=RETENTION) == 0
+    )  # already delivered
+    assert (
+        await store.mark_failed("m1", 1, time.time(), "tok", sends=[], retention_ttl_seconds=RETENTION)
+    ).code == -2  # cannot fail a delivered record
 
 
 async def test_bump_attempt(monkeypatch):
@@ -574,7 +613,12 @@ async def test_bump_attempt(monkeypatch):
 async def test_outbound_reverse_index(monkeypatch):
     store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
     await create_record(store, _record())
-    assert await store.index_outbound("twilio", "+15550001111", "+15550002222", ["o-1", "o-2"], "m1") == 1
+    assert (
+        await store.index_outbound(
+            "twilio", "+15550001111", "+15550002222", ["o-1", "o-2"], "m1", retention_ttl_seconds=RETENTION
+        )
+        == 1
+    )
     assert await store.resolve_outbound("twilio", "o-1") == "m1"
     assert await store.resolve_outbound("twilio", "o-2") == "m1"
     assert await store.resolve_outbound("twilio", "unknown") is None
@@ -584,9 +628,9 @@ async def test_pending_work_reports_non_terminal_only(monkeypatch):
     store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
     await create_record(store, _record("pend"))
     await create_record(store, _record("prov"))
-    await store.mark_provisional("prov", sent("o"), 1, 1000.0, "tok")
+    await store.mark_provisional("prov", sent("o"), 1, 1000.0, "tok", retention_ttl_seconds=RETENTION)
     await create_record(store, _record("done"))
-    await store.mark_delivered("done", [], 1, time.time(), "tok")
+    await store.mark_delivered("done", [], 1, time.time(), "tok", retention_ttl_seconds=RETENTION)
     pass_delivery_lease(monkeypatch)
 
     work = {w.message_id: w for w in await store.pending_work(due_only=False)}
@@ -641,9 +685,9 @@ async def test_pending_work_skips_corrupt_rows_and_still_reports_the_rest(monkey
 async def test_list_by_status_failed(monkeypatch):
     store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
     await create_record(store, _record("a"))
-    await store.mark_failed("a", 3, time.time(), "tok", sends=[])
+    await store.mark_failed("a", 3, time.time(), "tok", sends=[], retention_ttl_seconds=RETENTION)
     await create_record(store, _record("b"))
-    await store.mark_delivered("b", [], 1, time.time(), "tok")
+    await store.mark_delivered("b", [], 1, time.time(), "tok", retention_ttl_seconds=RETENTION)
 
     failed = await store.list_by_status(frozenset({DeliveryStatus.FAILED}))
     assert [r.message_id for r in failed.items] == ["a"]
@@ -659,10 +703,10 @@ async def test_retention_ttl_applied_only_on_a_terminal_transition(monkeypatch):
     await create_record(store, _record("m1"))
     assert key not in fake.ttl_ms  # pending_delivery never expires
 
-    await store.mark_provisional("m1", sent("o"), 1, time.time(), "tok")
+    await store.mark_provisional("m1", sent("o"), 1, time.time(), "tok", retention_ttl_seconds=RETENTION)
     assert key not in fake.ttl_ms  # provisional still does not expire
 
-    await store.mark_delivered("m1", sent("o"), 1, time.time(), "tok")
+    await store.mark_delivered("m1", sent("o"), 1, time.time(), "tok", retention_ttl_seconds=RETENTION)
     assert fake.ttl_ms[key] == settings.answer_retention_ttl_seconds * 1000
 
 
@@ -672,7 +716,7 @@ async def test_retention_ttl_applied_on_a_failed_transition(monkeypatch):
     settings = ConversationsSettings()
     key = settings.keyspace.record_key("m1")
     await create_record(store, _record("m1"))
-    await store.mark_failed("m1", 8, time.time(), "tok", sends=[])
+    await store.mark_failed("m1", 8, time.time(), "tok", sends=[], retention_ttl_seconds=RETENTION)
     assert fake.ttl_ms[key] == settings.answer_retention_ttl_seconds * 1000
 
 
@@ -703,7 +747,7 @@ async def test_a_transition_moves_the_record_between_status_indexes(monkeypatch)
     await create_record(store, _record("m1"))
     assert await fake.zrange(pending, 0, -1) == ["m1"]
 
-    await store.mark_failed("m1", 1, time.time(), "tok", sends=[])
+    await store.mark_failed("m1", 1, time.time(), "tok", sends=[], retention_ttl_seconds=RETENTION)
     assert await fake.zrange(pending, 0, -1) == []
     assert await fake.zrange(failed, 0, -1) == ["m1"]
     # A terminal member is scored to expire with the row it names.
@@ -713,11 +757,10 @@ async def test_a_transition_moves_the_record_between_status_indexes(monkeypatch)
 
 
 async def test_a_terminal_index_member_expires_with_its_row(monkeypatch):
-    monkeypatch.setenv("CONVERSATIONS_ANSWER_RETENTION_TTL_SECONDS", "1")
     store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
     await create_record(store, _record("old"))
     # Terminal a full retention window ago: the index must not name it any more.
-    await store.mark_failed("old", 1, time.time() - 10, "tok", sends=[])
+    await store.mark_failed("old", 1, time.time() - 10, "tok", sends=[], retention_ttl_seconds=1)
 
     assert (await store.list_by_status(frozenset({DeliveryStatus.FAILED}))).items == []
 
@@ -800,7 +843,7 @@ async def test_prune_expired_terminal_indexes_drops_only_expired_members(monkeyp
             {f"{status.value}-expired": now - 10, f"{status.value}-live": now + 100_000},
         )
 
-    await store.prune_expired_terminal_indexes([])
+    await store.prune_expired_terminal_indexes({})
 
     for status in (DeliveryStatus.DELIVERED, DeliveryStatus.SHED, DeliveryStatus.FAILED):
         assert await fake.zrange(settings.keyspace.status_index_key(status.value), 0, -1) == [f"{status.value}-live"]

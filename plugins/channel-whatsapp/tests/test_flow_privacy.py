@@ -71,9 +71,7 @@ _REACT_SCHEMA = {
 # --- REUSE: one published Flow across recipients, create runs once ----------------------
 
 
-async def test_same_form_to_different_recipients_publishes_one_flow(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
-):
+async def test_same_form_to_different_recipients_publishes_one_flow(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # Two form asks of the SAME form to DIFFERENT recipients (different recipient wa_id and
     # interaction id). The first is a cache miss (create + publish + send); the second a
     # cache hit (send only). create_flow must run exactly ONCE — never a new Flow per send.
@@ -93,7 +91,7 @@ async def test_same_form_to_different_recipients_publishes_one_flow(
 
 
 async def test_notify_same_form_to_different_recipients_publishes_one_flow(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # The ask-less notification resolves the Flow through the same machinery: two notifies of
     # the same form to different recipients publish one Flow, then a send each.
@@ -126,7 +124,7 @@ def _published_artefact(fake_httpx: FakeHttpx) -> str:
     return json.dumps(create_calls[0]["json"])
 
 
-async def test_published_flow_carries_no_recipient_identifier(waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_published_flow_carries_no_recipient_identifier(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # Send a form ask to a known recipient: the recipient wa_id (the recipient's phone number) and the
     # interaction id (the flow token). Neither may appear in the published Flow name or flow_json.
     recipient_phone = ALLOWED_A
@@ -159,7 +157,7 @@ async def test_published_flow_carries_no_recipient_identifier(waba_env, fake_red
 
 
 async def test_published_reacting_flow_carries_no_recipient_identifier(
-    waba_env, monkeypatch: pytest.MonkeyPatch, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    monkeypatch: pytest.MonkeyPatch, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # The reacting (endpoint-driven) Flow is published the same way, plus an endpoint_uri. The
     # recipient's phone number and the interaction id must be absent from that artefact too.
@@ -174,7 +172,6 @@ async def test_published_reacting_flow_carries_no_recipient_identifier(
         encryption_algorithm=serialization.NoEncryption(),
     ).decode()
     monkeypatch.setenv("CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY", pem)
-    monkeypatch.setenv("CHANNEL_WHATSAPP_FLOW_ENDPOINT_URI", "https://app.example/api/channels/whatsapp/flow-data")
     reset_all_settings()
 
     recipient_phone = ALLOWED_A
@@ -206,7 +203,7 @@ async def test_published_reacting_flow_carries_no_recipient_identifier(
     assert json.loads(create_body["flow_json"])["data_api_version"] == "3.0"
 
 
-async def test_notify_two_different_form_tags_publish_one_flow(waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_notify_two_different_form_tags_publish_one_flow(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # A caller-set per-send form_tag is NOT part of the published artefact's key: two notifies of
     # the SAME form carrying DIFFERENT tags resolve one cached Flow id, so create_flow runs ONCE.
     from tai42_contract.channels import ChannelNotification
@@ -230,9 +227,7 @@ async def test_notify_two_different_form_tags_publish_one_flow(waba_env, fake_re
     assert urls == [_FLOWS_URL, "https://graph.facebook.com/v23.0/flow-nf/publish", _MESSAGES_URL, _MESSAGES_URL]
 
 
-async def test_notify_form_tag_rides_the_token_not_the_published_flow(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
-):
+async def test_notify_form_tag_rides_the_token_not_the_published_flow(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # The caller-set per-send tag is opaque correlation, not form content: it must ride the send's
     # flow token (its 4th segment) and NEVER appear in the published Flow artefact.
     from tai42_contract.channels import ChannelNotification
@@ -257,7 +252,7 @@ async def test_notify_form_tag_rides_the_token_not_the_published_flow(
 
 
 async def test_published_flow_with_prefill_and_options_carries_no_recipient_identifier(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # Per-send prefill values and option lists ride the SEND's flow_action_payload.data, never
     # the published Flow — so even a form carrying per-send data publishes a recipient-free artefact.
@@ -290,7 +285,7 @@ async def test_published_flow_with_prefill_and_options_carries_no_recipient_iden
     assert send_data["note__init"] == "prefill-xyzzy"
 
 
-async def test_notify_reuses_published_flow_found_by_name(waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_notify_reuses_published_flow_found_by_name(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # The ask-less notify door resolves through the same lookup: with the cache empty, a
     # PUBLISHED Flow already listed under the form's name is adopted, never re-created.
     from tai42_contract.channels import ChannelNotification

@@ -280,7 +280,8 @@ class SandboxSessionInfo(BaseModel):
     state_cause: SandboxSleepCause | None = None
     state_detail: str | None = None
     created_at: datetime
-    # ``None`` for a session with no TTL.
+    # The spec's TTL, which a touch moves ``expires_at`` by; both ``None`` for a session with no TTL.
+    ttl_seconds: int | None
     expires_at: datetime | None
     # The cpu, in cores, and the memory, in megabytes, the session runs with.
     cpu: SandboxResourceReading

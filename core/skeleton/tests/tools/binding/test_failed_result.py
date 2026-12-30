@@ -8,7 +8,7 @@ import pytest
 from fastmcp.tools.base import ToolResult
 from mcp.types import CallToolResult
 
-from tai42_skeleton.tools.binding.in_process_run import is_failed_result
+from tai42_skeleton.tools.failed_result import is_failed_result
 
 
 @pytest.mark.parametrize(

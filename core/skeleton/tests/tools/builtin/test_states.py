@@ -20,6 +20,7 @@ import pytest
 from fastmcp.utilities.types import get_cached_typeadapter
 from tai42_contract.conversations import ConversationTargetKind
 from tai42_contract.monitoring import RunAttribution
+from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.states import (
     StateContext,
     StateNotFoundError,
@@ -27,6 +28,7 @@ from tai42_contract.states import (
     SubjectCandidates,
     SubjectRefusedError,
 )
+from tai42_contract.states.ownership import StateOwnership
 from tai42_contract.tools import (
     ToolInvocation,
     reset_current_tool_invocation,
@@ -38,6 +40,7 @@ from tai42_kit.states.apply import partition_guarded
 from tai42_skeleton.routers.conversations.submissions import API_CONVERSATIONS_MESSAGES_DOOR
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService, state_context
+from tai42_skeleton.states.store.declarations import DeclarationScalars
 from tai42_skeleton.tools.attribution import run_attribution
 from tai42_skeleton.tools.builtin import states as builtin_states
 
@@ -67,18 +70,26 @@ class _FakeStore:
     async def declaration_version(self, name: str) -> int | None:
         return 1 if name in self.declarations else None
 
-    async def declaration_scalars(self, name: str, *, conn: Any = None) -> tuple[int, list[str], str] | None:
+    async def declaration_scalars(self, name: str, *, conn: Any = None) -> DeclarationScalars | None:
         decl = self.declarations.get(name)
         if decl is None:
             return None
-        return 1, list(decl["subject_kinds"]), decl["default_subject_kind"]
+        return DeclarationScalars(
+            1, list(decl["subject_kinds"]), decl["default_subject_kind"], StateOwnership(owner="user-a")
+        )
 
     async def read_state_catalog_rows(self, state: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
         decl = self.declarations.get(state)
-        return (None, []) if decl is None else ({"version": 1, **decl}, [])
+        return (None, []) if decl is None else ({"version": 1, "ownership": StateOwnership(owner="user-a"), **decl}, [])
 
-    async def read_state_entry_rows(self, cur: Any, state: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        return self.declarations[state].get("effective_schema") or {"type": "object"}, []
+    async def read_state_entry_rows(
+        self, cur: Any, state: str
+    ) -> tuple[StateOwnership, dict[str, Any], list[dict[str, Any]]]:
+        return (
+            StateOwnership(owner="user-a"),
+            self.declarations[state].get("effective_schema") or {"type": "object"},
+            [],
+        )
 
     async def list_attachments_for_state(self, state: str) -> list[dict[str, Any]]:
         return [row for (attached_state, _module), row in self.attachments.items() if attached_state == state]
@@ -165,7 +176,7 @@ def _declaration(
 
 
 @pytest.fixture
-def svc(monkeypatch: pytest.MonkeyPatch) -> StatesService:
+def svc(monkeypatch: pytest.MonkeyPatch, ownership_gate_off: None) -> StatesService:
     # The autouse conftest fixture turns the states gate OFF; re-enable it so the
     # service serves rather than raising 501 in these unit tests.
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
@@ -284,7 +295,7 @@ async def test_default_kind_missing_from_candidates_names_state_kind_door(app) -
 
 
 async def test_ambient_resolution_undeclared_state_raises_not_found(app) -> None:
-    with state_context(_context(thread="t-1")), pytest.raises(StateNotFoundError, match="ghost"):
+    with state_context(_context(thread="t-1")), pytest.raises(RecordOutOfReachError, match="ghost"):
         await builtin_states.state_read("ghost")
 
 

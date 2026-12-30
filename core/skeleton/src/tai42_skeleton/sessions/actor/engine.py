@@ -17,9 +17,12 @@ from typing import Any
 from pydantic import SecretStr
 from tai42_contract.agent_kinds import ConnectionEntry, ConnectionsSetting, SessionRuntime
 from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
-from tai42_contract.connectors.models import ResolvedConnection
+from tai42_contract.connectors.models import CONNECTION_KIND, ConnectionFacts, ResolvedConnection
+from tai42_contract.ownership import OwnershipAct, RecordDisabledError, RecordOutOfReachError
+from tai42_kit.ownership import held_name_gone
 from tai42_kit.sessions.credentials import CREDENTIAL_UNRESOLVED, CredentialUnresolvedError
 from tai42_kit.settings.base import present_env_value
+from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.authz.execution import IdentityBindError, execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity
@@ -29,8 +32,9 @@ from tai42_skeleton.connectors.runtime.resolver import (
     resolve_signin_connection,
     signin_refusal,
 )
+from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError, load_connection
+from tai42_skeleton.ownership import check_principal_acts
 from tai42_skeleton.runs.connections_used import connection_used_record
-from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.sessions.actor.failure import (
     Ending,
     fails_under,
@@ -45,22 +49,28 @@ from tai42_skeleton.sessions.ended import has_ended
 from tai42_skeleton.sessions.signin_order import SigninFallback, SigninFallbackRefusedError, signin_credential
 
 
-def _work_holds_engine(held: HeldSession) -> bool:
-    return bool(held.record.open_work) or held.record.keep_running
+def _held_up_between_turns(held: HeldSession) -> bool:
+    """Whether open work, or ``keep_running`` on a session that has not failed, holds the engine up."""
+    record = held.record
+    return bool(record.open_work) or (record.keep_running and record.state != "failed")
 
 
 def engine_wanted_between_turns(held: HeldSession) -> bool:
-    """Whether the engine stays up with no turn running: open work, or ``keep_running`` on a session not ended."""
-    return not has_ended(held.record, datetime.now(UTC)) and _work_holds_engine(held)
+    """Whether the engine stays up with no turn running.
+
+    It does on a session not ended with open work, or with ``keep_running`` where the session has not failed: a
+    failed session's engine starts at its next turn.
+    """
+    return not has_ended(held.record, datetime.now(UTC)) and _held_up_between_turns(held)
 
 
 def engine_down_between_turns(held: HeldSession) -> bool:
     """Whether the engine goes down with no turn running.
 
-    It does on a session not ended with no open work and no ``keep_running``; an ended session's
-    engine is brought down by the command that ends it.
+    It does on a session not ended that :func:`engine_wanted_between_turns` keeps no engine up on; an ended
+    session's engine is brought down by the command that ends it.
     """
-    return not has_ended(held.record, datetime.now(UTC)) and not _work_holds_engine(held)
+    return not has_ended(held.record, datetime.now(UTC)) and not _held_up_between_turns(held)
 
 
 async def start_engine(held: HeldSession, runtime: SessionRuntime, ending: Ending) -> bool:
@@ -86,14 +96,20 @@ async def resolve_credentials(held: HeldSession, identity: CallerIdentity) -> No
     """Resolve the kind's credentials fresh for the session's owner into ``held.credentials``.
 
     The credential settings' values; the sign-in credential ``signin_credential`` reaches, or its
-    refusal; and each entry the kind's ``connections_setting`` lists, its shared connection resolved as
-    ``identity`` under the connection's id and the entries kept in ``held.connection_entries``. A
-    value the entries' schema refuses, a connection the resolver refuses, or a fall-back value the
+    refusal; and each entry the kind's ``connections_setting`` lists, its shared connection read with
+    the session owner's right, then resolved as ``identity`` under the connection's id, and the entries
+    kept in ``held.connection_entries``. A value the entries' schema refuses, a connection that no
+    longer stands, that the owner may not use or that the resolver refuses, or a fall-back value the
     order refuses, is ``CredentialUnresolvedError`` with the refusal's text.
     """
     try:
         await _resolve_into(held, identity)
-    except (ConnectionRefusedByResolverError, SigninFallbackRefusedError) as exc:
+    except (
+        ConnectionRefusedByResolverError,
+        RecordDisabledError,
+        RecordOutOfReachError,
+        SigninFallbackRefusedError,
+    ) as exc:
         raise CredentialUnresolvedError(error_text(exc)) from exc
 
 
@@ -110,7 +126,7 @@ async def _resolve_into(held: HeldSession, identity: CallerIdentity) -> None:
             kind.signin_connector, kind.signin_fallback_setting, held.record.owner, resolve_signin_connection
         )
         if signin is None:
-            raise CredentialUnresolvedError(str(signin_refusal(kind.signin_connector, held.record.owner)))
+            raise CredentialUnresolvedError(str(signin_refusal(kind.signin_connector)))
         if isinstance(signin, SigninFallback):
             credentials[signin.setting] = SecretStr(signin.value)
             record.append({"setting": signin.setting})
@@ -120,6 +136,7 @@ async def _resolve_into(held: HeldSession, identity: CallerIdentity) -> None:
     entries: Sequence[ConnectionEntry] = ()
     if kind.connections_setting is not None:
         entries = _listed_entries(kind.connections_setting)
+        await _check_listed_connections(entries, held.record.owner)
         with execution_identity_scope(identity):
             for entry in entries:
                 shared = await resolve_shared_connection(kind.connections_setting.name, entry.connection_id)
@@ -144,6 +161,19 @@ def _listed_entries(declaration: ConnectionsSetting) -> Sequence[ConnectionEntry
         return connection_entries_of(declaration, value)
     except ValueError as exc:
         raise CredentialUnresolvedError(error_text(exc)) from exc
+
+
+async def _check_listed_connections(entries: Sequence[ConnectionEntry], owner: str) -> None:
+    """Assert ``owner`` may use each shared connection ``entries`` name; one that is not shared is the resolver's."""
+    shared: list[tuple[str, ConnectionFacts]] = []
+    for entry in entries:
+        try:
+            facts = (await load_connection(entry.connection_id, include_expired=True)).facts
+        except ConnectionNotFoundError as exc:
+            raise CredentialUnresolvedError(held_name_gone(CONNECTION_KIND.noun.one, entry.connection_id)) from exc
+        if facts.shared:
+            shared.append((entry.connection_id, facts))
+    await check_principal_acts(owner, shared, OwnershipAct.USE)
 
 
 async def refresh_credentials(held: HeldSession, runtime: SessionRuntime) -> None:

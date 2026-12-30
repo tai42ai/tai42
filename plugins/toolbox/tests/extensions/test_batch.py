@@ -5,15 +5,19 @@ import inspect
 import sys
 import typing
 from datetime import UTC, datetime
-from typing import Any
+from typing import Annotated, Any
 
 import pytest
 from fastmcp import Context
 from fastmcp.dependencies import Depends
-from pydantic import ValidationError
+from fastmcp.exceptions import ToolError
+from fastmcp.exceptions import ValidationError as ArgumentsRefusedError
+from fastmcp.tools import Tool
+from pydantic import BaseModel, Field, ValidationError
 from tai42_contract.extensions import ExtensionKind
 from tai42_contract.interactions import CallerAskNoLanding, SuspendedInteraction, caller_ask_no_landing_outcome
-from tai42_contract.tools import UndeclaredPauseError
+from tai42_contract.secrets import SecretText
+from tai42_contract.tools import ComposedToolRef, UndeclaredPauseError
 
 import tai42_toolbox._internal.extensions.batch_executor as batch_executor
 import tai42_toolbox.extensions.batch as batch_module
@@ -26,7 +30,7 @@ from tai42_toolbox.extensions.batch import batch
 from tai42_toolbox.extensions.cache import cache
 
 from . import _postponed_tool
-from .conftest import FakeTools
+from .conftest import FakeTools, capture_extensions
 
 
 def _tool(n: int) -> int:
@@ -57,29 +61,51 @@ def test_registers_as_transformer_named_batch(capture_registration):
     assert capture_registration(batch_module) == [("batch", ExtensionKind.TRANSFORMER, False)]
 
 
+def test_a_refused_argument_is_told_under_the_tools_name():
+    branch = batch(_tool, "some-tool", "desc")
+    with pytest.raises(ArgumentsRefusedError, match=r"call\[some_tool\]"):
+        asyncio.run(Tool.from_function(branch).run({"params": 1}))
+
+
 def test_batches_a_branch_over_a_postponed_annotation_tool():
     # The cache branch presents ``keep``'s string hints from makefun's namespace; batch
     # still types each item by the tool's own module.
     branch = cache(_postponed_tool.keep, "keep", "desc")
 
-    item_model = inspect.signature(batch(branch, "keep_cache", "desc")).parameters["params"].annotation.__args__[0]
+    item_model = _item_model(batch(branch, "keep_cache", "desc"))
 
     assert item_model.model_fields["payload"].annotation == dict[str, Any]
 
 
-def test_a_second_call_on_the_same_base_leaves_an_identical_input_model():
-    # The server calls a factory again to check a write before storing it; the input model
-    # it sets on the base's module must stay the same model each time.
-    batch(_tool, "tool", "desc")
-    first = _tool_module().ToolInput.model_json_schema()
+def test_the_tools_module_is_left_as_it_was():
+    module = sys.modules[__name__]
+    before = dict(vars(module))
 
-    batch(_tool, "tool", "desc")
+    batch(_greet, "greet", "desc")
 
-    assert _tool_module().ToolInput.model_json_schema() == first
+    assert vars(module) == before
+    assert asyncio.run(_greet("Alice")) == "Hello Alice"
 
 
-def _tool_module():
-    return sys.modules[_tool.__module__]
+class GreetInput(BaseModel):
+    who: str
+
+
+async def _greet(who: str) -> str:
+    return f"Hello {GreetInput(who=who).who}"
+
+
+async def _greet_all(given: GreetInput) -> str:
+    return given.who
+
+
+def test_an_item_may_hold_a_class_named_as_its_own_model():
+    branch = batch(_greet_all, "greet", "desc")
+
+    item = _item_model(branch)
+    assert item.__name__ == GreetInput.__name__
+    assert item.model_fields["given"].annotation is GreetInput
+    Tool.from_function(branch)
 
 
 def test_composed_signature_is_concrete():
@@ -99,7 +125,7 @@ def _open_tool(*, a: str, **extra: int) -> int:
 
 def _item_model(branch: Any) -> Any:
     (item,) = typing.get_args(inspect.signature(branch).parameters["params"].annotation)
-    return item
+    return typing.get_args(item)[0]
 
 
 def test_an_open_root_tools_items_keep_their_undeclared_keys():
@@ -142,6 +168,63 @@ def test_an_items_types_do_not_need_an_injected_hint_to_resolve():
     item_model = _item_model(batch(_unresolved_tool, "unresolved_tool", "desc"))
 
     assert {name: field.annotation for name, field in item_model.model_fields.items()} == {"n": int}
+
+
+async def _search(
+    query: Annotated[str, Field(alias="search-text")], limit: Annotated[int, Field(alias="max-results")] = 10
+) -> str:
+    return query * limit
+
+
+def _record_runs(bind_fake_app) -> list[dict[str, Any]]:
+    runs: list[dict[str, Any]] = []
+
+    async def run_tool(key: str, arguments: dict[str, Any]) -> Any:
+        runs.append(arguments)
+        return len(runs)
+
+    bind_fake_app(FakeTools(run_tool=run_tool))
+    return runs
+
+
+def test_an_item_is_handed_on_as_the_caller_gave_it(bind_fake_app):
+    runs = _record_runs(bind_fake_app)
+    tool = Tool.from_function(batch(_search, "search", "desc"))
+    items = [{"search-text": "a", "max-results": 3}, {"search-text": "b"}]
+
+    asyncio.run(tool.run({"params": items}))
+
+    assert runs == items
+
+
+def test_an_item_keeps_the_mark_of_a_secret_argument():
+    def sign_in(account: str, token: SecretText) -> str:
+        return account
+
+    branch = Tool.from_function(batch(sign_in, "sign_in", "desc"))
+
+    item = branch.parameters["$defs"]["SignInInput"]["properties"]
+    assert item["token"] == {"format": "password", "type": "string", "writeOnly": True}
+    assert "writeOnly" not in item["account"]
+
+
+def test_an_item_its_schema_refuses_runs_nothing(bind_fake_app):
+    runs = _record_runs(bind_fake_app)
+    tool = Tool.from_function(batch(_search, "search", "desc"))
+
+    with pytest.raises(ArgumentsRefusedError):
+        asyncio.run(tool.run({"params": [{"search-text": "a"}, {"query": "b"}]}))
+
+    assert runs == []
+
+
+def test_the_description_says_what_a_pause_answers():
+    description = batch(_tool, "tool", "desc").__doc__
+
+    assert (
+        "If one item pauses, this call answers with that pause; once it is answered, "
+        "the other items' results are not returned."
+    ) in description
 
 
 def _bind_counting_app(bind_fake_app) -> None:
@@ -253,7 +336,45 @@ def test_fail_fast_false_fills_the_slot_with_the_error(bind_fake_app, execution_
     _bind_counting_app(bind_fake_app)
     params = [{"n": 1}, {"fail": True, "n": 2}, {"n": 3}]
     results = asyncio.run(execute_batch("tool", params, execution_mode=execution_mode, fail_fast=False))
-    assert results == [1, "boom", 3]
+    assert results == [1, "The call failed: boom", 3]
+
+
+@pytest.mark.parametrize("execution_mode", ["sequential", "parallel"])
+def test_a_failure_with_no_words_still_says_it_failed_and_how(bind_fake_app, execution_mode):
+    async def run_tool(key: str, arguments: dict[str, Any]) -> Any:
+        raise TimeoutError
+
+    bind_fake_app(FakeTools(run_tool=run_tool))
+    results = asyncio.run(execute_batch("tool", [{"n": 1}], execution_mode=execution_mode, fail_fast=False))
+    assert results == ["The call failed: TimeoutError"]
+
+
+def _bind_app_with_an_error_result(bind_fake_app) -> list[int]:
+    ran: list[int] = []
+
+    async def run_tool(key: str, arguments: dict[str, Any]) -> Any:
+        ran.append(arguments["n"])
+        if arguments["n"] == 2:
+            return {"content": [{"type": "text", "text": "no such page"}], "isError": True}
+        return arguments["n"]
+
+    bind_fake_app(FakeTools(run_tool=run_tool))
+    return ran
+
+
+def test_fail_fast_stops_at_an_item_that_hands_back_an_error_result(bind_fake_app):
+    ran = _bind_app_with_an_error_result(bind_fake_app)
+    with pytest.raises(ToolError, match="no such page"):
+        asyncio.run(execute_batch("tool", [{"n": 1}, {"n": 2}, {"n": 3}]))
+    assert ran == [1, 2]
+
+
+@pytest.mark.parametrize("execution_mode", ["sequential", "parallel"])
+def test_fail_fast_false_fills_the_slot_of_an_error_result_with_its_words(bind_fake_app, execution_mode):
+    _bind_app_with_an_error_result(bind_fake_app)
+    params = [{"n": 1}, {"n": 2}, {"n": 3}]
+    results = asyncio.run(execute_batch("tool", params, execution_mode=execution_mode, fail_fast=False))
+    assert results == [1, "The call failed: no such page", 3]
 
 
 @pytest.mark.parametrize("execution_mode", ["sequential", "parallel"])
@@ -393,3 +514,24 @@ def test_parallel_fail_fast_cancels_in_flight_siblings(bind_fake_app):
         assert sibling_outcome.get("state") == "CANCELLED"
 
     asyncio.run(main())
+
+
+def test_a_batched_call_names_the_tool_once_per_item_with_the_item():
+    reads = capture_extensions(batch_module).tool_refs["batch"]
+    assert reads is not None
+    assert reads("measure", {"params": [{"n": 1}, {"n": 2}], "fail_fast": False}) == [
+        ComposedToolRef(name="measure", site="params[0]", tool_kwargs={"n": 1}),
+        ComposedToolRef(name="measure", site="params[1]", tool_kwargs={"n": 2}),
+    ]
+    assert reads("measure", {}) == reads("measure", {"params": None}) == []
+
+
+@pytest.mark.parametrize(
+    ("params", "refusal"),
+    [("hidden", "params must be a list"), ([{"n": 1}, "hidden"], r"params\[1\] must be an object")],
+)
+def test_items_off_their_shape_are_refused_without_their_value(params: Any, refusal: str):
+    reads = capture_extensions(batch_module).tool_refs["batch"]
+    assert reads is not None
+    with pytest.raises(ValueError, match=f"^{refusal}$"):
+        reads("measure", {"params": params})

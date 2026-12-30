@@ -44,7 +44,7 @@ provides:
             fields:
               - key: secret_key
                 label: Stripe secret or restricted key
-                target: header
+                target: env
                 secret: true
     settings:
       - key: TAI_BRIDGE_CALLBACK_SECRET

@@ -9,6 +9,9 @@ from pathlib import Path
 import yaml
 from tai42_contract.plugins import PluginSpec
 
+from tai42_channel_slack.connection import BOT_TOKEN_FIELD, BOT_USER_ID_DETAIL, CONNECTOR_ID
+from tai42_channel_slack.settings import SlackSettings
+
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _ROOT_SPEC = _REPO_ROOT / "tai-plugin.yml"
 _PACKAGED_SPEC = _REPO_ROOT / "src" / "tai42_channel_slack" / "tai-plugin.yml"
@@ -26,6 +29,35 @@ def test_plugin_spec_validates_and_names_this_listing():
             assert importlib.util.find_spec(item.module) is not None, (
                 f"provides[{item.name}] points at unimportable module {item.module!r}"
             )
+
+
+def test_the_item_declares_the_workspace_bots_connector():
+    spec = _spec()
+    (item,) = spec.provides
+    connector = item.connector
+    assert connector is not None
+    assert spec.display_name == "Slack bot"
+    assert (connector.id, connector.cardinality) == (CONNECTOR_ID, "many")
+    assert (connector.noun.one, connector.noun.many) == ("bot", "bots")
+    assert {label.key: label.label for label in connector.details_labels} == {
+        BOT_USER_ID_DETAIL: "Bot user id",
+        "team_name": "Workspace",
+    }
+    (way,) = connector.ways
+    assert (way.id, way.label, way.credential.kind) == ("paste", "Enter the values yourself", "form")
+    (field,) = way.credential.fields
+    assert (field.key, field.label, field.target) == (BOT_TOKEN_FIELD, "Bot token", "env")
+    assert field.required
+    assert field.secret
+
+
+def test_the_items_settings_hold_no_accounts_value():
+    (item,) = _spec().provides
+    prefix = "CHANNEL_SLACK_"
+    declared = {setting.key.removeprefix(prefix).lower(): setting for setting in item.settings}
+    assert declared.keys() == SlackSettings.model_fields.keys()
+    assert [key for key, setting in declared.items() if setting.secret] == ["signing_secret"]
+    assert declared["signing_secret"].stands_for == "deployment"
 
 
 def test_plugin_spec_matches_the_project_metadata():

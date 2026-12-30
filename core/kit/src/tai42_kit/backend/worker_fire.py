@@ -8,31 +8,40 @@ job carries, once, through the interactions facade, as the job's door:
   fired through the schedule door (:func:`~tai42_kit.backend.schedule_fire.fire_schedule_door` for a ``tool``
   target, :func:`~tai42_kit.backend.schedule_fire.fire_schedule_input` for a ``session`` or an ``agent``), bound to the
   schedule's ``runs_as`` pair, the key one of the schedule's owner's, and asked of the one
-  ownership check as a use; a refused bind or use is recorded as the schedule's row error on the
-  backend's schedule store (:func:`register_schedule_fire_store`), and a fire that binds clears it;
+  ownership check as a use; a fire that fails, a refused bind or use among them, is recorded as the
+  schedule's row error on the backend's schedule store (:func:`register_schedule_fire_store`), and one
+  that worked clears it, each only where the error it replaces was not written after the fire read the row:
+  what another writer put there meanwhile stands;
 * every other job — a background task's, and the callback after it — is the ``continuation`` door's
   run, bound to the identity its submitter had bound, under the state context its submitter had
-  deposited (:func:`job_frame`); a job carrying a context is driven receiver-less through ``visit``
-  (a park stays subject-tracked), one carrying none goes straight to ``run_tool``. The callback job
-  opens the frame itself, before it renders, and fires its tool inside it (:func:`fire_in_job_frame`).
+  deposited and the record frames it ran under (:func:`job_frame`); a job carrying a context is
+  driven receiver-less through ``visit`` (a park stays subject-tracked), one carrying none goes straight
+  to ``run_tool``. The callback job opens the frame itself, before it renders, and fires its tool inside
+  it (:func:`fire_in_job_frame`).
 
 Homed in kit's backend package so a backend plugin reaches it without importing the skeleton.
 """
 
 from __future__ import annotations
 
-from contextlib import AbstractAsyncContextManager, AsyncExitStack
+import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from tai42_contract.app import tai42_app
 from tai42_contract.backend.scheduling import SCHEDULE_KIND, ScheduleRowError
+from tai42_contract.interactions import follow_up_scope
 from tai42_contract.ownership import OwnershipAct, RecordOutOfReachError
 
 from tai42_kit.backend.schedule_fire import fire_schedule_door, fire_schedule_input
 from tai42_kit.backend.schedule_writes import owned_schedule
+from tai42_kit.utils.error_text import error_text
+from tai42_kit.utils.run_bound import run_bound
 from tai42_kit.utils.schedule_subject import (
+    pop_follow_up,
+    pop_forwarded_record_frames,
     pop_forwarded_state_context,
     pop_schedule_contract,
     pop_schedule_door,
@@ -44,12 +53,13 @@ from tai42_kit.utils.schedule_subject import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import AsyncIterator, Mapping
 
     from tai42_contract.backend.schedule_store import ScheduleStore
     from tai42_contract.conversation_target import ConversationTargetKind
-    from tai42_contract.interactions import VisitOutcome
+    from tai42_contract.interactions import RunFollowUp, VisitOutcome
     from tai42_contract.interactions.door_contract import ParkableDoorMixin
+    from tai42_contract.ownership import RecordFrame
     from tai42_contract.sessions import SessionInput
     from tai42_contract.states import StateBinding, StateContext, StateSubject
 
@@ -61,8 +71,9 @@ class JobSignals:
     ``schedule`` is the schedule door's signal, the name of the schedule the job fires, ``None`` on a
     job that fires none; ``target_kind``, ``schedule_input``, ``subject``, ``state_binding`` and ``contract`` ride a
     schedule's job alone (its input a ``session`` or ``agent`` target's),
-    ``context`` a task's or a callback's job alone. ``runs_as`` and ``fingerprint`` are the identity
-    the job binds, both ``None`` when it carries none.
+    ``context`` and ``record_frames`` (the records the job runs under, outermost first) a task's or a callback's
+    job alone, and ``follow_up``, what follows a run that pauses, a task's. ``runs_as`` and ``fingerprint``
+    are the identity the job binds, both ``None`` when it carries none.
     """
 
     schedule: str | None
@@ -74,13 +85,15 @@ class JobSignals:
     state_binding: StateBinding | None
     contract: ParkableDoorMixin | None
     context: StateContext | None
+    record_frames: tuple[RecordFrame, ...]
+    follow_up: RunFollowUp | None
 
 
 def pop_job_signals(kwargs: dict[str, Any]) -> JobSignals:
     """Strip every reserved door kwarg from ``kwargs`` into the job's :class:`JobSignals`.
 
     Mutates ``kwargs`` in place so no reserved kwarg reaches the tool. A schedule's signal beside a
-    forwarded context, or a schedule-only signal on a job without the schedule's signal, is a corrupt
+    task's, or a schedule-only signal on a job without the schedule's signal, is a corrupt
     job and raises ``TypeError``.
     """
     identity = pop_schedule_execution_identity(kwargs)
@@ -95,9 +108,16 @@ def pop_job_signals(kwargs: dict[str, Any]) -> JobSignals:
         state_binding=pop_schedule_state_binding(kwargs),
         contract=pop_schedule_contract(kwargs),
         context=pop_forwarded_state_context(kwargs),
+        record_frames=pop_forwarded_record_frames(kwargs),
+        follow_up=pop_follow_up(kwargs),
     )
-    if signals.schedule is not None and signals.context is not None:
-        raise TypeError("a schedule's job carries a forwarded state context; only a task's job carries one")
+    if signals.schedule is not None and (
+        signals.context is not None or signals.record_frames or signals.follow_up is not None
+    ):
+        raise TypeError(
+            "a schedule's job carries a forwarded state context, record frames or a follow-up; "
+            "only a task's job carries one"
+        )
     if signals.schedule is None and (
         signals.subject is not None
         or signals.state_binding is not None
@@ -122,7 +142,7 @@ async def backend_fire(tool_name: str, arguments: Any, signals: JobSignals, *, j
     re-park sentinel of a run that parked, or ``None`` for a schedule's run that started nothing. The
     bind's refusal, or the frame's internal error for a task's job carrying no identity, propagates
     with the body never entered: the job fails, its tool not run; a
-    schedule's refusal is first recorded as the schedule's row error, which a fire that binds clears.
+    schedule's failed fire is first recorded as the schedule's row error, which a fire that worked clears.
     The job body (:func:`~tai42_kit.backend.job_run.run_dispatched_tool`, or the callback job's) wraps
     this call in the dispatched-job scope.
     """
@@ -130,12 +150,17 @@ async def backend_fire(tool_name: str, arguments: Any, signals: JobSignals, *, j
         return await _fire_schedule(tool_name, arguments, signals, signals.schedule, job_id)
 
     async with job_frame(signals):
-        return await fire_in_job_frame(tool_name, arguments, signals)
+        with follow_up_scope(signals.follow_up):
+            return await fire_in_job_frame(tool_name, arguments, signals)
 
 
-def job_frame(signals: JobSignals) -> AbstractAsyncContextManager[Any]:
-    """The bind of a task's job: its carried identity as the ``continuation`` door, its carried context deposited."""
-    return tai42_app.interactions.continuation_job_frame(signals.runs_as, signals.fingerprint, signals.context)
+@asynccontextmanager
+async def job_frame(signals: JobSignals) -> AsyncIterator[None]:
+    """The bind of a task's job: its carried identity as the ``continuation`` door, its context and record frames."""
+    interactions = tai42_app.interactions
+    async with interactions.continuation_job_frame(signals.runs_as, signals.fingerprint, signals.context):
+        with interactions.record_frames_bound(signals.record_frames):
+            yield
 
 
 async def fire_in_job_frame(tool_name: str, arguments: Any, signals: JobSignals) -> Any:
@@ -159,75 +184,96 @@ async def fire_in_job_frame(tool_name: str, arguments: Any, signals: JobSignals)
 
 
 async def _fire_schedule(target_name: str, arguments: Any, signals: JobSignals, schedule: str, job_id: str) -> Any:
-    """Fire ``schedule``'s job through the schedule door under the schedule's bind, a refusal recorded on its row.
-
-    A ``tool`` target's fire returns what its visit returns (:func:`visit_return`); a ``session`` or ``agent``
-    target's the input a session holds for it, ``None`` where its start program built none. A fire at a session that
-    fails after the bind is recorded on the row as a refused one is: the schedule's fires are recorded there.
+    """Fire ``schedule``'s job under the schedule's bind; a failure is recorded as its row's error, then raised.
 
     The schedule is read from its store at the fire: its owner as it then is is the one the bound
     key must belong to, and the fire is a use of the schedule, refused while it is disabled. A
-    schedule no longer stored fires nothing. A bound fire clears the row's error only where the
-    read shows one.
+    schedule no longer stored fires nothing. A fire that worked clears the row's error, only where that
+    read shows one. The store writes the outcome only where the error it replaces was not written after that
+    read: what another writer put on the row meanwhile stands.
+
+    A fire the job's time budget cut is a failure too; one cancelled by anything else, a worker's stop
+    among them, records none.
     """
     store = _schedule_fire_store()
     stored = await store.read(schedule)
     if stored is None:
         raise RecordOutOfReachError(SCHEDULE_KIND, schedule)
     record = owned_schedule(stored)
-    async with AsyncExitStack() as stack:
-        try:
-            await stack.enter_async_context(
-                tai42_app.interactions.bound_execution_identity_for_fire(
-                    signals.runs_as, signals.fingerprint, owner=record.owner
-                )
-            )
-            await tai42_app.ownership.check(record, OwnershipAct.USE, name=schedule)
-        except Exception as refusal:
-            await store.set_fire_error(
-                schedule, ScheduleRowError(message=str(refusal), at_iso=datetime.now(UTC).isoformat())
-            )
-            raise
-        if stored.error is not None:
-            await store.set_fire_error(schedule, None)
-        if signals.target_kind == "tool":
-            return visit_return(
-                await fire_schedule_door(
-                    target_name,
-                    arguments,
-                    subject=signals.subject,
-                    state_binding=signals.state_binding,
-                    contract=signals.contract,
-                    receives_outcome=False,
-                )
-            )
-        return await _fire_schedule_input(store, target_name, signals, schedule, job_id)
-
-
-async def _fire_schedule_input(
-    store: ScheduleStore, target_name: str, signals: JobSignals, schedule: str, job_id: str
-) -> Any:
-    """Hand ``schedule``'s fire at a session or an agent over; a failure is recorded as the row's error, then raised."""
-    target_kind = signals.target_kind
-    if target_kind is None or target_kind == "tool" or signals.schedule_input is None:
-        raise TypeError(f"schedule {schedule!r}'s job at a {target_kind} target carries no input")
     try:
-        handed = await fire_schedule_input(
-            target_kind,
-            target_name,
-            signals.schedule_input,
-            schedule=schedule,
-            input_id=job_id,
-            subject=signals.subject,
-            state_binding=signals.state_binding,
-            contract=signals.contract,
-        )
-    except Exception as failure:
-        await store.set_fire_error(
-            schedule, ScheduleRowError(message=str(failure), at_iso=datetime.now(UTC).isoformat())
-        )
+        async with tai42_app.interactions.bound_execution_identity_for_fire(
+            signals.runs_as, signals.fingerprint, owner=record.owner
+        ):
+            await tai42_app.ownership.check(record, OwnershipAct.USE, name=schedule)
+            fired = await _fire_schedule_target(target_name, arguments, signals, schedule, record.owner, job_id)
+    except asyncio.CancelledError:
+        bound = run_bound()
+        if bound is not None and bound.timed_out():
+            cut = f"the fire was cut at the job's {bound.seconds:g}s time budget"
+            await _write_fire_outcome(store, schedule, _row_error(cut), read=stored.error)
         raise
+    except Exception as failure:
+        await _write_fire_outcome(store, schedule, _row_error(error_text(failure)), read=stored.error)
+        raise
+    if stored.error is not None:
+        await _write_fire_outcome(store, schedule, None, read=stored.error)
+    return fired
+
+
+async def _write_fire_outcome(
+    store: ScheduleStore, schedule: str, outcome: ScheduleRowError | None, *, read: ScheduleRowError | None
+) -> None:
+    """Hand ``store`` ``outcome`` for ``schedule``'s row, under the row's lock.
+
+    The store writes it only where the error it replaces was not written after the fire read ``read``.
+    """
+    async with tai42_app.ownership.record_held(SCHEDULE_KIND, schedule):
+        await store.set_fire_outcome(schedule, outcome, read=read)
+
+
+async def _fire_schedule_target(
+    target_name: str, arguments: Any, signals: JobSignals, schedule: str, owner: str, job_id: str
+) -> Any:
+    """Fire the target of ``schedule``, ``owner``'s, through the schedule door, inside the schedule's bind.
+
+    A ``tool`` target's fire returns what its visit returns (:func:`visit_return`); a ``session`` or ``agent``
+    target's the input a session holds for it, ``None`` where its start program built none.
+    """
+    if signals.target_kind == "tool":
+        return visit_return(
+            await fire_schedule_door(
+                target_name,
+                arguments,
+                subject=signals.subject,
+                state_binding=signals.state_binding,
+                binding_owner=owner,
+                contract=signals.contract,
+                receives_outcome=False,
+            )
+        )
+    if signals.target_kind is None or signals.schedule_input is None:
+        raise TypeError(f"schedule {schedule!r}'s job at a {signals.target_kind} target carries no input")
+    handed = await fire_schedule_input(
+        signals.target_kind,
+        target_name,
+        signals.schedule_input,
+        schedule=schedule,
+        input_id=job_id,
+        subject=signals.subject,
+        state_binding=signals.state_binding,
+        binding_owner=owner,
+        contract=signals.contract,
+    )
     return None if handed is None else handed.model_dump(mode="json")
+
+
+def _row_error(message: str) -> ScheduleRowError:
+    return ScheduleRowError(message=message, at_iso=datetime.now(UTC).isoformat())
+
+
+async def record_fire_error(store: ScheduleStore, schedule: str, message: str) -> None:
+    """Record ``message``, at this moment, as the error of ``schedule``'s row."""
+    await store.set_fire_error(schedule, _row_error(message))
 
 
 @dataclass
@@ -239,7 +285,7 @@ _FIRE_STORE = _FireStoreSlot()
 
 
 def register_schedule_fire_store(store: ScheduleStore) -> None:
-    """Make ``store`` the schedule store a schedule's job records its refused fire on.
+    """Make ``store`` the schedule store a schedule's job records its failed fire on.
 
     Registered with the store a backend's schedule tools read
     (:func:`~tai42_kit.backend.schedule_tools.register_schedule_tools`), so a row's ``error`` is read
@@ -276,6 +322,7 @@ __all__ = [
     "fire_in_job_frame",
     "job_frame",
     "pop_job_signals",
+    "record_fire_error",
     "register_schedule_fire_store",
     "visit_return",
 ]

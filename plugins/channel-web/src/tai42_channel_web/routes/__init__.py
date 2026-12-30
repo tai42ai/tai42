@@ -28,16 +28,16 @@ carry the platform api key and declare an explicit action-class.
 * ``GET /api/channels/web/stream`` — the SSE feed of the session's own conversation
   (backlog then live tail), keyed by ``(identity, visitor id)``.
 * ``POST /api/channels/web/questions/{interaction_id}/answer`` — answer a pending
-  question: the record must belong to the caller's own conversation, then the answer
-  is forwarded to its interactions callback and a ``chat.answered`` frame appended.
-  The forwarded answer is one scalar (text/confirm/select) or a JSON object (form);
-  this door bounds only its shape and size — the callback door stays authoritative on
+  question: the record must belong to the caller's own conversation, then the platform
+  claims the question with the answer in-process and a ``chat.answered`` frame is appended.
+  The answer is one scalar (text/confirm/select) or a JSON object (form);
+  this door bounds only its shape and size — the claim stays authoritative on
   whether it matches the question's stored schema.
 * ``POST /api/channels/web/questions/{interaction_id}/react`` — react to a pending form
   question mid-fill: a SIBLING of the answer door for a reacting form, with the SAME
   ownership (the record must belong to the caller's own conversation) and cross-origin
-  checks. The event and the values filled so far are forwarded SERVER-SIDE to the
-  interaction's ticket react door; the ticket is held in the stored record and never
+  checks. The event and the values filled so far run the form's
+  reaction in-process; the ticket is held in the stored record and never
   reaches the browser, and the validated form update is returned. The record is read,
   never claimed — a reaction records no answer and leaves the question open.
 * ``POST /api/channels/web/forms/{token}`` — submit an ask-less form card. The token
@@ -53,7 +53,7 @@ carry the platform api key and declare an explicit action-class.
   opens a conversation on the new address.
 
 The chat routes are PUBLIC (declared ``public: true`` in ``tai-plugin.yml``): the
-transport credential is the visitor's session cookie, and no chat door reads the
+transport credential is the visitor's session cookie of the chat the request names, and no chat door reads the
 platform api key or a Studio session. A session is a capability on ONE web route: it
 is minted against the route it was minted on, and a door presented with it on any other
 route refuses exactly as it refuses an unknown token — the two are indistinguishable to
@@ -65,14 +65,14 @@ refusals a caller must tell apart from their status alone — ``session_missing`
 ``media_too_large`` (413), ``media_type_not_allowed`` (415),
 ``media_store_unavailable`` (503), ``media_read_failed`` (400) and ``invalid_upload``
 (400), the message door's attachment-bind refusal ``media_unbindable`` (400), the
-answer door's refusals of a forwarded answer
+answer door's refusals of an answer
 ``answer_refused`` (400, the question may be answered again), ``answer_retries_spent``
 (400, it can no longer be answered here), ``already_answered`` (409, it was answered
 elsewhere), ``question_closed`` (409, it was withdrawn) and ``question_expired`` (409, its
 deadline passed before the answer landed), and the question doors' one not-found
 ``question_gone`` (404, unknown, ended or another conversation's — the cause is not
-told). A refusal the interactions door gave a reason for —
-the answer door's 400 and the react door's 400/413/502 — also carries that reason as
+told). A refusal the platform gave a reason for —
+the answer door's 400 ``answer_refused`` and the react door's refused reaction (400) — also carries that reason as
 ``reason``, so a client can fill it into a sentence of its own; ``error`` is never more
 than that reason or the door's fixed line.
 

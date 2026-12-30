@@ -26,6 +26,7 @@ from tai42_kit.compute.testing import (
     wait_exit,
 )
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.utils.data.jq_library import NO_LIBRARY, pinned
 from tai42_kit.utils.data.jq_util import run_jq_first
 
 from tai42_backend_rq import worker_pools
@@ -97,7 +98,8 @@ def _fork_guarded_worker(horse_read: int, horse_write: int) -> object:  # pragma
 
 
 def _evaluates_jq() -> object:  # pragma: no cover - runs in the work horse
-    value = asyncio.run(run_jq_first("[.[] * 2]", [1, 2, 3]))
+    with pinned(NO_LIBRARY):
+        value = asyncio.run(run_jq_first("[.[] * 2]", [1, 2, 3]))
     return {
         "reaches": type(compute_pool()).__name__,
         "value": value,

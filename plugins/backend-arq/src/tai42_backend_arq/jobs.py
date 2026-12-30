@@ -29,6 +29,16 @@ from tai42_backend_arq.settings import arq_settings, job_deserializer
 logger = logging.getLogger(__name__)
 
 
+def assert_queued(job: Job | None, what: str) -> Job:
+    """``job``, arq's answer to the enqueue of ``what``; the ``None`` of one it did not confirm raises ``RuntimeError``.
+
+    arq answers a connection lost during its write as it answers an id already taken.
+    """
+    if job is None:
+        raise RuntimeError(f"arq did not confirm that {what} was queued")
+    return job
+
+
 async def register_queue(redis: Any, queue: str) -> None:
     """Record ``queue`` in the queue registry; the settings queue is implied and never stored."""
     settings = arq_settings()

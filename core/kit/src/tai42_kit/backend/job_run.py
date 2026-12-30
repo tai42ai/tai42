@@ -19,6 +19,7 @@ from typing import Any
 
 from tai42_contract.app import tai42_app
 
+from tai42_kit.backend.follow_up import pop_followed_end, run_followed_end
 from tai42_kit.backend.settings import BackendDispatchSettings
 from tai42_kit.backend.worker_fire import backend_fire, pop_job_signals
 from tai42_kit.utils.detached_util import mark_detached_run, reset_detached_run
@@ -51,9 +52,14 @@ async def run_dispatched_tool(kwargs: dict[str, Any], *, job_id: str, settings: 
     ``task_timeout``, cut ahead of it as :func:`dispatched_job` says. Pops the tool name from
     ``kwargs[settings.tool_name_arg]``; a job without it raises ``KeyError``. The job's door signals
     are popped too, and the tool runs through :func:`~tai42_kit.backend.worker_fire.backend_fire`,
-    which binds the job's identity; a park comes back as the re-park sentinel it returns.
+    which binds the job's identity; a park comes back as the re-park sentinel it returns. The job that
+    carries the end of a paused run runs that run's callback instead
+    (:func:`~tai42_kit.backend.follow_up.run_followed_end`).
     """
     tool_name = kwargs.pop(settings.tool_name_arg)
+    end = pop_followed_end(kwargs)
     signals = pop_job_signals(kwargs)
     async with dispatched_job(budget=settings.task_timeout):
+        if end is not None:
+            return await run_followed_end(end)
         return await backend_fire(tool_name, kwargs, signals, job_id=job_id)

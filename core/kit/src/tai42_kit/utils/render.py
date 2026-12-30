@@ -9,6 +9,7 @@ the seam for evaluating a jq expression.
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from tai42_contract.app import tai42_app
@@ -38,7 +39,7 @@ class SchemaBodyError(ValueError):
 
 
 async def resolve_schema_body(
-    field: str, value: TemplatedText | dict[str, Any] | None, *, locales: tuple[str, ...] = ()
+    field: str, value: TemplatedText | dict[str, Any] | None, *, holder: Callable[[], Awaitable[str]] | None = None
 ) -> dict[str, Any] | None:
     """Resolve an authored JSON-Schema body — the ``TemplatedText | dict`` union — to a plain schema ``dict``.
 
@@ -51,7 +52,10 @@ async def resolve_schema_body(
     LOUDLY naming ``field`` (and the stored ``id`` when it is by-id); none falls back to an empty
     schema, accepts the raw text, or skips the caller's own JSON-Schema validation that follows on
     the returned dict. Any other failure of the render propagates as itself. ``None`` resolves to
-    ``None`` (the unset body). ``locales`` select a stored resource's locale variant.
+    ``None`` (the unset body).
+
+    ``holder`` answers the owner of the record that holds ``value``, with whose right the stored texts it
+    names are read; with none they are read with the caller's.
     """
     if value is None:
         return None
@@ -59,7 +63,7 @@ async def resolve_schema_body(
         return value
     where = f"stored id {value.id!r}" if value.id is not None else "inline templated content"
     try:
-        rendered = await render_templated_text(value, locales)
+        rendered = await _render_as(value, holder)
     except TemplateRenderError as exc:
         raise SchemaBodyError(f"{field} {exc}") from exc
     try:
@@ -73,6 +77,13 @@ async def resolve_schema_body(
     return parsed
 
 
+async def _render_as(text: TemplatedText, holder: Callable[[], Awaitable[str]] | None) -> str:
+    """Render ``text`` with the right of the principal ``holder`` answers, the caller's with none."""
+    if holder is None:
+        return await render_templated_text(text)
+    return await tai42_app.storage.resource_manager.render_held_text(text, holder)
+
+
 class TextBodyError(ValueError):
     """An authored text body could not be resolved to a program text.
 
@@ -83,7 +94,7 @@ class TextBodyError(ValueError):
 
 
 async def resolve_text_body(
-    field: str, value: TemplatedText | str | None, *, locales: tuple[str, ...] = ()
+    field: str, value: TemplatedText | str | None, *, holder: Callable[[], Awaitable[str]] | None = None
 ) -> str | None:
     """Resolve an authored text body — the ``TemplatedText | str`` union — to its text.
 
@@ -91,8 +102,8 @@ async def resolve_text_body(
     through the resource manager (its stored ``id`` or inline ``content``). A text the manager cannot
     render as authored raises :class:`TextBodyError` naming ``field`` (and the stored ``id`` when it
     is by-id), and so does an empty or whitespace-only text: the unset state is ``None``. Any other
-    failure of the render propagates as itself. ``None`` resolves to ``None``. ``locales`` select a
-    stored resource's locale variant.
+    failure of the render propagates as itself. ``None`` resolves to ``None``. ``holder`` is
+    :func:`resolve_schema_body`'s.
     """
     if value is None:
         return None
@@ -100,7 +111,7 @@ async def resolve_text_body(
         text = value
     else:
         try:
-            text = await render_templated_text(value, locales)
+            text = await _render_as(value, holder)
         except TemplateRenderError as exc:
             raise TextBodyError(f"{field} {exc}") from exc
     if not text.strip():

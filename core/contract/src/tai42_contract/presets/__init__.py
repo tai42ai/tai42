@@ -22,6 +22,7 @@ from typing import Any, Protocol, runtime_checkable
 from tai42_contract.manifest import ExtensionElement
 from tai42_contract.preset_stages import PresetOutputStage, PresetParkStages, preset_output_failed_outcome
 from tai42_contract.presets.errors import (
+    PresetActiveVersionMovedError,
     PresetError,
     PresetExistsError,
     PresetNameConflictError,
@@ -44,7 +45,8 @@ from tai42_contract.presets.ownership import PRESET_KIND, PresetOwnership
 from tai42_contract.presets.spec import PRESET_NAME_PATTERN, PresetSpec
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
-from tai42_contract.versioning.models import DocumentRecord, DocumentVersion
+from tai42_contract.versioning import VersionedStoreTransaction
+from tai42_contract.versioning.models import ActiveVersion, DocumentRecord, DocumentVersion
 
 #: A per-base-tool write validator: given the preset's name and the FULL body about to
 #: persist under it, returns the BLOCKING issue lines that forbid the write (empty = pass).
@@ -92,6 +94,7 @@ class PresetStore(Protocol):
         state_binding: StateBinding | None = None,
         tags: list[str] | None = None,
         ownership: PresetOwnership,
+        tx: VersionedStoreTransaction | None = None,
     ) -> DocumentRecord:
         """Create a versioned preset owned as ``ownership`` says.
 
@@ -102,7 +105,8 @@ class PresetStore(Protocol):
         SAME create commit (``None`` leaves it untagged); a caller that must tag the
         first version does so atomically, never through a separate follow-up write.
         Raise :class:`PresetExistsError` on a duplicate name,
-        :class:`PresetNameConflictError` if the name collides with a base tool.
+        :class:`PresetNameConflictError` if the name collides with a base tool. Runs within the
+        versioned store's ``tx`` when one is supplied.
         """
         ...
 
@@ -119,6 +123,8 @@ class PresetStore(Protocol):
         output_map: TemplatedText | str | CarryForward | None = CARRY_FORWARD,
         state_binding: StateBinding | CarryForward | None = CARRY_FORWARD,
         tags: list[str] | None = None,
+        checked: ActiveVersion[PresetBody] | None = None,
+        tx: VersionedStoreTransaction | None = None,
     ) -> DocumentVersion:
         """Append a new version from the editable body fields.
 
@@ -139,8 +145,15 @@ class PresetStore(Protocol):
         ``None`` = clear, an explicit value = wins.
         ``description`` is editable per
         version: ``None`` = carry the active description forward, an explicit
-        string = set it. The new body never DROPS a field. Raise
-        :class:`PresetNotFoundError` if the preset is absent.
+        string = set it. The new body never DROPS a field.
+
+        ``checked`` is the active version the caller judged its new body over: the left-out
+        fields are filled from it, never from a version made active since. Omitted, they are
+        filled from the version active as the save begins. Either way the save is held to the
+        version it was filled from: raise :class:`PresetActiveVersionMovedError`, writing
+        nothing, where that version is no longer the active one. Raise
+        :class:`PresetNotFoundError` if the preset is absent. Runs within the versioned store's
+        ``tx`` when one is supplied.
         """
         ...
 
@@ -203,31 +216,52 @@ class PresetStore(Protocol):
         """
         ...
 
-    async def rollback(self, name: str, version: int) -> DocumentRecord:
+    async def rollback(
+        self,
+        name: str,
+        version: int,
+        *,
+        checked: ActiveVersion[PresetBody] | None = None,
+        tx: VersionedStoreTransaction | None = None,
+    ) -> DocumentRecord:
         """Re-point the active version to ``version`` (no data copy).
 
-        Raise :class:`PresetVersionNotFoundError` if that version does not exist.
+        ``checked`` is the active version the caller read: raise
+        :class:`PresetActiveVersionMovedError`, writing nothing, where it is no longer the active
+        one. Raise :class:`PresetVersionNotFoundError` if ``version`` does not exist. Runs within
+        the versioned store's ``tx`` when one is supplied.
         """
         ...
 
-    async def soft_delete(self, name: str) -> None:
+    async def soft_delete(self, name: str, *, tx: VersionedStoreTransaction | None = None) -> None:
         """Soft-delete the preset, keeping its version history (audit).
 
-        Raise :class:`PresetNotFoundError` if absent.
+        Raise :class:`PresetNotFoundError` if absent. Runs within the versioned store's ``tx``
+        when one is supplied.
         """
         ...
 
-    async def rename_preset(self, name: str, new_name: str) -> DocumentRecord:
+    async def rename_preset(
+        self,
+        name: str,
+        new_name: str,
+        *,
+        tx: VersionedStoreTransaction | None = None,
+        checked: ActiveVersion[PresetBody] | None = None,
+    ) -> DocumentRecord:
         """Re-key a preset from ``name`` to ``new_name``.
 
         Delegates to the generic store's rename under
         ``kind="preset"``. The version history, every per-version
         ``tags`` label, and the ``active_version`` pointer are preserved by the store
-        contract — a rename moves a key, it never rewrites the body. Raise
+        contract — a rename moves a key, it never rewrites the body. ``checked`` is the active
+        version the caller read: raise :class:`PresetActiveVersionMovedError`, writing nothing,
+        where it is no longer the active one. Raise
         :class:`PresetNotFoundError` for an absent ``name``, :class:`PresetExistsError`
         when ``new_name`` is already a live preset, and :class:`PresetNameConflictError`
         when the injected collision predicate says ``new_name`` is held by a live
-        non-preset tool (the same predicate :meth:`create_preset` consults).
+        non-preset tool (the same predicate :meth:`create_preset` consults). Runs within the
+        versioned store's ``tx`` when one is supplied.
         """
         ...
 
@@ -240,6 +274,7 @@ __all__ = [
     "PRESET_OUTPUT_MAP_ANNOTATION",
     "CarryForward",
     "PresetActivationCascade",
+    "PresetActiveVersionMovedError",
     "PresetBody",
     "PresetError",
     "PresetExistsError",

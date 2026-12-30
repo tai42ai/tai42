@@ -21,7 +21,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.backend import SCHEDULE_INPUT_WRITE_TOOL, CrontabCadence, ScheduleRecord
 from tai42_contract.interactions import MediaKind
 from tai42_contract.sessions import HandedInput, RecordInputFire, SessionInput
-from tai42_contract.states import StateAttach, StateBinding
+from tai42_contract.states import StateAttach, StateBinding, StateContext, StateSubject
 from tai42_contract.template import TemplatedText
 from tai42_kit.backend.testing import StoredTemplates
 from tai42_kit.utils.schedule_subject import (
@@ -35,7 +35,7 @@ from tai42_skeleton.interactions import media_claims, record_input
 from tai42_skeleton.interactions.record_media_claims import RecordClaims, claim_record_media
 from tai42_skeleton.operations import BadRequestError, record_target, schedule_inputs
 from tai42_skeleton.operations import schedules as schedules_ops
-from tai42_skeleton.sessions.input_binding import InputBindingError
+from tai42_skeleton.sessions.input_binding import BoundInput, InputBinding, InputBindingError
 from tai42_skeleton.sessions.input_content import InputContentRefusedError
 from tai42_skeleton.sessions.input_shaping import ShapedInput
 
@@ -92,6 +92,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         claimed=[],
         dropped=[],
         settled=[],
+        marked=[],
+        kept=[],
         released=[],
         principal="alice",
     )
@@ -113,6 +115,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def settled(kind: str, record_id: str, claims: RecordClaims) -> None:
         state.settled.append((kind, record_id, list(claims.settles)))
 
+    async def marked(media_id: str, *, kind: str, record_id: str) -> None:
+        state.marked.append((kind, record_id, media_id))
+
+    async def kept(media_id: str) -> None:
+        state.kept.append(media_id)
+
     async def released(media_id: str, *, kind: str, record_id: str) -> None:
         state.released.append((kind, record_id, media_id))
 
@@ -126,6 +134,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(record_target, "claim_record_media", claimed)
     monkeypatch.setattr(record_target, "drop_record_claims", dropped)
     monkeypatch.setattr(record_target, "settle_record_claims", settled)
+    monkeypatch.setattr(record_target, "let_go_owned_media", marked)
+    monkeypatch.setattr(record_target, "keep_named_media", kept)
     monkeypatch.setattr(record_target, "release_owned_media", released)
     monkeypatch.setattr(schedule_inputs, "acting_principal", lambda: state.principal)
     monkeypatch.setattr(
@@ -163,6 +173,25 @@ async def test_a_recurring_schedule_at_an_agent_writes_its_target_and_stored_inp
     assert world.hand_over.fires == []
 
 
+async def test_unnamed_schedules_at_one_agent_that_fire_differently_all_stay(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    patch_binding_save(monkeypatch, schedule_inputs)
+    different: list[dict[str, Any]] = [
+        {},
+        {"subject": StateSubject(target_kind="agent", target_name="helper", kind="thread", key="a")},
+        {"subject": StateSubject(target_kind="agent", target_name="helper", kind="thread", key="b")},
+        {"state_binding": StateBinding(states=[StateAttach(state="status")])},
+        {"start_expr": TemplatedText(content="{text: .text}")},
+    ]
+    for fires in different:
+        await schedules_ops.create_schedule(
+            "agent", "helper", {}, input=SessionInput(text="the digest"), cadence=_EVERY_MINUTE, **fires
+        )
+
+    assert len({written["name"] for written in world.backend.written}) == 5
+
+
 async def test_an_edit_releases_the_media_its_previous_input_held_that_the_new_one_does_not_name(world) -> None:
     world.backend.stored_input = {"text": "old", "attachments": ["m-old", "m-kept"]}
 
@@ -176,6 +205,35 @@ async def test_an_edit_releases_the_media_its_previous_input_held_that_the_new_o
     )
 
     assert world.released == [("schedule", "morning", "m-old")]
+
+
+async def test_a_landed_edit_is_answered_as_landed_whatever_the_release_of_its_files_does(
+    world, monkeypatch: pytest.MonkeyPatch, caplog
+) -> None:
+    async def unreachable(media_id: str, *, kind: str, record_id: str) -> None:
+        raise ConnectionError("the media store is gone")
+
+    monkeypatch.setattr(record_target, "release_owned_media", unreachable)
+    world.backend.stored_input = {"text": "old", "attachments": ["m-old"]}
+    await schedules_ops.create_schedule(
+        "agent", "helper", {}, input=SessionInput(text="new"), cadence=_EVERY_MINUTE, schedule_name="morning"
+    )
+
+    assert len(world.backend.written) == 1
+    assert world.marked == [("schedule", "morning", "m-old")]
+    assert world.kept == []
+    assert "media: the schedule morning let media m-old go; making it due now failed" in caplog.text
+
+
+async def test_a_refused_edit_takes_back_the_marks_it_made(world) -> None:
+    world.backend.stored_input = {"text": "old", "attachments": ["m-old"]}
+    world.backend.refusal = BadRequestError("unsupported schedule")
+    with pytest.raises(BadRequestError, match=r"^unsupported schedule$"):
+        await schedules_ops.create_schedule(
+            "agent", "helper", {}, input=SessionInput(text="new"), cadence=_EVERY_MINUTE, schedule_name="morning"
+        )
+    assert world.marked == [("schedule", "morning", "m-old")]
+    assert (world.kept, world.released) == (["m-old"], [])
 
 
 async def test_a_write_the_backend_refuses_drops_the_claims_the_create_made(world) -> None:
@@ -326,10 +384,15 @@ def shaping(world, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(media_claims, "get_conversations_manager", lambda: SimpleNamespace(media_meta=store))
     monkeypatch.setattr(record_input, "caller", lambda: world.principal)
 
-    async def bind(app: object, binding: object, context: object, shaped: ShapedInput) -> ShapedInput:
+    async def bind(
+        app: object, binding: object, context: StateContext, shaped: ShapedInput, *, owner: object
+    ) -> BoundInput:
+        # A run-once fire is stored under no name: its binding is the caller's.
+        assert owner is None
         if steps.injection_failure is not None:
             raise steps.injection_failure
-        return shaped if steps.bound is None else steps.bound
+        bound = shaped if steps.bound is None else steps.bound
+        return BoundInput(InputBinding(attaches=[], state_context=context), bound)
 
     async def written(handing: Any) -> HandedInput:
         steps.written.append(handing)
@@ -394,7 +457,7 @@ async def test_a_store_failure_while_a_run_once_schedule_s_start_program_renders
 ) -> None:
     outage = ConnectionError("the store is unreachable")
 
-    async def unreachable(text: TemplatedText, locale: str | None = None) -> str:
+    async def unreachable(text: TemplatedText, locales: tuple[str, ...] = ()) -> str:
         raise outage
 
     monkeypatch.setattr(tai42_app.storage.resource_manager, "render_templated_text", unreachable)

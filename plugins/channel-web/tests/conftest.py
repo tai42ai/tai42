@@ -1,8 +1,8 @@
 """Bind a light stub app before the plugin is imported.
 
 ``register``/``routes`` register on ``tai42_app`` at import time and the store/
-answer paths reach clients via ``tai42_app.clients.client_ctx``; a stub bound here
-(at collection, before any test imports the plugin) satisfies all three.
+answer paths reach ``tai42_app.clients`` and ``tai42_app.channels``; a stub bound here
+(at collection, before any test imports the plugin) satisfies them all.
 """
 
 from __future__ import annotations
@@ -16,8 +16,8 @@ from http.cookies import SimpleCookie
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from urllib.parse import quote, unquote
 
-import httpx
 import pytest
 from redis.exceptions import WatchError
 from starlette.requests import Request
@@ -26,7 +26,6 @@ from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDelivery, ChannelNotification
 from tai42_contract.interactions import IngestedMedia, MediaItem, MediaKind, MediaOrigin
 from tai42_contract.interactions.models.media import MEDIA_ROUTE_PREFIX
-from tai42_kit.clients.impl.http import HttpxClient
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.clients.testing import ClientsByClass
 from tai42_kit.conversations.testing import StubChannels, StubConversations
@@ -37,6 +36,9 @@ from tai42_channel_web import page, stream
 from tai42_channel_web.page import REFUSAL_CODE_META, REFUSAL_CSP
 from tai42_channel_web.session import session_cookie_name
 from tai42_channel_web.store.questions import QuestionRecord, reserve_question
+
+#: The mount base the stub platform resolves for the plugin.
+MOUNT_BASE = "/api/channels/web"
 
 
 class _StubHttp:
@@ -79,12 +81,22 @@ class _StubHttp:
                     tags=tags,
                     declared=declared,
                     success_media_types=success_media_types,
+                    raw_path_matched=False,
                     handler=fn,
                 )
             )
             return fn
 
         return decorator
+
+    def mount_base(self) -> str:
+        return MOUNT_BASE
+
+    def use_raw_path_key(self, path_prefix: str) -> None:
+        # As the platform does, only the routes registered by now are marked.
+        for route in self.routes:
+            if f"{MOUNT_BASE}{route.path}".startswith(path_prefix):
+                route.raw_path_matched = True
 
 
 _ACCEPT_OPTIONS = ("params", "form", "attachments", "locale", "form_tag")
@@ -165,25 +177,6 @@ tai42_app.bind(_stub_app)
 
 # The routes package registers its doors on import, so it is imported only once the stub is bound.
 from tai42_channel_web.routes.question_access import QUESTION_NOT_FOUND  # noqa: E402
-
-
-class FakeHttpx:
-    """Records every ``post`` call and replays queued responses (or raises queued exceptions)."""
-
-    def __init__(self, events: list[tuple[str, str]] | None = None) -> None:
-        self.calls: list[dict[str, Any]] = []
-        self.responses: list[httpx.Response | Exception] = []
-        self.events = events if events is not None else []
-
-    async def post(self, url: str, *, json: Any = None, headers: dict[str, str] | None = None) -> httpx.Response:
-        self.events.append(("http_post", url))
-        self.calls.append({"url": url, "json": json, "headers": headers})
-        if not self.responses:
-            raise AssertionError("FakeHttpx: no queued response for post")
-        item = self.responses.pop(0)
-        if isinstance(item, Exception):
-            raise item
-        return item
 
 
 def _parse_id(entry_id: str) -> tuple[int, int]:
@@ -333,13 +326,13 @@ class FakeRedis:
     strings, matching the ``decode_responses=True`` the store connects with. ``ttls`` holds a
     key's ``EX`` seconds, ``expire_at_ms`` its ``PXAT`` instant."""
 
-    def __init__(self, events: list[tuple[str, str]] | None = None) -> None:
+    def __init__(self) -> None:
         self.store: dict[str, str] = {}
         self.streams: dict[str, list[tuple[str, dict[str, str]]]] = {}
         self.ttls: dict[str, int] = {}
         self.expire_at_ms: dict[str, int] = {}
         self._seq: dict[str, int] = {}
-        self.events = events if events is not None else []
+        self.events: list[tuple[str, str]] = []
 
     async def set(
         self, key: str, value: str, nx: bool = False, ex: int | None = None, pxat: int | None = None
@@ -441,6 +434,7 @@ def stub_app() -> Iterator[_StubApp]:
     yield _stub_app
     _stub_app.clients.by_class.clear()
     _stub_app.clients.openings.clear()
+    _stub_app.channels.reset()
     _stub_app.conversations = StubConversations(accept_options=_ACCEPT_OPTIONS)
     _stub_app.media = _StubMedia()
     _stub_app.interactions = _StubInteractions()
@@ -448,7 +442,6 @@ def stub_app() -> Iterator[_StubApp]:
 
 _ENV_VARS = (
     "CHANNEL_WEB_REDIS_URL",
-    "CHANNEL_WEB_HTTP_TIMEOUT_SECONDS",
     "CHANNEL_WEB_TRANSCRIPT_MAX_ENTRIES",
     "CHANNEL_WEB_TRANSCRIPT_TTL_SECONDS",
     "CHANNEL_WEB_BACKLOG_BATCH_ENTRIES",
@@ -495,10 +488,12 @@ ORIGIN = f"https://{HOST}"
 # The direct peer of a hand-rolled request. No door reads it — the ASGI scope simply
 # always carries one.
 CLIENT_HOST = "203.0.113.7"
-# The two cookie names, one per deployment mode. The tests run on the default (Secure)
-# settings, so that is the name a hand-rolled request sends unless it says otherwise.
-SECURE_COOKIE = session_cookie_name(True)
-PLAIN_COOKIE = session_cookie_name(False)
+# The cookie names of IDENTITY's chat, one per deployment mode, and OTHER_IDENTITY's. The tests
+# run on the default (Secure) settings and IDENTITY's chat, so that is the name a hand-rolled
+# request sends unless it says otherwise.
+SECURE_COOKIE = session_cookie_name(True, IDENTITY)
+PLAIN_COOKIE = session_cookie_name(False, IDENTITY)
+OTHER_COOKIE = session_cookie_name(True, OTHER_IDENTITY)
 # The fixture build's file names — content-hashed exactly like a real build's.
 ENTRY_ASSET = "tai42-channel-web-A1b2C3d4.js"
 STYLE_ASSET = "tai42-channel-web-E5f6G7h8.css"
@@ -529,17 +524,8 @@ def no_web_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 @pytest.fixture
-def fake_httpx(stub_app: _StubApp) -> FakeHttpx:
-    fake = FakeHttpx()
-    stub_app.clients.by_class[HttpxClient] = fake
-    return fake
-
-
-@pytest.fixture
-def fake_redis(stub_app: _StubApp, fake_httpx: FakeHttpx) -> FakeRedis:
-    # Share one event log with the HTTP fake so ordering across the two backends
-    # (reserve-before-append, claim-before-forward) is assertable.
-    fake = FakeRedis(events=fake_httpx.events)
+def fake_redis(stub_app: _StubApp) -> FakeRedis:
+    fake = FakeRedis()
     stub_app.clients.by_class[RedisClient] = fake
     return fake
 
@@ -705,6 +691,7 @@ def build_request(
 ) -> Request:
     """A Starlette ``Request`` over a minimal ASGI scope with a single-message body.
 
+    ``path`` is the path as sent, percent-encoded where it must be.
     ``token`` sends the visitor session cookie under ``cookie_name`` (the Secure
     deployment's name by default); ``cookie`` sends a raw Cookie header instead (a
     malformed value); ``extra_headers`` adds anything else (an ``Origin``, a
@@ -725,7 +712,7 @@ def build_request(
         "type": "http",
         "http_version": "1.1",
         "method": method,
-        "path": path,
+        "path": unquote(path),
         "raw_path": path.encode("ascii"),
         "query_string": query.encode("ascii"),
         "scheme": "https",
@@ -841,7 +828,10 @@ def _set_cookie(resp: Response) -> SimpleCookie:
 
 def _chat_request(identity: str = IDENTITY, **kwargs: Any) -> Request:
     return build_request(
-        method="GET", path=_CHAT_URL.format(identity=identity), path_params={"identity": identity}, **kwargs
+        method="GET",
+        path=_CHAT_URL.format(identity=quote(identity, safe="")),
+        path_params={"identity": identity},
+        **kwargs,
     )
 
 
@@ -879,11 +869,12 @@ def _answer_request(
     answer: Any = None,
     raw_body: bytes | None = None,
     token: str | None = SESSION_TOKEN,
+    identity: str = IDENTITY,
     **kwargs: Any,
 ) -> Request:
     return build_request(
         path=_ANSWER.format(interaction_id=interaction_id),
-        json_body=None if raw_body is not None else {"answer": answer},
+        json_body=None if raw_body is not None else {"identity": identity, "answer": answer},
         raw_body=raw_body,
         path_params={"interaction_id": interaction_id},
         token=token,

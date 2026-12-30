@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 import fakeredis
@@ -106,3 +107,21 @@ async def test_a_callback_is_a_callback_job_depending_on_the_job(redis: Any) -> 
     assert follow_up.func is callback_job
     assert follow_up.args[0] == job.id
     assert follow_up.dependency_ids == [job.id]
+    # The callback reads the job's result back, however long it waits for a worker.
+    assert Job.fetch(job.id, connection=redis).result_ttl == -1
+
+
+@pytest.mark.parametrize("options", [{}, {"countdown": 5.0}, {"eta": datetime(2030, 1, 1, tzinfo=UTC)}])
+async def test_a_job_with_no_callback_keeps_its_result_as_long_as_its_worker_says(
+    redis: Any, options: dict[str, Any]
+) -> None:
+    job = await RqTaskDoor().submit((), {"backend_tool_name": "t"}, options, None)
+
+    assert Job.fetch(job.id, connection=redis).result_ttl is None
+
+
+@pytest.mark.parametrize("options", [{"countdown": 5.0}, {"eta": datetime(2030, 1, 1, tzinfo=UTC)}])
+async def test_a_deferred_job_with_a_callback_keeps_its_result_for_it(redis: Any, options: dict[str, Any]) -> None:
+    job = await RqTaskDoor().submit((), {"backend_tool_name": "t"}, options, CallbackSchema(tool="next"))
+
+    assert Job.fetch(job.id, connection=redis).result_ttl == -1

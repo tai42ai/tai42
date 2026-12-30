@@ -42,7 +42,6 @@ from .extractors import (
     _extract_target_config,
     _extract_thread_message,
     _extract_thread_mode_body,
-    _extract_thread_mode_query,
 )
 
 #: The conversations family's door.
@@ -227,7 +226,6 @@ get_conversation_thread_mode = register_operation_route(
     door=API_CONVERSATIONS_DOOR.name,
     path="/api/conversations/{route_name}/thread/mode",
     method="GET",
-    context_extractor=_extract_thread_mode_query,
     action="read",
 )
 

@@ -8,7 +8,7 @@ templates, delete a template by name, and subscribe the app to a WhatsApp
 Business Account's webhooks.
 
 All Graph traffic is direct REST through tai42-kit's curl client (no vendor
-SDK); the Graph host and pinned API version ride the settings below. The package
+SDK), as the WhatsApp number the call acts with; the Graph host and pinned API version ride the settings below. The package
 registers its tools through the `tai42_app` handle from `tai42_contract.app` and
 never imports the skeleton.
 
@@ -42,6 +42,10 @@ cd /path/to/your/app
 uv add --editable ../tai42/plugins/tools-whatsapp
 ```
 
+The tools use the connector `whatsapp`, which the plugin `tai42/channel-whatsapp`
+ships: installing this plugin from the marketplace is refused where no installed
+plugin ships it.
+
 ## Catalog
 
 | Tool | Description |
@@ -50,6 +54,15 @@ uv add --editable ../tai42/plugins/tools-whatsapp
 | `list_whatsapp_templates` | Lists every message template on the account, following Graph's paging cursors to exhaustion. |
 | `delete_whatsapp_template` | Deletes a message template by name (percent-encoded into the query) and returns Graph's response. |
 | `subscribe_whatsapp_app` | Subscribes the app to the account's webhooks, optionally overriding the callback URI and verify token. |
+
+## The connection the tools act with
+
+Each tool call acts with one connection of the connector `whatsapp`: a WhatsApp
+number, connected once for the channel and these tools alike. The call goes out
+under that connection's access token, to the WhatsApp Business Account the number
+belongs to. It is a connection of the caller's own or one shared with everyone;
+a caller who can use several names one by its id in the tool's `connection`
+argument, and a call with none it can act with is refused before any request.
 
 ## Registering templates
 
@@ -76,16 +89,13 @@ raises.
 
 | Setting | Env var | Default | Purpose |
 | --- | --- | --- | --- |
-| Access token | `CHANNEL_WHATSAPP_ACCESS_TOKEN` | — | Graph API bearer token. Required. |
-| Business account | `CHANNEL_WHATSAPP_WABA_ID` | — | WhatsApp Business Account id the endpoints hang under. Required. |
 | API base | `CHANNEL_WHATSAPP_API_BASE_URL` | `https://graph.facebook.com/v23.0` | Graph API origin with a pinned version. |
 | Request timeout | `CHANNEL_WHATSAPP_HTTP_TIMEOUT_SECONDS` | `30` | Per-request HTTP timeout. |
 
-The token and WABA id share the `CHANNEL_WHATSAPP_` env group with the rest of
-the WhatsApp deployment. Secrets live only in the environment; the access token
-is held as a secret and never appears in a log or a raised error. A missing or
-empty required credential raises loudly (fails closed), and every non-2xx from
-Graph raises with Graph's status and body — never a silent default.
+Both are shared with the WhatsApp channel's settings. The access token and the
+business account are the connection's, never a setting; the token never appears in
+a log or a raised error. Every non-2xx from Graph raises with Graph's status and
+body — never a silent default.
 
 ## Development
 

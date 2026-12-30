@@ -9,7 +9,7 @@ the engine-agnostic helper satisfies and the ``check_ask_timing`` guard;
 :class:`DeliveryAddress` a run's deferred answer is delivered to, and the chained-park
 vocabulary a caller that parks on a nested CALL routes through; ``binding_in_force`` holds the
 deferred state binding around a run and ``run_door`` the door a run was started at, read as one
-value by whoever stores the run; ``park_markers`` holds the
+value by whoever stores the run; ``follow_up`` what follows a run's own end; ``park_markers`` holds the
 park markers' reserved keys, their JSON Schemas and the malformed-marker error;
 ``door_contract`` holds the parkable-door jq mixin and the pure parsers that turn its
 cancel/resume jq results into ``visit`` arguments; ``visit`` holds the ``Visit`` Protocol
@@ -89,6 +89,7 @@ from tai42_contract.interactions.door_contract import (
     parse_cancel_result,
     parse_resume_result,
 )
+from tai42_contract.interactions.follow_up import RunFollowUp, current_follow_up, follow_up_scope
 from tai42_contract.interactions.models import (
     CALLBACK_LINK_FORMATS,
     DATE_CONSTRAINT_KEYS,
@@ -337,6 +338,7 @@ __all__ = [
     "RunEnd",
     "RunEndRecord",
     "RunFailed",
+    "RunFollowUp",
     "RunIdentityUnboundError",
     "RunNoneAnswer",
     "RunParkedAnswer",
@@ -369,6 +371,7 @@ __all__ = [
     "check_wording_for_notification",
     "current_caller_ask_landing",
     "current_deferred_binding",
+    "current_follow_up",
     "current_run_door",
     "current_run_face",
     "declare_caller_ask_landing",
@@ -376,6 +379,7 @@ __all__ = [
     "deferred_binding_scope",
     "door_caller_ask_landing",
     "drive_is_redelivered",
+    "follow_up_scope",
     "get_chained_resume",
     "get_park_completion",
     "get_resume_continuation_tool",

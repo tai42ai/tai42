@@ -17,6 +17,7 @@ Env knobs (``TAI_E2E_`` space, all with test-only defaults):
   ``TAI_E2E_UI_PORT``          the pinned Studio app port / browser origin (8770)
   ``TAI_E2E_UI_SETUP_PORT``    the pinned unseeded setup-stack app port (8780)
   ``TAI_E2E_UI_LLM_PORT``      the pinned scripted-LLM control port (8771)
+  ``TAI_E2E_UI_OAUTH_MCP_PORT`` the pinned protected MCP server's port (8773)
   ``TAI_E2E_UI_API_KEY``       the seeded root key Playwright pastes at /login
   ``TAI_E2E_STUDIO_DIST_PATH`` the built Studio dist (defaults to the sibling
                                ``tai-studio/apps/studio/dist`` checkout)
@@ -60,8 +61,14 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from tai42_e2e import ports
 from tai42_e2e.booting import connector_keys
-from tai42_e2e.catalog_seed import seed_epsilon_listing, seed_fixture_catalog
-from tai42_e2e.fixture_catalog import forge_fixture_artifacts
+from tai42_e2e.catalog_seed import (
+    seed_epsilon_listing,
+    seed_fixture_catalog,
+    seed_iota_listing,
+    seed_kappa_listing,
+)
+from tai42_e2e.channel_stubs import FakeTelegram, FakeWhatsApp
+from tai42_e2e.fixture_catalog import IOTA_VERSION_V1, forge_fixture_artifacts
 from tai42_e2e.harness import allocate_resources, connect_infra, release_resources
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests import build_studio_setup_stack, build_studio_stack
@@ -69,12 +76,14 @@ from tai42_e2e.marketplace import MarketplaceService
 from tai42_e2e.oauth_idp import OAuthIdp
 from tai42_e2e.pkgsource import FixturePackageIndex
 from tai42_e2e.procs import ProcessHandle
-from tai42_e2e.seeding import seed_studio_auth, seed_studio_routes
+from tai42_e2e.seeded_records import seed_sandbox_profile, seed_variable
+from tai42_e2e.seeding import STUDIO_OWNER_ID, seed_studio_auth, seed_studio_routes
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.topology import Infra, StackConfig, StackResources
 from tai42_e2e.variants import Variants
 from tai42_e2e.waiting import WaitTimeoutError, wait_for
+from tai42_e2e_fixtures.oauth_mcp_server import OAuthMcpServer
 
 
 class StudioRunnerSettings(BaseSettings):
@@ -88,6 +97,9 @@ class StudioRunnerSettings(BaseSettings):
     # The pinned stub-IdP port: the connectors spec flips its denial knob over
     # HTTP at this known origin (the OAuth connect flow reaches it server-side).
     ui_idp_port: int = 8772
+    # The pinned port of the MCP server that signs its callers in: the connectors spec makes
+    # custom connectors of its address and ends its sign-ins over HTTP.
+    ui_oauth_mcp_port: int = 8773
     # An obviously test-only key. NOT for production: the stack seeds it with a
     # wildcard scope, which a real deployment never does.
     ui_api_key: str = "sk-e2e-ui-DO-NOT-USE-IN-PRODUCTION-000"
@@ -364,6 +376,18 @@ class _MarketplaceWebSite:
         wait_for(lambda: ports.is_free(self.port), deadline=5.0, message=f"web port {self.port} never freed")
 
 
+def _tear_down_each(owner: str, teardowns: list[tuple[str, Callable[[], object]]]) -> None:
+    """Run every one of ``owner``'s labelled ``teardowns`` in order, then raise what any of them raised, all in one."""
+    errors: list[str] = []
+    for label, teardown in teardowns:
+        try:
+            teardown()
+        except Exception as exc:
+            errors.append(f"{label}: {exc!r}")
+    if errors:
+        raise RuntimeError(f"{owner} teardown found errors:\n  " + "\n  ".join(errors))
+
+
 @dataclass
 class _MarketplaceBundle:
     """The marketplace surfaces the browser leg boots alongside the studio stack:
@@ -376,20 +400,12 @@ class _MarketplaceBundle:
     website: _MarketplaceWebSite | None
 
     def teardown(self) -> None:
-        """Reap the web site, then the registry, then the index — each guarded so
-        one failure never hides another, all aggregated into one raise."""
+        """Reap the web site, then the registry, then the index."""
         teardowns: list[tuple[str, Callable[[], object]]] = []
         if self.website is not None:
             teardowns.append(("web site", self.website.teardown))
         teardowns += [("registry", self.service.teardown), ("package index", self.index.stop)]
-        errors: list[str] = []
-        for label, fn in teardowns:
-            try:
-                fn()
-            except Exception as exc:
-                errors.append(f"{label}: {exc!r}")
-        if errors:
-            raise RuntimeError("marketplace bundle teardown found errors:\n  " + "\n  ".join(errors))
+        _tear_down_each("marketplace bundle", teardowns)
 
 
 def _resolve_web_repo() -> Path:
@@ -406,7 +422,7 @@ def _resolve_web_repo() -> Path:
 
 
 def _start_marketplace(
-    infra: Infra, root: Path, runner: StudioRunnerSettings, *, with_site: bool
+    infra: Infra, root: Path, runner: StudioRunnerSettings, *, idp_base_url: str, with_site: bool
 ) -> _MarketplaceBundle:
     """Forge the fixture wheels, boot the registry on the pinned port + admin
     token, seed the fixture catalog and, ``with_site``, pnpm-build + serve the public
@@ -435,6 +451,10 @@ def _start_marketplace(
         # while the shared pytest catalog stays alpha/beta/gamma. Its kinds are neither
         # tool nor extension, so it never disturbs the existing browse assertions.
         asyncio.run(seed_epsilon_listing(service, index, artifacts))
+        # Two items that ship a connector: one signs in at the stub IdP with a client an administrator
+        # sets, the other is connected by a form.
+        asyncio.run(seed_iota_listing(service, index, idp_base_url, versions=(IOTA_VERSION_V1,)))
+        asyncio.run(seed_kappa_listing(service, index, sys.executable))
         if with_site:
             website = _MarketplaceWebSite(
                 _resolve_web_repo(),
@@ -463,24 +483,41 @@ class _Ancillary:
 
     stub: LlmStub
     idp: OAuthIdp
+    oauth_mcp: OAuthMcpServer
+    telegram: FakeTelegram
+    whatsapp: FakeWhatsApp
 
 
 def _start_ancillary(runner: StudioRunnerSettings) -> _Ancillary:
     """Start the ancillary services the studio stack points at: the scripted LLM
-    stub, and the pinned stub OAuth IdP (pinned so a Playwright spec can flip its
-    denial knob over HTTP, and reachable server-side by the connect flow)."""
+    stub, the pinned stub OAuth IdP (pinned so a Playwright spec can flip its
+    denial knob over HTTP, and reachable server-side by the connect flow), the
+    pinned MCP server a custom connector is made of, and the Telegram and WhatsApp
+    stand-ins the channels call."""
     stub = LlmStub(port=runner.ui_llm_port)
     stub.start()
     idp = OAuthIdp(port=runner.ui_idp_port)
     idp.start()
-    return _Ancillary(stub=stub, idp=idp)
+    oauth_mcp = OAuthMcpServer(port=runner.ui_oauth_mcp_port)
+    oauth_mcp.start()
+    telegram = FakeTelegram()
+    telegram.start()
+    whatsapp = FakeWhatsApp()
+    whatsapp.start()
+    return _Ancillary(stub=stub, idp=idp, oauth_mcp=oauth_mcp, telegram=telegram, whatsapp=whatsapp)
+
+
+def _seed_owner_records(stack: TaiStack) -> None:
+    """The root key's owner's variables, one of them secret, and sandbox profile."""
+    seed_variable(stack, "RELAY_REGION", "north", owner=STUDIO_OWNER_ID)
+    seed_variable(stack, "RELAY_TOKEN", secrets.token_hex(16), owner=STUDIO_OWNER_ID, secret=True)
+    seed_sandbox_profile(stack, "relay-room", owner=STUDIO_OWNER_ID, idle_seconds=600)
 
 
 def _boot_studio_stack(
     runner: StudioRunnerSettings,
     infra: Infra,
-    stub: LlmStub,
-    idp: OAuthIdp,
+    ancillary: _Ancillary,
     dist: Path,
     build_stack: Callable[[StackResources, Variants], StackConfig],
     root: Path,
@@ -507,10 +544,13 @@ def _boot_studio_stack(
         # TAI_E2E_STUDIO_CHECKPOINT_DB reserves a module-capable Redis DB for an
         # external profile whose engine needs langgraph checkpointing.
         allocate_checkpoint_db=runner.studio_checkpoint_db,
-        llm_base_url=stub.base_url,
+        llm_base_url=ancillary.stub.base_url,
         gh_webhook_secret=secrets.token_hex(16),
         studio_dist_path=str(dist),
-        idp_base_url=idp.base_url,
+        idp_base_url=ancillary.idp.base_url,
+        oauth_mcp_base_url=ancillary.oauth_mcp.base_url,
+        telegram_api_base_url=ancillary.telegram.api_base_url,
+        whatsapp_api_base_url=ancillary.whatsapp.api_base_url,
         **connector_keys(),
         **mp_kwargs,
     )
@@ -531,6 +571,8 @@ def _boot_studio_stack(
         # denies until the route table pins them public, so the seed must land
         # before the processes answer their first request.
         seed_studio_auth(infra, resources, api_key=runner.ui_api_key)
+        if runner.studio_stack is None:
+            _seed_owner_records(stack)
         # This access-controlled stack fences its MCP and API surfaces, so the stack's
         # own clients carry the seeded root key.
         stack.auth_token = runner.ui_api_key
@@ -580,31 +622,26 @@ def _start_setup_stack(runner: StudioRunnerSettings, infra: Infra, dist: Path, r
 
 
 def _teardown_ancillary(mp_bundle: _MarketplaceBundle | None, ancillary: _Ancillary, infra: Infra) -> None:
-    """Tear down every ancillary surface even if one raises, aggregating the
-    failures so none is hidden. The marketplace bundle goes first (the stack is
+    """Tear down every ancillary surface. The marketplace bundle goes first (the stack is
     already down, so its poll no longer targets the registry)."""
     teardowns: list[tuple[str, Callable[[], object]]] = []
     if mp_bundle is not None:
         teardowns.append(("marketplace", mp_bundle.teardown))
     teardowns += [
+        ("whatsapp stand-in", ancillary.whatsapp.stop),
+        ("telegram stand-in", ancillary.telegram.stop),
+        ("oauth mcp server", ancillary.oauth_mcp.stop),
         ("idp", ancillary.idp.stop),
         ("llm stub", ancillary.stub.stop),
         ("redis", infra.redis.close),
     ]
-    errors: list[str] = []
-    for label, fn in teardowns:
-        try:
-            fn()
-        except Exception as exc:
-            errors.append(f"{label}: {exc!r}")
-    if errors:
-        raise RuntimeError("studio runner teardown found errors:\n  " + "\n  ".join(errors))
+    _tear_down_each("studio runner", teardowns)
 
 
 def _pinned_ports(settings: HarnessSettings, runner: StudioRunnerSettings) -> list[int]:
-    """The fixed ports this run claims: the browser, LLM-stub and IdP ones, plus each
-    opted-in surface's own."""
-    pinned = [runner.ui_port, runner.ui_llm_port, runner.ui_idp_port]
+    """The fixed ports this run claims: the browser, LLM-stub, IdP and MCP server ones, plus
+    each opted-in surface's own."""
+    pinned = [runner.ui_port, runner.ui_llm_port, runner.ui_idp_port, runner.ui_oauth_mcp_port]
     if runner.studio_stack is None:
         pinned.append(runner.ui_setup_port)
     if settings.marketplace:
@@ -645,7 +682,9 @@ def main() -> None:
         # so the stack can be wired at them. Torn down in the outer finally, after
         # the stack (whose advisories poll targets the registry).
         if settings.marketplace:
-            mp_bundle = _start_marketplace(infra, root, runner, with_site=settings.marketplace_site)
+            mp_bundle = _start_marketplace(
+                infra, root, runner, idp_base_url=ancillary.idp.base_url, with_site=settings.marketplace_site
+            )
         # Boot the unseeded setup stack BEFORE the seeded stack: Playwright gates the whole
         # suite on the seeded stack's URL, and the login spec needs the setup stack up by
         # the time any test runs — bringing it up first guarantees both are ready together.
@@ -654,7 +693,7 @@ def main() -> None:
         # Boots the seeded stack, installs the signal handler, and BLOCKS until shutdown, then
         # tears the seeded stack down; the setup stack is torn down in the finally after it
         # returns.
-        _boot_studio_stack(runner, infra, ancillary.stub, ancillary.idp, dist, build_stack, root, mp_bundle)
+        _boot_studio_stack(runner, infra, ancillary, dist, build_stack, root, mp_bundle)
     finally:
         if setup_stack is not None:
             setup_stack.teardown()

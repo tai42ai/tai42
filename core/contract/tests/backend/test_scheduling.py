@@ -73,15 +73,15 @@ def test_a_five_field_expression_maps_in_order() -> None:
     }
 
 
-def test_a_six_field_expression_drops_the_leading_seconds() -> None:
-    cadence = SCHEDULE_CADENCE_ADAPTER.validate_python({"kind": "crontab", "expression": "30 0 9 * * 1"})
-    assert cadence == CrontabCadence(minute="0", hour="9", day_of_week="1")
-
-
-@pytest.mark.parametrize(("expression", "count"), [("* * * *", 4), ("* * * * * * *", 7)])
+@pytest.mark.parametrize(
+    ("expression", "count"),
+    [("* * * *", 4), ("*/10 * * * * *", 6), ("0 0 9 * * *", 6), ("* * * * * * *", 7)],
+)
 def test_an_expression_of_another_length_is_refused(expression: str, count: int) -> None:
-    with pytest.raises(ValidationError, match=rf"a crontab expression has 5 fields \(6 with seconds\); got {count}"):
-        CrontabCadence.model_validate({"expression": expression})
+    with pytest.raises(
+        ValidationError, match=rf"a crontab expression has 5 fields, got {count}; a pace in seconds is an interval"
+    ):
+        SCHEDULE_CADENCE_ADAPTER.validate_python({"kind": "crontab", "expression": expression})
 
 
 def test_an_expression_beside_a_field_is_refused() -> None:

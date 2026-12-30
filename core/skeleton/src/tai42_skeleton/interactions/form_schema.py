@@ -3,9 +3,8 @@
 The ONE definition of the SHARED subset every ``form`` question delivered over a
 channel must satisfy.
 
-A channel form is answered on the server-rendered callback page, a flat HTML form
-the human fills and submits. Only a schema that renders into such a form is
-allowed: root ``{"type": "object"}`` with a non-empty ``properties`` map; every
+A channel form is a flat form the human fills and submits. Only a schema that
+renders into such a form is allowed: root ``{"type": "object"}`` with a non-empty ``properties`` map; every
 property a scalar (``string``/``boolean``/``integer``/``number``) OR an array whose
 ``items`` are strings (a multiple-choice field); ``enum`` only on a ``string``
 property (or on an array's string ``items``), a non-empty list of strings, or in its place a
@@ -101,6 +100,7 @@ from jsonschema.protocols import Validator
 from tai42_contract.channels import Channel
 from tai42_contract.interactions.models import (
     FormControl,
+    FormData,
     FormInputMode,
     check_form_date_rules,
     check_form_property_names,
@@ -589,22 +589,32 @@ def validate_channel_form_schema(schema: dict) -> None:
     channel_form_fields(schema)
 
 
+def option_fields_of(data: FormData | None) -> frozenset[str]:
+    """The form fields whose choice list comes with the send, in ``data.options``."""
+    return frozenset() if data is None else frozenset(data.options)
+
+
 def check_channel_form(
-    channel_obj: Channel, schema: dict[str, Any], question: str, time_zone: str | None = None
+    channel_obj: Channel,
+    schema: dict[str, Any],
+    question: str,
+    option_fields: Collection[str],
+    time_zone: str | None = None,
 ) -> None:
     """Refuse a form ``schema`` the channel ``channel_obj`` cannot draw with ``question``.
 
     The one channel form check every door that draws a form on a channel runs: the shared
     subset walk (:func:`validate_channel_form_schema`), then the channel's OPTIONAL
-    ``validate_form_schema(schema, question)`` hook, which enforces the medium's own limits
-    (reserved names, per-medium caps, question-text caps), then :func:`_check_clock_conditions` in the
+    ``validate_form_schema(schema, question, option_fields)`` hook, which enforces the medium's own limits
+    (reserved names, per-medium caps, question-text caps) with ``option_fields`` the fields whose choice
+    list comes with the send, then :func:`_check_clock_conditions` in the
     form's ``time_zone``. The hook is not called when the walk refuses. Raises the ``ValueError`` of
     the one that refuses unchanged.
     """
     validate_channel_form_schema(schema)
     validate_form_schema = getattr(channel_obj, "validate_form_schema", None)
     if validate_form_schema is not None:
-        validate_form_schema(schema, question)
+        validate_form_schema(schema, question, option_fields)
     if time_zone is not None and not getattr(channel_obj, "supports_form_date_time", False):
         _check_clock_conditions(schema)
 

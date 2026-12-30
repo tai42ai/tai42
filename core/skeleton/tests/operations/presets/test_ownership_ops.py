@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -11,18 +10,17 @@ from tai42_contract.ownership import OwnerUnboundError, RecordDisabledError, Rec
 from tai42_contract.presets import PresetOwnership
 from tai42_contract.tools import ReferenceHolder
 from tai42_kit.clients.testing import client_ctx_yielding
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import ConflictError, OperationFailedError
+from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, OperationFailedError
 from tai42_skeleton.operations import caller_view as caller_view_module
 from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations import tool_runs as tool_runs_ops
 from tai42_skeleton.operations import tools as tool_ops
 from tai42_skeleton.operations.presets import ownership as preset_ownership
-from tai42_skeleton.operations.tool_runs import ToolRunStore
 from tai42_skeleton.ownership import check as check_module
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
+from tai42_skeleton.tools.binding.errors import UnreachedToolError
 
 from ..._coroutine_running import run_within
 from ..._fakes.caller_identity import bound_caller_identity
@@ -97,7 +95,8 @@ def test_a_private_preset_is_out_of_another_principal_s_reach_for_every_act() ->
             lambda: preset_ops.list_versions("p"),
             lambda: preset_ops.get_version("p", "1"),
             lambda: preset_ops.preset_referees("p", "delete"),
-            lambda: preset_ops.save_version("p", None, None, None, False, "new"),
+            lambda: preset_ops.save_version("p", description="new"),
+            lambda: preset_ops.validate_version("p", description="new"),
             lambda: preset_ops.rollback_preset("p", 1),
             lambda: preset_ops.set_preset_version_tags("p", "1", ["x"]),
             lambda: preset_ops.rename_preset("p", "q"),
@@ -115,10 +114,10 @@ def test_a_private_preset_is_out_of_another_principal_s_reach_for_every_act() ->
 
 _CONFLICTED_DOORS: dict[str, Callable[[], Awaitable[Any]]] = {
     "rename": lambda: preset_ops.rename_preset("relay", "relay2"),
-    "save version": lambda: preset_ops.save_version("relay", None, None, None, False, "new"),
+    "save version": lambda: preset_ops.save_version("relay", description="new"),
     "rollback": lambda: preset_ops.rollback_preset("relay", 1),
     "rename preview": lambda: preset_ops.preset_referees("relay", "rename"),
-    "validate": lambda: preset_ops.validate_preset(name="relay"),
+    "validate": lambda: preset_ops.validate_version(name="relay"),
 }
 
 
@@ -136,7 +135,7 @@ def test_a_conflicted_record_is_out_of_another_principal_s_reach_and_delete_only
         with pytest.raises(RecordOutOfReachError, match=r"^preset relay is not yours or does not exist$"):
             await _as("bob", act)
 
-        refusal = "preset 'relay' is conflicted and is delete-only"
+        refusal = "preset 'relay' is conflicted: tool absent_base does not exist (deleted)"
         if door == "validate":
             assert await _as("alice", act) == {"valid": False, "error": refusal}
         else:
@@ -157,7 +156,7 @@ def test_a_share_lets_the_named_sharee_read_and_never_write_and_the_unshare_take
         assert await _listed("carol") == []
         assert (await _as("bob", lambda: preset_ops.get_preset("p")))["shared_with"] == ["bob"]
         with pytest.raises(RecordOutOfReachError):
-            await _as("bob", lambda: preset_ops.save_version("p", None, None, None, False, "new"))
+            await _as("bob", lambda: preset_ops.save_version("p", description="new"))
         with pytest.raises(RecordOutOfReachError):
             await _as("bob", lambda: preset_ops.share_preset("p", "*"))
 
@@ -183,7 +182,7 @@ def test_the_owner_s_writes_keep_the_ownership_record() -> None:
     async def body() -> None:
         await _as("alice", lambda: _create("p"))
         await _as("alice", lambda: preset_ops.share_preset("p", ["bob"]))
-        await _as("alice", lambda: preset_ops.save_version("p", None, None, None, False, "second"))
+        await _as("alice", lambda: preset_ops.save_version("p", description="second"))
         await _as("alice", lambda: preset_ops.rename_preset("p", "q"))
         ownership = await _ownership("q")
         assert (ownership.owner, ownership.shared_with) == ("alice", ["bob"])
@@ -207,14 +206,14 @@ def test_a_disabled_preset_is_read_by_its_owner_alone_and_used_by_nobody() -> No
         with pytest.raises(RecordDisabledError, match=r"^preset p is disabled$"):
             await _as("bob", lambda: preset_ops.get_preset("p"))
         for principal in ("alice", "bob"):
-            with pytest.raises(RecordDisabledError, match=r"^preset p is disabled$"):
+            with pytest.raises(UnreachedToolError, match=r"^unknown tool: p$"):
                 await _as(principal, lambda: tool_ops.run_tool("p", {"city": "Oslo"}))
 
     run_within(instance.app.app_context(_manifest()), body)
 
 
 @pytest.mark.usefixtures("versioning_pg", "gate_on", "door_context")
-def test_a_disabled_preset_submitted_in_the_background_ends_as_a_failed_run_with_the_one_text(
+def test_a_preset_out_of_the_caller_s_view_is_refused_a_background_run_and_nothing_is_recorded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fake = FakeRedis()
@@ -226,15 +225,15 @@ def test_a_disabled_preset_submitted_in_the_background_ends_as_a_failed_run_with
 
     async def body() -> None:
         await _as("alice", lambda: _create("p"))
+        with pytest.raises(NotFoundError, match=r"^unknown tool: p$"):
+            await _as("bob", lambda: tool_runs_ops.submit_run("p", {"city": "Oslo"}))
         disabled = (await _ownership("p")).model_copy(update={"enabled": False})
         await instance.app.presets.store.set_preset_ownership("p", disabled)
+        with pytest.raises(NotFoundError, match=r"^unknown tool: p$"):
+            await _as("alice", lambda: tool_runs_ops.submit_run("p", {"city": "Oslo"}))
 
-        submitted = await _as("alice", lambda: tool_runs_ops.submit_run("p", {"city": "Oslo"}))
-        await asyncio.wait_for(asyncio.gather(*tool_runs_ops._SUPERVISORS, return_exceptions=True), WAIT_TIMEOUT_S)
-        record = await ToolRunStore(settings.key_prefix).get_run(fake, submitted["run_id"])
-        assert record is not None
-        assert record["status"] == "failed"
-        assert "preset p is disabled" in record["error"]
+        assert not tool_runs_ops._SUPERVISORS
+        assert await _as("alice", lambda: tool_runs_ops.list_tool_runs("p")) == []
 
     run_within(instance.app.app_context(_manifest()), body)
 
@@ -244,11 +243,11 @@ def test_a_dispatch_of_a_private_preset_is_out_of_another_principal_s_reach_and_
     async def body() -> None:
         await _as("alice", lambda: _create("p"))
         await _as("alice", lambda: _create("s", "echo", extensions=[["exta"]]))
-        with pytest.raises(RecordOutOfReachError, match=r"^preset p is not yours or does not exist$"):
+        with pytest.raises(UnreachedToolError, match=r"^unknown tool: p$"):
             await _as("bob", lambda: tool_ops.run_tool("p", {"city": "Oslo"}))
         await _as("alice", lambda: preset_ownership.assert_dispatch_usable("p"))
         # A dispatch of a preset's extension branch is a use of the preset.
-        with pytest.raises(RecordOutOfReachError, match=r"^preset s is not yours or does not exist$"):
+        with pytest.raises(UnreachedToolError, match=r"^unknown tool: s_exta$"):
             await _as("bob", lambda: preset_ownership.assert_dispatch_usable("s_exta"))
         await _as("alice", lambda: preset_ownership.assert_dispatch_usable("s_exta"))
         # A tool that is no preset is no owned record: its dispatch asks nothing of the check.
@@ -264,10 +263,56 @@ def test_the_registration_lists_by_owner_and_writes_enabled() -> None:
         await _as("bob", lambda: _create("q"))
         registration = preset_ops.preset_registration()
         assert [row.name for row in await registration.list_by_owner("alice")] == ["p"]
-        await registration.write_enabled("p", False)
+        await registration.write_enabled("p", await _ownership("p"), False)
         assert (await _ownership("p")).enabled is False
         with pytest.raises(RecordOutOfReachError):
-            await registration.write_enabled("absent", False)
+            await registration.write_enabled("absent", await _ownership("p"), False)
+
+    run_within(instance.app.app_context(_manifest()), body)
+
+
+@pytest.mark.usefixtures("versioning_pg", "gate_on")
+def test_the_registration_removes_an_owner_s_presets_as_a_delete_does_and_leaves_the_others() -> None:
+    async def body() -> None:
+        await _as("alice", lambda: _create("p", "echo", extensions=[["exta"]]))
+        await _as("bob", lambda: _create("q"))
+        # A holder keeps no preset whose owner's account ends.
+        await _as("alice", lambda: _create("r", "plan_tool", fixed_kwargs={"plan": {"refs": ["p"]}}))
+        let_go: list[str] = []
+
+        async def cascade(tool: str) -> None:
+            let_go.append(tool)
+
+        instance.app.tools.register_delete_cascade(cascade)
+        registration = preset_ops.preset_registration()
+        assert (registration.share_route, registration.told, registration.label) == (
+            "/api/presets/{name}/share",
+            None,
+            None,
+        )
+        assert registration.remove_with_owner is not None
+        assert await registration.remove_with_owner("alice", ["p", "q", "absent"]) == ["p", "absent"]
+        assert let_go == ["p", "p_exta"]
+        assert [name for name, _ in await registration.records_named({"p", "q", "r"})] == ["q", "r"]
+        assert not await instance.app.tools.has_tool("p")
+        assert not await instance.app.tools.has_tool("p_exta")
+        assert await instance.app.tools.has_tool("q")
+
+    run_within(instance.app.app_context(_manifest()), body)
+
+
+@pytest.mark.usefixtures("versioning_pg", "gate_on")
+def test_the_registration_removes_a_conflicted_preset_with_its_owner() -> None:
+    async def body() -> None:
+        await store_preset_body(
+            "relay", "absent_base", ownership=PresetOwnership(owner="alice").model_dump(mode="json")
+        )
+        await instance.app.preset_manager.rehydrate()
+        remove = preset_ops.preset_registration().remove_with_owner
+        assert remove is not None
+        assert await remove("alice", ["relay"]) == ["relay"]
+        assert not instance.app.preset_manager.is_quarantined("relay")
+        assert await instance.app.presets.store.list_preset_ownership() == []
 
     run_within(instance.app.app_context(_manifest()), body)
 
@@ -316,14 +361,15 @@ def test_a_row_s_cross_references_name_only_presets_in_the_caller_s_reach() -> N
 
 
 @pytest.mark.usefixtures("versioning_pg", "gate_on")
-def test_a_create_s_cross_references_name_only_presets_in_the_creator_s_reach() -> None:
+def test_a_create_names_the_preset_it_composes_and_is_refused_one_out_of_the_creator_s_reach() -> None:
     async def body() -> None:
         await _as("bob", lambda: _create("q"))
         await _as("bob", lambda: preset_ops.share_preset("q", ["carol"]))
         shared = await _as("carol", lambda: _create_composing("seen", "q"))
         await _as("bob", lambda: preset_ops.unshare_preset("q"))
-        hidden = await _as("carol", lambda: _create_composing("unseen", "q"))
-        assert (shared["uses"], hidden["uses"], hidden["used_by"]) == (["q"], [], [])
+        assert (shared["uses"], shared["used_by"]) == (["q"], [])
+        with pytest.raises(BadRequestError, match=r"^composed tool 'q' is not a registered tool$"):
+            await _as("carol", lambda: _create_composing("unseen", "q"))
 
     run_within(instance.app.app_context(_manifest()), body)
 

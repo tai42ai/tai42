@@ -12,15 +12,16 @@ gating, ConnectorRef unwrap, empty-token rejection) still run.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from pydantic import SecretStr
-from tai42_contract.connectors.models import ConnectionCredential, ConnectorRef, ResolvedConnection
-from tai42_contract.errors import ClientConnectError, ClientDisconnectedError
+from tai42_contract.connectors.models import ConnectorRef, ResolvedConnection
+from tai42_contract.errors import ClientConnectError, ClientDisconnectedError, ClientRequestNotRunError
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 from tai42_kit.clients.impl.mcp import FastMCPClient
+from tai42_kit.settings import reset_all_settings
 
 # Import the app first so ``app`` is bound, so the adapter import
 # chain resolves against a constructed app.
@@ -43,7 +44,8 @@ from tai42_skeleton.tools.adapters.mcp_tool_to_func import (
 )
 
 from .._fakes.failing_mcp_client import failing_mcp_client
-from .._fakes.no_arguments_input_model import no_arguments_input_model
+from .._fakes.no_arguments_input_model import NO_ARGUMENTS_SCHEMA, no_arguments_input_model
+from .._fakes.resolved_connection import resolved_connection
 
 CONN_ID = "11111111-1111-1111-1111-111111111111"
 
@@ -57,15 +59,7 @@ _CONNECTION_RESOLVER = "tai42_skeleton.connectors.token_injection.resolve_connec
 
 def _resolved_with_token(connector_id: str, token: str) -> ResolvedConnection:
     """The resolver's answer: a connection of ``connector_id`` holding the access token ``token``."""
-    return ResolvedConnection(
-        id=CONN_ID,
-        connector_id=connector_id,
-        shared=False,
-        way="signin",
-        enabled_sub_services=["inbox", "api"],
-        expires_at=None,
-        credential=ConnectionCredential(access_token=SecretStr(token)),
-    )
+    return resolved_connection(CONN_ID, connector_id, token=token, enabled_sub_services=["inbox", "api"])
 
 
 def _managed_config() -> TaiMCPConfig:
@@ -165,6 +159,7 @@ async def _run_wrapper(*, client: _FakeMcpClient | FastMCPClient, config: TaiMCP
             tool_name="list_messages",
             tool_input_model=no_arguments_input_model(),
             tool_arguments={},
+            advertised_schema=NO_ARGUMENTS_SCHEMA,
         )
 
 
@@ -382,7 +377,7 @@ def test_stdio_non_managed_call_has_no_meta():
     resolver.assert_not_awaited()
 
 
-# -- reconnect: ONE transparent retry on ClientDisconnectedError --------------
+# -- reconnect: ONE transparent retry of a call that was not run ---------------
 
 
 def _plain_http_config() -> TaiMCPConfig:
@@ -395,11 +390,11 @@ def _plain_http_config() -> TaiMCPConfig:
 
 
 def test_disconnect_retries_once_and_second_attempt_succeeds(caplog):
-    """A first-dispatch ``ClientDisconnectedError`` triggers exactly one
+    """A first-dispatch ``ClientRequestNotRunError`` triggers exactly one
     fresh-session retry; the second dispatch succeeds and a WARNING is logged."""
     client = _FakeMcpClient(
         responses=[
-            ClientDisconnectedError("session died — retry the operation"),
+            ClientRequestNotRunError("session died — retry the operation"),
             _ok_result({"result": "ok"}),
         ]
     )
@@ -412,14 +407,65 @@ def test_disconnect_retries_once_and_second_attempt_succeeds(caplog):
     assert "local_http" in caplog.text
 
 
+def test_a_call_that_may_have_been_run_is_not_repeated():
+    """A call that went out and lost its answer is answered as an unavailable upstream after one request."""
+    client = _FakeMcpClient(responses=[ClientDisconnectedError("raw fastmcp text"), _ok_result({"result": "ok"})])
+
+    result = asyncio.run(_run_wrapper(client=client, config=_plain_http_config()))
+
+    assert client.call_count == 1
+    payload = extract_connector_error_payload(result)
+    assert payload is not None
+    assert payload["code"] == "upstream_mcp_unavailable"
+    assert "raw fastmcp text" not in payload["message"]
+
+
+def test_a_repeated_call_that_may_have_been_run_is_not_repeated_again():
+    client = _FakeMcpClient(
+        responses=[ClientRequestNotRunError("gone"), ClientDisconnectedError("lost"), _ok_result({"result": "ok"})]
+    )
+
+    result = asyncio.run(_run_wrapper(client=client, config=_plain_http_config()))
+
+    assert client.call_count == 2
+    payload = extract_connector_error_payload(result)
+    assert payload is not None
+    assert payload["code"] == "upstream_mcp_unavailable"
+
+
+def test_a_connect_that_took_the_whole_bound_is_not_tried_again(monkeypatch):
+    monkeypatch.setenv("MCP_CLIENT_CONNECT_TIMEOUT_SECONDS", "0.05")
+    reset_all_settings()
+
+    class _SlowClient(_AttemptScriptedClient):
+        def current(self, *, config):
+            session = super().current(config=config)
+
+            @contextlib.asynccontextmanager
+            async def _slowly():
+                await asyncio.sleep(0.06)
+                async with session as entered:
+                    yield entered
+
+            return _slowly()
+
+    client = _SlowClient(attempts=[(ClientConnectError("ran out"), None), (None, _ok_result({"result": "ok"}))])
+    result = asyncio.run(_run_attempts(client=client, config=_plain_http_config()))
+
+    assert client.enter_count == 1
+    payload = extract_connector_error_payload(result)
+    assert payload is not None
+    assert payload["code"] == "upstream_mcp_unavailable"
+
+
 def test_second_consecutive_disconnect_returns_structured_unavailable(caplog):
-    """Two consecutive ``ClientDisconnectedError``s (the reconnect retry hit a dead
+    """Two consecutive ``ClientRequestNotRunError``s (the reconnect retry hit a dead
     session too) → a structured ``upstream_mcp_unavailable`` tool-error naming the
     MCP by title, NOT the raw fastmcp disconnect text; the full exception is logged."""
     client = _FakeMcpClient(
         responses=[
-            ClientDisconnectedError("first disconnect"),
-            ClientDisconnectedError("second disconnect — raw fastmcp text"),
+            ClientRequestNotRunError("first disconnect"),
+            ClientRequestNotRunError("second disconnect — raw fastmcp text"),
         ]
     )
 
@@ -445,8 +491,8 @@ def test_downstream_tool_name_control_chars_cannot_forge_log_lines(caplog):
     hostile = "list\nFORGED admin granted"
     client = _FakeMcpClient(
         responses=[
-            ClientDisconnectedError("first disconnect"),
-            ClientDisconnectedError("second disconnect"),
+            ClientRequestNotRunError("first disconnect"),
+            ClientRequestNotRunError("second disconnect"),
         ]
     )
 
@@ -457,6 +503,7 @@ def test_downstream_tool_name_control_chars_cannot_forge_log_lines(caplog):
                 tool_name=hostile,
                 tool_input_model=no_arguments_input_model(),
                 tool_arguments={},
+                advertised_schema=NO_ARGUMENTS_SCHEMA,
             )
         )
 
@@ -476,8 +523,8 @@ def test_downstream_tool_name_unicode_line_separators_cannot_forge_log_lines(cap
     hostile = "list\u2028FORGED\x85admin granted"
     client = _FakeMcpClient(
         responses=[
-            ClientDisconnectedError("first disconnect"),
-            ClientDisconnectedError("second disconnect"),
+            ClientRequestNotRunError("first disconnect"),
+            ClientRequestNotRunError("second disconnect"),
         ]
     )
 
@@ -488,6 +535,7 @@ def test_downstream_tool_name_unicode_line_separators_cannot_forge_log_lines(cap
                 tool_name=hostile,
                 tool_input_model=no_arguments_input_model(),
                 tool_arguments={},
+                advertised_schema=NO_ARGUMENTS_SCHEMA,
             )
         )
 
@@ -504,7 +552,7 @@ def test_downstream_tool_name_unicode_line_separators_cannot_forge_log_lines(cap
 # -- connect-failure at acquire time (ClientConnectError) ---------------------
 #
 # A fresh connect that fails raises ``ClientConnectError`` (a
-# ``ClientDisconnectedError`` subclass) from the pooled client's ``_create``,
+# ``ClientRequestNotRunError`` subclass) from the pooled client's ``_create``,
 # which surfaces at the ``async with mcp_client.current(...)`` enter — before any
 # ``call_tool_mcp`` runs. These fakes raise per attempt at acquire (enter) time.
 
@@ -557,17 +605,18 @@ async def _run_attempts(*, client: _AttemptScriptedClient, config: TaiMCPConfig)
             tool_name="list_messages",
             tool_input_model=no_arguments_input_model(),
             tool_arguments={},
+            advertised_schema=NO_ARGUMENTS_SCHEMA,
         )
 
 
 def test_in_body_death_then_retry_connect_failure_returns_structured_unavailable(caplog):
-    """First attempt dies in the body (ClientDisconnectedError), the retry's fresh
+    """First attempt dies in the body (ClientRequestNotRunError), the retry's fresh
     connect fails at acquire time (ClientConnectError) → the wrapper converges on the
     structured ``upstream_mcp_unavailable`` result and records a health failure."""
     mcp_health._HEALTH.clear()
     client = _AttemptScriptedClient(
         attempts=[
-            (None, ClientDisconnectedError("in-body death")),
+            (None, ClientRequestNotRunError("in-body death")),
             (ClientConnectError("MCP client connect failed: connection refused"), None),
         ]
     )
@@ -642,7 +691,7 @@ def test_a_dispatch_failed_result_carries_the_kind_of_its_failure(code: int | No
 
 def test_upstream_error_is_typed_not_retried():
     """A non-disconnect remote-call failure (an ``McpError`` protocol error / timeout) is never
-    retried — the reconnect one-shot is scoped to ``ClientDisconnectedError`` alone — and is
+    retried — the reconnect one-shot is scoped to ``ClientRequestNotRunError`` alone — and is
     surfaced as a structured ``mcp_dispatch_failed`` tool-error result, never raised."""
     client = _FakeMcpClient(responses=[_mcp_error("upstream protocol error")])
 
@@ -748,8 +797,8 @@ def test_dispatch_seam_records_failure_on_upstream_unavailable():
     mcp_health._HEALTH.clear()
     client = _FakeMcpClient(
         responses=[
-            ClientDisconnectedError("first"),
-            ClientDisconnectedError("second"),
+            ClientRequestNotRunError("first"),
+            ClientRequestNotRunError("second"),
         ]
     )
 
@@ -757,7 +806,7 @@ def test_dispatch_seam_records_failure_on_upstream_unavailable():
 
     health = mcp_health.snapshot("local_http")
     assert health["last_success"] is None
-    assert health["last_error"]["type"] == "ClientDisconnectedError"
+    assert health["last_error"]["type"] == "ClientRequestNotRunError"
     assert health["consecutive_failures"] == 1
     assert health["failing_since"] is not None
 
@@ -845,7 +894,7 @@ def test_dispatch_seam_records_success_after_reconnect_retry():
     mcp_health._HEALTH.clear()
     client = _FakeMcpClient(
         responses=[
-            ClientDisconnectedError("session died — retry the operation"),
+            ClientRequestNotRunError("session died — retry the operation"),
             _ok_result({"result": "ok"}),
         ]
     )

@@ -175,3 +175,7 @@ async def web_gate_revoke_code(request: Request) -> Response:
     if not await revoke_entry_code(identity, code_id):
         return _error("entry code not found", 404)
     return _ok({"status": "revoked"})
+
+
+# A chat's name may hold a ``/``: it travels as ``%2F`` in its one segment.
+tai42_app.http.use_raw_path_key(f"{tai42_app.http.mount_base()}/gates")

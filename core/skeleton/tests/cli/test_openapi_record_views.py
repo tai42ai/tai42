@@ -15,7 +15,8 @@ from typing import Any
 import pytest
 from jsonschema import Draft202012Validator
 
-from tai42_skeleton.conversations.models import AskReply, AskSend, ConversationRecord, DeliveryStatus, SentMessage
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.send_models import AskReply, AskSend, SentMessage
 
 
 def _validator(spec: dict, component: str) -> Draft202012Validator:
@@ -100,9 +101,11 @@ def test_a_served_transcript_page_matches_the_declared_envelope(spec: dict, audi
         "page_size": 50,
         "next_cursor": None,
         "order": "asc",
+        "examined": len(built),
         "truncated": False,
         "unreadable": 0,
         "person_id": None,
+        "person_addresses": None,
     }
     assert _errors(_validator(spec, "TranscriptEnvelope"), page) == []
 

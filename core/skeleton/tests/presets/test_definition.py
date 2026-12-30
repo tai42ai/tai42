@@ -28,12 +28,14 @@ from tai42_skeleton.tools import binding_save
 from tai42_skeleton.tools.programs_attach_guard import preset_holder
 
 from .._fakes.binding_save_seam import FakeBindingSave, patch_binding_save, patch_saved_binding
+from .._fakes.jq_owner_views import serve_owner_views
 from .._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS
 
 _BINDING = StateBinding.model_validate({"states": [{"state": "status", "subject_expr": {"content": ".x"}}]})
 
 
 _RECORD = DocumentRecord(
+    id=1,
     kind="preset",
     name="p",
     active_version=1,
@@ -54,7 +56,7 @@ def _patch_seams(monkeypatch: pytest.MonkeyPatch, error: Exception | None = None
         "restore": patch_binding_save(monkeypatch, binding_save).calls,
     }
 
-    async def _validate(app, binding, *, holder) -> None:
+    async def _validate(app, binding, *, holder, owner) -> None:
         calls["validate"].append((binding, holder))
         if error is not None:
             raise error
@@ -68,9 +70,9 @@ async def _save(body: PresetBody, *, name: str) -> None:
         pass
 
 
-async def _restore(document: dict[str, Any]) -> None:
+async def _restore(document: dict[str, Any], record: DocumentRecord = _RECORD) -> None:
     async with definition._open_restore_check() as check:
-        await check(_RECORD, document)
+        await check(record, document)
 
 
 async def test_a_name_outside_the_tool_name_alphabet_is_refused() -> None:
@@ -104,7 +106,7 @@ async def test_a_draft_that_omitted_its_description_skips_the_description_rule()
 
 async def test_the_restore_refuses_a_blank_description() -> None:
     with pytest.raises(PresetDefinitionError) as caught:
-        await check_restored_preset_body(FakeBindingSave(None), _body(description=""), name="p")  # type: ignore[arg-type]
+        await check_restored_preset_body(FakeBindingSave(None), _body(description=""), name="p", owner="x")  # type: ignore[arg-type]
     assert str(caught.value) == _BLANK_DESCRIPTION
 
 
@@ -184,6 +186,17 @@ async def test_the_restore_check_passes_the_binding_to_the_records_only_check(mo
     assert calls == {"save": [], "validate": [], "restore": [(_BINDING, preset_holder("p"))]}
 
 
+async def test_a_restored_map_composes_in_the_archived_owner_s_view(monkeypatch) -> None:
+    _patch_seams(monkeypatch)
+    asked = serve_owner_views(alice="def mine: .;")
+    document = _body(output_map="mine").model_dump(mode="json")
+    owned = {"owner": "alice"}
+    await _restore(document, _RECORD.model_copy(update={"ownership": DEPLOYMENT_PRESET_FIELDS | owned}))
+    assert asked == ["alice"]
+    with pytest.raises(PresetDefinitionError, match=r"^output_map is refused: .*mine/0 is not defined"):
+        await _restore(document)
+
+
 @pytest.fixture
 def gated(monkeypatch: pytest.MonkeyPatch):
     """The app's real template manager and use check, access control on, records in memory."""
@@ -239,3 +252,31 @@ async def test_an_admin_s_restore_of_a_preset_whose_inline_map_computes_its_incl
         await _restore(raw.model_dump(mode="json"))
 
     assert [call for call in provider.calls[reads_before:] if call[0] != "stat"] == []
+
+
+@pytest.mark.parametrize(
+    ("schema", "refusal"),
+    [
+        ({"type": "strng"}, "input_schema is not a valid JSON Schema: "),
+        ({"type": "object", "properties": {"n": {"type": "strng"}}}, "input_schema is not a valid JSON Schema: "),
+        ({"type": "array"}, 'input_schema must be an object schema ("type": "object")'),
+        ({"properties": {}}, 'input_schema must be an object schema ("type": "object")'),
+    ],
+)
+async def test_an_input_schema_no_call_could_be_checked_against_is_refused(
+    schema: dict[str, Any], refusal: str
+) -> None:
+    with pytest.raises(PresetDefinitionError) as caught:
+        await check_preset_body(_body(input_schema=schema), name="p")
+    assert str(caught.value).startswith(refusal)
+
+
+async def test_a_restore_admits_a_displaced_key_and_no_door_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_seams(monkeypatch)
+    document = _body().model_dump(mode="json")
+    await _restore(document, _RECORD.model_copy(update={"name": "relay~1"}))
+    for name in ("relay~0", "~1", "re/lay~1"):
+        with pytest.raises(PresetDefinitionError, match=r"^invalid preset name"):
+            await _restore(document, _RECORD.model_copy(update={"name": name}))
+    with pytest.raises(PresetDefinitionError, match=r"^invalid preset name 'relay~1'"):
+        await check_preset_body(_body(), name="relay~1")

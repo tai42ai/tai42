@@ -22,7 +22,7 @@ CONNECTOR_ID = "fixture_conn"
 tai42_app.connectors.register_connector(
     InstalledConnector(
         item=CONNECTOR_ID,
-        cardinality="one",
+        plugin=CONNECTOR_ID,
         display_name="Fixture Connector",
         connector=ConnectorDescriptor(
             id=CONNECTOR_ID,

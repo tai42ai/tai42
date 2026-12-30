@@ -8,17 +8,14 @@ its installed-connector entry, as an install writes them.
 from __future__ import annotations
 
 from dataclasses import replace
-from importlib.resources import files
 from typing import TYPE_CHECKING
 
 from tai42_contract.connectors.installed import InstalledConnector
 from tai42_contract.connectors.providers import ConnectorWay, OAuthEndpoints
 from tai42_contract.manifest import SkillEntry
-from tai42_contract.plugins import connector_cardinality
-from tai42_kit.plugins import PLUGIN_SPEC_FILENAME, parse_plugin_spec
 
 from tai42_e2e.manifests.auth import build_owned_keys_stack
-from tai42_e2e.manifests.connectors import FIXTURE_IDP_BASE_PLACEHOLDER
+from tai42_e2e.manifests.connectors import FIXTURE_IDP_BASE_PLACEHOLDER, fake_item_connector
 from tai42_e2e.manifests.core import build_minimal_stack
 from tai42_e2e_kinds.names import FAKE_KIND_MODULE, SIGNIN_KIND, SIGNIN_KIND_MODULE
 
@@ -26,7 +23,7 @@ if TYPE_CHECKING:
     from tai42_e2e.topology import StackConfig, StackResources
     from tai42_e2e.variants import Variants
 
-#: The ceiling a template's ``network`` is checked against on the template family's stack.
+#: The ceiling a sandbox profile's ``network`` is checked against on the template family's stack.
 TEMPLATES_NETWORK_CEILING = "internal"
 
 #: The deployment default tools the template family's stack sets.
@@ -49,18 +46,9 @@ def signin_kind_connector(idp_base: str) -> InstalledConnector:
 
     Its ``oauth`` way's sign-in, declared at ``FIXTURE_IDP_BASE_PLACEHOLDER``, is rendered against the stub
     sign-in service at ``idp_base``; everything else is the spec's."""
-    spec = parse_plugin_spec(files("tai42_e2e_kinds").joinpath(PLUGIN_SPEC_FILENAME).read_text(encoding="utf-8"))
-    (item,) = [item for item in spec.provides if item.name == SIGNIN_KIND]
-    if item.connector is None:
-        raise AssertionError(f"the fake kind {SIGNIN_KIND} ships no connector")
-    ways = [_rendered_way(way, idp_base) for way in item.connector.ways]
-    return InstalledConnector(
-        item=item.name,
-        cardinality=connector_cardinality(item.kind),
-        display_name=item.name,
-        description=item.description,
-        connector=item.connector.model_copy(update={"ways": ways}),
-    )
+    installed = fake_item_connector(SIGNIN_KIND)
+    ways = [_rendered_way(way, idp_base) for way in installed.connector.ways]
+    return installed.model_copy(update={"connector": installed.connector.model_copy(update={"ways": ways})})
 
 
 def _rendered_way(way: ConnectorWay, idp_base: str) -> ConnectorWay:
@@ -104,14 +92,21 @@ def with_fake_kinds(manifest: dict, idp_base: str | None) -> dict:
 
 
 def build_agent_templates_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """The owned-keys stack with the agents family mounted and the two fake kinds installed.
+    """The owned-keys stack with the agents family and the sandbox profiles mounted and the two fake kinds installed.
 
     Access control is on, so a template is its creator's and a key acts as its own principal. The
     network ceiling is ``TEMPLATES_NETWORK_CEILING`` and the deployment default tools
     ``TEMPLATES_DEFAULT_TOOLS``. Seeded with a root key (``seed_auth=True``)."""
     base = build_owned_keys_stack(res, variants)
     manifest = with_fake_kinds(
-        {**base.manifest, "routers_modules": [*base.manifest["routers_modules"], "tai42_skeleton.routers.agents"]},
+        {
+            **base.manifest,
+            "routers_modules": [
+                *base.manifest["routers_modules"],
+                "tai42_skeleton.routers.agents",
+                "tai42_skeleton.routers.sandbox_profiles",
+            ],
+        },
         res.idp_base_url,
     )
     env = {

@@ -30,12 +30,12 @@ through the shared connection helpers in :mod:`connection`:
   spawns can never precede the message that caused it.
 * :mod:`questions` — a pending-question record, the plugin's hold per delivered
   question: the string key ``channel:web:question:{id}`` holding the delivery's
-  ``callback_url`` (``None`` for an ``external`` question, never forwarded here) plus
+  ``callback_url`` (``None`` for an ``external`` question, never answered here) plus
   the ``(identity, address)`` the question's end frame is later appended to.
   ``reserve_question`` writes it with a TTL of the remaining answer budget (an expired
   question cannot be answered); ``peek_question`` reads it without claiming (the
   answer door checks ownership first); ``claim_question`` claims it with ``GETDEL``
-  for the answer door's forward (atomic — a duplicate answer POST gets ``None``);
+  for the answer door (atomic — a duplicate answer POST gets ``None``);
   ``watch_question`` and ``queue_question_claim`` read and remove it inside a
   caller's WATCH/MULTI transaction. Beside it, the end mark
   ``channel:web:question-end:{id}``, living to the question's deadline, holds the end
@@ -44,7 +44,7 @@ through the shared connection helpers in :mod:`connection`:
   mark, then reads the record, and claims it and appends its ``chat.settled`` frame in
   one WATCH/MULTI transaction under the pair's ``transcript_order``, so a fault leaves
   the record for a retry and a claim the answer door takes first leaves nothing to
-  settle. ``restore_question`` puts a lost forward's record back with ``SET NX``, then
+  settle. ``restore_question`` puts a lost claim's record back with ``SET NX``, then
   reads the end mark and settles the card with an end it finds; a record standing under
   the id counts as put back where it is this restore's own write, and raises where it is
   another.

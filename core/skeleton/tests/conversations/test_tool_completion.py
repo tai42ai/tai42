@@ -6,6 +6,7 @@ import logging
 from typing import Any
 
 import pytest
+from tai42_contract.conversations import TargetConversationConfig
 from tai42_contract.interactions import PARK_COMPLETION_FAILED, PARK_COMPLETION_SUCCEEDED
 from tests._fakes.reply_texts import reply_texts_in
 
@@ -700,3 +701,28 @@ async def test_a_tool_completion_whose_parked_record_expired_still_carries_its_t
     assert record is not None
     assert record.answer == "the deferred answer"
     assert (record.target_kind, record.target_name) == ("tool", "echo-tool")
+
+
+@pytest.mark.parametrize("multichannel", [True, False])
+async def test_a_late_reply_is_stored_masked_where_its_target_is_multichannel(
+    conversations_env, monkeypatch, multichannel
+):
+    conversations_env.seed_target_config(
+        TargetConversationConfig(target_kind="tool", target_name="echo-tool", multichannel=multichannel)
+    )
+    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_expr=".result.reply // null")), FakeChannel())
+    reply = "send LINK-ABCD2345 from your other chat"
+
+    await _fire_tool(
+        thread_id="bridge:tool-line:+15550002222",
+        completion_id="c-code",
+        result={"result": {"reply": reply}},
+        status=PARK_COMPLETION_SUCCEEDED,
+    )
+    await _settle()
+
+    record = await _store().get_record("c-code")
+    assert record is not None
+    assert record.multichannel is multichannel
+    assert record.answer == (reply.replace("ABCD2345", "********") if multichannel else reply)
+    assert record.answer_payload().answer == reply

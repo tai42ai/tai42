@@ -48,6 +48,7 @@ from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.app.mount_map import bind_module
 from tai42_skeleton.app.route_registry import _SpecApp, load_api_routes, route_registry
 from tai42_skeleton.authz import check
+from tai42_skeleton.authz.condition_view import bound_conditions_view
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.operations import OperationRegistry, operation
 from tai42_skeleton.operations.decorator import operation_metadata_of
@@ -114,7 +115,7 @@ def test_platform_self_service_declarations() -> None:
     # The platform's own caller self-service surfaces under the control plane: every own-key
     # route of the api-keys subtree, the tokens payload, the mint capabilities, the identity
     # projection, claim-link creation, the read-only scopes listing, logout, the caller's own
-    # per-person limits, and the door registry the nav is built from.
+    # per-person limits, the listing of what the caller owns, and the door registry the nav is built from.
     declared = {
         (method, meta.path)
         for meta in load_api_routes()
@@ -135,6 +136,7 @@ def test_platform_self_service_declarations() -> None:
         ("POST", "/api/auth/api-keys/{user_id}/scopes"),
         ("POST", "/api/auth/logout"),
         ("GET", "/api/me/limits"),
+        ("GET", "/api/ownership/my-things"),
         ("GET", "/api/doors"),
     }
 
@@ -187,7 +189,8 @@ class _Doors:
         standing = await resolve_standing(enforcer, caller, version=version, verified_claims={})
         context = await enforcer.get_live_context(caller)
         admits = await _build_admits(enforcer, standing, standing.effective_scopes, {}, context, caller, version)
-        return await admits(path, method)
+        async with bound_conditions_view(standing):
+            return await admits(path, method)
 
     async def tool(self, caller: str, method: str, template: str, arguments: dict[str, object]) -> bool:
         @operation(name="own_item", summary="Own item", tags=["synthetic"], registry=OperationRegistry())

@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from tai42_contract.backend.scheduling import (
     CrontabCadence,
     IntervalCadence,
+    OwnedSchedule,
     ScheduleCadence,
     ScheduleOwnership,
     ScheduleRecord,
@@ -32,7 +33,7 @@ class StoredSchedule(BaseModel):
     POSIX timestamp, ``None`` when the store records no next run; for a paused schedule it is the
     run it makes if resumed before then. ``ownership`` is the schedule's ownership fields as its store
     holds them. ``error`` is the store's last scheduling failure for the schedule, when it records
-    one: a refused fire (:meth:`ScheduleStore.set_fire_error`) among them.
+    one: what :meth:`ScheduleStore.set_fire_error` or :meth:`ScheduleStore.set_fire_outcome` recorded among them.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -120,18 +121,35 @@ class ScheduleStore(ScheduleWriter, Protocol):
         """
         ...
 
-    async def set_ownership(self, name: str, ownership: ScheduleOwnership) -> bool:
-        """Replace the schedule ``name``'s ownership fields with ``ownership``, its definition and its runs kept.
+    async def set_ownership(self, name: str, record: OwnedSchedule) -> bool:
+        """Replace the schedule ``name``'s ownership fields and its ``runs_as`` pair with ``record``'s, in one write.
 
-        ``False`` when none is stored; a schedule no longer stored is not written.
+        The rest of its definition and its runs are kept. The pair is written into the job kwargs, where the
+        fire reads it; a ``record`` that runs as no key leaves none there. ``False`` when none is stored; a
+        schedule no longer stored is not written.
         """
         ...
 
     async def set_fire_error(self, name: str, error: ScheduleRowError | None) -> bool:
-        """Record ``error`` as the refusal of the schedule ``name``'s last fire, or clear it with ``None``.
+        """Record ``error`` as the schedule ``name``'s error, or clear it with ``None``.
 
-        A recorded refusal is the schedule's ``error`` on every read until a later call replaces or
-        clears it. ``False`` when none is stored; a schedule no longer stored records nothing.
+        Such an error is that the target it names was removed; a fire's own outcome is
+        :meth:`set_fire_outcome`'s to write. The write replaces or clears what either member recorded
+        before it, whenever that was written. ``False`` when none is stored; a schedule no longer stored
+        records nothing.
+        """
+        ...
+
+    async def set_fire_outcome(
+        self, name: str, outcome: ScheduleRowError | None, *, read: ScheduleRowError | None
+    ) -> bool:
+        """Write ``outcome``, a fire's failure or ``None`` for one that worked, as the schedule ``name``'s error.
+
+        ``read`` is the schedule's error as the fire read it before its run. An error written since in the field
+        this write replaces, one other than ``read`` and not older than it, stands, and the outcome is not
+        written. The store decides on that field alone, as it stands when the write is made: what else the
+        ``error`` of a read is composed of is neither compared nor touched. ``False`` when none is stored; a
+        schedule no longer stored is not written.
         """
         ...
 

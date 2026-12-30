@@ -60,7 +60,7 @@ async def a_use_of_a_claimed_key_writes_nothing(store: LedgerStore) -> None:
     await ledger.take_free(_KEY, _claim())
     before = await _row(ledger)
     used = await ledger.use(_KEY)
-    assert (used.outcome, used.environment) == (EnvironmentUseOutcome.CLAIMED, None)
+    assert (used.outcome, used.environment, used.last_used_at) == (EnvironmentUseOutcome.CLAIMED, None, None)
     assert await _row(ledger) == before
 
 
@@ -72,6 +72,7 @@ async def a_use_of_a_ready_row_returns_what_its_prepare_made_and_moves_its_last_
     after = await _row(ledger)
     assert before.last_used_at is not None
     assert after.last_used_at is not None
+    assert used.last_used_at == after.last_used_at
     assert datetime.fromisoformat(after.last_used_at) > datetime.fromisoformat(before.last_used_at)
     assert after == replace(before, last_used_at=after.last_used_at)
 
@@ -79,7 +80,7 @@ async def a_use_of_a_ready_row_returns_what_its_prepare_made_and_moves_its_last_
 async def a_use_of_an_absent_key_writes_no_row(store: LedgerStore) -> None:
     ledger = _ledger(store)
     used = await ledger.use(_KEY)
-    assert (used.outcome, used.environment) == (EnvironmentUseOutcome.FREE, None)
+    assert (used.outcome, used.environment, used.last_used_at) == (EnvironmentUseOutcome.FREE, None, None)
     assert await ledger.list_rows() == []
 
 

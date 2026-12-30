@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "tai42-channel-slack"
 version = "18.1.1"
-description = "Slack channel plugin for the TAI ecosystem — delivers ask questions to a Slack channel and bridges threaded replies back to the interactions callback door."
+description = "Slack channel plugin for the TAI ecosystem — delivers ask questions to a Slack channel and takes their answers from thread replies, button taps and forms."
 readme = "README.md"
 requires-python = ">=3.13"
 license = "Apache-2.0"
@@ -30,14 +30,16 @@ dependencies = [
     # HttpxClient + RedisClient pooling, TaiBaseSettings + the settings cache
     # registry. The [redis] extra carries the correlation store's driver.
     "tai42-kit[redis]>=40.1,<41",
-    # The whole Slack surface is two HTTPS POSTs — no slack_sdk, no Bolt.
+    # Slack is called through its Web API over plain HTTPS — no slack_sdk, no Bolt.
     "httpx>=0.28",
     # Request/Response types of the inbound route handler (the contract's
     # custom_route signature is starlette-typed).
     "starlette>=0.40",
-    # SecretStr for the bot token / signing secret and the settings base/config.
+    # SecretStr for the signing secret and a connection's bot token, and the settings base/config.
     "pydantic>=2.12",
     "pydantic-settings>=2.15.0",
+    # Reads Unicode's White_Space and Terminal_Punctuation, which unicodedata does not carry.
+    "regex>=2026.7.19",
 ]
 
 [project.urls]
@@ -50,6 +52,7 @@ Changelog = "https://github.com/tai42ai/tai42/blob/main/plugins/channel-slack/CH
 # PEP 735 dev group — installed by default on `uv sync`, so the gate
 # `uv sync && uv run pytest && uv run ruff check . && uv run pyright` runs clean.
 dev = [
+    "fakeredis[lua]>=2.21",
     "pytest>=8",
     "pytest-timeout>=2.3",
     "pytest-asyncio>=1.3",

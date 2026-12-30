@@ -13,6 +13,7 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, post_inbound
 from tai42_e2e.manifests import (
     BRIDGE_MAX_CONCURRENT_TURNS,
     BRIDGE_PER_ADDRESS_TURNS_PER_HOUR,
@@ -23,13 +24,7 @@ from tai42_e2e.manifests import (
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.route_reply_texts import SLOW_DOWN_TEXT
 
-from ._bridge_support import (
-    TWILIO_INBOUND_PATH,
-    BridgeHarness,
-    post_inbound,
-    wait_channel_send_count,
-    wait_probe_entries,
-)
+from ._bridge_support import BridgeHarness, wait_channel_send_count, wait_probe_entries
 
 # FakeTwilio is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL, not in CI.
 pytestmark = [

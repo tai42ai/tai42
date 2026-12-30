@@ -36,6 +36,8 @@ const FORM_SUBMIT_LABEL = 'Answer';
 const FORM_BACK_LABEL = 'Back';
 
 interface ControlsProps {
+  /** The chat's name, which a form's reaction is posted under. */
+  readonly identity: string;
   readonly question: QuestionItem;
   readonly draft: string;
   readonly onDraft: (value: string) => void;
@@ -194,6 +196,7 @@ function resolveFormWords(form: FormWording | null | undefined) {
 }
 
 function FormAnswer({
+  identity,
   question,
   sending,
   onSubmit,
@@ -221,7 +224,7 @@ function FormAnswer({
       formData={formData}
       pages={pages}
       reactions={reactions}
-      interactionId={interactionId}
+      reactionTarget={{ identity, interactionId }}
       sending={sending}
       onSubmit={onSubmit}
       idPrefix={idPrefix}

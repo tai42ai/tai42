@@ -1,9 +1,10 @@
-"""RedisPgConnectorTokenStore: round-trip, cache fallback, error degradation,
-version-fenced cache coherence, and the slot arbitration of a ``one`` connector."""
+"""RedisPgConnectorTokenStore: its reads, its writes and their claims, the cache beside them, the ending and the
+restore."""
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+import logging
+import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -11,771 +12,607 @@ from typing import Any
 import pytest
 from psycopg.errors import UniqueViolation
 from tai42_contract.connectors.errors import ConnectorError, MalformedConnectionIdError
-from tai42_contract.connectors.store import ConnectionSlot, ConnectionSlotTakenError, LiveConnection, SlotHolder
-from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.clients.testing import client_ctx_by_class
-
-import tai42_skeleton.connectors.store.redis_pg as redis_pg
-from tai42_skeleton.connectors.store.redis_pg import (
-    RedisPgConnectorTokenStore,
-    RestoreRowResult,
-    StoredConnection,
-    _expireat_arg,
+from tai42_contract.connectors.models import ConnectionGrant
+from tai42_contract.connectors.store import (
+    ConnectionAccountTakenError,
+    ConnectionSlot,
+    ConnectionSlotTakenError,
+    SlotHolder,
 )
 
-from ._connections_pg import SLOT, FakeCursor, FakePg, connection_row
+from tai42_skeleton.connectors.store import token_store
+from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore, RestoreRowResult
+
+from ._connections_pg import FakePg, FlakyRedis, stored, wire_store
 from .conftest import CID, CID2
 
-_BLOB_FIELD = b"blob"
-_VER_FIELD = b"ver"
+CID3 = "33333333-3333-4333-8333-333333333333"
+PRIVATE = ConnectionSlot(connector_id="acme", owner="user:alice", visibility="private")
+SHARED = ConnectionSlot(connector_id="acme", owner="user:alice", visibility="shared")
 
 
-def _route_clients(monkeypatch, redis, pg) -> None:
-    """Point the store's client seam at ``redis`` for a ``RedisClient`` and at ``pg`` for any other client."""
-
-    @asynccontextmanager
-    async def client_ctx(client_cls, settings=None, **kwargs):
-        yield redis if client_cls is RedisClient else pg
-
-    monkeypatch.setattr(redis_pg, "client_ctx", client_ctx)
+def _past() -> datetime:
+    return datetime.now(UTC) - timedelta(hours=1)
 
 
-# -- Stateful fakes ----------------------------------------------------------
-
-
-class FakeRedis:
-    def __init__(self, *, fail: set[str] | None = None) -> None:
-        self.store: dict[str, dict[bytes, bytes]] = {}
-        self.persisted: list[str] = []
-        self.expired: list[tuple[str, int]] = []
-        self.deleted: list[str] = []
-        self._fail = fail or set()
-
-    async def hget(self, key, field):
-        if "hget" in self._fail:
-            raise RuntimeError("redis down")
-        return self.store.get(key, {}).get(field)
-
-    async def delete(self, key):
-        if "delete" in self._fail:
-            raise RuntimeError("redis down")
-        self.deleted.append(key)
-        self.store.pop(key, None)
-
-    async def eval(self, script, numkeys, *args):
-        """Model the two version-fenced Lua scripts: the set-if-newer cache write
-        (installs the blob + version only when absent or strictly newer) and the
-        delete tombstone (replaces the record with a version-only marker, no blob,
-        when absent or the deleted version is >= the cached one)."""
-        if "eval" in self._fail:
-            raise RuntimeError("redis down")
-        if "DEL" in script:  # version-fenced delete tombstone
-            key, ver_field, version, expireat = args
-            curver = self.store.get(key, {}).get(ver_field)
-            if curver is not None and int(curver) > int(version):
-                return 0
-            self.store[key] = {ver_field: str(int(version)).encode()}
-            self.expired.append((key, int(expireat)))
-            return 1
-        key, ver_field, blob_field, blob, version, expireat = args
-        curver = self.store.get(key, {}).get(ver_field)
-        if curver is not None and int(curver) >= int(version):
-            return 0
-        rec = self.store.setdefault(key, {})
-        rec[blob_field] = bytes(blob)
-        rec[ver_field] = str(int(version)).encode()
-        if expireat == "":
-            self.persisted.append(key)
-        else:
-            self.expired.append((key, int(expireat)))
-        return 1
-
-
-def _slot(owner: str, visibility: str = "private") -> ConnectionSlot:
-    return ConnectionSlot(connector_id="acme", owner=owner, visibility=visibility, single=True)  # type: ignore[arg-type]
+def _future() -> datetime:
+    return datetime.now(UTC) + timedelta(hours=1)
 
 
 @pytest.fixture
-def store_fakes(monkeypatch):
-    redis = FakeRedis()
-    pg = FakePg()
-    classes: list[type] = []
+def backends(monkeypatch: pytest.MonkeyPatch) -> tuple[FlakyRedis, FakePg]:
+    return wire_store(monkeypatch)
 
-    monkeypatch.setattr(redis_pg, "client_ctx", client_ctx_by_class({RedisClient: redis, PostgresClient: pg}, classes))
-    return redis, pg, classes
 
+@pytest.fixture
+def redis(backends: tuple[FlakyRedis, FakePg]) -> FlakyRedis:
+    return backends[0]
 
-# -- _expireat_arg -----------------------------------------------------------
 
+@pytest.fixture
+def pg(backends: tuple[FlakyRedis, FakePg]) -> FakePg:
+    return backends[1]
 
-def test_expireat_arg_none():
-    assert _expireat_arg(None) is None
 
+@pytest.fixture
+def store(backends: tuple[FlakyRedis, FakePg]) -> RedisPgConnectorTokenStore:
+    return RedisPgConnectorTokenStore()
 
-def test_expireat_arg_aware():
-    dt = datetime(2030, 1, 1, tzinfo=UTC)
-    assert _expireat_arg(dt) == int(dt.timestamp())
 
-
-def test_expireat_arg_naive_treated_as_utc():
-    naive = datetime(2030, 1, 1)
-    assert _expireat_arg(naive) == int(naive.replace(tzinfo=UTC).timestamp())
-
-
-# -- key helpers -------------------------------------------------------------
-
-
-def test_rec_key_no_tenant_segment():
-    store = RedisPgConnectorTokenStore()
-    assert store._rec_key(CID) == f"connectors:rec:{CID}"
-
-
-def test_as_uuid_invalid_raises():
-    # A non-UUID connection_id can key no record: the store raises the typed
-    # MalformedConnectionIdError the persistence boundary maps to a 404.
-    with pytest.raises(MalformedConnectionIdError, match="not a valid UUID"):
-        RedisPgConnectorTokenStore._as_uuid("not-a-uuid")
-
-
-# -- put / get / delete / list ----------------------------------------------
-
-
-async def test_put_then_get_cache_hit(store_fakes):
-    _redis, pg, _ = store_fakes
-    store = RedisPgConnectorTokenStore()
-    await store.put(CID, b"cipher", slot=SLOT)
-    # served from the redis cache (no SELECT executed)
-    assert await store.get(CID) == b"cipher"
-    assert not any(s.startswith("SELECT encrypted_blob") for s, _ in pg.executed)
-
-
-async def test_put_requires_the_slot_for_insert(store_fakes):
-    store = RedisPgConnectorTokenStore()
-    with pytest.raises(ValueError, match="the slot is required for an insert"):
-        await store.put(CID, b"x", create_only=True)
-
-
-async def test_get_cache_miss_falls_back_to_pg_and_repopulates(store_fakes):
-    redis, pg, _ = store_fakes
-    store = RedisPgConnectorTokenStore()
-    # Durable row exists, cache is cold.
-    pg.rows[CID] = connection_row(b"durable", datetime(2030, 1, 1, tzinfo=UTC), ver=7)
-    blob = await store.get(CID)
-    assert blob == b"durable"
-    # cache repopulated with the durable version
-    assert redis.store[f"connectors:rec:{CID}"][_BLOB_FIELD] == b"durable"
-    assert redis.store[f"connectors:rec:{CID}"][_VER_FIELD] == b"7"
-
-
-async def test_get_pg_miss_returns_none(store_fakes):
-    store = RedisPgConnectorTokenStore()
-    assert await store.get(CID) is None
-
-
-async def test_get_cache_error_degrades_to_pg(monkeypatch):
-    redis = FakeRedis(fail={"hget"})
-    pg = FakePg()
-    pg.rows[CID] = connection_row(b"durable", None, ver=1)
-
-    _route_clients(monkeypatch, redis, pg)
-    store = RedisPgConnectorTokenStore()
-    assert await store.get(CID) == b"durable"
-
-
-async def test_put_create_only_conflict_raises(store_fakes):
-    store = RedisPgConnectorTokenStore()
-    await store.put(CID, b"first", create_only=True, slot=SLOT)
-    with pytest.raises(ConnectorError, match="already exists"):
-        await store.put(CID, b"second", create_only=True, slot=SLOT)
-
-
-async def test_put_create_only_held_slot_raises_slot_taken(store_fakes):
-    """A second private connection of one owner of a ``one`` connector trips the private slot index,
-    surfaced as ConnectionSlotTakenError — the store is the slot's authority."""
-    store = RedisPgConnectorTokenStore()
-    await store.put(CID, b"first", create_only=True, slot=SLOT)
-    with pytest.raises(ConnectionSlotTakenError, match="already holds a private connection"):
-        await store.put(CID2, b"second", create_only=True, slot=SLOT)
-
-
-async def test_slot_holder_names_the_private_holder_lapsed_or_live(store_fakes):
-    """A connection whose session lapsed is served by no read but still holds its slot: the read names
-    it, marked lapsed; a live holder is named live; a free slot names none."""
-    _redis, pg, _ = store_fakes
-    store = RedisPgConnectorTokenStore()
-    lapsed = datetime.now(UTC) - timedelta(hours=1)
-    live = datetime.now(UTC) + timedelta(hours=1)
-    await store.put(CID, b"lapsed", create_only=True, slot=SLOT, session_expires_at=lapsed)
-    await store.put(CID2, b"other", create_only=True, slot=_slot("user:bob"), session_expires_at=live)
-    assert await store.slot_holder(SLOT) == SlotHolder(connection_id=CID, lapsed=True)
-    assert await store.slot_holder(_slot("user:bob")) == SlotHolder(connection_id=CID2, lapsed=False)
-    assert await store.slot_holder(_slot("user:carol")) is None
-    assert CID in pg.rows
-
-
-async def test_slot_holder_names_the_shared_holder_whoever_owns_it(store_fakes):
-    store = RedisPgConnectorTokenStore()
-    await store.put(CID, b"shared", create_only=True, slot=_slot("user:bob", "shared"))
-    assert await store.slot_holder(_slot("user:carol", "shared")) == SlotHolder(connection_id=CID, lapsed=False)
-    assert await store.slot_holder(_slot("user:bob")) is None
-
-
-async def test_a_record_written_with_no_slot_is_no_slots_holder(store_fakes):
-    store = RedisPgConnectorTokenStore()
-    beside = ConnectionSlot(connector_id="acme", owner="user:alice", visibility="private", single=False)
-    await store.put(CID, b"beside", create_only=True, slot=beside)
-    await store.put(CID2, b"own", create_only=True, slot=SLOT)
-    assert await store.slot_holder(SLOT) == SlotHolder(connection_id=CID2, lapsed=False)
-
-
-async def test_a_live_connection_keeps_its_slot(store_fakes):
-    _redis, pg, _ = store_fakes
-    store = RedisPgConnectorTokenStore()
-    live = datetime.now(UTC) + timedelta(hours=1)
-    await store.put(CID, b"live", create_only=True, slot=SLOT, session_expires_at=live)
-    with pytest.raises(ConnectionSlotTakenError):
-        await store.put(CID2, b"new", create_only=True, slot=SLOT)
-    assert CID in pg.rows
-
-
-async def test_put_upsert_overwrites(store_fakes):
-    _redis, pg, _ = store_fakes
-    store = RedisPgConnectorTokenStore()
-    await store.put(CID, b"first", create_only=True, slot=SLOT)
-    await store.put(CID, b"second", slot=SLOT)
-    assert pg.rows[CID]["blob"] == b"second"
-
-
-async def test_put_upsert_overwrites_the_slot(store_fakes):
-    """A plain upsert with a changed slot writes the new slot columns (they back the slot
-    indexes), not just the blob."""
-    _redis, pg, _ = store_fakes
-    store = RedisPgConnectorTokenStore()
-    await store.put(CID, b"first", create_only=True, slot=SLOT)
-    await store.put(
-        CID, b"second", slot=ConnectionSlot(connector_id="beta", owner="user:bob", visibility="shared", single=False)
-    )
-    assert (pg.rows[CID]["connector_id"], pg.rows[CID]["owner"]) == ("beta", "user:bob")
-    assert (pg.rows[CID]["visibility"], pg.rows[CID]["single"]) == ("shared", False)
-
-
-async def test_put_upsert_into_a_held_slot_raises_slot_taken(store_fakes):
-    """An upsert that moves a connection into a slot a DIFFERENT connection holds trips the slot
-    index, surfaced as ConnectionSlotTakenError (the same translation the create-only path applies)."""
-    store = RedisPgConnectorTokenStore()
-    await store.put(CID, b"a", create_only=True, slot=SLOT)
-    await store.put(CID2, b"b", create_only=True, slot=_slot("user:bob"))
-    with pytest.raises(ConnectionSlotTakenError, match="already holds a private connection"):
-        await store.put(CID2, b"b2", slot=SLOT)
-
-
-async def test_put_cas_match_commits_and_returns_true(store_fakes):
-    _redis, pg, _ = store_fakes
-    store = RedisPgConnectorTokenStore()
-    pg.rows[CID] = connection_row(b"old", None, ver=3)
-    committed = await store.put(CID, b"new", expected_blob=b"old")
-    assert committed is True
-    assert pg.rows[CID]["blob"] == b"new"
-    assert pg.rows[CID]["ver"] == 4  # version bumped
-
-
-async def test_put_cas_executes_versioned_conditional_update(store_fakes):
-    """The durable CAS is a single UPDATE gated on the exact blob, bumping the
-    version, with params in (blob, expiry, connection_id, expected_blob) order."""
-    _redis, pg, _ = store_fakes
-    store = RedisPgConnectorTokenStore()
-    pg.rows[CID] = connection_row(b"old", None, ver=1)
-    await store.put(CID, b"new", expected_blob=b"old")
-    update_sql, params = next((s, p) for s, p in pg.executed if s.startswith("UPDATE"))
-    assert "WHERE connection_id = %s AND encrypted_blob = %s" in update_sql
-    assert "cache_version = cache_version + 1" in update_sql
-    assert "RETURNING cache_version" in update_sql
-    assert params == (b"new", None, RedisPgConnectorTokenStore._as_uuid(CID), b"old")
-
-
-async def test_put_cas_mismatch_returns_false_and_leaves_row(store_fakes):
-    _redis, pg, _ = store_fakes
-    store = RedisPgConnectorTokenStore()
-    pg.rows[CID] = connection_row(b"current", None, ver=2)  # a peer already rotated it
-    committed = await store.put(CID, b"loser", expected_blob=b"stale")
-    assert committed is False
-    assert pg.rows[CID]["blob"] == b"current"  # durable record NOT clobbered
-    assert pg.rows[CID]["ver"] == 2  # version untouched
-
-
-async def test_put_cas_missing_row_returns_false(store_fakes):
-    store = RedisPgConnectorTokenStore()
-    assert await store.put(CID, b"x", expected_blob=b"whatever") is False
-
-
-async def test_put_cas_and_create_only_mutually_exclusive(store_fakes):
-    store = RedisPgConnectorTokenStore()
-    with pytest.raises(ValueError, match="mutually exclusive"):
-        await store.put(CID, b"x", create_only=True, expected_blob=b"y")
-
-
-async def test_put_cas_refreshes_cache_when_version_newer(store_fakes):
-    redis, pg, _ = store_fakes
-    store = RedisPgConnectorTokenStore()
-    pg.rows[CID] = connection_row(b"old", None, ver=1)
-    redis.store[f"connectors:rec:{CID}"] = {_BLOB_FIELD: b"old", _VER_FIELD: b"1"}
-    await store.put(CID, b"new", expected_blob=b"old")  # durable bumps to ver 2
-    # cache set-if-newer advanced the field to the committed value
-    assert redis.store[f"connectors:rec:{CID}"][_BLOB_FIELD] == b"new"
-    assert redis.store[f"connectors:rec:{CID}"][_VER_FIELD] == b"2"
-
-
-async def test_put_rejects_non_bytes(store_fakes):
-    store = RedisPgConnectorTokenStore()
-    with pytest.raises(TypeError, match="blob must be bytes"):
-        await store.put(CID, "not-bytes", slot=SLOT)  # type: ignore[arg-type]
-
-
-async def test_put_with_session_expiry_sets_expireat(store_fakes):
-    redis, _pg, _ = store_fakes
-    store = RedisPgConnectorTokenStore()
-    exp = datetime(2030, 6, 1, tzinfo=UTC)
-    await store.put(CID, b"x", session_expires_at=exp, slot=SLOT)
-    assert redis.expired[-1] == (f"connectors:rec:{CID}", int(exp.timestamp()))
-
-
-async def test_put_without_expiry_persists_key(store_fakes):
-    redis, _pg, _ = store_fakes
-    store = RedisPgConnectorTokenStore()
-    await store.put(CID, b"x", slot=SLOT)
-    assert f"connectors:rec:{CID}" in redis.persisted
-
-
-# -- cache coherence (version fence) -----------------------------------------
-
-
-async def test_stale_read_populate_cannot_poison_a_newer_cache(store_fakes):
-    """The poisoning interleaving: a reader loads durable V1, a concurrent CAS
-    writer commits V2 and refreshes the cache to V2, THEN the reader's late
-    read-populate runs holding its stale V1 snapshot. The version fence makes the
-    late populate a no-op, so the cache never regresses below the latest durable
-    write (no expired token served past a completed refresh)."""
-    redis, pg, _ = store_fakes
-    store = RedisPgConnectorTokenStore()
-
-    # Durable V1 the reader snapshots on its cache-miss SELECT.
-    pg.rows[CID] = connection_row(b"V1", None, ver=1)
-    v1_blob, v1_exp, v1_ver = b"V1", None, 1
-
-    # A concurrent CAS writer commits V2 and refreshes the cache to V2.
-    committed = await store.put(CID, b"V2", expected_blob=b"V1")
-    assert committed is True
-    assert redis.store[f"connectors:rec:{CID}"][_BLOB_FIELD] == b"V2"
-
-    # The reader's LATE read-populate now runs with its stale V1 snapshot.
-    await store._cache_set(CID, v1_blob, v1_exp, v1_ver)
-
-    # The version fence rejected the stale write — cache still holds V2.
-    assert redis.store[f"connectors:rec:{CID}"][_BLOB_FIELD] == b"V2"
-    assert redis.store[f"connectors:rec:{CID}"][_VER_FIELD] == b"2"
-
-
-async def test_cache_write_failure_invalidates_stale_entry(monkeypatch):
-    """A cache-write failure after a durable commit must not leave a stale entry:
-    the store deletes the key so the next read repopulates from Postgres."""
-    redis = FakeRedis(fail={"eval"})
-    redis.store[f"connectors:rec:{CID}"] = {_BLOB_FIELD: b"stale", _VER_FIELD: b"1"}
-    pg = FakePg()
-
-    _route_clients(monkeypatch, redis, pg)
-    store = RedisPgConnectorTokenStore()
-    await store.put(CID, b"durable", slot=SLOT)  # eval fails
-    assert pg.rows[CID]["blob"] == b"durable"  # durable commit stands
-    # stale cache entry invalidated so the next read repopulates from Postgres
-    assert f"connectors:rec:{CID}" not in redis.store
-    assert f"connectors:rec:{CID}" in redis.deleted
-
-
-async def test_cache_write_and_invalidate_both_fail_is_loud(monkeypatch, caplog):
-    """If the post-failure invalidation also fails, it is logged LOUDLY (ERROR),
-    never silently — the record may serve stale until its TTL."""
-    import logging
-
-    redis = FakeRedis(fail={"eval", "delete"})
-    pg = FakePg()
-
-    _route_clients(monkeypatch, redis, pg)
-    store = RedisPgConnectorTokenStore()
-    with caplog.at_level(logging.ERROR):
-        await store.put(CID, b"durable", slot=SLOT)  # no raise
-    assert pg.rows[CID]["blob"] == b"durable"
-    assert any(rec.levelno == logging.ERROR for rec in caplog.records)
-
-
-async def test_cache_write_failure_does_not_mask_commit(monkeypatch):
-    redis = FakeRedis(fail={"eval"})
-    pg = FakePg()
-
-    _route_clients(monkeypatch, redis, pg)
-    store = RedisPgConnectorTokenStore()
-    await store.put(CID, b"durable", slot=SLOT)  # no raise
-    assert pg.rows[CID]["blob"] == b"durable"
-
-
-async def test_delete_drops_durable_and_cache(store_fakes):
-    redis, pg, _ = store_fakes
-    store = RedisPgConnectorTokenStore()
-    await store.put(CID, b"x", slot=SLOT)
-    await store.delete(CID)
-    assert CID not in pg.rows
-    # A tombstone (version-only marker, no blob) replaces the entry so a racing
-    # read cannot resurrect it — the served blob is gone.
-    assert _BLOB_FIELD not in redis.store.get(f"connectors:rec:{CID}", {})
-
-
-async def test_delete_tombstone_blocks_stale_read_populate(store_fakes):
-    """The resurrection interleaving: a reader loads durable V5 on its cache-miss
-    SELECT, then a concurrent delete commits and writes the tombstone, THEN the
-    reader's late read-populate runs holding its stale V5 snapshot. The tombstone
-    fences the populate, so the deleted token never re-enters the cache."""
-    redis, pg, _ = store_fakes
-    store = RedisPgConnectorTokenStore()
-    pg.rows[CID] = connection_row(b"live", None, ver=5)
-    snap_blob, snap_exp, snap_ver = b"live", None, 5
-
-    await store.delete(CID)
-    assert CID not in pg.rows
-
-    # The racing reader's LATE read-populate runs with its stale pre-delete snapshot.
-    await store._cache_set(CID, snap_blob, snap_exp, snap_ver)
-
-    key = f"connectors:rec:{CID}"
-    assert _BLOB_FIELD not in redis.store.get(key, {})  # blocked — no blob resurrected
-    assert await store.get(CID) is None  # miss → PG empty → None
-
-
-async def test_delete_tombstone_overwrites_already_resurrected_blob(store_fakes):
-    """The other ordering: the reader's read-populate lands FIRST (blob back in the
-    cache at V5), then the delete's tombstone runs and must clear it."""
-    redis, pg, _ = store_fakes
-    store = RedisPgConnectorTokenStore()
-    pg.rows[CID] = connection_row(b"live", None, ver=5)
-
-    await store._cache_set(CID, b"live", None, 5)
-    assert redis.store[f"connectors:rec:{CID}"][_BLOB_FIELD] == b"live"
-
-    await store.delete(CID)
-
-    key = f"connectors:rec:{CID}"
-    assert _BLOB_FIELD not in redis.store.get(key, {})  # tombstone cleared the blob
-    assert await store.get(CID) is None
-
-
-async def test_delete_missing_row_drops_cache_key(store_fakes):
-    """A delete that finds no durable row (already gone) has no version to fence,
-    so it just drops any cache key best-effort."""
-    redis, _pg, _ = store_fakes
-    store = RedisPgConnectorTokenStore()
-    redis.store[f"connectors:rec:{CID}"] = {_BLOB_FIELD: b"stray", _VER_FIELD: b"1"}
-    await store.delete(CID)
-    assert f"connectors:rec:{CID}" in redis.deleted
-    assert f"connectors:rec:{CID}" not in redis.store
-
-
-async def test_delete_cache_error_does_not_mask_commit(monkeypatch):
-    redis = FakeRedis(fail={"eval"})
-    pg = FakePg()
-    pg.rows[CID] = connection_row(b"x", None, ver=1)
-
-    _route_clients(monkeypatch, redis, pg)
-    store = RedisPgConnectorTokenStore()
-    await store.delete(CID)  # no raise
-    assert CID not in pg.rows
-
-
-async def test_delete_tombstone_and_invalidate_both_fail_is_loud(monkeypatch, caplog):
-    """If the delete tombstone write AND its fallback key drop both fail, it is
-    logged LOUDLY (ERROR) — a revoked token may linger in cache until its TTL."""
-    import logging
-
-    redis = FakeRedis(fail={"eval", "delete"})
-    pg = FakePg()
-    pg.rows[CID] = connection_row(b"x", None, ver=1)
-
-    _route_clients(monkeypatch, redis, pg)
-    store = RedisPgConnectorTokenStore()
-    with caplog.at_level(logging.ERROR):
-        await store.delete(CID)  # no raise
-    assert CID not in pg.rows  # durable delete stands
-    assert any(rec.levelno == logging.ERROR for rec in caplog.records)
-
-
-# -- session-expiry read enforcement (I) -------------------------------------
-
-
-async def test_get_excludes_session_expired_row(store_fakes):
-    """A cache-cold record whose session_expires_at is in the past is no longer
-    served from Postgres — the durable read filters it out."""
-    _redis, pg, _ = store_fakes
-    store = RedisPgConnectorTokenStore()
-    pg.rows[CID] = connection_row(b"dead", datetime(2000, 1, 1, tzinfo=UTC), ver=1)  # long expired
-    assert await store.get(CID) is None
-
-
-async def test_get_serves_unexpired_row(store_fakes):
-    """A record whose session_expires_at is still in the future is served."""
-    _redis, pg, _ = store_fakes
-    store = RedisPgConnectorTokenStore()
-    pg.rows[CID] = connection_row(b"live", datetime(2999, 1, 1, tzinfo=UTC), ver=1)
-    assert await store.get(CID) == b"live"
-
-
-async def test_get_include_expired_returns_expired_row_without_repopulating_cache(store_fakes):
-    """The removal doors' read (include_expired=True) returns a session-expired row so
-    it can still be removed — but it must NOT repopulate the hot cache, whose
-    EXPIREAT would be in the past (an expired record may never be served)."""
-    redis, pg, _ = store_fakes
-    store = RedisPgConnectorTokenStore()
-    pg.rows[CID] = connection_row(b"dead", datetime(2000, 1, 1, tzinfo=UTC), ver=1)  # long expired
-
-    # Default serving read still hides it; cleanup read returns it.
-    assert await store.get(CID) is None
-    assert await store.get(CID, include_expired=True) == b"dead"
-    # No cache entry was written for the expired record.
-    assert f"connectors:rec:{CID}" not in redis.store
-
-
-async def test_get_include_expired_serves_and_repopulates_a_live_row(store_fakes):
-    """include_expired is a superset: a still-live row is returned AND repopulated
-    into the cache exactly as the default read would."""
-    redis, pg, _ = store_fakes
-    store = RedisPgConnectorTokenStore()
-    pg.rows[CID] = connection_row(b"live", datetime(2999, 1, 1, tzinfo=UTC), ver=4)
-    assert await store.get(CID, include_expired=True) == b"live"
-    assert redis.store[f"connectors:rec:{CID}"][_BLOB_FIELD] == b"live"
-    assert redis.store[f"connectors:rec:{CID}"][_VER_FIELD] == b"4"
-
-
-async def test_live_connections_reads_every_live_row_with_its_slot_once(store_fakes):
-    """The list read: every row whose session has not lapsed, its slot's ``single`` beside its
-    ciphertext, in ``connection_id`` order, in one Postgres read that never touches the cache."""
-    redis, pg, _ = store_fakes
-    beside = ConnectionSlot(connector_id="acme", owner="user:live", visibility="private", single=False)
-    pg.rows[CID2] = connection_row(b"live", None, ver=1, slot=beside)
-    pg.rows[CID] = connection_row(b"held", datetime(2999, 1, 1, tzinfo=UTC), ver=1, slot=_slot("user:held"))
-    pg.rows["33333333-3333-4333-8333-333333333333"] = connection_row(
-        b"dead", datetime(2000, 1, 1, tzinfo=UTC), ver=1, slot=_slot("user:dead")
-    )
-    executed_before = len(pg.executed)
-    assert await RedisPgConnectorTokenStore().live_connections() == [
-        LiveConnection(connection_id=CID, owner="user:held", visibility="private", single=True, blob=b"held"),
-        LiveConnection(connection_id=CID2, owner="user:live", visibility="private", single=False, blob=b"live"),
-    ]
-    assert len(pg.executed) == executed_before + 1
-    assert redis.store == {}
-
-
-async def test_live_connections_empty(store_fakes):
-    assert await RedisPgConnectorTokenStore().live_connections() == []
-
-
-async def test_live_connection_reads_the_row_with_its_slot_once(store_fakes):
-    """The record read: the one row with its slot's ``single``, a lapsed or missing one ``None``."""
-    redis, pg, _ = store_fakes
-    pg.rows[CID] = connection_row(b"held", None, ver=1, slot=_slot("user:held"))
-    pg.rows[CID2] = connection_row(b"dead", datetime(2000, 1, 1, tzinfo=UTC), ver=1, slot=_slot("user:dead"))
-    store = RedisPgConnectorTokenStore()
-    executed_before = len(pg.executed)
-    assert await store.live_connection(CID) == LiveConnection(
-        connection_id=CID, owner="user:held", visibility="private", single=True, blob=b"held"
-    )
-    assert len(pg.executed) == executed_before + 1
-    assert await store.live_connection(CID2) is None
-    assert await store.live_connection("33333333-3333-4333-8333-333333333333") is None
-    assert redis.store == {}
-
-
-async def test_live_connection_refuses_a_malformed_id(store_fakes):
-    with pytest.raises(MalformedConnectionIdError):
-        await RedisPgConnectorTokenStore().live_connection("not-a-uuid")
-
-
-def test_token_store_builds_concrete_store():
-    """The engine's store accessor returns the concrete redis-pg store."""
-    from tai42_skeleton.connectors.store import token_store
-
+def test_the_accessor_builds_the_store() -> None:
     assert isinstance(token_store(), RedisPgConnectorTokenStore)
 
 
-# -- full listing, durable re-read, restore -----------------------------------
+# -- get ---------------------------------------------------------------------
 
 
-def _stored(
-    cid: str,
-    blob: bytes,
-    exp: datetime | None = None,
-    *,
-    slot: ConnectionSlot = SLOT,
-) -> StoredConnection:
-    return StoredConnection(connection_id=cid, slot=slot, encrypted_blob=blob, session_expires_at=exp)
+async def test_every_fact_is_kept_beside_the_blob(store: RedisPgConnectorTokenStore, redis: FlakyRedis) -> None:
+    whole = stored(
+        session_expires_at=_future(),
+        visibility="shared",
+        account_identity="acc-1",
+        details={"email": "alice@acme.test"},
+        settings={"max_items": 5, "group": {"names": ["a", "b"]}},
+        enabled_sub_services=["mail"],
+        granted_scopes=["mail.read"],
+        scopes_wanted=["mail.send"],
+        access_token_expires_at=_future(),
+        grant=ConnectionGrant(issuer="https://id.acme.test", client_id="c-1"),
+        state="error",
+        state_text="the service answered 500",
+        transferred_by="user:bob",
+        transferred_at=_past(),
+    )
+    await store.put(whole)
+    assert await store.get(CID) == whole
+    assert await store.get(CID, durable=True) == whole
 
 
-async def test_list_all_including_expired_returns_every_row_sorted(store_fakes):
-    _redis, pg, _ = store_fakes
-    past = datetime(2000, 1, 1, tzinfo=UTC)
-    pg.rows[CID2] = connection_row(b"live", None, slot=_slot("user:b"))
-    pg.rows[CID] = connection_row(b"lapsed", past, slot=_slot("user:a"))
-    rows = await RedisPgConnectorTokenStore().list_all_including_expired()
-    assert rows == [
-        _stored(CID, b"lapsed", past, slot=_slot("user:a")),
-        _stored(CID2, b"live", None, slot=_slot("user:b")),
+async def test_a_cached_connection_is_served_without_the_database(
+    store: RedisPgConnectorTokenStore, pg: FakePg
+) -> None:
+    await store.put(stored())
+    pg.executed.clear()
+    assert await store.get(CID) == stored()
+    assert pg.executed == []
+
+
+async def test_a_durable_read_never_reads_the_cache(store: RedisPgConnectorTokenStore, pg: FakePg) -> None:
+    await store.put(stored(blob=b"cached"))
+    pg.keep(stored(blob=b"stored"))
+    assert await store.get(CID) == stored(blob=b"cached")
+    assert await store.get(CID, durable=True) == stored(blob=b"stored")
+
+
+async def test_a_miss_reads_the_database_and_fills_the_cache(
+    store: RedisPgConnectorTokenStore, pg: FakePg, redis: FlakyRedis
+) -> None:
+    pg.keep(stored(), version=7)
+    assert await store.get(CID) == stored()
+    assert (await redis.entry(CID))[b"ver"] == b"7"
+
+
+async def test_a_missing_connection_is_none(store: RedisPgConnectorTokenStore) -> None:
+    assert await store.get(CID) is None
+
+
+async def test_an_id_is_read_in_its_canonical_form(store: RedisPgConnectorTokenStore, pg: FakePg) -> None:
+    pg.keep(stored("abcdefab-cdef-4abc-8def-abcdefabcdef"))
+    assert await store.get("ABCDEFAB-CDEF-4ABC-8DEF-ABCDEFABCDEF") is not None
+
+
+@pytest.mark.parametrize("connection_id", ["not-a-uuid", CID.replace("-", ""), f"{{{CID}}}"])
+@pytest.mark.parametrize("read", ["get", "delete"])
+async def test_a_malformed_id_is_refused(store: RedisPgConnectorTokenStore, read: str, connection_id: str) -> None:
+    with pytest.raises(MalformedConnectionIdError):
+        await getattr(store, read)(connection_id)
+
+
+async def test_a_cache_that_does_not_answer_is_read_past(
+    store: RedisPgConnectorTokenStore, pg: FakePg, redis: FlakyRedis, caplog: pytest.LogCaptureFixture
+) -> None:
+    pg.keep(stored())
+    redis.down = {"hmget"}
+    with caplog.at_level(logging.WARNING):
+        assert await store.get(CID) == stored()
+    assert CID in caplog.text
+
+
+async def test_a_lapsed_connection_is_missing_but_to_the_read_that_asks(
+    store: RedisPgConnectorTokenStore, pg: FakePg, redis: FlakyRedis
+) -> None:
+    lapsed = stored(session_expires_at=_past())
+    pg.keep(lapsed)
+    assert await store.get(CID) is None
+    assert await store.get(CID, include_expired=True) == lapsed
+    assert b"blob" not in await redis.entry(CID)
+    assert await store.get(CID) is None
+
+
+# -- put ---------------------------------------------------------------------
+
+
+async def test_create_only_refuses_a_standing_connection(store: RedisPgConnectorTokenStore, pg: FakePg) -> None:
+    await store.put(stored(blob=b"first"), create_only=True)
+    with pytest.raises(ConnectorError, match="already exists"):
+        await store.put(stored(blob=b"second"), create_only=True)
+    assert pg.held(CID).blob == b"first"
+
+
+async def test_create_only_and_expected_blob_exclude_each_other(store: RedisPgConnectorTokenStore) -> None:
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        await store.put(stored(), create_only=True, expected_blob=b"x")
+
+
+async def test_an_upsert_writes_the_connection_whole(store: RedisPgConnectorTokenStore, pg: FakePg) -> None:
+    await store.put(stored())
+    first = pg.version(CID)
+    moved = stored(blob=b"moved", owner="user:bob", state="expired")
+    assert await store.put(moved) is True
+    assert pg.held(CID) == moved
+    assert pg.version(CID) > first
+    assert await store.get(CID) == moved
+
+
+async def test_a_compare_and_set_commits_on_the_blob_it_names(store: RedisPgConnectorTokenStore, pg: FakePg) -> None:
+    await store.put(stored(blob=b"old"))
+    renewed = stored(blob=b"new", granted_scopes=["mail.read"])
+    assert await store.put(renewed, expected_blob=b"old") is True
+    assert pg.held(CID) == renewed
+    assert await store.get(CID) == renewed
+
+
+async def test_a_lost_compare_and_set_writes_nothing(store: RedisPgConnectorTokenStore, pg: FakePg) -> None:
+    pg.keep(stored(blob=b"peer"))
+    assert await store.put(stored(blob=b"mine"), expected_blob=b"old") is False
+    assert await store.put(stored(CID2, b"mine"), expected_blob=b"old") is False
+    assert pg.held(CID).blob == b"peer"
+    assert CID2 not in pg.rows
+
+
+async def test_a_lost_compare_and_set_leaves_the_accounts_lapsed_holder(
+    store: RedisPgConnectorTokenStore, pg: FakePg
+) -> None:
+    pg.keep(
+        stored(single=None, account_identity="acc-1", session_expires_at=_past()),
+        stored(CID2, b"peer", single=None),
+    )
+    claiming = stored(CID2, b"mine", single=None, account_identity="acc-1")
+    assert await store.put(claiming, expected_blob=b"old") is False
+    assert CID in pg.rows
+
+
+async def test_a_held_slot_refuses_every_write_that_claims_it(store: RedisPgConnectorTokenStore, pg: FakePg) -> None:
+    pg.keep(stored(session_expires_at=_past()), stored(CID2, single=False))
+    claims: list[dict[str, Any]] = [{"create_only": True}, {}, {"expected_blob": b"sealed"}]
+    for claim in claims:
+        with pytest.raises(ConnectionSlotTakenError, match="already holds a private connection of 'user:alice'"):
+            await store.put(stored(CID2 if "expected_blob" in claim else CID3), **claim)
+    # Another owner's slot, and a record beside the slot, are free.
+    await store.put(stored(CID3, owner="user:bob"))
+
+
+async def test_a_held_shared_slot_names_no_owner(store: RedisPgConnectorTokenStore, pg: FakePg) -> None:
+    pg.keep(stored(visibility="shared", owner="user:bob"))
+    with pytest.raises(ConnectionSlotTakenError) as caught:
+        await store.put(stored(CID2, visibility="shared"))
+    assert str(caught.value) == "connector 'acme' already holds a shared connection"
+
+
+async def test_an_account_a_live_connection_holds_is_refused(store: RedisPgConnectorTokenStore, pg: FakePg) -> None:
+    pg.keep(stored(single=None, account_identity="acc-1"))
+    with pytest.raises(ConnectionAccountTakenError, match="acc-1 is already connected"):
+        await store.put(stored(CID2, owner="user:bob", single=None, account_identity="acc-1"), create_only=True)
+    assert set(pg.rows) == {CID}
+
+
+@pytest.mark.parametrize(
+    "free",
+    [
+        {"state": "revoked"},
+        {"connector_id": "other"},
+        {"account_identity": "acc-2"},
+        {"account_identity": None},
+        {"single": False},
+    ],
+)
+async def test_an_account_no_connection_of_the_connector_holds_is_free(
+    store: RedisPgConnectorTokenStore, pg: FakePg, free: dict[str, Any]
+) -> None:
+    pg.keep(stored(**{"single": None, "account_identity": "acc-1", **free}))
+    await store.put(stored(CID2, single=None, account_identity="acc-1"), create_only=True)
+    assert set(pg.rows) == {CID, CID2}
+
+
+async def test_the_write_that_claims_an_account_deletes_its_lapsed_holder(
+    store: RedisPgConnectorTokenStore, pg: FakePg, redis: FlakyRedis
+) -> None:
+    pg.keep(stored(single=None, account_identity="acc-1", session_expires_at=_past()), version=5)
+    await store.put(stored(CID2, single=None, account_identity="acc-1"), create_only=True)
+    assert set(pg.rows) == {CID2}
+    assert await redis.entry(CID) == {b"ver": b"5"}
+
+
+async def test_a_revoked_record_claims_no_account(store: RedisPgConnectorTokenStore, pg: FakePg) -> None:
+    pg.keep(stored(single=None, account_identity="acc-1", session_expires_at=_past()))
+    await store.put(stored(CID2, b"", single=None, account_identity="acc-1", state="revoked"))
+    assert set(pg.rows) == {CID, CID2}
+
+
+async def test_another_unique_violation_is_raised_as_it_is(
+    store: RedisPgConnectorTokenStore, pg: FakePg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _Other(UniqueViolation):
+        diag: Any = SimpleNamespace(constraint_name="some_other_index")
+
+    def refuse(new: dict[str, Any]) -> None:
+        raise _Other
+
+    monkeypatch.setattr(pg, "check_indexes", refuse)
+    with pytest.raises(_Other):
+        await store.put(stored())
+    with pytest.raises(_Other):
+        await store.restore([stored()], overwrite=True)
+
+
+# -- the cache beside the writes -----------------------------------------------
+
+
+async def test_a_failed_cache_write_leaves_no_older_entry(store: RedisPgConnectorTokenStore, redis: FlakyRedis) -> None:
+    await store.put(stored(blob=b"old"))
+    redis.down = {"eval"}
+    assert await store.put(stored(blob=b"new"), expected_blob=b"old") is True
+    assert (await store.get(CID)) == stored(blob=b"new")
+
+
+async def test_an_entry_that_could_not_be_dropped_is_logged(
+    store: RedisPgConnectorTokenStore, redis: FlakyRedis, caplog: pytest.LogCaptureFixture
+) -> None:
+    redis.down = {"eval", "delete"}
+    with caplog.at_level(logging.ERROR):
+        await store.put(stored())
+    assert f"the cached entry of connection {CID} could not be dropped" in caplog.text
+
+
+async def test_a_write_after_a_cache_outage_lands_on_the_second_try(
+    store: RedisPgConnectorTokenStore, redis: FlakyRedis
+) -> None:
+    """The outage ate one write's cache entry, so the next writer reads the entry before it."""
+    await store.put(stored(blob=b"old"))
+    redis.down = {"eval", "delete"}
+    await store.put(stored(blob=b"written in the outage"), expected_blob=b"old")
+    redis.down = set()
+
+    read = await store.get(CID)
+    assert read is not None
+    if not await store.put(stored(blob=b"renewed"), expected_blob=read.blob):
+        read = await store.get(CID)
+        assert read is not None
+        assert await store.put(stored(blob=b"renewed"), expected_blob=read.blob) is True
+    assert await store.get(CID) == stored(blob=b"renewed")
+
+
+@pytest.mark.parametrize("session_expires_at", [None, datetime(2999, 1, 1, tzinfo=UTC)])
+async def test_an_entry_an_outage_left_behind_is_soon_gone(
+    store: RedisPgConnectorTokenStore, redis: FlakyRedis, session_expires_at: datetime | None
+) -> None:
+    await store.put(stored(session_expires_at=session_expires_at))
+    assert 0 < await redis.real.ttl(f"connectors:rec:{CID}") <= 60
+
+
+async def test_an_entry_ends_with_its_session(store: RedisPgConnectorTokenStore, redis: FlakyRedis) -> None:
+    await store.put(stored(session_expires_at=datetime.now(UTC) + timedelta(seconds=10)))
+    assert 0 < await redis.real.ttl(f"connectors:rec:{CID}") <= 10
+
+
+# -- delete --------------------------------------------------------------------
+
+
+async def test_a_deleted_connection_is_gone_from_both(
+    store: RedisPgConnectorTokenStore, pg: FakePg, redis: FlakyRedis
+) -> None:
+    await store.put(stored())
+    version = pg.version(CID)
+    await store.delete(CID)
+    assert pg.rows == {}
+    assert await redis.entry(CID) == {b"ver": str(version).encode()}
+    assert await store.get(CID) is None
+
+
+async def test_deleting_a_missing_row_drops_the_entry_left_of_it(
+    store: RedisPgConnectorTokenStore, pg: FakePg, redis: FlakyRedis
+) -> None:
+    await store.put(stored())
+    pg.rows.clear()
+    await store.delete(CID)
+    assert await redis.entry(CID) == {}
+
+
+async def test_a_failed_tombstone_drops_the_entry(store: RedisPgConnectorTokenStore, redis: FlakyRedis) -> None:
+    await store.put(stored())
+    redis.down = {"eval"}
+    await store.delete(CID)
+    assert await redis.entry(CID) == {}
+
+
+async def test_the_lapsed_holder_of_a_slot_is_deleted_and_returned(
+    store: RedisPgConnectorTokenStore, pg: FakePg, redis: FlakyRedis
+) -> None:
+    lapsed = stored(session_expires_at=_past())
+    pg.keep(lapsed, stored(CID2, owner="user:bob", session_expires_at=_past()), version=4)
+    assert await store.delete_lapsed_slot_holder(PRIVATE, claimant=CID3) == lapsed
+    assert set(pg.rows) == {CID2}
+    assert await redis.entry(CID) == {b"ver": b"4"}
+
+
+@pytest.mark.parametrize(
+    ("facts", "claimant"),
+    [
+        ({"session_expires_at": datetime(2999, 1, 1, tzinfo=UTC)}, CID2),
+        ({"session_expires_at": None}, CID2),
+        ({"session_expires_at": datetime(2000, 1, 1, tzinfo=UTC)}, CID),
+        ({"session_expires_at": datetime(2000, 1, 1, tzinfo=UTC), "single": False}, CID2),
+        ({"session_expires_at": datetime(2000, 1, 1, tzinfo=UTC), "visibility": "shared"}, CID2),
+    ],
+    ids=["live", "no end", "the claimant", "beside the slot", "another slot"],
+)
+async def test_nothing_else_is_deleted_for_a_slot(
+    store: RedisPgConnectorTokenStore, pg: FakePg, facts: dict[str, Any], claimant: str
+) -> None:
+    pg.keep(stored(**facts))
+    assert await store.delete_lapsed_slot_holder(PRIVATE, claimant=claimant) is None
+    assert set(pg.rows) == {CID}
+
+
+# -- the reads of many -----------------------------------------------------------
+
+
+async def test_the_live_connections_are_read_at_once_in_order(store: RedisPgConnectorTokenStore, pg: FakePg) -> None:
+    live, other, lapsed = stored(CID2), stored(connector_id="other"), stored(CID3, session_expires_at=_past())
+    pg.keep(live, other, lapsed)
+    assert await store.live_connections() == [other, live]
+    assert await store.live_connections("acme") == [live]
+    assert len(pg.executed) == 2
+
+
+async def test_a_principal_uses_its_own_and_the_shared_connections(
+    store: RedisPgConnectorTokenStore, pg: FakePg
+) -> None:
+    own = stored()
+    shared = stored(CID2, owner="user:bob", visibility="shared")
+    pg.keep(own, shared, stored(CID3, owner="user:carol"))
+    assert await store.usable_connections("acme", "user:alice") == [own, shared]
+    assert await store.usable_connections("acme", "user:dave") == [shared]
+    assert await store.usable_connections("other", "user:alice") == []
+
+
+async def test_the_live_connection_of_an_account(store: RedisPgConnectorTokenStore, pg: FakePg) -> None:
+    holder = stored(single=None, account_identity="acc-1")
+    pg.keep(
+        holder,
+        stored(CID2, single=None, account_identity="acc-2", session_expires_at=_past()),
+        stored(CID3, single=None, account_identity="acc-3", state="revoked"),
+    )
+    assert await store.account_connection("acme", "acc-1") == holder
+    for account in ("acc-2", "acc-3", "acc-4"):
+        assert await store.account_connection("acme", account) is None
+
+
+async def test_a_slots_holder_is_named_lapsed_or_live(store: RedisPgConnectorTokenStore, pg: FakePg) -> None:
+    pg.keep(
+        stored(session_expires_at=_past()),
+        stored(CID2, owner="user:bob", visibility="shared"),
+        stored(CID3, owner="user:carol", single=False),
+    )
+    assert await store.slot_holder(PRIVATE) == SlotHolder(connection_id=CID, lapsed=True)
+    assert await store.slot_holder(SHARED) == SlotHolder(connection_id=CID2, lapsed=False)
+    carols = ConnectionSlot(connector_id="acme", owner="user:carol", visibility="private")
+    assert await store.slot_holder(carols) is None
+
+
+async def test_the_whole_listing_carries_the_lapsed_ones(store: RedisPgConnectorTokenStore, pg: FakePg) -> None:
+    live, lapsed = stored(CID2), stored(CID, session_expires_at=_past(), single=False)
+    pg.keep(live, lapsed)
+    assert await store.list_all_including_expired() == [lapsed, live]
+
+
+# -- the blob alone ------------------------------------------------------------------
+
+
+async def test_the_blob_alone_is_rewritten(store: RedisPgConnectorTokenStore, pg: FakePg) -> None:
+    ends = _future()
+    await store.put(stored(blob=b"old", session_expires_at=ends))
+    read = pg.held(CID)
+    assert await store.rewrite_blob(read, b"new") is True
+    assert pg.held(CID) == stored(blob=b"new", session_expires_at=ends)
+    assert await store.get(CID) == stored(blob=b"new", session_expires_at=ends)
+    assert await store.rewrite_blob(read, b"newer") is False
+    assert await store.rewrite_blob(stored(CID2, b"old"), b"new") is False
+
+
+async def test_a_rewritten_blob_is_served_with_the_sessions_end_as_it_stands(
+    store: RedisPgConnectorTokenStore, pg: FakePg
+) -> None:
+    await store.put(stored(blob=b"old", session_expires_at=_future()))
+    read = pg.held(CID)
+    moved_on = _future() + timedelta(days=30)
+    await store.put(stored(blob=b"old", session_expires_at=moved_on), expected_blob=b"old")
+    assert await store.rewrite_blob(read, b"new") is True
+    assert pg.held(CID) == stored(blob=b"new", session_expires_at=moved_on)
+    assert await store.get(CID) == stored(blob=b"new", session_expires_at=moved_on)
+
+
+# -- the ending ------------------------------------------------------------------------
+
+
+async def test_an_ending_writes_every_connection_of_the_connector_revoked(
+    store: RedisPgConnectorTokenStore, pg: FakePg
+) -> None:
+    held = stored(access_token_expires_at=_future())
+    many = stored(CID2, single=None, state="error", state_text="refused", session_expires_at=_past())
+    pg.keep(
+        held,
+        many,
+        stored(CID3, b"", single=False, state="revoked", vendor_revocation="failed"),
+        stored("44444444-4444-4444-8444-444444444444", connector_id="other"),
+    )
+    assert await store.get(CID) == held
+    before = {cid: dict(row) for cid, row in pg.rows.items()}
+    ends = _future()
+
+    ended = await store.end_connections("acme", state_text="Acme was changed", session_expires_at=ends)
+
+    assert [one.was for one in ended] == [held, many]
+    revoked: dict[str, Any] = {"state": "revoked", "state_text": "Acme was changed"}
+    assert pg.held(CID) == stored(CID, b"", ends, single=False, **revoked)
+    assert pg.held(CID2) == stored(CID2, b"", ends, single=None, **revoked)
+    assert {cid: row for cid, row in pg.rows.items() if cid not in (CID, CID2)} == {
+        cid: row for cid, row in before.items() if cid not in (CID, CID2)
+    }
+    assert await store.get(CID) == pg.held(CID)
+
+
+async def test_an_ending_on_the_acts_connection_leaves_the_cache_to_its_commit(
+    store: RedisPgConnectorTokenStore, pg: FakePg
+) -> None:
+    await store.put(stored())
+    ended = await store.end_connections_on(
+        pg.connection(), "acme", state_text="Acme was changed", session_expires_at=_future()
+    )
+    assert await store.get(CID) == stored()
+    await store.uncache_ended(ended)
+    assert await store.get(CID) == pg.held(CID)
+
+
+# -- restore -----------------------------------------------------------------------------
+
+
+async def test_a_restore_creates_updates_and_skips(store: RedisPgConnectorTokenStore, pg: FakePg) -> None:
+    pg.keep(stored(blob=b"standing"))
+    both = [stored(blob=b"restored"), stored(CID2, b"restored", owner="user:bob")]
+    assert await store.restore(both, overwrite=False) == [
+        RestoreRowResult(CID, "skipped_existing"),
+        RestoreRowResult(CID2, "created"),
     ]
+    assert pg.held(CID).blob == b"standing"
+    assert await store.restore(both, overwrite=True) == [
+        RestoreRowResult(CID, "updated"),
+        RestoreRowResult(CID2, "updated"),
+    ]
+    assert pg.held(CID).blob == b"restored"
 
 
-async def test_reread_reads_durably_without_touching_the_cache(store_fakes):
-    """A re-read returns the durable row (expired included) and never reads or writes Redis."""
-    redis, pg, classes = store_fakes
-    past = datetime(2000, 1, 1, tzinfo=UTC)
-    pg.rows[CID] = connection_row(b"durable", past)
-    redis.store[f"connectors:rec:{CID}"] = {_BLOB_FIELD: b"cached", _VER_FIELD: b"1"}
-    row = await RedisPgConnectorTokenStore().reread(CID)
-    assert row == _stored(CID, b"durable", past)
-    assert classes == [PostgresClient]
-    assert redis.store[f"connectors:rec:{CID}"] == {_BLOB_FIELD: b"cached", _VER_FIELD: b"1"}
+async def test_a_restore_locks_its_connections_before_it_reads_which_exist(
+    store: RedisPgConnectorTokenStore, pg: FakePg
+) -> None:
+    await store.restore([stored(), stored(CID2, owner="user:bob")], overwrite=True)
+    statements = [sql for sql, _ in pg.executed]
+    assert "pg_advisory_xact_lock" in statements[0]
+    assert len(pg.executed[0][1][1]) == 2
+    assert statements[1].startswith("SELECT connection_id FROM")
 
 
-async def test_reread_missing_row_is_none(store_fakes):
-    assert await RedisPgConnectorTokenStore().reread(CID) is None
+async def test_a_restore_moves_the_cache_after_its_commit(
+    store: RedisPgConnectorTokenStore, pg: FakePg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await store.put(stored(blob=b"old"))
+    install = store._cache.install
+    open_transactions: list[int] = []
+
+    async def watched(*args: Any) -> None:
+        open_transactions.append(pg.transactions)
+        await install(*args)
+
+    monkeypatch.setattr(store._cache, "install", watched)
+    await store.restore([stored(blob=b"restored")], overwrite=True)
+    assert open_transactions == [0]
+    assert await store.get(CID) == stored(blob=b"restored")
 
 
-async def test_restore_creates_updates_and_skips_existing(store_fakes):
-    _redis, pg, _ = store_fakes
-    pg.rows[CID] = connection_row(b"old", None, ver=3)
-    store = RedisPgConnectorTokenStore()
-    cid3 = "33333333-3333-4333-8333-333333333333"
+async def test_a_restore_into_a_new_database_is_served_past_the_cache_kept(
+    store: RedisPgConnectorTokenStore, pg: FakePg
+) -> None:
+    await store.put(stored(blob=b"before"))
+    for blob in (b"1", b"2", b"3"):
+        await store.put(stored(blob=blob))
+    pg.rows.clear()
+    await store.restore([stored(blob=b"restored")], overwrite=False)
+    assert await store.get(CID) == stored(blob=b"restored")
+    assert await store.put(stored(blob=b"refreshed"), expected_blob=b"restored") is True
+    assert await store.get(CID) == stored(blob=b"refreshed")
 
-    skipped = await store.restore([_stored(CID, b"new")], overwrite=False)
-    assert skipped == [RestoreRowResult(connection_id=CID, outcome="skipped_existing")]
-    assert pg.rows[CID]["blob"] == b"old"
 
+async def test_a_restore_refuses_a_held_claim_and_restores_the_rest(
+    store: RedisPgConnectorTokenStore, pg: FakePg
+) -> None:
+    pg.keep(
+        stored(visibility="shared", owner="user:bob"),
+        stored("44444444-4444-4444-8444-444444444444", connector_id="many", single=None, account_identity="acc-1"),
+    )
     results = await store.restore(
-        [_stored(CID, b"new"), _stored(cid3, b"third", slot=_slot("user:third"))],
+        [
+            stored(CID2, visibility="shared"),
+            stored("55555555-5555-4555-8555-555555555555", connector_id="many", single=None, account_identity="acc-1"),
+            stored(CID3),
+        ],
         overwrite=True,
     )
     assert results == [
-        RestoreRowResult(connection_id=CID, outcome="updated"),
-        RestoreRowResult(connection_id=cid3, outcome="created"),
+        RestoreRowResult(CID2, "refused", "connector 'acme' already holds a shared connection"),
+        RestoreRowResult("55555555-5555-4555-8555-555555555555", "refused", "acc-1 is already connected"),
+        RestoreRowResult(CID3, "created"),
     ]
-    assert pg.rows[CID]["blob"] == b"new"
-    assert pg.rows[CID]["ver"] == 4
-    assert pg.rows[cid3]["blob"] == b"third"
 
 
-async def test_restore_reports_a_held_slot_per_row_and_restores_the_rest(store_fakes):
-    _redis, pg, _ = store_fakes
-    pg.rows[CID] = connection_row(b"holder", None, slot=SLOT)
-    cid3 = "33333333-3333-4333-8333-333333333333"
-    results = await RedisPgConnectorTokenStore().restore(
-        [_stored(CID2, b"clash", slot=SLOT), _stored(cid3, b"clean", slot=_slot("user:home"))],
-        overwrite=False,
-    )
-    assert results == [
-        RestoreRowResult(connection_id=CID2, outcome="slot_taken"),
-        RestoreRowResult(connection_id=cid3, outcome="created"),
-    ]
-    assert CID2 not in pg.rows
-    assert pg.rows[cid3]["blob"] == b"clean"
+async def test_a_restored_account_takes_its_lapsed_holders_place(
+    store: RedisPgConnectorTokenStore, pg: FakePg, redis: FlakyRedis
+) -> None:
+    pg.keep(stored(single=None, account_identity="acc-1", session_expires_at=_past()), version=3)
+    restored = stored(CID2, single=None, account_identity="acc-1")
+    assert await store.restore([restored], overwrite=False) == [RestoreRowResult(CID2, "created")]
+    assert set(pg.rows) == {CID2}
+    assert await redis.entry(CID) == {b"ver": b"3"}
 
 
-async def test_restore_keys_rows_on_the_canonical_id(store_fakes):
-    """A non-canonical id (upper case) is stored, reported and cached under its canonical form."""
-    redis, pg, _ = store_fakes
-    pg.rows[CID] = connection_row(b"old", None, ver=1)
-    results = await RedisPgConnectorTokenStore().restore([_stored(CID.upper(), b"new")], overwrite=False)
-    assert results == [RestoreRowResult(connection_id=CID, outcome="skipped_existing")]
-    results = await RedisPgConnectorTokenStore().restore([_stored(CID.upper(), b"new")], overwrite=True)
-    assert results == [RestoreRowResult(connection_id=CID, outcome="updated")]
-    assert redis.store[f"connectors:rec:{CID}"][_BLOB_FIELD] == b"new"
+async def test_a_lapsed_restored_row_is_served_by_nothing(
+    store: RedisPgConnectorTokenStore, pg: FakePg, redis: FlakyRedis
+) -> None:
+    await store.put(stored(blob=b"old"))
+    await store.restore([stored(blob=b"lapsed", session_expires_at=_past())], overwrite=True)
+    assert await redis.entry(CID) == {b"ver": str(pg.version(CID)).encode()}
+    assert await store.get(CID) is None
 
 
-async def test_restore_writes_back_the_cache_at_the_new_version(store_fakes):
-    """A warm entry at the old version is replaced by the restored blob at the restored row's version."""
-    redis, pg, _ = store_fakes
-    pg.rows[CID] = connection_row(b"old", None, ver=1)
-    redis.store[f"connectors:rec:{CID}"] = {_BLOB_FIELD: b"old", _VER_FIELD: b"1"}
-    await RedisPgConnectorTokenStore().restore([_stored(CID, b"restored")], overwrite=True)
-    assert redis.store[f"connectors:rec:{CID}"] == {_BLOB_FIELD: b"restored", _VER_FIELD: b"2"}
+async def test_a_restore_that_cannot_move_the_cache_raises_with_its_rows_kept(
+    store: RedisPgConnectorTokenStore, pg: FakePg, redis: FlakyRedis
+) -> None:
+    redis.down = {"eval"}
+    with pytest.raises(ConnectionError):
+        await store.restore([stored()], overwrite=True)
+    assert pg.held(CID) == stored()
 
 
-async def test_restore_skip_leaves_the_warm_cache_untouched(store_fakes):
-    redis, pg, _ = store_fakes
-    pg.rows[CID] = connection_row(b"old", None, ver=1)
-    redis.store[f"connectors:rec:{CID}"] = {_BLOB_FIELD: b"old", _VER_FIELD: b"1"}
-    await RedisPgConnectorTokenStore().restore([_stored(CID, b"restored")], overwrite=False)
-    assert redis.store[f"connectors:rec:{CID}"] == {_BLOB_FIELD: b"old", _VER_FIELD: b"1"}
-    assert redis.deleted == []
-
-
-async def test_restore_tombstones_an_expired_row_at_the_new_version(store_fakes):
-    """An expired restored row leaves a version-only tombstone at its new version, never a blob."""
-    redis, pg, _ = store_fakes
-    pg.rows[CID] = connection_row(b"old", None, ver=1)
-    redis.store[f"connectors:rec:{CID}"] = {_BLOB_FIELD: b"old", _VER_FIELD: b"1"}
-    past = datetime(2000, 1, 1, tzinfo=UTC)
-    await RedisPgConnectorTokenStore().restore([_stored(CID, b"lapsed", past)], overwrite=True)
-    assert redis.store[f"connectors:rec:{CID}"] == {_VER_FIELD: b"2"}
-    assert pg.rows[CID]["blob"] == b"lapsed"
-
-
-async def test_restore_cache_write_back_failure_raises_after_the_commit(monkeypatch):
-    redis = FakeRedis(fail={"eval"})
-    pg = FakePg()
-
-    _route_clients(monkeypatch, redis, pg)
-    with pytest.raises(RuntimeError, match="redis down"):
-        await RedisPgConnectorTokenStore().restore([_stored(CID, b"restored")], overwrite=True)
-    assert pg.rows[CID]["blob"] == b"restored"
-
-
-async def test_restore_expired_row_tombstone_failure_raises(monkeypatch):
-    redis = FakeRedis(fail={"eval"})
-    pg = FakePg()
-
-    _route_clients(monkeypatch, redis, pg)
-    past = datetime(2000, 1, 1, tzinfo=UTC)
-    with pytest.raises(RuntimeError, match="redis down"):
-        await RedisPgConnectorTokenStore().restore([_stored(CID, b"lapsed", past)], overwrite=True)
-
-
-async def test_restore_reraises_a_non_slot_unique_violation(monkeypatch, store_fakes):
-
-    class _PkViolation(UniqueViolation):
-        diag: Any = SimpleNamespace(constraint_name="connector_connections_pkey")
-
-    original = FakeCursor.execute
-
-    async def failing_execute(self, sql, params=()):
-        if sql.lstrip().startswith("INSERT"):
-            raise _PkViolation()
-        return await original(self, sql, params)
-
-    monkeypatch.setattr(FakeCursor, "execute", failing_execute)
-    with pytest.raises(UniqueViolation):
-        await RedisPgConnectorTokenStore().restore([_stored(CID, b"x")], overwrite=True)
-
-
-async def test_usable_connections_reads_the_principals_own_and_the_shared_live_rows_once(store_fakes):
-    redis, pg, _ = store_fakes
-    shared = ConnectionSlot(connector_id="acme", owner="user:bob", visibility="shared", single=True)
-    pg.rows[CID] = connection_row(b"a", None, slot=SLOT)
-    pg.rows[CID2] = connection_row(b"b", None, slot=shared)
-    pg.rows["33333333-3333-4333-8333-333333333333"] = connection_row(
-        b"c", datetime(2000, 1, 1, tzinfo=UTC), slot=_slot("user:c")
-    )
-    pg.rows["44444444-4444-4444-8444-444444444444"] = connection_row(
-        b"d", None, slot=ConnectionSlot(connector_id="beta", owner="user:alice", visibility="private", single=False)
-    )
-    pg.rows["55555555-5555-4555-8555-555555555555"] = connection_row(b"e", None, slot=_slot("user:bob"))
-    executed_before = len(pg.executed)
-    assert await RedisPgConnectorTokenStore().usable_connections("acme", "user:alice") == [
-        LiveConnection(connection_id=CID, owner="user:alice", visibility="private", single=True, blob=b"a"),
-        LiveConnection(connection_id=CID2, owner="user:bob", visibility="shared", single=True, blob=b"b"),
-    ]
-    assert len(pg.executed) == executed_before + 1
-    assert redis.store == {}
+async def test_a_version_is_read_off_the_clock(store: RedisPgConnectorTokenStore, pg: FakePg) -> None:
+    started = int(time.time() * 1_000_000)
+    await store.put(stored())
+    assert pg.version(CID) >= started

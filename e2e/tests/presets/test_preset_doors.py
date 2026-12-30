@@ -1,15 +1,13 @@
 """The presets polish doors over the REAL versioning store: the referees
-preflight, the dry-run validate door (create + version modes), and the
-version-tags annotation door.
+preflight, the dry-run validate doors (a create's and a new version's), and
+the version-tags annotation door.
 
 Runs against the agents stack: it carries the probe tools, a plain tool (``e2e_echo``)
 and ``e2e_bind_refusal_probe``, whose input names a composed call, so a preset over it can
 compose another preset — the reference a referee lookup and a rename preflight are about.
 
-Inducing a live quarantine (to drive ``conflicted_reason`` non-null) needs a base
-tool to vanish across a reload — manifest surgery the harness cannot do cleanly —
-so these tests assert the healthy, non-conflicted shape instead: ``conflicted:
-false`` / ``conflicted_reason: null`` on the create + list surfaces."""
+The stack is shared, so no test here conflicts a preset: the create and list rows are
+asserted in their healthy shape, with no conflict, no reason and no name lost."""
 
 from __future__ import annotations
 
@@ -39,10 +37,12 @@ async def test_create_reports_healthy_conflicted_shape(agents_stack: TaiStack, u
     created = await _create_echo_preset(agents_stack, name, uniq("payload"))
     assert created["conflicted"] is False
     assert created["conflicted_reason"] is None
+    assert created["displaced_from"] is None
 
     row = next(p for p in await agents_stack.api().get("/api/presets") if p["name"] == name)
     assert row["conflicted"] is False
     assert row["conflicted_reason"] is None
+    assert row["displaced_from"] is None
 
 
 @pytest.mark.needs("kind:versioning", "probe-tools")
@@ -138,11 +138,11 @@ async def test_validate_version_mode(agents_stack: TaiStack, uniq: Callable[[str
     name = uniq("preset")
     await _create_echo_preset(agents_stack, name, uniq("payload"))
 
-    # An existing preset name resolves the validate door to VERSION mode.
-    valid = await api.post("/api/presets/validate", json={"name": name, "fixed_kwargs": {"payload": uniq("v2")}})
+    path = f"/api/presets/{name}/versions/validate"
+    valid = await api.post(path, json={"fixed_kwargs": {"payload": uniq("v2")}})
     assert valid == {"valid": True, "error": None}
 
-    invalid = await api.post("/api/presets/validate", json={"name": name, "extensions": [["ghost_ext"]]})
+    invalid = await api.post(path, json={"extensions": [["ghost_ext"]]})
     assert invalid["valid"] is False
     assert invalid["error"]
 

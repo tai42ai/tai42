@@ -20,6 +20,7 @@ from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.access_control import api_key_lifecycle, management
+from tai42_skeleton.access_control.policy_store import AcPolicyStore
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.operations import _authority as authority
 from tai42_skeleton.operations import api_keys as ops
@@ -28,6 +29,8 @@ from tai42_skeleton.operations.errors import BadRequestError, ForbiddenError, No
 from tai42_skeleton.operations.projection import _make_tool
 
 from .._fakes.access_control_gate import set_access_control
+from .._fakes.memory_versioned_store import MemoryVersionedStore
+from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
 
 
 def _caller(*, caller_id="c", scopes=None, is_admin=False, owner_claim=None) -> authority.Caller:
@@ -181,6 +184,73 @@ async def test_rollback_policy_restore_value_error_maps_to_bad_request(monkeypat
     monkeypatch.setattr(management, "restore_policy_body", _boom)
     with pytest.raises(BadRequestError, match="restore rejected"):
         await ops.rollback_policy("k1", 1)
+
+
+# -- what a write of the route table answers ---------------------------------
+
+
+@pytest.fixture
+def routed(monkeypatch) -> tuple[FakeAccessControlPg, MemoryVersionedStore]:
+    """The policy store over a fake Postgres, and the policies' version history."""
+    pg, history = FakeAccessControlPg(), MemoryVersionedStore()
+    install_access_control_stores(monkeypatch, pg, FakeRedis())
+    monkeypatch.setattr(ops, "ac_policy_store", lambda: AcPolicyStore(history))
+    return pg, history
+
+
+def _recorded_scopes(history: MemoryVersionedStore) -> dict[str, list[list[str]]]:
+    """The scopes of every recorded version, by the principal it is of."""
+    return {
+        name: [body["scopes"] for body, _tags in document["versions"].values()]
+        for (_kind, name), document in history.docs.items()
+    }
+
+
+async def test_a_scope_s_delete_answers_the_count_of_the_keys_rewritten(routed):
+    pg, history = routed
+    pg.add_route("/a", "scope-a")
+    pg.add_route("/b", "scope-a")
+    pg.add_policy("k1", scopes=["scope-a", "keep"])
+    assert await ops.delete_scope("scope-a") == {"scope_id": "scope-a", "rewritten_keys": 1}
+    assert _recorded_scopes(history) == {"k1": [["keep"]]}
+
+
+@pytest.mark.parametrize(
+    ("write", "answered"),
+    [
+        (lambda: ops.add_scope_url("scope-b", "/a", None), {"scope_id": "scope-b", "url": "/a"}),
+        (lambda: ops.remove_scope_url("/a"), {"url": "/a"}),
+        (lambda: ops.pin_public_route("/a", None), {"url": "/a"}),
+    ],
+    ids=["map", "remove", "pin"],
+)
+async def test_a_route_write_answers_the_scope_it_emptied_and_records_each_policy_it_rewrote(routed, write, answered):
+    pg, history = routed
+    pg.add_route("/a", "scope-a")
+    pg.add_policy("k1", scopes=["scope-a", "keep"])
+    pg.add_policy("k2", scopes=["scope-a"])
+    pg.add_policy("k3", scopes=["keep"])
+    assert await write() == {**answered, "emptied_scope": "scope-a", "rewritten_keys": 2}
+    assert _recorded_scopes(history) == {"k1": [["keep"]], "k2": [[]]}
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        lambda: ops.add_scope_url("scope-b", "/a", None),
+        lambda: ops.remove_scope_url("/a"),
+        lambda: ops.pin_public_route("/a", None),
+    ],
+    ids=["map", "remove", "pin"],
+)
+async def test_a_route_write_that_leaves_the_scope_an_address_answers_none_emptied(routed, write):
+    pg, history = routed
+    pg.add_route("/a", "scope-a")
+    pg.add_route("/b", "scope-a")
+    pg.add_policy("k1", scopes=["scope-a"])
+    answer = await write()
+    assert (answer["emptied_scope"], answer["rewritten_keys"]) == (None, 0)
+    assert history.docs == {}
 
 
 # -- modify_api_key_scopes ---------------------------------------------------

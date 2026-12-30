@@ -21,7 +21,7 @@ from tai42_skeleton.access_control.backend import (
 from tai42_skeleton.access_control.challenge import McpChallengeMiddleware
 from tai42_skeleton.access_control.decision import AccessDecisionMiddleware
 from tai42_skeleton.access_control.middleware import PolicyVersionScopeMiddleware, ResourceGuardMiddleware
-from tai42_skeleton.access_control.path_canon import MalformedPathError, request_canonical_path
+from tai42_skeleton.access_control.path_canon import MalformedPathError, request_routed_path
 from tai42_skeleton.access_control.principal_lifecycle import SkeletonAccountsAdminServices
 from tai42_skeleton.access_control.role_gate import refusal_route
 from tai42_skeleton.access_control.settings import AccessControlSettings
@@ -70,7 +70,7 @@ def handle_auth_error(conn: HTTPConnection, exc: Exception) -> JSONResponse:
     # middleware.
     if audit_log_settings().enable and conn.scope.get("type") == "http":
         try:
-            refusal_path = request_canonical_path(conn.scope)
+            refusal_path = request_routed_path(conn.scope)
         except MalformedPathError:
             refusal_path = conn.url.path
         emit_audit_line(

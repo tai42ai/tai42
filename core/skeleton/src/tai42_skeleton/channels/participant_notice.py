@@ -17,8 +17,13 @@ from tai42_skeleton.conversations.settings import conversations_settings
 __all__ = ["send_participant_notice"]
 
 
-async def send_participant_notice(channel: Channel, channel_id: str, notification: ChannelNotification) -> None:
-    """Send ``notification`` as a recorded ``notice`` send, raising what the send or its record raised."""
+async def send_participant_notice(
+    channel: Channel, channel_id: str, notification: ChannelNotification, *, route_name: str | None = None
+) -> None:
+    """Send ``notification`` as a recorded ``notice`` send, raising what the send or its record raised.
+
+    ``route_name`` names the route the notice is sent on, ``None`` for a notice on no route.
+    """
 
     async def send() -> SendOutcome:
         # Tier 1 send-outcome span, gated: in the inbound-webhook context there is no ambient
@@ -30,9 +35,10 @@ async def send_participant_notice(channel: Channel, channel_id: str, notificatio
     await recorded_send(
         channel=channel_id,
         channel_obj=channel,
-        address=channel.resolve_address(notification.recipient, notification.sender_identity),
+        address=await channel.resolve_address(notification.recipient, notification.sender_identity),
         parts=[notification_part(notification)],
         sent_by="notice",
         send=send,
         bound=conversations_settings().delivery_send_timeout_seconds,
+        route_name=route_name,
     )

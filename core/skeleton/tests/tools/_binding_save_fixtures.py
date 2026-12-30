@@ -23,6 +23,7 @@ from tai42_skeleton.app.facets.states import StatesFacet
 from tai42_skeleton.operations import record_reach
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.template.stored_uses import TextHolder
 from tai42_skeleton.tools import programs_attach_guard
 from tai42_skeleton.tools.programs_attach_guard import BindingHolder
 
@@ -42,6 +43,9 @@ class _InlineResourceManager:
     async def render_templated_text(self, text: TemplatedText, locales: tuple[str, ...] = ()) -> str:
         assert text.content is not None
         return text.content
+
+    async def render_held_text(self, text: TemplatedText, holder: TextHolder) -> str:
+        return await self.render_templated_text(text)
 
 
 class InlineStorage:
@@ -73,6 +77,11 @@ def binding(*, state: str = STATE.name, custom: str | None = None, templates: li
     elif custom == "named":
         attach["input_injections"] = [{"template_jq": "rows", "into": "x"}]
     return StateBinding.model_validate({"states": [attach]})
+
+
+def owned_by(owner: str) -> dict[str, Any]:
+    """The archived ownership of a private schedule of ``owner``'s."""
+    return {"owner": owner, "visibility": "private", "enabled": True, "shared_with": None}
 
 
 class Stored:

@@ -11,6 +11,7 @@ each with one argument list on every backend; a ``worker_name`` the backend cann
 from typing import Any
 
 from tai42_contract.backend import ScheduledTask
+from tai42_contract.interactions import ParkSignal
 
 from tai42_kit.backend.job_context import assert_not_in_job
 from tai42_kit.backend.tool_surface import NOT_READY, UnsupportedBackendTool, backend_tool
@@ -127,7 +128,8 @@ def register_inspection_tools(inspection: BackendInspection, module: str) -> Non
 
         With a ``timeout``, wait up to that many seconds for the task to finish; with none, read
         its state at once. A task still unfinished replies ``Task <id> is not ready (status:
-        <status>)``; a failed task raises its failure.
+        <status>)``; a failed task raises its failure. A task that stopped to ask replies its open
+        questions as a plain record: reading it parks nothing.
 
         A job does not wait for another job's result: given a ``timeout`` inside a job, it raises
         ``RuntimeError`` (a job chains the next one with ``callback_kwargs``).
@@ -137,7 +139,7 @@ def register_inspection_tools(inspection: BackendInspection, module: str) -> Non
         ready, state, value = await inspection.task_result(task_id, timeout)
         if not ready:
             return NOT_READY.format(task_id=task_id, status=state)
-        return value
+        return value.model_dump(mode="json") if isinstance(value, ParkSignal) else value
 
     @tool
     async def backend_cancel_task(task_id: str, terminate: bool = False) -> str:

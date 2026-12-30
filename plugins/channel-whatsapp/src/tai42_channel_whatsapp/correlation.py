@@ -62,6 +62,7 @@ from tai42_kit.conversations.pending_reply import (
 )
 from tai42_kit.conversations.reply_window import advance_reply_window, read_reply_window
 
+from tai42_channel_whatsapp.connection import SendingNumber, connection_settings
 from tai42_channel_whatsapp.redis_connection import whatsapp_redis
 from tai42_channel_whatsapp.settings import whatsapp_settings
 
@@ -321,19 +322,19 @@ def settle_delivery(claim: DeliveryClaim) -> AbstractAsyncContextManager[None]:
     return settle_inbound_delivery(whatsapp_redis, claim, window_seconds=whatsapp_settings().dedupe_ttl)
 
 
-async def mark_known_contact(phone_number_id: str, wa_id: str) -> None:
-    """Record that this pair sent an inbound message, with a rolling window TTL.
+async def mark_known_contact(number: SendingNumber, wa_id: str) -> None:
+    """Record that ``wa_id`` sent ``number`` a message, with a rolling window TTL.
 
-    The TTL is ``CHANNEL_WHATSAPP_TEMPLATE_CONTACT_WINDOW_DAYS`` days and is
-    refreshed on every inbound (a rolling "seen within N days"). A window of 0
-    disables tracking (allowlist-only template sends) — nothing is written.
+    The TTL is the number's ``template_contact_window_days`` and is refreshed on every
+    inbound (a rolling "seen within N days"). A window of 0 disables tracking
+    (allowlist-only template sends) — nothing is written.
     """
-    window_days = whatsapp_settings().template_contact_window_days
+    window_days = connection_settings(number).template_contact_window_days
     if window_days <= 0:
         return
     ttl = window_days * 86_400
     async with whatsapp_redis() as redis:
-        await redis.set(_contact_key(phone_number_id, wa_id), "1", ex=ttl)
+        await redis.set(_contact_key(number.phone_number_id, wa_id), "1", ex=ttl)
 
 
 async def mark_reply_window(phone_number_id: str, wa_id: str, opened_at: datetime) -> None:

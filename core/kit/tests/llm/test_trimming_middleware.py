@@ -23,16 +23,19 @@ from pydantic import ValidationError
 from tai42_kit.llm.middleware import context_overflow as co
 from tai42_kit.llm.middleware import trimming as tr
 from tai42_kit.llm.middleware.trimming import TrimmingBudgetTooSmallError, TrimmingMiddleware
-from tai42_kit.llm.settings import TrimmingMiddlewareSettings
-from tai42_kit.settings import reset_all_settings
+from tai42_kit.llm.settings import ContextOverflowEffective, TrimmingMiddlewareSettings
 
 # before_model ignores the runtime (noqa ARG002); a default-constructed Runtime
 # satisfies the parameter type without needing a live graph execution context.
 _RUNTIME: Runtime[None] = Runtime()
 
 
+def _trimming(system_prompt: SystemMessage | None = None, **settings: Any) -> TrimmingMiddleware:
+    return TrimmingMiddleware(system_prompt=system_prompt, settings=TrimmingMiddlewareSettings(**settings))
+
+
 def test_before_model_backfills_missing_ids_and_partial_trims():
-    mw = TrimmingMiddleware(max_tokens=40)
+    mw = _trimming(max_tokens=40)
     msgs: list[AnyMessage] = [
         HumanMessage("a " * 40, id=None),
         AIMessage("b " * 40, id=None),
@@ -52,14 +55,14 @@ def test_before_model_backfills_missing_ids_and_partial_trims():
 
 
 def test_before_model_no_change_returns_none():
-    mw = TrimmingMiddleware(max_tokens=100_000)
+    mw = _trimming(max_tokens=100_000)
     msgs: list[AnyMessage] = [HumanMessage("hi", id="1")]
     # History already fits -> trimming is a no-op, signalled by None.
     assert mw.before_model({"messages": msgs}, _RUNTIME) is None
 
 
 def test_under_budget_input_is_untouched_without_warning(caplog):
-    mw = TrimmingMiddleware(max_tokens=100_000)
+    mw = _trimming(max_tokens=100_000)
     msgs: list[AnyMessage] = [
         SystemMessage("you are a helper", id="s"),
         HumanMessage("hi", id="1"),
@@ -70,7 +73,7 @@ def test_under_budget_input_is_untouched_without_warning(caplog):
 
 
 def test_partial_trim_keeps_newest_human_and_warns(caplog):
-    mw = TrimmingMiddleware(max_tokens=30)
+    mw = _trimming(max_tokens=30)
     msgs: list[AnyMessage] = [
         HumanMessage("a " * 40, id="1"),
         AIMessage("b " * 40, id="2"),
@@ -89,11 +92,11 @@ def test_partial_trim_keeps_newest_human_and_warns(caplog):
     warning = caplog.records[0].getMessage()
     assert "1 of 3 message" in warning
     assert "30-token budget" in warning
-    assert "TRIMMING_MIDDLEWARE_MAX_TOKENS" in warning
+    assert "(TRIMMING_MIDDLEWARE_MAX_TOKENS, or the model call's own)" in warning
 
 
 def test_overflow_dropping_newest_human_raises_named_error():
-    mw = TrimmingMiddleware(max_tokens=10)
+    mw = _trimming(max_tokens=10)
     human_text = "UNIQUEHUMANTOKEN " * 20
     msgs: list[AnyMessage] = [
         SystemMessage("s " * 50, id="s"),
@@ -104,7 +107,7 @@ def test_overflow_dropping_newest_human_raises_named_error():
     message = str(excinfo.value)
     # Budget + env key present for an operator; the message text never leaks.
     assert "10" in message
-    assert "TRIMMING_MIDDLEWARE_MAX_TOKENS" in message
+    assert "(TRIMMING_MIDDLEWARE_MAX_TOKENS, or the model call's own)" in message
     assert "UNIQUEHUMANTOKEN" not in message
 
 
@@ -124,9 +127,9 @@ def test_system_prompt_tokens_count_against_the_budget():
     system_prompt = SystemMessage("s " * 20)
 
     # The same budget without a system prompt keeps the whole history.
-    assert TrimmingMiddleware(max_tokens=budget).before_model({"messages": msgs}, _RUNTIME) is None
+    assert _trimming(max_tokens=budget).before_model({"messages": msgs}, _RUNTIME) is None
 
-    mw = TrimmingMiddleware(system_prompt=system_prompt, max_tokens=budget)
+    mw = _trimming(system_prompt=system_prompt, max_tokens=budget)
     update = mw.before_model({"messages": msgs}, _RUNTIME)
     assert update is not None
     kept = update["messages"][1:]
@@ -149,7 +152,7 @@ def test_include_system_false_leaves_the_budget_to_history_alone():
         HumanMessage("c", id="3"),
     ]
     budget = count_tokens_approximately(msgs)
-    mw = TrimmingMiddleware(system_prompt=SystemMessage("s " * 20), max_tokens=budget, include_system=False)
+    mw = _trimming(system_prompt=SystemMessage("s " * 20), max_tokens=budget, include_system=False)
     assert mw.before_model({"messages": msgs}, _RUNTIME) is None
 
 
@@ -161,20 +164,20 @@ def test_overflow_with_system_prompt_names_it_in_the_error():
 
     system_prompt = SystemMessage("s " * 50)
     human = HumanMessage("UNIQUEHUMANTOKEN " * 20, id="h")
-    mw = TrimmingMiddleware(system_prompt=system_prompt, max_tokens=10)
+    mw = _trimming(system_prompt=system_prompt, max_tokens=10)
     with pytest.raises(TrimmingBudgetTooSmallError) as excinfo:
         mw.before_model({"messages": [human]}, _RUNTIME)
     message = str(excinfo.value)
     required = count_tokens_approximately([system_prompt, human])
     assert f"{required} tokens needed" in message
-    assert "TRIMMING_MIDDLEWARE_MAX_TOKENS" in message
+    assert "(TRIMMING_MIDDLEWARE_MAX_TOKENS, or the model call's own)" in message
     assert "UNIQUEHUMANTOKEN" not in message
 
 
 def test_full_wipe_with_human_present_raises(monkeypatch):
     # The wipe-everything case is subsumed by the invariant raise: an empty
     # output while a human message was present is an unservable overflow.
-    mw = TrimmingMiddleware(max_tokens=10)
+    mw = _trimming(max_tokens=10)
     monkeypatch.setattr(tr, "trim_messages", lambda messages, **kw: [])
     msgs: list[AnyMessage] = [HumanMessage("x", id="1")]
     with pytest.raises(TrimmingBudgetTooSmallError):
@@ -184,7 +187,7 @@ def test_full_wipe_with_human_present_raises(monkeypatch):
 def test_history_without_human_message_does_not_raise(caplog):
     # System-only / ai-only histories have no newest human to protect; the
     # invariant must not fire spuriously.
-    mw = TrimmingMiddleware(max_tokens=100_000)
+    mw = _trimming(max_tokens=100_000)
     system_only: list[AnyMessage] = [SystemMessage("you are a helper", id="s")]
     ai_only: list[AnyMessage] = [AIMessage("prior answer", id="a")]
     with caplog.at_level(logging.WARNING, logger="tai42_kit.llm.middleware.trimming"):
@@ -194,24 +197,22 @@ def test_history_without_human_message_does_not_raise(caplog):
 
 
 async def test_abefore_model_reuses_sync_path():
-    mw = TrimmingMiddleware(max_tokens=100_000)
+    mw = _trimming(max_tokens=100_000)
     msgs: list[AnyMessage] = [HumanMessage("hi", id="1")]
     assert await mw.abefore_model({"messages": msgs}) is None
 
 
 async def test_build_middleware_rejects_unknown_method():
     with pytest.raises(ValueError, match="Unsupported context-overflow method"):
-        await co._build_middleware("bogus")
+        await co._build_middleware("bogus", ContextOverflowEffective.installation())
 
 
-def test_the_first_strategy_counts_the_system_prompt_and_trims(monkeypatch):
-    monkeypatch.setenv("TRIMMING_MIDDLEWARE_STRATEGY", "first")
-    reset_all_settings()
+def test_the_first_strategy_counts_the_system_prompt_and_trims():
     msgs: list[AnyMessage] = [HumanMessage("a", id="1"), AIMessage("b " * 40, id="2"), HumanMessage("c", id="3")]
     budget = tr.count_tokens_approximately(msgs)
 
-    assert TrimmingMiddleware(max_tokens=budget).before_model({"messages": msgs}, _RUNTIME) is None
-    prompted = TrimmingMiddleware(system_prompt=SystemMessage("s"), max_tokens=budget)
+    assert _trimming(strategy="first", max_tokens=budget).before_model({"messages": msgs}, _RUNTIME) is None
+    prompted = _trimming(system_prompt=SystemMessage("s"), strategy="first", max_tokens=budget)
     update = prompted.before_model({"messages": msgs}, _RUNTIME)
 
     assert update is not None
@@ -224,7 +225,7 @@ def _tool_turn(name: str, result: str) -> list[AnyMessage]:
 
 
 def _kept_by_first(messages: list[AnyMessage], budget: int, **options: Any) -> list[str | None]:
-    middleware = TrimmingMiddleware(strategy="first", max_tokens=budget, **options)
+    middleware = _trimming(strategy="first", max_tokens=budget, **options)
     update = middleware.before_model({"messages": messages}, _RUNTIME)
     return [m.id for m in (messages if update is None else update["messages"][1:])]
 
@@ -255,7 +256,7 @@ def test_the_first_strategy_cuts_the_last_message_of_a_turn_over_the_budget_wher
     turn: list[AnyMessage] = [HumanMessage(long, id="now")]
     if end == "a tool's result":
         turn = [HumanMessage("now", id="now"), *_tool_turn("found", long)]
-    middleware = TrimmingMiddleware(strategy="first", max_tokens=100, allow_partial=True)
+    middleware = _trimming(strategy="first", max_tokens=100, allow_partial=True)
 
     update = middleware.before_model({"messages": [HumanMessage("a", id="1"), *turn]}, _RUNTIME)
 
@@ -269,7 +270,7 @@ def test_the_first_strategy_cuts_the_last_message_of_a_turn_over_the_budget_wher
 def test_the_first_strategy_raises_where_a_cut_would_lose_a_message_of_the_turn():
     long = "\n".join(["word"] * 200)
     turn: list[AnyMessage] = [HumanMessage("now", id="now"), *_tool_turn("one", long), *_tool_turn("two", "r")]
-    middleware = TrimmingMiddleware(strategy="first", max_tokens=100, allow_partial=True)
+    middleware = _trimming(strategy="first", max_tokens=100, allow_partial=True)
 
     with pytest.raises(TrimmingBudgetTooSmallError, match="and the messages after it"):
         middleware.before_model({"messages": turn}, _RUNTIME)
@@ -279,7 +280,7 @@ def test_the_first_strategy_raises_where_a_cut_would_lose_a_message_of_the_turn(
 def test_a_turn_over_the_budget_raises_with_the_tokens_the_whole_turn_needs(strategy: str):
     turn: list[AnyMessage] = [HumanMessage("now", id="now"), *_tool_turn("found", "r " * 40)]
     needed = tr.count_tokens_approximately(turn)
-    middleware = TrimmingMiddleware(strategy=strategy, max_tokens=needed - 1)
+    middleware = _trimming(strategy=strategy, max_tokens=needed - 1)
 
     with pytest.raises(
         TrimmingBudgetTooSmallError,
@@ -305,7 +306,7 @@ _IMAGE = {"type": "image", "url": "https://example.com/a.png"}
     ids=["blank first line", "blank last line", "blank first block", "empty last block", "image first", "image last"],
 )
 def test_a_cut_that_would_leave_none_of_the_persons_text_raises(strategy: str, content: Any):
-    middleware = TrimmingMiddleware(strategy=strategy, max_tokens=150, allow_partial=True)
+    middleware = _trimming(strategy=strategy, max_tokens=150, allow_partial=True)
 
     with pytest.raises(TrimmingBudgetTooSmallError, match="the newest human message"):
         middleware.before_model({"messages": [HumanMessage(content, id="now")]}, _RUNTIME)
@@ -313,7 +314,7 @@ def test_a_cut_that_would_leave_none_of_the_persons_text_raises(strategy: str, c
 
 def test_a_cut_that_would_leave_none_of_a_tool_results_text_raises():
     turn: list[AnyMessage] = [HumanMessage("now", id="now"), *_tool_turn("found", f"\n{_LONG_LINE}")]
-    middleware = TrimmingMiddleware(strategy="first", max_tokens=150, allow_partial=True)
+    middleware = _trimming(strategy="first", max_tokens=150, allow_partial=True)
 
     with pytest.raises(TrimmingBudgetTooSmallError, match="and the messages after it"):
         middleware.before_model({"messages": turn}, _RUNTIME)
@@ -331,7 +332,7 @@ def test_a_cut_that_would_leave_none_of_a_tool_results_text_raises():
 def test_an_earlier_message_a_cut_would_empty_is_dropped(
     strategy: str, earlier: list[AnyMessage], options: dict[str, Any], kept: list[str]
 ):
-    middleware = TrimmingMiddleware(strategy=strategy, max_tokens=100, allow_partial=True, **options)
+    middleware = _trimming(strategy=strategy, max_tokens=100, allow_partial=True, **options)
 
     update = middleware.before_model({"messages": [*earlier, HumanMessage("c", id="now")]}, _RUNTIME)
 
@@ -341,7 +342,7 @@ def test_an_earlier_message_a_cut_would_empty_is_dropped(
 
 def test_the_last_strategy_cuts_the_persons_message_where_it_may():
     long = "\n".join(["word"] * 200)
-    middleware = TrimmingMiddleware(strategy="last", max_tokens=100, allow_partial=True)
+    middleware = _trimming(strategy="last", max_tokens=100, allow_partial=True)
 
     update = middleware.before_model({"messages": [HumanMessage(long, id="now")]}, _RUNTIME)
 
@@ -362,7 +363,7 @@ def test_the_last_strategy_keeps_no_tool_result_without_its_call(dropped: int):
         AIMessage("b", id="2"),
         HumanMessage("c", id="now"),
     ]
-    middleware = TrimmingMiddleware(max_tokens=tr.count_tokens_approximately(msgs[dropped:]))
+    middleware = _trimming(max_tokens=tr.count_tokens_approximately(msgs[dropped:]))
 
     update = middleware.before_model({"messages": msgs}, _RUNTIME)
 
@@ -395,7 +396,7 @@ def test_a_file_counts_at_a_fixed_cost_and_not_by_its_encoded_text(file: dict[st
     said: list[AnyMessage] = [HumanMessage("hello", id="1"), AIMessage("hi", id="2")]
     asked = HumanMessage([{"type": "text", "text": "Sum up."}, file], id="now")
 
-    assert TrimmingMiddleware().before_model({"messages": [*said, asked]}, _RUNTIME) is None
+    assert _trimming().before_model({"messages": [*said, asked]}, _RUNTIME) is None
 
 
 @pytest.mark.parametrize("strategy", ["first", "last"])
@@ -404,7 +405,7 @@ def test_an_end_constraint_never_cuts_the_current_turns_own_tool_results(strateg
     turn: list[AnyMessage] = [HumanMessage("now", id="now"), *_tool_turn("found", "r " * 20)]
     msgs: list[AnyMessage] = [HumanMessage("a " * 40, id="1"), AIMessage("b", id="2"), *turn]
     budget = tr.count_tokens_approximately(turn if over_budget else msgs)
-    middleware = TrimmingMiddleware(strategy=strategy, max_tokens=budget, end_on="human")
+    middleware = _trimming(strategy=strategy, max_tokens=budget, end_on="human")
 
     update = middleware.before_model({"messages": msgs}, _RUNTIME)
 
@@ -418,7 +419,7 @@ def test_an_end_constraint_never_cuts_the_current_turns_own_tool_results(strateg
 def test_an_end_constraint_ends_a_history_whose_turn_has_no_tool_result():
     msgs: list[AnyMessage] = [HumanMessage("a", id="1"), AIMessage("b", id="2")]
 
-    update = TrimmingMiddleware(end_on="human").before_model({"messages": msgs}, _RUNTIME)
+    update = _trimming(end_on="human").before_model({"messages": msgs}, _RUNTIME)
 
     assert update is not None
     assert [m.id for m in update["messages"][1:]] == ["1"]

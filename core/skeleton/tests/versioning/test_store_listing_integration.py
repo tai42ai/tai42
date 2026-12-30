@@ -10,6 +10,7 @@ import uuid
 from collections.abc import AsyncIterator
 
 import pytest
+from tai42_contract.versioning import ActiveVersion
 from tai42_kit.clients import client_ctx
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
@@ -55,7 +56,25 @@ async def test_each_active_document_reads_its_active_version_and_body(real_store
     store, kind = real_store
     try:
         await _seed(store, kind)
-        assert await store.list_active_version_and_body(kind) == {"a": (1, {"gen": 1}), "b": (2, {"gen": 2})}
+        ids = {record.name: record.id for record in await store.list(kind)}
+        listed = await store.list_active_version_and_body(kind)
+        assert listed == {
+            "a": ActiveVersion(record_id=ids["a"], version=1, body={"gen": 1}),
+            "b": ActiveVersion(record_id=ids["b"], version=2, body={"gen": 2}),
+        }
+        assert await store.get_active_version_and_body(kind, "b") == listed["b"]
+    finally:
+        await execute_store_sql("DELETE FROM versioned_documents WHERE kind = %s", (f"{kind}_other",))
+
+
+async def test_the_documents_named_read_as_the_active_ones_of_their_kind(real_store) -> None:
+    store, kind = real_store
+    try:
+        await _seed(store, kind)
+        assert [record.name for record in await store.list(kind)] == ["a", "b"]
+        named = await store.list_named(kind, ["b", "gone", "absent"])
+        assert [(record.kind, record.name, record.active_version) for record in named] == [(kind, "b", 2)]
+        assert await store.list_named(kind, []) == []
     finally:
         await execute_store_sql("DELETE FROM versioned_documents WHERE kind = %s", (f"{kind}_other",))
 

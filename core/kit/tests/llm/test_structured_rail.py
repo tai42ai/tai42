@@ -17,6 +17,7 @@ from langchain_core.tools import tool
 from langgraph.constants import TAG_NOSTREAM
 from pydantic import BaseModel
 
+from tai42_kit.llm.settings import llm_loop_settings
 from tai42_kit.llm.structured import StructuredOutputPlan
 from tai42_kit.llm.structured_rail import (
     NativeStructuredOutputStrategy,
@@ -63,8 +64,10 @@ def _run(
     return asyncio.run(agent.ainvoke({"messages": [{"role": "user", "content": "q"}]}))
 
 
-def _rail(model: ScriptedChatModel, response_format: Any, provider: str = "openai") -> StructuredOutputRailMiddleware:
-    return structured_output_rail(model, provider, response_format, binds_tools=False)
+def _rail(
+    model: ScriptedChatModel, response_format: Any, provider: str = "openai", *, retries: int = 3
+) -> StructuredOutputRailMiddleware:
+    return structured_output_rail(model, provider, response_format, binds_tools=False, retries=retries)
 
 
 def _is_feedback(message: BaseMessage) -> bool:
@@ -364,13 +367,12 @@ def test_a_native_answer_calling_a_tool_is_no_null_answer() -> None:
 # --- the bound -----------------------------------------------------------------------------------
 
 
-def test_the_re_prompts_are_the_setting_and_a_spent_rail_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("LLM_LOOP_STRUCTURED_OUTPUT_RETRIES", "2")
+def test_a_rail_that_spent_its_re_prompts_raises_from_the_last_failure() -> None:
     bad = [answer(tool_calls=[_call("Answer", {"value": "x"}, f"c{n}")]) for n in range(3)]
     model = _model(_TOOL_TIER, *bad)
 
     with pytest.raises(StructuredOutputRetriesSpentError) as raised:
-        _run(model, _rail(model, _SCHEMA))
+        _run(model, _rail(model, _SCHEMA, retries=2))
 
     assert str(raised.value) == "the model produced no output matching response_format after 3 attempts"
     assert raised.value.attempts == 3
@@ -378,11 +380,15 @@ def test_the_re_prompts_are_the_setting_and_a_spent_rail_raises(monkeypatch: pyt
     assert len(model.sent) == 3
 
 
-def test_the_default_allows_three_re_prompts() -> None:
-    model = _model(_TOOL_TIER, *[answer("no") for _ in range(4)])
+@pytest.mark.parametrize("retries", [0, 5])
+def test_the_re_prompts_are_those_handed_in_whatever_the_installation_allows(retries: int) -> None:
+    assert llm_loop_settings().structured_output_retries not in (0, 5)
+    model = _model(_TOOL_TIER, *[answer("no") for _ in range(retries + 1)])
 
-    with pytest.raises(StructuredOutputRetriesSpentError, match="after 4 attempts"):
-        _run(model, _rail(model, _SCHEMA))
+    with pytest.raises(StructuredOutputRetriesSpentError) as raised:
+        _run(model, _rail(model, _SCHEMA, retries=retries))
+
+    assert raised.value.attempts == retries + 1
 
 
 def test_the_re_prompts_are_counted_over_the_whole_run() -> None:

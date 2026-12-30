@@ -1,7 +1,7 @@
 """The ``tai jq-library`` remote command group, exercised against a fake
-``/api/jq-library/files`` server: ``put --dir`` sends every ``*.jq`` file under the tree
-keyed by its path relative to the tree, prints the server's answer, and a refused set
-surfaces as a non-zero exit carrying the server message.
+``/api/jq-library/files`` server: ``list`` and ``get`` read the files in reach, ``put --dir``
+sends every ``*.jq`` file under the tree keyed by its path relative to the tree and prints the
+server's answer, and a refused set surfaces as a non-zero exit carrying the server message.
 """
 
 from __future__ import annotations
@@ -15,6 +15,74 @@ import httpx
 import pytest
 
 from .remote_harness import data_response, error_response, run_cli, visible
+
+_OWN = {
+    "owner": "usr-1",
+    "owner_display_name": "Alice",
+    "enabled": True,
+    "transferred_by": None,
+    "transferred_at": None,
+    "key": "util/strings.jq",
+    "text": "def shout: ascii_upcase;\n",
+    "source": "def shout: {{ 'ascii_upcase' }};\r\n# \u00e9\x1b[31m",
+}
+_SHARED = {
+    "owner": "usr-2",
+    "owner_display_name": "Bob",
+    "enabled": False,
+    "transferred_by": None,
+    "transferred_at": None,
+    "key": "helpers.jq",
+    "text": "def one: 1;",
+    "source": None,
+}
+
+
+def _serve_files(request: httpx.Request) -> httpx.Response:
+    assert request.method == "GET"
+    assert request.url.path == "/api/jq-library/files"
+    return data_response([_SHARED, _OWN])
+
+
+def test_list_prints_one_row_per_file_with_its_key_and_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = run_cli(monkeypatch, _serve_files, ["jq-library", "list"])
+    assert result.exit_code == 0, result.output
+    header, _separator, *printed = result.output.splitlines()
+    assert header.split() == ["key", "owner", "owner_display_name", "enabled"]
+    assert [row.split() for row in printed] == [
+        ["helpers.jq", "usr-2", "Bob", "false"],
+        ["util/strings.jq", "usr-1", "Alice", "true"],
+    ]
+
+
+def test_list_json_is_the_raw_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = run_cli(monkeypatch, _serve_files, ["jq-library", "list"], json_output=True)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == [_SHARED, _OWN]
+
+
+def test_get_prints_the_callers_own_file_exactly_as_typed(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = run_cli(monkeypatch, _serve_files, ["jq-library", "get", "util/strings.jq"])
+    assert result.exit_code == 0, result.output
+    assert result.stdout_bytes == str(_OWN["source"]).encode()
+
+
+def test_get_prints_the_copy_of_anothers_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = run_cli(monkeypatch, _serve_files, ["jq-library", "get", "helpers.jq"])
+    assert result.exit_code == 0, result.output
+    assert result.stdout_bytes == b"def one: 1;"
+
+
+def test_get_json_is_the_files_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = run_cli(monkeypatch, _serve_files, ["jq-library", "get", "helpers.jq"], json_output=True)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == _SHARED
+
+
+def test_get_refuses_a_key_no_file_in_reach_has(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = run_cli(monkeypatch, _serve_files, ["jq-library", "get", "absent.jq"])
+    assert result.exit_code == 2, result.output
+    assert "unknown jq library file: 'absent.jq'" in visible(result.output)
 
 
 def _tree(root: Path, files: dict[str, str]) -> Path:

@@ -23,7 +23,8 @@ class PersonAddress(BaseModel):
     target (ordered, deduped): one address can legally reach one target through several
     routes (N api routes; a channel identity re-routed under a new route name), and the
     aggregated person-thread read enumerates the person's routes straight off these rows, so
-    a scalar here would silently drop legs. ``address`` is the canonical form the bridge
+    a scalar here would silently drop legs. A read door serves the routes its reader reads.
+    ``address`` is the canonical form the bridge
     already keys threads by. Frozen.
     """
 

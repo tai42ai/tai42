@@ -25,7 +25,7 @@ from tai42_contract.interactions import (
     reset_resume_continuation_tool,
     set_resume_continuation_tool,
 )
-from tai42_contract.states import StateAttach, StateBinding, StateUpdate
+from tai42_contract.states import StateAttach, StateBinding, StateSubject, StateUpdate
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import RunDelivery, run_delivery, tool_call_frame
 
@@ -37,7 +37,10 @@ from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions.ask.park import resolve_async_continuation
 from tai42_skeleton.interactions.run_completion import run_completion_id
 from tai42_skeleton.tools.door_run import door_run
+from tai42_skeleton.tools.state_binding import run_attaches
 
+from .._fakes.jq_owner_views import serve_owner_views
+from .._fakes.settled_attaches import settled
 from .._interactions_store import configure_interactions_store
 from ..tools._fake_states_facet import fake_app
 from ._continuation_support import bind_identity_without_authentication, make_wired, seed_due
@@ -49,15 +52,17 @@ HELD, HOLDER = "held", "holder"
 facet = InteractionsFacet(SimpleNamespace())  # type: ignore[arg-type]
 
 
+_SUBJECT = StateSubject(target_kind="agent", target_name="assistant", kind="thread", key="t")
+
+
 def _closes(run: str) -> StateBinding:
     """A binding that closes ``run`` with the end it reads, and refuses one that is closed."""
     program = f'if $record.{run} then error("closed already") else [{{op: "set", path: ["{run}"], value: .}}] end'
-    subject = '{target_kind: "agent", target_name: "assistant", kind: "thread", key: "t"}'
     return StateBinding(
         states=[
             StateAttach(
                 state="status",
-                subject_expr=TemplatedText(content=subject),
+                subject_expr=TemplatedText(content=_SUBJECT.model_dump_json()),
                 updates=[StateUpdate(jq=TemplatedText(content=program))],
             )
         ]
@@ -116,7 +121,7 @@ class _Runs:
     async def started(self, run: str, binding: StateBinding | None, body: Callable[[], Awaitable[Any]]) -> Any:
         """Start ``run`` at a door of its own holding ``binding``; its ``body`` parks."""
         with tool_call_frame(), run_delivery(RunDelivery(run, DeliveryAddress(tool="deliver_tool", context=None))):
-            async with door_run(self.app, binding, {}, run, run_delivery_id=run) as door:
+            async with door_run(self.app, run_attaches(binding, owner="alice"), {}, run, run_delivery_id=run) as door:
                 result = await body()
                 door.observe_park()
         return result
@@ -310,9 +315,26 @@ async def test_a_call_of_a_held_run_driven_with_no_record_bound_is_recorded_as_t
     assert {record.run_delivery_id for record, _question in calls} == {HELD}
     assert calls[0][1].run_delivery_id == HOLDER
     assert [question.deferred_binding for _record, question in calls] == [
-        DeferredBinding(binding=_closes(HELD), run_input={}, door_id=HELD, run_delivery_id=HELD)
+        DeferredBinding(attaches=settled(_closes(HELD), _SUBJECT), run_input={}, door_id=HELD, run_delivery_id=HELD)
     ] * len(calls)
     assert runs.writes == [(f"door:{HELD}", "held's end")]
+
+
+async def test_a_waiting_run_s_updates_compose_in_the_view_of_the_owner_it_started_under(runs: _Runs) -> None:
+    serve_owner_views(alice='def whose: "alice";')
+    program = '[{op: "set", path: ["whose"], value: whose}]'
+    [attach] = _closes(HELD).states
+    names_its_owner = StateBinding(
+        states=[attach.model_copy(update={"updates": [StateUpdate(jq=TemplatedText(content=program))]})]
+    )
+    _record, question = await runs.started(HELD, names_its_owner, runs.ask)
+
+    async def _ends() -> str:
+        return "the end"
+
+    await runs.answered(question, _ends)
+
+    assert runs.writes == [(f"door:{HELD}", "alice")]
 
 
 async def test_the_updates_read_the_input_as_it_stood_at_the_ask(runs: _Runs) -> None:
@@ -324,7 +346,9 @@ async def test_the_updates_read_the_input_as_it_stood_at_the_ask(runs: _Runs) ->
     )
     run_input: dict[str, Any] = {"x": 1, "connection": "c-1"}
     with tool_call_frame(), run_delivery(RunDelivery(HELD, None)):
-        async with door_run(runs.app, reads, run_input, HELD, run_delivery_id=HELD) as door:
+        async with door_run(
+            runs.app, run_attaches(reads, owner="alice"), run_input, HELD, run_delivery_id=HELD
+        ) as door:
             del run_input["connection"]
             _record, question = await runs.ask()
             run_input["x"] = 2
@@ -344,7 +368,9 @@ async def test_the_input_an_ask_captured_is_its_own_before_the_question_is_store
     driver = set_resume_continuation_tool("resume_tool")
     try:
         with tool_call_frame(), run_delivery(RunDelivery(HELD, None)):
-            async with door_run(runs.app, _closes(HELD), run_input, HELD, run_delivery_id=HELD) as door:
+            async with door_run(
+                runs.app, run_attaches(_closes(HELD), owner="alice"), run_input, HELD, run_delivery_id=HELD
+            ) as door:
                 captured = resolve_async_continuation().deferred_binding
                 run_input["x"] = 2
                 door.observe_park()
@@ -359,7 +385,9 @@ async def test_the_input_an_ask_captured_is_its_own_before_the_question_is_store
 async def test_an_ask_under_an_input_json_cannot_hold_is_refused(runs: _Runs) -> None:
     run_input: dict[str, Any] = {}
     with tool_call_frame(), run_delivery(RunDelivery(HELD, None)):
-        async with door_run(runs.app, _closes(HELD), run_input, HELD, run_delivery_id=HELD) as door:
+        async with door_run(
+            runs.app, run_attaches(_closes(HELD), owner="alice"), run_input, HELD, run_delivery_id=HELD
+        ) as door:
             run_input["at"] = datetime.now(UTC)
             with pytest.raises(TypeError, match="datetime is not JSON serializable"):
                 await runs.ask()
@@ -369,7 +397,9 @@ async def test_an_ask_under_an_input_json_cannot_hold_is_refused(runs: _Runs) ->
 async def test_a_door_with_no_run_applies_its_updates_live_and_an_ask_below_it_is_a_run_of_its_own(runs: _Runs) -> None:
     """A door that continues an empty call chain starts no run; a dispatch below it starts one."""
     with tool_call_frame(name="reacts", continues_chain=()):
-        async with door_run(runs.app, _closes(HOLDER), {}, HOLDER, run_delivery_id=None) as door:
+        async with door_run(
+            runs.app, run_attaches(_closes(HOLDER), owner="alice"), {}, HOLDER, run_delivery_id=None
+        ) as door:
             with tool_call_frame(name="asks"):
                 _record, question = await runs.ask()
             door.observe("reacted")

@@ -1,16 +1,18 @@
-"""The inbound webhook handler — signature validation, dedupe, correlation, forward policy."""
+"""The message and status doors — the account and its signature, dedupe, correlation, the answer ladder."""
 
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import quote
 
 import pytest
+from starlette.requests import Request
 from starlette.responses import Response
+from starlette.routing import Match, Route
 from tai42_contract.channels import AnswerForwardError, InboundAnswerOutcome
 from tai42_contract.conversations import (
     DeliveryReceipt,
@@ -24,14 +26,21 @@ from tai42_contract.interactions import (
     MediaTypeNotAllowedError,
 )
 from tai42_kit.clients.testing import queued_response
+from tai42_kit.interactions import MediaIngestOwn
 from tai42_kit.net import MediaFetchError, UrlGuardError
 
 import tai42_channel_twilio.inbound
 from tai42_channel_twilio.correlation import reserve_pending
 
 from .conftest import (
+    DEFAULT_ACCOUNT_SID,
+    DEFAULT_AUTH_TOKEN,
+    DEFAULT_CONNECTION_ID,
+    DEFAULT_NUMBER,
+    MOUNT_BASE,
     FakeHttpx,
     FakeRedis,
+    StubConnectors,
     build_request,
     compute_signature,
     make_delivery,
@@ -45,6 +54,7 @@ pytestmark = pytest.mark.usefixtures("twilio_env")
 # this at the default). The registered route is the relative ``/inbound`` beneath it.
 _PATH = "/api/channels/twilio/inbound"
 _TWILIO = "+15550000001"
+_SECOND = "+15550000009"
 _HUMAN = "+15550000002"
 _CALLBACK = "https://app.example/api/interactions/callback/ticket-1"
 _SEEN_KEY = "channel:twilio:seen:SM777"
@@ -201,23 +211,73 @@ async def test_wrong_digest_length_rejected(handler, fake_redis: FakeRedis, fake
     await _assert_rejected(handler, request, fake_redis, fake_httpx)
 
 
-async def test_empty_auth_token_fails_closed_with_config_error(
-    handler, fake_redis: FakeRedis, fake_httpx: FakeHttpx, monkeypatch: pytest.MonkeyPatch
+async def test_each_number_is_verified_with_its_own_token(
+    handler, channels, connectors: StubConnectors, fake_redis: FakeRedis
 ):
-    from tai42_kit.settings import reset_all_settings
+    connectors.connect("second", _SECOND, account_sid="ACsecond", auth_token="second-token")
+    channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
 
-    await _seed_pending()
-    monkeypatch.setenv("CHANNEL_TWILIO_AUTH_TOKEN", "")
-    reset_all_settings()
+    first = await handler(signed_request(_pairs()))
+    second = await handler(signed_request(_pairs(MessageSid="SM778", To=_SECOND), token="second-token"))
 
-    # Operator misconfiguration is a logged, constant 500 — never a 401 that
-    # reads like an ordinary bad signature, never any processing.
-    result = await handler(signed_request(_pairs()))
+    assert [first.status_code, second.status_code] == [204, 204]
+    assert [call.correlation_key for call in channels.inbound_calls] == [f"{_TWILIO}:{_HUMAN}", f"{_SECOND}:{_HUMAN}"]
+    # One read of the connection per message.
+    assert connectors.reads == [("resolve_by_account", _TWILIO), ("resolve_by_account", _SECOND)]
 
-    assert result.status_code == 500
-    assert json.loads(result.body) == {"error": "channel misconfigured"}
-    assert not fake_httpx.calls
-    assert await _pending_intact(fake_redis)
+
+@pytest.mark.parametrize(("number", "token"), [(_TWILIO, "second-token"), (_SECOND, DEFAULT_AUTH_TOKEN)])
+async def test_a_number_is_not_verified_with_another_numbers_token(
+    handler, channels, connectors: StubConnectors, fake_redis: FakeRedis, number: str, token: str
+):
+    connectors.connect("second", _SECOND, account_sid="ACsecond", auth_token="second-token")
+
+    result = await handler(signed_request(_pairs(To=number), token=token))
+
+    assert result.status_code == 401
+    assert channels.inbound_calls == []
+    assert fake_redis.store == {}
+
+
+async def test_a_message_to_a_refused_connection_is_401_and_claims_nothing(
+    handler, channels, connectors: StubConnectors, fake_redis: FakeRedis, caplog: pytest.LogCaptureFixture
+):
+    connectors.refuse(DEFAULT_CONNECTION_ID, "The connection is in error.")
+
+    with caplog.at_level("WARNING"):
+        result = await handler(signed_request(_pairs()))
+
+    assert result.status_code == 401
+    assert channels.inbound_calls == []
+    assert fake_redis.store == {}
+    assert any("The connection is in error." in record.getMessage() for record in caplog.records)
+
+
+async def test_a_message_to_a_number_with_no_connection_is_401_and_claims_nothing(
+    handler, channels, connectors: StubConnectors, fake_redis: FakeRedis, caplog: pytest.LogCaptureFixture
+):
+    connectors.remove(DEFAULT_CONNECTION_ID)
+
+    with caplog.at_level("WARNING"):
+        result = await handler(signed_request(_pairs()))
+
+    assert result.status_code == 401
+    assert channels.inbound_calls == []
+    assert fake_redis.store == {}
+    assert any("rejected Twilio inbound" in record.getMessage() for record in caplog.records)
+
+
+async def test_a_message_naming_no_receiving_number_is_401_with_no_connection_read(
+    handler, channels, connectors: StubConnectors, fake_redis: FakeRedis
+):
+    pairs = [pair for pair in _pairs() if pair[0] != "To"]
+
+    result = await handler(signed_request(pairs))
+
+    assert result.status_code == 401
+    assert connectors.reads == []
+    assert channels.inbound_calls == []
+    assert fake_redis.store == {}
 
 
 async def test_tampered_body_rejected(handler, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
@@ -487,9 +547,6 @@ async def test_uncorrelated_routed_inbound_calls_accept_with_verbatim_args(
 # The vendor MediaUrls Twilio delivers on the webhook (each 307s to a foreign CDN).
 _MEDIA0 = "https://media.example/ME0"
 _MEDIA1 = "https://media.example/ME1"
-# The Basic-auth credential pair the twilio_env fixture configures.
-_ACCOUNT = "ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-_TOKEN = "testtoken"
 
 
 async def _aiter_bytes(chunks: tuple[bytes, ...]) -> AsyncIterator[bytes]:
@@ -574,7 +631,50 @@ async def test_media_fetch_passes_basic_auth_and_follows_redirects(
 
     await handler(signed_request(_media_pairs(MediaUrl0=_MEDIA0, MediaContentType0="image/jpeg")))
 
-    assert calls == [{"url": _MEDIA0, "headers": None, "auth": (_ACCOUNT, _TOKEN), "follow_redirects": True}]
+    assert calls == [
+        {"url": _MEDIA0, "headers": None, "auth": (DEFAULT_ACCOUNT_SID, DEFAULT_AUTH_TOKEN), "follow_redirects": True}
+    ]
+
+
+async def test_media_is_fetched_with_the_receiving_numbers_pair_on_the_messages_one_connection_read(
+    handler,
+    stub_media,
+    connectors: StubConnectors,
+    fake_redis: FakeRedis,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    connectors.connect("second", _SECOND, account_sid="ACsecond", auth_token="second-token")
+    calls: list[dict[str, Any]] = []
+    _patch_stream(monkeypatch, calls, [_FakeStream(), _FakeStream()])
+    stub_media.ingest_results.extend([_ingested(), _ingested()])
+    pairs = _media_pairs(
+        num=2,
+        To=_SECOND,
+        MediaUrl0=_MEDIA0,
+        MediaContentType0="image/jpeg",
+        MediaUrl1=_MEDIA1,
+        MediaContentType1="image/jpeg",
+    )
+
+    result = await handler(signed_request(pairs, token="second-token"))
+
+    assert result.status_code == 204
+    assert [call["auth"] for call in calls] == [("ACsecond", "second-token")] * 2
+    assert connectors.reads == [("resolve_by_account", _SECOND)]
+
+
+@pytest.mark.parametrize("settings", [{}, {"media": {"max_image_bytes": 5}}])
+async def test_mms_media_is_ingested_under_what_its_connection_sets_for_itself(
+    handler, stub_app, stub_media, connectors, fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch, settings
+):
+    connectors.connect(DEFAULT_CONNECTION_ID, DEFAULT_NUMBER, settings=settings)
+    stub_media.ingest_results.append(_ingested())
+    _patch_stream(monkeypatch, [], [_FakeStream(content_type="image/jpeg", content_length=2048)])
+
+    await handler(signed_request(_media_pairs(MediaUrl0=_MEDIA0, MediaContentType0="image/jpeg")))
+
+    (ingest,) = stub_media.ingest_calls
+    assert ingest["own"] == MediaIngestOwn.model_validate(settings.get("media", {}))
 
 
 async def test_mms_single_image_fetches_ingests_and_bridges_served_turn(
@@ -1077,12 +1177,12 @@ async def test_bridge_overflow_propagates_and_does_not_dedupe(
 
 
 async def test_ladder_forward_error_raises_and_does_not_dedupe(handler, channels, fake_redis: FakeRedis):
-    # A door 5xx / 401 / transport fault surfaces as AnswerForwardError from the ladder
+    # A question's submit check that failed surfaces as AnswerForwardError from the ladder
     # (which keeps the correlation for the retry); the plugin lets it propagate and does
     # NOT mark the sid seen, so Twilio's redelivery re-runs the ladder.
-    channels.inbound_error = AnswerForwardError("interactions callback rejected the answer: HTTP 500: oops")
+    channels.inbound_error = AnswerForwardError("the question's submit check failed: oops")
 
-    with pytest.raises(AnswerForwardError, match="HTTP 500"):
+    with pytest.raises(AnswerForwardError, match="submit check failed"):
         await handler(signed_request(_pairs()))
 
     assert _SEEN_KEY not in fake_redis.store  # NOT marked seen — the retry must not dedupe away
@@ -1124,17 +1224,86 @@ async def test_ladder_retry_kept_outcome_acks_and_marks_seen(handler, channels, 
 
 # --- Signed delivery-status route ---------------------------------------------
 
-_STATUS_PATH = "/api/channels/twilio/status"
-_STATUS_ROUTE = "/status"
+_STATUS_ROUTE = "/status/{identity}"
+
+
+def _status_path(number: str) -> str:
+    return f"{MOUNT_BASE}/status/{quote(number, safe='')}"
+
+
+_STATUS_PATH = _status_path(_TWILIO)
 
 
 @pytest.fixture
 def status_handler(stub_app) -> Callable[..., Awaitable[Response]]:
-    return post_route_handler(stub_app, _STATUS_ROUTE)
+    """The status door, its path parameters read from the request's path as the router reads them."""
+    handler = post_route_handler(stub_app, _STATUS_ROUTE)
+    route = Route(MOUNT_BASE + _STATUS_ROUTE, handler, methods=["POST"])
+
+    async def call(request: Request) -> Response:
+        match, child_scope = route.matches(request.scope)
+        assert match is Match.FULL
+        request.scope.update(child_scope)
+        return await handler(request)
+
+    return call
 
 
 def _status_pairs(status: str, sid: str = "SM777") -> list[tuple[str, str]]:
     return [("MessageSid", sid), ("MessageStatus", status)]
+
+
+@pytest.mark.parametrize("number", ["whatsapp:+15550000009", _SECOND])
+async def test_a_status_signed_over_the_encoded_path_records_its_receipt(
+    status_handler, stub_app, connectors: StubConnectors, number: str
+):
+    # Twilio signs the address the send named, its number percent-encoded, and the body names no number.
+    connectors.connect("second", number, account_sid="ACsecond", auth_token="second-token")
+    path = _status_path(number)
+    assert "%2B" in path
+
+    result = await status_handler(signed_request(_status_pairs("delivered"), path=path, token="second-token"))
+
+    assert result.status_code == 204
+    assert connectors.reads == [("resolve_by_account", number)]
+    assert stub_app.conversations.status_calls == [
+        {"channel": "twilio", "provider_message_id": "SM777", "status": DeliveryReceipt.DELIVERED, "errors": None}
+    ]
+
+
+async def test_a_status_is_verified_with_the_token_of_the_number_in_its_path(
+    status_handler, stub_app, connectors: StubConnectors
+):
+    connectors.connect("second", _SECOND, account_sid="ACsecond", auth_token="second-token")
+    pairs = [*_status_pairs("failed"), ("From", _TWILIO)]
+
+    result = await status_handler(signed_request(pairs, path=_status_path(_SECOND), token=DEFAULT_AUTH_TOKEN))
+
+    assert result.status_code == 401
+    assert connectors.reads == [("resolve_by_account", _SECOND)]
+    assert stub_app.conversations.status_calls == []
+
+
+async def test_a_status_for_a_refused_connection_is_401_and_records_nothing(
+    status_handler, stub_app, connectors: StubConnectors
+):
+    connectors.refuse(DEFAULT_CONNECTION_ID, "The connection is in error.")
+
+    result = await status_handler(signed_request(_status_pairs("delivered"), path=_STATUS_PATH))
+
+    assert result.status_code == 401
+    assert stub_app.conversations.status_calls == []
+
+
+async def test_a_status_for_a_number_with_no_connection_is_401_and_records_nothing(
+    status_handler, stub_app, connectors: StubConnectors
+):
+    connectors.remove(DEFAULT_CONNECTION_ID)
+
+    result = await status_handler(signed_request(_status_pairs("delivered"), path=_STATUS_PATH))
+
+    assert result.status_code == 401
+    assert stub_app.conversations.status_calls == []
 
 
 @pytest.mark.parametrize("status", ["failed", "undelivered"])
@@ -1308,6 +1477,12 @@ def _wa_pairs(**overrides: str) -> list[tuple[str, str]]:
     return _pairs(To=_WA_TWILIO, From=_WA_HUMAN, OriginalRepliedMessageSid=_QUOTED, **overrides)
 
 
+@pytest.fixture
+def whatsapp_sender(connectors: StubConnectors) -> None:
+    connectors.connect("whatsapp", _WA_TWILIO)
+
+
+@pytest.mark.usefixtures("whatsapp_sender")
 @pytest.mark.parametrize("outcome", [InboundAnswerOutcome.FORWARDED, InboundAnswerOutcome.BRIDGED])
 async def test_a_whatsapp_reply_answering_an_ask_hands_the_ladder_bridge_the_quoted_sid(
     handler, channels, fake_redis: FakeRedis, outcome
@@ -1322,6 +1497,7 @@ async def test_a_whatsapp_reply_answering_an_ask_hands_the_ladder_bridge_the_quo
     assert call.bridge.reply_to_medium_message_id == _QUOTED
 
 
+@pytest.mark.usefixtures("whatsapp_sender")
 async def test_a_whatsapp_reply_with_no_pending_ask_hands_accept_the_quoted_sid(
     handler, stub_app, fake_redis: FakeRedis
 ):
@@ -1347,6 +1523,7 @@ async def test_a_message_replying_to_nothing_quotes_nothing(handler, stub_app, c
     assert accept["reply_to_medium_message_id"] is None
 
 
+@pytest.mark.usefixtures("whatsapp_sender")
 async def test_every_media_item_of_a_whatsapp_reply_hands_accept_the_quoted_sid(
     handler, stub_app, stub_media, fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
 ):
@@ -1368,6 +1545,7 @@ async def test_every_media_item_of_a_whatsapp_reply_hands_accept_the_quoted_sid(
     ]
 
 
+@pytest.mark.usefixtures("whatsapp_sender")
 async def test_the_caption_of_a_refused_media_item_of_a_whatsapp_reply_hands_accept_the_quoted_sid(
     handler, stub_app, stub_media, fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
 ):

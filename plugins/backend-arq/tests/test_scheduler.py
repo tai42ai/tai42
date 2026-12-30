@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -13,12 +13,14 @@ import meteorjson
 import pytest
 from arq.constants import job_key_prefix
 from arq.jobs import JobStatus
-from tai42_contract.backend import IntervalCadence, ScheduleRecord
+from tai42_contract.backend import IntervalCadence, ScheduleRecord, ScheduleRowError
+from tai42_kit.backend.testing import fire_store_on
+from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, SCHEDULE_TARGET_KIND_ARG
 
-from tai42_backend_arq import schedule_store, scheduler
+from tai42_backend_arq import schedule_store, scheduler, tasks
 from tai42_backend_arq.records import ScheduleStoreFormatError
 from tai42_backend_arq.schedule_store import ArqScheduleStore
-from tai42_backend_arq.settings import TaskFailedError
+from tai42_backend_arq.settings import TaskFailedError, arq_settings
 
 from .conftest import (
     SCHEDULE_OWNERSHIP,
@@ -597,7 +599,9 @@ async def test_task_scheduler_moves_on_when_arq_does_not_confirm_its_run(fake_re
     monkeypatch.setattr(scheduler, "job_handle", handle_of(_job_type()))
     key = _seed(fake_redis, "s1")
 
-    with pytest.raises(RuntimeError, match="arq did not confirm that its run pending-1-run was queued"):
+    with pytest.raises(
+        RuntimeError, match=r"arq did not confirm that the run of schedule .* \(job pending-1-run\) was queued"
+    ):
         await _driver(_EnqueueRecordingRedis(fake_redis, confirms=False))
 
     assert fake_redis._store[key][b"job_id"] != b"pending-1"
@@ -1006,6 +1010,82 @@ async def test_watchdog_clears_error_on_a_healthy_tick(fake_redis, monkeypatch) 
     assert fake_redis._store[key][b"job_id"] == b"pending-1"
     assert b"recovery_error" not in fake_redis._store[key]
     assert b"recovery_failed_at" not in fake_redis._store[key]
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["works", "fails"])
+async def test_a_fire_s_outcome_lands_where_the_watchdog_cleared_its_later_error_while_it_ran(
+    fake_redis, bind_pool, stub_app, fails: bool
+) -> None:
+    bind_pool(fake_redis)
+    _seed(
+        fake_redis,
+        "s1",
+        fire_error=ScheduleRowError(message="older fire", at_iso="2026-01-01T00:00:00+00:00")
+        .model_dump_json()
+        .encode(),
+        recovery_error=b"probe failed",
+        recovery_failed_at=b"2026-01-02T00:00:00+00:00",
+    )
+
+    async def watchdog_clears_meanwhile(*_args: Any, **_kwargs: Any) -> str:
+        await scheduler._clear_recovery_error(fake_redis, "s1")
+        if fails:
+            raise RuntimeError("the target is down")
+        return "done"
+
+    stub_app.tools.reply = watchdog_clears_meanwhile
+    job = {arq_settings().tool_name_arg: "t", SCHEDULE_DOOR_ARG: "s1", SCHEDULE_TARGET_KIND_ARG: "tool"}
+    with (
+        fire_store_on(ArqScheduleStore()),
+        pytest.raises(RuntimeError, match="the target is down") if fails else nullcontext(),
+    ):
+        await tasks.tool_execution({"redis": fake_redis, "job_id": "job-1"}, **job)
+
+    stored = await ArqScheduleStore().read("s1")
+    assert stored is not None
+    assert (stored.error and stored.error.message) == ("the target is down" if fails else None)
+
+
+@pytest.mark.parametrize("beneath", [False, True], ids=["no-older-error", "older-error"])
+@pytest.mark.parametrize("fails", [False, True], ids=["works", "fails"])
+async def test_a_fire_s_outcome_is_its_schedule_s_error_once_the_watchdog_s_failure_meanwhile_is_cleared(
+    fake_redis, bind_pool, stub_app, monkeypatch, fails: bool, beneath: bool
+) -> None:
+    bind_pool(fake_redis)
+    looks = [ConnectionError("probe failed"), JobStatus.in_progress]
+    monkeypatch.setattr(scheduler, "job_handle", handle_of(_job_type(**{"status:pending-1": looks})))
+    _seed(fake_redis, "s1")
+    store = ArqScheduleStore()
+    if beneath:
+        await store.set_fire_error("s1", ScheduleRowError(message="older fire", at_iso="2026-01-01T00:00:00+00:00"))
+
+    async def error() -> ScheduleRowError | None:
+        stored = await store.read("s1")
+        assert stored is not None
+        return stored.error
+
+    async def watchdog_looks_meanwhile(*_args: Any, **_kwargs: Any) -> str:
+        await scheduler.recover_stalled_schedules({"redis": fake_redis})
+        if fails:
+            raise RuntimeError("the target is down")
+        return "done"
+
+    stub_app.tools.reply = watchdog_looks_meanwhile
+    job = {arq_settings().tool_name_arg: "t", SCHEDULE_DOOR_ARG: "s1", SCHEDULE_TARGET_KIND_ARG: "tool"}
+    with (
+        fire_store_on(store),
+        pytest.raises(RuntimeError, match="the target is down") if fails else nullcontext(),
+    ):
+        await tasks.tool_execution({"redis": fake_redis, "job_id": "job-1"}, **job)
+    if not fails:
+        ended = await error()
+        assert ended is not None
+        assert "probe failed" in ended.message
+
+    await scheduler.task_scheduler({"redis": fake_redis, "job_id": "pending-1", "job_try": 1}, "s1")
+
+    left = await error()
+    assert (left and left.message) == ("the target is down" if fails else None)
 
 
 async def test_backend_get_schedule_surfaces_recovery_error(fake_redis, monkeypatch, bind_pool) -> None:

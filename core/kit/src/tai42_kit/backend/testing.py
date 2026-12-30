@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from types import SimpleNamespace
 from typing import Any, cast
@@ -20,6 +20,7 @@ from typing import Any, cast
 from tai42_contract.backend import StoredSchedule
 from tai42_contract.backend.schedule_store import ScheduleStore
 from tai42_contract.interactions import ToolHandOver, VisitOutcome
+from tai42_contract.ownership import RecordFrame
 from tai42_contract.sessions import HandedInput, RecordInputFire
 from tai42_contract.states import StateContext
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
@@ -127,6 +128,9 @@ class RecordingFireInteractions:
     ``tool_hand_overs`` and visits as the hand-over does. A fire at a session or an agent is
     recorded in ``handed_over`` with the state context it was handed over under, and answers its
     input as queued on the session the target names (``hand_over_failure`` set: raises it).
+    ``record_frames`` are the records in force, set by a test at a submit and bound by a job for its
+    run. A follow-up is claimed once per completion id, each claim's id in ``follow_ups_claimed``; a
+    delivery is authorized for the id ``delivering`` alone.
     """
 
     def __init__(self) -> None:
@@ -140,10 +144,38 @@ class RecordingFireInteractions:
         self.handed_over: list[tuple[RecordInputFire, Any]] = []
         self.tool_hand_overs: list[ToolHandOver] = []
         self.hand_over_failure: Exception | None = None
+        self.record_frames: tuple[RecordFrame, ...] = ()
+        self.follow_ups_claimed: list[str] = []
+        self.delivering: str | None = None
 
     def current_fire_identity(self) -> tuple[str, str] | None:
         """The fire identity a test set."""
         return self.fire_identity
+
+    def current_record_frames(self) -> tuple[RecordFrame, ...]:
+        """The record frames in force."""
+        return self.record_frames
+
+    @contextmanager
+    def record_frames_bound(self, frames: Sequence[RecordFrame]) -> Iterator[None]:
+        """Put ``frames`` in force for the block; those before them after."""
+        kept, self.record_frames = self.record_frames, tuple(frames)
+        try:
+            yield
+        finally:
+            self.record_frames = kept
+
+    def assert_delivery_authorized(self, completion_id: str | None) -> None:
+        """Raise unless ``completion_id`` is the one ``delivering`` names."""
+        if completion_id is None or completion_id != self.delivering:
+            raise PermissionError(f"delivery refused: {completion_id!r}")
+
+    async def claim_follow_up(self, completion_id: str) -> bool:
+        """Claim the follow-up of ``completion_id``: true for the first claim alone."""
+        if completion_id in self.follow_ups_claimed:
+            return False
+        self.follow_ups_claimed.append(completion_id)
+        return True
 
     async def list_parked_for(self, context: Any) -> list[Any]:
         """Record the context asked for; nothing is parked."""
@@ -167,6 +199,7 @@ class RecordingFireInteractions:
             start=fire.start,
             extras=dict(fire.extras),
             state_binding=fire.state_binding,
+            binding_owner=fire.binding_owner,
             receives_outcome=fire.receives_outcome,
         )
 
@@ -179,6 +212,7 @@ class RecordingFireInteractions:
         start: Any,
         extras: dict[str, Any],
         state_binding: Any,
+        binding_owner: Any = None,
         receives_outcome: bool,
     ) -> VisitOutcome:
         """Run ``start`` and record the visit with the state context it ran under."""
@@ -191,6 +225,7 @@ class RecordingFireInteractions:
                 started=start is not None,
                 extras=dict(extras),
                 state_binding=state_binding,
+                binding_owner=binding_owner,
                 receives_outcome=receives_outcome,
                 context=current_state_context(),
             )
@@ -252,10 +287,10 @@ class StoredTemplates:
 
 
 class RecordingFireStore:
-    """The schedule store a fire reads its row from and writes its error to.
+    """The schedule store a fire reads its row from and writes its outcome to.
 
-    A read answers with ``schedule`` under the name asked; each error written is recorded in
-    ``fire_errors`` as the schedule's name and the error.
+    A read answers with ``schedule`` under the name asked; each outcome written is recorded in
+    ``fire_errors`` as the schedule's name and the error, ``None`` for a fire that worked.
     """
 
     def __init__(self, schedule: StoredSchedule) -> None:
@@ -267,9 +302,9 @@ class RecordingFireStore:
         """The held row, under ``name``."""
         return self.schedule.model_copy(update={"name": name})
 
-    async def set_fire_error(self, name: str, error: Any) -> bool:
-        """Record the error written; the row is always there."""
-        self.fire_errors.append((name, error))
+    async def set_fire_outcome(self, name: str, outcome: Any, *, read: Any) -> bool:
+        """Record the outcome written; the row is always there, with no error written since ``read``."""
+        self.fire_errors.append((name, outcome))
         return True
 
 

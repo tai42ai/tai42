@@ -1,8 +1,9 @@
 """Stand-ins a channel door's tests bind: the app's facets it calls and the Redis its stores use.
 
-``StubChannels`` records what a channel registers and plays the shared inbound-answer ladder with
-the outcome a test sets. ``StubConversations`` records what a door bridges and applies the
-delivery-receipt seam's contract to the records a test seeds. ``CorrelationStoreRedis`` keeps a
+``StubChannels`` records what a channel registers and plays the shared inbound-answer ladder, the
+claim of an answer and a form's reaction with the outcome a test sets. ``StubConversations``
+records what a door bridges and applies the delivery-receipt seam's contract to the records a test
+seeds. ``CorrelationStoreRedis`` keeps a
 channel's correlation keys in memory and runs the reply window's advance, the pending reply's
 withdrawal and the inbound-delivery scripts in Python; ``run_inbound_delivery_script`` is the
 inbound-delivery scripts' Python form for any other in-memory Redis.
@@ -16,7 +17,13 @@ from collections.abc import Callable, Collection, Sequence
 from types import SimpleNamespace
 from typing import Any
 
-from tai42_contract.channels import InboundAnswerOutcome, InboundAnswerResult
+from tai42_contract.channels import (
+    AnswerClaim,
+    AnswerClaimOutcome,
+    InboundAnswerOutcome,
+    InboundAnswerResult,
+    ReactionClaim,
+)
 from tai42_contract.conversations.receipts import DeliveryReceipt
 
 from tai42_kit.conversations.inbound_claim import _CLAIM_LUA, _COMPLETE_LUA, _RELEASE_LUA
@@ -29,13 +36,16 @@ _RELEASING_OUTCOMES = (InboundAnswerOutcome.FORWARDED, InboundAnswerOutcome.BRID
 
 
 class StubChannels:
-    """The ``channels`` facet: registrations, door declarations, send receipts and the inbound-answer ladder.
+    """The ``channels`` facet: registrations, door declarations, send receipts and the inbound answers' claims.
 
     A channel registered twice under one name is refused, as the real facet refuses it. Each
     inbound answer is recorded in ``inbound_calls`` and answered with ``inbound_outcome`` and the
     retry reason and field a test set, or raises ``inbound_error`` when it is set. As the real
     ladder does, a forwarded or bridged outcome releases the correlation through the store it was
-    handed. Each send receipt is recorded in ``send_receipt_calls`` and answered with
+    handed. Each claimed answer is recorded in ``claim_calls`` and answered with ``claim_result``, or
+    raises ``claim_error`` when it is set; each reaction is recorded in ``react_calls`` and answered
+    with ``react_result``, or raises ``react_error``. ``probe_interval`` is the probe interval, in
+    seconds. Each send receipt is recorded in ``send_receipt_calls`` and answered with
     ``send_receipt_result``.
     """
 
@@ -44,16 +54,25 @@ class StubChannels:
         self.registered: dict[str, Any] = {}
         self.declared_doors: list[tuple[str, str]] = []
         self.inbound_calls: list[SimpleNamespace] = []
+        self.claim_calls: list[SimpleNamespace] = []
+        self.react_calls: list[SimpleNamespace] = []
         self.send_receipt_calls: list[dict[str, Any]] = []
         self.reset()
 
     def reset(self) -> None:
-        """Forget the inbound answers and send receipts, and answer with no correlation and a receipt miss."""
+        """Forget every recorded call; answer with no correlation, a recorded claim, an empty update, a receipt miss."""
         self.inbound_calls.clear()
         self.inbound_outcome = InboundAnswerOutcome.NO_CORRELATION
         self.inbound_retry_reason: str | None = None
         self.inbound_retry_field: str | None = None
         self.inbound_error: BaseException | None = None
+        self.claim_calls.clear()
+        self.claim_result = AnswerClaim(AnswerClaimOutcome.ANSWERED)
+        self.claim_error: BaseException | None = None
+        self.react_calls.clear()
+        self.react_result = ReactionClaim(update={})
+        self.react_error: BaseException | None = None
+        self.probe_interval = 300
         self.send_receipt_calls.clear()
         self.send_receipt_result = False
 
@@ -102,6 +121,30 @@ class StubChannels:
             retry_reason=self.inbound_retry_reason,
             retry_field=self.inbound_retry_field,
         )
+
+    async def claim_answer(
+        self, callback_url: str, answer: Any, *, medium_message_id: str | None, params: dict[str, str] | None
+    ) -> AnswerClaim:
+        """Record the claimed answer and answer with ``claim_result``."""
+        self.claim_calls.append(
+            SimpleNamespace(
+                callback_url=callback_url, answer=answer, medium_message_id=medium_message_id, params=params
+            )
+        )
+        if self.claim_error is not None:
+            raise self.claim_error
+        return self.claim_result
+
+    async def react(self, callback_url: str, event: Any, values: Any) -> ReactionClaim:
+        """Record the reaction and answer with ``react_result``."""
+        self.react_calls.append(SimpleNamespace(callback_url=callback_url, event=event, values=values))
+        if self.react_error is not None:
+            raise self.react_error
+        return self.react_result
+
+    def probe_interval_seconds(self) -> int:
+        """The set ``probe_interval``."""
+        return self.probe_interval
 
 
 class StubConversations:

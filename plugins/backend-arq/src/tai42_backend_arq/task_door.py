@@ -20,7 +20,7 @@ from tai42_contract.backend import CallbackSchema, TaskWaitTimeoutError
 from tai42_kit.backend import CALLBACK_OPTION, derived_queue
 
 from tai42_backend_arq import pool
-from tai42_backend_arq.jobs import register_queue
+from tai42_backend_arq.jobs import assert_queued, register_queue
 from tai42_backend_arq.scheduler import wait_job_result
 from tai42_backend_arq.settings import arq_settings
 
@@ -53,7 +53,7 @@ class ArqTaskDoor:
     ) -> ArqJobRef:
         """Enqueue ``tool_execution`` on the option's queue; a label outside the grammar raises first.
 
-        arq refusing the enqueue (a job of the same id already exists) raises ``RuntimeError``.
+        A job arq did not confirm as queued raises ``RuntimeError``.
         """
         queue_name = derived_queue(arq_settings().queue_name, options.get("queue"))
         enqueue_opts: dict[str, Any] = {}
@@ -72,9 +72,7 @@ class ArqTaskDoor:
             job = await arq_redis.enqueue_job(
                 "tool_execution", *args, _queue_name=queue_name, **job_kwargs, **enqueue_opts
             )
-        if job is None:
-            raise RuntimeError(f"arq refused to enqueue the job on queue {queue_name!r}: its id already exists")
-        return ArqJobRef(job_id=job.job_id, queue_name=queue_name)
+        return ArqJobRef(job_id=assert_queued(job, f"the job on queue {queue_name!r}").job_id, queue_name=queue_name)
 
     def task_id(self, handle: ArqJobRef) -> str:
         """The arq job id."""

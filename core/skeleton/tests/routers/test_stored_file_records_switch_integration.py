@@ -24,10 +24,11 @@ from tai42_contract.storage import Storage
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.backup import storage_section
 from tai42_skeleton.backup.registry import import_mode
 from tai42_skeleton.routers import storage as router
-from tai42_skeleton.storage.ownership import PostgresStoredFileOwnership, StoredFileOwnership
+from tai42_skeleton.storage.ownership import PostgresStoredFileOwnership, StoredFileOwnership, stored_ids_starting_with
 from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX, ProviderStoredFileOwnership
 from tai42_skeleton.template import ResourceManager
 
@@ -59,7 +60,9 @@ async def provider(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Storage:
             provider,
             on_evicted=instance.app._fire_template_evicted,
             held_templates=app_held_templates,
+            held_alone=agent_holders_of,
             stored_uses=EveryStoredIdUsable,
+            stored_ids_starting_with=stored_ids_starting_with,
         ),
     )
     monkeypatch.setattr(instance.app, "_bus", FakeBus())

@@ -14,13 +14,14 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tai42_contract.states import StateAttach, StateSubject
+from tai42_contract.states import StateAttach, StateBinding, StateSubject
 from tai42_contract.states.errors import StateNotFoundError, SubjectRefusedError
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app.facets.states import StatesFacet
 from tai42_skeleton.states.service import state_context
 from tai42_skeleton.tools.builtin import states as builtin_states
+from tai42_skeleton.tools.state_binding import RunAttach, _Owners, run_attaches
 from tai42_skeleton.tools.state_binding import _resolve_subject as binding_subject
 
 from ..._fakes.template_renderer import FakeTemplateRenderer
@@ -38,9 +39,18 @@ class _RecordingStates:
     def __getattr__(self, name: str) -> Any:
         return getattr(self._facet, name)
 
-    async def read(self, state: str, subject: StateSubject) -> Any:
+    async def read(self, state: str, subject: StateSubject, *, principal: str | None = None) -> Any:
         self.read_subjects.append(subject)
-        return await self._facet.read(state, subject)
+        return await self._facet.read(state, subject, principal=principal)
+
+
+def _attach(ref: dict[str, Any]) -> RunAttach:
+    """The attach of a door's binding whose subject is ``ref``."""
+    subject = TemplatedText(content=json.dumps(ref))
+    (attach,) = run_attaches(
+        StateBinding(states=[StateAttach(state="probe-state", subject_expr=subject)]), owner="alice"
+    )
+    return attach
 
 
 async def _verdict(call: Any) -> Any:
@@ -68,10 +78,10 @@ async def test_a_binding_and_a_state_tool_give_the_same_verdict_per_reference(
     states = _RecordingStates(probe_state_facet)
     app = SimpleNamespace(states=states, storage=SimpleNamespace(resource_manager=FakeTemplateRenderer()))
     bind_app(app)
-    attach = StateAttach(state="probe-state", subject_expr=TemplatedText(content=json.dumps(ref)))
+    attach = _attach(ref)
 
     async def through_binding() -> Any:
-        return await binding_subject(app, attach, {})  # type: ignore[arg-type]
+        return await binding_subject(app, _Owners(), attach, {})  # type: ignore[arg-type]
 
     async def through_tool() -> Any:
         await builtin_states.state_read("probe-state", subject=ref)
@@ -95,10 +105,10 @@ async def test_a_binding_resolves_a_mapping_subject_with_no_store_statement(
 ) -> None:
     app = SimpleNamespace(states=probe_state_facet, storage=SimpleNamespace(resource_manager=FakeTemplateRenderer()))
     bind_app(app)
-    attach = StateAttach(state="probe-state", subject_expr=TemplatedText(content=json.dumps(ref)))
+    attach = _attach(ref)
     states_pg.executed.clear()
     with state_context(HOOK_CONTEXT):
-        await binding_subject(app, attach, {})  # type: ignore[arg-type]
+        await binding_subject(app, _Owners(), attach, {})  # type: ignore[arg-type]
     assert states_pg.executed == []
 
 

@@ -8,8 +8,10 @@ holder set (:func:`configuration_holders`) — the settings calling a tool and t
 map extending it, the gather's own legs over the configuration, then every referee registered on
 the action's seam. A stored preset body the reference walk cannot read fails the gather with its
 500, except in the delete of a preset whose own body the walk cannot read: that delete is the
-door that clears such a body, so of the composers only the readable ones hold it. The refusal and the
-preview render the caller's view: a holder the caller may not read — under a feature tag the
+door that clears such a body, so of the composers only the readable ones hold it. An account's end
+that removes things reads the referees of each thing's own kind and, for a thing tools were served
+under, that same gather over those tools (:func:`account_end_holders`). The refusal, the
+preview and the account's end render the caller's view: a holder the caller may not read — under a feature tag the
 caller's role may not read, or a record of an owned kind outside the caller's reach — is shown
 as a count, never by name.
 """
@@ -20,14 +22,17 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from tai42_contract.connectors.types import CUSTOM_CONNECTOR_KIND
+from tai42_contract.presets import PRESET_KIND
 from tai42_contract.tools import ReferenceHolder, ToolDeleteReferee, ToolRenameReferee
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations import reference_graph
-from tai42_skeleton.operations.caller_view import CallerView, NamedRecord, WithheldRecords, caller_view
+from tai42_skeleton.operations.caller_view import CallerView, NamedRecord, WithheldRecords, caller_view, caller_views
 from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.reference_check import RegistryReference
 from tai42_skeleton.operations.reference_graph import StoredPresets
+from tai42_skeleton.ownership.end_rows import RemovedNames
 from tai42_skeleton.template.referee_answers import checked_holders, is_holder_list, referee_name
 from tai42_skeleton.template.stored_refs import StoredRefSetting
 from tai42_skeleton.tools import holder_kinds
@@ -54,7 +59,7 @@ def _checked_by_name(referee: object, answer: object, asked: frozenset[str]) -> 
     ):
         raise TypeError(
             f"referee {referee_name(referee)} answered {answer!r} for {sorted(asked)!r}; a referee answers "
-            "a dict from asked tool names to lists of ReferenceHolder"
+            "a dict from asked names to lists of ReferenceHolder"
         )
     return answer
 
@@ -148,6 +153,12 @@ def _in_order(answers: Sequence[Mapping[str, list[ReferenceHolder]]], names: Seq
     return [holder for answer in answers for name in names for holder in answer.get(name, [])]
 
 
+async def holders_by_name(referees: Sequence[_ByNameReferee], names: Sequence[str]) -> dict[str, list[ReferenceHolder]]:
+    """Every holder ``referees`` answer of each of ``names``, each referee asked once for every name together."""
+    answers = await _asked_once(referees, names)
+    return {name: _in_order(answers, [name]) for name in names}
+
+
 async def _composer_holders(tool: str, presets: StoredPresets, *, readable_only: bool) -> list[ReferenceHolder]:
     """One preset holder per OTHER stored preset composing ``tool`` or a branch of it (``compositions_of``)."""
     return [
@@ -217,6 +228,71 @@ async def delete_holders(removed: Sequence[str], config: JudgedConfig) -> list[R
     return [holder for holders in by_tool.values() for holder in holders]
 
 
+async def served_names(kind: str, names: Sequence[str]) -> dict[str, list[str]]:
+    """The tool names served under each of ``kind``'s records ``names``; a record that serves none is absent."""
+    if kind == PRESET_KIND.key:
+        return {name: served for name in names if (served := await removed_by_delete(name))}
+    if kind == CUSTOM_CONNECTOR_KIND.key:
+        return await _served_by_connectors(names)
+    return {}
+
+
+async def _served_by_connectors(connector_ids: Sequence[str]) -> dict[str, list[str]]:
+    # The connector's delete reads this module.
+    from tai42_skeleton.connectors.custom.delete import kept_tool_names
+    from tai42_skeleton.connectors.custom.store import read_custom_connector
+
+    served: dict[str, list[str]] = {}
+    for connector_id in connector_ids:
+        record = await read_custom_connector(connector_id)
+        if record is not None and (names := await kept_tool_names(record)):
+            served[connector_id] = names
+    return served
+
+
+async def _served_tool_holders(served: Collection[str]) -> dict[str, list[ReferenceHolder]]:
+    """Every live holder of each tool in ``served`` and its branches there, keyed by the tool."""
+    tools: dict[str, list[str]] = {}
+    for name in served:
+        base = instance.app.tools.base_of(name)
+        branches = tools.setdefault(base, [])
+        if name != base:
+            branches.append(name)
+    config = await JudgedConfig.live("account_end")
+    clears_unreadable = any([await config.presets.is_unreadable(tool) for tool in tools])
+    return await _holders_by_tool(
+        tools, config, instance.app.tools.delete_referees(), readable_composers_only=clears_unreadable
+    )
+
+
+async def account_end_holders(
+    removed: Sequence[RemovedNames], own: Collection[tuple[str, str]]
+) -> dict[tuple[str, str], list[ReferenceHolder]]:
+    """What depends on each thing an account's end removes, as the caller may read it, by ``(kind, name)``.
+
+    The referees of each kind are asked once for every name of it, and the holders of a tool served
+    under a thing are the thing's (:func:`_served_tool_holders`). ``own`` is the ``(kind, name)`` of
+    every record the account owns, which is no holder: only others' are. A thing nothing depends on
+    is absent.
+    """
+    gathered: dict[tuple[str, str], list[ReferenceHolder]] = {}
+    for group in removed:
+        by_name = await holders_by_name(instance.app.tools.delete_referees(kind=group.kind), group.names)
+        gathered.update({(group.kind, name): holders for name, holders in by_name.items()})
+    served = {(group.kind, name): tools for group in removed for name, tools in group.served_names.items()}
+    if served:
+        by_tool = await _served_tool_holders([name for names in served.values() for name in names])
+        for thing, names in served.items():
+            gathered[thing].extend(holder for name in names for holder in by_tool.get(name, []))
+    others = {
+        thing: [holder for holder in holders if (holder.owned_kind, holder.name) not in own]
+        for thing, holders in gathered.items()
+    }
+    depended_on = [thing for thing, holders in others.items() if holders]
+    views = await caller_views([others[thing] for thing in depended_on], record_of=_record_of, count_row=_count_holder)
+    return {thing: view.rows for thing, view in zip(depended_on, views, strict=True)}
+
+
 async def detach_holders(state: str, template: str) -> list[ReferenceHolder]:
     """Every live binding that still names ``template`` on ``state``, from every detach referee."""
     holders: list[ReferenceHolder] = []
@@ -240,7 +316,8 @@ def _count_holder(withheld: WithheldRecords) -> ReferenceHolder:
     )
 
 
-async def _holders_view(holders: Sequence[ReferenceHolder]) -> CallerView[ReferenceHolder]:
+async def holders_view(holders: Sequence[ReferenceHolder]) -> CallerView[ReferenceHolder]:
+    """``holders`` as the acting caller may read them: those outside its reach are one count holder per kind."""
     return await caller_view(holders, record_of=_record_of, count_row=_count_holder)
 
 
@@ -252,7 +329,7 @@ async def holders_refusal(head: str, holders: Sequence[ReferenceHolder], tail: s
     the others need someone with access to their tags, or their owners. The view's holders ride
     in ``extra``.
     """
-    view = await _holders_view(holders)
+    view = await holders_view(holders)
     lines = "\n".join(f"- {holder.summary}" for holder in view.rows)
     return ConflictError(
         f"{head} — held by:\n{lines}\n{view.clearing(tail)}",
@@ -260,6 +337,23 @@ async def holders_refusal(head: str, holders: Sequence[ReferenceHolder], tail: s
     )
 
 
+async def used_by_refusal(used: Sequence[tuple[str, Sequence[ReferenceHolder]]]) -> ConflictError:
+    """The 409 of a write that would take away things still used: each ``(thing, holders)`` of ``used``, in order.
+
+    Each thing is told as ``<thing> is used by:`` and one line per holder, as the caller may read them; the
+    caller's view of them all rides in ``extra``.
+    """
+    every = [holder for _thing, holders in used for holder in holders]
+    view, *views = await caller_views(
+        [every, *(holders for _thing, holders in used)], record_of=_record_of, count_row=_count_holder
+    )
+    told = [
+        "\n".join([f"{thing} is used by:", *(f"- {holder.summary}" for holder in of_thing.rows)])
+        for (thing, _holders), of_thing in zip(used, views, strict=True)
+    ]
+    return ConflictError("\n".join(told), extra={"holders": [holder.model_dump() for holder in view.rows]})
+
+
 async def holders_preview(action: str, holders: Sequence[ReferenceHolder]) -> dict[str, Any]:
     """A preview door's answer: ``action`` and the caller's view of ``holders`` (:func:`holders_refusal`'s view)."""
-    return {"action": action, "holders": [holder.model_dump() for holder in (await _holders_view(holders)).rows]}
+    return {"action": action, "holders": [holder.model_dump() for holder in (await holders_view(holders)).rows]}

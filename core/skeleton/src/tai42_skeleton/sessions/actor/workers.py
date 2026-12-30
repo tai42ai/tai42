@@ -21,8 +21,8 @@ from tai42_skeleton.sessions.actor.holder import Holder, new_holder_token
 from tai42_skeleton.sessions.actor.running_holders import held_here, serve
 from tai42_skeleton.sessions.ended import has_ended
 from tai42_skeleton.sessions.kind_registry import installed_kind
-from tai42_skeleton.sessions.pinned_template import template_at
-from tai42_skeleton.sessions.queue import take_hold
+from tai42_skeleton.sessions.pinned_template import held_template_at
+from tai42_skeleton.sessions.queue import drop_hold, take_hold
 from tai42_skeleton.sessions.store import read_record
 
 logger = logging.getLogger(__name__)
@@ -32,9 +32,9 @@ _kinds_told_missing: set[str] = set()
 
 
 async def _template_held(record: SessionRecord) -> AgentTemplate | None:
-    """The template ``record``'s session is held with; ``None`` where it has ended and its agent is gone."""
+    """The template ``record``'s session is held with; ``None`` where it has ended and no agent of that name has it."""
     try:
-        return await template_at(record.agent, record.agent_version)
+        return await held_template_at(record.agent, record.agent_version)
     except (DocumentNotFoundError, DocumentVersionNotFoundError):
         if has_ended(record, datetime.now(UTC)):
             return None
@@ -47,7 +47,8 @@ async def hold_and_serve(session_id: str) -> Holder | None:
     ``None`` where another holds the session, or where this worker lacks the session's kind, told once per kind: the
     command waits for a worker that serves it. ``None`` off the serving loop, whose holder would end with the loop:
     the command waits for its holder or for the walk. The record and the template the holder starts on are read under
-    the hold, so no holder starts on a version another changed between a read and the take.
+    the hold, so no holder starts on a version another changed between a read and the take; a read that fails ends the
+    hold.
     """
     if not instance.on_serving_loop():
         return None
@@ -72,10 +73,14 @@ async def hold_and_serve(session_id: str) -> Holder | None:
     token = new_holder_token()
     if not await take_hold(session_id, token):
         return None
-    record = await read_record(session_id)
-    if record is None:
-        return None
-    template = await _template_held(record)
+    try:
+        record = await read_record(session_id)
+        if record is None:
+            return None
+        template = await _template_held(record)
+    except BaseException:
+        await drop_hold(session_id, token)
+        raise
     holder = Holder(
         HeldSession(session_id=session_id, hold=Hold(token), kind=installed.kind, template=template, record=record)
     )

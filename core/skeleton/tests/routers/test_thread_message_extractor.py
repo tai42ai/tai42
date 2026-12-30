@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from starlette.requests import Request
 
+from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.routers.conversations import _extract_thread_message
 
 from .._http_requests import http_request
@@ -53,3 +55,10 @@ async def test_extractor_defaults_rich_fields_to_none_when_absent():
     assert extracted["sections"] is None
     assert extracted["header"] is None
     assert extracted["footer"] is None
+
+
+async def test_options_that_are_no_list_are_refused_with_the_shape_the_door_takes():
+    body = {"thread_id": "bridge:relay:alice", "text": "hi", "options": "yes"}
+
+    with pytest.raises(BadRequestError, match=r"^options must be a list of option objects or absent$"):
+        await _extract_thread_message(_make_post_request(body))

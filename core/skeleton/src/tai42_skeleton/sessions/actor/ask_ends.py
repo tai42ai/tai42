@@ -18,7 +18,8 @@ log holds no end of it, so an ask ends once. A take-over withdraws, ``worker los
 never persisted: no interaction and no ``answer`` command holds them, so nothing else ends them.
 
 An ask that ends while its turn goes on — answered, expired, or withdrawn — sets a waiting session running again where
-it was the turn's last pending ask; the asks a turn's end withdraws leave the state to that end.
+it was the turn's last pending ask; the asks a turn's end withdraws leave the state to that end. The working sign of the
+message the turn answers waits on the turn's asks the same way.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 from tai42_contract.agent_kinds import AskAnswered, AskExpired, AskOutcome, AskWithdrawn, WithdrawCause
 from tai42_contract.interactions import AskAnswer
 
+from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.interactions.continuation_dispatch import CANCEL_ANSWERED_BY, EXPIRY_ANSWERED_BY
 from tai42_skeleton.interactions.withdrawal import CANCELLED_CAUSE, withdraw_session_ask
 from tai42_skeleton.sessions.actor.held import HeldSession
@@ -74,14 +76,26 @@ def _is_turn_ask(asked: LoggedEvent) -> bool:
     return asked.work_id is None
 
 
+def signed_message(held: HeldSession, turn: int) -> str | None:
+    """The route's message whose working sign the held turn ``turn`` runs; ``None`` for a turn that answers none."""
+    running = held.held_turn()
+    if running is None or running.number != turn or running.address is None:
+        return None
+    return running.address.message_id
+
+
 async def _turn_goes_on(held: HeldSession, write: SessionWrite, ended: Sequence[LoggedEvent]) -> None:
     """Set a waiting session running again in ``write`` where ``ended`` were their turn's last pending asks.
 
-    The asks ``ended`` ended with their turn going on; an ask of open work moves no state.
+    The asks ``ended`` ended with their turn going on, its message's working sign waiting on them no more; an ask of
+    open work moves no state and no sign.
     """
-    turns = {asked.turn for asked in ended if _is_turn_ask(asked)}
-    if not turns:
+    of_turns = [asked for asked in ended if _is_turn_ask(asked)]
+    if not of_turns:
         return
+    for asked in of_turns:
+        working_signal.question_withdrawn(signed_message(held, asked.turn), str(asked.data["ask_id"]))
+    turns = {asked.turn for asked in of_turns}
     record = await held.reread(write)
     if record.state != "waiting":
         return
@@ -234,6 +248,7 @@ __all__ = [
     "execute_answer",
     "execute_withdraw",
     "new_waiter",
+    "signed_message",
     "withdraw_call_asks",
     "withdraw_failed_ask",
     "withdraw_turn_asks",

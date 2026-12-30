@@ -33,10 +33,10 @@ from tai42_contract.agent_kinds import (
 from tai42_contract.monitoring import TokenUsage
 from tai42_kit.interactions.start_program import StartProgramError
 from tai42_kit.sessions.credentials import CREDENTIAL_UNRESOLVED, CredentialUnresolvedError
+from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.authz.execution import IdentityBindError, rebuild_door_identity, rebuild_execution_identity
 from tai42_skeleton.interactions.session_ask import SessionAsker
-from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.runs.store import get_run_index_store
 from tai42_skeleton.sessions.actor.address_replies import (
     finish_answered,
@@ -90,6 +90,7 @@ from tai42_skeleton.sessions.actor.turn_end import (
     reported_usage,
     write_turn_end,
 )
+from tai42_skeleton.sessions.actor.turn_names import held_names_for_turn
 from tai42_skeleton.sessions.actor.turn_stop import (
     ENGINE_GONE_CAUSE,
     engine_end_reported,
@@ -106,7 +107,7 @@ from tai42_skeleton.sessions.queue import Command
 from tai42_skeleton.sessions.store import newest_event_seq, sessions_read
 from tai42_skeleton.sessions.streams import publish_delta
 from tai42_skeleton.sessions.tool_reach import compute_tool_reach, keep_tool_reach
-from tai42_skeleton.sessions.turn_rows import turn_account, turn_run_id
+from tai42_skeleton.sessions.turn_rows import turn_run_id, turn_start
 from tai42_skeleton.sessions.writes import SessionWrite
 
 if TYPE_CHECKING:
@@ -190,17 +191,20 @@ async def _end_stopped_before_kind(holder: Holder, turn: RunningTurn) -> None:
 async def _step_to_turn(
     holder: Holder, command: Command, row: InputRecord, step: EngineStep
 ) -> tuple[RunningTurn, TurnShaping] | None:
-    """The input's step: its identity, the wake, the build, the engine, the credentials and the input's shaping.
+    """The input's step: its turn with the input's shaping, or ``None``.
 
-    Its turn with that shaping, or ``None``.
+    In order: its identity, the names its template holds, the wake, the build, the engine, the credentials, the shaping.
     """
     identity = await _input_identity(holder, command, row, step)
     if identity is None:
         return None
+    done = row.reply_to is None
+    if await held_names_for_turn(holder.held, command, step, done=done) is not None:
+        return None
     drop_failed = step.ending(dropping(holder, command, "failed"))
     if not await ready_for_turn(holder, drop_failed):
         return None
-    if await credentials_for_turn(holder, command, identity, step, drop_failed, done=row.reply_to is None) is not None:
+    if await credentials_for_turn(holder, command, identity, step, drop_failed, done=done) is not None:
         return None
     return await _start_turn(holder, command, row, identity, step)
 
@@ -281,7 +285,7 @@ async def _start_turn(
 ) -> tuple[RunningTurn, TurnShaping] | None:
     """Shape the input, then take it in the write of its ``turn.started``; ``None`` where the step ended before it."""
     held = holder.held
-    reach = await compute_tool_reach(held.template.tools, identity)
+    reach = await compute_tool_reach(held.template, identity)
     shaping = await shape_turn_input(held, row, identity)
     held.read_stop()
     turn = await _write_turn_start(holder, command, row, identity, step, shaping, reach)
@@ -336,7 +340,7 @@ async def _write_turn_start(
             bound=shaping.bound,
         )
         step.started(turn)
-        await open_turn_row(write, held.session_id, turn)
+        await open_turn_row(held, write, turn)
         await write.take(command.id, held.token)
         await write.set_input_turn(row.input_id, number, shaped=shaping.shaped, binding=shaping.binding)
         await write.append(held.session_id, number, "turn.started", {"input_id": row.input_id})
@@ -386,8 +390,11 @@ async def next_turn_number(write: SessionWrite, session_id: str) -> int:
     return int(number)
 
 
-async def open_turn_row(write: SessionWrite, session_id: str, turn: RunningTurn) -> None:
-    """Open the turn's row on the runs index in ``write``, under the turn's door and principal."""
+async def open_turn_row(held: HeldSession, write: SessionWrite, turn: RunningTurn) -> None:
+    """Open the turn's row on the runs index in ``write``, under the turn's door and principal.
+
+    Its connections are the ones the turn's credentials were resolved from: no other are resolved while it runs.
+    """
     await get_run_index_store().insert_start_in(
         write.conn,
         turn.run_id,
@@ -401,8 +408,9 @@ async def open_turn_row(write: SessionWrite, session_id: str, turn: RunningTurn)
         trace_id=None,
         interaction_id=None,
         started_at=turn.started_at.isoformat(),
-        session_id=session_id,
+        session_id=held.session_id,
         turn=turn.number,
+        connections=held.credential_record,
     )
 
 
@@ -526,7 +534,7 @@ async def end_turn(holder: Holder, turn: RunningTurn, *, usage: TokenUsage | Non
     duration_ms = int((_now() - turn.started_at).total_seconds() * 1000)
 
     def read_end() -> TurnEnd:
-        return _turn_end(held, turn, duration_ms, usage=usage)
+        return _turn_end(turn, duration_ms, usage=usage)
 
     try:
         try:
@@ -547,7 +555,7 @@ async def end_turn(holder: Holder, turn: RunningTurn, *, usage: TokenUsage | Non
     holder.poke()
 
 
-def _turn_end(held: HeldSession, turn: RunningTurn, duration_ms: int, *, usage: TokenUsage | None) -> TurnEnd:
+def _turn_end(turn: RunningTurn, duration_ms: int, *, usage: TokenUsage | None) -> TurnEnd:
     """The turn's end as its end write reads it.
 
     A turn the kind reported its engine's end during ends stopped for it, unless a door stopped it.
@@ -564,7 +572,6 @@ def _turn_end(held: HeldSession, turn: RunningTurn, duration_ms: int, *, usage: 
         error=error,
         asks_cause=turn.stop_cause if turn.stopped else ("stopped" if error is None else "failed"),
         usage=usage,
-        connections=list(held.credential_record),
         done=turn.address is None,
     )
 
@@ -582,15 +589,16 @@ async def hold_input_turn(holder: Holder, number: int) -> ResolvedInput:
     if row is None:
         raise LookupError(f"session {held.session_id}: no input started turn {number}")
     command_id = await _taken_command_of(held.session_id, row.input_id)
+    start = await turn_start(held.session_id, number)
     turn = RunningTurn(
         number=number,
         command_id=command_id,
         input_id=row.input_id,
         door=row.door,
-        principal=await turn_account(held.session_id, number),
+        principal=start.account,
         key=row.key,
         run_id=turn_run_id(held.session_id, number),
-        started_at=_now(),
+        started_at=start.started_at,
         address=input_address(row),
         bound=row.bound,
         failed_by=await logged_failure(held.session_id, number),
@@ -662,6 +670,7 @@ def bridge_for(
         session_id=held.session_id,
         number=number,
         run_id=turn_run_id(held.session_id, number),
+        template=held.record.agent,
         bind=lambda: turn_bind(holder, number),
         child_ended=holder.child_ended,
         in_flight=held.bridge_calls,

@@ -243,6 +243,18 @@ _URL_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+.\-]{0,62}://[^\s\"<>]*[^\s\"<>']")
 # scheme, to the last ``@`` before the first ``/``, ``?`` or ``#``.
 _USERINFO_RE = re.compile(r"(\A(?://)?|://)[^/?#]*@")
 
+# An address up to the end of its host, an IPv6 one in its brackets.
+_TO_HOST_END_RE = re.compile(r"(\A(?://)?|://)(?:[^/?#]*@)?(\[[^\]/?#]*\]|[^:/?#]*)")
+
+# The separator and the scheme of a further address joined to an authority.
+_JOINED_SCHEME = r"[^\w.+/?#][a-zA-Z][a-zA-Z0-9+.\-]{0,62}"
+_JOINED_SCHEME_RE = re.compile(rf"{_JOINED_SCHEME}\Z")
+
+# The port after a host's colon, up to the end of the authority or to a further address joined
+# to it. The digits are bounded, so one too long for a port is none.
+_PORT_RE = re.compile(rf":0*([0-9]{{1,5}})(?=[/?#]|{_JOINED_SCHEME}://)")
+_HIGHEST_PORT = 65535
+
 # A query, up to the fragment that ends it.
 _QUERY_RE = re.compile(r"\?[^#]*")
 
@@ -253,9 +265,41 @@ def redact_url_userinfo(url: str) -> str:
     The authority ends at the first ``/``, ``?`` or ``#``; the userinfo runs to its
     last ``@``, so an ``@`` inside a password cannot leak. An address without a scheme
     (``user:pass@host:port``) and every further address inside this one are masked the
-    same way. A string with no ``@`` in an authority is returned unchanged.
+    same way.
+
+    Where an ``@`` follows an authority whose host's colon has no port after it, the
+    authority ended inside a password that holds an unescaped ``/``, ``?`` or ``#``:
+    everything up to the last ``@`` of ``url`` is masked, the host too where there was no
+    password (``http://host:/a@b``). A password whose start reads as a port
+    (``user:12#rest@host``), or that starts with ``//`` where the text before its colon reads
+    as a scheme (``user://rest@host`` at the start of ``url``, ``my-user://rest@host``), makes
+    an address like any good one and is not masked as such a password.
+    Any other string with no ``@`` in an authority is returned unchanged.
     """
-    return _USERINFO_RE.sub(rf"\1{URL_REDACTION}@", url)
+    return _USERINFO_RE.sub(rf"\1{URL_REDACTION}@", _mask_split_password(url))
+
+
+def _mask_split_password(url: str) -> str:
+    last_at = url.rfind("@")
+    for address in _TO_HOST_END_RE.finditer(url):
+        host_end = address.end()
+        if host_end >= last_at or url[host_end] != ":" or _ends_scheme(address):
+            continue
+        if not _has_port(url, host_end):
+            return f"{url[: address.end(1)]}{URL_REDACTION}{url[last_at:]}"
+    return url
+
+
+def _ends_scheme(address: re.Match[str]) -> bool:
+    """Whether the colon after ``address``'s host is that of a scheme's ``://``."""
+    if not address.string.startswith("://", address.end()):
+        return False
+    return address.start(2) == 0 or _JOINED_SCHEME_RE.search(address[2]) is not None
+
+
+def _has_port(url: str, colon: int) -> bool:
+    port = _PORT_RE.match(url, colon)
+    return port is not None and int(port[1]) <= _HIGHEST_PORT
 
 
 def _redact_query_match(match: re.Match[str]) -> str:

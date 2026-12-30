@@ -24,6 +24,8 @@ from tai42_contract.manifest import ApiToolsConfig, normalize_extension_element
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.reload_gate import reload_gate
+from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import CorePluginBootError
 from tai42_skeleton.operations import BadRequestError, OperationRegistry, operation_metadata_of
@@ -32,10 +34,13 @@ from tai42_skeleton.routers import tool_extensions as router
 
 from .._fakes.bus import FakeBus
 from .._fakes.mcp_surface import clean_server, presets_and_tools_removed_after
+from .._fakes.mounted_deployment import MountedDeployment, deployment
+from .._fakes.ownership_check import every_role_reads_every_feature
 from .._fakes.projected_tools import projected_operation_tools
 from .._http_requests import json_request, raw_json_request
 from .._http_responses import response_data, response_error
 from .._writer_exit_edge import stand_in_edge
+from ..connectors.custom._records import custom_record
 
 pytestmark = [
     pytest.mark.usefixtures("door_context", "as_the_platform"),
@@ -610,12 +615,12 @@ def test_post_on_mcp_provided_tool_applies(cfg, monkeypatch):
 
     async def run():
         async with _running(cfg, manifest):
-            # An mcp config provides the tool (normalized ``probed_ping``); the write
+            # An mcp config provides the tool (normalized ``probed__ping``); the write
             # targets that config's extensions map (the mcp owner-resolution path).
-            resp = await _post("probed_ping", [["marka"]])
+            resp = await _post("probed__ping", [["marka"]])
             assert resp.status_code == 200, response_error(resp)
-            assert cfg["manifest"]["mcp"][0]["extensions"] == {"probed_ping": [["marka"]]}
-            assert "probed_ping_marka" in await _tools()
+            assert cfg["manifest"]["mcp"][0]["extensions"] == {"probed__ping": [["marka"]]}
+            assert "probed__ping_marka" in await _tools()
 
     asyncio.run(run())
 
@@ -897,3 +902,28 @@ def test_combo_element_refuses_with_the_contract_normalizer_message(cfg, element
             )
 
     asyncio.run(run())
+
+
+# -- a custom connector's tool ----------------------------------------------------
+
+
+@pytest.mark.usefixtures(deployment.__name__)
+async def test_a_write_by_one_a_custom_connector_is_shared_with_answers_404(
+    deployment: MountedDeployment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    every_role_reads_every_feature(monkeypatch)
+    by_url = {"type": "mcp-url", "definition": {"url": "https://relay.example/mcp"}, "credential": {"kind": "none"}}
+    deployment.hold_custom(custom_record(**by_url, visibility="shared", shared_with=["bob"]))
+    bob = CallerIdentity(user_id="bob", principal="bob", is_admin=False, principal_is_admin=False, key_fingerprint="")
+
+    async with deployment.serving(), stand_in_edge():
+        with execution_identity_scope(bob):
+            assert (await _get("relay__send")).status_code == 200
+            for refused in (
+                await _post("relay__send", [["plainwrap"]]),
+                await _post_combos("relay__send", add=[["plainwrap"]]),
+            ):
+                assert refused.status_code == 404
+                assert response_error(refused) == "connector relay_0a1b2c3d is not yours or does not exist"
+
+    assert deployment.writes == []

@@ -1,6 +1,6 @@
 """The share's replacement of the deployment's shared connection of a ``one`` connector.
 
-* On the discovered-servers profile (access control on, two administrators): an administrator's
+* On the discovered-servers profile (access control on, two administrators signed in): an administrator's
   share where another administrator's shared connection holds the slot — a working one, and a
   lapsed one hidden from every read — replaces it: its grant revoked at the fake sign-in service,
   the previous owner listing it ``private`` and ``revoked`` with the reason and its
@@ -41,24 +41,20 @@ from tai42_e2e.connections import (
 )
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.keys import create_service_owner, mint_key_for
-from tai42_e2e.manifests import CHANNEL_CONNECTOR, CONSENT_CONNECTOR, TWO_WAY_CONNECTOR
+from tai42_e2e.manifests import CHANNEL_CONNECTOR, CONSENT_CONNECTOR, PAIR_CONNECTOR, TWO_WAY_CONNECTOR
 from tai42_e2e.oauth_idp import OAuthIdp
+from tai42_e2e.principals import display_name_of
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_calls import call_as, refusal_text
 from tai42_e2e_fixtures.oauth_mcp_server import OAuthMcpServer
 
-_RESOLVE = "e2e_resolve_connection"
+from ._custom_support import Person, administrator, resolved, resolver_refusal
 
 
 def _reasons(sharer: str, before: datetime) -> set[str]:
     """The reason a replacement between ``before`` and now writes: one of the two UTC dates it may fall on."""
     days = {before.date().isoformat(), datetime.now(UTC).date().isoformat()}
     return {f"replaced by {sharer}'s shared connection on {day}" for day in days}
-
-
-async def _call(stack: TaiStack, tool: str, arguments: dict[str, Any], *, auth: str | None) -> tuple[bool, str]:
-    async with stack.mcp(port=stack.port_a, auth=auth) as mcp:
-        result = await mcp.call_tool(tool, arguments, raise_on_error=False)
-    return result.is_error, "".join(getattr(part, "text", "") for part in result.content)
 
 
 async def _share(api: ApiClient, connection_id: str) -> dict[str, Any]:
@@ -76,11 +72,13 @@ async def _held_slots(api: ApiClient, connector_id: str) -> dict[str, bool | Non
     return {item["connection_id"]: item["holds_slot"] for item in await connections_of(api, connector_id)}
 
 
-def _private_409(connector_id: str) -> tuple[int, str]:
-    return 409, f"you already have a connection for {connector_id}; reconnect or disconnect it"
+def _beside_409(shown: str) -> tuple[int, str]:
+    """The refusal of a new credential on a connection beside its owner's private one."""
+    return 409, f"you already have a connection for {shown}: disconnect one of them"
 
 
 _DISCOVERED = pytest.mark.needs(
+    "kind:accounts",
     "kind:connectors",
     "kind:identity",
     "mutable",
@@ -92,44 +90,45 @@ _DISCOVERED = pytest.mark.needs(
 
 
 class _Administrator:
-    """An administrator principal of a known display name, its key and its API clients on both replicas."""
+    """An administrator signed in on both replicas, and a key of theirs for the tool calls."""
 
-    def __init__(self, stack: TaiStack, principal: str, name: str, raw: str) -> None:
-        self.principal = principal
+    def __init__(self, stack: TaiStack, person: Person, name: str) -> None:
+        self.principal = person.principal
         self.name = name
-        self.raw = raw
-        self.api_a = stack.api(port=stack.port_a).with_token(raw)
-        self.api_b = stack.api(port=stack.port_b).with_token(raw)
+        self.raw = person.token
+        self.api_a = person.api
+        self.api_b = person.api.at(stack.origin(stack.port_b))
 
 
-async def _administrator(stack: TaiStack, uniq: Callable[[str], str], name: str) -> _Administrator:
-    root = stack.api(port=stack.port_a)
-    created = await root.post("/api/auth/principals", json={"kind": "service", "display_name": name, "role": "admin"})
-    _key_id, raw = await mint_key_for(root, uniq, created["user_id"], scopes=["*"])
-    return _Administrator(stack, created["user_id"], name, raw)
+async def _administrator(stack: TaiStack, uniq: Callable[[str], str]) -> _Administrator:
+    person = await administrator(stack, uniq)
+    name = await display_name_of(stack.api(port=stack.port_a), person.principal)
+    return _Administrator(stack, person, name)
 
 
 @_DISCOVERED
 @pytest.mark.timeout(300)
 @pytest.mark.parametrize("lapsed", [False, True], ids=["working", "lapsed"])
 async def test_an_administrators_share_replaces_another_administrators_shared_connection(
-    discovered_connectors_stack: TaiStack, server: OAuthMcpServer, uniq: Callable[[str], str], lapsed: bool
+    discovered_connectors_stack: TaiStack,
+    oauth_mcp_profile_server: OAuthMcpServer,
+    uniq: Callable[[str], str],
+    lapsed: bool,
 ) -> None:
     stack = discovered_connectors_stack
+    server = oauth_mcp_profile_server
     root = stack.api(port=stack.port_a)
-    name = uniq("srv")
-    await root.post("/api/marketplace/install", json={"address": server.mcp_url, "name": name})
-    first = await _administrator(stack, uniq, uniq("First Admin"))
-    second = await _administrator(stack, uniq, uniq("Second Admin"))
+    first = await _administrator(stack, uniq)
+    second = await _administrator(stack, uniq)
     _sharee_id, sharee_raw = await mint_key_for(root, uniq, await create_service_owner(root, uniq))
 
-    replaced = await connect_oauth(first.api_a, first.api_b, name)
+    replaced = await connect_oauth(first.api_a, first.api_b, PAIR_CONNECTOR)
     await _share(first.api_a, replaced)
     if lapsed:
         await _lapse(stack, replaced)
-        assert replaced not in {item["connection_id"] for item in await connections_of(first.api_a, name)}
+        assert replaced not in {item["connection_id"] for item in await connections_of(first.api_a, PAIR_CONNECTOR)}
 
-    sharing = await connect_oauth(second.api_a, second.api_b, name)
+    sharing = await connect_oauth(second.api_a, second.api_b, PAIR_CONNECTOR)
     revocations = len(server.counters().revocations)
     before = datetime.now(UTC)
     await _share(second.api_a, sharing)
@@ -138,12 +137,9 @@ async def test_an_administrators_share_replaces_another_administrators_shared_co
     view = await first.api_a.get(f"/api/connections/{replaced}")
     assert (view["visibility"], view["state"], view["vendor_revocation"]) == ("private", "revoked", "revoked"), view
     assert view["state_text"] in _reasons(second.name, before), view
-    is_error, handed = await _call(stack, _RESOLVE, {"connector_id": name}, auth=sharee_raw)
-    assert not is_error, handed
-    assert sharing in handed, handed
-    is_error, refusal = await _call(stack, _RESOLVE, {"connector_id": name}, auth=first.raw)
-    assert is_error, refusal
-    assert f"your connection for {name} is revoked: reconnect it" in refusal, refusal
+    assert await resolved(stack, sharee_raw, PAIR_CONNECTOR) == sharing
+    refusal = await resolver_refusal(stack, first.raw, PAIR_CONNECTOR)
+    assert "your connection for E2E Pair is revoked: reconnect it" in refusal, refusal
 
     # The shared one shared again is answered unchanged: the record as it was, no revoke sent.
     shared_view = await second.api_a.get(f"/api/connections/{sharing}")
@@ -153,146 +149,133 @@ async def test_an_administrators_share_replaces_another_administrators_shared_co
 
     await first.api_a.delete(f"/api/connections/{replaced}")
     await second.api_a.delete(f"/api/connections/{sharing}")
-    await root.post("/api/marketplace/uninstall", json={"ref": name})
 
 
 @_DISCOVERED
 @pytest.mark.timeout(300)
 async def test_a_replaced_record_beside_its_owners_private_one_decides_nothing(
-    discovered_connectors_stack: TaiStack, server: OAuthMcpServer, uniq: Callable[[str], str]
+    discovered_connectors_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     stack = discovered_connectors_stack
-    root = stack.api(port=stack.port_a)
-    name = uniq("srv")
-    await root.post("/api/marketplace/install", json={"address": server.mcp_url, "name": name})
-    first = await _administrator(stack, uniq, uniq("First Admin"))
-    second = await _administrator(stack, uniq, uniq("Second Admin"))
+    first = await _administrator(stack, uniq)
+    second = await _administrator(stack, uniq)
 
-    replaced = await connect_oauth(first.api_a, first.api_b, name)
+    replaced = await connect_oauth(first.api_a, first.api_b, PAIR_CONNECTOR)
     await _share(first.api_a, replaced)
-    own = await connect_oauth(first.api_a, first.api_b, name)
-    sharing = await connect_oauth(second.api_a, second.api_b, name)
+    own = await connect_oauth(first.api_a, first.api_b, PAIR_CONNECTOR)
+    sharing = await connect_oauth(second.api_a, second.api_b, PAIR_CONNECTOR)
     await _share(second.api_a, sharing)
 
-    is_error, handed = await _call(stack, _RESOLVE, {"connector_id": name}, auth=first.raw)
-    assert not is_error, handed
-    assert own in handed, handed
+    assert await resolved(stack, first.raw, PAIR_CONNECTOR) == own
     response = await first.api_a.request_raw("POST", f"/api/connections/{replaced}/reconnect", json={})
-    assert (response.status_code, response.json().get("error")) == _private_409(name)
+    assert (response.status_code, response.json().get("error")) == _beside_409("E2E Pair")
 
     # The list read and the record read serve each record's slot as the slot's index holds it.
-    listed = await _held_slots(first.api_a, name)
+    listed = await _held_slots(first.api_a, PAIR_CONNECTOR)
     assert listed == {replaced: False, own: True, sharing: True}, listed
     for connection_id, holds_slot in listed.items():
         view = await first.api_a.get(f"/api/connections/{connection_id}")
         assert view["holds_slot"] is holds_slot, view
-    channel = await start_connect(first.api_a, CHANNEL_CONNECTOR, fields={"account_token": "SENTINEL"})
+    channel = await start_connect(first.api_a, CHANNEL_CONNECTOR, way="account", fields={"account_token": "SENTINEL"})
     assert channel["holds_slot"] is None, channel
     assert (await first.api_a.get(f"/api/connections/{channel['connection_id']}"))["holds_slot"] is None
     await first.api_a.delete(f"/api/connections/{channel['connection_id']}")
-    is_error, refusal = await _call(
-        stack, "e2e_resolve_shared_connection", {"setting": "E2E_CONNECTION", "connection_id": replaced}, auth=first.raw
-    )
-    assert is_error, refusal
-    assert f"setting E2E_CONNECTION names connection {replaced}, which is not shared" in refusal, refusal
+    shared = {"setting": "E2E_CONNECTION", "connection_id": replaced}
+    refusal = refusal_text(await call_as(stack, first.raw, "e2e_resolve_shared_connection", shared))
+    assert f"connection {replaced} is not shared" in refusal, refusal
 
-    for administrator in (first, second):
-        await disconnect_all(administrator.api_a, name, administrator.principal)
-    await root.post("/api/marketplace/uninstall", json={"ref": name})
+    for person in (first, second):
+        await disconnect_all(person.api_a, PAIR_CONNECTOR, person.principal)
 
 
 @_DISCOVERED
 @pytest.mark.timeout(300)
 async def test_a_replaced_records_write_purges_its_owners_lapsed_private_record_and_holds_the_slot(
-    discovered_connectors_stack: TaiStack, server: OAuthMcpServer, uniq: Callable[[str], str]
+    discovered_connectors_stack: TaiStack, oauth_mcp_profile_server: OAuthMcpServer, uniq: Callable[[str], str]
 ) -> None:
     stack = discovered_connectors_stack
-    root = stack.api(port=stack.port_a)
-    name = uniq("srv")
-    await root.post("/api/marketplace/install", json={"address": server.mcp_url, "name": name})
-    first = await _administrator(stack, uniq, uniq("First Admin"))
-    second = await _administrator(stack, uniq, uniq("Second Admin"))
+    server = oauth_mcp_profile_server
+    first = await _administrator(stack, uniq)
+    second = await _administrator(stack, uniq)
 
-    replaced = await connect_oauth(first.api_a, first.api_b, name)
+    replaced = await connect_oauth(first.api_a, first.api_b, PAIR_CONNECTOR)
     await _share(first.api_a, replaced)
-    lapsed = await connect_oauth(first.api_a, first.api_b, name)
+    lapsed = await connect_oauth(first.api_a, first.api_b, PAIR_CONNECTOR)
     await _lapse(stack, lapsed)
-    sharing = await connect_oauth(second.api_a, second.api_b, name)
+    sharing = await connect_oauth(second.api_a, second.api_b, PAIR_CONNECTOR)
     revocations = len(server.counters().revocations)
     await _share(second.api_a, sharing)
 
     # The replaced record's grant and the lapsed one's, each revoked at the sign-in service.
     assert len(server.counters().revocations) == revocations + 2
-    assert await _held_slots(first.api_a, name) == {replaced: True, sharing: True}
+    assert await _held_slots(first.api_a, PAIR_CONNECTOR) == {replaced: True, sharing: True}
     response = await first.api_a.request_raw("DELETE", f"/api/connections/{lapsed}")
     assert response.status_code == 404, response.text
     assert await reconnect_oauth(first.api_a, first.api_b, replaced) == replaced
 
-    for administrator in (first, second):
-        await disconnect_all(administrator.api_a, name, administrator.principal)
-    await root.post("/api/marketplace/uninstall", json={"ref": name})
+    for person in (first, second):
+        await disconnect_all(person.api_a, PAIR_CONNECTOR, person.principal)
 
 
 @_DISCOVERED
 @pytest.mark.timeout(300)
 async def test_a_replaced_record_beside_a_holder_that_lapsed_reconnects_purging_it(
-    discovered_connectors_stack: TaiStack, server: OAuthMcpServer, uniq: Callable[[str], str]
+    discovered_connectors_stack: TaiStack, oauth_mcp_profile_server: OAuthMcpServer, uniq: Callable[[str], str]
 ) -> None:
     stack = discovered_connectors_stack
-    root = stack.api(port=stack.port_a)
-    name = uniq("srv")
-    await root.post("/api/marketplace/install", json={"address": server.mcp_url, "name": name})
-    first = await _administrator(stack, uniq, uniq("First Admin"))
-    second = await _administrator(stack, uniq, uniq("Second Admin"))
+    server = oauth_mcp_profile_server
+    first = await _administrator(stack, uniq)
+    second = await _administrator(stack, uniq)
 
-    replaced = await connect_oauth(first.api_a, first.api_b, name)
+    replaced = await connect_oauth(first.api_a, first.api_b, PAIR_CONNECTOR)
     await _share(first.api_a, replaced)
-    own = await connect_oauth(first.api_a, first.api_b, name)
-    sharing = await connect_oauth(second.api_a, second.api_b, name)
+    own = await connect_oauth(first.api_a, first.api_b, PAIR_CONNECTOR)
+    sharing = await connect_oauth(second.api_a, second.api_b, PAIR_CONNECTOR)
     await _share(second.api_a, sharing)
     await _lapse(stack, own)
 
     # The replaced record is the one its owner lists; their connect is refused naming it.
-    assert await _held_slots(first.api_a, name) == {replaced: False, sharing: True}
-    response = await first.api_a.request_raw("POST", "/api/connections/start", json={"connector_id": name})
-    assert (response.status_code, response.json().get("error")) == _private_409(name)
+    assert await _held_slots(first.api_a, PAIR_CONNECTOR) == {replaced: False, sharing: True}
+    response = await first.api_a.request_raw(
+        "POST", "/api/connections/start", json={"connector_id": PAIR_CONNECTOR, "way": "signin"}
+    )
+    assert (response.status_code, response.json().get("error")) == (
+        409,
+        "you already have a connection for E2E Pair: reconnect it",
+    )
 
     revocations = len(server.counters().revocations)
     assert await reconnect_oauth(first.api_a, first.api_b, replaced) == replaced
     assert len(server.counters().revocations) == revocations + 1
-    assert await _held_slots(first.api_a, name) == {replaced: True, sharing: True}
+    assert await _held_slots(first.api_a, PAIR_CONNECTOR) == {replaced: True, sharing: True}
 
-    for administrator in (first, second):
-        await disconnect_all(administrator.api_a, name, administrator.principal)
-    await root.post("/api/marketplace/uninstall", json={"ref": name})
+    for person in (first, second):
+        await disconnect_all(person.api_a, PAIR_CONNECTOR, person.principal)
 
 
 @_DISCOVERED
 @pytest.mark.timeout(300)
 async def test_the_owners_unshare_purges_their_lapsed_private_record_and_holds_the_slot(
-    discovered_connectors_stack: TaiStack, server: OAuthMcpServer, uniq: Callable[[str], str]
+    discovered_connectors_stack: TaiStack, oauth_mcp_profile_server: OAuthMcpServer, uniq: Callable[[str], str]
 ) -> None:
     stack = discovered_connectors_stack
-    root = stack.api(port=stack.port_a)
-    name = uniq("srv")
-    await root.post("/api/marketplace/install", json={"address": server.mcp_url, "name": name})
-    owner = await _administrator(stack, uniq, uniq("Owner Admin"))
+    server = oauth_mcp_profile_server
+    owner = await _administrator(stack, uniq)
 
-    shared = await connect_oauth(owner.api_a, owner.api_b, name)
+    shared = await connect_oauth(owner.api_a, owner.api_b, PAIR_CONNECTOR)
     await _share(owner.api_a, shared)
-    lapsed = await connect_oauth(owner.api_a, owner.api_b, name)
+    lapsed = await connect_oauth(owner.api_a, owner.api_b, PAIR_CONNECTOR)
     await _lapse(stack, lapsed)
     revocations = len(server.counters().revocations)
     unshared = await owner.api_a.post(f"/api/connections/{shared}/unshare")
 
     assert (unshared["visibility"], unshared["shared_with"]) == ("private", None), unshared
     assert len(server.counters().revocations) == revocations + 1
-    assert await _held_slots(owner.api_a, name) == {shared: True}
+    assert await _held_slots(owner.api_a, PAIR_CONNECTOR) == {shared: True}
     view = await owner.api_a.get(f"/api/connections/{shared}")
     assert (view["visibility"], view["holds_slot"]) == ("private", True), view
 
-    await disconnect_all(owner.api_a, name, owner.principal)
-    await root.post("/api/marketplace/uninstall", json={"ref": name})
+    await disconnect_all(owner.api_a, PAIR_CONNECTOR, owner.principal)
 
 
 @_DISCOVERED
@@ -306,8 +289,8 @@ async def test_a_replaced_records_consent_claims_the_slot_a_lapsed_holder_held_a
 ) -> None:
     stack = discovered_connectors_stack
     server = oauth_mcp_profile_server
-    first = await _administrator(stack, uniq, uniq("First Admin"))
-    second = await _administrator(stack, uniq, uniq("Second Admin"))
+    first = await _administrator(stack, uniq)
+    second = await _administrator(stack, uniq)
 
     replaced = await connect_oauth(first.api_a, first.api_b, CONSENT_CONNECTOR)
     await _share(first.api_a, replaced)
@@ -322,7 +305,7 @@ async def test_a_replaced_records_consent_claims_the_slot_a_lapsed_holder_held_a
     if holder == "live":
         authorizations = len(server.counters().authorizations)
         response = await first.api_a.request_raw("PUT", path, json={"enabled_sub_services": ["first", "extra"]})
-        assert (response.status_code, response.json().get("error")) == _private_409(CONSENT_CONNECTOR)
+        assert (response.status_code, response.json().get("error")) == _beside_409("E2E Consent")
         assert len(server.counters().authorizations) == authorizations
         assert await _held_slots(first.api_a, CONSENT_CONNECTOR) == {replaced: False, own: True, sharing: True}
     else:
@@ -337,8 +320,8 @@ async def test_a_replaced_records_consent_claims_the_slot_a_lapsed_holder_held_a
         view = await first.api_a.get(f"/api/connections/{replaced}")
         assert sorted(view["enabled_sub_services"]) == ["extra", "first"], view
 
-    for administrator in (first, second):
-        await disconnect_all(administrator.api_a, CONSENT_CONNECTOR, administrator.principal)
+    for person in (first, second):
+        await disconnect_all(person.api_a, CONSENT_CONNECTOR, person.principal)
 
 
 @pytest.mark.needs(
@@ -355,7 +338,7 @@ async def test_the_owners_own_share_replaces_their_own_shared_connection(
 ) -> None:
     api_a = connections_stack.api(port=connections_stack.port_a)
     api_b = connections_stack.api(port=connections_stack.port_b)
-    await set_vendor_app(api_a, TWO_WAY_CONNECTOR, TWO_WAY_CONNECTOR, oauth_idp.base_url)
+    await set_vendor_app(api_a, TWO_WAY_CONNECTOR, oauth_idp.base_url)
     await disconnect_all(api_a, TWO_WAY_CONNECTOR, DEPLOYMENT_PRINCIPAL)
     replaced = await connect_oauth(api_a, api_b, TWO_WAY_CONNECTOR, way="signin")
     await _share(api_a, replaced)
@@ -370,13 +353,10 @@ async def test_the_owners_own_share_replaces_their_own_shared_connection(
     view = await api_a.get(f"/api/connections/{replaced}")
     assert (view["visibility"], view["state"], view["vendor_revocation"]) == ("private", "revoked", "failed"), view
     assert view["state_text"].startswith("replaced by "), view
-    is_error, refusal = await _call(connections_stack, _RESOLVE, {"connector_id": TWO_WAY_CONNECTOR}, auth=None)
-    assert is_error, refusal
-    assert f"your connection for {TWO_WAY_CONNECTOR} is revoked: reconnect it" in refusal, refusal
+    refusal = await resolver_refusal(connections_stack, None, TWO_WAY_CONNECTOR)
+    assert "your connection for E2E Two Ways is revoked: reconnect it" in refusal, refusal
 
     assert await reconnect_oauth(api_a, api_b, replaced, way="signin") == replaced
-    is_error, handed = await _call(connections_stack, _RESOLVE, {"connector_id": TWO_WAY_CONNECTOR}, auth=None)
-    assert not is_error, handed
-    assert replaced in handed, handed
+    assert await resolved(connections_stack, None, TWO_WAY_CONNECTOR) == replaced
 
     await disconnect_all(api_a, TWO_WAY_CONNECTOR, DEPLOYMENT_PRINCIPAL)

@@ -18,9 +18,9 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 from tai42_skeleton.template import ResourceManager
 from tai42_skeleton.template import resource_manager as rm_mod
 from tai42_skeleton.template.dependency_preload import DependencyPreload
+from tai42_skeleton.template.include_checks import IncludeChecks
 from tai42_skeleton.template.reads import template_reads
 from tai42_skeleton.template.settings import TemplateCacheSettings
-from tai42_skeleton.template.stored_uses import StoredUses
 
 from ._manager_fixtures import _InMemoryStorage, _manager
 
@@ -37,10 +37,10 @@ def _record_render_starts(manager: ResourceManager, store: _InMemoryStorage) -> 
 
     @contextmanager
     def recording_scope(
-        loop: asyncio.AbstractEventLoop, preload: DependencyPreload, uses: StoredUses
+        loop: asyncio.AbstractEventLoop, preload: DependencyPreload, includes: IncludeChecks
     ) -> Iterator[None]:
         started.append(",".join(sorted({call[1] for call in store.calls} - {"page.j2"})))
-        with scope(loop, preload, uses):
+        with scope(loop, preload, includes):
             yield
 
     manager._render_scope = recording_scope  # type: ignore[method-assign]

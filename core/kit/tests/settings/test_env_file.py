@@ -27,6 +27,7 @@ from tai42_kit.settings import (
     TaiBaseSettings,
     env_file_identity,
     env_file_reads_suspended,
+    judged_settings_env,
     registered_settings,
 )
 from tai42_kit.settings import default_namespace as default_namespace_module
@@ -439,6 +440,52 @@ def test_redis_connection_settings_resolve_the_shared_url_from_the_file(tmp_path
         model_config = SettingsConfigDict(env_prefix="SAMPLESTORE_")
 
     assert StoreRedis().redis_url == "redis://shared.invalid:6379/0"
+
+
+# ---------------------------------------------------------------------------
+# an env judged in a block — the file's interpolation and the stored env's place follow it
+# ---------------------------------------------------------------------------
+
+
+def test_a_file_s_value_interpolates_the_judged_env_inside_the_block(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, parse_count: list[int]
+) -> None:
+    _write(tmp_path / ".env", "SAMPLE_NAME=${REGION}-${SAMPLE_SUFFIX:-none}\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("REGION", "process")
+
+    assert SampleSettings().name == "process-none"
+    with judged_settings_env({"REGION": "judged", "SAMPLE_SUFFIX": "a"}):
+        assert SampleSettings().name == "judged-a"
+    assert SampleSettings().name == "process-none"
+    assert parse_count == [1]
+
+
+def test_a_fifo_s_value_interpolates_the_judged_env_inside_the_block(tmp_path: Path) -> None:
+    fifo = tmp_path / "env.fifo"
+    os.mkfifo(fifo)
+    writer = threading.Thread(target=fifo.write_text, args=("SAMPLE_NAME=${REGION}\n",))
+    writer.start()
+
+    with judged_settings_env({"REGION": "judged"}):
+        values = env_file_module.read_env_file(fifo, encoding=None)
+    poll_until_blocking(lambda: not writer.is_alive())
+
+    assert values == {"SAMPLE_NAME": "judged"}
+
+
+def test_the_judged_env_places_the_stored_env_no_construction_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write(tmp_path / ".env", "SAMPLE_NAME=from-file\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TAI_CONFIG_DIR_PATH", str(tmp_path / "elsewhere"))
+
+    assert SampleSettings().name == "from-file"
+    with judged_settings_env({"TAI_CONFIG_DIR_PATH": str(tmp_path)}):
+        assert SampleSettings().name == "unset"
+    with judged_settings_env({"TAI_CONFIG_DIR_PATH": str(tmp_path), "TAI_CONFIG_MODE": "redis"}):
+        assert SampleSettings().name == "from-file"
 
 
 # ---------------------------------------------------------------------------

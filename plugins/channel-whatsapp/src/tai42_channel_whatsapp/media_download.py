@@ -1,9 +1,9 @@
 """Inbound media download off the Graph media endpoint.
 
 :func:`fetch_media_metadata` looks up an inbound media object's short-lived lookaside ``url``;
-:func:`open_media_download` streams that ``url``'s bytes with the Bearer access token;
-:func:`media_endpoint_host` is the endpoint's host for error and log text. The token rides the
-request header only, never an error string.
+:func:`open_media_download` streams that ``url``'s bytes;
+:func:`media_endpoint_host` is the endpoint's host for error and log text. The two requests carry
+the token of the number the media came to, in the header only, never an error string.
 """
 
 from __future__ import annotations
@@ -17,10 +17,13 @@ from tai42_contract.app import tai42_app
 from tai42_kit.clients.impl.http import HttpxClient
 from tai42_kit.net import MediaFetchError, open_media_stream
 
-from tai42_channel_whatsapp.settings import require_delivery_secret, whatsapp_settings
+from tai42_channel_whatsapp.graph import bearer_headers
+from tai42_channel_whatsapp.settings import whatsapp_settings
 
 if TYPE_CHECKING:
     from tai42_kit.net import MediaStream
+
+    from tai42_channel_whatsapp.connection import SendingNumber
 
 
 def media_endpoint_host() -> str:
@@ -28,7 +31,7 @@ def media_endpoint_host() -> str:
     return httpx.URL(whatsapp_settings().api_base_url).host or "<unknown host>"
 
 
-async def fetch_media_metadata(media_id: str) -> dict[str, Any]:
+async def fetch_media_metadata(number: SendingNumber, media_id: str) -> dict[str, Any]:
     """Look up an inbound media object's download metadata off the Graph media endpoint.
 
     ``GET {api_base_url}/{media_id}`` with the Bearer access token, returning Meta's metadata
@@ -40,15 +43,13 @@ async def fetch_media_metadata(media_id: str) -> dict[str, Any]:
     ``url`` is a PERMANENT one. The fault carries the vendor host and status only, never the url.
     """
     settings = whatsapp_settings()
-    access_token = require_delivery_secret(settings.access_token, "CHANNEL_WHATSAPP_ACCESS_TOKEN")
     url = f"{settings.api_base_url}/{media_id}"
     host = httpx.URL(url).host or "<unknown host>"
-    headers = {"Authorization": f"Bearer {access_token}"}
     response: httpx.Response | None = None
     fault_class: str | None = None
     try:
         async with tai42_app.clients.client_ctx(HttpxClient, timeout=settings.http_timeout_seconds) as client:
-            response = await client.get(url, headers=headers)
+            response = await client.get(url, headers=bearer_headers(number.access_token))
     except httpx.HTTPError as exc:
         fault_class = type(exc).__name__
     if response is None:
@@ -69,7 +70,7 @@ async def fetch_media_metadata(media_id: str) -> dict[str, Any]:
 
 
 @asynccontextmanager
-async def open_media_download(url: str) -> AsyncIterator[MediaStream]:
+async def open_media_download(number: SendingNumber, url: str) -> AsyncIterator[MediaStream]:
     """Open a Bearer-authenticated streaming download of an inbound media's lookaside ``url``.
 
     The Graph lookaside ``url`` is short-lived and serves the bytes to a request carrying the
@@ -79,7 +80,5 @@ async def open_media_download(url: str) -> AsyncIterator[MediaStream]:
     kit — the token rides the request header only, never an error string. The response is closed
     when the context exits.
     """
-    settings = whatsapp_settings()
-    access_token = require_delivery_secret(settings.access_token, "CHANNEL_WHATSAPP_ACCESS_TOKEN")
-    async with open_media_stream(url, headers={"Authorization": f"Bearer {access_token}"}) as stream:
+    async with open_media_stream(url, headers=bearer_headers(number.access_token)) as stream:
         yield stream

@@ -8,7 +8,7 @@ record-read, record-write and migration mixins.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import AsyncGenerator, AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Sequence
 from contextlib import AbstractAsyncContextManager
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
@@ -49,6 +49,23 @@ class ApplyEntrySource(Protocol):
 
 class _StoreBase(ABC):
     """The cross-mixin method contract every concern mixin builds on."""
+
+    @abstractmethod
+    async def lock_declarations(self, names: list[str], *, conn: AsyncConnection[Any]) -> None:
+        """Lock the named declaration rows for update."""
+
+    @staticmethod
+    @abstractmethod
+    async def _share_declarations(cur: Any, names: Iterable[str]) -> set[str]:
+        """Lock the named declaration rows ``FOR SHARE`` on the cursor's transaction; the names that stand."""
+
+    @abstractmethod
+    async def _outbox_take_state(self, cur: Any, state: str) -> None:
+        """Take the part of ``state``, whose declaration the caller deletes, off every pending save."""
+
+    @abstractmethod
+    async def restamp_attached(self, templates: Sequence[str], *, conn: AsyncConnection[Any]) -> None:
+        """Stamp a new version on every declaration one of ``templates`` is attached on."""
 
     @abstractmethod
     def _write_cursor(self, conn: AsyncConnection[Any] | None) -> AbstractAsyncContextManager[Any]:

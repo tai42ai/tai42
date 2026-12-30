@@ -2,7 +2,7 @@
 
 The web channel has no vendor, so there is no recording stub to point it at: its own
 public routes ARE the medium. A visitor holds exactly ONE credential — the secret token
-the chat page mints into the ``tai_web_session`` cookie — and the durable conversation
+the chat page mints into that chat's own cookie (:func:`session_cookie_name`) — and the durable conversation
 ADDRESS behind it (the ``visitor_id``) is never sent to the client: the page registers
 the pair server-side and every door resolves the cookie through that registration.
 
@@ -20,6 +20,7 @@ are driven by passing ``cookies``.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import secrets
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable
@@ -31,8 +32,6 @@ import redis as redis_lib
 
 from tai42_e2e.sse import sse_frames
 
-SESSION_COOKIE = "tai_web_session"
-
 # The plugin's own key shapes in its store: a session registration holds the visitor id a
 # cookie token resolves to, and a transcript stream and a working stream are each keyed by the
 # (identity, visitor id) pair. A spec reads them directly when it needs the server-side fact the
@@ -42,6 +41,11 @@ TRANSCRIPT_KEY_PREFIX = "channel:web:transcript:"
 WORKING_KEY_PREFIX = "channel:web:working:"
 
 _BACKLOG_DONE = "chat.backlog_done"
+
+
+def session_cookie_name(identity: str) -> str:
+    """The cookie a plain-http deployment keeps a visitor's session of the chat ``identity`` under."""
+    return f"tai_web_session.{hashlib.sha256(identity.encode()).hexdigest()[:16]}"
 
 
 def mint_unregistered_token() -> str:
@@ -140,10 +144,11 @@ class WebChatClient:
         for the bundle by sending whatever the query implies."""
         async with httpx.AsyncClient(timeout=10.0) as client:
             response = await client.get(f"{base_url.rstrip('/')}/api/channels/web/chat/{identity}", params=query)
-        token = response.cookies.get(SESSION_COOKIE)
+        cookie = session_cookie_name(identity)
+        token = response.cookies.get(cookie)
         if token is None:
             raise AssertionError(
-                f"the chat page for {identity!r} set no {SESSION_COOKIE} cookie "
+                f"the chat page for {identity!r} set no {cookie} cookie "
                 f"(HTTP {response.status_code}): {response.text[:500]}"
             )
         client_obj = cls(
@@ -156,7 +161,7 @@ class WebChatClient:
 
     @property
     def cookies(self) -> dict[str, str]:
-        return {SESSION_COOKIE: self.token}
+        return {session_cookie_name(self.identity): self.token}
 
     @property
     def recipient(self) -> str:
@@ -244,8 +249,9 @@ class WebChatClient:
     async def answer(
         self, interaction_id: str, value: object, *, cookies: dict[str, str] | None = None
     ) -> httpx.Response:
+        body = {"identity": self.identity, "answer": value}
         async with self._client(15.0, cookies) as client:
-            return await client.post(self._url(f"/questions/{interaction_id}/answer"), json={"answer": value})
+            return await client.post(self._url(f"/questions/{interaction_id}/answer"), json=body)
 
     async def rotate(
         self,
@@ -269,7 +275,7 @@ class WebChatClient:
             body["entry_code"] = entry_code
         async with self._client(15.0, cookies) as client:
             response = await client.post(self._url("/session/rotate"), json=body)
-        token = response.cookies.get(SESSION_COOKIE)
+        token = response.cookies.get(session_cookie_name(target))
         if token is None:
             return None, response
         fresh = type(self)(

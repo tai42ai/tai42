@@ -132,6 +132,7 @@ def test_form_payload_carries_reactions():
         "page_advanced": [],
         "submitted": True,
         "choices": ["c"],
+        "deadline_seconds": None,
     }
 
 

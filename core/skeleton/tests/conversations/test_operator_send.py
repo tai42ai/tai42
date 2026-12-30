@@ -5,18 +5,23 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
+from tai42_contract.channels import NOTIFICATION_MESSAGE_MAX_CHARS, ReplyOption
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
 
+from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import ledger as ledger_module
 from tai42_skeleton.conversations import mode as mode_module
 from tai42_skeleton.conversations import records as records_module
+from tai42_skeleton.conversations import target_config as target_config_module
 from tai42_skeleton.conversations.caps import ThreadBusyError
 from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations.pair_code_mask import PAIR_CODE_MASK
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import operator_send
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
@@ -26,6 +31,7 @@ from .._fakes.ownership_check import admit_every_use
 from .conftest import (
     FakeChannel,
     FakeManager,
+    _all_record_ids,
     _channel_route,
     _fake_bind,
     _FakeApp,
@@ -34,6 +40,7 @@ from .conftest import (
     hold_thread_turn,
 )
 from .fake_record_redis import FakeRecordRedis
+from .pairing_harness import seed_target_config
 
 
 @pytest.fixture
@@ -42,7 +49,7 @@ def env(monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_DELIVERY_GRACE_SECONDS", "1")
     caps_module._CAPS_CACHE.clear()
     fake = FakeRecordRedis()
-    for module in (records_module, ledger_module, mode_module, redis_lease_module):
+    for module in (records_module, ledger_module, mode_module, redis_lease_module, target_config_module):
         monkeypatch.setattr(module, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(route_identity_module, "bind_execution_identity", _fake_bind)
     monkeypatch.setattr(route_identity_module, "check_act", admit_every_use)
@@ -51,7 +58,8 @@ def env(monkeypatch):
 
 
 def _wire(monkeypatch, manager: FakeManager, channel: FakeChannel) -> None:
-    monkeypatch.setattr(delivery_module, "get_conversations_manager", lambda: manager)
+    for module in (delivery_module, cache_module):
+        monkeypatch.setattr(module, "get_conversations_manager", lambda: manager)
     monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(channel))
 
 
@@ -481,3 +489,55 @@ async def test_operator_send_refuses_503_when_a_foreign_worker_holds_the_lease(e
 
     assert channel.sends == []
     assert env._strings.get(key) == "foreign-token"
+
+
+_CODE = "LINK-ABCD1234"
+
+
+def _multichannel_line(env: FakeRecordRedis, *, on: bool = True) -> None:
+    seed_target_config(env, target_kind="agent", target_name="echo", multichannel=on)
+
+
+async def _operator_text(text: str, **rich) -> str:
+    return await operator_send(
+        route=_channel_route(),
+        thread_id="bridge:line:+15550002222",
+        client_address="+15550002222",
+        text=text,
+        operator_principal="op-1",
+        **rich,
+    )
+
+
+@pytest.mark.parametrize("multichannel", [True, False])
+@pytest.mark.parametrize("rich", [{}, {"options": [ReplyOption(text="ok", id="1")]}])
+async def test_an_operators_code_is_stored_masked_on_a_multichannel_target_alone(env, monkeypatch, rich, multichannel):
+    _multichannel_line(env, on=multichannel)
+    channel = RichFakeChannel()
+    _wire(monkeypatch, FakeManager(_channel_route()), channel)
+
+    message_id = await _operator_text(f"send {_CODE}", **rich)
+    await _settle()
+
+    record = await _store().get_record(message_id)
+    assert record is not None
+    assert record.multichannel is multichannel
+    assert record.answer == (f"send {PAIR_CODE_MASK}" if multichannel else f"send {_CODE}")
+    assert (record.answer_parts is None) is (not multichannel and not rich)
+    assert (_CODE in json.dumps(record.view())) is not multichannel
+    assert [sent.message for sent in channel.sends] == [f"send {_CODE}"]
+
+
+@pytest.mark.usefixtures("delivery_spawns_closed")
+async def test_an_operators_text_over_a_parts_cap_is_refused_only_where_it_is_masked(env, monkeypatch):
+    _multichannel_line(env)
+    _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel())
+    long = "a" * NOTIFICATION_MESSAGE_MAX_CHARS
+
+    with pytest.raises(ValueError, match="message"):
+        await _operator_text(f"{long} {_CODE}")
+    assert await _all_record_ids(_store()) == []
+
+    record = await _store().get_record(await _operator_text(f"{long} more"))
+    assert record is not None
+    assert (record.answer, record.answer_parts) == (f"{long} more", None)

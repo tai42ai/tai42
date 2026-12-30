@@ -7,7 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from tai42_kit.utils.data.mcp_output_util import extract_tool_error, extract_tool_output, tool_has_error
+from tai42_kit.utils.data.mcp_output_util import (
+    extract_tool_error,
+    extract_tool_output,
+    failed_result,
+    tool_has_error,
+)
 
 
 def test_tool_has_error_dict_camel_and_snake():
@@ -19,6 +24,32 @@ def test_tool_has_error_dict_camel_and_snake():
 def test_tool_has_error_object_attr():
     assert tool_has_error(SimpleNamespace(isError=True)) is True
     assert tool_has_error(SimpleNamespace(is_error=False, isError=False)) is False
+
+
+def test_a_failed_calls_json_is_read_back_as_the_result_it_was():
+    from mcp.types import CallToolResult, TextContent
+    from pydantic_core import to_jsonable_python
+
+    failed = CallToolResult(
+        content=[TextContent(type="text", text="no such page")], isError=True, _meta={"trace": "t-1"}
+    )
+
+    assert failed_result(to_jsonable_python(failed)) == failed
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "text",
+        None,
+        [{"isError": True}],
+        {"isError": True},
+        {"isError": True, "content": "a page's text"},
+        {"isError": False, "content": []},
+    ],
+)
+def test_a_tools_own_data_is_no_failure(value):
+    assert failed_result(value) is None
 
 
 def test_extract_tool_error_from_dict_content():

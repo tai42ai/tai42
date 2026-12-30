@@ -106,6 +106,7 @@ async def test_live_context_propagates_error_fail_closed(monkeypatch):
         await enforcer.get_live_context("u1")
 
 
+@pytest.mark.usefixtures("empty_jq_library")
 async def test_live_context_numeric_condition_passes_through_jq(monkeypatch):
     """The decoded int flows into jq as a real JSON number, so a numeric
     allow-condition ``.context.used < .policy.limit`` still compares numerically
@@ -125,13 +126,14 @@ async def test_live_context_numeric_condition_passes_through_jq(monkeypatch):
         await enforcer.enforce(jq_input, RenderedCondition(".context.used < .policy.limit", configured=True))
 
 
+@pytest.mark.usefixtures("empty_jq_library")
 async def test_enforce_raises_evaluation_error_on_runtime_jq_error():
     enforcer = PolicyEnforcer(AccessControlSettings())
     # An INFRASTRUCTURE/evaluation fault (a string cannot be a number) is raised as a
     # DISTINCT ``PolicyEvaluationError``, NOT an ``AuthenticationError`` — so a build-time
     # caller that narrowly catches the deny type lets this propagate loudly instead of
     # swallowing it as a deny. It is deliberately not an ``AuthenticationError`` subclass.
-    with pytest.raises(PolicyEvaluationError, match="Policy error"):
+    with pytest.raises(PolicyEvaluationError, match="cannot be parsed as a number"):
         await enforcer.enforce({"x": "abc"}, RenderedCondition(".x | tonumber", configured=True))
     assert not issubclass(PolicyEvaluationError, AuthenticationError)
 

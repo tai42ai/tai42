@@ -88,7 +88,10 @@ class ManagedSandboxSession(ABC):
     @property
     @abstractmethod
     def private_dir_path(self) -> str:
-        """The ABSOLUTE path, as an exec sees it, of a writable directory of this compute alone, which dies with it."""
+        """The ABSOLUTE path, as an exec sees it, of a writable directory of this compute alone, which dies with it.
+
+        It is never the temp folder a session's commands use and may empty: the platform's own files stand in it.
+        """
 
     @abstractmethod
     async def _stat(self, path: str) -> PathEntry | None:
@@ -117,11 +120,12 @@ class ManagedSandboxSession(ABC):
         """
 
     @abstractmethod
-    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float) -> SandboxExecHandle:
+    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float | None) -> SandboxExecHandle:
         """Start ``argv`` as given, interactively, in the absolute directory ``cwd``, its stdin open.
 
         It runs under the compute's own environment. On ``timeout_seconds``' expiry the exec is killed and the
-        returned handle's ``output`` iterator raises :class:`~tai42_contract.sandbox.SandboxExecTimeoutError`.
+        returned handle's ``output`` iterator raises :class:`~tai42_contract.sandbox.SandboxExecTimeoutError`;
+        ``None`` is no deadline, the exec then running to its own end, a kill or the compute's end.
         """
 
     @abstractmethod

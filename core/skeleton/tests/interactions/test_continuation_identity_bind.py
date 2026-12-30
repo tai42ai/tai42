@@ -132,7 +132,9 @@ def _wire_tools(monkeypatch, handlers: dict[str, Any]) -> _Tools:
     return tools
 
 
-async def _drive(wired, *, delivery: DeliveryAddress | None, receives_outcome: bool = False) -> Any:
+async def _drive(
+    wired, *, delivery: DeliveryAddress | None, receives_outcome: bool = False, session: str | None = None
+) -> Any:
     if not receives_outcome:
         await seed_due(wired.store, wired.fake, "iid-1")
     return await continuation_module.drive_and_deliver(
@@ -152,6 +154,7 @@ async def _drive(wired, *, delivery: DeliveryAddress | None, receives_outcome: b
         run_delivery_id="rd-1",
         candidates=_SUBJECT,
         receives_outcome=receives_outcome,
+        session=session,
     )
 
 
@@ -316,21 +319,27 @@ async def test_a_refused_inline_drive_propagates_the_text_and_clears_the_due_rec
     assert await _continuation_due_gone(wired, "iid-1")
 
 
-async def test_a_refused_give_up_asks_no_driver_and_ends_failed_on_its_subject(wired, monkeypatch, keys):
+async def test_the_answer_to_a_session_s_ask_reaches_the_session_whose_identity_is_refused(wired, monkeypatch, keys):
     keys.refusal = _disabled_key()
     tools = _wire_tools(monkeypatch, {})
-    asked: list[str] = []
 
-    async def _handler(interaction_id, _failure):
-        asked.append(interaction_id)
+    await _drive(wired, delivery=None, session="s-1")
 
-    await neutral_driver(give_up_with=_handler).park("iid-g")
+    assert [(c["key"], c["pair"]) for c in tools.calls] == [("resume_tool", (None, None))]
+    assert await _continuation_due_gone(wired, "iid-1")
+
+
+async def test_a_refused_give_up_ends_the_park_through_its_driver_and_failed_on_its_subject(wired, monkeypatch, keys):
+    keys.refusal = _disabled_key()
+    tools = _wire_tools(monkeypatch, {})
+    driver = neutral_driver()
+    await driver.park("iid-g")
 
     await deliver_park_giveup(
         wired.store, await owe_continuation(wired, _giveup_request(), fingerprint=_FINGERPRINT), at_bound=False
     )
 
-    assert asked == []
+    assert [(run, failure.message) for run, failure in driver.given_up] == [("iid-g", _REFUSED_TEXT)]
     assert tools.calls == []
     outcome = await wired.store.claim_outcome(wired.fake, run_completion_id("rd-g"))
     assert outcome is not None

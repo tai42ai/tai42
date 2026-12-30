@@ -17,9 +17,9 @@ from tai42_skeleton.db.transactions import skeleton_transaction
 #: The record's columns, in the order :func:`record_of` reads them.
 RECORD_COLUMNS: Final = (
     "id, owner, key, origin, forked_from, agent, agent_version, built_version, started_builds, kind, state, "
-    "keep_running, network, disk_class, sandbox_session_id, opened_at, last_turn_at, last_work_at, last_files_at, "
-    "closed_at, expires_at, expiry_cause, kind_state_until, removal_at, idle_shutdown_seconds, open_work, holder, "
-    "lease_until"
+    "keep_running, sandbox_profile, network, cpu, memory_mb, disk_class, idle_seconds, sandbox_session_id, "
+    "opened_at, last_turn_at, last_work_at, last_files_at, closed_at, expires_at, expiry_cause, kind_state_until, "
+    "removal_at, open_work, holder, lease_until"
 )
 
 _FIELDS: Final = tuple(name.strip() for name in RECORD_COLUMNS.split(","))
@@ -44,6 +44,8 @@ _LOCK_SQL: Final = "SELECT 1 FROM sessions WHERE id = %s FOR NO KEY UPDATE"
 _NEWEST_SEQ_SQL: Final = "SELECT event_seq FROM sessions WHERE id = %s"
 
 _FILES_CLOCK_SQL: Final = "UPDATE sessions SET last_files_at = now() WHERE id = %s"
+
+_OWNER_STANDS_SQL: Final = "SELECT EXISTS (SELECT 1 FROM sessions WHERE owner = %s)"
 
 _COUNT_OPEN_SQL: Final = "SELECT count(*) FROM sessions WHERE owner = ANY(%s) AND state <> 'closed'"
 
@@ -92,6 +94,13 @@ async def list_records(
         return [record_of(row) for row in await cursor.fetchall()]
 
 
+async def owner_has_sessions_on(conn: Any, owner: str) -> bool:
+    """Whether any session of ``owner`` stands, ended ones among them, read on ``conn``."""
+    cursor = await conn.execute(_OWNER_STANDS_SQL, (owner,))
+    (stands,) = await cursor.fetchone()
+    return bool(stands)
+
+
 async def newest_event_seq(session_id: str) -> int:
     """The ``seq`` of the newest event the session's log holds, ``0`` for none."""
     async with sessions_read() as conn:
@@ -131,6 +140,7 @@ __all__ = [
     "lock_record_on",
     "mark_files_act",
     "newest_event_seq",
+    "owner_has_sessions_on",
     "read_record",
     "read_record_on",
     "record_of",

@@ -15,10 +15,12 @@ from tai42_contract.interactions import (
     CallerAskNoLanding,
     DeferredBinding,
     DeliveryAddress,
+    RunFollowUp,
     current_caller_ask_landing,
     current_run_door,
     get_resume_continuation_tool,
 )
+from tai42_contract.ownership import RecordFrame
 from tai42_contract.presets import PresetParkStages
 from tai42_contract.states import StateContext
 
@@ -63,6 +65,9 @@ class AsyncParkBinding:
     # The output stages of the preset dispatches the park sits under, by where each preset's result
     # reappears after the resume. ``None`` when the park sits under no preset stage.
     deferred_output_stages: PresetParkStages | None = None
+    # The records the parking run is dispatched under, and what follows its own end.
+    record_frames: tuple[RecordFrame, ...] = ()
+    follow_up: RunFollowUp | None = None
 
 
 def resolve_async_continuation(to: Literal["user", "caller"] = "user") -> AsyncParkBinding:
@@ -120,4 +125,6 @@ def resolve_async_continuation(to: Literal["user", "caller"] = "user") -> AsyncP
         delivery=door.delivery,
         caller_ask_landing=door.caller_ask_landing,
         deferred_binding=door.deferred_binding,
+        record_frames=door.record_frames,
+        follow_up=door.follow_up,
     )

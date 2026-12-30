@@ -55,7 +55,12 @@ from .conftest import (
     standing_person,
 )
 
-pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context", "library_evictions_land")]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.usefixtures(
+        "door_context", "library_evictions_land", "acting_deployment", "ownership_gate_off", "empty_jq_library"
+    ),
+]
 
 _PERSON = "15550002222"
 _ORIGIN = WriteOrigin(consumer="turn")

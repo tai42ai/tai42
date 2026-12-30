@@ -9,6 +9,8 @@ from tai42_kit.utils.data.jq_names import read_names, read_names_job
 from tai42_kit.utils.data.jq_reads import ReadSet, SourceReads, tokens
 from tai42_kit.utils.data.jq_util import run_with_library, undefined_calls
 
+pytestmark = pytest.mark.usefixtures("empty_jq_library")
+
 _WHOLE = SourceReads(frozenset(), whole=True)
 
 

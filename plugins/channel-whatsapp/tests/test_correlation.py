@@ -6,6 +6,7 @@ known-contact marker.
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -13,8 +14,9 @@ from tai42_contract.channels import ChannelDeliveryError, Correlation
 from tai42_contract.interactions.models import AnswerMismatchPolicy, AnswerWording, FormWording, Wording
 from tai42_kit.conversations.inbound_claim import DeliveryInFlightError
 from tai42_kit.conversations.pending_reply import PendingReplyExistsError
-from tai42_kit.settings import NotConfiguredError
+from tai42_kit.settings import NotConfiguredError, reset_all_settings
 
+from tai42_channel_whatsapp.connection import SendingNumber, WhatsAppConnectionOwn
 from tai42_channel_whatsapp.correlation import (
     PendingQuestion,
     bump_rejections,
@@ -376,32 +378,58 @@ async def test_a_failed_wamid_releases_its_claim_for_the_redelivery(fake_redis: 
     assert await claim_delivery("wamid.ABC") is not None
 
 
-async def test_known_contact_marker_round_trip_uses_window_ttl(fake_redis: FakeRedis):
+async def test_known_contact_marker_round_trip_uses_window_ttl(fake_redis: FakeRedis, number: SendingNumber):
     assert await is_known_contact(_PNID, _WA) is False
 
-    await mark_known_contact(_PNID, _WA)
+    await mark_known_contact(number, _WA)
 
     assert await is_known_contact(_PNID, _WA) is True
     assert fake_redis.ttls[f"channel:whatsapp:known-contact:{_PNID}:{_WA}"] == 30 * 86_400
 
 
-async def test_known_contact_window_zero_writes_nothing(fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch):
-    from tai42_kit.settings import reset_all_settings
-
+async def test_known_contact_window_zero_writes_nothing(
+    fake_redis: FakeRedis, number: SendingNumber, monkeypatch: pytest.MonkeyPatch
+):
     monkeypatch.setenv("CHANNEL_WHATSAPP_TEMPLATE_CONTACT_WINDOW_DAYS", "0")
     reset_all_settings()
 
-    await mark_known_contact(_PNID, _WA)
+    await mark_known_contact(number, _WA)
 
     assert not fake_redis.store  # allowlist-only mode: no marker
     assert await is_known_contact(_PNID, _WA) is False
 
 
-async def test_missing_redis_url_fails_loudly_through_the_kit_client(stub_app, monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize(("installation", "own"), [(30, 7), (0, 7)])
+async def test_a_numbers_own_window_is_the_markers_life(
+    fake_redis: FakeRedis, number: SendingNumber, monkeypatch: pytest.MonkeyPatch, installation: int, own: int
+):
+    monkeypatch.setenv("CHANNEL_WHATSAPP_TEMPLATE_CONTACT_WINDOW_DAYS", str(installation))
+    reset_all_settings()
+    settings = WhatsAppConnectionOwn.model_validate({"template_contact_window_days": own})
+
+    await mark_known_contact(replace(number, settings=settings), _WA)
+
+    assert fake_redis.ttls[f"channel:whatsapp:known-contact:{_PNID}:{_WA}"] == own * 86_400
+
+
+async def test_a_numbers_own_window_of_zero_writes_nothing_for_that_number(
+    fake_redis: FakeRedis, number: SendingNumber
+):
+    off = WhatsAppConnectionOwn.model_validate({"template_contact_window_days": 0})
+
+    await mark_known_contact(replace(number, settings=off), _WA)
+    await mark_known_contact(replace(number, phone_number_id="20000000000002"), _WA)
+
+    assert await is_known_contact(_PNID, _WA) is False
+    assert await is_known_contact("20000000000002", _WA) is True
+
+
+async def test_missing_redis_url_fails_loudly_through_the_kit_client(
+    stub_app, number: SendingNumber, monkeypatch: pytest.MonkeyPatch
+):
     # Every record reaches Redis through the kit client, which refuses an unset URL and names the
     # channel's own setting.
     from tai42_kit.clients import client_ctx
-    from tai42_kit.settings import reset_all_settings
 
     from tai42_channel_whatsapp.endpoint_form_sidecar import get_endpoint_form
     from tai42_channel_whatsapp.flow_form_sidecar import get_cached_flow_form
@@ -422,10 +450,10 @@ async def test_missing_redis_url_fails_loudly_through_the_kit_client(stub_app, m
         peek_pending(_PNID, _WA),
         bump_rejections(_PNID, _WA, question),
         claim_delivery("wamid.ABC"),
-        mark_known_contact(_PNID, _WA),
+        mark_known_contact(number, _WA),
         is_known_contact(_PNID, _WA),
         get_cached_flow_id("WABA-1", "hash-abc"),
-        get_cached_flow_form("WABA-1", "hash-abc"),
+        get_cached_flow_form("hash-abc"),
         get_endpoint_form("int-1"),
     ):
         with pytest.raises(NotConfiguredError, match="CHANNEL_WHATSAPP_REDIS_URL"):

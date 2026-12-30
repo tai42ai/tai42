@@ -4,7 +4,7 @@ Three things kept honest here:
 
 * The starter manifest still BOOTS with tai42-toolbox installed and its wired
   extensions/tools actually register — so the example can't rot silently. The
-  manifest is loaded exactly as the server loads it (``pyaml_env.parse_config``
+  manifest is loaded exactly as the server loads it (``parse_manifest_expanded``
   → ``Manifest.model_validate``), and the toolbox modules reach the running app
   only through that manifest — never a direct import in skeleton code.
 * No skeleton source module imports ``tai42_toolbox``. Toolbox is a *dependency*
@@ -20,7 +20,7 @@ import re
 from pathlib import Path
 
 import pytest
-from pyaml_env import parse_config
+from tai42_kit.utils.data import parse_manifest_expanded
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
@@ -33,7 +33,7 @@ _MANIFEST_PATH = _MEMBER_ROOT / "examples" / "toolbox" / "manifest.yml"
 
 def _load_example_manifest() -> Manifest:
     """Load the starter manifest the way the running server does."""
-    data = parse_config(data=_MANIFEST_PATH.read_text()) or {}
+    data = parse_manifest_expanded(_MANIFEST_PATH.read_text())
     return Manifest.model_validate(data)
 
 

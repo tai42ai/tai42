@@ -1,0 +1,29 @@
+spec_version: 1
+namespace: tai42
+name: upsilon
+version: 0.1.0
+display_name: Upsilon
+description: >-
+  Marketplace fixture (descriptor-only): a yml-only mcp-server item using the connector
+  another listing ships, running the managed stdio MCP server. Ships no package.
+license: Apache-2.0
+homepage: https://tai42.ai
+repository: https://github.com/tai42ai/tai-e2e-market-upsilon
+categories:
+  - connectors
+tags:
+  - connector
+  - upsilon
+permissions:
+  network: false
+  subprocess: true
+  filesystem: false
+provides:
+  - kind: mcp-server
+    name: upsilon
+    description: The managed stdio MCP server, using the kappa listing's connector.
+    uses_connector: kappa
+    mcp:
+      type: stdio
+      command: {{PYTHON}}
+      args: [-m, tai42_e2e_fixtures.managed_mcp_server]

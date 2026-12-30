@@ -54,9 +54,6 @@ class _StubPresetManager:
     async def reconcile_bases(self, affected_bases: set[str]) -> None:
         self.reconciled.append(set(affected_bases))
 
-    async def stored_preset_names(self) -> frozenset[str]:
-        return frozenset()
-
     def preset_origin(self, _name: str) -> str | None:
         """No bound tool derives from a preset: the network-free mixin binds none."""
         return None
@@ -82,8 +79,8 @@ class _Mixin(TaiMCPLifecycleMixin):
     def _build_serving_core(self) -> ServingCore:
         return ServingCore(cast("Any", self), args=(), auth=None, kwargs={"name": "mixin-under-test"})
 
-    def _mcp_tools(self, config, tools, preset_names):
-        self._mcp_bound_tools[config.title] = {f"{config.title}_t"}
+    def _mcp_tools(self, config, tools):
+        self._mcp_bound_tools[config.title] = {f"{config.title}__t"}
         self._mcp_listed_tools[config.title] = list(tools)
 
 

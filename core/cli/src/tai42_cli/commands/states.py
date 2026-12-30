@@ -2,10 +2,11 @@
 
 Covers ``/api/states*``, ``/api/state-pending-saves*`` and ``/api/state-retention/prune``.
 
-Thin wrappers over the platform state routes: declare, migrate and inspect states, attach
-templates, read/write/erase/fold a subject's record, page a subject's write audit trail, list a
-state's consumers, prune expired records, and list, retry or discard the pending saves
-written before a reply and applied after it. A record is addressed by its subject —
+Thin wrappers over the platform state routes: declare, migrate, share and inspect states, attach
+templates or check an attach, read/write/erase/fold a subject's record, page a subject's
+write audit trail, list a state's consumers, prune expired records, and list, retry or
+discard the pending saves written before a reply and applied after it. A record is addressed
+by its subject —
 ``--target-kind``/``--target-name``/``--kind``/``--key`` — and a document/patch/op batch is
 read from a JSON ``--data`` string, a ``--file`` path, or stdin.
 """
@@ -30,6 +31,9 @@ from tai42_cli.commands._common import (
     read_migration,
     seg,
 )
+from tai42_cli.commands._sharing import register_sharing_commands
+from tai42_cli.context import AppContext
+from tai42_cli.render import write_text
 
 app = typer.Typer(name="states", help="Manage the subject-keyed state store.", no_args_is_help=True)
 
@@ -52,10 +56,11 @@ def _record_path(name: str, target_kind: str, target_name: str, kind: str, key: 
 @app.command("list")
 @covers(("GET", "/api/states"))
 def list_states(ctx: typer.Context) -> None:
-    """List every declared state."""
+    """List the declared states in your reach."""
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
-        emit_result(ctx_obj, client.get("/api/states"))
+        data = client.get("/api/states")
+    emit_records(ctx_obj, data, route=("GET", "/api/states"))
 
 
 @app.command("get")
@@ -114,7 +119,17 @@ def list_state_migrations(ctx: typer.Context, name: Annotated[str, typer.Argumen
     """List the migrations applied to a state's records, newest first."""
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
-        emit_result(ctx_obj, client.get(f"/api/states/{seg(name)}/migrations"))
+        data = client.get(f"/api/states/{seg(name)}/migrations")
+    emit_records(ctx_obj, data, route=("GET", "/api/states/{name}/migrations"))
+
+
+register_sharing_commands(
+    app,
+    group="states",
+    noun_with_article="a state",
+    path="/api/states/{name}",
+    argument_help="The state name.",
+)
 
 
 # -- attachments --------------------------------------------------------------
@@ -126,7 +141,8 @@ def list_state_attachments(ctx: typer.Context, name: Annotated[str, typer.Argume
     """List the templates attached on a state."""
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
-        emit_result(ctx_obj, client.get(f"/api/states/{seg(name)}/attachments"))
+        data = client.get(f"/api/states/{seg(name)}/attachments")
+    emit_records(ctx_obj, data, route=("GET", "/api/states/{name}/attachments"))
 
 
 @app.command("get-attachment")
@@ -156,32 +172,62 @@ def state_attachment_referees(
     emit_records(ctx_obj, data, route=("GET", "/api/states/{name}/attachments/{template}/referees"))
 
 
+_ATTACH_DATA = Annotated[
+    str | None, typer.Option("--data", help="The attach body JSON (path/parameters/declarations).")
+]
+_ATTACH_FILE = Annotated[Path | None, typer.Option("--file", help="A file holding the attach body JSON.")]
+_ATTACH_MIGRATION = Annotated[
+    Path | None,
+    typer.Option(
+        "--migration", help="A file holding the jq program that rewrites every stored record to the new schema."
+    ),
+]
+
+
+def _attach_body(data: str | None, file: Path | None, migration: Path | None) -> Any:
+    body = read_json_document(data, file)
+    if migration is not None:
+        if not isinstance(body, dict):
+            raise typer.BadParameter("the attach body must be a JSON object")
+        body["migration"] = read_migration(migration)
+    return body
+
+
 @app.command("attach")
 @covers(("PUT", "/api/states/{name}/attachments/{template}"))
 def attach_state_template(
     ctx: typer.Context,
     name: Annotated[str, typer.Argument(help="The state name.")],
     template: Annotated[str, typer.Argument(help="The template name.")],
-    data: Annotated[
-        str | None, typer.Option("--data", help="The attach body JSON (path/parameters/declarations).")
-    ] = None,
-    file: Annotated[Path | None, typer.Option("--file", help="A file holding the attach body JSON.")] = None,
-    migration: Annotated[
-        Path | None,
-        typer.Option(
-            "--migration", help="A file holding the jq program that rewrites every stored record to the new schema."
-        ),
-    ] = None,
+    data: _ATTACH_DATA = None,
+    file: _ATTACH_FILE = None,
+    migration: _ATTACH_MIGRATION = None,
 ) -> None:
     """Attach a template on a state at a path, migrating the state's records with ``--migration``."""
     ctx_obj = app_context(ctx)
-    body = read_json_document(data, file)
-    if migration is not None:
-        if not isinstance(body, dict):
-            raise typer.BadParameter("the attach body must be a JSON object")
-        body["migration"] = read_migration(migration)
+    body = _attach_body(data, file, migration)
     with ctx_obj.client() as client:
         emit_result(ctx_obj, client.put(f"/api/states/{seg(name)}/attachments/{seg(template)}", json=body))
+
+
+@app.command("check-attach")
+@covers(("POST", "/api/states/{name}/attachments/{template}/check"))
+def check_state_attach(
+    ctx: typer.Context,
+    name: Annotated[str, typer.Argument(help="The state name.")],
+    template: Annotated[str, typer.Argument(help="The template name.")],
+    data: _ATTACH_DATA = None,
+    file: _ATTACH_FILE = None,
+    migration: _ATTACH_MIGRATION = None,
+) -> None:
+    """Check whether an attach would be admitted, without writing it; a refusal is the attach's own.
+
+    Whether each stored record fits the new schema is judged by the attach alone.
+    """
+    ctx_obj = app_context(ctx)
+    body = _attach_body(data, file, migration)
+    with ctx_obj.client() as client:
+        emit_result(ctx_obj, client.post(f"/api/states/{seg(name)}/attachments/{seg(template)}/check", json=body))
 
 
 @app.command("update-attachment")
@@ -238,6 +284,14 @@ def detach_state_template(
 # -- subjects + records -------------------------------------------------------
 
 
+def _emit_held_saves(ctx_obj: AppContext, page: dict[str, Any]) -> None:
+    """Print the saves a page of subjects names as held, if any; under ``--json`` the page itself carries them."""
+    held = page.get("held")
+    if held and not ctx_obj.json_output:
+        write_text("Held saves:")
+        emit_records(ctx_obj, held, ["save_id", "held_by", "subjects"])
+
+
 @app.command("subjects")
 @covers(("GET", "/api/states/{name}/subjects"))
 def list_state_subjects(
@@ -247,11 +301,16 @@ def list_state_subjects(
     page_size: Annotated[int | None, typer.Option("--page-size", help="Rows per page.")] = None,
     cursor: PageCursor = None,
 ) -> None:
-    """Page the subjects holding a record for a state."""
+    """Page the subjects holding a record for a state, then list the held saves.
+
+    A held save's subjects show their last applied data.
+    """
     ctx_obj = app_context(ctx)
     params = {k: v for k, v in {"kind": kind, "page_size": page_size, "cursor": cursor}.items() if v is not None}
     with ctx_obj.client() as client:
-        emit_result(ctx_obj, client.get(f"/api/states/{seg(name)}/subjects", params=params or None))
+        data = client.get(f"/api/states/{seg(name)}/subjects", params=params or None)
+    emit_records(ctx_obj, data, route=("GET", "/api/states/{name}/subjects"))
+    _emit_held_saves(ctx_obj, data)
 
 
 @app.command("search")
@@ -263,7 +322,10 @@ def search_state_records(
     page_size: Annotated[int | None, typer.Option("--page-size", help="Rows per page.")] = None,
     cursor: PageCursor = None,
 ) -> None:
-    """Search a state's records by document containment."""
+    """Search a state's records by document containment, then list the held saves.
+
+    A held save's subjects are matched on their last applied data.
+    """
     ctx_obj = app_context(ctx)
     body: dict[str, Any] = {"filters": parse_json_object(filters, param_hint="--filters")}
     if page_size is not None:
@@ -271,7 +333,9 @@ def search_state_records(
     if cursor is not None:
         body["cursor"] = cursor
     with ctx_obj.client() as client:
-        emit_result(ctx_obj, client.post(f"/api/states/{seg(name)}/records/search", json=body))
+        data = client.post(f"/api/states/{seg(name)}/records/search", json=body)
+    emit_records(ctx_obj, data, route=("POST", "/api/states/{name}/records/search"))
+    _emit_held_saves(ctx_obj, data)
 
 
 @app.command("validate")
@@ -503,22 +567,23 @@ def list_state_writes(
     ctx_obj = app_context(ctx)
     params = {k: v for k, v in {"page_size": page_size, "cursor": cursor}.items() if v is not None}
     with ctx_obj.client() as client:
-        emit_result(
-            ctx_obj,
-            client.get(f"{_record_path(name, target_kind, target_name, kind, key)}/writes", params=params or None),
-        )
+        data = client.get(f"{_record_path(name, target_kind, target_name, kind, key)}/writes", params=params or None)
+    emit_records(
+        ctx_obj, data, route=("GET", "/api/states/{name}/records/{target_kind}/{target_name}/{kind}/{key}/writes")
+    )
 
 
 @app.command("consumers")
 @covers(("GET", "/api/states/{name}/consumers"))
 def state_consumers(ctx: typer.Context, name: Annotated[str, typer.Argument(help="The state name.")]) -> None:
-    """List everything that binds a state: hooks, schedules, presets and plugin consumers.
+    """List every holder of a state.
 
     Consumers whose records you may not open are counted per kind, not named.
     """
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
-        emit_result(ctx_obj, client.get(f"/api/states/{seg(name)}/consumers"))
+        data = client.get(f"/api/states/{seg(name)}/consumers")
+    emit_records(ctx_obj, data, route=("GET", "/api/states/{name}/consumers"))
 
 
 @app.command("prune")
@@ -560,7 +625,8 @@ def list_state_pending_saves(
     ctx_obj = app_context(ctx)
     params = {k: v for k, v in {"status": status, "page_size": page_size, "cursor": cursor}.items() if v is not None}
     with ctx_obj.client() as client:
-        emit_result(ctx_obj, client.get("/api/state-pending-saves", params=params or None))
+        data = client.get("/api/state-pending-saves", params=params or None)
+    emit_records(ctx_obj, data, route=("GET", "/api/state-pending-saves"))
 
 
 @pending_saves_app.command("retry")

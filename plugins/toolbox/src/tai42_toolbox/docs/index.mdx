@@ -61,9 +61,12 @@ Each extension branches a tool into a variant; attach one through a manifest's
 
 ### batch
 
-Branches a tool into a variant that runs many instances at once. The extension declares
-that its branches can pause (`pauses=True`): an instance that parks surfaces its park
-through the batch variant.
+Branches a tool into a variant that runs many instances at once.
+
+A batch answers with one pause at most. When one item pauses, to ask a person for example,
+the call answers with that pause and not with a list. Once it is answered, the other items'
+results are not returned, though those items ran. When more than one item pauses, the call
+fails, and the pauses already made are not undone.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
@@ -72,8 +75,12 @@ through the batch variant.
 
 ### cache
 
-Branches a tool into a variant that memoizes results by call arguments. A tool whose result
-holds an iterator inside another value must make it a list first: a cached copy of it is empty.
+Branches a tool into a variant that keeps each result and gives it again to a call with the
+same arguments by the same person, in the same session and with the same connection. A call
+that differs in any of these runs the tool.
+
+A tool whose result holds an iterator inside another value must make it a list first: a
+cached copy of it is empty.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
@@ -81,9 +88,11 @@ holds an iterator inside another value must make it a list first: a cached copy 
 
 ### chain
 
-Branches a tool into a variant that transforms its output and calls a next tool. The
-extension declares that its branches can pause (`pauses=True`): a stage that parks surfaces
-its park through the chain variant.
+Branches a tool into a variant that transforms its output and calls a next tool.
+
+When the first tool pauses, to ask a person for example, the call answers with that pause.
+Once it is answered, the next tool is not called. When the next tool pauses, the call answers
+with that pause.
 
 ### output_schema
 
@@ -98,7 +107,33 @@ Branches a tool into a variant that records a Prometheus call metric.
 
 ### proxy
 
-Branches a tool into a variant that runs the wrapped tool through a proxy.
+Branches a tool into a variant whose TCP connections go through a proxy, those of blocking and
+of async clients alike.
+
+These do not go through the proxy, and leave from the server's own address:
+
+- the requests of a client with a native transport of its own, such as one built on curl. The
+  `request` tool is one: give it a proxy in its own `session_params` instead.
+- the platform's own backend clients (Redis, Postgres, S3 storage).
+- UDP traffic.
+- the connections of another process, or of a thread, that the tool starts.
+
+A connection already open before the call stays on the way it was opened.
+
+The proxy's kind decides who looks up the site's name:
+
+| Proxy | Who looks the name up |
+| --- | --- |
+| `http`, `https`, `socks5h`, `socks4a` | the proxy, which is given the name |
+| `socks5`, `socks4` | the server, which gives the proxy an address |
+
+Whatever the kind, a tool that checks an address with the platform's URL guard has the name
+looked up by the server for that check.
+
+A client that looks its host up and then connects natively on the answer, such as the Postgres
+driver psycopg, cannot connect by name under a proxy that is given names: give it the address
+instead (psycopg: `hostaddr`, or an IP address as `host`). Under a `socks5` or `socks4` proxy it
+connects directly, not through the proxy.
 
 | Variable | Default | Effect |
 | --- | --- | --- |

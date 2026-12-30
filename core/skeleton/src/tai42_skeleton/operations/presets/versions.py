@@ -1,19 +1,28 @@
 """The version-write doors: save a new version, roll back to one, and set a version's tags.
 
-Plus the shared save core that validates before it persists.
+Plus the shared save core that validates before it persists, and the check of a new version its dry run runs too.
 """
 
 from __future__ import annotations
 
+import logging
+from dataclasses import replace
 from typing import Any
 
 from tai42_contract.manifest import ExtensionElement
 from tai42_contract.ownership import OwnershipAct
-from tai42_contract.presets import CARRY_FORWARD, CarryForward, PresetBody, PresetInputMap, PresetOutputMap
-from tai42_contract.presets.errors import PresetNotFoundError, PresetVersionNotFoundError
+from tai42_contract.presets import CarryForward, PresetBody, PresetInputMap, PresetOutputMap
+from tai42_contract.presets.errors import (
+    PresetActiveVersionMovedError,
+    PresetNotFoundError,
+    PresetVersionNotFoundError,
+)
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
+from tai42_contract.versioning import VersionedStoreTransaction
 from tai42_contract.versioning.errors import DocumentVersionNotFoundError
+from tai42_contract.versioning.models import ActiveVersion
+from tai42_kit.utils.unset import UNSET, without_unset
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import FleetResult
@@ -30,227 +39,218 @@ from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.presets import fanout
 from tai42_skeleton.operations.presets.activation import ActivationNotAnnouncedError, announce_activation
-from tai42_skeleton.operations.presets.authoring import (
-    _assert_body_binds,
-    _body_save_at_door,
-    _enforce_registration_tier,
-    _input_schema_authoring_error,
-    _write_validator_error,
+from tai42_skeleton.operations.presets.authoring import _assert_body_accepted, _body_save_at_door
+from tai42_skeleton.operations.presets.bound_route_gate import (
+    PresetWrite,
+    RollbackWrite,
+    SaveWrite,
+    assert_bound_routes_still_bind,
 )
-from tai42_skeleton.operations.presets.bound_route_gate import RollbackWrite, SaveWrite, assert_bound_routes_still_bind
 from tai42_skeleton.operations.presets.conflicted import refuse_conflicted
+from tai42_skeleton.operations.presets.delete import clear_overlay_rows
 from tai42_skeleton.operations.presets.models import PresetRollback, PresetVersionSave, PresetVersionTags
 from tai42_skeleton.operations.presets.ownership import preset_owner_write, reached_preset
-from tai42_skeleton.operations.presets.views import _save_version_response, _wire_snapshot
-from tai42_skeleton.operations.reference_check import assert_references_resolve
-from tai42_skeleton.operations.reference_graph import (
-    assert_blob_references_resolve,
-    base_reference,
-    body_head_references,
+from tai42_skeleton.operations.presets.taken_name import (
+    LOST_NAME_ERRORS,
+    claimed_names,
+    lost_name_refusal,
+    refuse_taken_name,
 )
+from tai42_skeleton.operations.presets.views import _save_version_response
+from tai42_skeleton.operations.reference_check import assert_references_resolve
+from tai42_skeleton.operations.reference_graph import body_head_references
 from tai42_skeleton.operations.response_models.presets import (
     PresetRollbackResult,
     PresetVersionSaveResult,
     PresetVersionTagsResult,
 )
 from tai42_skeleton.operations.versioning_gate import require_versioned_store
+from tai42_skeleton.presets.secret_refs import keep_masked_values
 from tai42_skeleton.presets.store import stored_preset_body
+from tai42_skeleton.presets.version_draft import VersionDraft
+from tai42_skeleton.tools.binding.branch import added_branch_names, branch_names
+
+logger = logging.getLogger(__name__)
 
 
-def _effective_version_body(
-    active: PresetBody,
+#: The default of a field whose ``null`` is a value of its own: a caller who leaves the field out sent none.
+LEFT_OUT: Any = UNSET
+
+
+def sent_version_draft(
     *,
     fixed_kwargs: dict[str, Any] | None,
     extensions: list[list[ExtensionElement]] | None,
-    output_schema: TemplatedText | dict[str, Any] | None,
-    output_schema_provided: bool,
     description: str | None,
-    input_schema: TemplatedText | dict[str, Any] | CarryForward | None,
-    input_map: TemplatedText | str | CarryForward | None,
-    output_map: TemplatedText | str | CarryForward | None,
-) -> PresetBody:
-    """The EFFECTIVE new body under the carry-forward sentinels.
-
-    Omitted → carry the active value; an explicit value — including a clearing
-    ``[]`` or ``None`` — wins. The store applies the same rule on write; this mirrors it for
-    pre-write validation, so the map pairing rule and the dry-run bake judge the body that
-    will bind. The composed body is validated by the model, its refusal the mapped 400.
-    ``description`` is editable per version under the None-carry sentinel; the resulting
-    value is checked by the body rule at the write.
-    """
-    return validate_body(
-        PresetBody,
-        {
-            "base_tool": active.base_tool,
-            "description": active.description if description is None else description,
-            "fixed_kwargs": active.fixed_kwargs if fixed_kwargs is None else fixed_kwargs,
-            "extensions": active.extensions if extensions is None else extensions,
-            "output_schema": active.output_schema if not output_schema_provided else output_schema,
-            "input_schema": active.input_schema if isinstance(input_schema, CarryForward) else input_schema,
-            "input_map": active.input_map if isinstance(input_map, CarryForward) else input_map,
-            "output_map": active.output_map if isinstance(output_map, CarryForward) else output_map,
-            # A version edit never changes the binding, so the write validator judges the active one —
-            # the same body create's validator sees, never a binding-less stand-in.
-            "state_binding": active.state_binding,
-        },
-        "preset body",
+    **clearable: Any,
+) -> VersionDraft:
+    """The draft of a version door's arguments, each ``clearable`` field left out where it holds the door's default."""
+    return VersionDraft(
+        fixed_kwargs=fixed_kwargs, extensions=extensions, description=description, **without_unset(clearable)
     )
 
 
-async def _validate_version_body(
+async def active_version(name: str) -> ActiveVersion[PresetBody]:
+    """Preset ``name``'s active version, read once for a write's checks; a ``404`` for a name deleted since."""
+    try:
+        return await instance.app.presets.get_active_versioned_body(name)
+    except PresetNotFoundError as exc:
+        raise NotFoundError(f"preset {name!r} not found") from exc
+
+
+def _body_over(active: PresetBody, draft: VersionDraft) -> PresetBody:
+    """The body ``draft`` stores over ``active``, a mask sent back read as the value it stands for.
+
+    One the body model refuses is the mapped 400.
+    """
+    if draft.fixed_kwargs is not None:
+        try:
+            draft = replace(draft, fixed_kwargs=keep_masked_values(draft.fixed_kwargs, active.fixed_kwargs))
+        except ValueError as exc:
+            raise BadRequestError(f"invalid fixed_kwargs: {exc}") from exc
+    return validate_body(PresetBody, draft.fields_over(active), "preset body")
+
+
+async def checked_version_body(
+    name: str, active: PresetBody, draft: VersionDraft, *, enforce_tier: bool = True
+) -> PresetBody:
+    """The body the version ``draft`` stores over ``active``, once every rule but the document's own lets it.
+
+    The one check of the save and of its dry run, so neither lets through what the other refuses; it
+    writes nothing. In order: the body model, the schema ids, the live registry's rules
+    (:func:`_assert_body_accepted`), the branch names, the conversation routes bound to the preset or to
+    one that composes it. An input schema carried forward was judged at the save that sent it.
+    """
+    body = _body_over(active, draft)
+    await _assert_version_accepted(
+        name,
+        body,
+        SaveWrite(),
+        active=active,
+        judge_input_schema=not isinstance(draft.input_schema, CarryForward),
+        enforce_tier=enforce_tier,
+    )
+    return body
+
+
+async def _assert_version_accepted(
     name: str,
     body: PresetBody,
+    write: PresetWrite,
     *,
-    input_schema: TemplatedText | dict[str, Any] | CarryForward | None,
+    active: PresetBody,
+    judge_input_schema: bool,
+    enforce_tier: bool = True,
 ) -> None:
-    """Run the SAME validate-before-commit chain create runs over the effective new body.
-
-    A bad edit is a 400 that commits nothing (never a version that can never
-    bind, which would brick the preset into delete-only): base and schema-id references →
-    combo registry →
-    output schema → the map rules and the extensions presenting the input schema →
-    dry-run bake → input-schema support (only when explicitly
-    provided; a carried-forward schema was vetted at its own authoring) → write
-    validator → reference check of the body (carried-forward ``fixed_kwargs``
-    included: the write activates the body). Raises the mapped 400.
-    """
+    """Raise unless ``write`` may make ``body`` the active version of ``name`` over ``active``, the one it replaces."""
     await assert_references_resolve(body_head_references(body))
-    await _assert_body_binds(body, name=name)
-    if not isinstance(input_schema, CarryForward):
-        input_schema_error = _input_schema_authoring_error(body)
-        if input_schema_error is not None:
-            raise BadRequestError(input_schema_error)
-    write_validator_error = await _write_validator_error(name, body)
-    if write_validator_error is not None:
-        raise BadRequestError(write_validator_error)
-    await assert_blob_references_resolve(
-        base_reference(body.base_tool), body.base_tool, body.fixed_kwargs, "fixed_kwargs", body_root=True
-    )
+    await _assert_body_accepted(body, name=name, judge_input_schema=judge_input_schema, enforce_tier=enforce_tier)
+    await refuse_taken_name(name, body.extensions, replaces=active)
+    await assert_bound_routes_still_bind(name, body, write)
+
+
+async def _clear_new_branch_rows(name: str, prior: PresetBody, body: PresetBody, tx: VersionedStoreTransaction) -> None:
+    """Clear the display row under each branch name ``body`` binds on ``name`` and ``prior`` does not, within ``tx``.
+
+    A row under a name the preset did not hold is one a tool that once held the name left, every
+    other holder having been refused under the lock; the preset never inherits it.
+    """
+    await clear_overlay_rows(sorted(added_branch_names(name, body.extensions, prior.extensions)), tx)
+
+
+async def _reload_or_undo(name: str, made: ActiveVersion[PresetBody], prior: ActiveVersion[PresetBody]) -> None:
+    """Rebind ``name`` from ``made``, the version just made active; a failure re-points to ``prior`` and raises.
+
+    The environment may have changed since the check, and the store must not name a version nothing
+    here could bind. A version another write made active since stands: only ``made`` is undone. A name no
+    preset holds any more, deleted or renamed since, is a 404, and nothing is undone. A branch's name
+    taken since the check answers the 409 naming its holder, the version undone.
+
+    The clients of this worker are told once the rebind was tried, a failed one included: it can
+    leave the preset with no tool.
+    """
+    try:
+        await instance.app.preset_manager.reload(name)
+    except PresetNotFoundError as exc:
+        raise NotFoundError(f"preset {name!r} not found") from exc
+    except Exception as exc:
+        try:
+            await instance.app.presets.store.rollback(name, prior.version, checked=made)
+        except PresetActiveVersionMovedError:
+            logger.warning(
+                "version %d of preset %r could not be bound; it is not undone, for another write replaced it",
+                made.version,
+                name,
+            )
+        if isinstance(exc, LOST_NAME_ERRORS):
+            raise lost_name_refusal(exc) from exc
+        raise
+    finally:
+        await instance.app.emit_list_changed("tool")
 
 
 async def _save_version_core(
-    name: str,
-    *,
-    fixed_kwargs: dict[str, Any] | None,
-    extensions: list[list[ExtensionElement]] | None,
-    output_schema: TemplatedText | dict[str, Any] | None,
-    output_schema_provided: bool,
-    description: str | None,
-    input_schema: TemplatedText | dict[str, Any] | CarryForward | None = CARRY_FORWARD,
-    input_map: TemplatedText | str | CarryForward | None = CARRY_FORWARD,
-    output_map: TemplatedText | str | CarryForward | None = CARRY_FORWARD,
-    state_binding: StateBinding | CarryForward | None = CARRY_FORWARD,
-    tags: list[str] | None = None,
-    enforce_tier: bool = True,
+    name: str, draft: VersionDraft, *, tags: list[str] | None = None, enforce_tier: bool = True
 ) -> tuple[Any, FleetResult, list[str]]:
     """The save door's reusable save-a-new-version path.
 
-    Read the active body, resolve the carry-forward sentinels, run create's
-    validation over the effective new body, (optionally) fence on the base tool's
-    authoring tier, save THEN reload (re-pointing the active version back on a
-    residual register failure), guard the ``list_changed`` emit on a real
-    wire/extension change, fan the rebind out, and announce the activation. Returns the
-    new version row + the per-worker fleet report + the activation cascades' lines.
+    Read the active version, check the body ``draft`` makes over it, save THEN reload
+    and tell this worker's clients (:func:`_reload_or_undo`), fan the rebind out, and announce the
+    activation. Returns the new version row + the per-worker fleet report + the activation cascades' lines.
 
-    ``input_schema``, ``input_map`` and ``output_map`` carry forward by default (the save door's
-    behavior). ``tags`` labels the new version in the SAME save commit (``None`` is the door's
-    untagged save).
-    ``enforce_tier`` runs the caller-authorization fence. A new version is the owner's act,
-    asked before anything else is read and again under the record's lock, where the store write is made.
+    The version stored is the body checked, and the save is held to the version it was checked over:
+    where another write replaced that one meanwhile, a ``409`` that writes nothing.
+
+    ``tags`` labels the new version in the SAME save commit (``None`` is the door's untagged save).
+    ``enforce_tier`` runs the caller-authorization fence, skipped for a platform seed, which has no
+    caller. A new version is the owner's act, asked before anything else is read and again under the
+    record's lock, where the store write is made. The write and the rebind run under the fleet-wide lock
+    over the preset's name and every branch the body composes, the list asked again under it. A branch
+    the body binds and the prior version did not starts with no display row.
     """
     store = instance.app.presets.store
     await reached_preset(name, OwnershipAct.NEW_VERSION)
     refuse_conflicted(name)
+    prior = await active_version(name)
+    body = await checked_version_body(name, prior.body, draft, enforce_tier=enforce_tier)
 
-    # Read the active record + body BEFORE any write: the carried-forward base tool
-    # + description come from it, the prior active version is captured for the
-    # residual-failure re-point, and it gives the 404 for a name deleted since.
-    try:
-        prior_record = await store.get_preset(name)
-        active = await store.get_active_body(name)
-    except PresetNotFoundError as exc:
-        raise NotFoundError(f"preset {name!r} not found") from exc
-
-    new_body = _effective_version_body(
-        active,
-        fixed_kwargs=fixed_kwargs,
-        extensions=extensions,
-        output_schema=output_schema,
-        output_schema_provided=output_schema_provided,
-        description=description,
-        input_schema=input_schema,
-        input_map=input_map,
-        output_map=output_map,
-    )
-    await _validate_version_body(name, new_body, input_schema=input_schema)
-    # Referential integrity: every conversation route bound to this preset, or to a preset composing
-    # it, must still bind against the new version — judged before the write, so a save that would
-    # strand a route is a 409 that commits nothing.
-    await assert_bound_routes_still_bind(name, new_body, SaveWrite())
-    # Registration-tier fence: the tier is the CURRENT preset's base tool,
-    # so editing a fenced base tool's preset is admin-fenced too. Skipped for a platform
-    # seed (``enforce_tier=False``) — no caller to fence. It runs before the save region so a
-    # fenced edit attaches nothing.
-    if enforce_tier:
-        await _enforce_registration_tier(new_body.base_tool)
-
-    # The preset document's save rules over the new body, exactly as create runs them. Only a
-    # NEWLY provided binding opens a save region — it is validated without writing, its named
-    # templates attach, and they are kept only if the row write and reload complete, so a bad
-    # edit or a failed reload persists nothing. A carried-forward binding was vetted at its own
-    # save; an explicit ``null`` clears and attaches nothing.
-    async with _body_save_at_door(
-        new_body.model_copy(
-            update={"state_binding": state_binding if isinstance(state_binding, StateBinding) else None}
-        ),
-        name=name,
+    # A binding the draft sent is validated without writing, its named templates attach, and they are
+    # kept only if the row write and the reload complete, so a bad edit or a failed reload persists nothing.
+    async with (
+        _body_save_at_door(draft.admitted(body), name=name),
+        claimed_names([name, *branch_names(name, body.extensions)], name, body.extensions, replaces=prior.body),
     ):
-        # Snapshot the OLD wire tool + its extension combos BEFORE the store write —
-        # reload tears the old tool down, and after the write the active body already
-        # holds the new value.
-        old_extensions = active.extensions
-        old_wire = await _wire_snapshot(name)
-        prior_active = prior_record.active_version
-        # Same pre-write point, for the same reason: the save+reload below is the local
-        # apply the fan-out's own census would be taken after.
+        # Before the store write: the save+reload below is the local apply the fan-out's own
+        # census would be taken after.
         census = await fanout._census_at_start(fanout._RELOAD_OP)
-
         try:
-            async with preset_owner_write(name, OwnershipAct.NEW_VERSION):
+            async with (
+                preset_owner_write(name, OwnershipAct.NEW_VERSION),
+                instance.app.versioning.store.transaction() as tx,
+            ):
                 row = await store.save_version(
                     name,
-                    fixed_kwargs=fixed_kwargs,
-                    extensions=extensions,
-                    output_schema=output_schema if output_schema_provided else CARRY_FORWARD,
-                    description=description,
-                    input_schema=input_schema,
-                    input_map=input_map,
-                    output_map=output_map,
-                    state_binding=state_binding,
+                    fixed_kwargs=body.fixed_kwargs,
+                    extensions=body.extensions,
+                    output_schema=body.output_schema,
+                    description=body.description,
+                    input_schema=body.input_schema,
+                    input_map=body.input_map,
+                    output_map=body.output_map,
+                    state_binding=body.state_binding,
                     tags=tags,
+                    checked=prior,
+                    tx=tx,
                 )
+                await _clear_new_branch_rows(name, prior.body, body, tx)
         except PresetNotFoundError as exc:
             raise NotFoundError(f"preset {name!r} not found") from exc
+        except PresetActiveVersionMovedError as exc:
+            raise ConflictError(str(exc)) from exc
+        await _reload_or_undo(name, ActiveVersion(record_id=prior.record_id, version=row.version, body=body), prior)
 
-        # A residual re-register failure (the environment changed after the pre-write
-        # validation) re-points the store's active version back to the prior one so the
-        # committed row stays as inert history and store + live never diverge, then
-        # re-raises loudly; the emit below is never reached, so a failed save fires
-        # nothing.
-        try:
-            await instance.app.preset_manager.reload(name)
-        except Exception:
-            await store.rollback(name, prior_active)
-            raise
-
-    new_actual_extensions = (await store.get_active_body(name)).extensions
-    new_wire = await _wire_snapshot(name)
-    if old_wire != new_wire or old_extensions != new_actual_extensions:
-        await instance.app.emit_list_changed("tool")
-    # The rebind fans out regardless of the emit guard: siblings must re-read the
-    # active body even when the wire tool is byte-identical (a baked VALUE changed).
     report = await fanout._fanout_reload(name, census)
-    notes = await announce_activation(name, active.base_tool, row.version)
+    notes = await announce_activation(name, body.base_tool, row.version)
     return row, report, notes
 
 
@@ -272,42 +272,38 @@ async def _save_version_core(
 )
 async def save_version(
     name: str,
-    fixed_kwargs: dict[str, Any] | None,
-    extensions: list[list[ExtensionElement]] | None,
-    output_schema: TemplatedText | dict[str, Any] | None,
-    output_schema_provided: bool,
-    description: str | None,
-    input_schema: TemplatedText | dict[str, Any] | None = None,
-    input_schema_provided: bool = False,
-    input_map: PresetInputMap = None,
-    input_map_provided: bool = False,
-    output_map: PresetOutputMap = None,
-    output_map_provided: bool = False,
-    state_binding: StateBinding | None = None,
-    state_binding_provided: bool = False,
+    fixed_kwargs: dict[str, Any] | None = None,
+    extensions: list[list[ExtensionElement]] | None = None,
+    output_schema: TemplatedText | dict[str, Any] | None = LEFT_OUT,
+    description: str | None = None,
+    input_schema: TemplatedText | dict[str, Any] | None = LEFT_OUT,
+    input_map: PresetInputMap = LEFT_OUT,
+    output_map: PresetOutputMap = LEFT_OUT,
+    state_binding: StateBinding | None = LEFT_OUT,
 ) -> dict[str, Any]:
-    """Save a new version (carry-forward sentinels on omitted fields) then reload and fan out.
+    """Save a new version, then reload and fan out.
 
-    409 if the record is conflicted, 404 for an absent name. The ``list_changed``
-    emit is GUARDED on a real change to the serialized wire tool OR its extension
-    combos. The response embeds the per-worker fleet report under ``fanout`` and the
-    activation cascades' lines under ``notes``.
+    A field left out keeps the active version's value. ``null`` clears ``output_schema``,
+    ``input_schema``, ``input_map``, ``output_map`` and ``state_binding``; ``[]`` clears ``extensions``.
+    A stored credential a read answers masked keeps its value where the mask is sent back in its place.
+
+    409 if the record is conflicted or another write replaced the version this one was checked over,
+    404 for an absent name. The clients of this worker are told once, whatever the version changed. The
+    response embeds the per-worker fleet report under ``fanout`` and the activation cascades' lines
+    under ``notes``.
     """
-    # ``input_schema`` mirrors ``output_schema``'s presence flag: an ABSENT field carries
-    # the active value forward (the ``CARRY_FORWARD`` sentinel the core accepts), a PRESENT
-    # one — including an explicit ``null`` that clears — is the deliberate value the store
-    # persists.
     row, report, notes = await _save_version_core(
         name,
-        fixed_kwargs=fixed_kwargs,
-        extensions=extensions,
-        output_schema=output_schema,
-        output_schema_provided=output_schema_provided,
-        description=description,
-        input_schema=input_schema if input_schema_provided else CARRY_FORWARD,
-        input_map=input_map if input_map_provided else CARRY_FORWARD,
-        output_map=output_map if output_map_provided else CARRY_FORWARD,
-        state_binding=state_binding if state_binding_provided else CARRY_FORWARD,
+        sent_version_draft(
+            fixed_kwargs=fixed_kwargs,
+            extensions=extensions,
+            description=description,
+            output_schema=output_schema,
+            input_schema=input_schema,
+            input_map=input_map,
+            output_map=output_map,
+            state_binding=state_binding,
+        ),
     )
     return _save_version_response(row, report, notes)
 
@@ -331,22 +327,18 @@ async def save_version(
 async def rollback_preset(name: str, version: int) -> dict[str, Any]:
     """Re-point the active version then reload and fan out.
 
-    409 if the record is conflicted, 404 for an absent name or version, 400 if
-    the target version cannot bind against the current live registry. The
-    response embeds the per-worker fleet report under ``fanout`` and the activation
+    409 if the record is conflicted or another write replaced the active version meanwhile, 404 for
+    an absent name or version, 400 if the target version cannot bind against the current live
+    registry. The response embeds the per-worker fleet report under ``fanout`` and the activation
     cascades' lines under ``notes``. The owner's act: the
-    re-point is a new active version, made under the record's lock.
+    re-point is a new active version, made under the record's lock. The write and the rebind run under
+    the fleet-wide lock over the preset's name and every branch the body composes, the list asked again
+    under it.
     """
     store = instance.app.presets.store
     await reached_preset(name, OwnershipAct.NEW_VERSION)
     refuse_conflicted(name)
-
-    try:
-        prior_record = await store.get_preset(name)
-        old_extensions = (await store.get_active_body(name)).extensions
-    except PresetNotFoundError as exc:
-        raise NotFoundError(f"preset {name!r} not found") from exc
-    old_wire = await _wire_snapshot(name)
+    prior = await active_version(name)
 
     # Rollback has NO carry-forward: read the TARGET version body and validate THAT
     # against the CURRENT live registry (a base tool or extension it named may have
@@ -357,54 +349,40 @@ async def rollback_preset(name: str, version: int) -> dict[str, Any]:
     except PresetVersionNotFoundError as exc:
         raise NotFoundError(f"preset {name!r} has no version {version}") from exc
     target_body = stored_preset_body(target.body)
-    await assert_references_resolve(body_head_references(target_body))
-    await _assert_body_binds(target_body, name=name)
-    write_validator_error = await _write_validator_error(name, target_body)
-    if write_validator_error is not None:
-        raise BadRequestError(write_validator_error)
-    await assert_blob_references_resolve(
-        base_reference(target_body.base_tool),
-        target_body.base_tool,
-        target_body.fixed_kwargs,
-        "fixed_kwargs",
-        body_root=True,
+    await _assert_version_accepted(
+        name, target_body, RollbackWrite(version), active=prior.body, judge_input_schema=False
     )
-    # Referential integrity: every conversation route bound to this preset, or to a preset composing
-    # it, must still bind against the version rolled back to — judged before the re-point, so a
-    # rollback that would strand a route is a 409 that re-points nothing.
-    await assert_bound_routes_still_bind(name, target_body, RollbackWrite(version))
-    # Registration-tier fence: the tier is the target body's base tool.
-    await _enforce_registration_tier(target_body.base_tool)
     # A rollback ACTIVATES the target version's body and its own door binding, so the document
     # rules run over it and its binding is admitted and attached exactly as create and
     # save-version do (templates detached since the version was authored are re-attached, and
     # detached again if the rollback does not complete); a binding whose templates are gone is a
     # loud 4xx that re-points nothing.
-    async with _body_save_at_door(target_body, name=name):
-        prior_active = prior_record.active_version
+    async with (
+        _body_save_at_door(target_body, name=name),
+        claimed_names(
+            [name, *branch_names(name, target_body.extensions)],
+            name,
+            target_body.extensions,
+            replaces=prior.body,
+        ),
+    ):
         # Pinned before the rollback+reload local apply — see :func:`_census_at_start`.
         census = await fanout._census_at_start(fanout._RELOAD_OP)
-        async with preset_owner_write(name, OwnershipAct.NEW_VERSION):
-            record = await store.rollback(name, version)
-
-        # Residual re-register failure: re-point the active version back to the prior
-        # one so store + live never diverge, then re-raise loudly.
         try:
-            await instance.app.preset_manager.reload(name)
-        except Exception:
-            await store.rollback(name, prior_active)
-            raise
+            async with (
+                preset_owner_write(name, OwnershipAct.NEW_VERSION),
+                instance.app.versioning.store.transaction() as tx,
+            ):
+                record = await store.rollback(name, version, checked=prior, tx=tx)
+                await _clear_new_branch_rows(name, prior.body, target_body, tx)
+        except PresetActiveVersionMovedError as exc:
+            raise ConflictError(str(exc)) from exc
+        await _reload_or_undo(name, ActiveVersion(record_id=prior.record_id, version=version, body=target_body), prior)
 
-    new_extensions = (await store.get_active_body(name)).extensions
-    new_wire = await _wire_snapshot(name)
-    if old_wire != new_wire or old_extensions != new_extensions:
-        await instance.app.emit_list_changed("tool")
-    # The rebind fans out regardless of the emit guard: siblings must re-read the
-    # active body even when the wire tool is byte-identical (a baked VALUE changed).
+    # The per-worker report (mirrors the template writers) is the read-your-writes barrier proving
+    # the rolled-back version reached every worker.
     report = await fanout._fanout_reload(name, census)
     notes = await announce_activation(name, target_body.base_tool, record.active_version)
-    # Embed the per-worker rebind fan-out report (mirrors the template writers): the
-    # read-your-writes barrier proving the rolled-back version reached every worker.
     return {"name": name, "active_version": record.active_version, "fanout": fleet_fanout(report), "notes": notes}
 
 

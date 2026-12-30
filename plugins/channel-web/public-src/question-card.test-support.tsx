@@ -138,6 +138,7 @@ export function renderCard(item: QuestionItem, overrides = {}) {
   const onAnswered = vi.fn();
   render(
     <QuestionCard
+      identity="site-alpha"
       question={item}
       settled={null}
       onAnswer={onAnswer}

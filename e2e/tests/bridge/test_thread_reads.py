@@ -32,12 +32,14 @@ from urllib.parse import quote
 
 import pytest
 
+from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, post_inbound
+from tai42_e2e.echo_routes import ECHO_START, ECHO_TOOL
 from tai42_e2e.keys import create_service_owner, mint_key_for
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT
 from tai42_e2e.principals import create_principal
 from tai42_e2e.recorded_sends import wait_one_send
 
-from ._bridge_support import ECHO_START, ECHO_TOOL, TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, transcript_path
+from ._bridge_support import BridgeHarness, transcript_path
 
 # Every route targets the echo tool, whose answer is the message.
 pytestmark = pytest.mark.needs("kind:identity", "probe-tools", "setting:conversations", "setting:seeded-access-control")

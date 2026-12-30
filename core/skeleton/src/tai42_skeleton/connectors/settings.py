@@ -181,13 +181,14 @@ class ConnectorEngineConfig(TaiBaseSettings):
             "How long a connector session lives without being used or refreshed, in seconds or as an ISO-8601 "
             "duration; each use restarts it."
         ),
+        json_schema_extra={"own_of": "connector"},
     )
 
     redirect_uri_allowlist: str = Field(
         default="",
         description=(
             "Comma-separated origins (scheme://host[:port]) allowed as OAuth redirect origins; empty refuses every "
-            "Connect flow."
+            "connect that goes through a sign-in."
         ),
     )
 
@@ -288,7 +289,7 @@ class ConnectorStoreSettings(TaiBaseSettings):
     # not a base), so the store config declares no connection fields of its own.
     redis: ConnectorStoreRedisSettings = Field(default_factory=ConnectorStoreRedisSettings)
 
-    key_prefix: str = Field(default="connectors:", description="Prefix of every Redis key the connector store writes.")
+    key_prefix: str = Field(default="connectors:", description="Prefix of every Redis key the connectors write.")
 
 
 @settings_cache
@@ -305,11 +306,10 @@ class ConnectorAdapterSettings(TaiBaseSettings):
 
     Carries the JSON-RPC ``_meta`` key the adapter writes the per-call access
     token into, and the prefix those servers stamp on structured ``ToolError``
-    payloads. Both are read lazily by ``token_injection``, so an env override
-    (``CONNECTORS_META_TOKEN_KEY`` / ``CONNECTORS_ERROR_PREFIX``) takes effect as
-    long as it is set before first use. The adapter and the launched server must
-    agree on both values, or a managed call fails to inject the token / parse the
-    error payload.
+    payloads. Both are read at each use, so a changed ``CONNECTORS_META_TOKEN_KEY`` or
+    ``CONNECTORS_ERROR_PREFIX`` holds from the next call. The adapter and the launched
+    server must agree on both values, or a managed call fails to inject the token / parse
+    the error payload.
     """
 
     model_config = SettingsConfigDict(env_prefix="CONNECTORS_")

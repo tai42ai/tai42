@@ -1,6 +1,6 @@
 """Pending-question records: the plugin's one-shot hold per delivered question, and its end mark.
 
-The record is the hold. The end mark is what the platform's settle leaves for a forward that claimed
+The record is the hold. The end mark is what the platform's settle leaves for an answer that claimed
 the record before that settle and puts it back after it: it lives to the question's deadline.
 """
 
@@ -22,19 +22,19 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class QuestionRecord:
-    """A pending web question: the plugin's hold on it, claimed once — by its own forward or by its settle.
+    """A pending web question: the plugin's hold on it, claimed once — by its own answer or by its settle.
 
-    ``callback_url`` is the callback door to forward the answer to, ``None`` for an ``external``
-    question, which is completed at its own page and never forwarded through this plugin's doors.
+    ``callback_url`` is the capability the answer is claimed by, ``None`` for an ``external``
+    question, which is completed at its own page and never answered through this plugin's doors.
     ``identity`` and ``address`` are the transcript pair the question's end frame is appended to.
 
     ``sensitive`` is the question's own flag that its answer body must not be persisted: the
     ``chat.answered`` frame of a sensitive question records that it was answered and carries no
     answer.
 
-    ``restores`` counts how often a failed forward has already put this record back.
+    ``restores`` counts how often an answer that did not land has already put this record back.
     It rides the record itself so the count expires exactly with the question, and it
-    is what bounds a visitor looping an answer whose forwards keep failing or being refused.
+    is what bounds a visitor looping an answer that keeps failing or being refused.
     """
 
     callback_url: str | None

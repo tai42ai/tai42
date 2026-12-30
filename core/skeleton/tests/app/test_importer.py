@@ -75,6 +75,26 @@ def test_the_walked_module_itself_is_never_left_out():
     assert reloaded == ["tests.app._fixtures.neutral.sibling"]
 
 
+def test_a_package_that_is_also_a_command_loads_without_running_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    pkg = tmp_path / "command_pkg"
+    (pkg / "sub").mkdir(parents=True)
+    for folder in (pkg, pkg / "sub"):
+        (folder / "__init__.py").write_text("")
+        (folder / "__main__.py").write_text("raise SystemExit(3)\n")
+        (folder / "leaf.py").write_text("")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    try:
+        assert import_or_reload_package("command_pkg") == [
+            "command_pkg",
+            "command_pkg.leaf",
+            "command_pkg.sub",
+            "command_pkg.sub.leaf",
+        ]
+    finally:
+        for name in [name for name in sys.modules if name.split(".")[0] == "command_pkg"]:
+            sys.modules.pop(name)
+
+
 def test_missing_top_level_package_raises():
     # A manifest-named package that cannot be found is corrupt configuration
     # and must abort loudly, naming the package.

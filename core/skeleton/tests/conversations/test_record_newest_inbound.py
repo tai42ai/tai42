@@ -13,7 +13,7 @@ import time
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.thread_ids import route_thread_id
 
-from .conftest import LuaEnv, _channel_route, create_record
+from .conftest import RETENTION, LuaEnv, _channel_route, create_record
 
 _CHANNEL = "chat-line"
 _IDENTITY = "+15550001111"
@@ -59,7 +59,9 @@ async def test_a_recorded_newest_inbound_is_read_back_for_its_conversation(lua_e
     await lua_env.manager.put_route(_ROUTE)
     await create_record(lua_env.store, _record("m-1", inbound_message_id="mid-1"))
 
-    await lua_env.store.record_newest_inbound(_CHANNEL, _IDENTITY, _ADDRESS, "mid-reply")
+    await lua_env.store.record_newest_inbound(
+        _CHANNEL, _IDENTITY, _ADDRESS, "mid-reply", retention_ttl_seconds=RETENTION
+    )
 
     assert await _newest(lua_env) == "mid-reply"
     assert await _newest(lua_env, _OTHER) is None
@@ -68,11 +70,11 @@ async def test_a_recorded_newest_inbound_is_read_back_for_its_conversation(lua_e
 async def test_a_recorded_newest_inbound_expires_with_the_answer_retention(lua_env):
     key = lua_env.store.settings.keyspace.newest_inbound_key(_CHANNEL, _IDENTITY, _ADDRESS)
     retention_ms = lua_env.store.settings.answer_retention_ttl_seconds * 1000
-    await lua_env.store.record_newest_inbound(_CHANNEL, _IDENTITY, _ADDRESS, "mid-1")
+    await lua_env.store.record_newest_inbound(_CHANNEL, _IDENTITY, _ADDRESS, "mid-1", retention_ttl_seconds=RETENTION)
     assert retention_ms - 60_000 < await lua_env.redis.pttl(key) <= retention_ms
 
     await lua_env.redis.pexpire(key, 5000)
-    await lua_env.store.record_newest_inbound(_CHANNEL, _IDENTITY, _ADDRESS, "mid-2")
+    await lua_env.store.record_newest_inbound(_CHANNEL, _IDENTITY, _ADDRESS, "mid-2", retention_ttl_seconds=RETENTION)
     assert retention_ms - 60_000 < await lua_env.redis.pttl(key) <= retention_ms
     assert await _newest(lua_env) == "mid-2"
 

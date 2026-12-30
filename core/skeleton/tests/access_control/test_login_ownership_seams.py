@@ -12,8 +12,11 @@ from pydantic import BaseModel
 from tai42_contract.access_control.identity import AuthIdentity, IdentityProvider
 from tai42_contract.accounts import LoginAttachingProvider, LoginOwningProvider
 from tai42_contract.accounts.models import (
+    FormField,
+    FormMethod,
     LoginAttachment,
     LoginCredential,
+    LoginMethod,
     MemberAction,
     MemberEntry,
     MemberListing,
@@ -58,10 +61,28 @@ class _RecordsOnly(LoginOwningProvider):
 
 
 class _WithCredential(_RecordsOnly, LoginAttachingProvider):
-    """Holds a credential it can attach."""
+    """Holds a credential it can attach, and offers the login method that takes it."""
+
+    def login_methods(self) -> list[LoginMethod]:
+        return [
+            FormMethod(
+                id="password",
+                title="Sign in",
+                purpose="login",
+                fields=[FormField(name="password", label="Password", secret=True)],
+                submit_path="/api/login/alpha",
+            )
+        ]
 
     async def attach_login(self, user_id: str, *, credential: LoginCredential) -> LoginAttachment:  # pragma: no cover
         return LoginAttachment(attached=True)
+
+
+class _SwitchedOff(_WithCredential):
+    """Could hold a credential, and offers no login method while it is off."""
+
+    def login_methods(self) -> list[LoginMethod]:
+        return []
 
 
 def test_a_records_only_provider_fences_delete_but_not_disable(
@@ -86,7 +107,17 @@ def test_the_setup_door_hands_no_credential_to_a_records_only_provider(
 ) -> None:
     # A records-only provider sorting first is not the setup door's attach target.
     active_auth_providers["a-records"] = _RecordsOnly()
-    assert setup_ops._active_login_attaching_provider() is None
+    assert setup_ops.active_login_attaching_provider() is None
     credential = _WithCredential()
     active_auth_providers["b-credential"] = credential
-    assert setup_ops._active_login_attaching_provider() is credential
+    assert setup_ops.active_login_attaching_provider() is credential
+
+
+def test_the_setup_door_passes_over_a_credential_provider_that_offers_no_login_method(
+    active_auth_providers: dict[str, IdentityProvider],
+) -> None:
+    active_auth_providers["a-off"] = _SwitchedOff()
+    assert setup_ops.active_login_attaching_provider() is None
+    credential = _WithCredential()
+    active_auth_providers["b-credential"] = credential
+    assert setup_ops.active_login_attaching_provider() is credential

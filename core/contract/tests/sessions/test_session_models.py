@@ -41,8 +41,12 @@ def _record(**over: object) -> dict[str, object]:
         "kind": "neutral",
         "state": "idle",
         "keep_running": False,
+        "sandbox_profile": "default",
         "network": "none",
+        "cpu": None,
+        "memory_mb": None,
         "disk_class": None,
+        "idle_seconds": 1800,
         "sandbox_session_id": None,
         "opened_at": _NOW,
         "last_turn_at": None,
@@ -53,7 +57,6 @@ def _record(**over: object) -> dict[str, object]:
         "expiry_cause": "lifetime",
         "kind_state_until": None,
         "removal_at": None,
-        "idle_shutdown_seconds": 1800,
         "open_work": {"w-1": 1},
         "holder": None,
         "lease_until": None,
@@ -88,15 +91,18 @@ def test_a_record_reads_and_is_read_only() -> None:
         record.state = "running"  # type: ignore[misc]
 
 
-def test_a_record_s_disk_class_names_a_class_or_none_for_the_provider_s_own_default() -> None:
-    assert SessionRecord.model_validate(_record()).disk_class is None
-    assert SessionRecord.model_validate(_record(disk_class="fast")).disk_class == "fast"
+def test_a_record_s_compute_and_disk_class_are_values_or_none_for_the_provider_s_own_defaults() -> None:
+    unset = SessionRecord.model_validate(_record())
+    assert (unset.cpu, unset.memory_mb, unset.disk_class) == (None, None, None)
+    record = SessionRecord.model_validate(_record(cpu=0.5, memory_mb=512, disk_class="fast"))
+    assert (record.cpu, record.memory_mb, record.disk_class) == (0.5, 512, "fast")
 
 
-def test_a_record_without_its_disk_class_is_refused() -> None:
+@pytest.mark.parametrize("field", ["sandbox_profile", "network", "cpu", "memory_mb", "disk_class", "idle_seconds"])
+def test_a_record_without_a_part_of_its_profile_is_refused(field: str) -> None:
     fields = _record()
-    del fields["disk_class"]
-    with pytest.raises(ValidationError, match="disk_class"):
+    del fields[field]
+    with pytest.raises(ValidationError, match=field):
         SessionRecord.model_validate(fields)
 
 
@@ -128,11 +134,23 @@ def test_a_template_is_a_team_thing_named_agent() -> None:
     assert AgentTemplateOwnership(owner="p-1").ownership_kind.noun.one == "agent"
 
 
-def test_a_template_body_with_no_tools_and_no_network_stores_neither() -> None:
+def test_a_template_body_with_no_tools_and_no_sandbox_profile_stores_neither() -> None:
     body = AgentTemplateBody(kind="neutral", instructions="")
     assert body.tools is None
-    assert body.network is None
-    assert "network" not in body.model_dump(exclude_none=True)
+    assert body.sandbox_profile is None
+    assert "sandbox_profile" not in body.model_dump(exclude_none=True)
+
+
+def test_a_template_body_keeps_its_own_retention_and_stores_none_it_was_not_given() -> None:
+    body = AgentTemplateBody(kind="neutral", instructions="", retention_seconds=60)
+    assert body.model_dump(exclude_none=True)["retention_seconds"] == 60
+    assert "retention_seconds" not in AgentTemplateBody(kind="neutral", instructions="").model_dump(exclude_none=True)
+
+
+@pytest.mark.parametrize("seconds", [0, -1])
+def test_a_template_body_refuses_a_retention_that_is_not_positive(seconds: int) -> None:
+    with pytest.raises(ValidationError, match="greater than 0"):
+        AgentTemplateBody(kind="neutral", instructions="", retention_seconds=seconds)
 
 
 def test_a_template_body_refuses_a_field_it_does_not_know() -> None:

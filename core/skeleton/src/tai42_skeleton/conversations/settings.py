@@ -3,6 +3,7 @@
 from typing import ClassVar
 
 from pydantic import Field, field_validator, model_validator
+from pydantic.config import JsonDict
 from pydantic_settings import SettingsConfigDict
 from tai42_contract.access_control.identity import ReadinessTarget
 from tai42_kit.clients import RedisConnectionSettings
@@ -10,6 +11,9 @@ from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.settings import TaiBaseSettings, settings_cache
 
 from tai42_skeleton.conversations.keyspace import ConversationsKeyspace
+
+# The mark of a field a conversation route may set its own value for.
+_OWN_OF_A_CONVERSATION_ROUTE: JsonDict = {"own_of": "conversation route"}
 
 
 class ConversationsRedisSettings(RedisConnectionSettings):
@@ -87,6 +91,7 @@ class ConversationsSettings(TaiBaseSettings):
             "Longest wait in seconds the API may hold a request for its answer before it replies 202 and answers by "
             "callback."
         ),
+        json_schema_extra=_OWN_OF_A_CONVERSATION_ROUTE,
     )
 
     intake_claim_lease_seconds: int = Field(
@@ -147,6 +152,7 @@ class ConversationsSettings(TaiBaseSettings):
             "Longest stretch in seconds the typing indicator is shown while waiting for a reply; 0 turns the indicator "
             "off."
         ),
+        json_schema_extra=_OWN_OF_A_CONVERSATION_ROUTE,
     )
 
     working_signal_refresh_margin_seconds: float = Field(
@@ -249,6 +255,7 @@ class ConversationsSettings(TaiBaseSettings):
         description=(
             "Most channel messages one answer may be split into; a longer answer is refused with an error reply."
         ),
+        json_schema_extra=_OWN_OF_A_CONVERSATION_ROUTE,
     )
 
     # -- Retention / idempotency TTLs ----------------------------------------
@@ -263,12 +270,14 @@ class ConversationsSettings(TaiBaseSettings):
         default=30 * 86400,
         gt=0,
         description="Seconds a finished answer record is kept.",
+        json_schema_extra=_OWN_OF_A_CONVERSATION_ROUTE,
     )
 
     pair_code_ttl_seconds: int = Field(
         default=900,
         gt=0,
         description="Seconds a pairing code stays valid before it expires unused.",
+        json_schema_extra=_OWN_OF_A_CONVERSATION_ROUTE,
     )
 
     owed_greeting_ttl_seconds: int = Field(
@@ -277,6 +286,7 @@ class ConversationsSettings(TaiBaseSettings):
         description=(
             "Seconds a first-contact greeting without a pairing code waits for the thread's first reply to carry it."
         ),
+        json_schema_extra=_OWN_OF_A_CONVERSATION_ROUTE,
     )
 
     # -- Redeem brute-force backoff ------------------------------------------

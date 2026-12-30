@@ -9,23 +9,34 @@ emitting nothing yields ``{}``) are exercised end to end against a fake app the
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Iterator
 from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from fastmcp import Context
+from tai42_contract.access_control import acting_principal
 from tai42_contract.app import tai42_app
+from tai42_contract.interactions import ResumeBuffered, ResumeHandedOff, SuspendedInteraction
+from tai42_contract.ownership import RecordFrame
+from tai42_contract.presets import PRESET_KIND
+from tai42_contract.sessions import AGENT_TEMPLATE_KIND
 from tai42_contract.template import TemplatedText
 
 from tai42_kit.backend import CallbackSchema, callback_execution, carry_forwarded_fire, prepare_backend_kwargs
 from tai42_kit.backend.settings import BackendDispatchSettings
 from tai42_kit.backend.testing import StoredTemplates
+from tai42_kit.presets import PresetGoneError
+from tai42_kit.presets.testing import StoredPresets
 from tai42_kit.settings.cache_registry import reset_all_settings
-from tai42_kit.utils.data.jq_errors import JqBudgetExceededError
+from tai42_kit.utils.data.jq_errors import JqBudgetExceededError, JqCompileError
+from tai42_kit.utils.data.jq_library_testing import OwnerViews, provider_bound
 from tai42_kit.utils.detached_util import in_detached_run
 from tai42_kit.utils.run_bound import run_bound
 from tai42_kit.utils.schedule_subject import (
+    FORWARDED_RECORD_FRAMES_ARG,
     FORWARDED_STATE_CONTEXT_ARG,
     SCHEDULE_RUNS_AS_ARG,
     SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
@@ -84,6 +95,7 @@ class _FakeApp:
         self.storage = SimpleNamespace(resource_manager=_FakeResourceManager())
         self.tools = _FakeTools()
         self.interactions = FakeJobInteractions()
+        self.presets = StoredPresets()
         # The app's job-admission door, entered by the run's ``dispatched_job``: admits nothing here.
         self.lifecycle = SimpleNamespace(admitted_job=nullcontext)
 
@@ -218,6 +230,49 @@ async def test_callback_runs_tool_detached(bound_app) -> None:
     assert run_bound() is None
 
 
+async def test_a_callback_is_cut_ahead_of_its_job_budget_whatever_its_expressions_took(bound_app, monkeypatch) -> None:
+    # The budget of four seconds is cut half way; the condition's render takes half of the first half.
+    render = bound_app.storage.resource_manager.render_templated_text
+    left_at_cut: list[float] = []
+
+    async def slow_render(text: TemplatedText, locales: tuple[str, ...] = ()) -> str:
+        await asyncio.sleep(1)
+        return await render(text, locales)
+
+    async def hang(key: str, arguments: Any, *, offload_sync: bool = False) -> None:
+        bound = run_bound()
+        assert bound is not None
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            left_at_cut.append(started + 4 - loop.time())
+            raise
+
+    monkeypatch.setattr(bound_app.storage.resource_manager, "render_templated_text", slow_render)
+    monkeypatch.setattr(bound_app.tools, "run_tool", hang)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    with pytest.raises(TimeoutError, match="exceeded its 4s time budget"):
+        await callback_execution(
+            {"ok": True},
+            CallbackSchema(condition=TemplatedText(content=".ok"), tool="next"),
+            settings=BackendDispatchSettings(task_timeout=4),
+        )
+    assert left_at_cut == [pytest.approx(2, abs=0.5)]
+
+
+async def test_a_callback_whose_expression_takes_the_budget_is_cut_too(bound_app, monkeypatch) -> None:
+    async def hang(text: TemplatedText, locales: tuple[str, ...] = ()) -> str:
+        await asyncio.sleep(30)
+        return ""
+
+    monkeypatch.setattr(bound_app.storage.resource_manager, "render_templated_text", hang)
+    with pytest.raises(TimeoutError, match="exceeded its 1s time budget"):
+        await callback_execution(
+            {}, CallbackSchema(expr=TemplatedText(content=".x")), settings=BackendDispatchSettings(task_timeout=1)
+        )
+
+
 async def test_callback_jq_eval_is_timeout_bounded(bound_app, monkeypatch) -> None:
     # The callback path evaluates jq through ``run_jq_first``, so a runaway condition is killed
     # in its worker at JQ_TIMEOUT_SECONDS and the author's JqBudgetExceededError is raised.
@@ -231,6 +286,59 @@ async def test_callback_jq_eval_is_timeout_bounded(bound_app, monkeypatch) -> No
             await callback_execution({"ok": True, "value": 5}, callback, settings=_SETTINGS)
     finally:
         reset_all_settings()
+
+
+@pytest.mark.parametrize(
+    "park",
+    [
+        SuspendedInteraction(interaction_id="i-1", interaction_ids=["i-1"]),
+        ResumeBuffered(remaining_ids=["i-1"]),
+        ResumeHandedOff(),
+    ],
+    ids=lambda park: type(park).__name__,
+)
+async def test_a_job_that_paused_runs_no_callback_over_its_pause(bound_app, park: Any) -> None:
+    callback = CallbackSchema(
+        condition=TemplatedText(content="true"), expr=TemplatedText(content="{x: 1}"), tool="next"
+    )
+    assert await callback_execution(park, callback, settings=_SETTINGS) is None
+    assert bound_app.tools.calls == []
+    assert bound_app.interactions.binds == []
+
+
+# -- the record frames a submitter runs under ride its task's job and the callback after it
+
+
+async def test_a_task_s_job_carries_the_record_frames_of_its_submitter(bound_app) -> None:
+    async def greet(m: str) -> None: ...
+
+    frames = (RecordFrame(kind="preset", name="outer"), RecordFrame(kind="preset", name="inner"))
+    with bound_app.interactions.record_frames_bound(frames):
+        kwargs = await prepare_backend_kwargs(greet, "backend_tool_name", "greet", {"m": "hi"})
+    assert kwargs[FORWARDED_RECORD_FRAMES_ARG] == [
+        {"kind": "preset", "name": "outer"},
+        {"kind": "preset", "name": "inner"},
+    ]
+
+    callback = CallbackSchema(tool="next")
+    carry_forwarded_fire(callback, kwargs)
+    assert callback.carried_kwargs == {FORWARDED_RECORD_FRAMES_ARG: kwargs[FORWARDED_RECORD_FRAMES_ARG]}
+
+
+async def test_a_submit_under_no_record_stamps_no_frames(bound_app) -> None:
+    async def greet(m: str) -> None: ...
+
+    kwargs = await prepare_backend_kwargs(greet, "backend_tool_name", "greet", {"m": "hi"})
+    assert kwargs == {"m": "hi", "backend_tool_name": "greet"}
+
+
+async def test_a_schedule_s_job_carries_no_record_frames(bound_app) -> None:
+    async def greet(m: str) -> None: ...
+
+    frames = (RecordFrame(kind="preset", name="outer"),)
+    with bound_app.interactions.record_frames_bound(frames), platform_schedule_write():
+        kwargs = await prepare_backend_kwargs(greet, "backend_tool_name", "greet", {"m": "hi"}, scheduled=True)
+    assert FORWARDED_RECORD_FRAMES_ARG not in kwargs
 
 
 # -- carry_forwarded_fire: the task's identity and context onto the callback spec
@@ -309,4 +417,83 @@ async def test_a_callback_whose_identity_cannot_be_bound_renders_nothing(bound_a
     with pytest.raises(FakeIdentityBindError, match="the continuation door's identity cannot be bound"):
         await callback_execution({"value": 1}, callback, settings=_SETTINGS)
     assert bound_app.storage.resource_manager.rendered_as == []
+    assert bound_app.tools.calls == []
+
+
+# -- the view of the jq library a callback's programs compose in ------------------------------
+
+
+_CONDITION = TemplatedText(content="holds")
+_EXPR = TemplatedText(content="{whose: whose}")
+_FIXED = {"callback_kwargs": {"condition": {"content": "holds"}, "expr": {"content": "{whose: whose}"}}}
+
+
+@pytest.fixture
+def views() -> Iterator[OwnerViews]:
+    alice = 'def holds: true; def whose: "alice\'s";'
+    bob = 'def holds: true; def whose: "bob\'s";'
+    with provider_bound(OwnerViews(alice=alice, bob=bob)) as provider:
+        yield provider
+
+
+def _under(*frames: RecordFrame, **fields: Any) -> CallbackSchema:
+    carried = {FORWARDED_RECORD_FRAMES_ARG: [frame.model_dump(mode="json") for frame in frames]}
+    return CallbackSchema(carried_kwargs=carried, **{"condition": _CONDITION, "expr": _EXPR, **fields})
+
+
+_PRESET = RecordFrame(kind=PRESET_KIND.key, name="nightly")
+
+
+@pytest.mark.usefixtures("acting_bob")
+async def test_a_callback_no_preset_fixes_composes_in_the_view_of_the_account_its_job_acts_as(
+    bound_app: _FakeApp, views: OwnerViews
+) -> None:
+    bound_app.presets.put("nightly", owner="alice", fixed_kwargs={"m": "hi"})
+    assert await callback_execution({}, _under(), settings=_SETTINGS) == {"whose": "bob's"}
+    assert await callback_execution({}, _under(_PRESET), settings=_SETTINGS) == {"whose": "bob's"}
+    assert views.asked == ["bob"] * 4
+
+
+@pytest.mark.usefixtures("acting_bob", "views")
+async def test_a_callback_a_preset_fixes_composes_in_the_view_of_the_preset_s_owner(bound_app: _FakeApp) -> None:
+    frames = (
+        _PRESET,
+        RecordFrame(kind=PRESET_KIND.key, name="inner"),
+        RecordFrame(kind=AGENT_TEMPLATE_KIND.key, name="nightly"),
+    )
+    bound_app.presets.put("nightly", owner="alice", fixed_kwargs=_FIXED)
+    bound_app.presets.put("inner", owner="carol", fixed_kwargs={"callback_kwargs": "no callback"})
+    assert await callback_execution({}, _under(*frames), settings=_SETTINGS) == {"whose": "alice's"}
+    assert acting_principal() == "bob"
+
+    # The record is read as it stands at the job: the preset is another's now.
+    bound_app.presets.put("nightly", owner="bob", fixed_kwargs=_FIXED)
+    assert await callback_execution({}, _under(*frames), settings=_SETTINGS) == {"whose": "bob's"}
+
+
+@pytest.mark.usefixtures("acting_bob")
+async def test_each_text_of_a_callback_composes_in_the_view_of_whose_it_is(
+    bound_app: _FakeApp, views: OwnerViews
+) -> None:
+    fixed = {"callback_kwargs": {"condition": {"content": "holds"}}}
+    bound_app.presets.put("nightly", owner="alice", fixed_kwargs=fixed)
+    assert await callback_execution({}, _under(_PRESET), settings=_SETTINGS) == {"whose": "bob's"}
+    assert views.asked == ["alice", "bob"]
+
+
+@pytest.mark.usefixtures("acting_bob")
+async def test_a_caller_s_own_callback_reaches_no_def_of_the_preset_s_owner(bound_app: _FakeApp) -> None:
+    bound_app.presets.put("nightly", owner="alice", fixed_kwargs=_FIXED)
+    mine = _under(_PRESET, condition=None, expr=TemplatedText(content="whose | ascii_upcase"))
+    with (
+        provider_bound(OwnerViews(alice='def whose: "alice";')),
+        pytest.raises(JqCompileError, match="whose/0 is not defined"),
+    ):
+        await callback_execution({}, mine, settings=_SETTINGS)
+
+
+@pytest.mark.usefixtures("acting_bob", "views")
+async def test_a_callback_under_a_preset_that_is_gone_is_refused_in_a_held_name_s_words(bound_app: _FakeApp) -> None:
+    with pytest.raises(PresetGoneError, match=r"^preset nightly does not exist \(deleted\)$"):
+        await callback_execution({}, _under(_PRESET, tool="next"), settings=_SETTINGS)
     assert bound_app.tools.calls == []

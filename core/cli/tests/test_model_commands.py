@@ -53,20 +53,30 @@ def test_the_flags_are_the_fields_of_their_names(monkeypatch: pytest.MonkeyPatch
         "fetch_*",
         "--presets",
         f"@{presets}",
+        "--stop-after-tool",
+        "search",
+        "--stop-after-tool",
+        "lookup",
         "--response-format",
         f"@{schema}",
+        "--structured-output-retries",
+        "0",
         "--llm-provider",
         "openai",
         "--llm-kwargs",
         '{"model": "m"}',
         "--max-steps",
         "4",
+        "--context-overflow",
+        '{"methods": ["trimming"], "trimming": {"max_tokens": 900}}',
         "--thread",
         "notes",
         "--checkpoint",
         "c1",
         "--checkpoint-provider",
         "memory",
+        "--thread-retention",
+        '{"waiting_minutes": 30}',
         "--unseen",
         '[{"role": "user", "content": "earlier"}]',
         "--system-content",
@@ -84,13 +94,17 @@ def test_the_flags_are_the_fields_of_their_names(monkeypatch: pytest.MonkeyPatch
         "instructions": {"content": "Be brief."},
         "tools": ["search", "fetch_*"],
         "presets": [{"name": "lookup", "base_tool": "search", "fixed_kwargs": {}}],
+        "stop_after_tools": ["search", "lookup"],
         "response_format": {"title": "Answer", "type": "object"},
+        "structured_output_retries": 0,
         "llm_provider": "openai",
         "llm_kwargs": {"model": "m"},
         "max_steps": 4,
+        "context_overflow": {"methods": ["trimming"], "trimming": {"max_tokens": 900}},
         "thread": "notes",
         "checkpoint": "c1",
         "checkpoint_provider": "memory",
+        "thread_retention": {"waiting_minutes": 30},
         "system_content_kwargs": {},
         "user_content_kwargs": {"cache_control": {"type": "ephemeral"}},
     }
@@ -109,6 +123,26 @@ def test_instructions_are_read_from_the_file_named(monkeypatch: pytest.MonkeyPat
 
     assert result.exit_code == 0, result.output
     assert seen["body"]["instructions"] == {"content": "Answer in French.\n"}
+
+
+@pytest.mark.parametrize(
+    ("flag", "field", "value"),
+    [
+        ("--context-overflow", "context_overflow", {"summarization": {"trigger_tokens": 500}}),
+        ("--thread-retention", "thread_retention", {"waiting_minutes": 30, "finished_minutes": 5}),
+    ],
+)
+def test_the_call_s_own_settings_are_read_from_the_file_named(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, flag: str, field: str, value: dict[str, Any]
+) -> None:
+    own = tmp_path / "own.json"
+    own.write_text(json.dumps(value))
+    seen: dict[str, Any] = {}
+
+    result = run_cli(monkeypatch, _answering(("result", _RESULT), seen=seen), ["model", "call", "hi", flag, f"@{own}"])
+
+    assert result.exit_code == 0, result.output
+    assert seen["body"] == {"input": {"text": "hi"}, field: value}
 
 
 def test_each_attached_file_is_uploaded_and_a_url_handed_on_in_order(
@@ -174,7 +208,9 @@ def test_the_input_file_is_read_from_stdin(monkeypatch: pytest.MonkeyPatch) -> N
         (_RESULT, False, "a cat\n"),
         ({**_RESULT, "answer": {"label": "cat"}}, False, json.dumps({"label": "cat"}, indent=2) + "\n"),
         ({"run_id": "r1", "pause": _PAUSE, "usage": _RESULT["usage"]}, False, json.dumps(_PAUSE, indent=2) + "\n"),
+        ({**_RESULT, "answer": None}, False, ""),
         (_RESULT, True, json.dumps(_RESULT, indent=2) + "\n"),
+        ({**_RESULT, "answer": None}, True, json.dumps({**_RESULT, "answer": None}, indent=2) + "\n"),
     ],
 )
 def test_the_result_prints_its_answer_or_pause_and_json_the_whole_object(

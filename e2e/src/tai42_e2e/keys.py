@@ -1,4 +1,4 @@
-"""The two mint paths every api key travels, and the principals that own them.
+"""The two mint paths every api key travels, the principals that own them, and a member acting signed in.
 
 Every api key belongs to a principal, so a suite provisions keys two ways against the LIVE
 mint API (never seeded). From below: a non-admin HUMAN principal's accounts session mints
@@ -56,6 +56,16 @@ async def provision_operator(stack: TaiStack, root: ApiClient, uniq: Callable[[s
     everything. Returns the session token."""
     _op_id, session = await provision_human(stack, root, uniq, role="admin")
     return session
+
+
+async def signed_in_member(
+    stack: TaiStack, root: ApiClient, uniq: Callable[[str], str], *, role: str = "editor"
+) -> tuple[str, ApiClient]:
+    """A ``role`` member of ``stack`` acting signed in, never with a key — who shares a thing with everyone.
+
+    Returns ``(principal_id, account)``; the stack carries an accounts provider."""
+    principal, session = await provision_human(stack, root, uniq, role=role)
+    return principal, root.with_token(session)
 
 
 async def mint_owned(

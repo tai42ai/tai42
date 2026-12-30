@@ -1,4 +1,4 @@
-"""A question's end meeting its record — the restore after a lost forward and the platform's settle.
+"""A question's end meeting its record — the restore after a lost claim and the platform's settle.
 
 The restore puts the record back with its remaining TTL and one more restore counted, then reads the end
 the settle left: an end found settles the card with one frame; past the deadline nothing is written; its own
@@ -39,7 +39,7 @@ def _settled_frames(fake: FakeRedis) -> list[dict]:
 
 
 async def _claimed(record: QuestionRecord) -> QuestionRecord:
-    """``record`` reserved, then claimed by a forward."""
+    """``record`` reserved, then claimed by an answer."""
     await reserve_question("int-1", record)
     claimed = await claim_question("int-1")
     assert claimed is not None
@@ -61,7 +61,7 @@ async def test_a_restore_after_a_settle_that_found_nothing_held_settles_the_card
     fake_redis: FakeRedis, end: str
 ):
     claimed = await _claimed(_record())
-    # The platform's settle runs while the forward holds the claim: nothing is held, the end is left.
+    # The platform's settle runs while the answer holds the record: nothing is held, the end is left.
     assert await settle_question("int-1", end, claimed.timeout_at) is None  # type: ignore[arg-type]
     assert _settled_frames(fake_redis) == []
 

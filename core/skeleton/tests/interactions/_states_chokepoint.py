@@ -19,6 +19,8 @@ from tai42_skeleton.states.outbox import enqueue as enqueue_mod
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.store import PostgresStatesStore
 
+from .._fakes.caller_identity import deployment_caller
+from .._fakes.ownership_check import set_ownership_gate
 from ..states.conftest import FakeStatesPg
 
 _STATE = "probe-status"
@@ -42,6 +44,7 @@ def door_binding() -> StateBinding:
 async def serve_states_chokepoint(monkeypatch: pytest.MonkeyPatch, pg: FakeStatesPg) -> None:
     """Serve the process app's states through a real service over ``pg``, holding every save back."""
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_ownership_gate(monkeypatch, enable=False)
     service = StatesService(store=PostgresStatesStore())
     monkeypatch.setattr(instance.app._serving_core, "_states_service", service)  # pyright: ignore[reportPrivateUsage]
 
@@ -49,14 +52,15 @@ async def serve_states_chokepoint(monkeypatch: pytest.MonkeyPatch, pg: FakeState
         return None
 
     monkeypatch.setattr(enqueue_mod, "dispatch_pending_save", _hold)
-    await service.put_declaration(
-        StateDeclaration(
-            name=_STATE,
-            schema={"type": "object", "properties": {"last": {"type": "integer"}}},
-            subject_kinds=["thread"],
-            default_subject_kind="thread",
+    with deployment_caller():
+        await service.put_declaration(
+            StateDeclaration(
+                name=_STATE,
+                schema={"type": "object", "properties": {"last": {"type": "integer"}}},
+                subject_kinds=["thread"],
+                default_subject_kind="thread",
+            )
         )
-    )
 
 
 def completed_origins(pg: FakeStatesPg) -> list[dict[str, Any]]:

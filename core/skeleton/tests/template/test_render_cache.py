@@ -15,10 +15,11 @@ import pytest
 from tai42_contract.template import TemplatedText
 from tai42_kit.time_testing import poll_until
 
+from tai42_skeleton.template import ResourceManager
 from tai42_skeleton.template import resource_manager as rm_mod
 from tai42_skeleton.template.settings import TemplateCacheSettings
 
-from ._manager_fixtures import _manager, compiled_cache_size
+from ._manager_fixtures import _InMemoryStorage, _manager, compiled_cache_size
 
 # --- construction: cache enabled vs disabled --------------------------------
 
@@ -278,3 +279,66 @@ async def test_clear_cache_frees_engine_cache_even_when_compiled_cache_off(
     store.items["b.j2"] = "two"
     manager.clear_cache()
     assert await manager.render_by_id("a.j2") == "two"
+
+
+# --- a dependency edited directly in storage --------------------------------
+
+_PAGE = {"page.j2": '{% include "b.j2" %}{% include name %}', "b.j2": "one", "c.j2": "one"}
+
+
+class _Clock:
+    """The monotonic clock the render caches read, moved by the test."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.now = 1000.0
+        monkeypatch.setattr("time.monotonic", lambda: self.now)
+
+
+async def _edited(manager: ResourceManager, store: _InMemoryStorage) -> str:
+    store.items.update({"b.j2": "two", "c.j2": "two"})
+    return await _page(manager)
+
+
+async def _page(manager: ResourceManager) -> str:
+    return await manager.render_templated_text(TemplatedText(id="page.j2", kwargs={"name": "c.j2"}))
+
+
+async def test_an_include_edited_directly_in_storage_is_served_new_once_its_ttl_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=300, max_size=8))
+    clock = _Clock(monkeypatch)
+    manager, store = _manager(dict(_PAGE))
+    assert await _page(manager) == "oneone"
+
+    clock.now += 299
+    assert await _edited(manager, store) == "oneone"
+    clock.now += 2
+    assert await _page(manager) == "twotwo"
+
+
+async def test_an_include_is_never_reread_with_no_ttl(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=None, max_size=8))
+    clock = _Clock(monkeypatch)
+    manager, store = _manager(dict(_PAGE))
+    assert await _page(manager) == "oneone"
+
+    clock.now += 10**9
+    assert await _edited(manager, store) == "oneone"
+
+
+@pytest.mark.parametrize("settings", [{"ttl": 0, "max_size": 8}, {"ttl": 300, "max_size": 0}], ids=["ttl", "size"])
+async def test_an_include_edited_directly_in_storage_is_served_new_at_once_where_nothing_is_cached(
+    monkeypatch: pytest.MonkeyPatch, settings: dict[str, int]
+) -> None:
+    monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(**settings))
+    manager, store = _manager(dict(_PAGE))
+    assert await _page(manager) == "oneone"
+    assert await _edited(manager, store) == "twotwo"
+
+
+async def test_a_render_that_caches_nothing_loads_an_include_it_repeats_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=0, max_size=8))
+    manager, store = _manager({"rows.j2": "{% for _ in range(5) %}{% include name %}{% endfor %}", "c.j2": "x"})
+    assert await manager.render_by_id("rows.j2", {"name": "c.j2"}) == "xxxxx"
+    assert store.calls == [("load", "rows.j2"), ("load", "c.j2")]

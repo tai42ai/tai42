@@ -10,11 +10,14 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import httpx
 import pytest
+from starlette.applications import Starlette
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import CrontabCadence
 
+from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.routers import schedules as router
 from tai42_skeleton.tools.binding import UnknownToolError
@@ -71,7 +74,18 @@ class _FakeScheduleInteractions:
     async def hand_over_to_tool(self, fire):
         return await visit_handed_over(self.visit, fire)
 
-    async def visit(self, *, target_name, cancel, resume, start, extras, state_binding=None, receives_outcome=True):
+    async def visit(
+        self,
+        *,
+        target_name,
+        cancel,
+        resume,
+        start,
+        extras,
+        state_binding=None,
+        binding_owner=None,
+        receives_outcome=True,
+    ):
         from tai42_contract.interactions import VisitOutcome
 
         result = await start(extras) if start is not None else None
@@ -98,6 +112,18 @@ def install(monkeypatch, serve_tools):
         return fake_tools
 
     return _install
+
+
+@pytest.fixture
+async def schedule_routes() -> Starlette:
+    """The schedule doors as the process serves them, on the routes the router registers."""
+    from tai42_skeleton.app.http import _fastmcp_route_table
+    from tai42_skeleton.app.instance import app
+
+    async with app.app_context(Manifest.model_validate({})):
+        table = _fastmcp_route_table(app._fast_mcp)
+        assert table is not None
+        return Starlette(routes=[route for route in table if getattr(route, "path", "").startswith("/api/schedules")])
 
 
 # -- GET /api/schedules ------------------------------------------------------
@@ -161,6 +187,29 @@ async def test_delete_501_when_backend_absent(install):
     resp = await router.delete_schedule(path_params_request(schedule_name="nightly"))
     assert resp.status_code == 501
     assert response_json(resp) == {"error": "no installed backend exposes scheduling tools"}
+
+
+# -- a name with a slash is one encoded segment of the address ---------------
+
+
+@pytest.mark.parametrize(
+    ("method", "action", "body", "tool", "arguments"),
+    [
+        ("DELETE", "", None, "backend_delete_schedule", {}),
+        ("POST", "/share", {"share_with": "*"}, "backend_share_schedule", {"share_with": "*"}),
+        ("POST", "/unshare", None, "backend_unshare_schedule", {}),
+    ],
+)
+async def test_a_schedule_whose_name_holds_a_slash_is_reached_at_its_encoded_address(
+    schedule_routes: Starlette, install, method: str, action: str, body: object, tool: str, arguments: dict[str, str]
+) -> None:
+    fake = install(_FakeTools(_MARKERS | {tool}, run_result={"status": "done", "shared_with": None}))
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=schedule_routes), base_url="http://test") as client:
+        reply = await client.request(method, f"/api/schedules/reports%2Fdaily{action}", json=body)
+
+    assert reply.status_code == 200, reply.text
+    assert fake.run_calls == [(tool, {"name": "reports/daily", **arguments})]
 
 
 # -- POST /api/schedules -----------------------------------------------------

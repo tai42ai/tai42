@@ -18,7 +18,7 @@ from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStat
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.utils.finite_json import NonFiniteNumberError
 
-from .conftest import create_record
+from .conftest import RETENTION, _channel_route, create_record
 
 pytestmark = pytest.mark.usefixtures("redis_conversations_backend")
 
@@ -148,7 +148,12 @@ async def test_the_listed_activity_moment_is_the_key_the_listing_sorts_by(line_r
         intake_token="worker-1",
     )
     assert await line_record_store.complete_turn(_record("m1", created_at=now, updated_at=now + 30)) == 1
-    assert await line_record_store.mark_delivered("m1", [], attempts=1, now=now + 900, token="worker-1") == 1
+    assert (
+        await line_record_store.mark_delivered(
+            "m1", [], attempts=1, now=now + 900, token="worker-1", retention_ttl_seconds=RETENTION
+        )
+        == 1
+    )
 
     (summary,) = (await line_record_store.list_route_threads(_ROUTE, limit=10))[0].threads
 
@@ -202,7 +207,8 @@ async def test_a_thread_joining_a_filtered_listing_ahead_between_pages_repeats_n
 
     assert [thread.thread_id for thread in first.threads] == ["bridge:line:+15550003", "bridge:line:+15550002"]
     assert [thread.thread_id for thread in second.threads] == ["bridge:line:+15550001", "bridge:line:+15550000"]
-    assert second.next is None
+    last, _ = await line_record_store.list_route_threads(_ROUTE, limit=2, after=second.next, address="+1555")
+    assert (last.threads, last.next) == ([], None)
 
 
 async def test_the_transcript_reads_oldest_first_and_pages(line_record_store):
@@ -357,7 +363,7 @@ async def test_the_prune_pass_reclaims_an_idle_thread_and_leaves_a_live_one(line
     # Only the idle thread's row has been swept by the retention TTL.
     line_record_redis._hashes.pop(ConversationsSettings().keyspace.record_key("old"))
 
-    await line_record_store.prune_expired_terminal_indexes([_ROUTE])
+    await line_record_store.prune_expired_terminal_indexes({_ROUTE: _channel_route(_ROUTE)})
 
     assert await line_record_redis.zrange(_route_threads_key(), 0, -1) == [_THREAD]
     assert await line_record_redis.zrange(_thread_key("bridge:line:+15550000000"), 0, -1) == []
@@ -371,7 +377,7 @@ async def test_the_prune_pass_keeps_an_idle_thread_whose_rows_are_still_retained
     # decides.
     await create_record(line_record_store, _record("old", created_at=now - retention - 60))
 
-    await line_record_store.prune_expired_terminal_indexes([_ROUTE])
+    await line_record_store.prune_expired_terminal_indexes({_ROUTE: _channel_route(_ROUTE)})
 
     assert await line_record_redis.zrange(_route_threads_key(), 0, -1) == [_THREAD]
     assert await line_record_redis.zrange(_thread_key(), 0, -1) == ["old"]
@@ -389,7 +395,7 @@ async def test_the_prune_pass_reclaims_the_expired_members_of_an_ACTIVE_thread(l
         line_record_redis._hashes.pop(ConversationsSettings().keyspace.record_key(f"old{index}"))
     assert (await line_record_store.list_route_threads(_ROUTE, limit=10))[0].threads[0].message_count == 4
 
-    await line_record_store.prune_expired_terminal_indexes([_ROUTE])
+    await line_record_store.prune_expired_terminal_indexes({_ROUTE: _channel_route(_ROUTE)})
 
     assert await line_record_redis.zrange(_thread_key(), 0, -1) == ["live"]
     assert await line_record_redis.zrange(_route_threads_key(), 0, -1) == [_THREAD]
@@ -413,7 +419,7 @@ async def test_the_prune_pass_reads_a_thread_in_bounded_batches(line_record_stor
 
     monkeypatch.setattr(line_record_redis, "zrangebyscore", _counted)
 
-    await line_record_store.prune_expired_terminal_indexes([_ROUTE])
+    await line_record_store.prune_expired_terminal_indexes({_ROUTE: _channel_route(_ROUTE)})
 
     # Drained within the pass, but never in one unbounded read: no batch is larger than the
     # cap, whatever the thread holds.
@@ -443,7 +449,7 @@ async def test_the_prune_pass_charges_its_budget_for_every_thread_it_examines(
 
     monkeypatch.setattr(line_record_redis, "zrangebyscore", _counted)
 
-    cursor = await line_record_store.prune_expired_terminal_indexes([_ROUTE])
+    cursor = await line_record_store.prune_expired_terminal_indexes({_ROUTE: _channel_route(_ROUTE)})
 
     assert len(examined) == 2
     # And the pass says where it stopped — the rank AND the thread standing at it, so the
@@ -472,7 +478,7 @@ async def test_the_prune_pass_resumes_where_the_last_one_stopped(line_record_sto
 
     cursor = records_module.PRUNE_START
     for _ in range(4):
-        cursor = await line_record_store.prune_expired_terminal_indexes([_ROUTE], cursor)
+        cursor = await line_record_store.prune_expired_terminal_indexes({_ROUTE: _channel_route(_ROUTE)}, cursor)
 
     # The reclaimable thread is reached, and the live ones are all still indexed.
     assert await line_record_redis.zrange(_thread_key("bridge:line:+15550009"), 0, -1) == []
@@ -504,7 +510,7 @@ async def test_the_prune_pass_walks_the_route_index_in_bounded_windows(
 
     monkeypatch.setattr(line_record_redis, "zrange", _windowed)
 
-    await line_record_store.prune_expired_terminal_indexes([_ROUTE])
+    await line_record_store.prune_expired_terminal_indexes({_ROUTE: _channel_route(_ROUTE)})
 
     assert windows
     assert all(end - start + 1 == 2 for start, end in windows)
@@ -513,7 +519,10 @@ async def test_the_prune_pass_walks_the_route_index_in_bounded_windows(
 async def test_the_prune_pass_wraps_to_the_start_once_every_route_is_walked(line_record_store, line_record_redis):
     now = time.time()
     await create_record(line_record_store, _record("m1", created_at=now))
-    assert await line_record_store.prune_expired_terminal_indexes([_ROUTE]) == records_module.PRUNE_START
+    assert (
+        await line_record_store.prune_expired_terminal_indexes({_ROUTE: _channel_route(_ROUTE)})
+        == records_module.PRUNE_START
+    )
 
 
 async def test_the_prune_pass_ignores_a_cursor_naming_a_deleted_route(line_record_store, line_record_redis):
@@ -522,7 +531,9 @@ async def test_the_prune_pass_ignores_a_cursor_naming_a_deleted_route(line_recor
     await create_record(line_record_store, _record("old", created_at=now - retention - 60))
     line_record_redis._hashes.pop(ConversationsSettings().keyspace.record_key("old"))
 
-    await line_record_store.prune_expired_terminal_indexes([_ROUTE], records_module.PruneCursor("deleted-route", 7, 9))
+    await line_record_store.prune_expired_terminal_indexes(
+        {_ROUTE: _channel_route(_ROUTE)}, records_module.PruneCursor("deleted-route", 7, 9)
+    )
 
     assert await line_record_redis.zrange(_route_threads_key(), 0, -1) == []
 
@@ -543,7 +554,7 @@ async def test_the_prune_pass_drops_index_members_only_inside_the_atomic_step(
     line_record_redis._hashes.pop(ConversationsSettings().keyspace.record_key("old"))
     monkeypatch.setattr(line_record_redis, "zrem", _refuse)
 
-    await line_record_store.prune_expired_terminal_indexes([_ROUTE])
+    await line_record_store.prune_expired_terminal_indexes({_ROUTE: _channel_route(_ROUTE)})
 
     assert await line_record_redis.zrange(_thread_key(), 0, -1) == []
     assert await line_record_redis.zrange(_route_threads_key(), 0, -1) == []
@@ -557,6 +568,7 @@ async def test_dropping_a_route_reclaims_its_thread_indexes(line_record_store, l
     await create_record(line_record_store, _record("m1", created_at=now))
     await create_record(line_record_store, _record("o1", created_at=now + 1, thread_id="bridge:line:+15550009999"))
 
+    line_record_redis.drop_route(_ROUTE)
     await line_record_store.drop_route_threads(_ROUTE)
 
     # Neither index carries a TTL and the prune only walks live routes, so a delete that
@@ -576,6 +588,7 @@ async def test_a_threads_memories_outlive_its_routes_delete_and_go_with_the_thre
     recorded = [("memory", "kept:a"), ("redis", "kept:b")]
     assert await line_record_store.thread_memories(_THREAD) == recorded
 
+    line_record_redis.drop_route(_ROUTE)
     await line_record_store.drop_route_threads(_ROUTE)
     assert await line_record_store.thread_memories(_THREAD) == recorded
 
@@ -603,6 +616,7 @@ async def test_dropping_a_route_reads_its_thread_index_in_bounded_windows(
 
     monkeypatch.setattr(line_record_redis, "zrange", _windowed)
 
+    line_record_redis.drop_route(_ROUTE)
     await line_record_store.drop_route_threads(_ROUTE)
 
     assert windows
@@ -641,7 +655,7 @@ async def test_the_prune_pass_reclaims_a_thread_whose_index_is_already_empty(lin
     # reclamation leaves behind (it deletes the thread's own index first).
     line_record_redis._zsets.pop(_thread_key())
 
-    await line_record_store.prune_expired_terminal_indexes([_ROUTE])
+    await line_record_store.prune_expired_terminal_indexes({_ROUTE: _channel_route(_ROUTE)})
 
     assert await line_record_redis.zrange(_route_threads_key(), 0, -1) == []
 
@@ -652,7 +666,7 @@ async def test_the_prune_pass_leaves_a_thread_that_still_holds_a_live_member(lin
     now = time.time()
     await create_record(line_record_store, _record("m1", created_at=now))
 
-    await line_record_store.prune_expired_terminal_indexes([_ROUTE])
+    await line_record_store.prune_expired_terminal_indexes({_ROUTE: _channel_route(_ROUTE)})
 
     assert await line_record_redis.zrange(_route_threads_key(), 0, -1) == [_THREAD]
     assert await line_record_redis.zrange(_thread_key(), 0, -1) == ["m1"]
@@ -676,7 +690,9 @@ async def test_a_resumed_member_rank_applies_to_the_thread_it_was_measured_in(li
     thread = "bridge:line:+15550001"
     await _two_reclaimable_members(line_record_store, line_record_redis, thread)
 
-    await line_record_store.prune_expired_terminal_indexes([_ROUTE], records_module.PruneCursor(_ROUTE, 0, 1, thread))
+    await line_record_store.prune_expired_terminal_indexes(
+        {_ROUTE: _channel_route(_ROUTE)}, records_module.PruneCursor(_ROUTE, 0, 1, thread)
+    )
 
     # Resumed at rank 1, so only the second member was offered this pass.
     assert await line_record_redis.zrange(_thread_key(thread), 0, -1) == ["dead0"]
@@ -693,7 +709,7 @@ async def test_a_resumed_member_rank_is_never_applied_to_a_different_thread(line
     # The cursor stopped one member into a thread that has since left the route index,
     # which is what shifted this one down into the rank it recorded.
     await line_record_store.prune_expired_terminal_indexes(
-        [_ROUTE], records_module.PruneCursor(_ROUTE, 0, 1, "bridge:line:+15550000")
+        {_ROUTE: _channel_route(_ROUTE)}, records_module.PruneCursor(_ROUTE, 0, 1, "bridge:line:+15550000")
     )
 
     # Neither member is skipped: the offset belonged to a thread that is no longer here.
@@ -717,6 +733,7 @@ async def test_a_turn_completing_after_a_route_delete_never_resurrects_the_index
         _record("m1", created_at=now, delivery_status=DeliveryStatus.ACCEPTED, answer_status=None, answer=None),
         intake_token="worker-1",
     )
+    line_record_redis.drop_route(_ROUTE)
     await line_record_store.drop_route_threads(_ROUTE)
 
     if outcome == "completed":

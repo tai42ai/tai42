@@ -61,12 +61,13 @@ from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.interactions_redis import FakeRedis
 from .._fakes.mcp_call import edge_call
 from .._fakes.mcp_surface import clean_server
+from .._fakes.settled_attaches import settled
 from .._fakes.states_facet_writes import RecordingStatesFacet
 from .._interactions_store import configure_interactions_store
 from ._continuation_support import await_continuation_tasks
 
 pytestmark = [
-    pytest.mark.usefixtures("preset_use_admitted", "door_context"),
+    pytest.mark.usefixtures("preset_use_admitted", "every_preset_has_an_owner", "door_context"),
     pytest.mark.usefixtures(clean_server.__name__),
 ]
 
@@ -273,7 +274,7 @@ async def test_answer_copies_deferred_binding_into_the_continuation_due(monkeypa
         on_expiry="resume",
         run_delivery_id="rd-1",
         deferred_binding=DeferredBinding(
-            binding=binding, run_input={"x": 5, "n": 4}, door_id="pp", run_delivery_id="rd-1"
+            attaches=settled(binding), run_input={"x": 5, "n": 4}, door_id="pp", run_delivery_id="rd-1"
         ),
     )
     await wired.store.add(wired.fake, req, idle_ttl=86400, continuation_fingerprint="fp-1", run_delivery_id="rd-1")
@@ -323,7 +324,7 @@ async def test_reaper_redelivery_applies_the_deferred_binding(monkeypatch, fake_
                 deadline_ms=0,
                 run_delivery_id="rd-9",
                 deferred_binding=DeferredBinding(
-                    binding=_door_binding(), run_input={"x": 5, "n": 4}, door_id="pp", run_delivery_id="rd-9"
+                    attaches=settled(_door_binding()), run_input={"x": 5, "n": 4}, door_id="pp", run_delivery_id="rd-9"
                 ),
             )
             await _seed_ticket(wired, "rd1")
@@ -358,7 +359,7 @@ async def test_failed_terminal_applies_no_deferred_updates(monkeypatch, fake_red
                 deadline_ms=0,
                 run_delivery_id="rd-f",
                 deferred_binding=DeferredBinding(
-                    binding=_door_binding(), run_input={"x": 5, "n": 4}, door_id="pp", run_delivery_id="rd-f"
+                    attaches=settled(_door_binding()), run_input={"x": 5, "n": 4}, door_id="pp", run_delivery_id="rd-f"
                 ),
             )
             continuation_dispatch_module.redeliver_continuation(wired.store, due)
@@ -394,7 +395,10 @@ async def test_person_erase_scrubs_the_stored_run_input(monkeypatch, fake_redis)
         run_delivery_id="rd-pe",
         continuation_state_context=ctx,
         deferred_binding=DeferredBinding(
-            binding=_door_binding(), run_input={"ssn": "secret-person-data"}, door_id="pp", run_delivery_id="rd-pe"
+            attaches=settled(_door_binding()),
+            run_input={"ssn": "secret-person-data"},
+            door_id="pp",
+            run_delivery_id="rd-pe",
         ),
     )
     await wired.store.add(
@@ -476,7 +480,7 @@ async def test_re_park_carries_the_deferred_binding_to_the_final_terminal(monkey
                     candidates=None,
                     receives_outcome=False,
                     deferred_binding=DeferredBinding(
-                        binding=binding, run_input={"x": 5}, door_id="pp", run_delivery_id="rd-rp"
+                        attaches=settled(binding), run_input={"x": 5}, door_id="pp", run_delivery_id="rd-rp"
                     ),
                 )
                 assert isinstance(park_b, SuspendedInteraction)
@@ -485,7 +489,7 @@ async def test_re_park_carries_the_deferred_binding_to_the_final_terminal(monkey
                 state_b = await wired.store.get_state(wired.fake, park_b.interaction_id)
                 assert state_b is not None
                 assert state_b.request.deferred_binding == DeferredBinding(
-                    binding=binding, run_input={"x": 5}, door_id="pp", run_delivery_id="rd-rp"
+                    attaches=settled(binding), run_input={"x": 5}, door_id="pp", run_delivery_id="rd-rp"
                 )
                 assert state_b.request.run_delivery_id == "rd-rp"
 

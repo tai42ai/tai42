@@ -16,8 +16,9 @@ import fakeredis
 import pytest
 from fakeredis import aioredis
 from redis.exceptions import ConnectionError as RedisConnectionError
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, wait_reached
 
+from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import (
     LocalApplyResult,
     OpOutcome,
@@ -28,8 +29,10 @@ from tai42_skeleton.app.bus import (
 )
 from tai42_skeleton.app.bus.life import _Heartbeat
 from tai42_skeleton.app.bus.models import _OP_PAYLOAD_KEY
-from tai42_skeleton.app.bus.ops import ReloadConfig, ReloadMcp
+from tai42_skeleton.app.bus.ops import ReloadConfig, ReloadMcp, RemoveTool
+from tai42_skeleton.manifest import Manifest
 
+from ..._fakes.client_sessions import StalledSession
 from ..._fakes.kit_redis import KitFakeRedis
 from ..._worker_bus import another_skeleton_major
 from .conftest import _noop_op, _spawn_subscriber, _start, _stop, make_bus, record_client_opens, record_pubsubs
@@ -775,6 +778,26 @@ async def test_empty_targets_list_reaches_nobody(wire_bus_client: None) -> None:
         assert b_seen == []
     finally:
         await _stop(task_a, task_b)
+
+
+# -- a client of the worker that reads nothing --------------------------------
+
+
+async def test_a_client_that_reads_nothing_holds_no_later_op(wire_bus_client: None) -> None:
+    async with instance.app.app_context(Manifest()):
+        stalled = StalledSession()
+        instance.app._session_registry.track(stalled)
+        publisher = make_bus(apply_timeout=_REPLY_WINDOW)
+        task, worker = await _spawn_subscriber(make_bus(), instance.app._apply_bus_op)
+        try:
+            for name in ("p", "q"):
+                op = RemoveTool(op="remove_tool", kind="preset", name=name)
+                result = await publisher.publish(op, targets=[worker.name], local=None)
+                assert [r.outcome for r in result.results] == [OpOutcome.applied]
+            await wait_reached(stalled.asked, "the notice to the client that reads nothing")
+            assert stalled.told == 0
+        finally:
+            await _stop(task)
 
 
 # -- the subscription connection is epoch-immune (fresh) ----------------------

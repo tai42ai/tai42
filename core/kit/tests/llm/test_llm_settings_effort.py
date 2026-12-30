@@ -42,10 +42,11 @@ def _patch_build(monkeypatch: pytest.MonkeyPatch, levels: list[str] | None) -> N
 
 def test_effort_outside_declared_levels_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_build(monkeypatch, ["low", "medium", "high"])
-    with pytest.raises(ValueError, match="reasoning_effort 'max'") as excinfo:
+    with pytest.raises(ValueError, match="reasoning_effort") as excinfo:
         models.get_llm("openai", reasoning_effort="max")
-    assert "fake-model" in str(excinfo.value)
-    assert "low" in str(excinfo.value)
+    assert str(excinfo.value) == (
+        "reasoning_effort: its value is not a level the model declares; declared levels: ['low', 'medium', 'high']"
+    )
 
 
 def test_declared_level_passes(monkeypatch: pytest.MonkeyPatch) -> None:

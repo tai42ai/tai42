@@ -1,22 +1,18 @@
 """The ONE inbound-answer ladder every correlated channel shares.
 
-Channel plugins each hand-roll the same "participant reply → forward to the
-interaction answer-door → interpret the door's 2xx/404/400 → bridge / release /
-keep" sequence over their own correlation
-stores. :func:`handle_inbound_answer` is that ladder, lifted into core behind the
+Channel plugins each need the same "participant reply → claim it as the question's
+answer → read how the claim ended → bridge / release / keep" sequence over their own
+correlation stores. :func:`handle_inbound_answer` is that ladder, behind the
 minimal :class:`~tai42_contract.channels.CorrelationStore` port so the POLICY
 lives once here and the channels keep only their transport specifics.
 
-The handler is engine- and channel-blind: it imports the CONTRACT (the store
-port, the notification model) and reaches the running app through ``tai42_app``
-only, never a channel plugin. A channel computes its own opaque correlation key,
-hands the handler that key plus an :class:`InboundBridge` of the fields a bridged
-turn needs, and acts on the returned :class:`InboundAnswerOutcome`.
+The handler is engine- and channel-blind: it reaches the running app through
+``tai42_app`` only, never a channel plugin. A channel computes its own opaque
+correlation key, hands the handler that key plus an :class:`InboundBridge` of the
+fields a bridged turn needs, and acts on the returned :class:`InboundAnswerOutcome`.
 
-The door is the policy authority: its 400 body carries ``retry_in_place`` (True
-for every current validation rejection — the participant can answer again in place),
-and the handler honors it. A future hard-mismatch 400 sets it False, and the
-non-retryable seam already releases + bridges without a code change here.
+The claim is the policy authority: a refusal carries ``retry_in_place`` (whether the
+participant can answer again in place), and the handler honors it.
 
 The operator is told of a rejected answer through a PLATFORM EVENT, not a wired
 call: core states the fact by emitting the ``interactions_answer_rejected`` topic
@@ -30,11 +26,12 @@ once per inbound message, so a hook wired on either topic should be rate-limit-a
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, assert_never
 
-import httpx
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import (
+    AnswerClaim,
+    AnswerClaimOutcome,
     AnswerForwardError,
     ChannelNotification,
     Correlation,
@@ -44,13 +41,13 @@ from tai42_contract.channels import (
     InboundBridge,
 )
 from tai42_contract.interactions.models import AnswerMismatchPolicy, Wording
-from tai42_kit.clients.impl.http import HttpxClient
 from tai42_kit.interactions import CallbackUrlRefusedError, pin_callback_url
 
 from tai42_skeleton.channels.participant_notice import send_participant_notice
+from tai42_skeleton.conversations import cache as conversations_cache
 from tai42_skeleton.hooks.platform_events import emit_platform_event
+from tai42_skeleton.interactions.callback_claim import claim_typed_answer, resolve_claim, ticket_of
 from tai42_skeleton.interactions.settings import callback_url_prefix
-from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.settings.public_base_url import PUBLIC_BASE_URL_SETTING
 
 logger = logging.getLogger(__name__)
@@ -71,39 +68,33 @@ __all__ = [
     "handle_inbound_answer",
 ]
 
-# Bound the forward to the answer door — a hung door must not pin the inbound
-# webhook open. 30s matches the channel plugins' http_timeout_seconds default, so
-# migrating a channel onto this ladder never flips a slow-but-successful door
-# response into a transport fault + provider redelivery loop.
-_FORWARD_TIMEOUT_SECONDS = 30.0
-
-# The participant-facing notice when the door rejects a still-live ask's answer and the
-# participant can answer again in place. Composed with the door's human-readable reason
+# The participant-facing notice when the claim refuses a still-live ask's answer and the
+# participant can answer again in place. Composed with the claim's human-readable reason
 # so the participant knows exactly what to fix — nothing is silently swallowed. Tone
 # matches the conversation bridge's other participant-safe replies.
 ANSWER_REJECTED_RETRY_NOTICE = "Sorry, that didn't match what the question expects. {reason} Please try again."
 
-# The participant-facing notice when the door rejects the answer AND the ask cannot be
+# The participant-facing notice when the claim refuses the answer AND the ask cannot be
 # re-answered in place (a hard mismatch): the reply is bridged as a fresh turn, so
 # the participant is told the question is closed rather than left waiting on a retry.
 ANSWER_REJECTED_FINAL_NOTICE = "Sorry, that answer wasn't accepted and this question is now closed. {reason}"
 
-# The ``{reason}`` filler when the door gave no human-readable reason: a generic sentence that
+# The ``{reason}`` filler when the claim gave no human-readable reason: a generic sentence that
 # names the fact without echoing the participant's content. One per arm — the re-answerable retry
 # and the hard-mismatch final notice — so the notice reads cleanly whether or not a reason was given.
 _NO_REASON_RETRY = "The answer wasn't in the expected format."
 _NO_REASON_FINAL = "The answer wasn't accepted."
 
-# The platform-event topic emitted when the answer door rejects a forwarded answer.
+# The platform-event topic emitted when the claim refuses an answer.
 # Core states the fact; a deployment wires a hook (topic -> a tool such as
 # notify_user) in config to decide what an operator sees. Both the retryable and the
-# hard-mismatch 400 variants emit it — the ``retry_in_place`` payload key distinguishes.
+# hard-mismatch variants emit it — the ``retry_in_place`` payload key distinguishes.
 ANSWER_REJECTED_EVENT_TOPIC = "interactions_answer_rejected"
 
 # The platform-event topic emitted when the handler DISCARDS a stored callback instead
-# of forwarding the participant's answer to it — because the callback's host is not the
+# of claiming the participant's answer with its ticket — because the callback's host is not the
 # configured public base, the public base is unset, or the stored URL is malformed
-# (fail-closed: the participant's answer is never shipped to a non-configured host). Best-effort
+# (fail-closed: only a callback this platform minted names a question). Best-effort
 # like the rejected-answer event; the payload carries the ``reason`` and NEVER the URL or
 # its ticket. A hook here should be rate-limit-aware (see the module docstring).
 CALLBACK_DISCARDED_EVENT_TOPIC = "interactions_callback_discarded"
@@ -117,9 +108,9 @@ CALLBACK_DISCARDED_EVENT_TOPIC = "interactions_callback_discarded"
 # operator-visible, not silent.
 INBOUND_UNROUTED_EVENT_TOPIC = "conversations_inbound_unrouted"
 
-# Upper bound on the door's human-readable rejection reason as it rides into the
-# participant notice and the operator event payload. The door names the failing field in a
-# short sentence; a pathological or attacker-influenced body must not blow up a participant
+# Upper bound on the claim's human-readable refusal reason as it rides into the
+# participant notice and the operator event payload. The claim names the failing field in a
+# short sentence; a pathological or attacker-influenced reason must not blow up a participant
 # SMS/message or a persisted event frame, so the reason is bounded before either use.
 # Not a UX limit — a generous abuse ceiling; a real reason is far shorter.
 _REASON_MAX_CHARS = 300
@@ -133,17 +124,13 @@ def _bounded_reason(reason: str) -> str:
 
 
 def _callback_pin_failure(callback_url: str, *, channel_id: str, interaction_id: str) -> str | None:
-    """The reason a stored ``callback_url`` must NOT receive the forwarded answer.
+    """The reason the ticket of a stored ``callback_url`` must NOT claim the answer; ``None`` when the check passes.
 
-    ``None`` means the check passes and the answer may be forwarded.
     A correlation's ``callback_url`` is a bearer capability THIS platform minted from
-    ``TAI_PUBLIC_BASE_URL``. Before the handler POSTs a participant's answer to it, the
-    URL is pinned against the platform's callback prefix: a stored entry that is not exactly the
-    minted shape must NEVER receive the answer, because that POST would ship the participant's
-    reply to a non-configured (possibly attacker-chosen) host or route. FAIL-CLOSED on every
-    non-match: an unset public base the pin cannot run against (``"public_base_unset"``), or the
-    pin's own refusal reason (``"host_mismatch"``, ``"path_mismatch"``, ``"malformed_url"``). The
-    offending host is logged loudly, never the full URL (it embeds the callback ticket).
+    ``TAI_PUBLIC_BASE_URL``. FAIL-CLOSED on a stored entry that is not exactly the minted shape: an unset
+    public base the pin cannot run against (``"public_base_unset"``), or the pin's own refusal reason
+    (``"host_mismatch"``, ``"path_mismatch"``, ``"malformed_url"``). The offending host is logged loudly,
+    never the full URL (it embeds the callback ticket).
     """
     prefix = callback_url_prefix()
     if prefix is None:
@@ -170,31 +157,6 @@ def _callback_pin_failure(callback_url: str, *, channel_id: str, interaction_id:
         refused.target_host,
     )
     return refused.reason.value
-
-
-async def _forward_answer(
-    callback_url: str,
-    answer: Any,
-    params: dict[str, str] | None,
-    medium_message_id: str | None,
-    reply_to_medium_message_id: str | None,
-) -> httpx.Response:
-    """POST the answer (plus optional ``params`` and medium ids) to the callback door.
-
-    The body is ``{"answer": <value>}``, with ``"params"`` added when the inbound reply carried
-    channel enrichment, ``"medium_message_id"`` when the medium gave the reply an id, and
-    ``"reply_to_medium_message_id"`` when the reply quotes an earlier message; the caller applies
-    the status policy. Uses a bounded-timeout app-pooled httpx client.
-    """
-    body: dict[str, Any] = {"answer": answer}
-    if params:
-        body["params"] = params
-    if medium_message_id is not None:
-        body["medium_message_id"] = medium_message_id
-    if reply_to_medium_message_id is not None:
-        body["reply_to_medium_message_id"] = reply_to_medium_message_id
-    async with tai42_app.clients.client_ctx(HttpxClient, timeout=_FORWARD_TIMEOUT_SECONDS) as client:
-        return await client.post(callback_url, json=body)
 
 
 async def _bridge(bridge: InboundBridge) -> None:
@@ -240,7 +202,7 @@ def _notice_text(wording: Wording | None, member: str, default: str, error: str,
     ``Correlation.wording`` REPLACES the built-in default. A literal ``{reason}`` token is filled
     by a PLAIN substitution (``str.replace``, never ``str.format``), so a sentence without the
     token is sent verbatim and stray braces in authored text never raise. In the caller's sentence
-    the token takes the door's ``error``, empty when the door gave no reason it may show; in the
+    the token takes the claim's ``error``, empty when the claim gave no reason; in the
     built-in default it takes ``error``, else the arm's own English ``no_reason`` filler.
     """
     template = getattr(wording.answer, member) if wording is not None and wording.answer is not None else None
@@ -249,21 +211,28 @@ def _notice_text(wording: Wording | None, member: str, default: str, error: str,
     return default.replace("{reason}", error or no_reason)
 
 
-async def _notify_participant(bridge: InboundBridge, message: str) -> None:
+async def _notify_participant(bridge: InboundBridge, message: str, *, route_name: str | None = None) -> None:
     """Send the participant a rejection notice on the same channel the ask went out on.
 
     The notice is a ``notice`` send record of the participant's conversation, bounded by
     ``delivery_send_timeout_seconds``. Best-effort: a notify failure, or a store fault on the
     notice's own record write (which stops the notice before it is sent), is logged and swallowed
     so it never turns a handled rejection into a lost webhook — the operator event still fires and
-    the outcome still returns. Sends from the ask's own identity to the participant address.
+    the outcome still returns. Sends to the participant address on the route ``route_name`` the
+    ask went on, as that route's identity; with none standing, from the identity the answer came to.
     """
     try:
         channel = tai42_app.channels.get(bridge.channel_id)
+        sender_identity = bridge.our_identity
+        if route_name is not None:
+            route = await conversations_cache.get_conversations_manager().get_route(route_name)
+            if route is not None:
+                sender_identity = route.our_identity
         await send_participant_notice(
             channel,
             bridge.channel_id,
-            ChannelNotification(message=message, recipient=bridge.client_address, sender_identity=bridge.our_identity),
+            ChannelNotification(message=message, recipient=bridge.client_address, sender_identity=sender_identity),
+            route_name=route_name,
         )
     except Exception:
         logger.warning(
@@ -284,7 +253,7 @@ async def _emit_answer_rejected(
     notice_owner: str,
     policy: str = "retry",
 ) -> None:
-    """Emit the ``interactions_answer_rejected`` platform event ONCE for a door-rejected answer.
+    """Emit the ``interactions_answer_rejected`` platform event ONCE for a refused answer.
 
     Core states the fact; a deployment wires a hook on this topic (e.g. a
     ``notify_user`` tool) to decide what an operator sees. ``notice_owner`` records
@@ -317,7 +286,7 @@ async def _emit_answer_rejected(
 async def _emit_callback_discarded(bridge: InboundBridge, *, interaction_id: str, reason: str) -> None:
     """Emit the ``interactions_callback_discarded`` event ONCE when the handler fail-closes on a stored callback.
 
-    Fires instead of forwarding the answer to the callback.
+    Fires instead of claiming the answer.
     ``reason`` is one of ``"host_mismatch"`` / ``"path_mismatch"`` / ``"public_base_unset"`` /
     ``"malformed_url"``.
     The payload deliberately carries NO ``callback_url`` (it embeds the bearer ticket) —
@@ -369,52 +338,44 @@ async def handle_inbound_answer(
     """Resolve one inbound participant reply against its pending ask — the shared ladder.
 
     ``correlation_key`` is the channel's opaque key for this address; ``answer`` is
-    the value forwarded to the door as ``{"answer": answer}`` (plus ``"params"`` when the
-    reply carried channel enrichment on ``bridge.params``, landing on
-    :attr:`~tai42_contract.interactions.models.InteractionResponse.params` for the asking run);
-    ``bridge.medium_message_id`` rides the callback body as ``medium_message_id`` and the bridge
-    arm's ``accept`` the same way.
+    the value claimed, with ``bridge.params``, ``bridge.medium_message_id`` and
+    ``bridge.reply_to_medium_message_id`` beside it for the asking run.
     ``store`` is the channel's :class:`~tai42_contract.channels.CorrelationStore`; ``bridge``
-    carries the fields a bridged turn needs — including ``params``, which on the BRIDGE arm is
-    passed to ``accept`` (the same seam symmetry, so enrichment is never dropped either way).
-    Returns an
-    :class:`~tai42_contract.channels.InboundAnswerResult` — the outcome plus the door's
-    ``retry_reason``/``retry_field`` when it rejected the answer's content.
+    carries the fields a bridged turn needs, the same params and ids among them, so
+    nothing the reply carried is dropped on either arm. Returns an
+    :class:`~tai42_contract.channels.InboundAnswerResult` — the outcome plus the claim's
+    ``retry_reason``/``retry_field`` when it refused the answer's content.
 
     The ladder:
 
     * No pending ask on the key -> :attr:`~InboundAnswerOutcome.NO_CORRELATION`
       with NO side effect (the caller bridges the reply as a normal turn).
-    * The door accepts (2xx) -> release the correlation, return
+    * The answer is recorded -> release the correlation, return
       :attr:`~InboundAnswerOutcome.FORWARDED`.
-    * The door returns 404 (the ask is gone — expired or cancelled, including the
-      post-cascade thread-delete case) -> release, bridge the reply as a fresh
-      turn, return :attr:`~InboundAnswerOutcome.BRIDGED`.
-    * The door returns 409 (an ask it refuses for good and says why: one withdrawn for a cause
-      the door names, a form closed, a caller ask, which only its calling run answers) ->
-      release, bridge the reply as a fresh turn, log the door's refusal, return
-      :attr:`~InboundAnswerOutcome.BRIDGED` — never redeliver.
-    * The door returns 400 (the LIVE ask rejected this answer's format) -> FIRST read the
-      ask's ``on_mismatch`` policy off the correlation entry:
+    * The ask takes no answer any more (another answer closed it, it was withdrawn, it expired,
+      its form is closed) or only its calling run answers it -> release, bridge the reply as a
+      fresh turn, return :attr:`~InboundAnswerOutcome.BRIDGED` — never redeliver.
+    * The LIVE ask refused this answer -> FIRST read the ask's ``on_mismatch`` policy off the
+      correlation entry:
 
       - ``bridge`` (the DIGRESSION policy): KEEP the correlation (the ask stays parked, no
         participant notice) and bridge the reply as a fresh routed turn through the STANDARD
         target-agnostic bridge path, fire ONE operator alert tagged ``policy="bridge"``,
         return :attr:`~InboundAnswerOutcome.BRIDGED_KEPT`. The ask ends only by a real
         answer or its timeout — unmatched input never closes it.
-      - ``retry`` (the default): fall through to the door's ``retry_in_place`` (default True):
+      - ``retry`` (the default): fall through to the claim's ``retry_in_place``:
 
       - True: KEEP the correlation, notify the participant what's expected (unless the
         channel owns its notice), fire ONE operator alert, return
-        :attr:`~InboundAnswerOutcome.RETRY_KEPT` carrying the door's reason/field. The
+        :attr:`~InboundAnswerOutcome.RETRY_KEPT` carrying the claim's reason/field. The
         participant can answer again in place; nothing is silent.
-      - False (a future hard mismatch): release, notify the participant the question is
+      - False (a hard mismatch): release, notify the participant the question is
         closed, fire the operator alert, bridge the reply, return
-        :attr:`~InboundAnswerOutcome.BRIDGED` carrying the door's reason/field.
+        :attr:`~InboundAnswerOutcome.BRIDGED` carrying the claim's reason/field.
 
-    * Anything else (401/413/5xx, or a transport fault) -> do NOT release; raise
-      :class:`AnswerForwardError` so the channel's webhook redelivery re-runs the
-      ladder. The answer is never silently lost.
+    * The ask's submit check failed -> do NOT release; raise :class:`AnswerForwardError` so the
+      channel's webhook redelivery re-runs the ladder. A store fault raises the same way, as
+      itself. The answer is never silently lost.
 
     Every bridging arm hands ``bridge.bridge_text`` to ``accept``; a blank one raises
     :class:`~tai42_contract.conversations.BlankInboundTextError` out of the ladder.
@@ -428,85 +389,84 @@ async def handle_inbound_answer(
     pin_failure = _callback_pin_failure(entry.callback_url, channel_id=channel_id, interaction_id=entry.interaction_id)
     if pin_failure is not None:
         # The stored callback cannot be trusted (wrong host / unset base / malformed):
-        # never POST the participant's answer to it. Release the poisoned/stale reservation,
+        # never claim the participant's answer with it. Release the poisoned/stale reservation,
         # emit the operator event, and treat the reply as uncorrelated so the caller
         # bridges it as a normal turn (never lost) — the loud log is in the pin check.
         await store.release_correlation(correlation_key)
         await _emit_callback_discarded(bridge, interaction_id=entry.interaction_id, reason=pin_failure)
         return InboundAnswerResult(outcome=InboundAnswerOutcome.NO_CORRELATION)
 
-    try:
-        forwarded = await _forward_answer(
-            entry.callback_url, answer, bridge.params, bridge.medium_message_id, bridge.reply_to_medium_message_id
-        )
-    except httpx.HTTPError as exc:
-        # Transport fault forwarding to the door — indeterminate. Keep the
-        # correlation and fail loudly so the webhook redelivery re-resolves it.
-        raise AnswerForwardError(f"forwarding the answer to the door failed: {error_text(exc)}") from exc
-
-    status = forwarded.status_code
-    if status // 100 == 2:
-        await store.release_correlation(correlation_key)
-        return InboundAnswerResult(outcome=InboundAnswerOutcome.FORWARDED)
-
-    if status == 404:
-        # Terminal: the ask is gone (expired/cancelled/thread-deleted).
-        # The dead ticket cannot accept the answer, but the participant's reply must
-        # never be lost — release and bridge it as an ordinary conversation turn.
-        logger.warning(
-            "inbound: answer door returned terminal 404 for interaction %s on channel %r; the ask is gone — "
-            "bridging the reply into the conversation instead of dropping it",
-            entry.interaction_id,
-            channel_id,
-        )
-        await store.release_correlation(correlation_key)
-        await _bridge(bridge)
-        # A gone-ask 404 carries no door reason — the ask never judged this answer.
-        return InboundAnswerResult(outcome=InboundAnswerOutcome.BRIDGED)
-
-    if status == 409:
-        # Terminal: the ask takes no answer any more, so a redelivery can never succeed. The
-        # participant's reply must never be lost — release and bridge it as an ordinary turn.
-        refusal, _, _ = _parse_rejection(forwarded)
-        logger.warning(
-            "inbound: answer door refused the answer for interaction %s on channel %r (409): %s; releasing the "
-            "correlation and bridging the reply into the conversation",
-            entry.interaction_id,
-            channel_id,
-            refusal,
-        )
-        await store.release_correlation(correlation_key)
-        await _bridge(bridge)
-        return InboundAnswerResult(outcome=InboundAnswerOutcome.BRIDGED)
-
-    if status == 400:
-        # THE SPLIT: the LIVE ask rejected this answer's format. Its several outcomes
-        # (digression bridge, retry-in-place, non-retryable) live in one helper.
-        return await _handle_live_rejection(
-            forwarded, entry=entry, store=store, correlation_key=correlation_key, bridge=bridge, channel_id=channel_id
+    ticket = ticket_of(entry.callback_url)
+    claim, route_name = AnswerClaim(AnswerClaimOutcome.GONE), None
+    resolved = await resolve_claim(ticket)
+    if resolved is not None:
+        interaction_id, state = resolved
+        route_name = state.request.route_name if state is not None else None
+        claim = await claim_typed_answer(
+            interaction_id,
+            state,
+            answer,
+            ticket=ticket,
+            params=bridge.params,
+            medium_message_id=bridge.medium_message_id,
+            reply_to_medium_message_id=bridge.reply_to_medium_message_id,
         )
 
-    # 401/413/5xx ambient failure — keep the correlation and fail loudly so the
-    # channel's webhook redelivery re-runs the ladder.
-    raise AnswerForwardError(f"interactions answer door rejected the answer: HTTP {status}: {forwarded.text[:500]}")
+    match claim.outcome:
+        case AnswerClaimOutcome.ANSWERED:
+            await store.release_correlation(correlation_key)
+            return InboundAnswerResult(outcome=InboundAnswerOutcome.FORWARDED)
+        case AnswerClaimOutcome.REFUSED:
+            return await _handle_live_rejection(
+                claim,
+                entry=entry,
+                store=store,
+                correlation_key=correlation_key,
+                bridge=bridge,
+                channel_id=channel_id,
+                route_name=route_name,
+            )
+        case AnswerClaimOutcome.HANDLER_FAILED:
+            raise AnswerForwardError(f"the question's submit check failed: {claim.reason}")
+        case (
+            AnswerClaimOutcome.ALREADY_ANSWERED
+            | AnswerClaimOutcome.WITHDRAWN
+            | AnswerClaimOutcome.GONE
+            | AnswerClaimOutcome.CLOSED
+            | AnswerClaimOutcome.CALLER_ASK
+        ):
+            # The ask takes no answer of this reply's any more, so a redelivery can never succeed.
+            logger.warning(
+                "inbound: interaction %s on channel %r takes no answer (%s): %s; releasing the correlation and "
+                "bridging the reply into the conversation",
+                entry.interaction_id,
+                channel_id,
+                claim.outcome.value,
+                claim.reason,
+            )
+            await store.release_correlation(correlation_key)
+            await _bridge(bridge)
+            return InboundAnswerResult(outcome=InboundAnswerOutcome.BRIDGED)
+        case _:
+            assert_never(claim.outcome)
 
 
 async def _handle_live_rejection(
-    forwarded: httpx.Response,
+    claim: AnswerClaim,
     *,
     entry: Correlation,
     store: CorrelationStore,
     correlation_key: str,
     bridge: InboundBridge,
     channel_id: str,
+    route_name: str | None,
 ) -> InboundAnswerResult:
-    """Resolve a LIVE ask's 400 rejection of an inbound answer.
+    """Resolve a LIVE ask's refusal of an inbound answer.
 
-    The door is the policy authority — its structured body decides whether the ask is
-    re-answerable in place. Default RETRYABLE (text/select/confirm/form wrong-format
-    cases): the participant can answer again on the same ask.
+    The claim is the policy authority: its ``retry_in_place`` says whether the participant can
+    answer again on the same ask. ``route_name`` is the route the ask went on.
     """
-    error, field, retry_in_place = _parse_rejection(forwarded)
+    error, field, retry_in_place = _bounded_reason(claim.reason or ""), claim.field, claim.retry_in_place
     if entry.on_mismatch is AnswerMismatchPolicy.BRIDGE:
         # DIGRESSION policy: an unmatched reply is not a failed answer. KEEP the ask
         # parked (no participant notice) and hand the reply to the conversation as a fresh
@@ -526,7 +486,7 @@ async def _handle_live_rejection(
         )
         await _bridge(bridge)
         logger.info(
-            "inbound: answer door rejected the answer for interaction %s on channel %r (400); the ask's "
+            "inbound: the answer for interaction %s on channel %r was refused; the ask's "
             "bridge policy kept the correlation and bridged the reply as a digression turn",
             entry.interaction_id,
             channel_id,
@@ -540,7 +500,9 @@ async def _handle_live_rejection(
         # correlation and still emits the operator event (tagged notice_owner).
         if not bridge.owns_retry_notice:
             await _notify_participant(
-                bridge, _notice_text(entry.wording, "rejected", ANSWER_REJECTED_RETRY_NOTICE, error, _NO_REASON_RETRY)
+                bridge,
+                _notice_text(entry.wording, "rejected", ANSWER_REJECTED_RETRY_NOTICE, error, _NO_REASON_RETRY),
+                route_name=route_name,
             )
         await _emit_answer_rejected(
             bridge,
@@ -551,14 +513,14 @@ async def _handle_live_rejection(
             notice_owner="channel" if bridge.owns_retry_notice else "core",
         )
         logger.warning(
-            "inbound: answer door rejected the answer for interaction %s on channel %r (400, retry-in-place); "
+            "inbound: the answer for interaction %s on channel %r was refused (retry-in-place); "
             "correlation kept so the participant can answer again (notice owner: %s)",
             entry.interaction_id,
             channel_id,
             "channel" if bridge.owns_retry_notice else "core",
         )
-        # Carry the door's own (already-truncated) reason/field so a channel that
-        # owns its correction surface can render the door's specific message.
+        # Carry the claim's own (already-truncated) reason/field so a channel that
+        # owns its correction surface can render the claim's specific message.
         return InboundAnswerResult(
             outcome=InboundAnswerOutcome.RETRY_KEPT, retry_reason=error or None, retry_field=field
         )
@@ -573,6 +535,7 @@ async def _handle_live_rejection(
     await _notify_participant(
         bridge,
         _notice_text(entry.wording, "rejected_final", ANSWER_REJECTED_FINAL_NOTICE, error, _NO_REASON_FINAL),
+        route_name=route_name,
     )
     await _emit_answer_rejected(
         bridge,
@@ -583,36 +546,12 @@ async def _handle_live_rejection(
         notice_owner="core",
     )
     logger.warning(
-        "inbound: answer door rejected the answer for interaction %s on channel %r (400, non-retryable); "
+        "inbound: the answer for interaction %s on channel %r was refused (non-retryable); "
         "correlation released and the reply bridged",
         entry.interaction_id,
         channel_id,
     )
     await _bridge(bridge)
-    # The door judged this answer's content — carry its reason/field even though the
+    # The claim judged this answer's content — carry its reason/field even though the
     # ask is now closed (a channel may surface it before falling back to the bridge).
     return InboundAnswerResult(outcome=InboundAnswerOutcome.BRIDGED, retry_reason=error or None, retry_field=field)
-
-
-def _parse_rejection(response: httpx.Response) -> tuple[str, str | None, bool]:
-    """Read the door's structured refusal body ``{"error": msg, "field": path, "retry_in_place": bool}``.
-
-    Missing/malformed fields degrade safely — an unreadable body means an empty reason and the
-    default retry-in-place True, so a rejection is never mistaken for a hard mismatch.
-    """
-    try:
-        body = response.json()
-    except ValueError:
-        return "", None, True
-    if not isinstance(body, dict):
-        return "", None, True
-    error = body.get("error")
-    field = body.get("field")
-    retry_in_place = body.get("retry_in_place", True)
-    # Bound the reason before it rides into the participant notice and the persisted event
-    # payload — a pathological door body must not blow up a participant message or a frame.
-    return (
-        _bounded_reason(error) if isinstance(error, str) else "",
-        field if isinstance(field, str) else None,
-        bool(retry_in_place),
-    )

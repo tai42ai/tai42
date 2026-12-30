@@ -121,14 +121,18 @@ class UsersStore:
             return await cur.fetchone()
 
     async def get_member(self, user_id: str) -> dict[str, Any] | None:
-        """The user row for ``user_id``, flagged ``invited`` while an invitation is open, in one read; else ``None``."""
+        """The user row for ``user_id``, or ``None``, in one read.
+
+        Flagged ``has_password``, and ``invited`` while an invitation is open.
+        """
         async with (
             client_ctx(PostgresClient, self._settings) as pool,
             read_connection(pool) as conn,
             conn.cursor(row_factory=dict_row) as cur,
         ):
             await cur.execute(
-                "SELECT u.user_id, u.email, u.created_at, EXISTS ("  # noqa: S608 -- constant predicate
+                "SELECT u.user_id, u.email, u.created_at, "  # noqa: S608 -- constant predicate
+                "(u.password_hash IS NOT NULL) AS has_password, EXISTS ("
                 f"SELECT 1 FROM accounts_invites i WHERE i.user_id = u.user_id AND {_INVITE_IS_OPEN}"
                 ") AS invited FROM accounts_users u WHERE u.user_id = %s",
                 (user_id,),
@@ -136,14 +140,14 @@ class UsersStore:
             return await cur.fetchone()
 
     async def list(self) -> list[dict[str, Any]]:
-        """Every user row, oldest first, each with a ``pending_invite`` flag for a password-less account."""
+        """Every user row, oldest first, each with a ``has_password`` flag."""
         async with (
             client_ctx(PostgresClient, self._settings) as pool,
             read_connection(pool) as conn,
             conn.cursor(row_factory=dict_row) as cur,
         ):
             await cur.execute(
-                "SELECT user_id, email, disabled, created_at, (password_hash IS NULL) AS pending_invite "
+                "SELECT user_id, email, disabled, created_at, (password_hash IS NOT NULL) AS has_password "
                 "FROM accounts_users ORDER BY created_at"
             )
             return list(await cur.fetchall())

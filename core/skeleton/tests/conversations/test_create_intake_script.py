@@ -44,6 +44,7 @@ from .conftest import (
     _wire_tool,
     create_record,
     echo,
+    serve_routes,
 )
 from .conftest import (
     _store as _conversation_store,
@@ -72,6 +73,7 @@ async def lua_redis(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_CountingR
     await client.set(ConversationsSettings().keyspace.route_key("line"), "{}")
 
     monkeypatch.setattr(records_module, "client_ctx", client_ctx_yielding(client))
+    serve_routes(monkeypatch, _channel_route())
     try:
         yield client
     finally:
@@ -403,7 +405,7 @@ async def test_the_event_door_creates_claims_and_refreshes_in_one_script(convers
     await _settle()
 
     submission = ConversationEventSubmission(
-        address="u-7", event=ConversationEvent(event_id="evt-1", kind="k", payload={})
+        address="alice/u-7", event=ConversationEvent(event_id="evt-1", kind="k", payload={})
     )
     first = await turn_module.submit_event("tool-api", submission, "alice", client_connected=_connected)
     await _settle()

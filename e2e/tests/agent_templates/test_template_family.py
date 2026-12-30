@@ -16,6 +16,7 @@ import pytest
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.index_pages import listed_rows
 from tai42_e2e.manifests import TEMPLATES_NETWORK_CEILING
+from tai42_e2e.sandbox_profiles import SANDBOX_PROFILES_PATH, create_sandbox_profile
 from tai42_e2e.seeding import seed_editor_principal
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.names import FAKE_KIND, SIGNIN_CONNECTOR, SIGNIN_KIND
@@ -45,8 +46,11 @@ async def test_create_version_tag_rollback_rename_and_delete(
     assert (created["name"], created["version"], created["kind"], created["owner"]) == (name, 1, FAKE_KIND, owner)
     assert (created["visibility"], created["enabled"]) == ("private", True)
 
-    second = await api.post(f"/api/agents/{name}/versions", json=_template(instructions="Answer in two lines."))
+    second = await api.post(
+        f"/api/agents/{name}/versions", json=_template(instructions="Answer in two lines.", retention_seconds=60)
+    )
     assert (second["version"], second["instructions"]) == (2, "Answer in two lines.")
+    assert (created["retention_seconds"], second["retention_seconds"]) == (None, 60)
 
     tagged = await api.put(f"/api/agents/{name}/versions/1/tags", json={"tags": ["stable"]})
     assert tagged == {"name": name, "version": 1, "tags": ["stable"]}
@@ -68,10 +72,11 @@ async def test_create_version_tag_rollback_rename_and_delete(
     assert renamed_to not in await listed_rows(api, "/api/agents")
 
 
-async def test_validate_refuses_an_unknown_tool_and_a_network_above_the_ceiling(
+async def test_validate_refuses_an_unknown_tool_and_a_sandbox_profile_out_of_reach(
     agent_templates_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
-    _, api = _person(agent_templates_stack, uniq)
+    owner, api = _person(agent_templates_stack, uniq)
+    root = agent_templates_stack.api()
     assert await api.post("/api/agents/validate", json=_template(tools=["e2e_echo", "docs_*"])) == {"valid": True}
     assert await api.post("/api/agents/validate", json=_template(tools=["no_such_tool"]), expect=400) == {
         "error": "unknown tool no_such_tool",
@@ -81,11 +86,18 @@ async def test_validate_refuses_an_unknown_tool_and_a_network_above_the_ceiling(
         "error": "invalid tools entry 'do*cs': a tool name or a pattern ending in *",
         "field": "tools",
     }
-    assert await api.post("/api/agents/validate", json=_template(network="egress"), expect=400) == {
+    above = {"name": uniq("profile"), "idle_seconds": 1800, "network": "egress"}
+    assert await root.post(SANDBOX_PROFILES_PATH, json=above, expect=400) == {
         "error": f"network egress is above the deployment ceiling {TEMPLATES_NETWORK_CEILING}",
         "field": "network",
     }
-    assert await api.post("/api/agents/validate", json=_template(network=TEMPLATES_NETWORK_CEILING)) == {"valid": True}
+    unshared = await create_sandbox_profile(root, uniq, network=TEMPLATES_NETWORK_CEILING)
+    assert await api.post("/api/agents/validate", json=_template(sandbox_profile=unshared), expect=400) == {
+        "error": f"sandbox_profile {unshared} is not yours or does not exist",
+        "field": "sandbox_profile",
+    }
+    shared = await create_sandbox_profile(root, uniq, shared_with=[owner], network=TEMPLATES_NETWORK_CEILING)
+    assert await api.post("/api/agents/validate", json=_template(sandbox_profile=shared)) == {"valid": True}
     assert await api.post("/api/agents/validate", json=_template(kind="absent-kind"), expect=400) == {
         "error": "kind absent-kind is not registered",
         "field": "kind",
@@ -136,14 +148,14 @@ async def test_a_save_pins_each_stored_folder_s_files_and_refuses_a_folder_it_ca
             assert answer == {"error": expected, "field": field}
 
 
-async def test_a_template_saved_with_no_network_stores_none(
+async def test_a_template_saved_with_no_sandbox_profile_stores_none(
     agent_templates_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     _, api = _person(agent_templates_stack, uniq)
     name = uniq("tpl")
     await api.post("/api/agents", json={**_template(), "name": name})
     (version,) = await api.get(f"/api/agents/{name}/versions")
-    assert version["body"]["network"] is None
+    assert version["body"]["sandbox_profile"] is None
     assert version["body"]["tools"] is None
 
 

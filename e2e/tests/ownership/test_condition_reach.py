@@ -13,12 +13,12 @@ the job carries, and runs its follow-up.
 from __future__ import annotations
 
 from collections.abc import Callable
-from urllib.parse import quote
 
 import pytest
 
 from tai42_e2e import wait_for
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.keys import signed_in_member
 from tai42_e2e.seeding import ROOT_OWNER_ID, SeededKey
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_runs import submit
@@ -51,14 +51,16 @@ async def test_a_condition_naming_a_file_the_key_s_principal_owns_passes(
     assert (await holder.request_raw("GET", "/api/tools")).status_code == 200
 
 
+@pytest.mark.needs("kind:accounts")
 async def test_a_condition_naming_a_file_shared_with_everyone_passes(
     access_controlled_doors_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     stack = access_controlled_doors_stack
     root = stack.api()
+    _, maker = await signed_in_member(stack, root, uniq)
     resource_id = f"{slug(uniq, 'cond')}/shared.jq"
-    await _upload(root, resource_id)
-    await root.post(f"/api/storage/resources/{quote(resource_id)}/share", json={"with": "*"})
+    await _upload(maker, resource_id)
+    await FILES.share(maker, resource_id, "*")
     key = seed_principal(stack, uniq)
     try:
         holder = as_key(stack, key)
@@ -66,7 +68,7 @@ async def test_a_condition_naming_a_file_shared_with_everyone_passes(
         assert (await holder.request_raw("GET", "/api/tools")).status_code == 200
     finally:
         await root.delete(f"/api/auth/api-keys/{key.key_id}")
-        await root.delete(f"/api/storage/resources/{resource_id}")
+        await maker.delete(f"/api/storage/resources/{resource_id}")
 
 
 async def test_a_condition_naming_another_maker_s_private_file_is_refused_at_the_guard(

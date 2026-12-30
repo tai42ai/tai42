@@ -4,22 +4,28 @@ importing the bare package registers nothing (library-safe)."""
 from __future__ import annotations
 
 import importlib
+import logging
 import os
 import subprocess
 import sys
 
+import httpx
 import tai42_kit.doors
 from tai42_contract.channels import Channel
 from tai42_contract.doors import DoorDeclaration
 
 import tai42_channel_whatsapp
-from tai42_channel_whatsapp import WhatsAppChannel
+from tai42_channel_whatsapp import WhatsAppChannel, deployment
+from tai42_channel_whatsapp.connection_steps import CONNECTION_STEPS
+from tai42_channel_whatsapp.probe import start_probe
+
+from .conftest import MOUNT_BASE, PUBLIC_URL
 
 
 def _import_register_module(stub_app) -> None:
     """(Re-)import the register module and every route module so their side-effects fire freshly."""
     sys.modules.pop("tai42_channel_whatsapp.register", None)
-    sys.modules.pop("tai42_channel_whatsapp.provisioning_route", None)
+    sys.modules.pop("tai42_channel_whatsapp.signup_page", None)
     # ``inbound`` is a package: evict it AND every submodule so re-importing it re-runs
     # the route-registration side-effect (importing the package alone would find the
     # cached ``webhook`` submodule and skip the @custom_route decorator).
@@ -32,6 +38,7 @@ def _import_register_module(stub_app) -> None:
     stub_app.channels.registered.clear()
     stub_app.channels.declared_doors.clear()
     stub_app.http.routes.clear()
+    stub_app.lifecycle.post_swap_hooks.clear()
     importlib.import_module("tai42_channel_whatsapp.register")
 
 
@@ -42,30 +49,27 @@ def test_importing_register_registers_channel_and_route(stub_app):
     assert isinstance(stub_app.channels.registered["whatsapp"], WhatsAppChannel)
     routes = {route.path: route for route in stub_app.http.routes}
     # The webhook (GET verification + POST events), the reacting-form Flow data endpoint, and the
-    # admin door that registers the Flow encryption public key.
-    assert set(routes) == {"/inbound", "/flow-data", "/flow-encryption"}
+    # page a number is signed up on.
+    assert set(routes) == {"/inbound", "/flow-data", "/signup"}
     assert routes["/inbound"].methods == ["GET", "POST"]
     assert routes["/flow-data"].methods == ["POST"]
-    assert routes["/flow-encryption"].methods == ["POST"]
-    # Every route is declared relative with no explicit ``authed``: the mount base and the public
-    # flag come from ``tai-plugin.yml``, resolved by the runtime. The provisioning door is the
-    # admin-only ``fenced`` class; the two vendor doors leave the class to the runtime.
-    for path in ("/inbound", "/flow-data", "/flow-encryption"):
-        assert routes[path].authed is None
-    assert routes["/flow-encryption"].action == "fenced"
-    assert routes["/inbound"].action is None
-    assert routes["/flow-data"].action is None
+    assert routes["/signup"].methods == ["GET"]
+    # Every route is declared relative with no explicit ``authed`` and no class: the mount base and the
+    # public flag come from ``tai-plugin.yml``, resolved by the runtime.
+    for route in routes.values():
+        assert route.authed is None
+        assert route.action is None
 
 
 def test_each_route_registers_under_the_door_of_its_caller(stub_app):
     _import_register_module(stub_app)
 
     # The webhook and the Flow data endpoint are called by Meta, the channel's outside party;
-    # the encryption-key door is called by a platform caller.
+    # the sign-up page is opened by a browser that names nobody.
     assert {route.path: route.door for route in stub_app.http.routes} == {
         "/inbound": "channel:whatsapp",
         "/flow-data": "channel:whatsapp",
-        "/flow-encryption": "plugin:tai42/channel-whatsapp",
+        "/signup": "plugin:tai42/channel-whatsapp:public",
     }
     assert sorted(stub_app.channels.declared_doors) == [
         ("whatsapp", "tai42_channel_whatsapp.inbound.flow_data"),
@@ -73,7 +77,7 @@ def test_each_route_registers_under_the_door_of_its_caller(stub_app):
     ]
 
 
-def test_the_provisioning_route_module_declares_the_plugin_door(stub_app, monkeypatch):
+def test_the_sign_up_page_declares_the_plugins_public_door(stub_app, monkeypatch):
     declared: list[DoorDeclaration] = []
     monkeypatch.setattr(tai42_kit.doors, "register_door", declared.append)
 
@@ -81,8 +85,8 @@ def test_the_provisioning_route_module_declares_the_plugin_door(stub_app, monkey
 
     assert declared == [
         DoorDeclaration(
-            name="plugin:tai42/channel-whatsapp",
-            identity="caller",
+            name="plugin:tai42/channel-whatsapp:public",
+            identity="public",
             thread="none",
             may_start=(),
             studio_page=None,
@@ -91,15 +95,37 @@ def test_the_provisioning_route_module_declares_the_plugin_door(stub_app, monkey
     ]
 
 
-def test_the_registered_channel_declares_an_identity_hint(stub_app):
-    sys.modules.pop("tai42_channel_whatsapp.register", None)
-    stub_app.channels.registered.clear()
+def test_importing_register_registers_the_connectors_steps_and_the_probe(stub_app):
+    stub_app.connectors.registered_steps.clear()
 
-    importlib.import_module("tai42_channel_whatsapp.register")
+    _import_register_module(stub_app)
 
-    hint = getattr(stub_app.channels.registered["whatsapp"], "identity_hint", None)
-    assert isinstance(hint, str)
-    assert hint.strip()
+    assert stub_app.connectors.registered_steps == {"whatsapp": CONNECTION_STEPS}
+    assert stub_app.lifecycle.post_swap_hooks == [start_probe]
+
+
+def test_importing_register_keeps_the_base_the_doors_are_mounted_at(stub_app, monkeypatch):
+    monkeypatch.setattr(deployment, "_mount_base", None)
+
+    _import_register_module(stub_app)
+
+    assert deployment.door_address("/inbound") == f"{PUBLIC_URL}{MOUNT_BASE}/inbound"
+
+
+def test_the_code_exchanges_query_is_masked_in_the_transports_log(stub_app, caplog):
+    _import_register_module(stub_app)
+    url = httpx.URL(
+        "https://graph.facebook.com/v23.0/oauth/access_token",
+        params={"client_id": "app-1", "client_secret": "the-app-secret", "code": "the-code"},
+    )
+
+    with caplog.at_level(logging.INFO, logger="httpx"):
+        # The record httpx writes for a request it made.
+        logging.getLogger("httpx").info('HTTP Request: %s %s "%s %d %s"', "GET", url, "HTTP/1.1", 200, "OK")
+
+    assert "/oauth/access_token" in caplog.text
+    assert "the-app-secret" not in caplog.text
+    assert "the-code" not in caplog.text
 
 
 def test_bare_package_import_does_not_register():

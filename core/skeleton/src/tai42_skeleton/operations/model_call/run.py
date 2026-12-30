@@ -1,7 +1,8 @@
 """One drive of a model call's loop: its first run or its resume, to an answer, a pause or a refusal.
 
-The loop is the kit's, with the pause's hook first where the run can pause. A drive that ends with neither an answer
-nor a pause ends with the refusal its cause maps to; a cause no refusal names propagates as it is. Whoever ends the
+The loop is the kit's, with the pause's hook first where the run can pause. A drive that ends on the call's stop tools
+has the answer ``None``: no model spoke after them. A drive that ends with neither an answer, nor on a stop tool, nor a
+pause ends with the refusal its cause maps to; a cause no refusal names propagates as it is. Whoever ends the
 run takes down what such a drive left. An input whose own request the provider refused is taken back out of the thread.
 """
 
@@ -13,7 +14,7 @@ from functools import partial
 from typing import Any
 
 from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import BaseMessage, ToolMessage
 from pydantic_core import to_jsonable_python
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
@@ -29,6 +30,7 @@ from tai42_kit.llm.stream_projection import LoopEvent
 from tai42_kit.llm.structured_rail import CutOffStructuredAnswerError, StructuredOutputRetriesSpentError
 from tai42_kit.llm.usage import UsageFiguresMissingError
 from tai42_kit.monitoring.run_trace import open_run_trace
+from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.operations.model_call.content import InputMessages
 from tai42_skeleton.operations.model_call.errors import (
@@ -49,7 +51,6 @@ from tai42_skeleton.operations.model_call.pause.takedown import ThreadLeft, end_
 from tai42_skeleton.operations.model_call.prepare import LoopParts
 from tai42_skeleton.operations.model_call.thread_store import CallThread, thread_saver
 from tai42_skeleton.presets.secret_refs import take_out_secrets
-from tai42_skeleton.runs.recorded_values import error_text
 
 #: Receives each event of a streamed drive, as the kit's projection names it.
 EventSink = Callable[[LoopEvent], Awaitable[None]]
@@ -60,7 +61,7 @@ Written = Callable[[], None]
 
 @dataclass(frozen=True)
 class CallEnd:
-    """How a drive ended: its answer, or the pause it stopped on, with the run's figures."""
+    """How a drive ended: its answer, ``None`` after a stop tool, or the pause it stopped on, with the run's figures."""
 
     usage: dict[str, Any]
     answer: Any = None
@@ -93,7 +94,7 @@ def _refusal(exc: BaseException, loop: ModelLoop, max_steps: int) -> BaseExcepti
     return None
 
 
-def _answer(parts: LoopParts, text: str, structured: Any) -> Any:
+def _answer(parts: LoopParts, text: str | None, structured: Any) -> Any:
     response_format = parts.fields.response_format
     if response_format is None:
         return text
@@ -128,7 +129,7 @@ async def _built_loop(
 ) -> ModelLoop:
     fields = parts.fields
     loop_thread = (
-        LoopThread(await thread_saver(thread.provider), thread.stored_name, thread.checkpoint)
+        LoopThread(await thread_saver(thread.provider, thread.retention), thread.stored_name, thread.checkpoint)
         if thread is not None
         else None
     )
@@ -144,6 +145,9 @@ async def _built_loop(
         middlewares=[PauseMiddleware()] if can_pause else [],
         trace=trace,
         requests_made=requests_made,
+        context_overflow=parts.context_overflow,
+        summary_llm=parts.summary_llm,
+        stop_after=fields.stop_after_tools,
     )
 
 
@@ -155,13 +159,15 @@ async def _refuse_gone_thread(loop: ModelLoop) -> None:
 
 async def _driven(
     loop: ModelLoop, parts: LoopParts, messages: Sequence[BaseMessage], resume: Any, sink: EventSink | None
-) -> tuple[str, Any]:
-    """Run or stream the loop to its end; its final text and structured response."""
+) -> tuple[str | None, Any]:
+    """Run or stream the loop to its end; its final text, ``None`` where tools ended it, and structured response."""
     if sink is None:
         state = await loop.run(messages, resume=resume)
-        last = state.get("messages") or []
-        return (last[-1].text if last else ""), state.get("structured_response")
-    text, structured = "", None
+        messages = state.get("messages") or []
+        last = messages[-1] if messages else None
+        text = None if last is None or isinstance(last, ToolMessage) else last.text
+        return text, state.get("structured_response")
+    text, structured = None, None
     async for event in loop.stream(messages, resume=resume):
         if event.name == "message.final":
             text, structured = event.data["text"], event.data.get("structured")

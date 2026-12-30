@@ -1,7 +1,7 @@
 """Live integration tests against the real Twilio Messages API (outbound only).
 
-Run with ``pytest -m integration``. Reads the operator's ``CHANNEL_TWILIO_*``
-credentials from the environment; a selected test fails, naming each one that is
+Run with ``pytest -m integration``. Reads the Twilio account, its number and
+the recipient from the environment (``_ENV_KEYS``); a selected test fails, naming each one that is
 unset. Only the outbound send is live; the correlation store stays the in-memory fake, so
 ``deliver()`` proves the real Twilio accept while writing no external state.
 """
@@ -17,11 +17,12 @@ from tai42_kit.clients.impl.http import HttpxClient
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.settings import reset_all_settings
 
-from tai42_channel_twilio import TwilioChannel
+from tai42_channel_twilio.channel_door import status_callback_url
 from tai42_channel_twilio.client import send_message
+from tai42_channel_twilio.connection import TwilioAccount, sending_account
 from tai42_channel_twilio.settings import twilio_settings
 
-from .conftest import FakeRedis, make_delivery
+from .conftest import DEFAULT_CONNECTION_ID, MOUNT_BASE, PUBLIC_BASE_URL, FakeRedis, make_channel, make_delivery
 
 _ENV_KEYS = (
     "CHANNEL_TWILIO_ACCOUNT_SID",
@@ -54,8 +55,15 @@ class _LiveHttpx:
 
 
 @pytest.fixture(autouse=True)
-def live_clients(stub_app):
+def live_clients(stub_app, monkeypatch: pytest.MonkeyPatch):
     _require_creds()
+    stub_app.connectors.connect(
+        DEFAULT_CONNECTION_ID,
+        os.environ["CHANNEL_TWILIO_FROM"],
+        account_sid=os.environ["CHANNEL_TWILIO_ACCOUNT_SID"],
+        auth_token=os.environ["CHANNEL_TWILIO_AUTH_TOKEN"],
+    )
+    monkeypatch.setenv("CHANNEL_TWILIO_DEFAULT_CONNECTION", DEFAULT_CONNECTION_ID)
     # The operator's real env must win over any cached test settings, and the
     # send path must reach the real API (the correlation store stays in-memory).
     reset_all_settings()
@@ -65,14 +73,19 @@ def live_clients(stub_app):
     reset_all_settings()
 
 
+def _status_callback(account: TwilioAccount) -> str:
+    return status_callback_url(f"{PUBLIC_BASE_URL}{MOUNT_BASE}", account.number)
+
+
 async def test_send_message_returns_a_message_sid():
     settings = twilio_settings()
     assert settings.default_recipient is not None
-    assert settings.from_number is not None
+    account = await sending_account(None)
 
     sid = await send_message(
+        account,
         to=settings.default_recipient,
-        from_number=settings.from_number,
+        status_callback=_status_callback(account),
         body="tai42-channel-twilio live smoke: send_message",
     )
 
@@ -82,16 +95,16 @@ async def test_send_message_returns_a_message_sid():
 async def test_send_to_magic_invalid_number_raises_loudly():
     from tai42_contract.channels import ChannelDeliveryError
 
-    settings = twilio_settings()
-    assert settings.from_number is not None
+    account = await sending_account(None)
 
     # +15005550001 is Twilio's magic invalid number under test credentials; under
     # live credentials it is an invalid 'To' — either way the send is rejected
     # with a Twilio error code and surfaces as the loud failure path.
     with pytest.raises(ChannelDeliveryError, match="code="):
         await send_message(
+            account,
             to="+15005550001",
-            from_number=settings.from_number,
+            status_callback=_status_callback(account),
             body="tai42-channel-twilio live smoke: invalid recipient",
         )
 
@@ -100,6 +113,6 @@ async def test_full_deliver_reaches_the_configured_human(monkeypatch: pytest.Mon
     monkeypatch.setenv("CHANNEL_TWILIO_REDIS_URL", "redis://in-memory-fake/0")
     reset_all_settings()
 
-    await TwilioChannel().deliver(
+    await make_channel().deliver(
         make_delivery(question="tai42-channel-twilio live smoke: full deliver — reply is not expected.")
     )

@@ -1,19 +1,17 @@
 """HTTP routes for the tool-metadata overlay — ``/api/tool-meta*`` (all AUTHED).
 
 Thin adapters over the operations in :mod:`tai42_skeleton.operations.tool_meta` —
-no overlay logic lives here. Each mutating door parses and validates its body at
+no overlay logic lives here. Each folder door parses and validates its body at
 the HTTP edge into the operation's flat arguments (an explicit 400 surface); the
-operation owns the store and the merge-patch resolution.
+operation owns the store.
 
-The overlay upsert is a MERGE-PATCH (RFC-7396): the extractor forwards ONLY the
-keys the caller sent, so a field's ABSENCE (unchanged) is told apart from a
-present-null (clear) at the edge — the same presence-driven pattern the preset
-save-version door uses for ``output_schema``. A present ``tags`` or ``badges`` array
-replaces that set. At least one field must be present.
+The overlay upsert is a MERGE-PATCH (RFC-7396): the extractor forwards the body as
+it was sent, so a field's ABSENCE (unchanged) is told apart from a present-null
+(clear), and the operation checks its fields.
 
 The doors:
 
-* ``GET  /api/tool-meta`` — the whole overlay (folders + per-tool rows).
+* ``GET  /api/tool-meta`` — the overlay (folders + the rows of the tools the caller reaches).
 * ``PATCH  /api/tool-meta/tools/{tool_name}`` — merge-patch a tool's overlay.
 * ``DELETE /api/tool-meta/tools/{tool_name}`` — drop a tool's overlay row (idempotent).
 * ``POST /api/tool-meta/folders`` — create a folder.
@@ -31,7 +29,6 @@ from typing import Any
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration
-from tai42_contract.plugins import TAG_RE
 from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
@@ -71,10 +68,6 @@ register_door(API_TOOL_META_DOOR)
 
 # -- request-body readers (HTTP-edge parsing; raise the byte-stable 400) ------
 
-# The overlay's merge-patch fields, in a fixed order for a stable "at least one of"
-# message.
-_PATCH_FIELDS = ("display_name", "folder_id", "tags", "hidden", "badges")
-
 
 def _require_str(body: dict[str, Any], field: str) -> str:
     value = body.get(field)
@@ -91,65 +84,11 @@ def _opt_str_or_null(body: dict[str, Any], field: str) -> str | None:
     return value
 
 
-# -- merge-patch field readers ------------------------------------------------
-# Each reads ONE overlay field when present (absence ≠ present-null), type-checks
-# it, and writes it into ``patch`` so a caller-sent key stays distinct from an
-# unchanged one.
-
-
-def _patch_string(body: dict[str, Any], field: str, patch: dict[str, Any]) -> None:
-    if field in body:
-        value = body[field]
-        if value is not None and not isinstance(value, str):
-            raise BadRequestError(f"{field!r} must be a string or null")
-        patch[field] = value
-
-
-def _patch_str_list(body: dict[str, Any], field: str, patch: dict[str, Any]) -> None:
-    if field in body:
-        value = body[field]
-        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-            raise BadRequestError(f"{field!r} must be a list of strings")
-        patch[field] = value
-
-
-def _patch_bool(body: dict[str, Any], field: str, patch: dict[str, Any]) -> None:
-    if field in body:
-        value = body[field]
-        if value is not None and not isinstance(value, bool):
-            raise BadRequestError(f"{field!r} must be a boolean or null")
-        patch[field] = value
-
-
-def _patch_badges(body: dict[str, Any], patch: dict[str, Any]) -> None:
-    if "badges" in body:
-        value = body["badges"]
-        if not isinstance(value, list) or not all(isinstance(badge, str) for badge in value):
-            raise BadRequestError("'badges' must be a list of strings")
-        # Enforce the badge charset at the door (``TAG_RE`` — hyphens allowed, slashes
-        # and uppercase forbidden). The record re-checks it, but that runs only after
-        # the store's UPDATE; without this edge check a bad badge surfaces as a 500
-        # instead of a loud 400 naming the offender.
-        for badge in value:
-            if not TAG_RE.fullmatch(badge):
-                raise BadRequestError(f"badge {badge!r} must match {TAG_RE.pattern}")
-        patch["badges"] = value
-
-
 # -- HTTP-edge extractors -----------------------------------------------------
 
 
 async def _extract_upsert(request: Request) -> dict[str, Any]:
-    body = await read_json_object(request)
-    patch: dict[str, Any] = {}
-    _patch_string(body, "display_name", patch)
-    _patch_string(body, "folder_id", patch)
-    _patch_str_list(body, "tags", patch)
-    _patch_bool(body, "hidden", patch)
-    _patch_badges(body, patch)
-    if not patch:
-        raise BadRequestError(f"body must provide at least one of {list(_PATCH_FIELDS)}")
-    return {"patch": patch}
+    return {"patch": await read_json_object(request)}
 
 
 async def _extract_folder_create(request: Request) -> dict[str, Any]:

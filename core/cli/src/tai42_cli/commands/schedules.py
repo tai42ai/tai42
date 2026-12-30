@@ -98,9 +98,7 @@ def create_schedule(
     ] = None,
     cron: Annotated[
         str | None,
-        typer.Option(
-            "--cron", help="Run on a crontab EXPR (5 fields, or 6 with a leading seconds field).", metavar="EXPR"
-        ),
+        typer.Option("--cron", help="Run on a crontab EXPR (5 fields).", metavar="EXPR"),
     ] = None,
     cadence: Annotated[
         str | None,
@@ -147,7 +145,7 @@ def create_schedule(
         str | None, typer.Option("--state-binding", help="The door-layer state binding as a JSON object.")
     ] = None,
 ) -> None:
-    """Create a schedule that fires its target on a cadence, or once now with no cadence.
+    r"""Create a schedule that fires its target on a cadence, or once now with no cadence.
 
     ``--target-kind`` says what TARGET names: a ``tool`` (the default) gets a run, a ``session``
     or an ``agent`` gets an input. A tool target takes the tool arguments (``--tool-kwargs`` and
@@ -160,7 +158,8 @@ def create_schedule(
 
     Example: ``tai schedules add report --cron '0 9 * * *'``
 
-    Example: ``tai schedules add relay --target-kind agent --input '{"text": "summarise the day"}' --cron '0 18 * * *'``
+    Example: ``tai schedules add relay --target-kind agent \
+    --input '{"text": "summarise the day"}' --cron '0 18 * * *'``
     """
     ctx_obj = app_context(ctx)
     fields: dict[str, Any] = {

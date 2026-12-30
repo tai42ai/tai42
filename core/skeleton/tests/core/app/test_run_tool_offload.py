@@ -32,6 +32,7 @@ def _binding_for(fn) -> ToolBinding:
     app_mock._tool_retry_registry = ToolRetryRegistry()
     app_mock.preset_manager.is_registered.return_value = False  # a plain tool key, never a registered preset
     binding = ToolBinding(app_mock)
+    app_mock._tool_binding = binding
     binding.get_tool = async_returning(function_tool_running(fn))
     return binding
 
@@ -132,6 +133,7 @@ def test_offload_true_still_resolves_a_ctx_tool():
     app_mock._tool_retry_registry = ToolRetryRegistry()
     app_mock.preset_manager.is_registered.return_value = False  # a plain tool key, never a registered preset
     binding = ToolBinding(app_mock)
+    app_mock._tool_binding = binding
     binding.get_tool = async_returning(FunctionTool.from_function(ctx_tool))
     server = FastMCP("ctx-test")
 

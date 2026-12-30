@@ -18,7 +18,7 @@ from tai42_contract.presets import (
     PresetWriteValidator,
 )
 from tai42_contract.states.binding import StateBinding
-from tai42_contract.versioning import VersionedStore
+from tai42_contract.versioning import ActiveVersion, VersionedStore
 
 if TYPE_CHECKING:
     from fastmcp.tools import Tool
@@ -133,8 +133,9 @@ class AppPresets(Protocol):
         The in-process sibling of the HTTP save-version door, running the identical
         content path and returning the same shape. Omitted fields carry the active
         value forward (``input_schema``, ``input_map`` and ``output_map`` via the
-        ``CARRY_FORWARD`` sentinel;
-        ``output_schema`` only when ``output_schema_provided`` is ``True``). A body that
+        ``CARRY_FORWARD`` sentinel). With ``output_schema_provided`` ``False`` the active
+        version's ``output_schema`` is kept, whatever ``output_schema`` holds; with it
+        ``True`` the given one is stored, ``None`` clearing it. A body that
         cannot bind is a loud error that commits nothing; the tier fence is OFF for the
         reason :meth:`create` states.
         """
@@ -195,18 +196,18 @@ class AppPresets(Protocol):
         ...
 
     def registration_tier(self, base_tool: str) -> RouteAction | None:
-        """The authoring authz tier ``base_tool`` declared, or ``None`` if it declared none.
+        """The authoring authz tier of the tool ``base_tool`` settles on, or ``None`` if none is declared.
 
         When ``None``, authoring keeps the presets' default ``write`` action.
         """
         ...
 
-    async def get_active_versioned_body(self, name: str) -> tuple[int, PresetBody]:
-        """One preset's active ``(version, body)`` read TOGETHER in one query.
+    async def get_active_versioned_body(self, name: str) -> ActiveVersion[PresetBody]:
+        """One preset's active version, its body and its record's identity, read TOGETHER in one query.
 
-        The version-aware sibling of ``store.get_active_body``: it captures the active version
-        pointer and the body it points at atomically, so a consumer that needs the version beside
-        the body never risks a skewed second read across a concurrent activation. Raises
+        The version-aware sibling of ``store.get_active_body``: it captures the record, its active
+        version pointer and the body it points at atomically, so a consumer that needs the version
+        beside the body never risks a skewed second read across a concurrent activation. Raises
         :class:`~tai42_contract.presets.errors.PresetNotFoundError` for an unknown preset.
         """
         ...
@@ -238,8 +239,14 @@ class AppPresets(Protocol):
         """Declare a default preset the platform seeds at import time.
 
         A plugin calls this through the ``tai42_app`` handle when its module loads.
-        The declared seeds are applied by the startup/reload seed applier — created
-        when absent, a preset already present left untouched. Declaring two seeds
+        The declared seeds are applied by the startup/reload seed applier. A name no
+        record holds gets the seed's preset. The record a seed's create wrote, still
+        under the name it wrote it under (:attr:`~tai42_contract.presets.PresetOwnership.seeded_as`),
+        is the module's own and is left untouched. Any other record under the name
+        moves, whoever owns it, to the displaced key ``<name>~<n>`` — ``<n>`` the least
+        from 1 no record holds — where it is conflicted until its owner renames or
+        deletes it, and the seed's preset takes the name. A name a bound tool holds is
+        refused to the seed, and no record moves. Declaring two seeds
         under the same ``name`` raises loudly — a silent overwrite could drop one
         plugin's default under another's.
         """

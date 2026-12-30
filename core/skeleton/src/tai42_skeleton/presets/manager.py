@@ -2,25 +2,16 @@
 
 Turns a preset (a base tool + baked ``fixed_kwargs`` + extension combos) into a
 live named tool, and re-registers it whenever the runtime tool registry is
-rebuilt. It owns three pieces of process-lifetime state, held in lockstep with
-what is actually bound:
+rebuilt. It owns two pieces of process-lifetime state:
 
-* an **authoritative in-memory spec map** ``name -> PresetBody`` (``base_tool``,
-  ``description``, ``fixed_kwargs``, ``extensions``) — the source of
-  truth for a registered preset's baked kwargs. The kernel bakes the values as
-  hidden ``ArgTransform`` defaults with no readable closure, so a reader
-  of the baked kwargs reads them FROM THIS MAP
-  (:meth:`get_spec` / :meth:`baked_kwargs`), never from the tool object. A parallel
-  ``name -> active_version`` map, captured in lockstep with the spec (from the same
-  version-aware read), lets the run chokepoint attribute a dispatched preset with the
-  version it is actually bound at (:meth:`active_version`);
-* a **quarantine map** of names whose stored preset could not register at load
-  (name taken by a foreign tool, or a base tool that is missing, a preset, or
-  derived from a preset) to the human-readable reason — surfaced as ``conflicted``
-  records carrying that reason rather than bricking boot;
-* the register/reload/remove/rehydrate operations over both, plus the
-  :meth:`name_conflicts` predicate the :class:`PresetStoreView` consults so a
-  colliding name raises before any store write.
+* an **authoritative in-memory record map** ``name -> PresetRecord`` of the bound presets, held in
+  lockstep with what is actually bound: the body the live tool was built from, the store version
+  it was read at and the identity of the stored record. The kernel bakes the ``fixed_kwargs`` as
+  hidden ``ArgTransform`` defaults with no readable closure, so a reader of the baked kwargs reads
+  them FROM THIS MAP (:meth:`get_spec` / :meth:`baked_kwargs`), never from the tool object;
+* the **conflicted records** (:mod:`tai42_skeleton.presets.quarantine`): each stored preset that
+  has no live tool here, with the human-readable reason, rather than bricking boot. A name that
+  is bound is never conflicted.
 
 The engine NEVER emits ``list_changed`` — routes and startup handlers own that.
 It binds/rebinds the live tool from a body it is handed (or reads the ACTIVE
@@ -34,23 +25,32 @@ import contextlib
 import logging
 import re
 from collections import defaultdict
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
+from tai42_contract.chosen_name import chosen_name_refusal
 from tai42_contract.manifest import ExtensionElement
 from tai42_contract.presets import PRESET_NAME_PATTERN, PresetBody
 from tai42_contract.presets.errors import PresetExistsError, PresetNameConflictError, PresetNotFoundError
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
+from tai42_contract.tools import ToolAlreadyRegisteredError
+from tai42_kit.ownership import held_name_gone
 from tai42_kit.utils.render import SchemaBodyError, TextBodyError, resolve_schema_body
 
-from tai42_skeleton.presets.errors import PresetStoreReadError
+from tai42_skeleton.connectors.providers.registry import list_connectors_staged
+from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.presets.maps import PresetMapError
-from tai42_skeleton.runs.recorded_values import error_text
+from tai42_skeleton.presets.owner_view import texts_owner
+from tai42_skeleton.presets.quarantine import ConflictedPresets, PresetRecord, displaced_key_name
+from tai42_skeleton.tools.binding.branch import branch_names
 from tai42_skeleton.tools.binding.errors import SchemaSignatureError
 from tai42_skeleton.tools.binding.schema import schema_signature
+from tai42_skeleton.tools.naming import connector_names, prefix_holder
 
 if TYPE_CHECKING:
+    from fastmcp.tools import Tool
+
     from tai42_skeleton.app.server import TaiMCP
 
 logger = logging.getLogger(__name__)
@@ -68,19 +68,20 @@ OUTPUT_SCHEMA_EXTENSION_CLASH = (
 )
 
 
-def is_valid_preset_name(name: str) -> bool:
-    """Return whether ``name`` is a valid preset (tool) name.
-
-    The create route's 400 guard and :meth:`PresetManager.register`'s backstop share this rule.
-    """
-    return _PRESET_NAME_RE.fullmatch(name) is not None
-
-
 def preset_name_refusal(name: str) -> str | None:
-    """The preset-name law's refusal text, or None when ``name`` is a valid preset name."""
-    if is_valid_preset_name(name):
-        return None
-    return f"invalid preset name {name!r}: must match {PRESET_NAME_PATTERN}"
+    """The preset-name law's refusal text, or None when ``name`` is a valid preset name.
+
+    Beside its own pattern it keeps the rule of every chosen name.
+    """
+    if _PRESET_NAME_RE.fullmatch(name) is None:
+        return f"invalid preset name {name!r}: must match {PRESET_NAME_PATTERN}"
+    return chosen_name_refusal("preset", name)
+
+
+def stored_tool_names(bodies: Mapping[str, PresetBody]) -> dict[str, str]:
+    """The preset of each name the stored presets ``bodies`` hold: their own and their branches', bound or not."""
+    names = {branch: name for name, body in bodies.items() for branch in branch_names(name, body.extensions)}
+    return names | {name: name for name in bodies}
 
 
 def output_schema_extension_clash(
@@ -106,12 +107,13 @@ async def branch_input_schema_error(
     A branch of a preset with an input schema presents that schema as named arguments, so with
     extensions the schema must be one :func:`~tai42_skeleton.tools.binding.schema.schema_signature`
     accepts. ``None`` when there are no extensions or no schema; a schema that cannot be rendered is
-    refused with its own text.
+    refused with its own text. It is rendered with the right of the preset's texts' owner
+    (:func:`~tai42_skeleton.presets.owner_view.texts_owner`).
     """
     if not extensions or input_schema is None:
         return None
     try:
-        resolved = await resolve_schema_body(f"preset {name!r} input_schema", input_schema)
+        resolved = await resolve_schema_body(f"preset {name!r} input_schema", input_schema, holder=texts_owner(name))
     except SchemaBodyError as exc:
         return str(exc)
     if resolved is None:
@@ -138,39 +140,27 @@ def preset_base_refusal(base_tool: str, origin: str | None) -> str | None:
 
 
 class PresetManager:
-    """Register/reload engine + authoritative spec map + quarantine map."""
+    """Register/reload engine + authoritative record map + conflicted records."""
 
     def __init__(self, app: TaiMCP) -> None:
-        """Bind the manager to ``app`` and start with empty spec, version and quarantine maps."""
+        """Bind the manager to ``app`` and start with no preset bound and none conflicted."""
         self._app = app
-        # name -> the spec used to BUILD the live tool; written on register,
-        # dropped on teardown, rebuilt wholesale on rehydration — so it always
-        # mirrors what is bound.
-        self._specs: dict[str, PresetBody] = {}
-        # name -> the store ACTIVE version bound as the live tool, captured TOGETHER
-        # with the body it was built from (a single version-aware read) and held in
-        # lockstep with ``_specs``. The run chokepoint reads it to stamp a dispatched
-        # preset's ``preset-v:`` tag + root version onto the run trace, so the value
-        # a run is attributed with is exactly the version currently bound.
-        self._versions: dict[str, int] = {}
-        # names whose stored preset could not register at load (conflicted),
-        # mapped to the human-readable reason surfaced as ``conflicted_reason``.
-        self._quarantine: dict[str, str] = {}
+        # name -> the record used to BUILD the live tool; written on register, dropped on
+        # teardown — so it always mirrors what is bound. Its body, version and identity come
+        # from one read, so a run is attributed with exactly the version currently bound.
+        self._bound: dict[str, PresetRecord] = {}
+        self._conflicted = ConflictedPresets()
         # Per-name serialization: register/reload/remove/reconcile of ONE name
         # hold this lock across their whole teardown+re-register window so two
         # concurrent create/edit ops on the same name never interleave and clobber
         # each other. The lock is NOT reentrant, so the public methods delegate to
-        # the internal UNLOCKED ``_register``/``_remove_registration``: a lock-holding
-        # path (``reload``, ``reconcile_bases``) re-registers through the internal
-        # form, so a path already holding a name's lock never re-acquires it. An entry
-        # is created only for a VALID preset name that reaches a register/reload/
-        # remove/reconcile op (name validation precedes the lock), never for a rejected
-        # name; entries are not evicted on remove, so create/delete churn over distinct
-        # names accretes one tiny lock each — bounded in practice by the operational
-        # preset namespace, not by untrusted input.
+        # internal UNLOCKED forms: a path already holding a name's lock never
+        # re-acquires it. Entries are not evicted on remove, so create/delete churn over
+        # distinct names accretes one tiny lock each — bounded in practice by the
+        # operational preset namespace, not by untrusted input.
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
-    # -- authoritative spec map (feeds the run path) --------------------------
+    # -- authoritative record map (feeds the run path) ------------------------
 
     def get_spec(self, name: str) -> PresetBody:
         """Return the active spec of a REGISTERED preset.
@@ -178,32 +168,20 @@ class PresetManager:
         Raises :class:`PresetNotFoundError` if no preset by that name is registered.
         """
         try:
-            return self._specs[name]
+            return self._bound[name].body
         except KeyError:
             raise PresetNotFoundError(name) from None
 
     def baked_kwargs(self, name: str) -> dict[str, Any]:
         """Return the active baked ``fixed_kwargs`` of a REGISTERED preset.
 
-        Read from the spec map, never from the tool object.
+        Read from the record map, never from the tool object.
         """
         return self.get_spec(name).fixed_kwargs
 
     def is_registered(self, name: str) -> bool:
         """Whether ``name`` is a live registered preset."""
-        return name in self._specs
-
-    async def stored_preset_names(self) -> frozenset[str]:
-        """The names of the stored presets; empty on a deployment with no skeleton database.
-
-        A configured store that cannot be read raises :class:`PresetStoreReadError`, never
-        an empty set.
-        """
-        try:
-            bodies = await self._app.presets.list_active_bodies()
-        except Exception as exc:
-            raise PresetStoreReadError(f"the preset store could not be read: {error_text(exc)}") from exc
-        return frozenset(bodies)
+        return name in self._bound
 
     def active_version(self, name: str) -> int | None:
         """Return the store active version currently bound for ``name``, or ``None`` if none is registered.
@@ -212,26 +190,31 @@ class PresetManager:
         ``preset-v:`` tag + root version; ``None`` for a non-preset/draft key leaves the run
         unstamped.
         """
-        return self._versions.get(name)
+        bound = self._bound.get(name)
+        return None if bound is None else bound.version
+
+    def bound_record_id(self, name: str) -> int | None:
+        """The identity of the stored record the live preset ``name`` was built from.
+
+        ``None`` when no preset of that name is registered, or it was bound from no stored record.
+        """
+        bound = self._bound.get(name)
+        return None if bound is None else bound.record_id
 
     def registered_names(self) -> frozenset[str]:
         """Every live registered preset name."""
-        return frozenset(self._specs)
-
-    def _origin_among(self, tool_name: str, preset_names: Collection[str]) -> str | None:
-        """The preset among ``preset_names`` that ``tool_name`` is, or whose extension branch it is, else ``None``.
-
-        A branch's origin is read from the tool registry, which records the base every bound branch was
-        produced from.
-        """
-        if tool_name in preset_names:
-            return tool_name
-        base = self._app.tools.base_of(tool_name)
-        return base if base in preset_names else None
+        return frozenset(self._bound)
 
     def preset_origin(self, tool_name: str) -> str | None:
-        """The registered preset ``tool_name`` is or derives from (one of its extension branches), else ``None``."""
-        return self._origin_among(tool_name, self._specs.keys())
+        """The registered preset ``tool_name`` is or derives from (one of its extension branches), else ``None``.
+
+        A branch's origin is read from the tool registry, which records the base every bound branch
+        was produced from.
+        """
+        if tool_name in self._bound:
+            return tool_name
+        base = self._app.tools.base_of(tool_name)
+        return base if base in self._bound else None
 
     def base_refusal(self, base_tool: str) -> str | None:
         """Why ``base_tool`` cannot be a preset's base because a registered preset is behind it, else ``None``.
@@ -240,30 +223,33 @@ class PresetManager:
         """
         return preset_base_refusal(base_tool, self.preset_origin(base_tool))
 
-    # -- quarantine map (the ``conflicted`` mechanism) ------------------------
+    # -- conflicted records (the ``conflicted`` mechanism) --------------------
 
     def is_quarantined(self, name: str) -> bool:
-        """Return whether ``name`` is currently quarantined."""
-        return name in self._quarantine
+        """Return whether ``name`` is a conflicted record's."""
+        return name in self._conflicted
 
     def quarantined_names(self) -> frozenset[str]:
-        """Return every quarantined preset name."""
-        return frozenset(self._quarantine)
+        """Return the name of every conflicted record this worker has read."""
+        return self._conflicted.names()
 
     def quarantine_reason(self, name: str) -> str | None:
-        """Return the human-readable reason ``name`` is quarantined, or ``None`` when it is not.
+        """Return the human-readable reason ``name`` is conflicted, or ``None`` when it is not.
 
         The ``conflicted_reason`` a preset row carries alongside its ``conflicted`` flag.
         """
-        return self._quarantine.get(name)
+        return self._conflicted.reason(name)
+
+    def displaced_from(self, name: str) -> str | None:
+        """The name the stored preset ``name`` lost to a tool or a module's seed, or ``None`` when it lost none."""
+        return self._conflicted.displaced_from(name)
 
     def drop_quarantine(self, name: str) -> None:
-        """Remove ``name`` from the quarantine map with immediate effect.
+        """Forget the conflict held for ``name`` with immediate effect.
 
-        The single between-rehydration mutation, driven by the DELETE route's conflicted
-        branch so a later create of that name starts clean.
+        Driven by the DELETE route's conflicted branch, so a later create of that name starts clean.
         """
-        self._quarantine.pop(name, None)
+        self._conflicted.drop(name)
 
     # -- name-collision predicate (wired into the PresetStore view) -----------
 
@@ -272,15 +258,19 @@ class PresetManager:
 
         A preset must never silently shadow a real tool. A name already owned by
         one of OUR presets is not a collision here (a duplicate is caught by the
-        create route's spec-map / store-write checks); a name owned by a foreign
+        create route's registry / store-write checks); a name owned by a foreign
         registered tool is. This checks LIVE (bound) tools; a name merely REQUESTED
         by a manifest tool that is not yet bound is handled at :meth:`register`,
         which clears the stale requested entry before seeding so the preset's own
         combos still bind.
         """
-        if name in self._specs:
+        if name in self._bound:
             return False
         return await self._app.tools.has_tool(name)
+
+    def _is_held_by_another(self, name: str) -> bool:
+        """Whether a tool that is not the preset ``name`` is bound under ``name``."""
+        return self._app._tool_binding.name_holder(name) not in (None, f"preset {name}")
 
     # -- register one ---------------------------------------------------------
 
@@ -298,6 +288,7 @@ class PresetManager:
         output_map: TemplatedText | str | None = None,
         state_binding: StateBinding | None = None,
         version: int = 1,
+        record_id: int | None = None,
     ) -> None:
         """Bind ``name`` as a runnable tool from its full spec (public entry).
 
@@ -307,114 +298,74 @@ class PresetManager:
         :class:`PresetNameConflictError` — the manager never silently clobbers a
         live tool or sibling preset.
 
-        ``version`` is the store active version this spec was read at, retained beside
-        the body so the run chokepoint can attribute a dispatch with it; the create
-        door passes the just-created record's ``active_version`` (defaults to ``1`` —
-        the version a fresh create always mints).
+        ``version`` is the store active version this spec was read at and ``record_id`` the
+        identity of its stored record, both retained beside the body; the create door passes
+        those of the just-created record.
         """
         name_refusal = preset_name_refusal(name)
         if name_refusal is not None:
             raise ValueError(name_refusal)
-        async with self._locks[name]:
-            await self._register(
-                name,
-                base_tool,
-                fixed_kwargs,
-                extensions,
-                description,
-                output_schema,
-                input_schema,
-                input_map=input_map,
-                output_map=output_map,
-                state_binding=state_binding,
-                version=version,
-            )
-
-    async def _register(
-        self,
-        name: str,
-        base_tool: str,
-        fixed_kwargs: dict[str, Any],
-        extensions: Sequence[Sequence[ExtensionElement]],
-        description: str = "",
-        output_schema: TemplatedText | dict[str, Any] | None = None,
-        input_schema: TemplatedText | dict[str, Any] | None = None,
-        *,
-        input_map: TemplatedText | str | None = None,
-        output_map: TemplatedText | str | None = None,
-        state_binding: StateBinding | None = None,
-        version: int,
-    ) -> None:
-        """Bind ``name`` as a runnable tool from its full spec — the UNLOCKED core.
-
-        Builds the baked tool through the kernel (``app.presets.bind`` —
-        programmatic ``Tool.from_tool`` with each ``fixed_kwargs`` key hidden and
-        fixed), seeds the preset's extension COMBOS straight into the structured
-        registry in ONE call, then force-registers the prebuilt tool past manifest
-        gating. All-or-nothing: a mid-bind failure tears down any partial
-        registration and re-raises loudly, so the registry never holds a
-        half-bound preset. It only binds the live tool — it never writes the store.
-
-        Self-guards against a clobber: a name already in the spec map raises
-        :class:`PresetExistsError`, and a name held by a foreign LIVE tool raises
-        :class:`PresetNameConflictError`, before any bind. Callers that
-        deliberately re-bind an existing name (reload, reconcile) tear the old
-        registration down first, so the guard sees a free name.
-        """
-        if name in self._specs:
-            raise PresetExistsError(name)
-        if await self._app.tools.has_tool(name):
-            raise PresetNameConflictError(name)
-        tool_obj = await self._app.presets.bind(
-            base_tool,
-            fixed_kwargs,
-            name=name,
-            description=description,
-            output_schema=output_schema,
-            input_schema=input_schema,
-            input_map=input_map,
-            output_map=output_map,
-        )
-        self._commit_registration(
-            name,
-            tool_obj,
-            extensions,
+        body = PresetBody(
             base_tool=base_tool,
-            fixed_kwargs=fixed_kwargs,
             description=description,
+            fixed_kwargs=fixed_kwargs,
+            extensions=[list(combo) for combo in extensions],
             output_schema=output_schema,
             input_schema=input_schema,
             input_map=input_map,
             output_map=output_map,
             state_binding=state_binding,
-            version=version,
+        )
+        async with self._locks[name]:
+            await self._register(name, PresetRecord(record_id=record_id, version=version, body=body))
+
+    async def _register(self, name: str, record: PresetRecord) -> None:
+        """Bind ``name`` as a runnable tool from ``record`` — the UNLOCKED core.
+
+        Builds the baked tool through the kernel, seeds the preset's extension COMBOS
+        straight into the structured registry in ONE call, then force-registers the
+        prebuilt tool past manifest gating. All-or-nothing: a mid-bind failure tears down
+        any partial registration and re-raises loudly, so the registry never holds a
+        half-bound preset. It only binds the live tool — it never writes the store.
+
+        Self-guards against a clobber: a name already in the record map raises
+        :class:`PresetExistsError`, and a name held by a foreign LIVE tool raises
+        :class:`PresetNameConflictError`, before any bind. Callers that
+        deliberately re-bind an existing name (reload, reconcile) tear the old
+        registration down first, so the guard sees a free name.
+        """
+        if name in self._bound:
+            raise PresetExistsError(name)
+        if await self._app.tools.has_tool(name):
+            raise PresetNameConflictError(name)
+        self._commit_registration(name, await self._bake(name, record.body), record)
+
+    async def _bake(self, name: str, body: PresetBody) -> Tool:
+        """The live tool of ``body`` under ``name``, built through the kernel (``app.presets.bind``), unregistered."""
+        return await self._app.presets.bind(
+            body.base_tool,
+            body.fixed_kwargs,
+            name=name,
+            description=body.description,
+            output_schema=body.output_schema,
+            input_schema=body.input_schema,
+            input_map=body.input_map,
+            output_map=body.output_map,
         )
 
-    def _commit_registration(
-        self,
-        name: str,
-        tool_obj: Any,
-        extensions: Sequence[Sequence[ExtensionElement]],
-        *,
-        base_tool: str,
-        fixed_kwargs: dict[str, Any],
-        description: str,
-        output_schema: TemplatedText | dict[str, Any] | None,
-        input_schema: TemplatedText | dict[str, Any] | None,
-        input_map: TemplatedText | str | None,
-        output_map: TemplatedText | str | None,
-        state_binding: StateBinding | None = None,
-        version: int,
-    ) -> None:
-        """Seed the combos and force-register the prebuilt ``tool_obj``, then capture the spec and version.
+    def _commit_registration(self, name: str, tool_obj: Tool, record: PresetRecord) -> None:
+        """Seed the combos and force-register the prebuilt ``tool_obj``, then capture the record it is of.
 
         The SYNCHRONOUS tail of a register/reload.
         Holds no ``await``: the whole registry mutation lands in one loop turn, so a
         run resolving ``name`` on this loop never observes it half-bound between the
         teardown and the re-register (:meth:`reload` tears the old registration down
         immediately before calling this). All-or-nothing: a mid-register failure tears
-        down the partial registration and re-raises loudly.
+        down the partial registration and re-raises loudly. A name another tool took while the
+        tool was built raises :class:`PresetNameConflictError` with nothing touched.
         """
+        if self._app._tool_binding.name_holder(name) is not None:
+            raise PresetNameConflictError(name)
         try:
             # Clear any stale registry entry for ``name`` first — the seed below is
             # a no-op when the name is already a requested tool, so honour that
@@ -429,25 +380,13 @@ class PresetManager:
             # passed straight through in ONE call (no per-combo loop, no colon
             # form) so ``_tools[name]`` becomes ``[[]] + combos`` and the branch
             # tools bind off the bare runnable.
-            self._app.tools.register_tool_info(name, extensions)
+            self._app.tools.register_tool_info(name, record.body.extensions)
             self._app.tools.tool(tool_obj, force=True)
         except Exception:
             self._remove_registration(name)
             raise
-        self._specs[name] = PresetBody(
-            base_tool=base_tool,
-            description=description,
-            fixed_kwargs=fixed_kwargs,
-            extensions=[list(combo) for combo in extensions],
-            output_schema=output_schema,
-            input_schema=input_schema,
-            input_map=input_map,
-            output_map=output_map,
-            state_binding=state_binding,
-        )
-        # The version is captured in lockstep with the spec it was read at, so the two
-        # never drift (both are dropped together in ``_remove_registration``).
-        self._versions[name] = version
+        self._bound[name] = record
+        self._conflicted.drop(name)
 
     # -- reload one (edit path) -----------------------------------------------
 
@@ -463,234 +402,196 @@ class PresetManager:
         tool, never a gap — a rebind never surfaces a spurious ``UnknownToolError``
         for a tool bound both before and after it.
 
-        Never drops the live primitive: the currently-live spec is captured before
+        Never drops the live primitive: the currently-live record is captured before
         teardown and, if the re-register raises, RESTORED so base + branches survive,
         then the error is re-raised loudly. A bind/read failure leaves the live tool
         untouched (it runs before the teardown). The already-committed store bump is
         deliberately NOT unwound — the next reload re-attempts it, and the divergence
         stays loud, never silent.
 
-        Holds the per-name lock across the whole read+build+swap so two reloads of one
-        name serialize; re-registers through the sync commit / internal
-        :meth:`_register`, never the public :meth:`register`, so the held per-name lock
-        is never re-acquired (the lock is not reentrant).
+        A name another tool holds here raises :class:`PresetNameConflictError`, that tool
+        untouched. Holds the per-name lock across the whole read+build+swap so two reloads of one
+        name serialize.
         """
         async with self._locks[name]:
-            captured = self._specs.get(name)
-            captured_version = self._versions.get(name)
-            # One version-aware read: the freshly-active version and its body are
-            # captured TOGETHER so the version retained beside the re-bound body is the
-            # one it was actually built from (never a skewed second read). Both the read
-            # and the bind run BEFORE the teardown, so the swap below yields no loop turn.
-            version, body = await self._app.presets.get_active_versioned_body(name)
-            tool_obj = await self._app.presets.bind(
-                body.base_tool,
-                body.fixed_kwargs,
-                name=name,
-                description=body.description,
-                output_schema=body.output_schema,
-                input_schema=body.input_schema,
-                input_map=body.input_map,
-                output_map=body.output_map,
-            )
-            self._remove_registration(name)
+            await self._rebind(name, await self._read_record(name))
+
+    async def reload_or_quarantine(self, name: str) -> None:
+        """Reload ``name`` as :meth:`reload` does, holding it as conflicted where that leaves it with no live tool.
+
+        A sibling worker committed the record, so it stands whatever this worker can bind: the
+        failure is raised, and the record reads as conflicted here with its reason.
+        """
+        async with self._locks[name]:
+            record = await self._read_record(name)
             try:
-                self._commit_registration(
-                    name,
-                    tool_obj,
-                    body.extensions,
-                    base_tool=body.base_tool,
-                    fixed_kwargs=body.fixed_kwargs,
-                    description=body.description,
-                    output_schema=body.output_schema,
-                    input_schema=body.input_schema,
-                    input_map=body.input_map,
-                    output_map=body.output_map,
-                    state_binding=body.state_binding,
-                    version=version,
-                )
+                await self._rebind(name, record)
             except Exception:
-                if captured is not None:
-                    await self._register(
-                        name,
-                        captured.base_tool,
-                        captured.fixed_kwargs,
-                        captured.extensions,
-                        captured.description,
-                        captured.output_schema,
-                        captured.input_schema,
-                        input_map=captured.input_map,
-                        output_map=captured.output_map,
-                        state_binding=captured.state_binding,
-                        version=captured_version if captured_version is not None else version,
-                    )
+                if name not in self._bound:
+                    await self._settle(name, record, self._tool_names_here())
                 raise
+
+    async def _read_record(self, name: str) -> PresetRecord:
+        """The stored record of ``name``, its version, body and identity captured in one read."""
+        active = await self._app.presets.get_active_versioned_body(name)
+        return PresetRecord(record_id=active.record_id, version=active.version, body=active.body)
+
+    async def _rebind(self, name: str, record: PresetRecord) -> None:
+        """Swap the live tool of ``name`` for the one ``record`` makes — the UNLOCKED core of :meth:`reload`."""
+        name_refusal = preset_name_refusal(name)
+        if name_refusal is not None:
+            raise ValueError(name_refusal)
+        if self._is_held_by_another(name):
+            raise PresetNameConflictError(name)
+        # Built BEFORE the teardown, so the swap below yields no loop turn.
+        tool_obj = await self._bake(name, record.body)
+        captured = self._bound.get(name)
+        if captured is not None:
+            self._remove_registration(name)
+        try:
+            self._commit_registration(name, tool_obj, record)
+        except Exception:
+            if captured is not None:
+                await self._register(name, captured)
+            raise
 
     # -- remove one (delete path) ---------------------------------------------
 
     async def remove(self, name: str) -> None:
-        """Tear down ``name``'s base AND every branch tool, dropping its spec.
+        """Let the preset ``name`` go: its base AND every branch tool where it is registered, and its conflict.
 
-        The teardown counterpart of :meth:`register`, used by the DELETE route's
-        non-conflicted branch (a conflicted record was never registered, so its
-        delete is store-side only and must NOT reach here). Takes the per-name lock
-        so a delete never races a concurrent register/reload of the same name.
+        A name no preset is registered under may be another tool's, which stays bound. Takes the
+        per-name lock so a delete never races a concurrent register/reload of the same name.
         """
         async with self._locks[name]:
-            self._remove_registration(name)
+            if name in self._bound:
+                self._remove_registration(name)
+            self._conflicted.drop(name)
 
     # -- reconcile after a scoped MCP reload/deregister -----------------------
 
     async def reconcile_bases(self, affected_bases: set[str]) -> None:
-        """Reconcile presets whose base tool is in ``affected_bases`` after a scoped MCP reload/deregister.
+        """Reconcile the presets ``affected_bases`` reach after a scoped MCP reload/deregister bound or let them go.
 
-        Reconciles from the in-memory spec map, never the store: a preset whose base
-        tool is still bound is re-registered from its spec so its ``TransformedTool``
-        closure tracks the freshly-bound base instead of the stale pre-reload one; a
-        preset whose base tool vanished — or that fails to re-register — is
-        QUARANTINED, so its store row surfaces as ``conflicted`` rather than staying
-        bound to a base that no longer exists. Each name is reconciled under its own
-        lock through the internal register/teardown, so a concurrent edit of the same
-        preset never interleaves.
+        Reconciles from the records in memory, never the store. A preset is reached whose base
+        tool, name or branch is among them, bound or conflicted: it is put through the
+        rehydrate's rule again, so a bound one's ``TransformedTool`` closure tracks the freshly-bound
+        base instead of the stale one, a conflicted one whose cause is gone is bound, and one that
+        cannot bind is conflicted for its cause. Each name is reconciled under its own
+        lock, so a concurrent edit of the same preset never interleaves.
         """
-        affected = [name for name, body in self._specs.items() if body.base_tool in affected_bases]
-        if not affected:
-            return
-        live = set(await self._app.tools.get_tools())
-        for name in affected:
+        reached = [
+            name
+            for name, record in self._records_here().items()
+            if not affected_bases.isdisjoint({name, record.body.base_tool, *branch_names(name, record.body.extensions)})
+        ]
+        tool_names = self._tool_names_here()
+        for name in reached:
             async with self._locks[name]:
-                body = self._specs.get(name)
-                if body is None:
+                record = self._records_here().get(name)
+                if record is None:
                     continue
-                # Reconciliation re-binds the SAME stored version against a freshly-bound
-                # base tool (nothing was saved), so the retained version is carried across
-                # the teardown unchanged.
-                version = self._versions.get(name, 1)
-                self._remove_registration(name)
-                if body.base_tool in live:
-                    try:
-                        await self._register(
-                            name,
-                            body.base_tool,
-                            body.fixed_kwargs,
-                            body.extensions,
-                            body.description,
-                            body.output_schema,
-                            body.input_schema,
-                            input_map=body.input_map,
-                            output_map=body.output_map,
-                            state_binding=body.state_binding,
-                            version=version,
-                        )
-                        continue
-                    except Exception:
-                        reason = "re-register after MCP reload failed"
-                        self._quarantine[name] = reason
-                        logger.exception("preset %r quarantined: %s", name, reason)
-                        continue
-                reason = f"its base tool {body.base_tool!r} vanished on an MCP change"
-                self._quarantine[name] = reason
-                logger.error("preset %r quarantined: %s", name, reason)
+                if name in self._bound:
+                    self._remove_registration(name)
+                await self._settle(name, record, tool_names)
 
-    # -- rehydrate all (startup/reload hook body) -----------------------------
+    def _records_here(self) -> dict[str, PresetRecord]:
+        """Every record this worker holds, bound or conflicted, by name."""
+        return self._conflicted.records() | self._bound
+
+    def _tool_names_here(self) -> dict[str, str]:
+        """The preset of each name the records this worker holds make (:func:`stored_tool_names`)."""
+        return stored_tool_names({name: record.body for name, record in self._records_here().items()})
+
+    # -- rehydrate (startup/reload hook body) ---------------------------------
 
     async def rehydrate(self) -> None:
         """Re-register every VERSIONED preset from the store — the body a startup and reload hook run.
 
-        ``reload_config`` wipes the whole runtime tool registry, so the spec map +
-        quarantine map are cleared WHOLESALE first, then every preset is rebuilt from
-        its active store body. A stale preset is QUARANTINED
-        (logged loudly, surfaced as ``conflicted``) rather than registered when its
-        name is taken by a foreign tool, or its base tool is missing, a stored
-        preset, or derived from one (an extension branch a preset produces). A preset
-        already bound as THIS SAME spec is re-adopted without a rebind (idempotent
-        self-registration). One bad name never aborts the boot.
-
-        A base absent from the live-tool snapshot is judged after every preset has
-        bound, so its verdict names a preset that produces it whichever order the
-        records load in.
+        ``reload_config`` wipes the whole runtime tool registry, so what this worker holds is
+        rebuilt from one batched read of every active store body, each put through the one
+        rule of :meth:`_settle`. One bad record never aborts the boot. A base absent when its
+        preset is read is judged by the names every stored preset makes, so its verdict
+        names a preset that produces it whichever order the records load in.
         """
-        prior = self._specs
-        self._specs = {}
-        self._versions = {}
-        self._quarantine = {}
-        # One batched version-aware read: each preset's active version and body are
-        # captured TOGETHER, so the version the engine retains beside a body is exactly
-        # the one it was built from.
-        versioned = await self._app.presets.list_active_versioned_bodies()
-        preset_names = set(versioned)
-        # Snapshot the live tools ONCE, before registering any preset, so a name
-        # found here that is NOT one of ours is genuinely a foreign tool.
-        live = set(await self._app.tools.get_tools())
-        # name -> base tool, for each preset whose base was absent from the snapshot.
-        absent_bases: dict[str, str] = {}
-        for name, (version, body) in versioned.items():
-            await self._rehydrate_one(name, version, body, prior, preset_names, live, absent_bases)
-        for name, base in absent_bases.items():
-            refusal = preset_base_refusal(base, self._origin_among(base, preset_names))
-            reason = f"its {refusal}" if refusal is not None else f"its base tool {base!r} is not a registered tool"
-            self._quarantine[name] = reason
-            logger.error("preset %r quarantined: %s", name, reason)
+        stored = await self._stored_records()
+        self._conflicted.clear()
+        for name in list(self._bound):
+            if self._app._tool_binding.name_holder(name) != f"preset {name}":
+                del self._bound[name]
+            elif name not in stored:
+                self._remove_registration(name)
+        tool_names = stored_tool_names({name: record.body for name, record in stored.items()})
+        for name, record in stored.items():
+            await self._settle(name, record, tool_names)
 
-    async def _rehydrate_one(
-        self,
-        name: str,
-        version: int,
-        body: PresetBody,
-        prior: dict[str, PresetBody],
-        preset_names: set[str],
-        live: set[str],
-        absent_bases: dict[str, str],
-    ) -> None:
-        if not is_valid_preset_name(name):
-            self._quarantine[name] = _NAME_LAW_REASON
-            logger.error("preset %r quarantined: %s", name, _NAME_LAW_REASON)
+    async def _stored_records(self) -> dict[str, PresetRecord]:
+        """Every stored preset's record, by name, in one batched read."""
+        return {
+            name: PresetRecord(record_id=active.record_id, version=active.version, body=active.body)
+            for name, active in (await self._app.presets.list_active_versioned_bodies()).items()
+        }
+
+    async def stored_presets_changed(self) -> bool:
+        """Whether the stored presets, read now, differ from the records this worker holds."""
+        return await self._stored_records() != self._records_here()
+
+    async def rehydrate_one(self, name: str) -> None:
+        """Put the stored preset ``name``, read now, through the rehydrate's rule again."""
+        async with self._locks[name]:
+            await self._settle(name, await self._read_record(name), self._tool_names_here())
+
+    async def _settle(self, name: str, record: PresetRecord, tool_names: Mapping[str, str]) -> None:
+        """Bind the stored ``record`` under ``name``, or hold it as conflicted for its cause — the UNLOCKED rule.
+
+        Conflicted: a displaced key; a name the name law refuses; a name another tool holds, or a
+        module's seed unless this is the record that seed wrote; a base that is missing or a
+        preset is behind; a body that cannot bind. A preset already bound from this same body is
+        kept without a rebind. ``tool_names`` is the preset of each name the stored presets make.
+        """
+        taken = displaced_key_name(name)
+        if taken is None and preset_name_refusal(name) is None and await self._is_name_taken(name):
+            taken = name
+        bound = self._bound.get(name)
+        if taken is None and bound is not None and bound.body == record.body:
+            self._bound[name] = record
             return
-        bound = name in live
-        ours = name in prior
-        if bound and not ours:
-            reason = "its name is occupied by an existing tool"
-            self._quarantine[name] = reason
-            logger.error("preset %r quarantined: %s", name, reason)
-            return
-        if bound and ours and prior[name] == body:
-            # Already registered as this exact preset — re-adopt the spec + its version
-            # without a rebind (the tool + its branches are untouched).
-            self._specs[name] = body
-            self._versions[name] = version
-            return
-        if bound:
-            # Ours but its active body changed — tear the stale registration down
-            # before re-binding the new body.
+        if bound is not None:
             self._remove_registration(name)
-        base = body.base_tool
-        refusal = preset_base_refusal(base, self._origin_among(base, preset_names))
-        if refusal is not None:
-            reason = f"its {refusal}"
-            self._quarantine[name] = reason
-            logger.error("preset %r quarantined: %s", name, reason)
-            return
-        if base not in live:
-            # Judged by :meth:`rehydrate` once every preset has bound.
-            absent_bases[name] = base
-            return
+        if taken is not None:
+            self._conflicted.hold_displaced(name, taken, record)
+        else:
+            reason = await self._bind_or_reason(name, record, tool_names)
+            if reason is None:
+                return
+            self._conflicted.hold(name, reason, record)
+        logger.error("preset %r quarantined: %s", name, self._conflicted.reason(name))
+
+    async def _is_name_taken(self, name: str) -> bool:
+        """Whether another tool is bound under ``name``, or a module's seed holds it and did not write its record."""
+        if self._is_held_by_another(name):
+            return True
+        if all(seed.name != name for seed in self._app.presets.seeds()):
+            return False
         try:
-            reason = await self._bind_rehydrated(name, version, body)
-        except Exception:
-            reason = "registration failed"
-            self._quarantine[name] = reason
-            logger.exception("preset %r quarantined: %s", name, reason)
-            return
-        if reason is not None:
-            self._quarantine[name] = reason
-            logger.error("preset %r quarantined: %s", name, reason)
+            ownership = await self._app.presets.store.preset_ownership(name)
+        except PresetNotFoundError:
+            # Deleted since it was read: no record the seed wrote stands under the name.
+            return True
+        return ownership.seeded_as != name
 
-    async def _bind_rehydrated(self, name: str, version: int, body: PresetBody) -> str | None:
-        """Bind a stored ``body`` whose base is live; the reason it is refused, or ``None`` once bound.
+    async def _bind_or_reason(self, name: str, record: PresetRecord, tool_names: Mapping[str, str]) -> str | None:
+        """Bind ``record`` under the free ``name``; the reason it cannot, or ``None`` once bound.
 
-        A body the extensions cannot present, or whose maps or text bodies are refused, is
-        refused with that reason; any other failure raises.
+        A body the extensions cannot present, or whose combos, maps or text bodies are refused,
+        reads that refusal; any other failure is logged with its trace.
         """
+        body = record.body
+        if preset_name_refusal(name) is not None:
+            return _NAME_LAW_REASON
+        base_reason = self._base_reason(body.base_tool, tool_names)
+        if base_reason is not None:
+            return base_reason
         try:
             clash = (
                 output_schema_extension_clash(body.extensions, self._app._extension_registry.declares_output_schema)
@@ -701,27 +602,35 @@ class PresetManager:
                 clash = await branch_input_schema_error(name, body.extensions, body.input_schema)
             if clash is not None:
                 return clash
-            await self._register(
-                name,
-                body.base_tool,
-                body.fixed_kwargs,
-                body.extensions,
-                body.description,
-                body.output_schema,
-                body.input_schema,
-                input_map=body.input_map,
-                output_map=body.output_map,
-                state_binding=body.state_binding,
-                version=version,
-            )
-        except (PresetMapError, TextBodyError) as exc:
+            await self._register(name, record)
+        except (PresetMapError, TextBodyError, TaiValidationError, ToolAlreadyRegisteredError) as exc:
             return str(exc)
+        except Exception:
+            logger.exception("preset %r cannot register", name)
+            return "registration failed"
         return None
+
+    def _base_reason(self, base: str, tool_names: Mapping[str, str]) -> str | None:
+        """Why ``base`` cannot be a stored preset's base here, or ``None`` when it can.
+
+        A bound base is judged by what bound it, whatever a stored preset is named; an absent one by
+        the preset of ``tool_names`` that makes it, then by whether a connector it is served under stands.
+        """
+        if self._app._tool_binding.name_holder(base) is not None:
+            refusal = self.base_refusal(base)
+            return None if refusal is None else f"its {refusal}"
+        refusal = preset_base_refusal(base, tool_names.get(base))
+        if refusal is not None:
+            return f"its {refusal}"
+        connectors = connector_names(list_connectors_staged(), self._app._require_manifest().mcp)
+        if prefix_holder(base, connectors) is not None:
+            return f"its base tool {base!r} is not a registered tool"
+        return held_name_gone("tool", base)
 
     # -- internal teardown ----------------------------------------------------
 
     def _remove_registration(self, name: str) -> None:
-        """Drop ``name``'s base and branch tools, its structured-registry entry, and its spec.
+        """Drop the base and branch tools of our preset ``name``, its structured-registry entry, and its record.
 
         The shared teardown for reload, remove, and register rollback.
         """
@@ -729,8 +638,7 @@ class PresetManager:
         for branch in branches:
             self._safe_remove(branch)
         self._safe_remove(name)
-        self._specs.pop(name, None)
-        self._versions.pop(name, None)
+        self._bound.pop(name, None)
 
     def _safe_remove(self, name: str) -> None:
         """Remove a bound tool, tolerating a name that was never bound.

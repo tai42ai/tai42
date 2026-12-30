@@ -3,6 +3,8 @@ applier — driven with an in-memory fake store (no live database)."""
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
@@ -12,6 +14,8 @@ from tai42_kit.states.templates import validate_template
 from tai42_skeleton.states.seeds import StateTemplateSeedRegistry, apply_template_seeds
 from tai42_skeleton.states.service.templates import TemplateWrite
 
+from .._fakes.jq_owner_views import serve_owner_views
+
 
 class _FakeSeedStore:
     """Records template upserts; ``present`` names read back as already stored."""
@@ -20,12 +24,26 @@ class _FakeSeedStore:
         self.present = present or set()
         self.upserts: list[tuple[str, dict[str, Any], str | None]] = []
 
+    @asynccontextmanager
+    async def attached_template_write(self, names: list[str]) -> AsyncIterator[object]:
+        self.writing = names
+        yield object()
+
     async def get_template(self, name: str):
         return {"name": name} if name in self.present else None
 
     async def upsert_template(
-        self, name: str, body: dict[str, Any], shipped_hash: str | None, *, programs: dict[str, str]
+        self,
+        name: str,
+        body: dict[str, Any],
+        shipped_hash: str | None,
+        *,
+        programs: dict[str, str],
+        jq_source,
+        ownership,
+        conn: object,
     ) -> None:
+        assert self.writing == [name]
         self.upserts.append((name, body, shipped_hash))
         self.present.add(name)
 
@@ -57,6 +75,13 @@ def test_registry_reset_clears() -> None:
     reg.register(StateTemplateDocument(name="a"))
     reg.reset()
     assert reg.seeds() == []
+
+
+async def test_a_seed_s_programs_compose_in_the_deployment_s_view_and_a_present_one_s_in_none() -> None:
+    asked = serve_owner_views()
+    seeds = [StateTemplateDocument(name="held"), StateTemplateDocument(name="shipped")]
+    await apply_template_seeds(_FakeSeedStore(present={"held"}), seeds=seeds, prepare=_dump)  # type: ignore[arg-type]
+    assert asked == ["deployment"]
 
 
 async def test_apply_seeds_creates_absent_and_stamps_hash() -> None:

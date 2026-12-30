@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 from tai42_contract.connectors.models import ConnectionRecord
 
 from tai42_skeleton.connectors.service.connection_service.revocation import remove_revoked_connection, revoke_connection
 
 from ..conftest import CID, OWNER, make_form_record, make_oauth_record
-from .conftest import hold_the_private_slot, recording_order
+from .conftest import hold_the_private_slot, install_in_place, recording_order, without_its_sign_in
 
 
 def _assert_revoked(record: ConnectionRecord, vendor_revocation: str | None) -> None:
@@ -51,6 +53,28 @@ async def test_a_form_connection_sends_nothing_and_keeps_no_vendor_answer(harnes
 
     assert order == [("put", CID)]
     _assert_revoked(records[CID], None)
+
+
+async def test_a_connection_whose_sign_in_the_connector_no_longer_offers_is_revoked(harness, monkeypatch, caplog):
+    _, records, store, _, _, _ = harness
+    install_in_place(without_its_sign_in())
+    records[CID] = make_oauth_record()
+    order = recording_order(monkeypatch, store)
+    with caplog.at_level(logging.WARNING):
+        assert await revoke_connection(CID) == "failed"
+    assert order == [("put", CID)]
+    _assert_revoked(records[CID], "failed")
+    assert f"not revoking the grant of connection {CID}" in caplog.text
+
+
+async def test_a_connection_whose_secrets_cannot_be_opened_is_revoked(harness, monkeypatch):
+    _, records, store, _, _, _ = harness
+    records[CID] = make_oauth_record()
+    store.blobs[CID] = b"sealed by a key that is gone"
+    order = recording_order(monkeypatch, store)
+    assert await revoke_connection(CID) == "failed"
+    assert order == [("put", CID)]
+    _assert_revoked(records[CID], "failed")
 
 
 async def test_a_revoked_connection_is_revoked_no_further(harness, monkeypatch):

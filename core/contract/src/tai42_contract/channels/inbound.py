@@ -1,8 +1,10 @@
-"""The inbound-answer ladder result shapes: outcome, bridge context, and run result."""
+"""The shapes a participant's inbound reply is claimed with: the ladder's, the answer's and the reaction's."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from enum import StrEnum
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
@@ -16,12 +18,56 @@ class InboundAnswerOutcome(StrEnum):
     """
 
     NO_CORRELATION = "no_correlation"  # no pending ask on this key — the CALLER bridges it as a normal turn
-    FORWARDED = "forwarded"  # the door accepted the answer; the correlation was released
-    RETRY_KEPT = "retry_kept"  # the door rejected a re-answerable ask; correlation KEPT, participant re-prompted
-    BRIDGED = "bridged"  # the ask is gone or the mismatch is hard; correlation released and the reply bridged
+    FORWARDED = "forwarded"  # the answer was recorded; the correlation was released
+    RETRY_KEPT = "retry_kept"  # the claim refused a re-answerable ask; correlation KEPT, participant re-prompted
+    BRIDGED = "bridged"  # the ask has ended or the mismatch is hard; correlation released and the reply bridged
     # A ``bridge``-policy ask rejected a reply: the correlation is KEPT (the ask stays parked) and
     # the reply is bridged as a fresh turn with NO participant notice — the reply was a digression.
     BRIDGED_KEPT = "bridged_kept"
+
+
+class AnswerClaimOutcome(StrEnum):
+    """How the claim of one answer to a question ended."""
+
+    ANSWERED = "answered"  # this answer was recorded
+    ALREADY_ANSWERED = "already_answered"  # another answer had been recorded
+    WITHDRAWN = "withdrawn"  # the question was withdrawn
+    GONE = "gone"  # the question expired, or nothing is held of it
+    REFUSED = "refused"  # the question stands; the answer does not fit it
+    CLOSED = "closed"  # the form is still pending but no longer takes a submission
+    CALLER_ASK = "caller_ask"  # the question is a run's to answer, never a channel's
+    HANDLER_FAILED = "handler_failed"  # the question's submit check raised or missed its deadline
+
+
+@dataclass(frozen=True, slots=True)
+class AnswerClaim:
+    """The result of claiming one answer.
+
+    ``reason`` is the claim's own sentence, set on every outcome but ``ANSWERED``,
+    ``ALREADY_ANSWERED`` and ``GONE``. The rest describe a ``REFUSED`` answer alone: ``field`` the
+    dotted path of the one field that failed, when it is known; ``errors`` the submit check's
+    message per field; ``retry_in_place`` whether the person may answer the same question again.
+    """
+
+    outcome: AnswerClaimOutcome
+    reason: str | None = None
+    field: str | None = None
+    errors: dict[str, Any] | None = None
+    retry_in_place: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class ReactionClaim:
+    """The result of one reaction of an open form: exactly one of the three is set.
+
+    ``update`` is the form update to apply; ``gone`` says the question is no longer an open
+    reacting form; ``refused`` is the reason no update was made: the event or the values were
+    malformed, or the form's handler failed.
+    """
+
+    update: dict[str, Any] | None = None
+    gone: bool = False
+    refused: str | None = None
 
 
 class InboundBridge(BaseModel):
@@ -54,7 +100,7 @@ class InboundBridge(BaseModel):
     ``params`` is the OPTIONAL opaque channel enrichment this inbound reply carries — the
     ANSWER-path counterpart of a conversation entry's ``params``: a tapped reply id, a template
     button payload, a referral. The ladder threads it BOTH
-    ways with the same seam symmetry — forwarded to the ask's callback door alongside the answer
+    ways with the same seam symmetry — claimed with the answer
     (landing on :class:`~tai42_contract.interactions.models.InteractionResponse.params`, read by
     the asking run beside ``answer``) AND, when the reply is instead BRIDGED as a fresh turn,
     passed to ``accept`` as its ``params`` — so enrichment is never dropped on either arm. The
@@ -87,13 +133,13 @@ class InboundAnswerResult(BaseModel):
     """The result of one inbound-answer ladder run.
 
     ``outcome`` is the ladder's decision. ``retry_reason`` and ``retry_field`` carry the
-    door's OWN (already length-bounded) rejection message and the failing field name so a
+    claim's OWN (already length-bounded) refusal message and the failing field name so a
     channel that OWNS its correction surface (a re-opened WhatsApp Flow, a Slack modal's
-    inline Block-Kit error) can render the door's SPECIFIC message rather than a generic
-    line. Both are populated when the door rejected the answer's content — on
+    inline Block-Kit error) can render the claim's SPECIFIC message rather than a generic
+    line. Both are populated when the claim refused the answer's content — on
     :attr:`InboundAnswerOutcome.RETRY_KEPT` (either ``notice_owner`` variant) and on a
     hard-mismatch :attr:`InboundAnswerOutcome.BRIDGED` — and are ``None`` on every other
-    outcome (no correlation, a clean forward, a gone-ask 404 bridge). A channel that
+    outcome (no correlation, a recorded answer, the bridge of an ended ask). A channel that
     renders no correction of its own simply ignores them and maps ``outcome``.
     """
 

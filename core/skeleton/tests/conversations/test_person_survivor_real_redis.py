@@ -50,3 +50,12 @@ async def test_a_pointer_at_a_survivor_with_no_row_fails_the_script(store: Conve
 
     with pytest.raises(ResponseError, match="points at the survivor gone, whose row is gone"):
         await store.get_by_id_or_survivor("absorbed")
+
+
+async def test_a_merge_gives_a_survivor_with_no_language_the_absorbed_person_s(store: ConversationPersonStore) -> None:
+    target = PairingTarget(target_kind="agent", target_name="assistant")
+    older, _ = await store.ensure_provisional(target, person_address("+15551"))
+    newer, _ = await store.ensure_provisional(target, person_address("+15552"), locale="he")
+
+    merged = await store.merge(newer.person_id, older.person_id)
+    assert (merged.person_id, merged.locale) == (older.person_id, "he")

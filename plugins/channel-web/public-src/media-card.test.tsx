@@ -131,6 +131,43 @@ describe('MediaCard', () => {
     expect(screen.getByRole('link', { name: 'https://example.com/a' })).toBeInTheDocument();
   });
 
+  // -- served references ------------------------------------------------------
+
+  it.each(['', '/platform'])(
+    'draws every served reference under the deployment root %j',
+    (deploymentRoot) => {
+      const root = document.createElement('div');
+      root.id = 'root';
+      root.dataset.deploymentRoot = deploymentRoot;
+      document.body.appendChild(root);
+      const served = (letter: string): string => `/api/interactions/media/${letter.repeat(43)}`;
+      const item = (kind: MediaItem['kind'], letter: string): MediaItem => ({
+        kind,
+        url: served(letter),
+        caption: null,
+        filename: null,
+      });
+
+      const { container } = renderCard(
+        card({
+          header: item('image', 'H'),
+          media: [
+            item('image', 'I'),
+            item('video', 'V'),
+            item('audio', 'A'),
+            item('document', 'D'),
+          ],
+        }),
+      );
+      root.remove();
+
+      const drawn = [...container.querySelectorAll('[src], a[href]')].map(
+        (el) => el.getAttribute('src') ?? el.getAttribute('href'),
+      );
+      expect(drawn).toEqual(['H', 'I', 'V', 'A', 'D'].map((l) => `${deploymentRoot}${served(l)}`));
+    },
+  );
+
   // -- new media kinds ---------------------------------------------------------
 
   it('renders a not-yet-served document preview as a plain chip, never a link', () => {

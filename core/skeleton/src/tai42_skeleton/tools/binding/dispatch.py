@@ -1,17 +1,14 @@
 """The one ``run_tool`` seam every tool call goes through — dispatch gate, dispatch scope, retry, and the call."""
 
 from collections.abc import Mapping, Sequence
-from contextlib import AbstractContextManager
 from typing import Any
 
 from fastmcp.tools.base import Tool
-from tai42_contract.connectors.call import bound_call_connection
 from tai42_contract.interactions import ParkSignal
 from tai42_contract.tools import UndeclaredPauseError
 from tai42_kit.utils.unset import without_unset
 
-from tai42_skeleton.runs.connections_used import note_connection_used
-from tai42_skeleton.tools.binding.call_connection import resolve_call_connection, tool_body
+from tai42_skeleton.tools.binding.call_connection import call_connection_of
 from tai42_skeleton.tools.binding.door_call import DoorCall, InProcessCall
 from tai42_skeleton.tools.binding.in_process_run import offloading_plain_functions
 from tai42_skeleton.tools.binding.resolution import _ResolutionMixin
@@ -45,7 +42,8 @@ class _DispatchMixin(_ResolutionMixin):
         (:func:`dispatch_scope`: the door admission and the runs-index row of an outermost
         dispatch, attribution, the turn budget); the bound execution identity's authorization on
         the arguments about to be fired; the resolution of the acting principal's connection of the
-        connector the tool's item ships or uses, bound to the call; the retry policy around the
+        connector the tool's item or MCP server uses, bound to the call (a preset that chooses the connection
+        itself has it resolved in its body); the retry policy around the
         invocation; the recording of the result, each attempt and the connection on the run's row. A
         nested call is recorded whole, a refusal of the gate among it, as one entry of its run's row
         (:func:`recording_a_nested_call`).
@@ -83,7 +81,7 @@ class _DispatchMixin(_ResolutionMixin):
                 door_call=InProcessCall(key, self._app.fastmcp) if door_call is None else door_call,
             )
 
-        return await recording_a_nested_call(key, arguments, dispatch)
+        return await recording_a_nested_call(key, lambda: self.recorded_arguments(key, arguments), dispatch)
 
     async def _dispatch(
         self,
@@ -99,12 +97,13 @@ class _DispatchMixin(_ResolutionMixin):
         # The dispatch gate is enforced before the scope and the invoked-tool deposit, so a
         # refused run has no visible effect — no run opens, no row; a detached fire resolves its
         # bound execution identity inside the scope, so its refusal is a recorded failed run.
-        await enforce_dispatch_gate(self._app, key)
+        admitted = await enforce_dispatch_gate(self._app, key)
         async with dispatch_scope(
             self._app,
             key,
             arguments,
             run_kind=self.run_kind,
+            declared_turn_timeout=self.declared_turn_timeout,
             continues_chain=continues_chain,
             extras=extras,
         ) as scope:
@@ -115,20 +114,12 @@ class _DispatchMixin(_ResolutionMixin):
             if execution_identity is not None:
                 await self._authorize_execution_dispatch(execution_identity, key, arguments)
             tool = await self.resolve_door_target(key)
-            with await self._call_connection(tool, arguments), offloading_plain_functions(offload_sync):
+            # Resolved after the gate, on every door.
+            connection = await call_connection_of(
+                self._require_manifest(), self._app._mounted_servers, tool, arguments, admitted=admitted
+            )
+            with connection, offloading_plain_functions(offload_sync):
                 return await self._run_door_call(key, tool, arguments, door_call, scope)
-
-    async def _call_connection(self, tool: Tool | None, arguments: dict[str, Any]) -> AbstractContextManager[None]:
-        """Resolve the acting principal's connection of the connector ``tool``'s item names, noted on the run's row.
-
-        Resolved after the gate, on every door; the returned context binds it for the call alone, and binds
-        none where the item names no connector, so a nested call never reads its caller's connection.
-        """
-        fn = None if tool is None else tool_body(tool)
-        connection = None if fn is None else await resolve_call_connection(self._require_manifest(), fn, arguments)
-        if connection is not None:
-            note_connection_used(connection)
-        return bound_call_connection(connection)
 
     async def _run_door_call(
         self, key: str, resolved: Tool | None, arguments: dict[str, Any], door_call: DoorCall, scope: DispatchScope

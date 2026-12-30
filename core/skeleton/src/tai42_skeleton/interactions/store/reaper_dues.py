@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import Any, cast
 
 from redis.asyncio import Redis
-from tai42_contract.interactions import CallerAskLanding, DeferredBinding, DeliveryAddress
+from tai42_contract.interactions import CallerAskLanding, DeferredBinding, DeliveryAddress, RunFollowUp
 from tai42_contract.presets import PresetParkStages
 from tai42_contract.states import StateContext
 
@@ -33,6 +33,7 @@ from .records import (
     decode_chain_keys,
     decode_kill_due,
     decode_settle_due,
+    load_record_frames,
 )
 
 
@@ -121,6 +122,7 @@ class _StoreReaperDues(_StoreKeys):
         raw_binding = fields.get("deferred_binding")
         raw_params = fields.get("params")
         raw_stages = fields.get("deferred_output_stages")
+        raw_follow_up = fields.get("follow_up")
         raw_giveup_since = fields.get("giveup_since")
         return ContinuationDue(
             interaction_id=interaction_id,
@@ -142,6 +144,8 @@ class _StoreReaperDues(_StoreKeys):
             reply_to_medium_message_id=fields.get("reply_to_medium_message_id"),
             params=json.loads(raw_params) if raw_params is not None else None,
             session=fields.get("session"),
+            record_frames=load_record_frames(fields.get("record_frames")),
+            follow_up=RunFollowUp.model_validate_json(raw_follow_up) if raw_follow_up is not None else None,
             deferred_output_stages=(
                 PresetParkStages.model_validate_json(raw_stages) if raw_stages is not None else None
             ),

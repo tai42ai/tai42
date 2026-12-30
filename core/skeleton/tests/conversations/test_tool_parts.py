@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 
 import pytest
@@ -14,6 +15,7 @@ from tai42_kit.utils import render as door_contract_module
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations.pair_code_mask import PAIR_CODE_MASK
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import record as record_module
@@ -37,6 +39,7 @@ from .conftest import (
     _wire,
     _wire_tool,
 )
+from .pairing_harness import LINK_CODE_RE, seed_target_config
 
 
 async def test_tool_payload_builder_always_carries_the_thread_id(conversations_env, monkeypatch):
@@ -639,3 +642,41 @@ def test_a_reply_form_with_a_broken_member_is_refused_as_a_part(broken: dict[str
     part = {"message": "When?", "schema": schema, "data": {"values": {"at": "9:30"}}, **broken}
     with pytest.raises(ValueError, match="tool reply array element 0 is not a valid part"):
         route_reply_module._checked_reply_parts([part])
+
+
+@pytest.mark.parametrize(
+    ("text", "greeting", "sends", "codes"),
+    [
+        ("hi", None, 2, 1),
+        ("hi", "Welcome! {pairing_code}", 3, 2),
+        ("/link", None, 1, 1),
+    ],
+)
+async def test_every_reply_of_a_turn_keeps_its_code_masked_and_sends_it(
+    conversations_env, monkeypatch, text, greeting, sends, codes
+):
+    seed_target_config(conversations_env, target_name="echo-tool", greeting_template=greeting)
+    channel = FakeChannel()
+    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_expr=".parts")), channel)
+    _wire_tool(monkeypatch, lambda kw: {"parts": ["first LINK-ABCD1234", "second"]})
+
+    message_id = await turn_module.accept(
+        "twilio",
+        "+15550001111",
+        "+15550002222",
+        "+15550002222",
+        text,
+        "PID1",
+        medium_message_id=None,
+        reply_to_medium_message_id=None,
+    )
+    await _settle()
+
+    record = await _store().get_record(message_id)
+    assert record is not None
+    assert len(channel.sends) == sends
+    sent = [code for one in channel.sends for code in LINK_CODE_RE.findall(one.message)]
+    assert len(sent) == codes
+    assert PAIR_CODE_MASK in (record.answer or "")
+    served = json.dumps(record.view())
+    assert not [code for code in sent if code in served]

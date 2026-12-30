@@ -7,6 +7,7 @@ from typing import Any
 from pydantic import ValidationError
 from tai42_contract.access_control import AccessCondition
 from tai42_contract.accounts.errors import LastAdminError
+from tai42_contract.secrets import SecretText
 from tai42_kit.model_refusals import refusals_text
 
 import tai42_skeleton.operations.api_keys as _pkg
@@ -320,7 +321,7 @@ async def revoke_api_key(user_id: str) -> dict[str, Any]:
     request_model=ClaimLinkCreate,
     response_model=ClaimLinkResult,
 )
-async def create_claim_link(api_key: str, ttl_seconds: int | None) -> dict[str, Any]:
+async def create_claim_link(api_key: SecretText, ttl_seconds: int | None) -> dict[str, Any]:
     """Mint a one-time claim link that carries ``api_key`` to another device (the QR onboarding leg).
 
     The submitted key is resolved through the gate's own verifier chain and the caller must own it

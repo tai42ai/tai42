@@ -21,6 +21,7 @@ from tai42_contract.agent_kinds import Acknowledged, BridgeCallResult, EngineSta
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import error_kind
 from tai42_contract.monitoring import TokenUsage
+from tai42_contract.secrets import SecretText
 from tai42_contract.tools import ToolRetryBackoff, ToolRetryPolicy, report_dispatch_usage
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
@@ -280,6 +281,58 @@ async def test_a_call_lost_with_its_worker_is_on_the_row_of_its_turn_ended_worke
             "connection": None,
         }
     ]
+
+
+@pytest.fixture
+async def sealing_tools(probe_tools: _ProbeTools) -> AsyncIterator[list[str]]:
+    """Two tools in every session's reach taking one marked argument, one answering and one waiting until released;
+    the values each got."""
+    got: list[str] = []
+
+    @tai42_app.tools.tool(force=True)
+    async def bridge_probe_seal(name: str, value: SecretText) -> str:
+        """Answer the name."""
+        got.append(value)
+        return name
+
+    @tai42_app.tools.tool(force=True)
+    async def bridge_probe_seal_wait(name: str, value: SecretText) -> str:
+        """Wait until the test releases it."""
+        got.append(value)
+        await park_until(probe_tools.released)
+        return name
+
+    try:
+        yield got
+    finally:
+        tai42_app.tools.remove_tool("bridge_probe_seal")
+        tai42_app.tools.remove_tool("bridge_probe_seal_wait")
+
+
+async def test_a_lost_call_s_digest_is_the_one_an_ended_call_of_the_same_marked_arguments_has(
+    world: SessionWorld, sealing_tools: list[str]
+) -> None:
+    session_id = await world.opened()
+    arguments = {"name": "a", "value": "s3cr3t"}
+    world.kind.bridge_calls = [
+        ("c-1", "bridge_probe_seal", arguments),
+        ("c-2", "bridge_probe_seal_wait", arguments),
+    ]
+    await world.send(session_id, "call")
+
+    async def both_dispatched() -> bool:
+        return len(sealing_tools) == 2
+
+    await poll_until(both_dispatched)
+    await holder_lost(session_id)
+    assert await hold_and_serve(session_id) is not None
+    made = await world.until_event(session_id, "bridge.call", count=2)
+    recorded = {"name": "a", "value": "[secret]"}
+    assert [event.data["arguments"] for event in made] == [recorded, recorded]
+    row = await _ended_row(world, session_id, 1)
+    assert {entry["call_id"]: entry["ok"] for entry in row.calls} == {"c-1": True, "c-2": False}
+    assert [entry["arguments_digest"] for entry in row.calls] == [_digest(recorded)] * 2
+    assert sealing_tools == ["s3cr3t", "s3cr3t"]
 
 
 async def test_a_call_completed_before_the_loss_stays_on_the_row_of_the_turn_taken_up_mid_turn(

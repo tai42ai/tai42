@@ -1179,6 +1179,7 @@ jobs:
         run: |
           scripts/compose-up.sh sandbox sandbox-engine
           echo "TAI_E2E_SANDBOX_DOCKER=1" >> "$GITHUB_ENV"
+          echo "TAI_E2E_COMMAND_IMAGE_REF=docker.io/tai42/tai-sandbox-mcp:latest" >> "$GITHUB_ENV"
       - name: Run the docker sandbox leg (default leg)
         # The docker-gated sandbox set (tests/sandbox_docker): the real
         # sandbox-docker provider driven against a REAL rootless-dind engine, for

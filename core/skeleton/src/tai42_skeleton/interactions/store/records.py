@@ -14,9 +14,18 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final, Literal
 
+from pydantic import TypeAdapter
 from tai42_contract.channels import SettlementEnd, is_settlement_end
 from tai42_contract.conversation_target import ConversationTargetKind
-from tai42_contract.interactions import PARK_COMPLETION_FAILED, CallerAskLanding, DeferredBinding, DeliveryAddress
+from tai42_contract.interactions import (
+    PARK_COMPLETION_FAILED,
+    CallerAskLanding,
+    DeferredBinding,
+    DeliveryAddress,
+    InteractionResponse,
+    RunFollowUp,
+)
+from tai42_contract.ownership import RecordFrame
 from tai42_contract.presets import PresetParkStages
 from tai42_contract.states import StateContext, SubjectCandidates
 
@@ -60,13 +69,13 @@ def iter_subject_keys(descriptor: dict[str, Any]) -> list[tuple[ConversationTarg
 
 @dataclass(frozen=True, slots=True)
 class AskHead:
-    """What the plain fields of an ask's state hash say of it, read without its question."""
+    """What an ask's state hash says of it, read without its question."""
 
     status: str
     group_id: str
     address: AskAddress
     session: str | None
-    withdrawn_cause: str | None
+    response: InteractionResponse | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,10 +138,18 @@ class ContinuationDue:
     # The output stages the park captured (``InteractionRequest.deferred_output_stages``), applied by
     # the reaper's redelivery where each preset's result reappears. ``None`` when it captured none.
     deferred_output_stages: PresetParkStages | None = None
+    # The records the parking run is dispatched under and what follows its own end, in force around the redelivery.
+    record_frames: tuple[RecordFrame, ...] = ()
+    follow_up: RunFollowUp | None = None
     # The session a session's ask belongs to: its park names no run to deliver to. ``None`` for any other park.
     session: str | None = None
     # The moment (ms) the record's give-up stage opened, past ``deadline_ms``; ``None`` while its resume is owed.
     giveup_since: int | None = None
+
+    @property
+    def addressed_subjects(self) -> SubjectCandidates | None:
+        """The subjects the park addressed; ``None`` where it captured no state context or its context names none."""
+        return self.state_context.addressed_subjects() if self.state_context is not None else None
 
 
 class ContinuationRetryDrop(enum.Enum):
@@ -183,6 +200,19 @@ class SettleRetryDrop(enum.Enum):
 SETTLE_DROPPED: Final = SettleRetryDrop.DROPPED
 
 
+_RECORD_FRAMES: Final = TypeAdapter(tuple[RecordFrame, ...])
+
+
+def dump_record_frames(frames: tuple[RecordFrame, ...]) -> str:
+    """``frames`` as the state hash and the due record hold them."""
+    return _RECORD_FRAMES.dump_json(frames).decode()
+
+
+def load_record_frames(raw: str | None) -> tuple[RecordFrame, ...]:
+    """The frames of ``raw``, none where the record holds none."""
+    return () if raw is None else _RECORD_FRAMES.validate_json(raw)
+
+
 def _continuation_due_mapping(
     tool: str,
     identity: str,
@@ -202,6 +232,8 @@ def _continuation_due_mapping(
     answered_by: str,
     deadline_ms: int,
     session: str | None = None,
+    record_frames: str | None = None,
+    follow_up: str | None = None,
 ) -> dict[str, str]:
     """The consumer-agnostic continuation-due record fields.
 
@@ -213,7 +245,8 @@ def _continuation_due_mapping(
     door/actor as the immediate fire. It also copies the parking run's call chain (``asked_by``,
     JSON) so a redelivery restores the same chain the immediate fire did, the chained calls it is
     nested under (``chain_keys``, JSON) so a redelivery deposits the same resume lineage, the
-    captured preset output stages (``deferred_output_stages``, JSON) so a redelivery applies them,
+    captured preset output stages (``deferred_output_stages``, JSON) so a redelivery applies them, the
+    records it runs under (``record_frames``, JSON) and what follows its end (``follow_up``, JSON),
     and the run's ``delivery`` address (JSON) and ``run_delivery_id`` when the park carried them,
     so the reaper's DETACHED redelivery binds the run's address and re-establishes its delivery
     identity without re-reading the request. The medium id of the message the answering reply
@@ -244,6 +277,8 @@ def _continuation_due_mapping(
         "params": None if params is None else json.dumps(params),
         "deferred_output_stages": deferred_output_stages,
         "session": session,
+        "record_frames": record_frames,
+        "follow_up": follow_up,
     }
     mapping.update({name: value for name, value in optional.items() if value is not None})
     return mapping

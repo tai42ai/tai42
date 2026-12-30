@@ -4,8 +4,9 @@ The kit registers the surface once over a backend's seams: the twelve schedule t
 :class:`~tai42_contract.backend.schedule_store.ScheduleStore`
 (:mod:`tai42_kit.backend.schedule_tools`) and the twelve task and worker tools over its
 :class:`~tai42_contract.backend.inspection.WorkerInspection`
-(:mod:`tai42_kit.backend.inspection_tools`). A tool the backend cannot serve is still
-registered, and raises :class:`UnsupportedBackendTool` when called.
+(:mod:`tai42_kit.backend.inspection_tools`), with the hidden follow-up tool over its
+:class:`~tai42_contract.backend.dispatch.TaskDoor` (:mod:`tai42_kit.backend.follow_up`).
+A tool the backend cannot serve is still registered, and raises :class:`UnsupportedBackendTool` when called.
 
 Each tool is registered through :func:`backend_tool` as a tool of the backend package that
 registers the surface, not of the kit module that builds it.
@@ -27,6 +28,7 @@ from tai42_contract.backend.scheduling import (
     SCHEDULE_SHARE_TOOL,
     SCHEDULE_UNSHARE_TOOL,
 )
+from tai42_contract.tools import TOOL_META_HIDDEN
 
 #: The tag every ``backend_*`` tool is registered under.
 BACKEND_TOOL_TAG: Final = "backend"
@@ -64,13 +66,16 @@ INSPECTION_TOOLS: Final = (
     "backend_worker_queues",
 )
 
+#: The hidden tool the platform runs over the end of a task's run that paused, registered over the backend's task door.
+FOLLOW_UP_TOOL: Final = "backend_follow_up"
+
 #: Every ``backend_*`` tool a backend registers, and no other.
-BACKEND_TOOLS: Final = SCHEDULE_TOOLS + INSPECTION_TOOLS
+BACKEND_TOOLS: Final = (*SCHEDULE_TOOLS, *INSPECTION_TOOLS, FOLLOW_UP_TOOL)
 
 _Tool = TypeVar("_Tool", bound=Callable[..., Any])
 
 
-def backend_tool(module: str) -> Callable[[_Tool], _Tool]:
+def backend_tool(module: str, *, hidden: bool = False) -> Callable[[_Tool], _Tool]:
     """The decorator registering one ``backend_*`` tool, tagged ``backend``, as a tool of ``module``.
 
     ``module`` is the backend package registering the surface. The host attributes a tool to the
@@ -78,11 +83,15 @@ def backend_tool(module: str) -> Callable[[_Tool], _Tool]:
     ``backend_module`` names, so the kit-built function is named into that package before it is
     registered. The builder modules keep their annotations evaluated, so a tool's annotations
     resolve whichever module it names.
+
+    A ``hidden`` tool is one the platform runs itself: it is offered to no model, and registered whatever
+    tools the manifest leaves out.
     """
+    mandatory: dict[str, Any] = {"meta": {TOOL_META_HIDDEN: True}, "force": True} if hidden else {}
 
     def register(func: _Tool) -> _Tool:
         func.__module__ = module
-        return tai42_app.tools.tool(tags={BACKEND_TOOL_TAG})(func)
+        return tai42_app.tools.tool(tags={BACKEND_TOOL_TAG}, **mandatory)(func)
 
     return register
 

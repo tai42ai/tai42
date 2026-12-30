@@ -104,7 +104,8 @@ class BaseConversationsManager(ABC):
         """Store ``route`` (an upsert — create or replace), keeping the name index in lockstep.
 
         Return ``True`` when the row is newly created, ``False`` when it replaced an
-        existing row of the same name.
+        existing row of the same name. A newly created row holds no thread: what an earlier
+        route of the name left in its thread indexes is dropped before the row is written.
 
         Raise :class:`DoorFlipRefusedError` — writing nothing — when the row already stored
         under that name carries a door of a DIFFERENT KIND (``api`` ↔ ``channel``) and the

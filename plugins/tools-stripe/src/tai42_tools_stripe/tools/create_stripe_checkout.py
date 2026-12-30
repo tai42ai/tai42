@@ -10,13 +10,14 @@ from __future__ import annotations
 
 from tai42_contract.app import tai42_app
 from tai42_contract.connectors import call_connection
+from tai42_contract.secrets import SecretText
 
 from tai42_tools_stripe._internal.tools.stripe_client import create_checkout_session
 
 
 @tai42_app.tools.tool(tags={"stripe", "payments"})
 async def create_stripe_checkout(
-    callback_url: str,
+    callback_url: SecretText,
     amount: int,
     currency: str,
     product_name: str,

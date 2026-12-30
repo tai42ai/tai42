@@ -8,7 +8,7 @@ facet (store off, so the runs-index is a no-op):
 * the merged binding's injection writes the run input BEFORE the dispatch and its update
   applies through the store AFTER it;
 * a door binding + the preset's OWN binding for the SAME state MERGE (door subject wins,
-  templates union, injections/updates concatenated door-first);
+  injections/updates concatenated door-first);
 * a dispatch with NO binding is byte-for-byte the prior dispatch — the states facet is
   never touched.
 """
@@ -22,7 +22,7 @@ import pytest
 from fastmcp.exceptions import ToolError
 from fastmcp.tools.base import ToolResult
 from mcp.types import TextContent
-from tai42_contract.interactions import ResumeBuffered, RunEnd, SuspendedInteraction
+from tai42_contract.interactions import ResumeBuffered, RunEnd, SuspendedInteraction, ToolHandOver
 from tai42_contract.states import (
     StateAttach,
     StateBinding,
@@ -32,25 +32,29 @@ from tai42_contract.states import (
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import (
     TOOL_META_PAUSES,
+    TOOL_META_TURN_TIMEOUT_SECONDS,
     ToolInvocation,
     current_tool_invocation,
     reset_current_tool_invocation,
     set_current_tool_invocation,
 )
 from tai42_kit.interactions.park_marker import read_resume_buffered_marker
-from tests._fakes.run_kind import declares_no_run_kind
+from tai42_kit.utils.run_bound import run_bound
+from tests._fakes.undeclared_tool import declares_no_run_kind, declares_no_turn_timeout
 
 from tai42_skeleton.app.instance import app
+from tai42_skeleton.interactions.hand_over import hand_over
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.dispatch_scope import dispatch_scope
 
+from .._fakes.jq_owner_views import serve_owner_views
 from .._fakes.mcp_call import edge_call
 from .._fakes.mcp_surface import clean_server
 from .._fakes.run_index_store import RecordingRunIndexStore
 from .._fakes.states_facet_writes import RecordingStatesFacet
 
 pytestmark = [
-    pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform"),
+    pytest.mark.usefixtures("preset_use_admitted", "every_preset_has_an_owner", "door_context", "as_the_platform"),
     pytest.mark.usefixtures(clean_server.__name__),
 ]
 
@@ -103,7 +107,9 @@ def test_door_and_preset_binding_merge_inject_before_and_update_after(monkeypatc
                     )
                 ]
             )
-            token = set_current_tool_invocation(ToolInvocation(tool_name="p1", state_binding=door_binding))
+            token = set_current_tool_invocation(
+                ToolInvocation(tool_name="p1", state_binding=door_binding, binding_owner="alice")
+            )
             try:
                 result = await app.tools.run_tool("p1", {"x": 5})
             finally:
@@ -168,7 +174,9 @@ def test_door_binding_applies_to_a_PLAIN_tool_target(monkeypatch: pytest.MonkeyP
                     )
                 ]
             )
-            token = set_current_tool_invocation(ToolInvocation(tool_name="plain", state_binding=binding))
+            token = set_current_tool_invocation(
+                ToolInvocation(tool_name="plain", state_binding=binding, binding_owner="alice")
+            )
             try:
                 result = await app.tools.run_tool("plain", {"x": 3})
             finally:
@@ -178,6 +186,48 @@ def test_door_binding_applies_to_a_PLAIN_tool_target(monkeypatch: pytest.MonkeyP
             assert ("__custom__", [{"op": "set", "path": ["last"], "value": 3}]) in fake.applies
 
     asyncio.run(run())
+
+
+def test_a_door_s_binding_composes_in_the_view_of_the_owner_it_is_handed_over_with(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = RecordingStatesFacet(record={}, evaluates=True)
+    seen: list[str | None] = []
+
+    async def run() -> None:
+        async with app.app_context(Manifest.model_validate({})):
+            serve_owner_views(dora='def whose: "dora";')
+            fake.patch_onto(app._states_facet, monkeypatch)
+
+            @app.tools.tool(force=True)
+            async def plain(x: int, injected: str | None = None) -> dict:
+                """Keep the injected name."""
+                seen.append(injected)
+                return {"ok": 1}
+
+            binding = StateBinding(
+                states=[
+                    _attach(
+                        input_injections=[StateInjection(jq=TemplatedText(content="whose"), into="injected")],
+                        updates=[StateUpdate(jq=TemplatedText(content='[{op: "set", path: ["last"], value: whose}]'))],
+                    )
+                ]
+            )
+            handed = ToolHandOver(
+                target_name="plain",
+                cancel=[],
+                resume=[],
+                start=lambda extras: app.tools.run_tool("plain", {"x": 3}, extras=extras),
+                extras={},
+                state_binding=binding,
+                binding_owner="dora",
+                receives_outcome=True,
+            )
+            assert (await hand_over(handed)).result == {"ok": 1}
+
+    asyncio.run(run())
+    assert seen == ["dora"]
+    assert ("__custom__", [{"op": "set", "path": ["last"], "value": "dora"}]) in fake.applies
 
 
 def test_nested_preset_dispatch_does_not_apply_its_own_binding(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -385,8 +435,10 @@ def test_injections_run_even_when_arguments_is_None_one_invariant(monkeypatch: p
                 ]
             )
             await _register_preset("pn", binding, seen)
-            async with dispatch_scope(app, "pn", None, run_kind=declares_no_run_kind) as scope:
-                scope.observe({"ok": True})
+            async with dispatch_scope(
+                app, "pn", None, run_kind=declares_no_run_kind, declared_turn_timeout=declares_no_turn_timeout
+            ) as scope:
+                scope.observe({"ok": True}, {"ok": True})
             # Injection engaged despite ``arguments is None`` (no silent skip)...
             assert "v_in" in fake.evals
             # ...and the update engaged on the clean success — one shared guard.
@@ -450,5 +502,20 @@ def test_mcp_edge_passes_an_encodable_result() -> None:
         async with app.app_context(Manifest.model_validate({})):
             app.tools.tool(force=True)(emits)
             assert await edge_call("emits", {}) is sentinel
+
+    asyncio.run(run())
+
+
+def test_a_dispatch_runs_under_the_turn_timeout_its_tool_declares() -> None:
+    async def run() -> None:
+        async with app.app_context(Manifest.model_validate({})):
+
+            @app.tools.tool(force=True, meta={TOOL_META_TURN_TIMEOUT_SECONDS: 45})
+            async def bounded_probe() -> float | None:
+                """The seconds of the bound the body runs under."""
+                bound = run_bound()
+                return None if bound is None else bound.seconds
+
+            assert await app.tools.run_tool("bounded_probe", {}) == 45
 
     asyncio.run(run())

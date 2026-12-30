@@ -24,13 +24,13 @@ entry REGARDLESS of whether a channel also delivers it, so a notification sent w
 from __future__ import annotations
 
 import logging
-from functools import partial
 from typing import Any
 
 from tai42_contract.access_control import acting_principal
 from tai42_contract.channels import (
     NOTIFICATION_ADDRESS_MAX_CHARS,
     Channel,
+    ChannelAddress,
     ChannelInputError,
     ChannelNotification,
     ChannelTemplate,
@@ -44,7 +44,6 @@ from tai42_contract.interactions.models import (
     FormPage,
     LocationElement,
     MediaItem,
-    MediaKind,
     Wording,
     check_form_data,
     check_form_pages,
@@ -63,9 +62,10 @@ from tai42_skeleton.channels.send_span import active_trace_id, send_span
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.outbound_order import confirms_delivery_by_receipt
 from tai42_skeleton.conversations.run_identity import conversation_sender_identity
-from tai42_skeleton.conversations.send_media import SendClaim, open_send_claim
+from tai42_skeleton.conversations.send_media import SendClaim, open_send_claim, resolved_address
 from tai42_skeleton.conversations.sends import notification_media, notification_part, recorded_send
 from tai42_skeleton.conversations.settings import conversations_settings
+from tai42_skeleton.interactions.form_schema import option_fields_of
 from tai42_skeleton.interactions.media import substitute_media
 from tai42_skeleton.interactions.moving_dates import message_with_dates_written
 from tai42_skeleton.interactions.settings import interactions_settings
@@ -136,29 +136,54 @@ def _validate_channel_form_extras(
         check_form_wording_fields(schema, data, wording.form.fields)
 
 
-async def _prepare_channel_media(items: list[MediaItem], settings: Any) -> list[MediaItem]:
-    """Rewrite the send's validated media for a channel, mirroring the ask path (``substitute_media``).
+def _held_by_platform(item: MediaItem) -> bool:
+    """Whether ``item`` is media this platform holds: an embedded picture, or a served reference."""
+    return item.url.startswith(("data:image/", MEDIA_ROUTE_PREFIX))
 
-    A ``data:`` image is stored by reference and its url swapped for an ABSOLUTE served
-    reference, and an ALREADY-STORED same-origin route reference (``{MEDIA_ROUTE_PREFIX}{id}``, ANY media kind) is made
-    absolute against ``TAI_PUBLIC_BASE_URL`` — both because a channel vendor fetches media
-    from its OWN servers, so a relative same-origin url is unfetchable off-origin. A
-    ``data:`` image with no public base is a loud ``ChannelInputError`` naming the setting
-    (the door maps it to a 400), never a silent drop. Redis is touched only when a rewrite
-    is actually needed, so a plain https-media send still needs no Redis.
+
+async def prepare_channel_media(channel_obj: Channel, items: list[MediaItem]) -> list[MediaItem]:
+    """The media ``items`` of one send, in order, in the form the reader of ``channel_obj`` fetches them by.
+
+    An embedded picture is stored and named by its served reference. A served reference is handed as it is
+    to a channel that declares ``fetches_media_from_this_deployment``, and made absolute against
+    ``TAI_PUBLIC_BASE_URL`` for any other. Raises :class:`ChannelInputError` where that address is needed and
+    not set, and for a picture the platform does not store. The result is the channel's alone, never kept.
     """
-    has_data_image = any(item.kind is MediaKind.IMAGE and item.url.startswith("data:image/") for item in items)
-    base_url = public_base_url_settings().base_url
-    if has_data_image and base_url is None:
-        raise ChannelInputError(f"a data: image on a channel notification requires {PUBLIC_BASE_URL_SETTING} to be set")
-    has_route_ref = any(item.url.startswith(MEDIA_ROUTE_PREFIX) for item in items)
-    # With no data: image AND no absolutizable route reference (either no route ref, or no
-    # public base url to absolutize it with) nothing touches the store.
-    if has_data_image or (has_route_ref and base_url is not None):
-        store = InteractionStore(settings.key_prefix)
-        async with client_ctx(RedisClient, settings.redis) as r:
-            items = await substitute_media(store, r, items, settings.idle_ttl_seconds, base_url=base_url)
-    return items
+    if not any(_held_by_platform(item) for item in items):
+        return items
+    base_url = None
+    if not getattr(channel_obj, "fetches_media_from_this_deployment", False):
+        base_url = public_base_url_settings().base_url
+        if base_url is None:
+            raise ChannelInputError(
+                f"a media this platform holds on a channel send requires {PUBLIC_BASE_URL_SETTING} to be set"
+            )
+    settings = interactions_settings()
+    store = InteractionStore(settings.key_prefix)
+    prepared: list[MediaItem] = []
+    async with client_ctx(RedisClient, settings.redis) as r:
+        # One item at a time: the list's own caps bound a message's ``media``, not its header with it.
+        for item in items:
+            try:
+                prepared += await substitute_media(store, r, [item], settings.idle_ttl_seconds, base_url=base_url)
+            except ValueError as exc:
+                raise ChannelInputError(str(exc)) from exc
+    return prepared
+
+
+async def prepared_notification(channel_obj: Channel, notification: ChannelNotification) -> ChannelNotification:
+    """``notification`` as ``channel_obj`` is handed it: its ``media`` and ``header`` prepared for the channel."""
+    media = notification.media or []
+    header = [] if notification.header is None else [notification.header]
+    if not media and not header:
+        return notification
+    prepared = await prepare_channel_media(channel_obj, [*media, *header])
+    return notification.model_copy(
+        update={
+            "media": prepared[: len(media)] if media else None,
+            "header": prepared[-1] if header else None,
+        }
+    )
 
 
 async def _record_feed(notification: ChannelNotification, address: Addressee | None) -> None:
@@ -214,14 +239,22 @@ async def _trace_early_receipts(channel_obj: Channel, channel: str, outbound_ids
 
 
 async def _send_with_telemetry(
-    channel_obj: Channel, channel: str, notification: ChannelNotification, recipient: str | None, claim: SendClaim
+    channel_obj: Channel,
+    channel: str,
+    notification: ChannelNotification,
+    *,
+    kept: ChannelNotification,
+    address: ChannelAddress,
+    route_name: str | None,
+    claim: SendClaim,
 ) -> list[str]:
     """Send on the channel as a recorded send, inside the send-outcome monitoring span, and return its ids.
 
     The send is a ``notify`` send record of the conversation its participant is in (written
     before the send, completed from its outcome); a send outside any conversation goes out
-    unrecorded. The pre-send address is the channel's ``resolve_address``, which refuses an
-    unresolvable target before the send and its send record, after the feed write. ``claim`` is
+    unrecorded. The record keeps ``kept``, the notification with its media in the platform's own
+    form, never the form ``notification`` hands the channel. ``address`` is the pre-send address and
+    ``route_name`` the route the send is made on, ``None`` for none. ``claim`` is
     the send's claim on the media it names, which the recorder settles once the record is written.
 
     Tier 1: one structured ``send:<channel>`` span around the single send seam (a no-op outside
@@ -233,12 +266,11 @@ async def _send_with_telemetry(
     interactions-Redis outage here must not raise a FALSE send failure (risking a double-send).
     An empty id list means accepted with no correlatable per-message id.
     """
-    address = channel_obj.resolve_address(recipient, notification.sender_identity)
     span_id: str | None = None
 
     async def send() -> SendOutcome:
         nonlocal span_id
-        with send_span(channel, recipient=recipient) as span:
+        with send_span(channel, recipient=notification.recipient) as span:
             sent = await channel_obj.notify(notification)
             if span is not None:
                 span_id = span.id
@@ -250,11 +282,12 @@ async def _send_with_telemetry(
         channel=channel,
         channel_obj=channel_obj,
         address=address,
-        parts=[notification_part(notification)],
+        parts=[notification_part(kept)],
         sent_by="notify",
         send=send,
         bound=conversations_settings().delivery_send_timeout_seconds,
         claim=claim,
+        route_name=route_name,
     )
     if outcome is None:
         raise RuntimeError(f"channel {channel!r} notify returned no outcome")
@@ -305,10 +338,11 @@ async def notify_user(
     The rich fields (``media``, ``template``, ``options``, ``location``, ``sections``,
     ``header``, ``footer``, ``schema``, ``data``, ``pages``, ``wording``) are recorded on the
     in-app feed record with ``media`` as the caller gave it; on a named channel the channel is
-    handed the notification with its media rewritten to absolute served references, which
-    expire while the record stays. On the sink path they are stored as given (rendering them is
-    the host inbox's own surface). ``form_tag`` is not written to the feed record — the feed has
-    no submission door, so a tag there would correlate nothing.
+    handed the notification with its ``media`` and ``header`` prepared for its reader
+    (:func:`prepare_channel_media`), in references which expire while the record stays. On the
+    sink path they are stored as given (rendering them is the host inbox's own surface).
+    ``form_tag`` is not written to the feed record — the feed has no submission door, so a tag there
+    would correlate nothing.
 
     A ``media`` or ``header`` naming a media of this platform by its served reference is taken before
     the feed record: a pending upload of the acting principal becomes the send record's, so the channel
@@ -325,8 +359,8 @@ async def notify_user(
     The channel's OPTIONAL ``validate_template`` and ``validate_form_schema`` hooks then refuse a
     template or a form the channel could never render (a ``ValueError`` → 400), and a form's
     ``data``, ``pages`` and ``wording.form.fields`` are cross-checked against its ``schema`` by
-    the ONE validator the ask door runs. Every check runs BEFORE the feed record, so a refused
-    send leaves no phantom feed entry.
+    the ONE validator the ask door runs. Every check, the channel's resolving of the address among
+    them, runs BEFORE the feed record, so a refused send leaves no phantom feed entry.
 
     A ``schema`` is CHANNEL-ONLY: a sink notification has no delivery vehicle and no submission
     door, so a schema with ``channel=None`` is refused loudly (a ``ValueError`` → 400) before
@@ -337,9 +371,9 @@ async def notify_user(
 
     ``notification.sender_identity`` reaches the channel as set. Unset, a channel notification to
     the participant of the conversation the running work answers goes from that conversation's
-    identity, exactly as its reply and an ask to that participant do, and any other from the
-    channel's own configured identity. The operation door refuses a caller's value, and the
-    resolved identity is not part of the in-app feed record.
+    identity, on that conversation's route, exactly as its reply and an ask to that participant do,
+    and any other from the channel's own configured identity. The operation door refuses a caller's
+    value, and the resolved identity is not part of the in-app feed record.
 
     Raises ``ValueError`` for an unknown channel name, a blank or over-long ``audience``, a
     ``schema`` with ``channel=None`` or one the channel cannot render, a template the channel's
@@ -348,9 +382,9 @@ async def notify_user(
     it to a 403); ``BadRequestError`` (400) for a media that is unknown, expired or another's pending
     upload, or a pending upload on a send no record is written for; ``NotImplementedError`` when a
     channel cannot notify or does not advertise a field's capability; ``ChannelDeliveryError`` when
-    a channel send fails; ``ChannelInputError`` when a channel permanently refuses the input's shape
-    or a ``data:`` image is given for a channel send with no ``TAI_PUBLIC_BASE_URL`` to mint its
-    absolute url.
+    a channel send fails or the connection of the send's route is refused; ``ChannelInputError`` when a
+    channel permanently refuses the input's shape or a media this platform holds cannot be handed to it
+    (:func:`prepare_channel_media`).
     Every failure propagates loudly — nothing is swallowed.
     """
     notification = message_with_dates_written(notification)
@@ -400,36 +434,41 @@ async def notify_user(
         message=notification.message,
         template=notification.template,
         schema=notification.schema,
+        option_fields=option_fields_of(notification.data),
         time_zone=notification.time_zone,
     )
     if notification.schema is not None:
         _validate_channel_form_extras(notification.schema, notification.data, notification.pages, notification.wording)
     # The one write clamp reads the addressee's principal row, so it runs once every
     # argument and capability check passed, and before any store write or send.
-    address = await clamp_write_audience(audience)
-    # The channel is handed the media rewritten for an off-origin fetch; the rewrite's
-    # refusals also precede the feed write.
+    addressee = await clamp_write_audience(audience)
+    route_name: str | None = None
     channel_notification = notification
-    if notification.media is not None:
-        channel_media = await _prepare_channel_media(notification.media, interactions_settings())
-        channel_notification = notification.model_copy(update={"media": channel_media})
     if notification.sender_identity is None:
-        identity = await conversation_sender_identity(channel, notification.recipient)
-        channel_notification = channel_notification.model_copy(update={"sender_identity": identity})
+        sender = await conversation_sender_identity(channel, notification.recipient)
+        if sender is not None:
+            route_name = sender.route_name
+            channel_notification = notification.model_copy(update={"sender_identity": sender.sender_identity})
+    address = await channel_obj.resolve_address(notification.recipient, channel_notification.sender_identity)
+    channel_notification = await prepared_notification(channel_obj, channel_notification)
     # The notification lands in the in-app feed even on the channel path, matching ``ask``
     # (which always persists), on the feed its address gives as the sink path's does. The
     # record carries the rich fields the channel receives, with ``media`` as the caller gave
     # it, as the sink path stores it: a served reference minted for the channel expires
     # while the record stays.
     claim = await open_send_claim(
-        notification_media(notification),
-        channel=channel,
-        resolve_address=partial(
-            channel_obj.resolve_address, notification.recipient, channel_notification.sender_identity
-        ),
+        notification_media(notification), channel=channel, resolve_address=resolved_address(address)
     )
     try:
-        await _record_feed(notification, address)
-        return await _send_with_telemetry(channel_obj, channel, channel_notification, notification.recipient, claim)
+        await _record_feed(notification, addressee)
+        return await _send_with_telemetry(
+            channel_obj,
+            channel,
+            channel_notification,
+            kept=notification,
+            address=address,
+            route_name=route_name,
+            claim=claim,
+        )
     finally:
         await claim.release()

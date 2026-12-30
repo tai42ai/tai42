@@ -7,25 +7,31 @@ profile replace would produce.
 
 from __future__ import annotations
 
+import logging
 import os
 from contextlib import contextmanager, nullcontext
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Final
 
-from pyaml_env import parse_config
-from tai42_kit.settings import env_file_reads_suspended
-from tai42_kit.utils.data import dump_manifest
+import yaml
+from ruamel.yaml.error import YAMLError
+from tai42_kit.settings import env_file_reads_suspended, judged_settings_env
 
 from tai42_skeleton.app.applied_env import applied_env_keys
 from tai42_skeleton.config.boundary import EnvKeyClasses
 from tai42_skeleton.config.deployment_env import DeploymentOwnership, deployment_env_value
 from tai42_skeleton.config.file_manager import FileConfigManager
-from tai42_skeleton.config.secret_seal import seal_resolved_secrets
+from tai42_skeleton.config.marker_resolution import resolved_document
+from tai42_skeleton.config.secret_seal import MarkedDocument, seal_resolved_secrets
 from tai42_skeleton.config.service.base import _ConfigServiceBase
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
 
-    from ruamel.yaml.comments import CommentedMap
+logger = logging.getLogger(__name__)
+
+#: What reading or resolving a document raises for the text it holds: its two YAML readers' errors and
+#: those of a value that does not convert. An ``OSError`` of the store is none of them and is raised.
+_DOCUMENT_FAULTS: Final = (YAMLError, yaml.YAMLError, TypeError, ValueError, LookupError, AttributeError)
 
 
 class _ResolutionMixin(_ConfigServiceBase):
@@ -37,26 +43,26 @@ class _ResolutionMixin(_ConfigServiceBase):
     def _resolve(self, document: Mapping[str, Any]) -> dict[str, Any]:
         """The RESOLVED projection of a PRESERVED document — ``!ENV`` markers materialized against the env.
 
-        Materialized against the current process env, structure otherwise intact. The
-        one resolution the pipeline uses for both validation and the secret seal.
+        The env is the one judged in the block it is called in (:func:`_environ`), structure otherwise
+        intact. The one resolution the pipeline uses for both validation and the secret seal. A value
+        its YAML tag does not take is an ``InvalidManifestError``, which never holds the value.
         """
-        return cast("dict[str, Any]", parse_config(data=dump_manifest(cast("CommentedMap", document))) or {})
+        return resolved_document(document, "the manifest")
 
-    def _seal_secrets(self, document: dict[str, Any], current_preserved: Mapping[str, Any]) -> None:
-        """Seal *document* against the current manifest before it persists.
+    def _seal_secrets(
+        self, document: dict[str, Any], current_preserved: Mapping[str, Any], env: Mapping[str, str]
+    ) -> None:
+        """Seal *document* in place against the current manifest before it persists.
 
         *current_preserved* is the CURRENT manifest in its preserved view (``!ENV``
         markers) — the pre-mutation document for :meth:`ConfigService.apply_change`, the
-        persisted manifest for :meth:`ConfigService.apply_replace`. It is resolved once to
-        know each marker's resolved value, then
-        :func:`~tai42_skeleton.config.secret_seal.seal_resolved_secrets` retags any leaf of
-        *document* that still equals a resolved secret back to its marker (a resolved
-        round-trip preserves the operator's markers) and raises a
-        :class:`~tai42_skeleton.config.secret_seal.ResolvedSecretError` on a stranded
-        resolved secret with no marker origin. A pure in-place mutation whose leaves
-        already carry markers is a no-op. *document* is mutated in place.
+        persisted manifest for :meth:`ConfigService.apply_replace`; what is put back and what is
+        refused: :func:`~tai42_skeleton.config.secret_seal.seal_resolved_secrets`. ``env`` is the env
+        every worker converges to, so a worker behind on a changed secret knows its new value.
         """
-        seal_resolved_secrets(document, cast("dict[str, Any]", current_preserved), self._resolve(current_preserved))
+        with _environ(env, stored_env_file=self._stored_env_file()):
+            expanded = self._resolve(current_preserved)
+        seal_resolved_secrets(document, MarkedDocument(current_preserved, expanded), env)
 
     def _read_preserved_manifest(self) -> dict[str, Any]:
         """The persisted manifest in its PRESERVED view, or an empty document when none exists yet.
@@ -67,6 +73,21 @@ class _ResolutionMixin(_ConfigServiceBase):
             return self._config_manager.read_manifest_preserved()
         except FileNotFoundError:
             return {}
+
+    def _read_replaced_manifest(self, env: Mapping[str, str]) -> dict[str, Any]:
+        """The persisted manifest, in its PRESERVED view, that a whole-document replace is judged against.
+
+        One that does not parse, or whose markers do not resolve against ``env``, stands as an empty
+        document and its fault is logged, since the fault is not the posted document's.
+        """
+        try:
+            document = self._read_preserved_manifest()
+            with _environ(env, stored_env_file=self._stored_env_file()):
+                self._resolve(document)
+        except _DOCUMENT_FAULTS:
+            logger.warning("the stored manifest does not read; this replace takes it for an empty one", exc_info=True)
+            return {}
+        return document
 
     def _converged_env(self, stored: Mapping[str, str], ownership: DeploymentOwnership) -> dict[str, str]:
         """The env a reload from the ``stored`` env under ``ownership`` leaves this process with.
@@ -150,22 +171,16 @@ def _without_stored_keys(env: Mapping[str, str], keys: set[str]) -> dict[str, st
 
 
 @contextmanager
-def _environ(env: dict[str, str], *, stored_env_file: str | None) -> Iterator[None]:
-    """Model ``env`` as the whole env for the duration of the block, restoring ``os.environ`` afterwards.
+def _environ(env: Mapping[str, str], *, stored_env_file: str | None) -> Iterator[None]:
+    """Judge ``env`` as the whole env for the duration of the block; the process's own env is untouched.
 
-    ``os.environ`` is replaced with ``env``, so a manifest's ``!ENV`` markers and every settings
-    class resolve from the proposed post-change env without mutating the real process env.
+    A manifest's ``!ENV`` markers (:meth:`_ResolutionMixin._resolve`) and every settings class built
+    in the block read ``env``, while a tool running beside it reads the process's settings.
     ``env`` carries the post-change stored env, so no settings construction reads
     ``stored_env_file`` (the stored env file, when the stored env is kept in one) inside the
     block: its contents are the pre-change stored env. Every other env file a settings class
     declares is still read, as the processes keep reading it after the change.
     """
-    saved = dict(os.environ)
-    os.environ.clear()
-    os.environ.update(env)
-    try:
-        with nullcontext() if stored_env_file is None else env_file_reads_suspended(stored_env_file):
-            yield
-    finally:
-        os.environ.clear()
-        os.environ.update(saved)
+    suspended = nullcontext() if stored_env_file is None else env_file_reads_suspended(stored_env_file)
+    with judged_settings_env(env), suspended:
+        yield

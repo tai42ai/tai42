@@ -1,8 +1,8 @@
 /**
  * Test harness: render the web channel's route panels in the provider stack the Studio
  * supplies — the SDK's `ApiProvider` fed a stub client and the theme, plus (for the
- * composite web route panel) a signed-in `AuthProvider` and the `CapabilityProvider` over
- * the stub's projection. The stub's authed
+ * panels, which ask what the caller may write) a signed-in `AuthProvider` and the
+ * `CapabilityProvider` over the stub's projection. The stub's authed
  * `request` routes each gate and words door (by path and method under the mount base) to
  * a per-door spy with the door's own arguments, and parses the spy's answer with the
  * caller's schema, as the host does.
@@ -139,11 +139,12 @@ export function makeCode(overrides: Record<string, unknown> = {}) {
 /** The caller's capability projection, as `GET /api/auth/me` answers it. */
 export type Projection = Awaited<ReturnType<ApiClient['getMe']>>;
 
-/** A projection reaching exactly the given route paths (a scoped session). */
-export function scopedProjection(paths: readonly string[]): Projection {
+/** A projection reaching exactly the given route templates, each by the given methods (a
+ *  scoped session). */
+export function scopedProjection(routes: Readonly<Record<string, readonly string[]>>): Projection {
   return {
     admin: false,
-    routes: paths.map((path) => ({ path, methods: ['GET', 'PUT', 'POST', 'DELETE'] })),
+    routes: Object.entries(routes).map(([path, methods]) => ({ path, methods })),
     route_patterns: [],
   } as unknown as Projection;
 }
@@ -228,30 +229,37 @@ export function renderWithClient(
   );
 }
 
-/** Render the panel for the default web route under a captured mount base. */
-export function renderPanel(
-  doors: GateDoors,
-  { base = MOUNT_BASE, baseUrl = '' }: { base?: string | null; baseUrl?: string } = {},
+interface PanelOptions {
+  readonly base?: string | null;
+  readonly projection?: Projection;
+}
+
+/** Render `panel` over the doors' spies under a captured mount base. */
+function renderRoutePanel(
+  panel: ReactElement,
+  doors: GateDoors & WordsDoors,
+  { base = MOUNT_BASE, projection }: PanelOptions,
 ) {
   setMountBase(base);
   const request = doorRequest(doors, base ?? MOUNT_BASE);
-  const result = renderWithClient(
-    <EntryGatePanel pluginId="tai42_channel_web" route={webRoute()} />,
-    stubClient(request, baseUrl),
-  );
+  const result = renderWithClient(panel, stubClient(request, '', projection), { projected: true });
   return { ...result, request };
 }
 
-/** Render the words panel for the default web route under a captured mount base. */
-export function renderWordsPanel(
-  doors: WordsDoors,
-  { base = MOUNT_BASE }: { base?: string | null } = {},
-) {
-  setMountBase(base);
-  const request = doorRequest(doors, base ?? MOUNT_BASE);
-  const result = renderWithClient(
-    <WordsPanel pluginId="tai42_channel_web" route={webRoute()} />,
-    stubClient(request),
+/** Render the gate panel for the default web route. */
+export function renderPanel(doors: GateDoors, options: PanelOptions = {}) {
+  return renderRoutePanel(
+    <EntryGatePanel pluginId="tai42_channel_web" route={webRoute()} />,
+    doors,
+    options,
   );
-  return { ...result, request };
+}
+
+/** Render the words panel for the default web route. */
+export function renderWordsPanel(doors: WordsDoors, options: PanelOptions = {}) {
+  return renderRoutePanel(
+    <WordsPanel pluginId="tai42_channel_web" route={webRoute()} />,
+    doors,
+    options,
+  );
 }

@@ -12,8 +12,9 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.states import StateSubject
-from tai42_contract.states.errors import StateNotFoundError, SubjectRefusedError
+from tai42_contract.states.errors import SubjectRefusedError
 
 from tai42_skeleton.app.facets.states import StatesFacet
 from tai42_skeleton.states.service import state_context
@@ -53,7 +54,7 @@ async def test_a_refusal_is_handed_through_with_its_text(probe_state_facet: Stat
 async def test_a_form_completed_from_the_declaration_on_an_undeclared_state_is_not_found(
     probe_state_facet: StatesFacet, ref: Any
 ) -> None:
-    with state_context(HOOK_CONTEXT), pytest.raises(StateNotFoundError, match="no state declared as 'ghost'"):
+    with state_context(HOOK_CONTEXT), pytest.raises(RecordOutOfReachError, match="is not yours or does not exist"):
         await probe_state_facet.resolve_subject("ghost", ref)
 
 
@@ -73,7 +74,7 @@ async def test_a_mapping_on_an_undeclared_state_resolves_and_its_record_door_ref
     with state_context(HOOK_CONTEXT):
         resolved = await probe_state_facet.resolve_subject("ghost", ref)
         assert resolved == expected
-        with pytest.raises(StateNotFoundError, match="no state declared as 'ghost'"):
+        with pytest.raises(RecordOutOfReachError, match="is not yours or does not exist"):
             await probe_state_facet.read("ghost", resolved)
 
 
@@ -117,5 +118,5 @@ async def test_a_key_string_or_an_omitted_subject_reads_the_declaration_once(
     with state_context(HOOK_CONTEXT):
         await probe_state_facet.resolve_subject("probe-state", ref)
     assert [sql for sql, _ in states_pg.executed] == [
-        "SELECT version, subject_kinds, default_subject_kind FROM state_declarations WHERE name = %s"
+        "SELECT version, subject_kinds, default_subject_kind, ownership FROM state_declarations WHERE name = %s"
     ]

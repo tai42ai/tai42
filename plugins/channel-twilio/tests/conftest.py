@@ -13,26 +13,57 @@ import hmac
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any
-from urllib.parse import urlencode
+from typing import TYPE_CHECKING, Any
+from urllib.parse import unquote, urlencode
 
 import httpx
 import pytest
+from pydantic import SecretStr
 from starlette.requests import Request
 from starlette.responses import Response
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDelivery
+from tai42_contract.connectors import (
+    ConnectionCredential,
+    ConnectionFacts,
+    ConnectionRefusal,
+    ConnectionSteps,
+    ResolvedConnection,
+)
 from tai42_kit.clients.impl.http import HttpxClient
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.clients.testing import ClientsByClass
 from tai42_kit.conversations.testing import CorrelationStoreRedis, StubChannels, StubConversations
+from tai42_kit.plugins.testing import RecordingLifecycle
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.settings.testing import settings_env_cleared
+
+if TYPE_CHECKING:
+    from tai42_channel_twilio.channel import TwilioChannel
+
+#: The deployment's public address and the channel's mount under it.
+PUBLIC_BASE_URL = "https://public.example"
+MOUNT_BASE = "/api/channels/twilio"
+
+#: The default connection: its id, number and credential.
+DEFAULT_CONNECTION_ID = "00000000-0000-4000-8000-000000000001"
+DEFAULT_NUMBER = "+15550000001"
+DEFAULT_ACCOUNT_SID = "ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+DEFAULT_AUTH_TOKEN = "testtoken"
+
+_CONNECTED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 class _StubHttp:
     def __init__(self) -> None:
         self.routes: list[SimpleNamespace] = []
+        self.public_base: str | None = PUBLIC_BASE_URL
+
+    def mount_base(self) -> str:
+        return MOUNT_BASE
+
+    def public_base_url(self) -> str | None:
+        return self.public_base
 
     def custom_route(
         self,
@@ -88,6 +119,7 @@ class _StubMedia:
         filename: str | None,
         declared_size: int | None,
         origin: Any,
+        own: Any = None,
     ) -> Any:
         self.ingest_calls.append(
             {
@@ -97,6 +129,7 @@ class _StubMedia:
                 "filename": filename,
                 "declared_size": declared_size,
                 "origin": origin,
+                "own": own,
             }
         )
         if not self.ingest_results:
@@ -107,13 +140,143 @@ class _StubMedia:
         return item
 
 
+class _StubConversations(StubConversations):
+    """The kit's ``conversations`` stand-in with the Twilio door's accept options and the delivery hold.
+
+    Every ``await_delivery`` lands as ``("await_delivery", provider_message_id)`` on ``events``,
+    which the ``fake_httpx`` fixture shares, so a test asserts the hold sits between two sends.
+    ``await_delivery_error`` is raised in place of a delivery.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(accept_options=_ACCEPT_OPTIONS)
+        self.await_delivery_calls: list[tuple[str, str]] = []
+        self.events: list[tuple[str, str]] = []
+        self.await_delivery_error: Exception | None = None
+
+    async def await_delivery(self, channel: str, provider_message_id: str) -> None:
+        self.await_delivery_calls.append((channel, provider_message_id))
+        self.events.append(("await_delivery", provider_message_id))
+        if self.await_delivery_error is not None:
+            raise self.await_delivery_error
+
+
+class StubConnectors:
+    """The ``connectors`` facet over the connections a test makes, the default connection standing from the start.
+
+    ``connect`` makes a connection that is served, ``refuse`` has the resolver refuse one with a
+    text, and ``remove`` takes one away. Each resolver read is recorded in ``reads`` as ``(member,
+    key)`` and each error write in ``errors`` as ``(connection_id, text)``; ``write_failure`` is
+    raised by the write when it is set.
+    """
+
+    def __init__(self) -> None:
+        self.connections: dict[str, ResolvedConnection] = {}
+        self.refusals: dict[str, str] = {}
+        self.reads: list[tuple[str, str]] = []
+        self.errors: list[tuple[str, str]] = []
+        self.write_failure: Exception | None = None
+        self.steps: dict[str, ConnectionSteps] = {}
+        self.connect(DEFAULT_CONNECTION_ID, DEFAULT_NUMBER)
+
+    def connect(
+        self,
+        connection_id: str,
+        number: str,
+        *,
+        account_sid: str = DEFAULT_ACCOUNT_SID,
+        auth_token: str = DEFAULT_AUTH_TOKEN,
+        settings: dict[str, Any] | None = None,
+    ) -> ResolvedConnection:
+        connection = ResolvedConnection(
+            id=connection_id,
+            connector_id="twilio",
+            connector_display_name="Twilio",
+            way="paste",
+            kind="form",
+            owner="alice",
+            shared=False,
+            account_identity=number,
+            details={"account_sid": account_sid},
+            settings=settings or {},
+            enabled_sub_services=[],
+            single=None,
+            created_at=_CONNECTED_AT,
+            credential_written_at=_CONNECTED_AT,
+            credential=ConnectionCredential(
+                fields={
+                    "account_sid": SecretStr(account_sid),
+                    "auth_token": SecretStr(auth_token),
+                    "from_number": SecretStr(number),
+                }
+            ),
+        )
+        self.connections[connection_id] = connection
+        return connection
+
+    def refuse(self, connection_id: str, text: str) -> None:
+        self.refusals[connection_id] = text
+
+    def remove(self, connection_id: str) -> None:
+        del self.connections[connection_id]
+
+    def register_connection_steps(self, connector_id: str, steps: ConnectionSteps) -> None:
+        self.steps[connector_id] = steps
+
+    async def resolve_by_account(
+        self, connector_id: str, account_identity: str
+    ) -> ResolvedConnection | ConnectionRefusal | None:
+        self.reads.append(("resolve_by_account", account_identity))
+        for connection in self.connections.values():
+            if (connection.connector_id, connection.account_identity) == (connector_id, account_identity):
+                return self._answer(connection)
+        return None
+
+    async def resolve_by_id(self, connection_id: str) -> ResolvedConnection | ConnectionRefusal | None:
+        self.reads.append(("resolve_by_id", connection_id))
+        connection = self.connections.get(connection_id)
+        return None if connection is None else self._answer(connection)
+
+    async def list_connections(self, connector_id: str) -> list[ConnectionFacts]:
+        return [self._facts(c) for c in self.connections.values() if c.connector_id == connector_id]
+
+    async def write_error(self, connection_id: str, text: str) -> None:
+        self.errors.append((connection_id, text))
+        if self.write_failure is not None:
+            raise self.write_failure
+
+    def _answer(self, connection: ResolvedConnection) -> ResolvedConnection | ConnectionRefusal:
+        text = self.refusals.get(connection.id)
+        return connection if text is None else ConnectionRefusal(text)
+
+    def _facts(self, connection: ResolvedConnection) -> ConnectionFacts:
+        refusal = self.refusals.get(connection.id)
+        return ConnectionFacts(
+            owner=connection.owner,
+            connection_id=connection.id,
+            connector_id=connection.connector_id,
+            connector_display_name=connection.connector_display_name,
+            way=connection.way,
+            kind=connection.kind,
+            account_identity=connection.account_identity,
+            details=connection.details,
+            state="connected" if refusal is None else "error",
+            state_text=refusal,
+            single=None,
+            created_at=connection.created_at,
+            credential_written_at=connection.credential_written_at,
+        )
+
+
 class _StubApp:
     def __init__(self) -> None:
         self.channels = StubChannels()
         self.clients = ClientsByClass()
         self.http = _StubHttp()
-        self.conversations = StubConversations(accept_options=_ACCEPT_OPTIONS)
+        self.conversations = _StubConversations()
         self.media = _StubMedia()
+        self.connectors = StubConnectors()
+        self.lifecycle = RecordingLifecycle()
 
 
 _stub_app = _StubApp()
@@ -121,7 +284,7 @@ tai42_app.bind(_stub_app)
 
 
 class FakeHttpx:
-    """Records every ``post`` call and replays queued responses (or raises queued exceptions)."""
+    """Records every ``post`` and ``get`` call and replays queued responses (or raises queued exceptions)."""
 
     def __init__(self, events: list[tuple[str, str]] | None = None) -> None:
         self.calls: list[dict[str, Any]] = []
@@ -138,8 +301,16 @@ class FakeHttpx:
     ) -> httpx.Response:
         self.events.append(("http_post", url))
         self.calls.append({"url": url, "data": data, "json": json, "auth": auth})
+        return self._next("post")
+
+    async def get(self, url: str, *, auth: tuple[str, str] | None = None) -> httpx.Response:
+        self.events.append(("http_get", url))
+        self.calls.append({"url": url, "auth": auth})
+        return self._next("get")
+
+    def _next(self, method: str) -> httpx.Response:
         if not self.responses:
-            raise AssertionError("FakeHttpx: no queued response for post")
+            raise AssertionError(f"FakeHttpx: no queued response for {method}")
         item = self.responses.pop(0)
         if isinstance(item, Exception):
             raise item
@@ -172,15 +343,15 @@ def stub_app() -> Iterator[_StubApp]:
     yield _stub_app
     _stub_app.clients.by_class.clear()
     _stub_app.clients.openings.clear()
-    _stub_app.conversations = StubConversations(accept_options=_ACCEPT_OPTIONS)
+    _stub_app.conversations = _StubConversations()
     _stub_app.media = _StubMedia()
+    _stub_app.connectors = StubConnectors()
+    _stub_app.http.public_base = PUBLIC_BASE_URL
     channels.reset()
 
 
 _ENV_VARS = (
-    "CHANNEL_TWILIO_ACCOUNT_SID",
-    "CHANNEL_TWILIO_AUTH_TOKEN",
-    "CHANNEL_TWILIO_FROM",
+    "CHANNEL_TWILIO_DEFAULT_CONNECTION",
     "CHANNEL_TWILIO_ALLOWED_RECIPIENTS",
     "CHANNEL_TWILIO_DEFAULT_RECIPIENT",
     "CHANNEL_TWILIO_API_BASE_URL",
@@ -192,9 +363,7 @@ _ENV_VARS = (
 
 @pytest.fixture
 def twilio_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setenv("CHANNEL_TWILIO_ACCOUNT_SID", "ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
-    monkeypatch.setenv("CHANNEL_TWILIO_AUTH_TOKEN", "testtoken")
-    monkeypatch.setenv("CHANNEL_TWILIO_FROM", "+15550000001")
+    monkeypatch.setenv("CHANNEL_TWILIO_DEFAULT_CONNECTION", DEFAULT_CONNECTION_ID)
     # The default recipient is deliberately NOT on the allowlist: the allowlist
     # gates only caller-requested recipients, never the operator's default.
     monkeypatch.setenv("CHANNEL_TWILIO_DEFAULT_RECIPIENT", "+15550000002")
@@ -217,6 +386,7 @@ def no_twilio_env() -> Iterator[None]:
 @pytest.fixture
 def fake_httpx(stub_app: _StubApp) -> FakeHttpx:
     fake = FakeHttpx()
+    stub_app.conversations.events = fake.events
     stub_app.clients.by_class[HttpxClient] = fake
     return fake
 
@@ -228,6 +398,11 @@ def fake_redis(stub_app: _StubApp, fake_httpx: FakeHttpx) -> FakeRedis:
     fake = FakeRedis(events=fake_httpx.events)
     stub_app.clients.by_class[RedisClient] = fake
     return fake
+
+
+@pytest.fixture
+def connectors(stub_app: _StubApp) -> StubConnectors:
+    return stub_app.connectors
 
 
 @pytest.fixture
@@ -266,6 +441,13 @@ def make_delivery(**overrides: Any) -> ChannelDelivery:
     return ChannelDelivery(**fields)
 
 
+def make_channel() -> TwilioChannel:
+    """The channel as it registers, its routes under ``MOUNT_BASE``."""
+    from tai42_channel_twilio.channel import TwilioChannel
+
+    return TwilioChannel(mount_base=MOUNT_BASE)
+
+
 def compute_signature(token: str, url: str, pairs: list[tuple[str, str]]) -> str:
     """Twilio's documented signature: base64(HMAC-SHA1(token, url + sorted name+value pairs))."""
     payload = url + "".join(name + value for name, value in sorted(pairs))
@@ -285,6 +467,7 @@ def build_request(
 ) -> Request:
     """A Starlette ``Request`` over a minimal ASGI scope with a streamed body.
 
+    ``path`` is the path as sent: the scope holds it decoded, and as it is in ``raw_path``.
     ``chunks`` overrides the single-message body stream (for the bounded-read
     test, which needs the body delivered in pieces).
     """
@@ -292,7 +475,7 @@ def build_request(
         "type": "http",
         "http_version": "1.1",
         "method": "POST",
-        "path": path,
+        "path": unquote(path),
         "raw_path": path.encode("ascii"),
         "query_string": query,
         "scheme": scheme,

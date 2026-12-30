@@ -14,12 +14,8 @@ import time
 import pytest
 
 from tai42_skeleton.conversations import record_write as record_write_module
-from tai42_skeleton.conversations.models import (
-    ConversationRecord,
-    DeliveryStatus,
-    PersonThreadClosedError,
-    SentMessage,
-)
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, PersonThreadClosedError
+from tai42_skeleton.conversations.send_models import SentMessage
 from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
 
 from .conftest import LuaEnv, _channel_route, keys_naming, past_deadline, standing_person

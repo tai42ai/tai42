@@ -7,9 +7,9 @@ loudly on one that does not:
 * telegram carries a ``web_app`` button opening the callback door's schema-rendered form
   page; the page's POST resolves the ask (and a mismatched object is a 400 that leaves the
   ask answerable) — the callback form-page leg and the telegram web_app button in one flow;
-* slack posts a Block Kit message whose button drives the interactivity door to open a
-  modal (``views.open`` captured on the stub), and a ``view_submission`` forwards the coerced
-  typed dict;
+* slack posts a Block Kit message whose button opens a modal, whose Submit is answered with its
+  outcome: the review page, the fields again with the refused one's line under it, or, once the
+  coerced typed dict is forwarded, the closed modal;
 * twilio advertises no form delivery, so the ask is refused with a loud ``ValueError`` naming
   the channel BEFORE any state is written — nothing pending, nothing sent.
 
@@ -23,8 +23,8 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable
+from typing import Any
 
-import httpx
 import pytest
 import redis as redis_lib
 from fastmcp.client.client import CallToolResult
@@ -37,7 +37,8 @@ from tai42_e2e.probe_records import first_record
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.stack import TaiStack
 
-from ._support import post_callback, post_inbound, tool_content_text
+from ._slack_support import SLACK_NEEDS, SlackModal, asked_id, open_button
+from ._support import opened_page, post_callback, tool_content_text
 
 pytestmark = [
     pytest.mark.backendless,
@@ -51,7 +52,7 @@ pytestmark = [
 # the email keyboard/control each channel has for it, ``code`` the numeric keyboard — all required
 # (a wrong-typed field is the 400 negative). ``inputMode`` only picks the control: the value is
 # always the typed string (``code`` keeps ``"007"``, never coerced to a number).
-_FORM_SCHEMA = {
+_FORM_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "label": {"type": "string"},
@@ -61,34 +62,6 @@ _FORM_SCHEMA = {
     },
     "required": ["label", "amount", "contact", "code"],
 }
-
-# The slack form mapping's fixed ids (mirrored from the plugin's Block Kit contract).
-_SLACK_FORM_OPEN_ACTION = "tai42_form_open"
-_SLACK_FORM_SUBMIT_CALLBACK = "tai42_form_submit"
-_SLACK_FIELD_ACTION = "tai42_form_field"
-
-
-async def _get(url: str) -> httpx.Response:
-    """GET a full callback URL (the form page door). Returns the raw httpx response."""
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        return await client.get(url)
-
-
-def _form_open_value(blocks: list[dict] | None) -> str:
-    """The interaction id carried on the slack form-open button's ``value``."""
-    return _form_open_button(blocks)["value"]
-
-
-def _form_open_button(blocks: list[dict] | None) -> dict:
-    """The slack form-open button element (its ``value`` is the interaction id, its ``text`` the label)."""
-    for block in blocks or []:
-        for element in block.get("elements", []):
-            if element.get("action_id") == _SLACK_FORM_OPEN_ACTION:
-                value = element.get("value")
-                assert isinstance(value, str), f"form-open button carried a non-string value: {element!r}"
-                assert value, f"form-open button carried an empty value: {element!r}"
-                return element
-    raise AssertionError(f"no {_SLACK_FORM_OPEN_ACTION!r} button in the slack message blocks: {blocks!r}")
 
 
 # A schema carrying the new form controls, to prove each channel's documented DEGRADE of a
@@ -137,7 +110,7 @@ async def test_form_over_telegram_web_app_button_and_the_callback_form_page(
         assert callback_url.startswith(stack.origin(stack.port_b))
 
         # GET renders the schema as a form page (a GET never mutates state).
-        page = await _get(callback_url)
+        page = await opened_page(callback_url)
         assert page.status_code == 200, page.text
         assert "text/html" in page.headers["content-type"]
         assert 'id="askform"' in page.text
@@ -370,7 +343,7 @@ async def test_form_over_telegram_callback_page_draws_the_caller_chrome_and_sent
     try:
         record = await wait_one_send(fake_telegram, question)
         callback_url = record["reply_markup"]["inline_keyboard"][0][0]["web_app"]["url"]
-        page = await _get(callback_url)
+        page = await opened_page(callback_url)
         assert page.status_code == 200, page.text
         # The caller's form title heads the page (<title> and <h1>), HTML-escaped.
         assert "Tom &amp; Jerry &lt;sign&gt;" in page.text
@@ -396,84 +369,50 @@ async def test_form_over_telegram_callback_page_draws_the_caller_chrome_and_sent
         await cancel_and_wait(ask_task)
 
 
-@pytest.mark.needs(
-    "kind:channels:slack",
-    "topology:replicas",
-    "helper:channel-fake:slack",
-    "setting:CHANNEL_SLACK_SIGNING_SECRET",
-    "setting:TAI_PUBLIC_BASE_URL",
-)
+def _ask_task(stack: TaiStack, question: str, **arguments: Any) -> asyncio.Task[object]:
+    """Ask ``question`` as a slack form on replica A; the task resolves with the answer."""
+    form = {"question": question, "channel": "slack", "answer_format": "form", **arguments}
+    return asyncio.create_task(ask_over(stack.mcp(port=stack.port_a), form))
+
+
+def _fill(modal: SlackModal, answer: dict[str, Any]) -> None:
+    for name, value in answer.items():
+        modal.enter(name, value)
+
+
+@pytest.mark.needs(*SLACK_NEEDS)
 async def test_form_over_slack_opens_a_modal_and_a_view_submission_answers(
     channel_stack: TaiStack, fake_slack: FakeSlack, uniq: Callable[[str], str]
 ) -> None:
     stack = channel_stack
     question = uniq("slack_form_q")
-    good_answer = {"label": uniq("slack_form_label"), "amount": 5, "contact": "alice@example.com", "code": "007"}
-    signing_secret = stack.config.env["CHANNEL_SLACK_SIGNING_SECRET"]
+    typed = {"label": uniq("slack_form_label"), "amount": "5", "contact": "alice@example.com", "code": "007"}
 
-    ask_task = asyncio.create_task(
-        ask_over(
-            stack.mcp(port=stack.port_a),
-            {"question": question, "channel": "slack", "answer_format": "form", "schema": _FORM_SCHEMA},
-        )
-    )
+    ask_task = _ask_task(stack, question, schema=_FORM_SCHEMA)
     try:
         post = await wait_one_send(fake_slack, question)
-        interaction_id = _form_open_value(post["blocks"])
-
-        # A block_actions form-open click drives the interactivity door to open the modal
-        # (views.open captured on the stub), carrying the interaction id in private_metadata.
-        open_payload = {
-            "type": "block_actions",
-            "trigger_id": uniq("slack_trigger"),
-            "actions": [{"action_id": _SLACK_FORM_OPEN_ACTION, "value": interaction_id}],
-        }
-        opened = await post_inbound(
-            stack,
-            "/api/channels/slack/interactive",
-            fake_slack.build_interactive(signing_secret=signing_secret, payload=open_payload),
-        )
-        assert opened.status_code == 200, opened.text
-        assert len(fake_slack.views) == 1, f"expected exactly one opened modal, saw {fake_slack.views!r}"
-        view = fake_slack.views[0]
-        assert view["callback_id"] == _SLACK_FORM_SUBMIT_CALLBACK
-        assert json.loads(view["private_metadata"])["id"] == interaction_id
+        # The tap on the message's button opens the modal, which carries the question's id.
+        modal = await SlackModal.open(stack, fake_slack, post)
+        assert modal.view["callback_id"] == "tai42_form_submit"
+        assert json.loads(modal.view["private_metadata"])["id"] == asked_id(post)
 
         # The inputMode fields pick Slack's controls: email -> email_text_input (Slack's own
         # built-in check); numeric has no Slack keyboard hint, so it degrades to plain_text_input
         # and the typed string arrives verbatim.
-        by_id = {block["block_id"]: block for block in view["blocks"] if block.get("type") == "input"}
-        assert by_id["contact"]["element"]["type"] == "email_text_input"
-        assert by_id["code"]["element"]["type"] == "plain_text_input"
+        assert modal.fields == ["label/0", "amount/0", "contact/0", "code/0"]
+        assert modal.element("contact")["type"] == "email_text_input"
+        assert modal.element("code")["type"] == "plain_text_input"
 
-        # A view_submission carrying the filled state is coerced per the schema (amount "5" ->
-        # 5) and forwarded as the typed dict, resolving the ask.
-        submit_payload = {
-            "type": "view_submission",
-            "view": {
-                "callback_id": _SLACK_FORM_SUBMIT_CALLBACK,
-                "private_metadata": view["private_metadata"],
-                "state": {
-                    "values": {
-                        "label": {_SLACK_FIELD_ACTION: {"type": "plain_text_input", "value": good_answer["label"]}},
-                        "amount": {_SLACK_FIELD_ACTION: {"type": "number_input", "value": "5"}},
-                        "contact": {_SLACK_FIELD_ACTION: {"type": "email_text_input", "value": good_answer["contact"]}},
-                        "code": {_SLACK_FIELD_ACTION: {"type": "plain_text_input", "value": good_answer["code"]}},
-                    }
-                },
-            },
-        }
-        submitted = await post_inbound(
-            stack,
-            "/api/channels/slack/interactive",
-            fake_slack.build_interactive(signing_secret=signing_secret, payload=submit_payload),
-        )
-        assert submitted.status_code == 200, submitted.text
+        # The submitted entries are coerced per the schema (amount "5" -> 5), and the accepted
+        # answer closes the modal.
+        _fill(modal, typed)
+        await modal.submit()
+        assert modal.closed
         resolved = await asyncio.wait_for(ask_task, timeout=15.0)
     finally:
         await cancel_and_wait(ask_task)
 
-    assert resolved == good_answer
+    assert resolved == {**typed, "amount": 5}
     assert not await is_pending(stack, stack.port_b, None, question)
 
 
@@ -488,69 +427,25 @@ _SLACK_DATE_TIME_SCHEMA = {
 }
 
 
-@pytest.mark.needs(
-    "kind:channels:slack",
-    "topology:replicas",
-    "helper:channel-fake:slack",
-    "setting:CHANNEL_SLACK_SIGNING_SECRET",
-    "setting:TAI_PUBLIC_BASE_URL",
-)
+@pytest.mark.needs(*SLACK_NEEDS)
 async def test_form_over_slack_renders_native_date_and_time_pickers(
     channel_stack: TaiStack, fake_slack: FakeSlack, uniq: Callable[[str], str]
 ) -> None:
     stack = channel_stack
     question = uniq("slack_dt_form_q")
     good_answer = {"on": "2026-01-31", "at": "09:05"}
-    signing_secret = stack.config.env["CHANNEL_SLACK_SIGNING_SECRET"]
 
-    ask_task = asyncio.create_task(
-        ask_over(
-            stack.mcp(port=stack.port_a),
-            {"question": question, "channel": "slack", "answer_format": "form", "schema": _SLACK_DATE_TIME_SCHEMA},
-        )
-    )
+    ask_task = _ask_task(stack, question, schema=_SLACK_DATE_TIME_SCHEMA)
     try:
-        post = await wait_one_send(fake_slack, question)
-        interaction_id = _form_open_value(post["blocks"])
-
-        open_payload = {
-            "type": "block_actions",
-            "trigger_id": uniq("slack_dt_trigger"),
-            "actions": [{"action_id": _SLACK_FORM_OPEN_ACTION, "value": interaction_id}],
-        }
-        opened = await post_inbound(
-            stack,
-            "/api/channels/slack/interactive",
-            fake_slack.build_interactive(signing_secret=signing_secret, payload=open_payload),
-        )
-        assert opened.status_code == 200, opened.text
-        view = fake_slack.views[-1]
+        modal = await SlackModal.open(stack, fake_slack, await wait_one_send(fake_slack, question))
         # The date field renders a native datepicker, the time field a native timepicker.
-        by_id = {b["block_id"]: b for b in view["blocks"] if b.get("type") == "input"}
-        assert by_id["on"]["element"]["type"] == "datepicker"
-        assert by_id["at"]["element"]["type"] == "timepicker"
+        assert modal.element("on")["type"] == "datepicker"
+        assert modal.element("at")["type"] == "timepicker"
 
-        # A view_submission carrying the picked values resolves the ask with the ISO strings
-        # unchanged (no coercion).
-        submit_payload = {
-            "type": "view_submission",
-            "view": {
-                "callback_id": _SLACK_FORM_SUBMIT_CALLBACK,
-                "private_metadata": view["private_metadata"],
-                "state": {
-                    "values": {
-                        "on": {_SLACK_FIELD_ACTION: {"type": "datepicker", "selected_date": good_answer["on"]}},
-                        "at": {_SLACK_FIELD_ACTION: {"type": "timepicker", "selected_time": good_answer["at"]}},
-                    }
-                },
-            },
-        }
-        submitted = await post_inbound(
-            stack,
-            "/api/channels/slack/interactive",
-            fake_slack.build_interactive(signing_secret=signing_secret, payload=submit_payload),
-        )
-        assert submitted.status_code == 200, submitted.text
+        # The picked values resolve the ask as the ISO strings unchanged (no coercion).
+        _fill(modal, good_answer)
+        await modal.submit()
+        assert modal.closed
         resolved = await asyncio.wait_for(ask_task, timeout=15.0)
     finally:
         await cancel_and_wait(ask_task)
@@ -559,63 +454,32 @@ async def test_form_over_slack_renders_native_date_and_time_pickers(
     assert not await is_pending(stack, stack.port_b, None, question)
 
 
-@pytest.mark.needs(
-    "kind:channels:slack",
-    "topology:replicas",
-    "helper:channel-fake:slack",
-    "setting:CHANNEL_SLACK_SIGNING_SECRET",
-    "setting:TAI_PUBLIC_BASE_URL",
-)
+@pytest.mark.needs(*SLACK_NEEDS)
 async def test_form_over_slack_draws_the_caller_chrome_labels(
     channel_stack: TaiStack, fake_slack: FakeSlack, uniq: Callable[[str], str]
 ) -> None:
     stack = channel_stack
     question = uniq("slack_chrome_q")
-    signing_secret = stack.config.env["CHANNEL_SLACK_SIGNING_SECRET"]
     pages = [
         {
             "title": "Only",
-            "elements": [
-                {"kind": "field", "name": "label"},
-                {"kind": "field", "name": "amount"},
-                {"kind": "field", "name": "contact"},
-                {"kind": "field", "name": "code"},
-            ],
+            "elements": [{"kind": "field", "name": name} for name in _FORM_SCHEMA["properties"]],
             "button_label": "Send request",
         }
     ]
 
-    ask_task = asyncio.create_task(
-        ask_over(
-            stack.mcp(port=stack.port_a),
-            {
-                "question": question,
-                "channel": "slack",
-                "answer_format": "form",
-                "schema": _FORM_SCHEMA,
-                "pages": pages,
-                "wording": {"form": {"open": "Open it", "cancel": "Dismiss", "title": "Please fill this in"}},
-            },
-        )
+    ask_task = _ask_task(
+        stack,
+        question,
+        schema=_FORM_SCHEMA,
+        pages=pages,
+        wording={"form": {"open": "Open it", "cancel": "Dismiss", "title": "Please fill this in"}},
     )
     try:
         post = await wait_one_send(fake_slack, question)
         # The posted open-form button draws the caller's open label.
-        assert _form_open_button(post["blocks"])["text"]["text"] == "Open it"
-        interaction_id = _form_open_value(post["blocks"])
-
-        open_payload = {
-            "type": "block_actions",
-            "trigger_id": uniq("slack_chrome_trigger"),
-            "actions": [{"action_id": _SLACK_FORM_OPEN_ACTION, "value": interaction_id}],
-        }
-        opened = await post_inbound(
-            stack,
-            "/api/channels/slack/interactive",
-            fake_slack.build_interactive(signing_secret=signing_secret, payload=open_payload),
-        )
-        assert opened.status_code == 200, opened.text
-        view = fake_slack.views[-1]
+        assert open_button(post)["text"]["text"] == "Open it"
+        view = (await SlackModal.open(stack, fake_slack, post)).view
         # The modal's chrome carries the caller's words: the title from wording.form.title, the close
         # from wording.form.cancel, the one submit from the last page's button_label.
         assert view["title"]["text"] == "Please fill this in"
@@ -625,19 +489,12 @@ async def test_form_over_slack_draws_the_caller_chrome_labels(
         await cancel_and_wait(ask_task)
 
 
-@pytest.mark.needs(
-    "kind:channels:slack",
-    "topology:replicas",
-    "helper:channel-fake:slack",
-    "setting:CHANNEL_SLACK_SIGNING_SECRET",
-    "setting:TAI_PUBLIC_BASE_URL",
-)
+@pytest.mark.needs(*SLACK_NEEDS)
 async def test_form_over_slack_draws_a_display_element_between_the_fields_it_sits_between(
     channel_stack: TaiStack, fake_slack: FakeSlack, uniq: Callable[[str], str]
 ) -> None:
     stack = channel_stack
     question = uniq("slack_between_q")
-    signing_secret = stack.config.env["CHANNEL_SLACK_SIGNING_SECRET"]
     pages = [
         {
             "title": "Details",
@@ -651,46 +508,20 @@ async def test_form_over_slack_draws_a_display_element_between_the_fields_it_sit
         }
     ]
 
-    async def ask() -> object:
-        async with stack.mcp(port=stack.port_a) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "slack",
-                    "answer_format": "form",
-                    "schema": _FORM_SCHEMA,
-                    "pages": pages,
-                },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = _ask_task(stack, question, schema=_FORM_SCHEMA, pages=pages)
     try:
-        post = await wait_one_send(fake_slack, question)
-        interaction_id = _form_open_value(post["blocks"])
-        opened = await post_inbound(
-            stack,
-            "/api/channels/slack/interactive",
-            fake_slack.build_interactive(
-                signing_secret=signing_secret,
-                payload={
-                    "type": "block_actions",
-                    "trigger_id": uniq("slack_between_trigger"),
-                    "actions": [{"action_id": _SLACK_FORM_OPEN_ACTION, "value": interaction_id}],
-                },
-            ),
-        )
-        assert opened.status_code == 200, opened.text
-        view = fake_slack.views[-1]
-        # The modal's blocks keep the page's element order: the question's section leads, then the
-        # body section sits between the second and the third field's input blocks.
-        drawn = [
-            block["block_id"] if block["type"] == "input" else block["text"]["text"]
-            for block in view["blocks"]
-            if block["type"] in ("input", "section")
+        modal = await SlackModal.open(stack, fake_slack, await wait_one_send(fake_slack, question))
+        # The modal's blocks keep the page's element order: the question leads, then the page's
+        # title, and the body sits between the second and the third field.
+        assert modal.drawn == [
+            question,
+            "Details",
+            "label/0",
+            "amount/0",
+            "Between the fields",
+            "contact/0",
+            "code/0",
         ]
-        assert drawn == [question, "label", "amount", "Between the fields", "contact", "code"], view["blocks"]
     finally:
         await cancel_and_wait(ask_task)
 
@@ -703,327 +534,138 @@ _SELECT_PLACEHOLDER_SCHEMA = {
 }
 
 
-@pytest.mark.needs(
-    "kind:channels:slack",
-    "topology:replicas",
-    "helper:channel-fake:slack",
-    "setting:CHANNEL_SLACK_SIGNING_SECRET",
-    "setting:TAI_PUBLIC_BASE_URL",
-)
+@pytest.mark.needs(*SLACK_NEEDS)
 async def test_form_over_slack_page_less_submit_and_select_placeholder(
     channel_stack: TaiStack, fake_slack: FakeSlack, uniq: Callable[[str], str]
 ) -> None:
     stack = channel_stack
     question = uniq("slack_pl_q")
-    signing_secret = stack.config.env["CHANNEL_SLACK_SIGNING_SECRET"]
 
-    ask_task = asyncio.create_task(
-        ask_over(
-            stack.mcp(port=stack.port_a),
-            {
-                "question": question,
-                "channel": "slack",
-                "answer_format": "form",
-                "schema": _SELECT_PLACEHOLDER_SCHEMA,
-                "wording": {"form": {"submit": "Send it", "fields": {"pick": {"choice_label": "Pick one"}}}},
-            },
-        )
+    ask_task = _ask_task(
+        stack,
+        question,
+        schema=_SELECT_PLACEHOLDER_SCHEMA,
+        wording={"form": {"submit": "Send it", "fields": {"pick": {"choice_label": "Pick one"}}}},
     )
     try:
-        post = await wait_one_send(fake_slack, question)
-        interaction_id = _form_open_value(post["blocks"])
-        opened = await post_inbound(
-            stack,
-            "/api/channels/slack/interactive",
-            fake_slack.build_interactive(
-                signing_secret=signing_secret,
-                payload={
-                    "type": "block_actions",
-                    "trigger_id": uniq("slack_pl_trigger"),
-                    "actions": [{"action_id": _SLACK_FORM_OPEN_ACTION, "value": interaction_id}],
-                },
-            ),
-        )
-        assert opened.status_code == 200, opened.text
-        view = fake_slack.views[-1]
+        modal = await SlackModal.open(stack, fake_slack, await wait_one_send(fake_slack, question))
         # A page-less form's one submit reads the caller's wording.form.submit (no page carries it).
-        assert view["submit"]["text"] == "Send it"
+        assert modal.view["submit"]["text"] == "Send it"
         # The long choice draws a static_select whose placeholder is the field's caller choice_label.
-        by_id = {b["block_id"]: b for b in view["blocks"] if b.get("type") == "input"}
-        element = by_id["pick"]["element"]
+        element = modal.element("pick")
         assert element["type"] == "static_select"
         assert element["placeholder"]["text"] == "Pick one"
     finally:
         await cancel_and_wait(ask_task)
 
 
-@pytest.mark.needs(
-    "kind:channels:slack",
-    "topology:replicas",
-    "helper:channel-fake:slack",
-    "setting:CHANNEL_SLACK_SIGNING_SECRET",
-    "setting:TAI_PUBLIC_BASE_URL",
-)
+@pytest.mark.needs(*SLACK_NEEDS)
 async def test_form_over_slack_review_page_draws_the_caller_empty_line(
     channel_stack: TaiStack, fake_slack: FakeSlack, uniq: Callable[[str], str]
 ) -> None:
     stack = channel_stack
     question = uniq("slack_review_q")
-    signing_secret = stack.config.env["CHANNEL_SLACK_SIGNING_SECRET"]
-    # A stepped form with a review page and no prefilled values, so the review readback is empty.
     pages = [
         {"title": "Fill", "elements": [{"kind": "field", "name": "label"}]},
         {"title": "Review", "elements": [], "kind": "review"},
     ]
 
-    ask_task = asyncio.create_task(
-        ask_over(
-            stack.mcp(port=stack.port_a),
-            {
-                "question": question,
-                "channel": "slack",
-                "answer_format": "form",
-                "schema": {"type": "object", "properties": {"label": {"type": "string"}}},
-                "pages": pages,
-                "wording": {"form": {"review_empty": "Nothing filled in yet."}},
-            },
-        )
+    ask_task = _ask_task(
+        stack,
+        question,
+        schema={"type": "object", "properties": {"label": {"type": "string"}}},
+        pages=pages,
+        wording={"form": {"review_empty": "Nothing filled in yet."}},
     )
     try:
-        post = await wait_one_send(fake_slack, question)
-        interaction_id = _form_open_value(post["blocks"])
-        opened = await post_inbound(
-            stack,
-            "/api/channels/slack/interactive",
-            fake_slack.build_interactive(
-                signing_secret=signing_secret,
-                payload={
-                    "type": "block_actions",
-                    "trigger_id": uniq("slack_review_trigger"),
-                    "actions": [{"action_id": _SLACK_FORM_OPEN_ACTION, "value": interaction_id}],
-                },
-            ),
-        )
-        assert opened.status_code == 200, opened.text
-        view = fake_slack.views[-1]
-        # The review page's empty readback shows the caller's wording.form.review_empty line.
-        section_texts = [b["text"]["text"] for b in view["blocks"] if b.get("type") == "section" and b.get("text")]
-        assert "Nothing filled in yet." in section_texts
+        modal = await SlackModal.open(stack, fake_slack, await wait_one_send(fake_slack, question))
+        assert modal.drawn == [question, "Fill", "label/0"]
+        # Submitting the empty fields brings the review page, whose readback is the caller's
+        # wording.form.review_empty line; nothing is answered yet.
+        await modal.submit()
+        assert modal.drawn == ["Review", "Nothing filled in yet.", "Back"]
+        assert await is_pending(stack, stack.port_b, None, question)
     finally:
         await cancel_and_wait(ask_task)
 
 
-@pytest.mark.needs(
-    "kind:channels:slack",
-    "topology:replicas",
-    "helper:channel-fake:slack",
-    "setting:CHANNEL_SLACK_SIGNING_SECRET",
-    "setting:TAI_PUBLIC_BASE_URL",
-)
+@pytest.mark.needs(*SLACK_NEEDS)
 async def test_form_over_slack_rejected_submission_shows_the_caller_inline_error(
     channel_stack: TaiStack, fake_slack: FakeSlack, uniq: Callable[[str], str]
 ) -> None:
     stack = channel_stack
     question = uniq("slack_reject_q")
-    signing_secret = stack.config.env["CHANNEL_SLACK_SIGNING_SECRET"]
+    label = uniq("slack_reject_label")
 
-    ask_task = asyncio.create_task(
-        ask_over(
-            stack.mcp(port=stack.port_a),
-            {
-                "question": question,
-                "channel": "slack",
-                "answer_format": "form",
-                "schema": _FORM_SCHEMA,
-                "wording": {"answer": {"rejected": "Rejected: {reason}"}},
-            },
-        )
-    )
+    ask_task = _ask_task(stack, question, schema=_FORM_SCHEMA, wording={"answer": {"rejected": "Rejected: {reason}"}})
     try:
-        post = await wait_one_send(fake_slack, question)
-        interaction_id = _form_open_value(post["blocks"])
-        opened = await post_inbound(
-            stack,
-            "/api/channels/slack/interactive",
-            fake_slack.build_interactive(
-                signing_secret=signing_secret,
-                payload={
-                    "type": "block_actions",
-                    "trigger_id": uniq("slack_reject_trigger"),
-                    "actions": [{"action_id": _SLACK_FORM_OPEN_ACTION, "value": interaction_id}],
-                },
-            ),
-        )
-        assert opened.status_code == 200, opened.text
-        view = fake_slack.views[-1]
+        modal = await SlackModal.open(stack, fake_slack, await wait_one_send(fake_slack, question))
+        # An amount that is no integer is refused by the answer door and re-answerable: the fields
+        # are drawn again, every entry kept, with the caller's wording.answer.rejected under the
+        # refused field, its {reason} token taking the door's own reason.
+        _fill(modal, {"label": label, "amount": "not-a-number", "contact": "alice@example.com", "code": "007"})
+        await modal.submit()
+        assert modal.under("amount") == ":warning: Rejected: Enter a whole number"
+        assert [modal.under(name) for name in ("label", "contact", "code")] == [None, None, None]
+        assert modal.entry("label") == label
 
-        # A view_submission whose amount is not an integer is door-rejected and re-answerable: the
-        # modal stays open with an inline error carrying the caller's wording.answer.rejected, its
-        # {reason} token taking the door's own reason.
-        submit_payload = {
-            "type": "view_submission",
-            "view": {
-                "callback_id": _SLACK_FORM_SUBMIT_CALLBACK,
-                "id": view.get("id") or interaction_id,
-                "private_metadata": view["private_metadata"],
-                "state": {
-                    "values": {
-                        "label": {_SLACK_FIELD_ACTION: {"type": "plain_text_input", "value": uniq("l")}},
-                        "amount": {_SLACK_FIELD_ACTION: {"type": "number_input", "value": "not-a-number"}},
-                        "contact": {_SLACK_FIELD_ACTION: {"type": "email_text_input", "value": "alice@example.com"}},
-                        "code": {_SLACK_FIELD_ACTION: {"type": "plain_text_input", "value": "007"}},
-                    }
-                },
-            },
-        }
-        rejected = await post_inbound(
-            stack,
-            "/api/channels/slack/interactive",
-            fake_slack.build_interactive(signing_secret=signing_secret, payload=submit_payload),
-        )
-        assert rejected.status_code == 200, rejected.text
-        body = rejected.json()
-        assert body["response_action"] == "errors", body
-        # The door's plain sentence for the refused field, pinned under that field's block.
-        assert body["errors"] == {"amount": "Rejected: Enter a whole number"}, body
+        modal.enter("amount", "5")
+        await modal.submit()
+        assert modal.closed
+        resolved = await asyncio.wait_for(ask_task, timeout=15.0)
     finally:
         await cancel_and_wait(ask_task)
+    assert resolved == {"label": label, "amount": 5, "contact": "alice@example.com", "code": "007"}
 
 
-@pytest.mark.needs(
-    "kind:channels:slack",
-    "topology:replicas",
-    "helper:channel-fake:slack",
-    "setting:CHANNEL_SLACK_SIGNING_SECRET",
-    "setting:TAI_PUBLIC_BASE_URL",
-)
+@pytest.mark.needs(*SLACK_NEEDS)
 async def test_form_over_slack_submit_after_the_record_is_gone_shows_the_caller_unavailable_line(
     channel_stack: TaiStack, fake_slack: FakeSlack, uniq: Callable[[str], str]
 ) -> None:
     stack = channel_stack
     question = uniq("slack_gone_q")
-    signing_secret = stack.config.env["CHANNEL_SLACK_SIGNING_SECRET"]
     unavailable = "This form is closed now."
 
-    ask_task = asyncio.create_task(
-        ask_over(
-            stack.mcp(port=stack.port_a),
-            {
-                "question": question,
-                "channel": "slack",
-                "answer_format": "form",
-                "schema": _FORM_SCHEMA,
-                "wording": {"status": {"unavailable": unavailable}},
-            },
-        )
-    )
+    ask_task = _ask_task(stack, question, schema=_FORM_SCHEMA, wording={"status": {"unavailable": unavailable}})
     try:
         post = await wait_one_send(fake_slack, question)
-        interaction_id = _form_open_value(post["blocks"])
-        opened = await post_inbound(
-            stack,
-            "/api/channels/slack/interactive",
-            fake_slack.build_interactive(
-                signing_secret=signing_secret,
-                payload={
-                    "type": "block_actions",
-                    "trigger_id": uniq("slack_gone_trigger"),
-                    "actions": [{"action_id": _SLACK_FORM_OPEN_ACTION, "value": interaction_id}],
-                },
-            ),
-        )
-        assert opened.status_code == 200, opened.text
-        view = fake_slack.views[-1]
-
+        modal = await SlackModal.open(stack, fake_slack, post)
         # The form record lapses while the modal is open: the submit can no longer reach the
-        # form, and the modal reads the caller's status.unavailable line, which the open view
-        # carries itself, pinned under its first field.
-        store = redis_lib.Redis.from_url(stack.resources.redis_url)
-        try:
-            assert store.delete(f"channel:slack:form:{interaction_id}") == 1
-        finally:
-            store.close()
-        submit_payload = {
-            "type": "view_submission",
-            "view": {
-                "callback_id": _SLACK_FORM_SUBMIT_CALLBACK,
-                "id": view.get("id") or interaction_id,
-                "private_metadata": view["private_metadata"],
-                "state": {
-                    "values": {
-                        "label": {_SLACK_FIELD_ACTION: {"type": "plain_text_input", "value": uniq("l")}},
-                        "amount": {_SLACK_FIELD_ACTION: {"type": "number_input", "value": "5"}},
-                        "contact": {_SLACK_FIELD_ACTION: {"type": "email_text_input", "value": "alice@example.com"}},
-                        "code": {_SLACK_FIELD_ACTION: {"type": "plain_text_input", "value": "007"}},
-                    }
-                },
-            },
-        }
-        gone = await post_inbound(
-            stack,
-            "/api/channels/slack/interactive",
-            fake_slack.build_interactive(signing_secret=signing_secret, payload=submit_payload),
-        )
-        assert gone.status_code == 200, gone.text
-        assert gone.json() == {"response_action": "errors", "errors": {"label": unavailable}}
+        # question, and the modal reads the caller's status.unavailable line, which the open view
+        # carries itself.
+        with redis_lib.Redis.from_url(stack.resources.redis_url) as store:
+            assert store.delete(f"channel:slack:form:{asked_id(post)}") == 1
+        _fill(modal, {"label": "x", "amount": "5", "contact": "alice@example.com", "code": "007"})
+        await modal.submit()
+        assert modal.drawn == [unavailable]
+        assert "submit" not in modal.view
     finally:
         await cancel_and_wait(ask_task)
 
 
-@pytest.mark.needs(
-    "kind:channels:slack",
-    "topology:replicas",
-    "helper:channel-fake:slack",
-    "setting:CHANNEL_SLACK_SIGNING_SECRET",
-    "setting:TAI_PUBLIC_BASE_URL",
-)
+@pytest.mark.needs(*SLACK_NEEDS)
 async def test_form_over_slack_degrades_the_new_controls(
     channel_stack: TaiStack, fake_slack: FakeSlack, uniq: Callable[[str], str]
 ) -> None:
     stack = channel_stack
     question = uniq("slack_degrade_q")
-    signing_secret = stack.config.env["CHANNEL_SLACK_SIGNING_SECRET"]
 
-    ask_task = asyncio.create_task(
-        ask_over(
-            stack.mcp(port=stack.port_a),
-            {
-                "question": question,
-                "channel": "slack",
-                "answer_format": "form",
-                "schema": _CONTROLS_SCHEMA,
-            },
-        )
-    )
+    ask_task = _ask_task(stack, question, schema=_CONTROLS_SCHEMA)
     try:
-        post = await wait_one_send(fake_slack, question)
-        interaction_id = _form_open_value(post["blocks"])
-        open_payload = {
-            "type": "block_actions",
-            "trigger_id": uniq("slack_degrade_trigger"),
-            "actions": [{"action_id": _SLACK_FORM_OPEN_ACTION, "value": interaction_id}],
-        }
-        opened = await post_inbound(
-            stack,
-            "/api/channels/slack/interactive",
-            fake_slack.build_interactive(signing_secret=signing_secret, payload=open_payload),
-        )
-        assert opened.status_code == 200, opened.text
-        view = fake_slack.views[-1]
-        by_id = {b["block_id"]: b for b in view["blocks"] if b.get("type") == "input"}
+        modal = await SlackModal.open(stack, fake_slack, await wait_one_send(fake_slack, question))
         # Slack has no chip input, so chips degrade to the default choice control — a string chips
         # to radio_buttons, an array chips to checkboxes (both documented degrades).
-        assert by_id["colour"]["element"]["type"] == "radio_buttons"
-        assert by_id["tags"]["element"]["type"] == "checkboxes"
+        assert modal.element("colour")["type"] == "radio_buttons"
+        assert modal.element("tags")["type"] == "checkboxes"
         # A textarea draws a multiline plain_text_input carrying the declared maximum (Slack's own
         # in-modal length check then shows and enforces it).
-        notes = by_id["notes"]["element"]
+        notes = modal.element("notes")
         assert notes["type"] == "plain_text_input"
         assert notes["multiline"] is True
         assert notes["max_length"] == 500
         # Slack has no range control, so a rangeStart pair draws two independent datepickers.
-        assert by_id["start"]["element"]["type"] == "datepicker"
-        assert by_id["end"]["element"]["type"] == "datepicker"
+        assert modal.element("start")["type"] == "datepicker"
+        assert modal.element("end")["type"] == "datepicker"
     finally:
         await cancel_and_wait(ask_task)
 

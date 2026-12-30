@@ -42,7 +42,7 @@ def _worker_service(config_dir: str, manager: FileConfigManager) -> Any:
     for key in ("TAI_BUS_REDIS_URL", "TAI_MANIFEST_PATH"):
         os.environ.pop(key, None)
     os.environ["TAI_CONFIG_DIR_PATH"] = config_dir
-    os.environ["M_SYSTEM"] = "m_c"
+    os.environ["M_SYSTEM"] = "m__c"
     from tai42_contract.app import tai42_app
     from tests._fakes.bus import FakeBus
     from tests.config.fake_pipeline import FakeLiveSurfaceChecks, FakeReloadAdmin
@@ -96,7 +96,7 @@ def profile_dropping_a_key(
 
     async def main() -> str:
         await service.apply_replace_env(
-            {"M_PICK": "m_b"},
+            {"M_PICK": "m__b"},
             save_previous=save_previous,
             build_and_swap=build,
             build_and_discard=build,

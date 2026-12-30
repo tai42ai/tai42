@@ -13,11 +13,13 @@ from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.states.errors import TemplateValidationError
 from tai42_contract.states.models import AttachBody, WriteOrigin
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.facets.states import StatesFacet
+from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.operations import ValidationRejectedError
 from tai42_skeleton.operations import state_templates as ops
 from tai42_skeleton.states import service as service_mod
@@ -64,6 +66,7 @@ def manager(monkeypatch: pytest.MonkeyPatch) -> ResourceManager:
         provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
 
@@ -73,6 +76,7 @@ def svc(monkeypatch: pytest.MonkeyPatch, manager: ResourceManager):
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
     service = StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
     monkeypatch.setattr(ops, "states_facet", lambda: StatesFacet(SimpleNamespace(_states_service=service)))  # type: ignore[arg-type]
+    monkeypatch.setattr(instance.app._serving_core, "_states_service", service)
     monkeypatch.setattr(instance.app, "_bus", FakeBus())
     with tai42_app.bound(_App(manager)):  # type: ignore[arg-type]
         yield service
@@ -169,7 +173,8 @@ async def test_an_inline_program_body_that_cannot_be_rendered_is_refused_at_save
         await _put("t", {"template_jq": {"any_due": {"purpose": "input", "jq": {"content": content}}}})
     assert excinfo.value.status == 422
     assert f"template 't' template_jq 'any_due' is not a renderable template: {reason}" in str(excinfo.value)
-    assert await svc.get_template("t") is None
+    with pytest.raises(RecordOutOfReachError):
+        await svc.get_template("t")
 
 
 async def test_a_stored_reconcile_program_broken_after_save_is_refused_at_run_time(

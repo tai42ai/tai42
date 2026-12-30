@@ -59,6 +59,7 @@ from tai42_kit.backend.queue_labels import derived_queue, queue_label_option
 from tai42_kit.clients.impl.redis import async_redis_from_url, redis_from_url_kwargs
 from tai42_kit.fork_gate import JOB_SPAN_WAIT_SECONDS, fork_gate
 
+from tai42_backend_arq.job_log import register_job_log_redaction
 from tai42_backend_arq.pool import arq_redis_over, enqueue_client_kwargs
 from tai42_backend_arq.scheduler import recover_stalled_schedules, task_scheduler
 from tai42_backend_arq.settings import arq_settings, job_deserializer, job_serializer
@@ -188,6 +189,7 @@ class ArqWorkerRuntime(BackendRuntime):
     async def build(self) -> None:
         """Construct the arq ``Worker`` from settings and the parsed options, and guard the process's forks.
 
+        A tool job's arguments are hidden in the worker's log from here on (:mod:`tai42_backend_arq.job_log`).
         The kit's fork safety is installed last (see the module docstring): a fork that waits on a
         re-import waits for up to ``JOB_SPAN_WAIT_SECONDS``.
         """
@@ -247,6 +249,7 @@ class ArqWorkerRuntime(BackendRuntime):
             # last-writer-wins over it.
             handle_signals=False,
         )
+        register_job_log_redaction()
         fork_safety.guard_forks(fork_gate, timeout=JOB_SPAN_WAIT_SECONDS)
 
     @property

@@ -13,6 +13,9 @@ import asyncio
 from unittest.mock import MagicMock
 
 import pytest
+from fastmcp.tools.function_tool import FunctionTool
+from tai42_contract.tools import TOOL_META_TURN_TIMEOUT_SECONDS
+from tai42_kit.utils.run_bound import run_bound
 
 from tai42_skeleton.app import server as server_module
 from tai42_skeleton.monitoring import get_monitoring, init_monitoring, reset_monitoring
@@ -39,6 +42,21 @@ def recording_monitoring():
         reset_monitoring()
 
 
+def _binding_of(tool: FunctionTool) -> ToolBinding:
+    """A binding whose every name is ``tool``, over an app that is not the process's bound one."""
+    app_mock = MagicMock(spec=server_module.TaiMCP)
+    # A tool of an item that names no connector: no connection is resolved for it.
+    app_mock._manifest.connector_of_module.return_value = None
+    # A mock app answers every property with a Mock; the dispatch seam must
+    # see a REAL empty retry registry (no declarations), never a Mock "policy".
+    app_mock._tool_retry_registry = ToolRetryRegistry()
+    app_mock.preset_manager.is_registered.return_value = False  # a plain tool key, never a registered preset
+    binding = ToolBinding(app_mock)
+    app_mock._tool_binding = binding
+    binding.get_tool = async_returning(tool)
+    return binding
+
+
 class TestRunToolMonitoring:
     def test_run_tool_extracts_body_result_without_opening_a_span(self, recording_monitoring):
         writer = recording_monitoring
@@ -50,16 +68,7 @@ class TestRunToolMonitoring:
             # extracted (not merely the input passed through).
             return {"echoed": x, "doubled": x * 2}
 
-        app_mock = MagicMock(spec=server_module.TaiMCP)
-        # A tool of an item that names no connector: no connection is resolved for it.
-        app_mock._manifest.connector_of_module.return_value = None
-        # A mock app answers every property with a Mock; the dispatch seam must
-        # see a REAL empty retry registry (no declarations), never a Mock
-        # "policy" — this test proves the no-policy path opens no span.
-        app_mock._tool_retry_registry = ToolRetryRegistry()
-        app_mock.preset_manager.is_registered.return_value = False  # a plain tool key, never a registered preset
-        binding = ToolBinding(app_mock)
-        binding.get_tool = async_returning(function_tool_running(my_tool))
+        binding = _binding_of(function_tool_running(my_tool))
 
         result = asyncio.run(binding.run_tool("my_tool", {"x": 5}))
 
@@ -81,20 +90,12 @@ def test_run_tool_resolves_fastmcp_context_injection():
     # — the raw fn would receive the Depends sentinel as ``ctx`` (or raise).
     from fastmcp import Context, FastMCP
     from fastmcp.server.context import set_context
-    from fastmcp.tools.function_tool import FunctionTool
 
     async def ctx_tool(x: int, ctx: Context) -> str:
         # Return ctx's concrete type so an injected real Context is observable.
         return f"x={x}|ctx={type(ctx).__name__}"
 
-    function_tool = FunctionTool.from_function(ctx_tool)
-    app_mock = MagicMock(spec=server_module.TaiMCP)
-    # A tool of an item that names no connector: no connection is resolved for it.
-    app_mock._manifest.connector_of_module.return_value = None
-    app_mock._tool_retry_registry = ToolRetryRegistry()
-    app_mock.preset_manager.is_registered.return_value = False  # a plain tool key, never a registered preset
-    binding = ToolBinding(app_mock)
-    binding.get_tool = async_returning(function_tool)
+    binding = _binding_of(FunctionTool.from_function(ctx_tool))
 
     server = FastMCP("ctx-test")
 
@@ -103,3 +104,13 @@ def test_run_tool_resolves_fastmcp_context_injection():
             return await binding.run_tool("ctx_tool", {"x": 5})
 
     assert asyncio.run(run()) == "x=5|ctx=Context"
+
+
+async def test_a_dispatch_runs_under_the_turn_timeout_its_own_bindings_tool_declares():
+    async def bounded_probe() -> float | None:
+        bound = run_bound()
+        return None if bound is None else bound.seconds
+
+    tool = FunctionTool.from_function(bounded_probe, meta={TOOL_META_TURN_TIMEOUT_SECONDS: 45})
+
+    assert await _binding_of(tool).run_tool("bounded_probe", {}) == 45

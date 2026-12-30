@@ -1,12 +1,12 @@
 """Two owned kinds a plugin adds through ``tai42_app.ownership``: a team thing and a personal thing.
 
 The **board** (``e2e-boards``) is a team thing (level 2A): passed by a transfer, listed in the
-existence view. The **notebook** (``e2e-notebooks``) is a personal thing (level 2B): never passed,
-removed with its owner's account. Each registers at import (the registry is reset every
-``start()`` and the manifest's modules re-import), keeps its records in a JSON file of its own
-under ``E2E_FIXTURE_OWNED_KINDS_PATH``, and serves three tools: a create owned by the acting
-principal under the owner's standing, a list answering the caller's reach, and a use asked of the
-one check.
+existence view, removed where its owner's account ends with what it owns deleted. The **notebook**
+(``e2e-notebooks``) is a personal thing (level 2B): never passed, removed with its owner's account.
+Each registers at import (the registry is reset every ``start()`` and the manifest's modules
+re-import), keeps its records in a JSON file of its own under ``E2E_FIXTURE_OWNED_KINDS_PATH``,
+and serves three tools: a create owned by the acting principal under the owner's standing, a list
+answering the caller's reach, and a use asked of the one check.
 """
 
 from __future__ import annotations
@@ -14,9 +14,8 @@ from __future__ import annotations
 import fcntl
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import replace
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -30,7 +29,7 @@ from tai42_contract.ownership import (
     OwnershipLevel,
     RecordOutOfReachError,
 )
-from tai42_kit.ownership import whole_store_registration
+from tai42_kit.ownership import records_to_remove, whole_store_registration
 
 #: The directory the two kinds' record files live in, one file per kind.
 OWNED_KINDS_PATH_ENV = "E2E_FIXTURE_OWNED_KINDS_PATH"
@@ -110,12 +109,13 @@ class _FileStore[R: _Titled]:
                 raise ValueError(f"{record.ownership_kind.noun.one} {name} " + ("exists" if create else "is gone"))
             records[name] = record.model_dump(mode="json")
 
-    def remove_owned_by(self, owner: str) -> list[str]:
+    def remove_owned_by(self, owner: str, names: Sequence[str]) -> list[str]:
         with self._locked(write=True) as records:
-            names = sorted(name for name, raw in records.items() if raw["owner"] == owner)
-            for name in names:
-                del records[name]
-        return names
+            standing = [(name, self._model.model_validate(raw)) for name, raw in records.items()]
+            leaving = records_to_remove(owner, names, standing)
+            for name in leaving:
+                records.pop(name, None)
+        return list(leaving)
 
 
 _BOARDS: _FileStore[Board] = _FileStore(Board, "boards.json")
@@ -129,17 +129,14 @@ def _registration[R: _Titled](kind: OwnedKind, store: _FileStore[R]) -> OwnedKin
     async def rewrite(name: str, _as_read: R, record: R) -> None:
         store.put(name, record, create=False)
 
-    return whole_store_registration(kind, read_all=read_all, rewrite=rewrite)
+    async def remove_with_owner(owner: str, names: Sequence[str]) -> list[str]:
+        return store.remove_owned_by(owner, names)
 
-
-async def _remove_notebooks_with(owner: str) -> list[str]:
-    return _NOTEBOOKS.remove_owned_by(owner)
+    return whole_store_registration(kind, read_all=read_all, rewrite=rewrite, remove_with_owner=remove_with_owner)
 
 
 tai42_app.ownership.register(_registration(BOARD_KIND, _BOARDS))
-tai42_app.ownership.register(
-    replace(_registration(NOTEBOOK_KIND, _NOTEBOOKS), remove_with_owner=_remove_notebooks_with)
-)
+tai42_app.ownership.register(_registration(NOTEBOOK_KIND, _NOTEBOOKS))
 
 
 async def _create[R: _Titled](store: _FileStore[R], model: type[R], name: str, title: str) -> dict[str, Any]:

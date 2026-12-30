@@ -8,8 +8,10 @@ readers of its routes, each reading the addresses on the routes it reads.
 
 from __future__ import annotations
 
+from collections.abc import Collection
+
 from tai42_contract.access_control import acting_principal
-from tai42_contract.conversations import ConversationRoute, Person, conversation_door_kind
+from tai42_contract.conversations import ConversationRoute, Person, PersonAddress, conversation_door_kind
 from tai42_contract.ownership import OwnershipAct, RecordDisabledError, RecordOutOfReachError
 
 from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
@@ -41,30 +43,38 @@ def _address_names_the_acting_principal(route: ConversationRoute, address: str) 
     return principal is not None and _api_address_principal(address) == principal
 
 
-def record_view(record: ConversationRecord, route: ConversationRoute) -> dict[str, object]:
+def record_view(record: ConversationRecord, route: ConversationRoute, *, delivers: bool = False) -> dict[str, object]:
     """``record`` as the acting principal reads it, ``route`` its route.
 
     The whole record where the acting principal owns the route, whose key the turn ran as; the
-    caller projection otherwise.
+    caller projection otherwise. ``delivers`` says the read is the delivery to the principal the
+    record's address names: that principal is given the answer as it is sent, a masked code in it
+    included.
     """
+    if delivers and _address_names_the_acting_principal(route, record.client_address):
+        answer, parts = record.delivered_answer()
+        record = record.model_copy(update={"answer": answer, "answer_parts": parts})
     return record.view() if acting_owns(route) else record.caller_view()
 
 
-async def person_routes_in_reach(manager: BaseConversationsManager, person: Person) -> dict[str, ConversationRoute]:
-    """The routes of ``person`` the acting principal reads, by name, in name order."""
-    stored = [(name, await manager.get_route(name)) for name in sorted(person_routes(person))]
+async def routes_in_reach(
+    manager: BaseConversationsManager, route_names: Collection[str]
+) -> dict[str, ConversationRoute]:
+    """The routes ``route_names`` name that the acting principal reads, by name, in name order."""
+    stored = [(name, await manager.get_route(name)) for name in sorted(route_names)]
     return dict(await records_in_reach(((name, route) for name, route in stored if route is not None)))
 
 
-async def person_in_reach(manager: BaseConversationsManager, person: Person) -> Person | None:
-    """``person`` as the acting principal reads it, or ``None`` where it reads none of its routes.
-
-    Each address keeps the routes the acting principal reads; an address left with none is dropped.
-    """
-    reached = await person_routes_in_reach(manager, person)
-    addresses = [
+def addresses_on(person: Person, reached: Collection[str]) -> list[PersonAddress]:
+    """``person``'s addresses, in the order it holds them, each cut to the ``reached`` routes and dropped with none."""
+    return [
         address.model_copy(update={"routes": [name for name in address.routes if name in reached]})
         for address in person.addresses
         if any(name in reached for name in address.routes)
     ]
+
+
+async def person_in_reach(manager: BaseConversationsManager, person: Person) -> Person | None:
+    """``person`` as the acting principal reads it, or ``None`` where it reads none of its routes."""
+    addresses = addresses_on(person, await routes_in_reach(manager, person_routes(person)))
     return person.model_copy(update={"addresses": addresses}) if addresses else None

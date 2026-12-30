@@ -1,4 +1,4 @@
-"""``tai limits`` — the per-person settings: the four limits, the two reaches and the disk class.
+"""``tai limits`` — the per-person settings: the limits, the reaches and sharing with everyone.
 
 Thin wrappers over ``/api/me/limits`` (the caller's own figures) and the admin-only
 ``/api/limits/{person}`` read and write. A ``<person>`` is a member id or any principal id of
@@ -16,14 +16,11 @@ from tai42_cli.commands._common import app_context, covers, emit_result, seg
 
 app = typer.Typer(
     name="limits",
-    help="Read and set the per-person settings: the four limits, the two reaches and the disk class.",
+    help="Read and set the per-person settings: the limits, the reaches and sharing with everyone.",
     no_args_is_help=True,
 )
 
 _PERSON_HELP = "A member id, or any principal id of the person."
-
-#: The largest value the server admits for a limit.
-_LIMIT_MAX = 2**63 - 1
 
 _LIMIT_METAVAR = "N|default"
 
@@ -40,18 +37,18 @@ def _limit_override(value: str, *, option: str) -> int | None:
     """The override ``value`` names: its number, or ``None`` for ``default``."""
     if value == "default":
         return None
-    refusal = typer.BadParameter(f"must be a whole number from 1 to {_LIMIT_MAX}, or default", param_hint=option)
+    refusal = typer.BadParameter("must be a whole number from 1, or default", param_hint=option)
     try:
         limit = int(value)
     except ValueError as exc:
         raise refusal from exc
-    if not 1 <= limit <= _LIMIT_MAX:
+    if limit < 1:
         raise refusal
     return limit
 
 
-def _setting_override(value: str) -> str | None:
-    """The override a reach or a disk class ``value`` names: the value itself, or ``None`` for ``default``."""
+def _reach_override(value: str) -> str | None:
+    """The override a reach ``value`` names: the value itself, or ``None`` for ``default``."""
     return None if value == "default" else value
 
 
@@ -110,14 +107,6 @@ def set_limits(
             help="The longest a session may run in total, in seconds, or default to clear the override.",
         ),
     ] = None,
-    idle_shutdown_seconds: Annotated[
-        str | None,
-        typer.Option(
-            "--idle-shutdown-seconds",
-            metavar=_LIMIT_METAVAR,
-            help="How long a session may sit idle, in seconds, or default to clear the override.",
-        ),
-    ] = None,
     network_reach: Annotated[
         Literal["open", "tools-only", "default"] | None,
         typer.Option(
@@ -134,32 +123,30 @@ def set_limits(
             ),
         ),
     ] = None,
-    disk_class: Annotated[
-        str | None,
-        typer.Option(
-            "--disk-class",
-            metavar="NAME|default",
-            help="The provider's class for the saved disks of the person's sessions, or default to clear the override.",
-        ),
+    share_with_everyone: Annotated[
+        Literal["on", "off"] | None,
+        typer.Option("--share-with-everyone", help="Whether the person may share a thing with the whole deployment."),
     ] = None,
 ) -> None:
-    """Set a person's override (admin only); a setting not named stays as it is.
+    r"""Set a person's override (admin only); a setting not named stays as it is.
 
-    Example: ``tai limits set usr-abc123 --max-open-sessions 3 --network-reach tools-only``
+    Example: ``tai limits set usr-abc123 --max-open-sessions 3 \
+    --network-reach tools-only``
     """
     limits = {
         "max_open_sessions": max_open_sessions,
         "max_agents": max_agents,
         "max_lifetime_seconds": max_lifetime_seconds,
-        "idle_shutdown_seconds": idle_shutdown_seconds,
     }
     body: dict[str, Any] = {
         name: _limit_override(value, option=f"--{name.replace('_', '-')}")
         for name, value in limits.items()
         if value is not None
     }
-    settings = {"network_reach": network_reach, "environment_reach": environment_reach, "disk_class": disk_class}
-    body.update({name: _setting_override(value) for name, value in settings.items() if value is not None})
+    reaches = {"network_reach": network_reach, "environment_reach": environment_reach}
+    body.update({name: _reach_override(value) for name, value in reaches.items() if value is not None})
+    if share_with_everyone is not None:
+        body["share_with_everyone"] = share_with_everyone == "on"
     if not body:
         raise typer.BadParameter("name at least one setting to set")
     ctx_obj = app_context(ctx)

@@ -3,13 +3,14 @@ flag round-trips through ``add`` into the state hash and the reconstructed
 request; an answered sensitive question persists ONLY the status (never the
 response body) while the blocked waiter still receives the full answer; and a
 late duplicate to a sensitive question takes the already-answered path with no
-body — by design, not a bug. The non-sensitive path keeps its response body
-byte-for-byte.
+body — by design, not a bug. An expiry holds no answer and is persisted. The
+non-sensitive path keeps its response body byte-for-byte.
 """
 
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from tai42_contract.interactions import (
     AnswerFormat,
@@ -18,6 +19,7 @@ from tai42_contract.interactions import (
 )
 
 from tai42_skeleton.interactions import InteractionStore
+from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWER, EXPIRY_ANSWERED_BY
 
 
 def _request(iid: str, gid: str, store: InteractionStore, *, sensitive: bool) -> InteractionRequest:
@@ -34,7 +36,7 @@ def _request(iid: str, gid: str, store: InteractionStore, *, sensitive: bool) ->
     )
 
 
-def _response(iid: str, answer: str = "s3cr3t") -> InteractionResponse:
+def _response(iid: str, answer: Any = "s3cr3t") -> InteractionResponse:
     return InteractionResponse(interaction_id=iid, answer=answer, answered_by="tester", answered_at=datetime.now(UTC))
 
 
@@ -101,3 +103,22 @@ async def test_non_sensitive_answer_keeps_response_body(fake_redis):
     assert state is not None
     assert state.response is not None
     assert state.response.answer == "visible"
+
+
+async def test_the_expiry_of_a_sensitive_question_is_kept(fake_redis):
+    store = InteractionStore("t:")
+    await store.add(fake_redis, _request("i1", "g", store, sensitive=True), idle_ttl=100)
+    expiry = _response("i1", answer=EXPIRY_ANSWER).model_copy(update={"answered_by": EXPIRY_ANSWERED_BY})
+    assert await store.record_answer(fake_redis, expiry, "g", reply_ttl=60) is True
+
+    state = await store.get_state(fake_redis, "i1")
+    assert state is not None
+    assert state.response == expiry
+
+
+async def test_a_sensitive_answer_that_reads_as_the_expiry_marker_is_not_kept(fake_redis):
+    store = InteractionStore("t:")
+    await store.add(fake_redis, _request("i1", "g", store, sensitive=True), idle_ttl=100)
+    assert await store.record_answer(fake_redis, _response("i1", answer=EXPIRY_ANSWER), "g", reply_ttl=60) is True
+
+    assert "response" not in fake_redis._hashes[store.state_key("i1")]

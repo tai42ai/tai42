@@ -117,10 +117,9 @@ async def open_refresh_cooldown(connection_id: str) -> None:
 
 
 async def clear_refresh_cooldown(connection_id: str) -> None:
-    """Clear the refresh cooldown breaker after a successful refresh.
+    """Clear the refresh cooldown breaker once the connection holds a new credential.
 
-    So a connection whose fresh token is already inside the safety margin is not
-    fast-failed by a still-live breaker. Best-effort (WARNING on error).
+    Best-effort (WARNING on error).
     """
     try:
         async with client_ctx(RedisClient, connector_store_settings().redis) as client:
@@ -210,26 +209,3 @@ async def connection_lock(connection_id: str) -> AsyncIterator[None]:
         yield
     finally:
         await _release_shielded(connection_id, token)
-
-
-def _keep_alive_key(connection_id: str) -> str:
-    return f"{connector_store_settings().key_prefix}keep_alive:{connection_id}"
-
-
-async def claim_keep_alive(connection_id: str, interval_seconds: int) -> bool:
-    """Claim, across processes, the one keep-alive write of ``connection_id`` for the next ``interval_seconds``.
-
-    ``SET NX`` of a marker that lives for the interval: ``True`` for the caller that set it (it does
-    the write), ``False`` while another process's marker lives. A Redis error is logged at WARNING
-    and claims the write: an extra write is harmless, a skipped one would let the session lapse.
-    """
-    try:
-        async with client_ctx(RedisClient, connector_store_settings().redis) as client:
-            return bool(await client.set(_keep_alive_key(connection_id), b"1", nx=True, ex=interval_seconds))
-    except Exception:
-        logger.warning(
-            "connectors: redis error claiming the keep-alive of %s — writing it anyway",
-            connection_id,
-            exc_info=True,
-        )
-        return True

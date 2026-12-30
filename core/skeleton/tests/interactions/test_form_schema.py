@@ -6,6 +6,7 @@ form renderer use as the ONE definition of the subset.
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from types import SimpleNamespace
 from typing import cast
 
@@ -912,10 +913,10 @@ def test_mixed_range_span_counts_the_written_dates():
 
 class _FormHookChannel:
     def __init__(self) -> None:
-        self.calls: list[tuple[dict, str]] = []
+        self.calls: list[tuple] = []
 
-    def validate_form_schema(self, schema: dict, question: str) -> None:
-        self.calls.append((schema, question))
+    def validate_form_schema(self, schema: dict, question: str, option_fields: Collection[str]) -> None:
+        self.calls.append((schema, question, option_fields))
         if len(question) > 10:
             raise ValueError("form question exceeds 10 characters")
 
@@ -927,24 +928,27 @@ class _NoHookChannel:
 _CITY_FORM = {"type": "object", "properties": {"city": {"type": "string"}}}
 
 
-def test_check_channel_form_runs_the_walk_then_the_hook_with_the_question():
+def test_check_channel_form_runs_the_walk_then_the_hook_with_the_question_and_option_fields():
     channel = _FormHookChannel()
 
-    check_channel_form(cast("Channel", channel), _CITY_FORM, "city?")
+    check_channel_form(cast("Channel", channel), _CITY_FORM, "city?", {"city"})
 
-    assert channel.calls == [(_CITY_FORM, "city?")]
+    assert channel.calls == [(_CITY_FORM, "city?", {"city"})]
 
 
 def test_check_channel_form_raises_the_hook_refusal():
     with pytest.raises(ValueError, match="exceeds 10 characters"):
-        check_channel_form(cast("Channel", _FormHookChannel()), _CITY_FORM, "which city do you live in?")
+        check_channel_form(cast("Channel", _FormHookChannel()), _CITY_FORM, "which city do you live in?", ())
 
 
 def test_check_channel_form_without_the_hook_runs_the_walk_only():
-    check_channel_form(cast("Channel", _NoHookChannel()), _CITY_FORM, "which city do you live in?")
+    check_channel_form(cast("Channel", _NoHookChannel()), _CITY_FORM, "which city do you live in?", ())
     with pytest.raises(ValueError, match="'address'"):
         check_channel_form(
-            cast("Channel", _NoHookChannel()), {"type": "object", "properties": {"address": {"type": "object"}}}, "x"
+            cast("Channel", _NoHookChannel()),
+            {"type": "object", "properties": {"address": {"type": "object"}}},
+            "x",
+            (),
         )
 
 
@@ -953,7 +957,7 @@ def test_check_channel_form_does_not_call_the_hook_when_the_walk_refuses():
 
     with pytest.raises(ValueError, match="'address'"):
         check_channel_form(
-            cast("Channel", channel), {"type": "object", "properties": {"address": {"type": "object"}}}, "x"
+            cast("Channel", channel), {"type": "object", "properties": {"address": {"type": "object"}}}, "x", ()
         )
 
     assert channel.calls == []
@@ -977,13 +981,13 @@ def test_a_field_shown_for_one_date_and_time_is_refused_where_the_form_reads_a_c
     channel = cast("Channel", _NoHookChannel())
     form = _shown_for(condition)
     with pytest.raises(ValueError, match="'why': visibleWhen compares the date-time 'at' with a value"):
-        check_channel_form(channel, form, "when?", "Europe/Paris")
-    check_channel_form(channel, form, "when?", None)
-    check_channel_form(channel, _shown_for({"notEmpty": True}), "when?", "Europe/Paris")
+        check_channel_form(channel, form, "when?", (), "Europe/Paris")
+    check_channel_form(channel, form, "when?", (), None)
+    check_channel_form(channel, _shown_for({"notEmpty": True}), "when?", (), "Europe/Paris")
     for listed in ({"enum": [_ONE_INSTANT]}, {"control": "dropdown"}):
-        check_channel_form(channel, _shown_for(condition, **listed), "when?", "Europe/Paris")
+        check_channel_form(channel, _shown_for(condition, **listed), "when?", (), "Europe/Paris")
     instants = cast("Channel", SimpleNamespace(supports_form_date_time=True))
-    check_channel_form(instants, form, "when?", "Europe/Paris")
+    check_channel_form(instants, form, "when?", (), "Europe/Paris")
 
 
 # === a time paired with each end of a date range (timeOf) =====================

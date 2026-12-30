@@ -1,4 +1,4 @@
-"""Connector registry — the engine's in-memory map of the installed items' connectors.
+"""Connector registry — the one list of the deployment's connectors.
 
 The skeleton ships NO concrete connector. Registration is manifest-driven: each
 ``connectors`` entry in the manifest is registered through

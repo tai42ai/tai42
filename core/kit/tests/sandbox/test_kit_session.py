@@ -7,12 +7,15 @@ import io
 import tarfile
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
+from typing import Any
 
 import pytest
 from tai42_contract.sandbox import (
     SESSION_MARKER_NAME,
+    ExecResult,
     SandboxError,
     SandboxExecHandle,
+    SandboxExecTimeoutError,
     SandboxFileNotFoundError,
     SandboxIsADirectoryError,
     SandboxNotADirectoryError,
@@ -25,6 +28,8 @@ from tai42_contract.sandbox import (
     SandboxSession,
     SandboxSessionNotFoundError,
     SandboxSessionNotRunningError,
+    SandboxStreamChunk,
+    SandboxStreamExit,
     SandboxTarMemberOutsideWorkspaceError,
     SandboxVerbNotSupportedError,
 )
@@ -43,6 +48,7 @@ from tai42_kit.sandbox.conformance_harness import (
 from tai42_kit.sandbox.session import PathEntry
 from tai42_kit.time_testing import in_virtual_time, poll_until
 
+from ..stream_drain import drain  # noqa: TID252 shared across the suite's packages
 from .fakes import FakeSandbox, VerbLackingSandbox, session_spec
 from .ledger_cases import a_creating_row
 from .session_ways import persistent_spec, put_asleep
@@ -358,7 +364,7 @@ async def test_a_relative_cwd_resolves_through_its_links_and_an_absolute_one_run
     start = runtime._exec_start
     started: list[str] = []
 
-    async def recorded(argv: Sequence[str], *, cwd: str, timeout_seconds: float) -> SandboxExecHandle:
+    async def recorded(argv: Sequence[str], *, cwd: str, timeout_seconds: float | None) -> SandboxExecHandle:
         started.append(cwd)
         return await start(argv, cwd=cwd, timeout_seconds=timeout_seconds)
 
@@ -387,6 +393,78 @@ async def test_a_relative_cwd_through_a_link_out_of_the_workspace_is_refused_on_
     for call in calls:
         with pytest.raises(SandboxPathOutsideWorkspaceError, match=r"^path outside/etc leaves the workspace$"):
             await call()
+
+
+_COMMANDS_IN_A_FOLDER: dict[str, Callable[[SandboxSession], Awaitable[object]]] = {
+    "exec": lambda handle: handle.exec(["pwd"], cwd="sub", timeout_seconds=5),
+    "exec_start": lambda handle: handle.exec_start(["pwd"], cwd="sub", timeout_seconds=5),
+}
+
+
+@in_virtual_time
+@pytest.mark.parametrize("command", list(_COMMANDS_IN_A_FOLDER.values()), ids=list(_COMMANDS_IN_A_FOLDER))
+async def test_a_command_whose_folder_s_lookup_does_not_answer_times_out_at_its_time_limit(
+    monkeypatch: pytest.MonkeyPatch, command: Callable[[SandboxSession], Awaitable[object]]
+) -> None:
+    _, session = await _session("cwd-silent")
+
+    async def silent(path: str) -> PathEntry | None:
+        await asyncio.sleep(3600)
+        return None
+
+    monkeypatch.setattr(await runtime_of(session), "_stat", silent)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    with pytest.raises(SandboxExecTimeoutError) as timed_out:
+        await command(session)
+    assert timed_out.value.timeout_seconds == 5
+    assert loop.time() - started == pytest.approx(5, abs=0.1)
+
+
+@in_virtual_time
+async def test_the_time_a_folder_s_lookup_took_comes_off_the_command_s_and_its_timeout_names_the_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, session = await _session("cwd-slow")
+    await session.put_file("sub/inner.txt", b"x")
+    runtime = await runtime_of(session)
+    answered = runtime._stat
+    given: list[float] = []
+
+    async def slow(path: str) -> PathEntry | None:
+        await asyncio.sleep(2)
+        return await answered(path)
+
+    async def timing_out(argv: Sequence[str], **asked: Any) -> ExecResult:
+        given.append(asked["timeout_seconds"])
+        raise SandboxExecTimeoutError(timeout_seconds=asked["timeout_seconds"], stdout_len=1, stderr_len=0)
+
+    monkeypatch.setattr(runtime, "_stat", slow)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    handle = await session.exec_start(["cat"], cwd="sub", timeout_seconds=5)
+    with pytest.raises(SandboxExecTimeoutError) as interactive:
+        await drain(handle.output)
+    assert interactive.value.timeout_seconds == 5
+    assert loop.time() - started == pytest.approx(5, abs=0.1)
+
+    monkeypatch.setattr(runtime, "_exec", timing_out)
+    with pytest.raises(SandboxExecTimeoutError) as one_shot:
+        await session.exec(["true"], cwd="sub", timeout_seconds=5)
+    assert (one_shot.value.timeout_seconds, one_shot.value.stdout_len) == (5, 1)
+    assert given == [pytest.approx(3, abs=0.1)]
+
+
+async def test_an_exec_with_no_deadline_reaches_the_runtime_so_and_its_output_is_under_no_bound() -> None:
+    sandbox, session = await _session("no-deadline")
+    with overridden_settings(sandbox, exec_output_max_bytes=4):
+        handle = await session.exec_start(["cat"], timeout_seconds=None)
+        await handle.write_stdin(b"past the bound")
+        await handle.close_stdin()
+        assert await drain(handle.output) == [
+            SandboxStreamChunk(stream="stdout", data=b"past the bound"),
+            SandboxStreamExit(exit_code=0),
+        ]
 
 
 _RUNTIME_ACTS: dict[str, Callable[[SandboxSession], Awaitable[object]]] = {

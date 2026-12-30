@@ -16,7 +16,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from tai42_contract.channels import ChannelSettlement
+from tai42_contract.channels import AnswerClaimOutcome, ChannelSettlement
 from tai42_contract.interactions import (
     AnswerFormat,
     AskAnswer,
@@ -34,11 +34,11 @@ from tai42_skeleton.interactions import withdrawal as withdrawal_module
 from tai42_skeleton.interactions.ask import wait as wait_module
 from tai42_skeleton.interactions.ask.errors import InteractionTimeoutError
 from tai42_skeleton.interactions.ask.timing import DeadlineWindow
+from tai42_skeleton.interactions.callback_claim import claim_typed_answer
 from tai42_skeleton.interactions.store import InteractionStore, SettleDue
 from tai42_skeleton.interactions.withdrawal import cancel_session_ask, withdraw_session_ask
 from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.operations.errors import ConflictError
-from tai42_skeleton.routers.interactions.callback import _record_callback_answer
 
 from .._ask_delivery import delivery_window
 from .._fakes.caller_identity import bound_caller_identity
@@ -312,9 +312,16 @@ async def test_an_answer_at_the_inbox_settles_the_delivery_answered(wired, captu
 
 
 async def _answered_over_the_callback(wired, state: InteractionState) -> None:
-    interaction_id = state.request.interaction_id
-    reply = await _record_callback_answer(wired.fake, wired.store, wired.settings, "TKT", interaction_id, state, "yes")
-    assert reply.status_code == 200
+    claim = await claim_typed_answer(
+        state.request.interaction_id,
+        state,
+        "yes",
+        ticket="TKT",
+        params=None,
+        medium_message_id=None,
+        reply_to_medium_message_id=None,
+    )
+    assert claim.outcome is AnswerClaimOutcome.ANSWERED
 
 
 async def _answered_at_the_door(wired, state: InteractionState) -> None:
@@ -340,11 +347,10 @@ async def test_the_channel_is_told_of_the_end_before_the_run_goes_on(wired, monk
     state = await wired.store.get_state(wired.fake, "o1")
     assert state is not None
     told_as_the_run_goes_on: list[list] = []
-    monkeypatch.setattr(
-        continuation_dispatch_module,
-        "dispatch_continuation",
-        lambda *_args: told_as_the_run_goes_on.append(list(settles)),
-    )
+    for module in (continuation_dispatch_module, withdrawal_module):
+        monkeypatch.setattr(
+            module, "dispatch_continuation", lambda *_args: told_as_the_run_goes_on.append(list(settles))
+        )
 
     await end_it(wired, state)
 
@@ -399,7 +405,7 @@ async def test_a_session_s_own_withdrawal_settles_the_delivery_withdrawn_where_i
     await _add_delivered(wired, request)
 
     assert await withdraw_session_ask("w1", "stopped", expiry_at=expiry) is True
-    assert await withdraw_session_ask("w1", "stopped", expiry_at=expiry) is False
+    assert await withdraw_session_ask("w1", "stopped", expiry_at=expiry) is True
 
     assert settles == [_settled(request, "withdrawn")]
 
@@ -411,8 +417,8 @@ async def test_a_withdrawal_whose_settle_faults_is_completed_by_the_reaper(wired
     await _add_delivered(wired, request)
 
     assert await withdraw_session_ask("w2", "stopped", expiry_at=expiry) is True
-    # The command's re-execution finds the ask resolved: nothing is written or settled by it.
-    assert await withdraw_session_ask("w2", "stopped", expiry_at=expiry) is False
+    # The command's re-execution finds the mark standing: nothing more is written or settled by it.
+    assert await withdraw_session_ask("w2", "stopped", expiry_at=expiry) is True
     assert settles == [_settled(request, "withdrawn")]
     owed = await _owed(wired, "w2")
     assert owed is not None
@@ -623,16 +629,6 @@ async def test_a_sync_wait_whose_answer_lands_after_its_last_read_names_it_and_c
     error = await _waited_out(wired.store, "s2")
 
     assert "an answer was recorded after the budget" in str(error)
-    assert settles == []
-
-
-async def test_a_sync_wait_that_times_out_on_a_withdrawn_question_names_it_and_calls_no_channel(wired, settles):
-    await _add_delivered(wired, _sync_request(wired.store, "s2", timeout_at=datetime.now(UTC)))
-    assert await wired.store.record_withdrawal(wired.fake, _response("s2"), "sg", cause="stopped") is True
-
-    error = await _waited_out(wired.store, "s2")
-
-    assert "withdrawn after the budget" in str(error)
     assert settles == []
 
 

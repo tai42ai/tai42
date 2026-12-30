@@ -28,6 +28,7 @@ from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.error_envelope import install_error_handlers
+from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.backup import storage_section
 from tai42_skeleton.backup.registry import BackupMode, import_mode
 from tai42_skeleton.manifest import Manifest
@@ -37,7 +38,11 @@ from tai42_skeleton.operations import storage as storage_ops
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 from tai42_skeleton.routers import storage as router
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone
-from tai42_skeleton.storage.ownership import StoredFileOwnership, StoredFileRecordHomeRefusalError
+from tai42_skeleton.storage.ownership import (
+    StoredFileOwnership,
+    StoredFileRecordHomeRefusalError,
+    stored_ids_starting_with,
+)
 from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX, ProviderStoredFileOwnership
 from tai42_skeleton.storage.stored_files import StoredFileRecordsRemovalError, stored_files_under
 from tai42_skeleton.template import ResourceManager
@@ -63,7 +68,9 @@ def provider(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Storage:
             provider,
             on_evicted=instance.app._fire_template_evicted,
             held_templates=app_held_templates,
+            held_alone=agent_holders_of,
             stored_uses=EveryStoredIdUsable,
+            stored_ids_starting_with=stored_ids_starting_with,
         ),
     )
     monkeypatch.setattr(instance.app, "_bus", FakeBus())

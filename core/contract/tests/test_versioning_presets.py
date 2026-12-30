@@ -20,11 +20,29 @@ import pytest
 def test_document_record_round_trips():
     from tai42_contract.versioning import DocumentRecord
 
-    rec = DocumentRecord(kind="preset", name="summarize", active_version=3, created_at="2026-07-06T00:00:00Z")
+    rec = DocumentRecord(id=7, kind="preset", name="summarize", active_version=3, created_at="2026-07-06T00:00:00Z")
     assert rec.is_active is True  # default
     again = DocumentRecord(**rec.model_dump())
     assert again == rec
     assert again.active_version == 3
+    assert again.id == 7
+
+
+def test_document_record_requires_its_identity():
+    from tai42_contract.versioning import DocumentRecord
+
+    with pytest.raises(pydantic.ValidationError, match="id"):
+        DocumentRecord.model_validate(
+            {"kind": "preset", "name": "summarize", "active_version": 3, "created_at": "2026-07-06T00:00:00Z"}
+        )
+
+
+def test_an_active_version_holds_its_record_its_number_and_its_body():
+    from tai42_contract.versioning import ActiveVersion
+
+    active = ActiveVersion(record_id=7, version=3, body={"k": 1})
+    assert (active.record_id, active.version, active.body) == (7, 3, {"k": 1})
+    assert active != ActiveVersion(record_id=8, version=3, body={"k": 1})
 
 
 def test_document_version_round_trips_with_tags():
@@ -85,6 +103,53 @@ def test_document_version_not_found_carries_version():
     assert "7" in str(err)
     # version is optional so the (kind, name) construction stays uniform.
     assert DocumentVersionNotFoundError("preset", "summarize").version is None
+
+
+def test_document_active_version_moved_is_a_conflict_naming_the_checked_version():
+    from tai42_contract.errors import ErrorKind
+    from tai42_contract.versioning import DocumentActiveVersionMovedError, DocumentStoreError
+
+    err = DocumentActiveVersionMovedError("preset", "summarize", 7)
+    assert isinstance(err, DocumentStoreError)
+    assert (err.kind, err.name, err.version) == ("preset", "summarize", 7)
+    assert err.__tai_error_kind__ is ErrorKind.CONFLICT
+    assert str(err) == "version 7 of document 'summarize' of kind 'preset' is no longer the active one"
+
+
+def test_the_writes_of_a_named_document_take_the_caller_s_transaction():
+    from tai42_contract.presets import PresetStore
+    from tai42_contract.versioning import VersionedStore
+
+    for method in (
+        VersionedStore.create,
+        VersionedStore.save_version,
+        VersionedStore.rollback,
+        VersionedStore.delete,
+        VersionedStore.rename,
+        PresetStore.create_preset,
+        PresetStore.save_version,
+        PresetStore.rollback,
+        PresetStore.soft_delete,
+        PresetStore.rename_preset,
+    ):
+        tx = inspect.signature(method).parameters["tx"]
+        assert (tx.kind, tx.default) == (inspect.Parameter.KEYWORD_ONLY, None), method.__qualname__
+
+
+def test_the_writes_of_a_named_document_are_held_to_the_version_the_caller_checked():
+    from tai42_contract.presets import PresetStore
+    from tai42_contract.versioning import VersionedStore
+
+    for method in (
+        VersionedStore.save_version,
+        VersionedStore.rollback,
+        VersionedStore.rename,
+        PresetStore.save_version,
+        PresetStore.rollback,
+        PresetStore.rename_preset,
+    ):
+        checked = inspect.signature(method).parameters["checked"]
+        assert (checked.kind, checked.default) == (inspect.Parameter.KEYWORD_ONLY, None), method.__qualname__
 
 
 # -- VersionedStore Protocol ---------------------------------------------------
@@ -238,6 +303,16 @@ def test_a_preset_s_ownership_record_names_the_preset_kind():
         PresetOwnership.model_validate({"visibility": "private"})
 
 
+def test_a_preset_s_seed_mark_is_absent_by_default_and_kept_by_every_rewrite():
+    from tai42_contract.presets import PresetOwnership
+
+    assert PresetOwnership(owner="alice").seeded_as is None
+    seeded = PresetOwnership(owner="deployment", seeded_as="echo_default")
+    assert PresetOwnership.model_validate(seeded.model_dump(mode="json")) == seeded
+    assert seeded.reshared("*").seeded_as == "echo_default"
+    assert seeded.rewritten({"owner": "alice"}).seeded_as == "echo_default"
+
+
 # -- Preset errors -------------------------------------------------------------
 
 
@@ -258,6 +333,17 @@ def test_preset_errors_carry_name():
     ver_err = PresetVersionNotFoundError("summarize", 4)
     assert ver_err.name == "summarize"
     assert ver_err.version == 4
+
+
+def test_preset_active_version_moved_is_a_conflict_naming_the_checked_version():
+    from tai42_contract.errors import ErrorKind
+    from tai42_contract.presets import PresetActiveVersionMovedError, PresetError
+
+    err = PresetActiveVersionMovedError("summarize", 4)
+    assert isinstance(err, PresetError)
+    assert (err.name, err.version) == ("summarize", 4)
+    assert err.__tai_error_kind__ is ErrorKind.CONFLICT
+    assert str(err) == "version 4 of preset 'summarize' is no longer the active one"
 
 
 # -- PresetStore Protocol ------------------------------------------------------
@@ -315,6 +401,8 @@ def test_preset_store_save_version_editable_fields_carry_forward_by_default():
         "output_map",
         "state_binding",
         "tags",
+        "checked",
+        "tx",
     ]
     for field in ("fixed_kwargs", "extensions"):
         assert sig.parameters[field].default is None, f"{field} must default to the carry-forward sentinel"
@@ -329,6 +417,8 @@ def test_preset_store_save_version_editable_fields_carry_forward_by_default():
         assert sig.parameters[field].kind is inspect.Parameter.KEYWORD_ONLY
     assert sig.parameters["tags"].default is None
     assert sig.parameters["tags"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert sig.parameters["checked"].default is None
+    assert sig.parameters["checked"].kind is inspect.Parameter.KEYWORD_ONLY
     assert "base_tool" not in sig.parameters
 
 

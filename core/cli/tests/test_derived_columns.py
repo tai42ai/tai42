@@ -60,27 +60,3 @@ def test_roles_list_derives_the_full_row_model_columns(monkeypatch) -> None:
     assert header[0] == "condition"
     assert "scopes" in header
     assert "ops" in result.output
-
-
-def test_reencrypt_tokens_renders_the_sweep_summary(monkeypatch) -> None:
-    # The command renders the whole summary — the connection and the client counts and both
-    # failed-id lists — as a single result.
-    payload = {
-        "scanned": 3,
-        "reencrypted": 2,
-        "skipped": 1,
-        "failed": 0,
-        "failed_connection_ids": [],
-        "clients_scanned": 2,
-        "clients_reencrypted": 1,
-        "clients_skipped": 0,
-        "clients_failed": 1,
-        "failed_client_row_ids": ["row-9"],
-        "cas_retries": 0,
-    }
-    result = run_cli(monkeypatch, _serves(payload), ["connections", "reencrypt-tokens"])
-    assert result.exit_code == 0, result.output
-    assert "scanned" in result.output
-    assert "reencrypted" in result.output
-    assert "clients_reencrypted" in result.output
-    assert "row-9" in result.output

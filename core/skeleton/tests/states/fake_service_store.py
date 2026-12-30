@@ -15,16 +15,19 @@ from contextlib import asynccontextmanager, contextmanager, nullcontext
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from tai42_contract.conversations import ConversationTargetKind
 from tai42_contract.states.errors import StateNotFoundError
 from tai42_contract.states.models import StateDeclaration, StateSubject, StateTemplateDocument, WriteOrigin
+from tai42_contract.states.ownership import StateOwnership, StateTemplateOwnership
 from tai42_kit.states.apply import apply_ops as apply_path_ops
 from tai42_kit.states.apply import partition_guarded
 from tai42_kit.states.record_validation import validate_document
 
 from tai42_skeleton.states.store import _traced_paths, stamp_trace, trace_stamp
+from tai42_skeleton.states.store.declarations import DeclarationScalars
 from tai42_skeleton.states.store.held_saves import HeldUnderLock
 from tai42_skeleton.states.store.restore import RestoreOutcome
 from tai42_skeleton.states.store.schema_change import ChangedDeclaration
@@ -32,6 +35,7 @@ from tai42_skeleton.states.store.trace import _refuse_composing_shape
 from tai42_skeleton.states.store.writes import DerivedOps
 
 from .._fakes.template_renderer import FakeTemplateRenderer
+from .owned_rows import STATE_OWNERSHIP, TEMPLATE_OWNERSHIP
 from .stored_programs import stored_programs
 
 _ORIGIN = WriteOrigin(consumer="c")
@@ -44,6 +48,11 @@ _CHECK_RESOURCES = {
     "stored-fragment-schema": '{"type": "object", "properties": {"y": {"type": "integer"}}}',
     "not-json-schema": "this is not JSON",
 }
+
+
+def _record_of(attachment: dict[str, Any]) -> str:
+    """The template record ``attachment`` was made to; one a test stores without it, the one of its name."""
+    return attachment.get("template_id", attachment["template"])
 
 
 class FakeStatesStore:
@@ -82,6 +91,17 @@ class FakeStatesStore:
     def _bump(self, state: str) -> None:
         self.declarations[state]["version"] = self._next_version()
 
+    def own_state(self, name: str, ownership: StateOwnership) -> None:
+        self.declarations[name]["ownership"] = ownership
+        self._bump(name)
+
+    def own_template(self, name: str, ownership: StateTemplateOwnership) -> None:
+        self.templates[name]["ownership"] = ownership
+        self.templates[name]["version"] = self._next_version()
+        for state, template in self.attachments:
+            if template == name:
+                self._bump(state)
+
     def _attachment_rows(self, state: str) -> list[dict[str, Any]]:
         return copy.deepcopy(
             [
@@ -90,14 +110,23 @@ class FakeStatesStore:
                     "path": m["path"],
                     "parameters": m["parameters"],
                     "declarations": m["declarations"],
-                    "template_version": self.templates[m["template"]].get("version", 1),
-                    "body": self.templates[m["template"]]["body"],
-                    "programs": stored_programs(self.templates[m["template"]]),
+                    **self._attached_template(m["template"]),
                 }
                 for (s, _t), m in sorted(self.attachments.items())
-                if s == state and m["template"] in self.templates
+                if s == state
             ]
         )
+
+    def _attached_template(self, name: str) -> dict[str, Any]:
+        row = self.templates.get(name)
+        if row is None:
+            return {"template_version": None, "template_ownership": None, "body": None, "programs": None}
+        return {
+            "template_version": row.get("version", 1),
+            "template_ownership": row.get("ownership", TEMPLATE_OWNERSHIP),
+            "body": row["body"],
+            "programs": stored_programs(row),
+        }
 
     async def declaration_version(self, name):
         row = self.declarations.get(name)
@@ -110,16 +139,23 @@ class FakeStatesStore:
         row = self.declarations.get(name)
         if row is None:
             return None
-        return row.get("version", 1), list(row["subject_kinds"]), row["default_subject_kind"]
+        return DeclarationScalars(
+            row.get("version", 1),
+            list(row["subject_kinds"]),
+            row["default_subject_kind"],
+            row.get("ownership", STATE_OWNERSHIP),
+        )
 
     async def read_state_entry_rows(self, cur, state):
-        return copy.deepcopy(self.declarations[state]["effective_schema"]), self._attachment_rows(state)
+        row = self.declarations[state]
+        ownership = row.get("ownership", STATE_OWNERSHIP)
+        return ownership, copy.deepcopy(row["effective_schema"]), self._attachment_rows(state)
 
     async def read_state_catalog_rows(self, state):
         row = self.declarations.get(state)
         if row is None:
             return None, []
-        return {"version": 1, **copy.deepcopy(row)}, self._attachment_rows(state)
+        return {"version": 1, "ownership": STATE_OWNERSHIP, **copy.deepcopy(row)}, self._attachment_rows(state)
 
     async def lock_declarations(self, names, *, conn):
         self.locked.append(sorted(set(names)))
@@ -162,10 +198,14 @@ class FakeStatesStore:
 
     # declarations
     async def get_declaration(self, name):
-        return copy.deepcopy(self.declarations.get(name))
+        row = self.declarations.get(name)
+        return None if row is None else {"ownership": STATE_OWNERSHIP, **copy.deepcopy(row)}
 
     async def list_declarations(self):
-        return copy.deepcopy(list(self.declarations.values()))
+        return [{"ownership": STATE_OWNERSHIP, **row} for row in copy.deepcopy(list(self.declarations.values()))]
+
+    async def list_declaration_ownership(self):
+        return [(name, row.get("ownership", STATE_OWNERSHIP)) for name, row in sorted(self.declarations.items())]
 
     async def upsert_declaration_row(
         self,
@@ -177,6 +217,7 @@ class FakeStatesStore:
         retention_days,
         *,
         effective_schema,
+        ownership,
         conn,
     ):
         self.declarations[name] = {
@@ -187,11 +228,12 @@ class FakeStatesStore:
             "subject_kinds": list(subject_kinds),
             "default_subject_kind": default_subject_kind,
             "retention_days": retention_days,
+            "ownership": ownership,
             "updated_at": 1,
         }
 
     async def change_declaration_guarded(
-        self, name, *, effective_schema, decide, write_row, held_saves=(), migration=None, conn=None
+        self, name, *, effective_schema, decide, write_row=None, held_saves=(), migration=None, conn=None
     ):
         async with self.begin() if conn is None else nullcontext(conn) as joined:
             existing = copy.deepcopy(self.declarations.get(name))
@@ -201,7 +243,8 @@ class FakeStatesStore:
                     per_kind[sk] = per_kind.get(sk, 0) + 1
             held = HeldUnderLock(saves=list(held_saves), records=[], uncounted=[])
             await decide(existing, per_kind, held, self.stream_state_records(joined, name))
-            await write_row(joined)
+            if write_row is not None:
+                await write_row(joined)
             self.declarations[name]["effective_schema"] = effective_schema
             self._bump(name)
             version = self.declarations[name]["version"]
@@ -260,16 +303,39 @@ class FakeStatesStore:
     # templates
     async def get_template(self, name):
         row = self.templates.get(name)
-        return None if row is None else {**copy.deepcopy(row), "programs": stored_programs(row)}
+        return None if row is None else self._template_row(row)
 
     async def list_templates(self):
-        return [{**copy.deepcopy(row), "programs": stored_programs(row)} for row in self.templates.values()]
+        return [self._template_row(row) for row in self.templates.values()]
 
-    async def attached_template_counts(self):
-        counts: dict[str, int] = {}
-        for _s, template in self.attachments:
-            counts[template] = counts.get(template, 0) + 1
-        return counts
+    @staticmethod
+    def _template_row(row):
+        unset = {"id": row["name"], "jq_source": None, "ownership": TEMPLATE_OWNERSHIP}
+        return {**unset, **copy.deepcopy(row), "programs": stored_programs(row)}
+
+    async def list_template_ownership(self):
+        return [(name, row.get("ownership", TEMPLATE_OWNERSHIP)) for name, row in sorted(self.templates.items())]
+
+    @asynccontextmanager
+    async def attached_template_write(self, names, *, declarations=()):
+        states = {state for state, template in self.attachments if template in names}
+        async with self.begin() as conn:
+            await self.lock_declarations([*states, *declarations], conn=conn)
+            yield conn
+            await self.restamp_attached(names, conn=conn)
+
+    async def restamp_attached(self, templates, *, conn):
+        for state in {state for state, template in self.attachments if template in templates}:
+            self._bump(state)
+
+    async def template_ids(self, names, *, conn):
+        return {name: self._template_row(self.templates[name])["id"] for name in names if name in self.templates}
+
+    async def attached_template_states(self):
+        held: dict[str, list[str]] = {}
+        for (state, _template), row in sorted(self.attachments.items()):
+            held.setdefault(_record_of(row), []).append(state)
+        return held
 
     async def writes(self, state, subject, *, limit, before):
         rows = list(
@@ -278,21 +344,28 @@ class FakeStatesStore:
         start = 0 if before is None else next((i for i, r in enumerate(rows) if r["id"] < before), len(rows))
         return copy.deepcopy(rows[start : start + limit])
 
-    async def upsert_template(self, name, body, shipped_hash, *, programs, conn=None):
+    async def upsert_template(self, name, body, shipped_hash, *, programs, jq_source, ownership, conn=None):
         self.upsert_template_calls += 1
         version = self._next_version()
+        held = self.templates.get(name)
+        kept = uuid4().hex if held is None else held.get("id", name)
         self.templates[name] = {
             "name": name,
+            "id": kept,
             "body": body,
             "programs": dict(programs),
+            "jq_source": jq_source,
+            "ownership": ownership,
             "shipped_hash": shipped_hash,
             "updated_at": 1,
             "version": version,
         }
         return version
 
-    async def delete_template(self, name):
-        return self.templates.pop(name, None) is not None
+    async def remove_templates(self, names):
+        async with self.attached_template_write(names):
+            for name in names:
+                self.templates.pop(name, None)
 
     # attachments
     async def list_attached_programs(self):
@@ -300,8 +373,10 @@ class FakeStatesStore:
             [
                 {
                     **{key: m[key] for key in ("state", "template", "path", "parameters", "declarations")},
-                    "template_jq": self.templates[m["template"]]["body"].get("template_jq"),
+                    "body": self.templates[m["template"]]["body"],
                     "programs": stored_programs(self.templates[m["template"]]),
+                    "state_ownership": self.declarations[m["state"]].get("ownership", STATE_OWNERSHIP),
+                    "template_ownership": self.templates[m["template"]].get("ownership", TEMPLATE_OWNERSHIP),
                 }
                 for _key, m in sorted(self.attachments.items())
                 if m["template"] in self.templates
@@ -313,6 +388,9 @@ class FakeStatesStore:
 
     async def list_attachments_for_state(self, state):
         return copy.deepcopy([v for (s, _m), v in self.attachments.items() if s == state])
+
+    async def list_attachments_to_record(self, template_id):
+        return copy.deepcopy([row for row in self.attachments.values() if _record_of(row) == template_id])
 
     async def list_attachments_of_template(self, template):
         return copy.deepcopy([v for (_s, m), v in self.attachments.items() if m == template])
@@ -329,12 +407,13 @@ class FakeStatesStore:
             finally:
                 self.events.append(("exit",))
 
-    async def upsert_attachment(self, state, template, path, parameters, declarations, *, conn=None):
+    async def upsert_attachment(self, state, template, path, parameters, declarations, *, template_id, conn=None):
         self.upsert_attach_calls += 1
         self.events.append(("attach", state, template))
         self.attachments[(state, template)] = {
             "state": state,
             "template": template,
+            "template_id": template_id,
             "path": path,
             "parameters": parameters,
             "declarations": declarations,
@@ -344,9 +423,6 @@ class FakeStatesStore:
     async def update_attachment_declarations(self, state, template, declarations, *, conn=None):
         self.update_decl_calls += 1
         self.attachments[(state, template)]["declarations"] = declarations
-
-    async def update_attachment_parameters(self, state, template, parameters, *, conn=None):
-        self.attachments[(state, template)]["parameters"] = parameters
 
     async def delete_attachment(self, state, template, *, conn=None):
         self.events.append(("detach", state, template))

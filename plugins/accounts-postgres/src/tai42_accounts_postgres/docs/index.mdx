@@ -53,7 +53,7 @@ TAI_DATABASE_ACCOUNTS_PG_PASSWORD=...
 ```
 
 The provider is on when its bound database is configured — a non-empty password — and
-cleanly off otherwise. Pool sizes and timeouts are tuned on the database itself
+cleanly off otherwise: it offers no sign-in form and no member action, and lists nobody. Pool sizes and timeouts are tuned on the database itself
 (`TAI_DATABASE_<NAME>_PG_*`), not a variable of this package's own. Sessions live in
 Postgres. The login throttle's counters (per-account backoff and per-IP failures) live
 in Redis, on the plugin's own connection: `TAI_ACCOUNTS_REDIS_URL`, falling back to
@@ -121,7 +121,11 @@ path relative to your origin (the deployment's declared login page and invite ke
 `HOSTED_UI_LOGIN_PATH` and `HOSTED_UI_INVITE_QUERY_KEY`), shown once on the action's result; the invitee sets a
 password through `POST /api/login/invite/accept`, which consumes the token and mints a
 session in one step. `role` names an existing access-control role template; an unknown
-name is rejected and no user is created. A member's role is read from the platform —
+name is rejected and no user is created, and so is a blank email. A person with no password
+and no open invitation, as one restored from a backup taken before they signed up, is a
+member whose row offers **Send a new login link**. **Remove user** ends the member's
+account: its input `owned`, `keep` or `delete`, says what becomes of everything they own,
+and a removal without it is refused when they own things the choice decides. A member's role is read from the platform —
 the role their principal holds, or **No role** when their access was not set from a
 role. The platform refuses a change that would leave no enabled admin principal, and
 every admin principal counts, not only accounts; see

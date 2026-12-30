@@ -153,6 +153,7 @@ SANDBOX_CONFORMANCE_ITEMS: tuple[SandboxConformanceItem, ...] = (
     SandboxConformanceItem(conformance_group_stop.check_interactive_deadline_kills_what_the_command_left_in_its_group),
     SandboxConformanceItem(conformance_group_stop.check_kill_kills_what_the_command_left_in_its_group),
     SandboxConformanceItem(conformance_env.check_credential_channels_are_invisible),
+    SandboxConformanceItem(conformance_env.check_the_private_directory_is_not_the_temp_folder),
     SandboxConformanceItem(conformance_bounds.check_exec_output_bound),
     SandboxConformanceItem(conformance_bounds.check_put_file_bound),
     SandboxConformanceItem(conformance_bounds.check_transfer_timeout),
@@ -186,6 +187,7 @@ SANDBOX_CONFORMANCE_ITEMS: tuple[SandboxConformanceItem, ...] = (
     SandboxConformanceItem(conformance_create.check_a_creator_whose_claim_lapsed_removes_nothing),
     SandboxConformanceItem(conformance_env.check_prepared_environment),
     SandboxConformanceItem(conformance_env.check_a_package_on_path, needs=("environment",)),
+    SandboxConformanceItem(conformance_env.check_a_removed_environment_is_prepared_again, needs=("environment",)),
     SandboxConformanceItem(
         conformance_env.check_the_environment_is_rebuilt_on_a_wake, needs=("environment", "persistent")
     ),

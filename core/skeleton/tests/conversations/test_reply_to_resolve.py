@@ -19,8 +19,9 @@ from tai42_contract.conversations import AnswerPart, ReplyTo, ReplyToStatus
 from tai42_contract.interactions.models import MediaItem, MediaKind
 
 from tai42_skeleton.conversations import reply_to as reply_to_module
-from tai42_skeleton.conversations.models import AskReply, AskSend, ConversationRecord, DeliveryStatus, SentMessage
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.reply_to import resolve_api_reply_to, resolve_ask_reply_to, resolve_reply_to
+from tai42_skeleton.conversations.send_models import AskReply, AskSend, SentMessage
 from tai42_skeleton.conversations.thread_ids import route_thread_id
 
 from .conftest import LuaEnv, _api_route, _channel_route, create_record
@@ -94,7 +95,7 @@ async def _ask_reply(lua_env: LuaEnv, *, sensitive: bool, answer: object, intera
     await _sent(
         lua_env,
         f"s-{interaction_id}",
-        [SentMessage(part=0, chars=3, provider_message_ids=[f"q-{interaction_id}"])],
+        [SentMessage(part=0, chars=len("the question"), provider_message_ids=[f"q-{interaction_id}"])],
         ask=ask,
         answer="the question",
     )
@@ -128,6 +129,37 @@ async def test_a_sent_part_quotes_that_parts_text(lua_env):
 
     assert await _resolve(lua_env, "s2") == _found("s2", "part two")
     assert await _resolve(lua_env, "s1") == _found("s1", "part one")
+
+
+async def test_a_part_sent_as_several_messages_quotes_the_message_quoted(lua_env):
+    await lua_env.manager.put_route(_channel_route("line"))
+    await _sent(
+        lua_env,
+        "s-split",
+        [
+            SentMessage(part=0, chars=5, provider_message_ids=["s1"]),
+            SentMessage(part=0, chars=1, provider_message_ids=[]),
+            SentMessage(part=0, chars=6, provider_message_ids=["s2"]),
+            SentMessage(part=1, chars=4, provider_message_ids=["s3"]),
+            SentMessage(part=1, chars=3, provider_message_ids=["s4"]),
+        ],
+        answer="first second\n\npartend",
+        answer_parts=[AnswerPart(message="first second"), AnswerPart(message="partend")],
+    )
+
+    quoted = [(await _resolve(lua_env, medium_id)).text for medium_id in ("s1", "s2", "s3", "s4")]
+    assert quoted == ["first", "second", "part", "end"]
+
+
+async def test_a_plain_answer_sent_as_several_messages_quotes_the_message_quoted(lua_env):
+    await lua_env.manager.put_route(_channel_route("line"))
+    sends = [
+        SentMessage(part=0, chars=5, provider_message_ids=["s1"]),
+        SentMessage(part=0, chars=6, provider_message_ids=["s2"]),
+    ]
+    await _sent(lua_env, "s-plain", sends, answer="hello there")
+
+    assert await _resolve(lua_env, "s2") == _found("s2", " there")
 
 
 async def test_a_one_part_answer_quotes_its_answer(lua_env):

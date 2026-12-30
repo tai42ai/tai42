@@ -45,6 +45,10 @@ class _EmptyContextHTTPSession(AIOHTTPSession):
 class S3Client(PooledClient[Any]):
     """A pooled aioboto3 S3 client, one per event loop, configured from ``s3_settings``."""
 
+    def _per_scope(self, **kwargs: Any) -> bool:
+        # Every request, and the connection it opens, runs from an empty context.
+        return False
+
     async def _create(self, **kwargs: Any) -> Any:
         reject_unknown_connection_kwargs("S3 client", kwargs, _ALLOWED_KWARGS)
         settings = s3_settings()

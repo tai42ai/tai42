@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from tai42_contract.backup import BackupSectionReport
 from tai42_contract.presets import PresetBody
-from tai42_contract.versioning.models import DocumentRecord
+from tai42_contract.versioning.models import ActiveVersion, DocumentRecord
 
 from tai42_skeleton.access_control import policy_version
 from tai42_skeleton.app import instance
@@ -96,12 +96,12 @@ def presets_restored_unchecked(pg: FakeVersioningBackupPg, monkeypatch: pytest.M
     async def _open() -> AsyncIterator[RestoreChecker]:
         yield _check
 
-    async def _active(_facet: PresetsFacet, name: str) -> tuple[int, PresetBody]:
+    async def _active(_facet: PresetsFacet, name: str) -> ActiveVersion[PresetBody]:
         (row,) = [d for d in pg.documents if (d["kind"], d["name"], d["is_active"]) == ("preset", name, True)]
         (body,) = [
             v["body"] for v in pg.versions if (v["document_id"], v["version"]) == (row["id"], row["active_version"])
         ]
-        return row["active_version"], PresetBody.model_validate(body)
+        return ActiveVersion(record_id=row["id"], version=row["active_version"], body=PresetBody.model_validate(body))
 
     monkeypatch.setitem(restore_checks._openers, "preset", _open)
     monkeypatch.setattr(PresetsFacet, "get_active_versioned_body", _active)

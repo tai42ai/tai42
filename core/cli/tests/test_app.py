@@ -27,6 +27,7 @@ _REMOTE_GROUPS = {
     "agents",
     "extensions",
     "connections",
+    "connectors",
     "hooks",
     "manifest",
     "mcp",

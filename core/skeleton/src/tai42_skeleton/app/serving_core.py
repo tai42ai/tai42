@@ -4,6 +4,8 @@ A fresh FastMCP plus its feature collaborators, and the recording of its MCP tra
 into the route registry.
 """
 
+from collections.abc import Callable
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from fastmcp import FastMCP
@@ -36,6 +38,7 @@ from tai42_skeleton.states.service import (
     StatesConsumerListerRegistry,
     StatesService,
 )
+from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
 from tai42_skeleton.tools import (
     TemplateRefsRegistry,
@@ -61,6 +64,7 @@ if TYPE_CHECKING:
     from tai42_contract.access_control.identity import IdentityProvider
 
     from tai42_skeleton.app.server import TaiMCP
+    from tai42_skeleton.connectors.managed_listing import MountedServer
     from tai42_skeleton.manifest import Manifest
     from tai42_skeleton.template import ResourceManager
 
@@ -101,6 +105,7 @@ def record_streamable_http_surface(path: str, *, stateless: bool) -> None:
         name="mcp_streamable_http",
         door=MCP_DOOR.name,
         summary="MCP streamable-http transport endpoint",
+        ahead_of_handlers=True,
         control_plane=True,
     )
 
@@ -111,9 +116,7 @@ def record_sse_surface(sse_path: str, message_path: str) -> None:
     See :func:`record_streamable_http_surface`: the ``GET`` event stream, and the message
     endpoint, a Starlette ``Mount`` that serves everything beneath its prefix. The transport
     announces the message address in the form that ends in a slash
-    (``<prefix>/?session_id=...``), which the mount matches without a redirect. The bare
-    prefix is recorded too: the canonical path every access-control decision reads drops
-    the trailing slash, so ``<prefix>/`` and ``<prefix>`` both reduce to it. The message
+    (``<prefix>/?session_id=...``), which the mount matches without a redirect. The message
     endpoint is paired with its stream for the MCP endpoint map, which the registry's
     independent records cannot express.
     """
@@ -123,22 +126,17 @@ def record_sse_surface(sse_path: str, message_path: str) -> None:
         name="mcp_sse_stream",
         door=MCP_DOOR.name,
         summary="MCP SSE transport event stream",
+        ahead_of_handlers=True,
     )
     prefix = message_path.rstrip("/")
     record_sse_pairing(sse_path, prefix)
-    route_registry.record_mounted(
-        path=prefix,
-        methods=MOUNT_METHODS,
-        name="mcp_sse_messages_prefix",
-        door=MCP_DOOR.name,
-        summary="MCP SSE transport message endpoint",
-    )
     route_registry.record_mounted(
         path=f"{prefix}/{{path:path}}",
         methods=MOUNT_METHODS,
         name="mcp_sse_messages",
         door=MCP_DOOR.name,
         summary="MCP SSE transport message endpoint",
+        ahead_of_handlers=True,
     )
 
 
@@ -204,6 +202,9 @@ class ServingCore:
         # ``register_sandbox`` against a clean holder. No launch wiring — a sandbox is
         # not launched at boot; sessions are created on demand by consumers.
         self._sandbox_holder = SandboxHolder()
+        # The storage-provider registry, per epoch beside the two holders above: the reload's
+        # ``storage_module`` registers here, unseen by the serving generation until the swap.
+        self._storage_registry = StorageRegistry()
         self._http_surface = HttpSurface(app)
         # Every PUBLIC route (registered authed=False, wherever it comes from) is
         # exposed by design; its flood limiter is registered on EVERY epoch's surface here,
@@ -242,13 +243,17 @@ class ServingCore:
         # the tools each live MCP bound (per title, so a targeted reload replaces cleanly),
         # the full listing each live MCP's bind consumed (per title: the rows of the
         # advertised-tools read and the names the selection check validates against),
-        # the per-title names a scoped MCP (re)bind refused because a preset owns them,
-        # and the per-title tools a (re)bind skipped because they advertised an unusable schema.
+        # the selected tools each live MCP's bind skipped (per title: the served name -> why),
+        # and the moment of the kept listing each connector's server was last bound with.
         self._failed_mcps: dict[str, dict[str, Any]] = {}
         self._mcp_bound_tools: dict[str, set[str]] = {}
         self._mcp_listed_tools: dict[str, list[mcp.types.Tool]] = {}
-        self._mcp_preset_conflicts: dict[str, set[str]] = {}
-        self._mcp_unusable_tools: dict[str, set[str]] = {}
+        self._mcp_skipped_tools: dict[str, dict[str, str]] = {}
+        self._mcp_bound_listed_at: dict[str, datetime | None] = {}
+        # The connectors' servers this generation mounts, by title.
+        self._mounted_servers: dict[str, MountedServer] = {}
+        # The lifecycle handlers this generation's manifest modules registered, by hook, then by name.
+        self._manifest_handlers: dict[str, dict[str, Callable]] = {}
         # Cached resource manager: dropped each start() so a reload rebuilds it against
         # the freshly-imported storage provider rather than pinning the previous pool.
         self._resource_manager_cache: ResourceManager | None = None

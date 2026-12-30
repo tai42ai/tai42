@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from psycopg.errors import CheckViolation, UniqueViolation
+from tai42_contract.connectors.errors import ConnectorError
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
@@ -132,12 +133,42 @@ async def test_the_table_allows_one_manual_row_per_connector(connector: str) -> 
             (uuid.uuid4(), connector, ISSUER, b"x"),
         )
     # The natural key holds across sources.
-    await store.add_dynamic(connector, ISSUER, _registered("dyn"))
     with pytest.raises(UniqueViolation):
-        await store.add_dynamic(connector, ISSUER, _registered("dyn"))
+        await execute_store_sql(
+            "INSERT INTO connector_oauth_clients "
+            "(client_row_id, connector_id, issuer, client_id, source, encrypted_blob) "
+            "VALUES (%s, %s, %s, 'app-1', 'dynamic', %s)",
+            (uuid.uuid4(), connector, ISSUER, b"x"),
+        )
 
 
-async def test_has_rows_sources_and_delete_for_connector(connector: str) -> None:
+async def test_a_client_id_answered_again_renews_its_dynamic_row(connector: str) -> None:
+    store = ConnectorClientStore()
+    first = await store.add_dynamic(connector, ISSUER, _registered("dyn"))
+    await store.mark_dead(first.client_row_id)
+    later = datetime.now(UTC) + timedelta(days=1)
+    again = replace(_registered("dyn", redirect_uri="https://b.example.com/cb", expires=later), client_secret="rotated")
+    renewed = await store.add_dynamic(connector, ISSUER, again)
+    assert (renewed.client_secret, renewed.redirect_uri, renewed.secret_expires_at, renewed.dead) == (
+        "rotated",
+        "https://b.example.com/cb",
+        later,
+        False,
+    )
+    (row,) = [row for row in await store.enumerate_rows() if row.connector_id == connector]
+    assert open_row(row) == renewed
+
+
+async def test_a_manual_client_takes_the_place_of_the_dynamic_row_of_its_id(connector: str) -> None:
+    store = ConnectorClientStore()
+    await store.add_dynamic(connector, ISSUER, _registered("shared"))
+    await store.add_dynamic(connector, ISSUER, _registered("other"))
+    await store.put_manual(connector, ISSUER, "shared", "s", "client_secret_post")
+    rows = [row for row in await store.enumerate_rows() if row.connector_id == connector]
+    assert sorted((row.client_id, row.source) for row in rows) == [("other", "dynamic"), ("shared", "manual")]
+
+
+async def test_sources_and_delete_for_connector(connector: str) -> None:
     store = ConnectorClientStore()
     manual_connector, dynamic_connector, dead_connector = f"{connector}-m", f"{connector}-d", f"{connector}-x"
     await store.put_manual(manual_connector, ISSUER, "app", "s", "client_secret_post")
@@ -150,10 +181,7 @@ async def test_has_rows_sources_and_delete_for_connector(connector: str) -> None
         manual_connector: "manual",
         dynamic_connector: "dynamic",
     }
-    assert await store.has_rows(dead_connector) is True
-    assert await store.has_rows(f"{connector}-none") is False
     assert await store.delete_for_connector(manual_connector) == 2
-    assert await store.has_rows(manual_connector) is False
     assert await store.delete_for_connector(manual_connector) == 0
 
 
@@ -275,3 +303,49 @@ async def test_the_rotation_sweep_rewrites_client_rows_through_the_store(
     reset_all_settings()
     _, under_current = crypto.decrypt_reporting_key(row.encrypted_blob, aad=client_aad(row.client_row_id))
     assert under_current
+
+
+async def test_a_write_on_the_callers_connection_ends_with_its_transaction(connector: str) -> None:
+    store = ConnectorClientStore()
+    kept = await store.put_manual(connector, ISSUER, "kept", "s", "client_secret_post")
+    dynamic = await store.add_dynamic(connector, ISSUER, _registered("dyn"))
+
+    async def ids() -> set[str]:
+        return {row.client_id for row in await store.enumerate_rows() if row.connector_id == connector}
+
+    async with store._pool() as pool, pool.connection() as conn:
+        await store.put_manual(connector, ISSUER, "undone", "s", "client_secret_post", conn=conn)
+        removed = await store.delete_manual(connector, conn=conn)
+        assert removed is not None
+        assert removed.client_id == "undone"
+        assert await store.delete_for_connector(connector, conn=conn) == 1
+        await conn.rollback()
+    assert await ids() == {kept.client_id, dynamic.client_id}
+
+    async with store._pool() as pool, pool.connection() as conn:
+        assert await store.delete_for_connector(connector, conn=conn) == 2
+    assert await ids() == set()
+
+
+async def test_a_reconnect_finds_the_client_its_grant_was_issued_to(connector: str) -> None:
+    store = ConnectorClientStore()
+    held = await store.add_dynamic(connector, ISSUER, _registered("held"))
+    await store.add_dynamic(connector, ISSUER, _registered("newer"))
+    await store.put_manual(connector, ISSUER, "app", "s", "client_secret_post")
+    found = await store.find_for_flow(connector, ISSUER, CALLBACK, held_client_id="held")
+    assert found is not None
+    assert found.client_id == "held"
+    await store.mark_dead(held.client_row_id)
+    found = await store.find_for_flow(connector, ISSUER, CALLBACK, held_client_id="held")
+    assert found is not None
+    assert found.client_id == "app"
+
+
+async def test_a_registration_answered_with_the_id_of_the_manual_client_leaves_it_as_it_is(connector: str) -> None:
+    store = ConnectorClientStore()
+    await store.put_manual(connector, ISSUER, "app", "app-secret", "client_secret_post")
+    with pytest.raises(ConnectorError, match="is the one set by hand"):
+        await store.add_dynamic(connector, ISSUER, _registered("app"))
+    manual = await store.manual(connector)
+    assert manual is not None
+    assert manual.client_secret == "app-secret"

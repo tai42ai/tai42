@@ -70,6 +70,25 @@ def test_validate_entry_params_refuses_an_over_size_total():
         validate_entry_params(over_total)
 
 
+@pytest.mark.parametrize("letter", ["ש", "ж"])
+def test_validate_entry_params_counts_a_letter_as_its_utf8_bytes(letter: str):
+    from tai42_contract.conversations import ENTRY_PARAMS_MAX_TOTAL_BYTES, validate_entry_params
+
+    # {"a":"…","b":"…"} is 15 bytes around the two texts; the second's last byte is the bound's last.
+    letters = (ENTRY_PARAMS_MAX_TOTAL_BYTES - 15) // 2
+    at_bound = {"a": letter * 512, "b": letter * (letters - 512) + "x"}
+    assert validate_entry_params(at_bound) is at_bound
+    with pytest.raises(ValueError, match=f"{ENTRY_PARAMS_MAX_TOTAL_BYTES + 1} bytes, over"):
+        validate_entry_params({**at_bound, "b": at_bound["b"] + "x"})
+
+
+def test_validate_entry_params_refuses_text_with_no_utf8_form():
+    from tai42_contract.conversations import validate_entry_params
+
+    with pytest.raises(ValueError, match="text must be valid Unicode"):
+        validate_entry_params({"k": "\ud800"})
+
+
 def test_validate_entry_params_error_never_carries_a_value():
     from tai42_contract.conversations import validate_entry_params
 
@@ -131,6 +150,24 @@ def test_validate_inbound_form_size_cap_counts_utf8_bytes():
     assert validate_inbound_form({"x": "a" * char_count}) is not None
     with pytest.raises(ValueError, match=f"over the {INBOUND_FORM_MAX_BYTES} allowed"):
         validate_inbound_form({"x": "é" * char_count})
+
+
+@pytest.mark.parametrize("letter", ["ש", "ж"])
+def test_validate_inbound_form_admits_two_byte_letters_up_to_the_bound(letter: str):
+    from tai42_contract.conversations import INBOUND_FORM_MAX_BYTES, validate_inbound_form
+
+    # {"x":"…"} is 8 bytes around the text.
+    at_bound = {"x": letter * ((INBOUND_FORM_MAX_BYTES - 8) // 2)}
+    assert validate_inbound_form(at_bound) is at_bound
+    with pytest.raises(ValueError, match=f"{INBOUND_FORM_MAX_BYTES + 1} bytes, over"):
+        validate_inbound_form({"x": at_bound["x"] + "y"})
+
+
+def test_validate_inbound_form_refuses_text_with_no_utf8_form():
+    from tai42_contract.conversations import validate_inbound_form
+
+    with pytest.raises(ValueError, match="text must be valid Unicode"):
+        validate_inbound_form({"x": "\ud800"})
 
 
 def test_validate_inbound_form_deeply_nested_is_a_clean_refusal():

@@ -58,19 +58,15 @@ async def _preset_detach_referee(state: str, template: str) -> list[ReferenceHol
 async def _conversation_config_detach_referee(state: str, template: str) -> list[ReferenceHolder]:
     # A tool-target conversation config carries the door binding the route applies around the
     # tool turn. Feature-off (the redis conversations backend unset) holds none.
-    from tai42_skeleton.conversations.cache import get_conversations_manager
+    from tai42_skeleton.operations.reference_graph import stored_target_configs
 
-    manager = get_conversations_manager()
-    if not manager.durable:
-        return []
-    configs, _ = await manager.target_configs.list()
     return [
         holder_kinds.CONVERSATION_CONFIG.holder(
             name=config.target_name,
             locator={"target_kind": config.target_kind},
             summary=f"conversation config {config.target_kind}/{config.target_name}",
         )
-        for config in configs.values()
+        for config in (await stored_target_configs()).values()
         if _binding_names_template(config.state_binding, state, template)
     ]
 
@@ -93,14 +89,11 @@ async def _schedule_detach_referee(state: str, template: str) -> list[ReferenceH
     from tai42_contract.states import StateBinding
     from tai42_kit.utils.schedule_subject import SCHEDULE_STATE_BINDING_ARG
 
-    from tai42_skeleton.operations import NotSupportedError
-    from tai42_skeleton.operations.schedules import export_schedules_raw
+    from tai42_skeleton.operations.schedules import stored_schedules
     from tai42_skeleton.tools.binding import UnknownToolError
 
     try:
-        records = await export_schedules_raw()
-    except NotSupportedError:
-        return []
+        records = await stored_schedules()
     except UnknownToolError as exc:
         raise RuntimeError(
             f"schedule detach referee: scheduling backend registers no {exc.tool_name!r}; schedule holders "

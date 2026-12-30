@@ -87,6 +87,7 @@ from tai42_contract.conversations.targets import (
     MultichannelDisabledError,
     NotLinkedError,
     PairCodeInvalidError,
+    PairCodeOwnConversationError,
     TargetConversationConfig,
 )
 from tai42_contract.conversations.turn_ref import (
@@ -173,6 +174,7 @@ __all__ = [
     "NotLinkedError",
     "OverlapPolicy",
     "PairCodeInvalidError",
+    "PairCodeOwnConversationError",
     "Person",
     "PersonAddress",
     "ReplyTexts",

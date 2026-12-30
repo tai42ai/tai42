@@ -15,7 +15,7 @@ from datetime import UTC, date, datetime
 from typing import Literal, cast
 
 import pytest
-from tai42_contract.channels import ChannelTemplate, SendOutcome
+from tai42_contract.channels import ChannelTemplate, ReplyOption, SendOutcome
 from tai42_contract.conversations import (
     AnswerPart,
     ChannelConversationRoute,
@@ -23,32 +23,33 @@ from tai42_contract.conversations import (
     DeliveryReceipt,
     ReplyTexts,
 )
+from tai42_contract.interactions import MEDIA_ROUTE_PREFIX
 from tai42_contract.interactions.models import MediaItem, MediaKind
 from tai42_kit.time_testing import poll_until
 from tests._fakes.addressing_channels import AddressingChannel
 from tests._fakes.reply_texts import reply_texts_in
 from tests._fakes.target_configs import NoTargetConfigs
 
+from tai42_skeleton.channels import notify as notify_module
 from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import delivery_channel as delivery_channel_module
 from tai42_skeleton.conversations import ledger as ledger_module
 from tai42_skeleton.conversations import records as records_module
+from tai42_skeleton.conversations import sends as sends_module
+from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.ledger import ChannelSendLedger
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.pair_code_mask import masked_part
 from tai42_skeleton.conversations.records import ConversationRecordStore
+from tai42_skeleton.conversations.route_connection import RouteConnectionRefusedError
 from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.target_config import ConversationTargetConfigStore
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 
-from .conftest import (
-    FakeManager,
-    _FakeApp,
-    create_record,
-    sent,
-    sent_ids,
-)
+from .._deployment_settings import set_public_base_url
+from .conftest import RETENTION, FakeManager, _FakeApp, create_record, sent, sent_ids
 from .delivery_harness import (
     CHUNK_CHARS,
     ScriptedSendChannel,
@@ -159,7 +160,9 @@ async def test_a_partial_send_resumes_at_the_first_unsent_chunk(monkeypatch, del
     _wire_channel(monkeypatch, dying)
     assert await store.claim_delivery("m-part", time.time(), "worker-1", 120) == 1
     with pytest.raises(WorkerDiedError):
-        await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-part"), "worker-1")
+        await delivery_channel_module._deliver_channel(
+            store, await stored_record(store, "m-part"), "worker-1", store.settings
+        )
     assert dying.sends == ["aaaaaaaaaa", "bbbbbbbbbb", "cccccccccc"]
     assert (await stored_record(store, "m-part")).delivery_status is DeliveryStatus.PENDING_DELIVERY
 
@@ -183,11 +186,15 @@ async def test_a_resumed_send_reindexes_what_the_ledger_already_knows(monkeypatc
     record, even if the crash landed between the ledger append and the reverse index."""
     answer = "aaaaaaaaaabbbbbbbbbb"
     await create_record(store, answered_channel_record("m-index", answer))
-    await ChannelSendLedger(ConversationsSettings()).append("m-index", CHUNK_CHARS, ["w1-1"])
+    await ChannelSendLedger(ConversationsSettings()).append(
+        "m-index", CHUNK_CHARS, ["w1-1"], our_identity="+15550001111", retention_ttl_seconds=RETENTION
+    )
     assert await store.resolve_outbound("twilio", "w1-1") is None
 
     _wire_channel(monkeypatch, ScriptedSendChannel("w2"))
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-index"), "worker-2")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-index"), "worker-2", store.settings
+    )
 
     assert await store.resolve_outbound("twilio", "w1-1") == "m-index"
 
@@ -198,12 +205,14 @@ async def test_a_send_interrupted_after_its_last_chunk_re_sends_nothing(monkeypa
     answer = "aaaaaaaaaabbbbbbbbbb"
     await create_record(store, answered_channel_record("m-tail", answer))
     ledger = ChannelSendLedger(ConversationsSettings())
-    await ledger.append("m-tail", CHUNK_CHARS, ["w1-1"])
-    await ledger.append("m-tail", CHUNK_CHARS, ["w1-2"])
+    await ledger.append("m-tail", CHUNK_CHARS, ["w1-1"], our_identity="+15550001111", retention_ttl_seconds=RETENTION)
+    await ledger.append("m-tail", CHUNK_CHARS, ["w1-2"], our_identity="+15550001111", retention_ttl_seconds=RETENTION)
 
     channel = ScriptedSendChannel("w2")
     _wire_channel(monkeypatch, channel)
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-tail"), "worker-2")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-tail"), "worker-2", store.settings
+    )
 
     assert channel.sends == []
     record = await stored_record(store, "m-tail")
@@ -214,7 +223,9 @@ async def test_a_send_interrupted_after_its_last_chunk_re_sends_nothing(monkeypa
 async def test_a_completed_send_leaves_no_ledger_behind(monkeypatch, delivery_redis, store):
     await create_record(store, answered_channel_record("m-clean", "aaaaaaaaaabbbbbbbbbb"))
     _wire_channel(monkeypatch, ScriptedSendChannel())
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-clean"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-clean"), "worker-1", store.settings
+    )
 
     assert await ChannelSendLedger(ConversationsSettings()).sent_chunks("m-clean") == []
 
@@ -228,7 +239,9 @@ async def test_a_non_retryable_provider_refusal_is_terminal_and_notifies(monkeyp
     channel = ScriptedSendChannel("w1", fail_on=2)
     await create_record(store, answered_channel_record("m-refused", "aaaaaaaaaabbbbbbbbbbcccccccccc"))
     _wire_channel(monkeypatch, channel)
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-refused"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-refused"), "worker-1", store.settings
+    )
 
     assert (await stored_record(store, "m-refused")).delivery_status is DeliveryStatus.FAILED
     assert await ChannelSendLedger(ConversationsSettings()).sent_chunks("m-refused") == []
@@ -245,7 +258,9 @@ async def test_a_retryable_provider_refusal_is_terminal_with_no_notice(monkeypat
     channel = ScriptedSendChannel("w1", retryable_fail_on=2)
     await create_record(store, answered_channel_record("m-transient", "aaaaaaaaaabbbbbbbbbbcccccccccc"))
     _wire_channel(monkeypatch, channel)
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-transient"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-transient"), "worker-1", store.settings
+    )
 
     assert (await stored_record(store, "m-transient")).delivery_status is DeliveryStatus.FAILED
     assert await ChannelSendLedger(ConversationsSettings()).sent_chunks("m-transient") == []
@@ -263,7 +278,9 @@ async def test_a_permanent_input_refusal_is_terminal_and_notifies_the_participan
     channel = ScriptedSendChannel("w1", input_fail_on=2)
     await create_record(store, answered_channel_record("m-input", "aaaaaaaaaabbbbbbbbbbcccccccccc"))
     _wire_channel(monkeypatch, channel)
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-input"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-input"), "worker-1", store.settings
+    )
 
     assert (await stored_record(store, "m-input")).delivery_status is DeliveryStatus.FAILED
     assert await ChannelSendLedger(ConversationsSettings()).sent_chunks("m-input") == []
@@ -286,7 +303,9 @@ async def test_a_refusal_notice_uses_the_route_reply_texts_error_when_set(
     _wire_channel(monkeypatch, channel)
     await create_record(store, answered_channel_record("m-huge-es", "x" * (10 * CHUNK_CHARS)))
 
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-huge-es"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-huge-es"), "worker-1", store.settings
+    )
 
     assert (await stored_record(store, "m-huge-es")).delivery_status is DeliveryStatus.FAILED
     assert channel.sends == [spanish]
@@ -305,7 +324,7 @@ async def test_a_refusal_notice_that_fails_is_logged_and_leaves_the_record_faile
 
     with caplog.at_level(logging.ERROR, logger="tai42_skeleton.conversations.channel_refusal"):
         await delivery_channel_module._deliver_channel(
-            store, await stored_record(store, "m-huge-noticefail"), "worker-1"
+            store, await stored_record(store, "m-huge-noticefail"), "worker-1", store.settings
         )
 
     assert (await stored_record(store, "m-huge-noticefail")).delivery_status is DeliveryStatus.FAILED
@@ -362,7 +381,9 @@ async def test_an_operator_hand_send_refusal_sends_no_participant_notice(monkeyp
     channel = ScriptedSendChannel("w1")  # text-only: no supports_media_notifications
     _wire_channel(monkeypatch, channel)
 
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-oper"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-oper"), "worker-1", store.settings
+    )
 
     assert (await stored_record(store, "m-oper")).delivery_status is DeliveryStatus.FAILED
     assert channel.sends == []
@@ -378,7 +399,9 @@ async def test_a_completion_delivered_reply_refusal_notifies_the_participant(mon
     channel = ScriptedSendChannel("w1")  # text-only: no supports_media_notifications
     _wire_channel(monkeypatch, channel)
 
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-cmpl"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-cmpl"), "worker-1", store.settings
+    )
 
     assert (await stored_record(store, "m-cmpl")).delivery_status is DeliveryStatus.FAILED
     # The media answer never went out; the ONE send is the uniform could-not-deliver notice.
@@ -403,7 +426,9 @@ async def test_an_event_turn_reply_refusal_sends_no_participant_notice(monkeypat
     _wire_channel(monkeypatch, channel)
 
     with caplog.at_level(logging.ERROR):
-        await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-event"), "worker-1")
+        await delivery_channel_module._deliver_channel(
+            store, await stored_record(store, "m-event"), "worker-1", store.settings
+        )
 
     assert (await stored_record(store, "m-event")).delivery_status is DeliveryStatus.FAILED
     assert channel.sends == []
@@ -424,7 +449,9 @@ async def test_a_completion_reply_to_an_event_turn_refusal_sends_no_participant_
     channel = ScriptedSendChannel("w1")  # text-only: no supports_media_notifications
     _wire_channel(monkeypatch, channel)
 
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-cmpl-event"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-cmpl-event"), "worker-1", store.settings
+    )
 
     assert (await stored_record(store, "m-cmpl-event")).delivery_status is DeliveryStatus.FAILED
     assert channel.sends == []
@@ -448,7 +475,9 @@ async def test_a_session_reply_refusal_notifies_only_for_a_turn_the_participant_
     channel = ScriptedSendChannel("w1")  # text-only: no supports_media_notifications
     _wire_channel(monkeypatch, channel)
 
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-session"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-session"), "worker-1", store.settings
+    )
 
     assert (await stored_record(store, "m-session")).delivery_status is DeliveryStatus.FAILED
     assert channel.sends == [outcome_module._ERROR_ANSWER_TEXT] * sends
@@ -457,14 +486,20 @@ async def test_a_session_reply_refusal_notifies_only_for_a_turn_the_participant_
 async def test_a_refusal_notice_falls_back_and_logs_when_the_route_lookup_faults(
     monkeypatch, delivery_redis, store, caplog
 ):
-    """A route-lookup fault must not block the participant notice: it falls back to the built-in
+    """A fault of the notice's own route lookup must not block it: it falls back to the built-in
     uniform text AND is logged at ERROR (never silent)."""
 
-    class _BrokenManager(FakeManager):
-        async def get_route(self, name: str):
-            raise RuntimeError("route store unavailable")
+    class _BrokenManager(_FakeRouteManager):
+        lookups = 0
 
-    monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: _BrokenManager())
+        async def get_route(self, name: str):
+            self.lookups += 1
+            if self.lookups == 2:  # the delivery reads the route first, for its connection
+                raise RuntimeError("route store unavailable")
+            return self.route
+
+    manager = _BrokenManager(_channel_route())
+    monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
     monkeypatch.setenv("CONVERSATIONS_MAX_OUTBOUND_CHUNKS", "3")
     store = ConversationRecordStore(ConversationsSettings())
     channel = ScriptedSendChannel("w1")
@@ -472,7 +507,9 @@ async def test_a_refusal_notice_falls_back_and_logs_when_the_route_lookup_faults
     await create_record(store, answered_channel_record("m-routefault", "x" * (10 * CHUNK_CHARS)))
 
     with caplog.at_level(logging.ERROR, logger="tai42_skeleton.conversations.channel_refusal"):
-        await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-routefault"), "worker-1")
+        await delivery_channel_module._deliver_channel(
+            store, await stored_record(store, "m-routefault"), "worker-1", store.settings
+        )
 
     assert (await stored_record(store, "m-routefault")).delivery_status is DeliveryStatus.FAILED
     assert channel.sends == [outcome_module._ERROR_ANSWER_TEXT]
@@ -483,11 +520,15 @@ async def test_a_ledger_claiming_more_than_the_answer_refuses_loudly(monkeypatch
     """A ledger that cannot describe this answer is corrupt state, not a resume point —
     resuming from it would send the wrong text."""
     await create_record(store, answered_channel_record("m-bad", "short"))
-    await ChannelSendLedger(ConversationsSettings()).append("m-bad", 99, ["w1-1"])
+    await ChannelSendLedger(ConversationsSettings()).append(
+        "m-bad", 99, ["w1-1"], our_identity="+15550001111", retention_ttl_seconds=RETENTION
+    )
     _wire_channel(monkeypatch, ScriptedSendChannel())
 
     with pytest.raises(RuntimeError, match="claims 99 character"):
-        await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-bad"), "worker-1")
+        await delivery_channel_module._deliver_channel(
+            store, await stored_record(store, "m-bad"), "worker-1", store.settings
+        )
 
 
 # -- ordered multi-message (rich part) delivery -------------------------------
@@ -501,7 +542,9 @@ async def test_a_multi_part_answer_delivers_each_part_as_its_own_message(monkeyp
     channel = ScriptedSendChannel("w1")
     _wire_channel(monkeypatch, channel)
 
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-multi"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-multi"), "worker-1", store.settings
+    )
 
     assert channel.sends == ["first", "second", "third"]
     record = await stored_record(store, "m-multi")
@@ -519,7 +562,9 @@ async def test_a_multi_part_send_refreshes_the_lease_before_every_part(monkeypat
     observed: list[float] = []
     channel = ScriptedSendChannel("w1", watch=lambda: observed.append(delivery_claim(delivery_redis, "m-lease")[1]))
     _wire_channel(monkeypatch, channel)
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-lease"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-lease"), "worker-1", store.settings
+    )
 
     assert len(observed) == 3  # one refresh per part
     assert all(expiry > time.time() for expiry in observed)
@@ -535,7 +580,9 @@ async def test_a_multi_part_send_stops_and_fails_mid_sequence_on_a_refusal(monke
     channel = ScriptedSendChannel("w1", fail_on=2)
     _wire_channel(monkeypatch, channel)
 
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-stopfail"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-stopfail"), "worker-1", store.settings
+    )
 
     # Part three never went out; the notice follows the two attempted parts.
     assert channel.sends == ["first", "second", outcome_module._ERROR_ANSWER_TEXT]
@@ -555,7 +602,9 @@ async def test_a_multi_part_send_resumes_at_the_unsent_part(monkeypatch, deliver
     dying = ScriptedSendChannel("w1", crash_on=2)
     _wire_channel(monkeypatch, dying)
     with pytest.raises(WorkerDiedError):
-        await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-presume"), "worker-1")
+        await delivery_channel_module._deliver_channel(
+            store, await stored_record(store, "m-presume"), "worker-1", store.settings
+        )
     assert dying.sends == ["first", "second"]  # part 1 was attempted but not ledgered
     # The ledger names part 0 only, so the resume knows part 1 is where to pick up.
     ledgered = await ChannelSendLedger(ConversationsSettings()).sent_chunks("m-presume")
@@ -565,7 +614,9 @@ async def test_a_multi_part_send_resumes_at_the_unsent_part(monkeypatch, deliver
     expire_delivery_claim(delivery_redis, "m-presume")
     resuming = ScriptedSendChannel("w2")
     _wire_channel(monkeypatch, resuming)
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-presume"), "worker-2")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-presume"), "worker-2", store.settings
+    )
 
     assert resuming.sends == ["second", "third"]  # part 0 never re-sent
     record = await stored_record(store, "m-presume")
@@ -584,7 +635,9 @@ async def test_a_single_plain_text_answer_is_one_chunked_part(monkeypatch, deliv
     channel = ScriptedSendChannel("w1", crash_on=2)  # crash after the first chunk is ledgered
     _wire_channel(monkeypatch, channel)
     with pytest.raises(WorkerDiedError):
-        await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-single"), "worker-1")
+        await delivery_channel_module._deliver_channel(
+            store, await stored_record(store, "m-single"), "worker-1", store.settings
+        )
 
     # The first chunk is ledgered under part 0 — the single-part path is the multi-part loop's
     # degenerate case, byte-for-byte.
@@ -594,7 +647,9 @@ async def test_a_single_plain_text_answer_is_one_chunked_part(monkeypatch, deliv
     expire_delivery_claim(delivery_redis, "m-single")  # the dead worker's lease lapses
     resuming = ScriptedSendChannel("w2")
     _wire_channel(monkeypatch, resuming)
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-single"), "worker-2")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-single"), "worker-2", store.settings
+    )
     assert resuming.sends == ["bbbbbbbbbb"]  # resumed at the unsent remainder, part 0 not re-sent
     assert (await stored_record(store, "m-single")).delivery_status is DeliveryStatus.PROVISIONAL
 
@@ -609,7 +664,9 @@ async def test_a_media_part_is_delivered_with_its_media(monkeypatch, delivery_re
     channel = MediaFakeChannel("w1")
     _wire_channel(monkeypatch, channel)
 
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-media"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-media"), "worker-1", store.settings
+    )
 
     assert [n.message for n in channel.notifications] == ["look"]
     assert channel.notifications[0].media is not None
@@ -626,7 +683,9 @@ async def test_a_media_part_to_a_text_only_channel_is_refused_terminally(monkeyp
     channel = ScriptedSendChannel("w1")  # a text-only channel: no supports_media_notifications
     _wire_channel(monkeypatch, channel)
 
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-nocap"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-nocap"), "worker-1", store.settings
+    )
 
     # The media answer never went out; the ONE send is the uniform could-not-deliver notice.
     assert channel.sends == [outcome_module._ERROR_ANSWER_TEXT]
@@ -642,7 +701,9 @@ async def test_a_media_only_part_is_delivered_as_one_text_less_send(monkeypatch,
     channel = MediaFakeChannel("w1")
     _wire_channel(monkeypatch, channel)
 
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-mediaonly"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-mediaonly"), "worker-1", store.settings
+    )
 
     assert [n.message for n in channel.notifications] == [""]  # no text bubble
     assert channel.notifications[0].media is not None
@@ -667,7 +728,9 @@ async def test_an_ordered_text_media_text_answer_delivers_three_sends_in_order(m
     channel = MediaFakeChannel("w1")
     _wire_channel(monkeypatch, channel)
 
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-tmt"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-tmt"), "worker-1", store.settings
+    )
 
     assert [n.message for n in channel.notifications] == ["one", "", "three"]
     assert channel.notifications[0].media is None
@@ -695,7 +758,9 @@ async def test_a_media_only_part_is_not_re_sent_on_resume(monkeypatch, delivery_
     dying = MediaFakeChannel("w1", crash_on=3)
     _wire_channel(monkeypatch, dying)
     with pytest.raises(WorkerDiedError):
-        await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-mresume"), "worker-1")
+        await delivery_channel_module._deliver_channel(
+            store, await stored_record(store, "m-mresume"), "worker-1", store.settings
+        )
     assert [n.message for n in dying.notifications] == ["one", "", "three"]
     ledgered = await ChannelSendLedger(ConversationsSettings()).sent_chunks("m-mresume")
     assert [(c.part, c.chars) for c in ledgered] == [(0, len("one")), (1, 0)]  # media-only ledgers chars=0
@@ -703,7 +768,9 @@ async def test_a_media_only_part_is_not_re_sent_on_resume(monkeypatch, delivery_
     expire_delivery_claim(delivery_redis, "m-mresume")
     resuming = MediaFakeChannel("w2")
     _wire_channel(monkeypatch, resuming)
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-mresume"), "worker-2")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-mresume"), "worker-2", store.settings
+    )
 
     assert [n.message for n in resuming.notifications] == ["three"]  # part 0 and the media-only not re-sent
     record = await stored_record(store, "m-mresume")
@@ -721,11 +788,15 @@ async def test_a_whitespace_tail_resume_of_a_text_part_sends_nothing(monkeypatch
     await create_record(store, answered_parts_record("m-wtail", [part]))
     # The content chunk already went out and was ledgered (part 0, chars=10) pre-crash; the
     # whitespace tail's ledger-skip never happened (the crash beat it).
-    await ChannelSendLedger(ConversationsSettings()).append("m-wtail", 10, ["w1-1"], part=0)
+    await ChannelSendLedger(ConversationsSettings()).append(
+        "m-wtail", 10, ["w1-1"], part=0, our_identity="+15550001111", retention_ttl_seconds=RETENTION
+    )
 
     channel = ScriptedSendChannel("w2")
     _wire_channel(monkeypatch, channel)
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-wtail"), "worker-2")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-wtail"), "worker-2", store.settings
+    )
 
     assert channel.sends == []  # the whitespace tail is ledger-skip, never a blank send
     record = await stored_record(store, "m-wtail")
@@ -744,11 +815,15 @@ async def test_a_whitespace_tail_resume_of_a_media_part_does_not_re_send_media(m
     )
     await create_record(store, answered_parts_record("m-wmedia", [part]))
     # The content chunk (carrying the media, final=True) already went out and was ledgered.
-    await ChannelSendLedger(ConversationsSettings()).append("m-wmedia", 10, ["w1-1"], part=0)
+    await ChannelSendLedger(ConversationsSettings()).append(
+        "m-wmedia", 10, ["w1-1"], part=0, our_identity="+15550001111", retention_ttl_seconds=RETENTION
+    )
 
     channel = MediaFakeChannel("w2")
     _wire_channel(monkeypatch, channel)
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-wmedia"), "worker-2")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-wmedia"), "worker-2", store.settings
+    )
 
     assert channel.notifications == []  # the media is never re-sent on the whitespace tail
     record = await stored_record(store, "m-wmedia")
@@ -772,7 +847,9 @@ async def test_every_chunk_goes_out_under_a_live_lease(monkeypatch, delivery_red
     observed: list[float] = []
     channel = ScriptedSendChannel("w1", watch=lambda: observed.append(delivery_claim(delivery_redis, "m-long")[1]))
     _wire_channel(monkeypatch, channel)
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-long"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-long"), "worker-1", store.settings
+    )
 
     assert len(observed) == 3
     assert all(expiry > time.time() for expiry in observed)
@@ -788,7 +865,9 @@ async def test_a_chunk_the_provider_never_answers_is_left_unledgered(monkeypatch
 
     channel = ScriptedSendChannel("w1", hang_on=2)
     _wire_channel(monkeypatch, channel)
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-hang"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-hang"), "worker-1", store.settings
+    )
 
     assert channel.sends == ["aaaaaaaaaa", "bbbbbbbbbb"]
     # Only the chunk the provider actually answered for is ledgered, so the resume point
@@ -816,7 +895,9 @@ async def test_a_send_in_flight_holds_the_record_against_a_racing_sweep(monkeypa
     hanging = ScriptedSendChannel("w1", hang_on=3)
     _wire_channel(monkeypatch, hanging)
     sender = asyncio.create_task(
-        delivery_channel_module._deliver_channel(store, await stored_record(store, "m-race"), "worker-1")
+        delivery_channel_module._deliver_channel(
+            store, await stored_record(store, "m-race"), "worker-1", store.settings
+        )
     )
     await poll_until(lambda: len(hanging.sends) == 3)
 
@@ -847,7 +928,9 @@ async def test_a_send_stops_when_it_loses_the_lease_mid_flight(monkeypatch, deli
 
     channel = ScriptedSendChannel("w1", watch=_taken_over)
     _wire_channel(monkeypatch, channel)
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-lost"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-lost"), "worker-1", store.settings
+    )
 
     assert channel.sends == ["aaaaaaaaaa"]
     assert (await stored_record(store, "m-lost")).delivery_status is DeliveryStatus.PENDING_DELIVERY
@@ -872,7 +955,9 @@ async def test_a_worker_that_lost_its_lease_cannot_terminalise_the_record(monkey
     # terminal write holding nothing.
     channel = ScriptedSendChannel("w1", fail_on=1, watch=_taken_over)
     _wire_channel(monkeypatch, channel)
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-stale"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-stale"), "worker-1", store.settings
+    )
 
     assert (await stored_record(store, "m-stale")).delivery_status is DeliveryStatus.PENDING_DELIVERY
     assert delivery_claim(delivery_redis, "m-stale")[0] == "worker-2"
@@ -899,7 +984,9 @@ async def test_a_mid_send_receipt_is_recorded_and_the_last_chunks_receipt_settle
 
     channel = ScriptedSendChannel("w1", watch=_receipt_arrives)
     _wire_channel(monkeypatch, channel)
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-early"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-early"), "worker-1", store.settings
+    )
 
     assert channel.sends == ["aaaaaaaaaa", "bbbbbbbbbb", "cccccccccc"]
     record = await stored_record(store, "m-early")
@@ -917,10 +1004,14 @@ async def test_a_stale_failed_write_cannot_undo_a_completed_send(monkeypatch, de
     late ``failed`` write from a worker that no longer owns the record is refused."""
     await create_record(store, answered_channel_record("m-done", "aaaaaaaaaabbbbbbbbbb"))
     _wire_channel(monkeypatch, ScriptedSendChannel("w2"))
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-done"), "worker-2")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-done"), "worker-2", store.settings
+    )
     assert (await stored_record(store, "m-done")).delivery_status is DeliveryStatus.PROVISIONAL
 
-    assert (await store.mark_failed("m-done", 1, time.time(), "worker-1", sends=[])).code == -2
+    assert (
+        await store.mark_failed("m-done", 1, time.time(), "worker-1", sends=[], retention_ttl_seconds=RETENTION)
+    ).code == -2
     assert (await stored_record(store, "m-done")).delivery_status is DeliveryStatus.PROVISIONAL
 
 
@@ -931,11 +1022,15 @@ async def test_a_corrupt_ledger_drives_the_record_terminal(monkeypatch, delivery
     """A ledger that cannot describe the answer can never resume, so the record must reach
     a terminal state: left pending_delivery it is re-driven every lease expiry forever."""
     await create_record(store, answered_channel_record("m-bad", "short"))
-    await ChannelSendLedger(ConversationsSettings()).append("m-bad", 99, ["w1-1"])
+    await ChannelSendLedger(ConversationsSettings()).append(
+        "m-bad", 99, ["w1-1"], our_identity="+15550001111", retention_ttl_seconds=RETENTION
+    )
     _wire_channel(monkeypatch, ScriptedSendChannel())
 
     with pytest.raises(RuntimeError, match="claims 99 character"):
-        await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-bad"), "worker-1")
+        await delivery_channel_module._deliver_channel(
+            store, await stored_record(store, "m-bad"), "worker-1", store.settings
+        )
 
     record = await stored_record(store, "m-bad")
     assert record.delivery_status is DeliveryStatus.FAILED
@@ -951,7 +1046,9 @@ async def test_a_provisional_record_is_not_re_sent_by_a_second_deliver(monkeypat
     channel = ScriptedSendChannel("w1")
     _wire_channel(monkeypatch, channel)
     await create_record(store, answered_channel_record("m-prov2", "aaaaaaaaaabbbbbbbbbb"))
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-prov2"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-prov2"), "worker-1", store.settings
+    )
     assert channel.sends == ["aaaaaaaaaa", "bbbbbbbbbb"]
     assert (await stored_record(store, "m-prov2")).delivery_status is DeliveryStatus.PROVISIONAL
 
@@ -969,7 +1066,7 @@ async def test_deliver_refuses_a_record_that_is_not_pending_after_the_claim(monk
     channel = ScriptedSendChannel()
     _wire_channel(monkeypatch, channel)
     await create_record(store, answered_channel_record("m-guard", "the answer"))
-    await store.mark_provisional("m-guard", sent("out-1"), 1, time.time(), "tok")
+    await store.mark_provisional("m-guard", sent("out-1"), 1, time.time(), "tok", retention_ttl_seconds=RETENTION)
 
     async def _admit(self, message_id, now, token, lease):
         return 1
@@ -990,7 +1087,7 @@ async def test_a_refused_reply_forgotten_before_its_failure_is_written_answers_g
     record = await stored_record(store, "m-forgotten")
     forget_record_before(monkeypatch, "m-forgotten", "mark_failed")
 
-    assert await delivery_channel_module._deliver_channel(store, record, "worker-1") is False
+    assert await delivery_channel_module._deliver_channel(store, record, "worker-1", store.settings) is False
 
     assert channel.sends == []
     assert await store.get_record("m-forgotten") is None
@@ -1000,7 +1097,9 @@ async def test_a_resumed_send_forgotten_at_its_attempt_is_not_taken_for_unsent(m
     channel = ScriptedSendChannel()
     _wire_channel(monkeypatch, channel)
     await create_record(store, answered_channel_record("m-forgotten", "aaaaaaaaaabbbbbbbbbb"))
-    await ChannelSendLedger(ConversationsSettings()).append("m-forgotten", CHUNK_CHARS, ["w0-1"])
+    await ChannelSendLedger(ConversationsSettings()).append(
+        "m-forgotten", CHUNK_CHARS, ["w0-1"], our_identity="+15550001111", retention_ttl_seconds=RETENTION
+    )
     forget_record_before(monkeypatch, "m-forgotten", "bump_attempt")
 
     assert await delivery_module.deliver("m-forgotten") is True
@@ -1040,7 +1139,9 @@ async def test_a_transient_ledger_read_error_leaves_the_record_deliverable(monke
     monkeypatch.setattr(ledger_module.ChannelSendLedger, "sent_chunks", _boom)
 
     with pytest.raises(redis.exceptions.ConnectionError):
-        await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-blip"), "worker-1")
+        await delivery_channel_module._deliver_channel(
+            store, await stored_record(store, "m-blip"), "worker-1", store.settings
+        )
 
     record = await stored_record(store, "m-blip")
     assert record.delivery_status is DeliveryStatus.PENDING_DELIVERY
@@ -1051,11 +1152,12 @@ async def test_a_transient_ledger_read_error_leaves_the_record_deliverable(monke
     "entry",
     [
         "{not valid json",
-        json.dumps({"chars": 10, "outbound_ids": ["w1-1"]}),
-        json.dumps({"part": 0, "outbound_ids": ["w1-1"]}),
-        json.dumps({"part": 0, "chars": 10}),
+        json.dumps({"chars": 10, "outbound_ids": ["w1-1"], "our_identity": "+15550001111"}),
+        json.dumps({"part": 0, "outbound_ids": ["w1-1"], "our_identity": "+15550001111"}),
+        json.dumps({"part": 0, "chars": 10, "our_identity": "+15550001111"}),
+        json.dumps({"part": 0, "chars": 10, "outbound_ids": ["w1-1"]}),
     ],
-    ids=["garbled", "no-part", "no-chars", "no-outbound-ids"],
+    ids=["garbled", "no-part", "no-chars", "no-outbound-ids", "no-identity"],
 )
 async def test_an_unparseable_ledger_entry_drives_the_record_terminal(monkeypatch, delivery_redis, store, entry):
     """A stored entry that cannot be decoded, or that lacks a field, is a record-shaped fault, not a transient
@@ -1065,7 +1167,9 @@ async def test_an_unparseable_ledger_entry_drives_the_record_terminal(monkeypatc
     _wire_channel(monkeypatch, ScriptedSendChannel())
 
     with pytest.raises(ledger_module.LedgerInconsistentError, match="unparseable"):
-        await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-garbled"), "worker-1")
+        await delivery_channel_module._deliver_channel(
+            store, await stored_record(store, "m-garbled"), "worker-1", store.settings
+        )
 
     assert (await stored_record(store, "m-garbled")).delivery_status is DeliveryStatus.FAILED
     assert await ChannelSendLedger(ConversationsSettings()).sent_chunks("m-garbled") == []
@@ -1076,13 +1180,15 @@ async def test_a_corrupt_ledger_fault_under_a_foreign_lease_spares_the_ledger(mo
     taken over may not clear the ledger the new holder is resuming from."""
     await create_record(store, answered_channel_record("m-race2", "short"))
     ledger = ChannelSendLedger(ConversationsSettings())
-    await ledger.append("m-race2", 99, ["w1-1"])
+    await ledger.append("m-race2", 99, ["w1-1"], our_identity="+15550001111", retention_ttl_seconds=RETENTION)
     # A different worker holds the live lease now.
     assert await store.claim_delivery("m-race2", time.time(), "worker-2", 120) == 1
     _wire_channel(monkeypatch, ScriptedSendChannel())
 
     with pytest.raises(RuntimeError, match="claims 99 character"):
-        await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-race2"), "worker-1")
+        await delivery_channel_module._deliver_channel(
+            store, await stored_record(store, "m-race2"), "worker-1", store.settings
+        )
 
     # The terminal write is refused (-3) and the holder's ledger survives.
     assert (await stored_record(store, "m-race2")).delivery_status is DeliveryStatus.PENDING_DELIVERY
@@ -1098,13 +1204,15 @@ async def test_a_chunk_is_ledgered_before_it_is_reverse_indexed(monkeypatch, del
     _wire_channel(monkeypatch, channel)
     index_outbound = ConversationRecordStore.index_outbound
 
-    async def _raise_first_time(self, channel_name, our_identity, client_address, outbound_ids, message_id):
+    async def _raise_first_time(self, *args, **kwargs):
         raise RuntimeError("crash between the ledger and the reverse index")
 
     monkeypatch.setattr(ConversationRecordStore, "index_outbound", _raise_first_time)
 
     with pytest.raises(RuntimeError, match="crash between the ledger"):
-        await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-order"), "worker-1")
+        await delivery_channel_module._deliver_channel(
+            store, await stored_record(store, "m-order"), "worker-1", store.settings
+        )
 
     # The first chunk went out and was ledgered before the reverse index was attempted.
     assert channel.sends == ["aaaaaaaaaa"]
@@ -1119,7 +1227,9 @@ async def test_a_whitespace_only_chunk_is_ledgered_and_never_sent(monkeypatch, d
     channel = ScriptedSendChannel("w1")
     _wire_channel(monkeypatch, channel)
 
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-ws"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-ws"), "worker-1", store.settings
+    )
 
     assert channel.sends == ["A" * CHUNK_CHARS]
     assert (await stored_record(store, "m-ws")).delivery_status is DeliveryStatus.PROVISIONAL
@@ -1136,7 +1246,9 @@ async def test_an_answer_over_the_fan_out_cap_is_refused_as_an_error_outcome(mon
     # 100 unbreakable characters at width 10 split into 10 chunks, over the cap of 3.
     await create_record(store, answered_channel_record("m-huge", "x" * (10 * CHUNK_CHARS)))
 
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-huge"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-huge"), "worker-1", store.settings
+    )
 
     record = await stored_record(store, "m-huge")
     assert record.delivery_status is DeliveryStatus.FAILED
@@ -1157,12 +1269,14 @@ async def test_a_partial_send_is_not_refused_when_the_cap_is_lowered_mid_flight(
     answer = "aaaaaaaaaabbbbbbbbbbccccccccccdddddddddd"
     await create_record(store, answered_channel_record("m-resume", answer))
     ledger = ChannelSendLedger(ConversationsSettings())
-    await ledger.append("m-resume", CHUNK_CHARS, ["w1-1"])
-    await ledger.append("m-resume", CHUNK_CHARS, ["w1-2"])
+    await ledger.append("m-resume", CHUNK_CHARS, ["w1-1"], our_identity="+15550001111", retention_ttl_seconds=RETENTION)
+    await ledger.append("m-resume", CHUNK_CHARS, ["w1-2"], our_identity="+15550001111", retention_ttl_seconds=RETENTION)
 
     resuming = ScriptedSendChannel("w2")
     _wire_channel(monkeypatch, resuming)
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-resume"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-resume"), "worker-1", store.settings
+    )
 
     # It resumed and finished the remaining chunks — never the client-safe refusal.
     assert resuming.sends == ["cccccccccc", "dddddddddd"]
@@ -1187,8 +1301,8 @@ class FormFakeChannel(AddressingChannel):
         self.hook_calls: list[tuple] = []
         if form_hook is not None:
 
-            def validate_form_schema(schema, question):
-                self.hook_calls.append(("form", schema, question))
+            def validate_form_schema(schema, question, option_fields):
+                self.hook_calls.append(("form", schema, question, option_fields))
                 form_hook(schema, question)
 
             self.validate_form_schema = validate_form_schema
@@ -1245,7 +1359,9 @@ async def test_a_form_part_outside_the_channel_subset_is_refused_before_any_send
     _wire_channel(monkeypatch, channel)
 
     with caplog.at_level(logging.ERROR, logger="tai42_skeleton.conversations.channel_refusal"):
-        await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-undrawable"), "worker-1")
+        await delivery_channel_module._deliver_channel(
+            store, await stored_record(store, "m-undrawable"), "worker-1", store.settings
+        )
 
     await _assert_refused_before_any_send(store, channel, "m-undrawable", caplog, "part 2", "'address'")
 
@@ -1266,7 +1382,9 @@ async def test_a_form_part_shown_for_one_date_and_time_in_a_zone_is_refused_befo
     _wire_channel(monkeypatch, channel)
 
     with caplog.at_level(logging.ERROR, logger="tai42_skeleton.conversations.channel_refusal"):
-        await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-clock"), "worker-1")
+        await delivery_channel_module._deliver_channel(
+            store, await stored_record(store, "m-clock"), "worker-1", store.settings
+        )
 
     await _assert_refused_before_any_send(store, channel, "m-clock", caplog, "part 2", "'why'", "date-time 'at'")
 
@@ -1282,7 +1400,9 @@ async def test_a_form_part_over_the_channel_hook_limit_is_refused_before_any_sen
     _wire_channel(monkeypatch, channel)
 
     with caplog.at_level(logging.ERROR, logger="tai42_skeleton.conversations.channel_refusal"):
-        await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-hooklimit"), "worker-1")
+        await delivery_channel_module._deliver_channel(
+            store, await stored_record(store, "m-hooklimit"), "worker-1", store.settings
+        )
 
     await _assert_refused_before_any_send(
         store, channel, "m-hooklimit", caplog, "part 2", "form question exceeds 10 characters"
@@ -1297,9 +1417,11 @@ async def test_the_form_hook_judges_the_final_chunk_that_carries_the_form(monkey
     channel = FormFakeChannel(form_hook=lambda schema, question: None)
     _wire_channel(monkeypatch, channel)
 
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-finalchunk"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-finalchunk"), "worker-1", store.settings
+    )
 
-    assert channel.hook_calls == [("form", _DRAWABLE_FORM, " in")]
+    assert channel.hook_calls == [("form", _DRAWABLE_FORM, " in", frozenset())]
     assert channel.sends == ["fill this", " in"]
     assert channel.notifications[-1].schema == _DRAWABLE_FORM
 
@@ -1315,7 +1437,9 @@ async def test_an_undrawable_part_notice_is_the_route_reply_texts_error(
     channel = FormFakeChannel()
     _wire_channel(monkeypatch, channel)
 
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-undrawable-es"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-undrawable-es"), "worker-1", store.settings
+    )
 
     assert channel.sends == [spanish]
     assert (await stored_record(store, "m-undrawable-es")).delivery_status is DeliveryStatus.FAILED
@@ -1329,7 +1453,9 @@ async def test_a_drawable_form_part_is_sent_unchanged(monkeypatch, delivery_redi
     channel = FormFakeChannel(form_hook=_question_limit(10))
     _wire_channel(monkeypatch, channel)
 
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-drawable"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-drawable"), "worker-1", store.settings
+    )
 
     assert channel.sends == ["hello", "city?"]
     assert channel.notifications[0].schema is None
@@ -1343,12 +1469,14 @@ async def test_a_form_parts_moving_dates_are_written_for_its_check_and_its_send(
     channel = FormFakeChannel(form_hook=lambda schema, question: None)
     _wire_channel(monkeypatch, channel)
 
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-moving"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-moving"), "worker-1", store.settings
+    )
 
     sent = channel.notifications[0].schema
     assert sent is not None
     assert (date.fromisoformat(sent["properties"]["on"]["maxDate"]) - datetime.now(UTC).date()).days in (399, 400)
-    assert channel.hook_calls == [("form", sent, "when?")]
+    assert channel.hook_calls == [("form", sent, "when?", frozenset())]
 
 
 async def test_a_hook_fault_that_is_not_a_refusal_propagates_and_leaves_the_record_deliverable(
@@ -1366,7 +1494,9 @@ async def test_a_hook_fault_that_is_not_a_refusal_propagates_and_leaves_the_reco
     _wire_channel(monkeypatch, channel)
 
     with pytest.raises(RuntimeError, match="hook is broken"):
-        await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-hookfault"), "worker-1")
+        await delivery_channel_module._deliver_channel(
+            store, await stored_record(store, "m-hookfault"), "worker-1", store.settings
+        )
 
     record = await stored_record(store, "m-hookfault")
     assert record.delivery_status is DeliveryStatus.PENDING_DELIVERY
@@ -1386,7 +1516,9 @@ async def test_a_template_part_the_channel_cannot_map_is_refused_before_any_send
     _wire_channel(monkeypatch, channel)
 
     with caplog.at_level(logging.ERROR, logger="tai42_skeleton.conversations.channel_refusal"):
-        await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-badtemplate"), "worker-1")
+        await delivery_channel_module._deliver_channel(
+            store, await stored_record(store, "m-badtemplate"), "worker-1", store.settings
+        )
 
     await _assert_refused_before_any_send(
         store, channel, "m-badtemplate", caplog, "part 2", "template parameter 'reject' has no slot"
@@ -1402,9 +1534,349 @@ async def test_a_template_part_the_hook_accepts_is_sent_unchanged(monkeypatch, d
     channel = FormFakeChannel(template_hook=_refuse_reject_parameter)
     _wire_channel(monkeypatch, channel)
 
-    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-goodtemplate"), "worker-1")
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-goodtemplate"), "worker-1", store.settings
+    )
 
     assert channel.hook_calls == [("template", template)]
     assert channel.sends == ["ready"]
     assert channel.notifications[0].template == template
     assert (await stored_record(store, "m-goodtemplate")).delivery_status is DeliveryStatus.PROVISIONAL
+
+
+# -- the media a reply's part holds, as the channel's reader fetches it --------
+
+_SERVED = MediaItem(kind=MediaKind.IMAGE, url=MEDIA_ROUTE_PREFIX + "S" * 43)
+_EMBEDDED = MediaItem(kind=MediaKind.IMAGE, url="data:image/png;base64,iVBORw0KGgo=")
+
+
+class ChoiceFakeChannel(MediaFakeChannel):
+    supports_interactive_notifications = True
+
+
+class PageFakeChannel(ChoiceFakeChannel):
+    fetches_media_from_this_deployment = True
+
+
+async def _reply_with_media(store, message_id: str) -> AnswerPart:
+    part = AnswerPart(message="look", media=[_SERVED], header=_EMBEDDED, options=[ReplyOption(text="Ok")])
+    await create_record(store, answered_parts_record(message_id, [part]))
+    return part
+
+
+async def test_a_reply_s_media_and_header_leave_as_absolute_references_and_its_record_keeps_them_as_built(
+    monkeypatch, delivery_redis, store, fake_client_ctx
+):
+    set_public_base_url(monkeypatch, "https://box.example")
+    monkeypatch.setattr(notify_module, "client_ctx", fake_client_ctx)
+    part = await _reply_with_media(store, "m-held")
+    channel = ChoiceFakeChannel("w1")
+    _wire_channel(monkeypatch, channel)
+
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-held"), "worker-1", store.settings
+    )
+
+    [sent] = channel.notifications
+    assert sent.media[0].url == f"https://box.example{_SERVED.url}"
+    assert sent.header.url.startswith(f"https://box.example{MEDIA_ROUTE_PREFIX}")
+    record = await stored_record(store, "m-held")
+    assert record.delivery_status is DeliveryStatus.PROVISIONAL
+    assert record.answer_parts == [part]
+
+
+async def test_a_reply_read_on_this_deployment_is_handed_the_served_references(
+    monkeypatch, delivery_redis, store, fake_client_ctx
+):
+    set_public_base_url(monkeypatch, None)
+    monkeypatch.setattr(notify_module, "client_ctx", fake_client_ctx)
+    await _reply_with_media(store, "m-page")
+    channel = PageFakeChannel("w1")
+    _wire_channel(monkeypatch, channel)
+
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-page"), "worker-1", store.settings
+    )
+
+    [sent] = channel.notifications
+    assert sent.media == [_SERVED]
+    assert sent.header.url.startswith(MEDIA_ROUTE_PREFIX)
+
+
+async def test_a_reply_s_held_media_with_no_public_address_is_an_input_refusal(
+    monkeypatch, delivery_redis, store, caplog
+):
+    set_public_base_url(monkeypatch, None)
+    await _reply_with_media(store, "m-nobase")
+    channel = ChoiceFakeChannel("w1")
+    _wire_channel(monkeypatch, channel)
+
+    with caplog.at_level(logging.ERROR):
+        await delivery_channel_module._deliver_channel(
+            store, await stored_record(store, "m-nobase"), "worker-1", store.settings
+        )
+
+    assert [sent.message for sent in channel.notifications] == [outcome_module._ERROR_ANSWER_TEXT]
+    assert (await stored_record(store, "m-nobase")).delivery_status is DeliveryStatus.FAILED
+    assert "permanently refused the input" in caplog.text
+    assert "a media this platform holds on a channel send requires TAI_PUBLIC_BASE_URL to be set" in caplog.text
+
+
+# -- the connection a reply's route names --------------------------------------
+
+
+@pytest.fixture
+def connection_reads(monkeypatch, route_manager) -> list[tuple[str, str]]:
+    """The route names the connection ``c-1``; every read of it, each one refused."""
+    route_manager.route = _channel_route().model_copy(update={"connection_id": "c-1"})
+    reads: list[tuple[str, str]] = []
+
+    async def refuse(connection_id: str, owner: str) -> None:
+        reads.append((connection_id, owner))
+        raise RouteConnectionRefusedError("connection c-1 is not yours")
+
+    monkeypatch.setattr(sends_module, "read_route_connection", refuse)
+    return reads
+
+
+async def test_a_reply_whose_route_s_connection_is_refused_fails_with_nothing_sent(
+    monkeypatch, delivery_redis, store, connection_reads, caplog
+):
+    channel = ScriptedSendChannel("w1")
+    _wire_channel(monkeypatch, channel)
+    await create_record(store, answered_channel_record("m-refused", "hello"))
+
+    with caplog.at_level(logging.ERROR):
+        assert await delivery_channel_module._deliver_channel(
+            store, await stored_record(store, "m-refused"), "worker-1", store.settings
+        )
+
+    assert connection_reads == [("c-1", "svc")]
+    assert channel.sends == []
+    assert (await stored_record(store, "m-refused")).delivery_status is DeliveryStatus.FAILED
+    assert "connection c-1 is not yours" in caplog.text
+
+
+async def test_a_resumed_reply_whose_route_s_connection_is_refused_keeps_what_it_sent(
+    monkeypatch, delivery_redis, store, connection_reads
+):
+    channel = ScriptedSendChannel("w1")
+    _wire_channel(monkeypatch, channel)
+    await create_record(store, answered_channel_record("m-half", "a" * CHUNK_CHARS + "b" * CHUNK_CHARS))
+    ledger = ChannelSendLedger(ConversationsSettings())
+    await ledger.append(
+        "m-half", CHUNK_CHARS, ["w0-1"], part=0, our_identity="+15550001111", retention_ttl_seconds=RETENTION
+    )
+
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-half"), "worker-1", store.settings
+    )
+
+    assert channel.sends == []
+    record = await stored_record(store, "m-half")
+    assert record.delivery_status is DeliveryStatus.FAILED
+    assert sent_ids(record) == ["w0-1"]
+    assert await ledger.sent_chunks("m-half") == []
+
+
+async def test_a_reply_whose_route_is_deleted_goes_out(monkeypatch, delivery_redis, store, route_manager):
+    route_manager.route = None
+    channel = ScriptedSendChannel("w1")
+    _wire_channel(monkeypatch, channel)
+    await create_record(store, answered_channel_record("m-noroute", "hello"))
+
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-noroute"), "worker-1", store.settings
+    )
+
+    assert channel.sends == ["hello"]
+
+
+# -- a reply whose route moved to another account since its turn ----------------
+
+_MOVED_IDENTITY = "+15550009999"
+
+
+class _TextOnlyChannel(MediaFakeChannel):
+    supports_media_notifications = False
+
+
+@pytest.fixture
+def moved_route(monkeypatch, route_manager) -> list[tuple[str, str]]:
+    """The route, moved to the connection ``c-2`` of another account; every read of a connection, each one served."""
+    route_manager.route = _channel_route().model_copy(update={"connection_id": "c-2", "our_identity": _MOVED_IDENTITY})
+    reads: list[tuple[str, str]] = []
+
+    async def serve(connection_id: str, owner: str) -> None:
+        reads.append((connection_id, owner))
+
+    monkeypatch.setattr(sends_module, "read_route_connection", serve)
+    return reads
+
+
+async def test_a_reply_goes_out_as_the_account_its_route_answers_for_now(
+    monkeypatch, delivery_redis, store, moved_route
+):
+    channel = MediaFakeChannel()
+    _wire_channel(monkeypatch, channel)
+    await create_record(store, answered_channel_record("m-moved", "a" * CHUNK_CHARS + "b" * CHUNK_CHARS))
+
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-moved"), "worker-1", store.settings
+    )
+
+    assert moved_route == [("c-2", "svc")]
+    assert [sent.sender_identity for sent in channel.notifications] == [_MOVED_IDENTITY, _MOVED_IDENTITY]
+    record = await stored_record(store, "m-moved")
+    # The record keeps the account the message came to; its sent ids are found under the one they went out as.
+    assert record.our_identity == "+15550001111"
+    for sent_id in sent_ids(record):
+        refs = [
+            await store.resolve_message_ref("twilio", identity, record.client_address, sent_id)
+            for identity in (_MOVED_IDENTITY, "+15550001111")
+        ]
+        assert refs == [["m-moved"], []]
+
+
+async def test_a_reply_whose_route_moved_to_another_channel_fails_with_nothing_sent(
+    monkeypatch, delivery_redis, store, route_manager, caplog
+):
+    route_manager.route = _channel_route().model_copy(update={"door": "channel:telegram", "our_identity": "77"})
+    channel = MediaFakeChannel()
+    _wire_channel(monkeypatch, channel)
+    await create_record(store, answered_channel_record("m-door", "hello"))
+
+    with caplog.at_level(logging.ERROR):
+        await delivery_channel_module._deliver_channel(
+            store, await stored_record(store, "m-door"), "worker-1", store.settings
+        )
+
+    assert channel.notifications == []
+    assert (await stored_record(store, "m-door")).delivery_status is DeliveryStatus.FAILED
+    assert "route line answers on channel:telegram now, not on channel:twilio" in caplog.text
+
+
+async def test_a_resumed_reply_indexes_each_id_under_the_account_its_chunk_went_out_as(
+    monkeypatch, delivery_redis, store, moved_route
+):
+    channel = MediaFakeChannel()
+    _wire_channel(monkeypatch, channel)
+    await create_record(store, answered_channel_record("m-split", "a" * CHUNK_CHARS + "b" * CHUNK_CHARS))
+    await ChannelSendLedger(ConversationsSettings()).append(
+        "m-split", CHUNK_CHARS, ["w0-1"], our_identity="+15550001111", retention_ttl_seconds=RETENTION
+    )
+
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-split"), "worker-1", store.settings
+    )
+
+    assert [sent.sender_identity for sent in channel.notifications] == [_MOVED_IDENTITY]
+    record = await stored_record(store, "m-split")
+    [before, after] = sent_ids(record)
+    for sent_id, sent_as, other in (
+        (before, "+15550001111", _MOVED_IDENTITY),
+        (after, _MOVED_IDENTITY, "+15550001111"),
+    ):
+        assert await store.resolve_message_ref("twilio", sent_as, record.client_address, sent_id) == ["m-split"]
+        assert await store.resolve_message_ref("twilio", other, record.client_address, sent_id) == []
+
+
+async def test_the_notice_of_a_refused_reply_goes_out_as_the_account_its_route_answers_for_now(
+    monkeypatch, delivery_redis, store, moved_route
+):
+    channel = _TextOnlyChannel()
+    _wire_channel(monkeypatch, channel)
+    parts = [AnswerPart(message="see", media=[MediaItem(kind=MediaKind.IMAGE, url="https://example.com/a.png")])]
+    await create_record(store, answered_parts_record("m-notice", parts))
+
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-notice"), "worker-1", store.settings
+    )
+
+    [notice] = channel.notifications
+    assert (notice.message, notice.sender_identity) == (outcome_module._ERROR_ANSWER_TEXT, _MOVED_IDENTITY)
+    assert moved_route == [("c-2", "svc"), ("c-2", "svc")]
+
+
+async def test_a_masked_part_is_sent_as_built_and_resumes_where_it_stopped(monkeypatch, delivery_redis, store):
+    parts = [masked_part(AnswerPart(message="aaaaaaaaa LINK-ABCD1234")), AnswerPart(message="bbbb")]
+    await create_record(store, answered_parts_record("m-masked", parts))
+    dying = ScriptedSendChannel("w1", crash_on=3)
+    _wire_channel(monkeypatch, dying)
+    with pytest.raises(WorkerDiedError):
+        await delivery_channel_module._deliver_channel(
+            store, await stored_record(store, "m-masked"), "worker-1", store.settings
+        )
+    assert dying.sends == ["aaaaaaaaa", " LINK-ABCD", "1234"]
+
+    resuming = ScriptedSendChannel("w2")
+    _wire_channel(monkeypatch, resuming)
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-masked"), "worker-1", store.settings
+    )
+
+    assert resuming.sends == ["1234", "bbbb"]
+    record = await stored_record(store, "m-masked")
+    assert record.delivery_status is DeliveryStatus.PROVISIONAL
+    assert [(sent.part, sent.chars) for sent in record.sends] == [(0, 9), (0, 10), (0, 4), (1, 4)]
+    assert record.answer_parts == parts
+    assert "LINK-ABCD1234" not in (record.answer or "")
+
+
+async def test_a_single_masked_part_is_sent_as_the_plain_answer_it_was_built_as(monkeypatch, delivery_redis, store):
+    monkeypatch.setenv("CONVERSATIONS_MAX_MESSAGE_CHARS", '{"twilio": 100}')
+    wide = ConversationRecordStore(ConversationsSettings())
+    await create_record(
+        wide, answered_parts_record("m-one", [masked_part(AnswerPart(message="send LINK-ABCD1234 there"))])
+    )
+    channel = ScriptedSendChannel("w1")
+    _wire_channel(monkeypatch, channel)
+
+    await delivery_channel_module._deliver_channel(wide, await stored_record(wide, "m-one"), "worker-1", wide.settings)
+
+    assert channel.sends == ["send LINK-ABCD1234 there"]
+
+
+@pytest.mark.parametrize(
+    ("fields", "stopped"),
+    [
+        # A greeting carried by the message's own record, the session's reply still to come.
+        ({"reply_pending": True, "target_kind": "session", "target_name": "s-1"}, []),
+        # The session's reply, a record of its own.
+        (
+            {
+                "origin": "operator",
+                "inbound_text": "",
+                "caller_principal": SESSION_REPLY_PRINCIPAL,
+                "turn_message_id": "m-asked",
+                "target_kind": "session",
+                "target_name": "s-1",
+            },
+            ["m-sign", "m-asked"],
+        ),
+        # A tool turn's answer, and a parked run's late reply.
+        ({"target_kind": "tool", "target_name": "echo"}, ["m-sign"]),
+        (
+            {
+                "origin": "operator",
+                "inbound_text": "",
+                "caller_principal": "svc",
+                "turn_message_id": "m-asked",
+                "target_kind": "tool",
+                "target_name": "echo",
+            },
+            ["m-sign"],
+        ),
+    ],
+)
+async def test_a_send_stops_the_sign_of_the_message_it_answers(monkeypatch, delivery_redis, store, fields, stopped):
+    signs: list[str] = []
+    monkeypatch.setattr(working_signal, "stop", signs.append)
+    await create_record(store, answered_channel_record("m-sign", "hi").model_copy(update=fields))
+    _wire_channel(monkeypatch, ScriptedSendChannel("w1"))
+
+    await delivery_channel_module._deliver_channel(
+        store, await stored_record(store, "m-sign"), "worker-1", store.settings
+    )
+
+    assert signs == stopped

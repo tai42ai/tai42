@@ -11,6 +11,8 @@ from tai42_kit.utils.data.jq_library import NO_LIBRARY
 from tai42_kit.utils.data.jq_util import run_jq_bounded, run_jq_first
 from tai42_kit.utils.data.jq_worker import JqProgram, compile_and_evaluate_job, envelope
 
+pytestmark = pytest.mark.usefixtures("empty_jq_library")
+
 _PAST_DOUBLE = [9007199254740993, -9007199254740993, 12345678901234567890123, 2**300 + 1]
 
 

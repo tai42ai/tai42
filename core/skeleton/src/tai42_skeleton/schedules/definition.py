@@ -45,17 +45,19 @@ async def check_restored_schedule_definition(
     contract: ParkableDoorMixin | None,
     *,
     name: str | None,
+    owner: str | None,
 ) -> None:
     """The schedules restore's check: each stored id the contract names is a recorded stored file, its binding's too.
 
-    A restore is no principal's use of those files, and it attaches no template. ``save``, ``name``
-    and refusals as :func:`check_schedule_definition`.
+    A restore is no principal's use of those files, and it attaches no template. The binding's programs
+    compile in the view of ``owner``, the archived schedule's. ``save``, ``name`` and refusals as
+    :func:`check_schedule_definition`.
     """
     if contract is not None:
         await assert_templates_recorded(door_contract_template_refs(contract), ValueError)
     if state_binding is None:
         return
-    await _region(save).admit_restored(state_binding, holder=_holder(name))
+    await _region(save).admit_restored(state_binding, holder=_holder(name), owner=owner)
 
 
 def _region(save: BindingSave | None) -> BindingSave:

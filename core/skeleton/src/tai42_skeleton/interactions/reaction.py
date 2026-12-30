@@ -40,6 +40,7 @@ never a submitted value), so no submitted check applies there — nothing unvett
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
@@ -58,6 +59,7 @@ from tai42_contract.interactions import (
     SubmittedEvent,
 )
 from tai42_contract.interactions.models import takes_choice_list
+from tai42_contract.ownership import RecordFrame
 from tai42_contract.states import StateContext
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
@@ -268,6 +270,7 @@ async def _run_reaction(
     fingerprint: str | None,
     state_ctx: StateContext | None,
     asked_by: list[str],
+    record_frames: Sequence[RecordFrame],
     interaction_id: str,
     event: dict[str, Any],
     values: dict[str, Any],
@@ -280,7 +283,7 @@ async def _run_reaction(
     args = {"interaction_id": interaction_id, "event": event, "values": values}
     bound: RunBound | None = None
     try:
-        async with continuation_frame(identity, fingerprint, state_ctx), bounded_run(deadline) as bound:
+        async with continuation_frame(identity, fingerprint, state_ctx, record_frames), bounded_run(deadline) as bound:
             return await tai42_app.tools.run_tool(reaction_tool, args, continues_chain=asked_by)
     except Exception as exc:
         if isinstance(exc, TimeoutError) and bound is not None and bound.timed_out():
@@ -354,6 +357,13 @@ async def react(
     )
 
 
+def reaction_deadline_seconds(reactions: FormReactions) -> float:
+    """The seconds one reaction of the form may take: its own where it sets them, else the installation's."""
+    if reactions.deadline_seconds is not None:
+        return reactions.deadline_seconds
+    return interactions_settings().reaction_deadline_seconds
+
+
 async def _react(
     interaction_id: str, event: Any, partial_values: Any, *, extra_fields: bool, log_invalid_update: bool
 ) -> dict[str, Any]:
@@ -401,10 +411,11 @@ async def _react(
             fingerprint=fingerprint,
             state_ctx=state_ctx,
             asked_by=asked_by,
+            record_frames=request.record_frames,
             interaction_id=interaction_id,
             event=normalized_event,
             values=values,
-            deadline=interactions_settings().reaction_deadline_seconds,
+            deadline=reaction_deadline_seconds(reactions),
         )
         failure_kind = "invalid_update"
         return _validate_update(update, schema, payload, time_zone)

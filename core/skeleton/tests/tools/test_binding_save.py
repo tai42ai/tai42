@@ -11,6 +11,7 @@ pin the design rather than a failure the region fixes.
 from __future__ import annotations
 
 import asyncio
+import traceback
 from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
 from typing import Any
@@ -18,21 +19,23 @@ from typing import Any
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.hooks.models import HookParams
+from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.states import StateBinding
 from tai42_contract.states.errors import (
     AttachConflictError,
     DeclarationInUseError,
     SchemaNarrowsError,
-    StateNotFoundError,
     StatePendingSaveTimeoutError,
     StatesError,
     TemplateInUseError,
     TemplateValidationError,
     ValueValidationError,
 )
-from tai42_contract.states.models import AttachBody, ConsumerRow, WriteOrigin
+from tai42_contract.states.models import AttachBody, WriteOrigin
+from tai42_contract.tools import ReferenceHolder
 from tai42_contract.versioning.models import DocumentRecord
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.utils.data.jq_library import bound_view
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.backup import schedules_section
@@ -40,6 +43,7 @@ from tai42_skeleton.conversations.target_config import write_target_config
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.tools import holder_kinds
 from tai42_skeleton.tools.binding_save import (
     BindingSaveUndoError,
     binding_save,
@@ -54,6 +58,7 @@ from tai42_skeleton.tools.programs_attach_guard import (
 )
 from tai42_skeleton.versioning.restore_checks import restore_check_opener
 
+from .._fakes.access_control_gate import set_access_control
 from .._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS
 from ..states.fake_service_store import _subject
 from ._binding_save_fixtures import (
@@ -65,8 +70,11 @@ from ._binding_save_fixtures import (
     door_app,
     fake_store,
     guarded_service,
+    owned_by,
 )
 from ._binding_save_fixtures import template as make_template
+
+pytestmark = pytest.mark.usefixtures("acting_deployment", "ownership_gate_off", "empty_jq_library")
 
 _OTHER = "other-view"
 _RECORD = {"title": "one"}
@@ -209,7 +217,8 @@ async def test_an_attach_the_stored_data_refuses_is_told_by_the_two_names_and_lo
         await _door_save(svc, binding(templates=[TEMPLATE]))
     assert "t1" not in str(caught.value)
     assert caught.value.extra == {"state": "alerts", "template": "rows-view"}
-    assert caught.value.__cause__ is full
+    assert caught.value.__cause__ is None
+    assert "t1" not in "".join(traceback.format_exception(caught.value))
     assert "subject thread/t1: 'one' does not fit" in caplog.text
 
 
@@ -228,7 +237,8 @@ async def test_an_attach_that_waits_out_a_pending_save_names_no_subject_and_logs
         await _door_save(svc, binding(templates=[TEMPLATE]))
     assert "t1" not in str(caught.value)
     assert caught.value.save_id == "7"
-    assert caught.value.__cause__ is full
+    assert caught.value.__cause__ is None
+    assert "t1" not in "".join(traceback.format_exception(caught.value))
     assert "subject thread/t1 still has pending save 7" in caplog.text
 
 
@@ -363,7 +373,8 @@ async def test_a_template_replace_waits_for_a_binding_save_and_is_judged_against
     replace: asyncio.Task[None] | None = None
 
     async def _replace() -> None:
-        await svc.put_template(make_template("programs"), replace=True)
+        async with bound_view(None):
+            await svc.put_template(make_template("programs"), replace=True)
 
     async with saved_binding(door_app(svc), saving, holder=hook_holder("status-hook")):
         replace = asyncio.get_running_loop().create_task(_replace(), context=_fresh_context())
@@ -378,21 +389,25 @@ async def test_a_template_replace_waits_for_a_binding_save_and_is_judged_against
 
 
 async def test_a_state_delete_waits_for_a_binding_save_and_is_refused_by_its_binding(
-    svc: StatesService,
+    svc: StatesService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    written: list[ConsumerRow] = []
+    set_access_control(monkeypatch, enable=False)
+    written: list[ReferenceHolder] = []
 
-    async def consumers(_state: str) -> list[ConsumerRow]:
-        return list(written)
+    async def lister(_states: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
+        return {STATE.name: list(written)}
 
-    svc.register_consumer_lister("hook", consumers)
+    svc.register_consumer_lister("conversation config", lister)
     await _declared(svc, (TEMPLATE, "free"))
-    async with saved_binding(door_app(svc), binding(templates=[TEMPLATE]), holder=hook_holder("status-hook")):
+    async with saved_binding(
+        door_app(svc), binding(templates=[TEMPLATE]), holder=conversation_config_holder("tool", "echo")
+    ):
         delete = asyncio.get_running_loop().create_task(svc.delete_declaration(STATE.name), context=_fresh_context())
         await asyncio.sleep(0.01)
         assert not delete.done()
-        written.append(ConsumerRow(kind="hook", name="status-hook"))
-    with pytest.raises(DeclarationInUseError, match="state 'alerts' is still bound by hook:status-hook"):
+        summary = "conversation config tool/echo binds state 'alerts'"
+        written.append(holder_kinds.CONVERSATION_CONFIG.holder(name="echo", summary=summary))
+    with pytest.raises(DeclarationInUseError, match=summary):
         await asyncio.wait_for(delete, WAIT_TIMEOUT_S)
     assert await svc.get_declaration(STATE.name) is not None
 
@@ -457,7 +472,7 @@ async def test_check_attach_refuses_where_attach_does_and_writes_nothing(
     # Design pin: the admission without the write.
     Stored(monkeypatch, [(hook_holder("status-hook"), binding(custom="injection"))])
     await _declared(svc, (TEMPLATE, "free"), (_OTHER, "programs"))
-    with pytest.raises(StateNotFoundError):
+    with pytest.raises(RecordOutOfReachError):
         await svc.check_attach(STATE.name, "missing-view", AttachBody(path=["missing-view"]))
     with pytest.raises(TemplateValidationError):
         await svc.check_attach(STATE.name, _OTHER, AttachBody(path=[_OTHER]))
@@ -521,7 +536,8 @@ async def test_a_conversation_config_whose_store_fails_leaves_no_attachment(
 def _schedule_row(name: str, saved: StateBinding) -> dict[str, Any]:
     from tai42_kit.utils.schedule_subject import SCHEDULE_STATE_BINDING_ARG
 
-    return {"name": name, "kwargs": {"tool": "cleanup", SCHEDULE_STATE_BINDING_ARG: saved.model_dump()}}
+    kwargs = {"tool": "cleanup", SCHEDULE_STATE_BINDING_ARG: saved.model_dump()}
+    return {"name": name, "kwargs": kwargs, "ownership": owned_by("alice")}
 
 
 class _ImportTool:
@@ -594,6 +610,7 @@ async def test_the_preset_restore_checker_holds_the_lock_until_the_import_ends_a
     opener = restore_check_opener("preset")
     assert opener is not None
     record = DocumentRecord(
+        id=1,
         kind="preset",
         name="restored",
         active_version=1,

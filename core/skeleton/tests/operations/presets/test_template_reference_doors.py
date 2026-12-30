@@ -35,6 +35,7 @@ from tai42_skeleton.operations.reference_graph import ExtractorFaultError, kwarg
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
 
 from ..._coroutine_running import run_within
+from ..._fakes.app_storage import install_app_storage
 from ..._fakes.hook_runs import HookRunsHarness
 from ..._fakes.stored_file_ownership import MemoryStoredFileOwnership, StoredFilesStorage, install_stored_file_ownership
 from ..._fakes.tool_runs_redis import FakeRedis
@@ -83,7 +84,7 @@ def _manifest() -> Manifest:
 def store(monkeypatch: pytest.MonkeyPatch) -> StoredFilesStorage:
     provider = StoredFilesStorage(install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership()))
     provider.stage_stored_file("schemas/out", b'{"type": "object"}', "application/json")
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
+    install_app_storage(monkeypatch, provider)
     return provider
 
 
@@ -94,11 +95,7 @@ async def _versions(name: str) -> list[int]:
 async def _save(name: str, **over: Any) -> dict[str, Any]:
     return await preset_ops.save_version(
         name=name,
-        fixed_kwargs=over.get("fixed_kwargs"),
-        extensions=None,
-        output_schema=over.get("output_schema"),
-        output_schema_provided="output_schema" in over,
-        description=None,
+        **over,
     )
 
 
@@ -119,8 +116,7 @@ def test_a_missing_schema_id_is_refused_before_the_render_at_create(versioning_p
             name="p",
             base_tool="weather",
             description="d",
-            output_schema_present=True,
-            output_schema_value={"id": "schemas/missing"},
+            output_schema={"id": "schemas/missing"},
         )
         assert verdict == {"valid": False, "error": _SCHEMA_MISS}
 
@@ -140,9 +136,7 @@ def test_a_missing_schema_id_is_refused_at_save_version_and_validate(versioning_
         await _create("p", output_schema={"id": "schemas/out"})
         assert await _refused(_save("p", output_schema={"id": "schemas/missing"})) == _SCHEMA_MISS
         assert await _versions("p") == [1]
-        verdict = await preset_ops.validate_preset(
-            name="p", output_schema_present=True, output_schema_value={"id": "schemas/missing"}
-        )
+        verdict = await preset_ops.validate_version(name="p", output_schema={"id": "schemas/missing"})
         assert verdict == {"valid": False, "error": _SCHEMA_MISS}
 
     run_within(instance.app.app_context(_manifest()), body)

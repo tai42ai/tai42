@@ -22,6 +22,7 @@ from tests._fakes.reply_texts import reply_texts_in
 from tests._fakes.stated_languages import StatedLanguages
 from tests._fakes.target_configs import NoTargetConfigs
 
+from tai42_skeleton.channels import inbound_rejection
 from tai42_skeleton.channels.inbound_rejection import INBOUND_REJECTED_EVENT_TOPIC, notify_inbound_rejected
 from tai42_skeleton.conversations import cache as conversations_cache
 from tai42_skeleton.conversations.managers.in_memory_conversations_manager import InMemoryConversationsManager
@@ -294,3 +295,27 @@ async def test_a_route_resolution_fault_propagates_before_any_send(register_chan
         )
     assert channel.notifications == []
     assert hooks.events == []
+
+
+@pytest.mark.parametrize(("identity", "route_name"), [("op-1", "line-a"), ("op-9", None)])
+async def test_the_notice_names_the_route_that_serves_the_identity(
+    register_channel, monkeypatch, route_table, identity, route_name
+):
+    register_channel("fakechan", NotifyRecordingChannel())
+    monkeypatch.setattr(hooks_cache, "get_hooks_manager", RecordingHooksManager)
+    sent = []
+
+    async def _notice(channel, channel_id, notification, *, route_name=None):
+        sent.append(route_name)
+
+    monkeypatch.setattr(inbound_rejection, "send_participant_notice", _notice)
+
+    await notify_inbound_rejected(
+        channel_id="fakechan",
+        recipient="+15550001111",
+        sender_identity=identity,
+        kind="sticker",
+        reason=InboundRejectionReason.UNSUPPORTED_TYPE,
+    )
+
+    assert sent == [route_name]

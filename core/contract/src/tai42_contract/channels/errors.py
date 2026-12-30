@@ -1,4 +1,4 @@
-"""Typed channel errors: delivery failure, permanent input refusal, and answer-forward failure."""
+"""Typed channel errors: delivery failure, permanent input refusal, and unfinished-answer failure."""
 
 from __future__ import annotations
 
@@ -56,9 +56,9 @@ class ChannelInputError(Exception):
 
 
 class AnswerForwardError(Exception):
-    """The interactions answer door rejected a forwarded answer on a status the shared ladder cannot resolve.
+    """The claim of a participant's answer ended in a failure the shared ladder cannot resolve.
 
-    The unresolvable statuses are 401/413/5xx or a transport fault. Raised by
+    The question's own submit check raised or missed its deadline. Raised by
     :meth:`AppChannels.handle_inbound_answer` WITHOUT releasing the
     correlation, so the channel's transport-level retry (the provider's webhook
     redelivery) re-runs the ladder and the answer is never silently lost. A channel

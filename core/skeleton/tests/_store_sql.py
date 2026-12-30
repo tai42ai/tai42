@@ -40,6 +40,13 @@ async def a_statement_waits_on_a_lock(*, component: str = SKELETON_COMPONENT) ->
     return bool(waiting)
 
 
+async def lock_waiters(*, component: str = SKELETON_COMPONENT) -> int:
+    """How many of ``component``'s database sessions wait for a lock of any kind now."""
+    waiting = await fetch_store_value("SELECT count(*) FROM pg_locks WHERE NOT granted", component=component)
+    assert isinstance(waiting, int)
+    return waiting
+
+
 async def advisory_lock_waiters(*, component: str = SKELETON_COMPONENT) -> int:
     """How many of ``component``'s database sessions wait for an advisory lock now."""
     waiting = await fetch_store_value(

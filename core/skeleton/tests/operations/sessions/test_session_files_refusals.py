@@ -25,6 +25,7 @@ from tai42_contract.sandbox import (
 )
 
 from tai42_skeleton.operations.errors import (
+    REFUSAL_ANSWERS_BY_KIND,
     BadRequestError,
     ConflictError,
     NotFoundError,
@@ -49,7 +50,7 @@ def _contract_refusal_classes() -> list[type[SandboxRefusedError]]:
 def test_every_refusal_class_of_the_contract_carries_a_kind_the_door_answers() -> None:
     classes = _contract_refusal_classes()
     assert SandboxNotATarStreamError in classes
-    unanswered = [cls.__name__ for cls in classes if cls.__tai_error_kind__ not in session_files._REFUSAL_ANSWERS]
+    unanswered = [cls.__name__ for cls in classes if cls.__tai_error_kind__ not in REFUSAL_ANSWERS_BY_KIND]
     assert unanswered == []
 
 
@@ -59,7 +60,7 @@ def record(monkeypatch: pytest.MonkeyPatch) -> Any:
         return True
 
     monkeypatch.setattr(session_files, "mark_files_act", marked)
-    return SimpleNamespace(id="s1", idle_shutdown_seconds=60)
+    return SimpleNamespace(id="s1", idle_seconds=60)
 
 
 async def _refused(exc: SandboxError) -> None:

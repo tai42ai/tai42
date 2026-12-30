@@ -19,6 +19,8 @@ from tai42_kit.states.template_jq import compile_template_jq, input_order, sibli
 from tai42_kit.utils.data.jq_reads.tokens import Token, tokenize
 from tai42_kit.utils.data.jq_util import compile_check
 
+pytestmark = pytest.mark.usefixtures("empty_jq_library")
+
 
 @pytest.mark.parametrize(
     ("bodies", "expected"),

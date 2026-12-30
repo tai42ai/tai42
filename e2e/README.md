@@ -125,6 +125,19 @@ directory installs both and builds the package, so the suite here runs on the in
 After an edit to the package's source, `pnpm run build` in `playwright-target/` rebuilds it
 and `pnpm test` there rebuilds and tests it.
 
+### The docker sandbox
+
+`tests/sandbox_docker` is opt-in: it drives the docker sandbox provider against the compose
+stack's own container engine. The command connectors among it run in the published command
+image, pulled by the reference in `TAI_E2E_COMMAND_IMAGE_REF`.
+
+```bash
+scripts/compose-up.sh sandbox sandbox-engine
+export TAI_E2E_SANDBOX_DOCKER=1
+export TAI_E2E_COMMAND_IMAGE_REF=docker.io/tai42/tai-sandbox-mcp:latest
+uv run --no-sync pytest tests/sandbox_docker
+```
+
 ### The JUnit report
 
 Every run writes a JUnit XML report: pytest writes `junit.xml` where it is invoked
@@ -185,7 +198,7 @@ docker compose --profile checkpoint-redis up -d
 | Cross-worker registry divergence (sub-MCP, presets, tool-extensions) | `tests/crossworker/` |
 | Cross-process lost-update on shared config files | `tests/crossworker/` |
 | Cross-worker config-write exclusion (a marker on a key a concurrent profile drops) | `tests/crossworker/` |
-| Real-Redis / real-Postgres semantics (rate limit, AC, interactions, connectors) | `tests/redis_semantics/`, `tests/interactions/`, `tests/connectors/` |
+| Real-Redis / real-Postgres semantics (rate limit, AC, interactions, connectors) | `tests/redis_semantics/`, `tests/interactions/`, `tests/connections/` |
 | Cross-repo running-service contract (model calls, webhooks, tool-runs, storage, monitoring) | `tests/model_call/`, `tests/webhooks/`, ... |
 | Process-global socket-state bleed (proxy extension) | `tests/proxy/` |
 | Reload / control-plane fan-out divergence | `tests/reload/` |

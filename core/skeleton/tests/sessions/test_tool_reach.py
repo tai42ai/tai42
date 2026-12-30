@@ -2,15 +2,30 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from tai42_contract.sessions import AgentTemplate, AgentTemplateOwnership
+from tai42_contract.tools import TOOL_META_HIDDEN
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
-from tai42_skeleton.sessions import tool_reach
+from tai42_skeleton.sessions import template_reach, tool_reach
 
 _NAMES = ["files_read", "files_write", "notes", "secret_admin"]
+
+
+def _template(tools: Any) -> AgentTemplate:
+    return AgentTemplate(name="helper", version=1, kind="neutral", instructions="Answer.", tools=tools)
+
+
+@pytest.fixture(autouse=True)
+def _the_template_is_alice_s(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def owned(_name: str) -> AgentTemplateOwnership:
+        return AgentTemplateOwnership(owner="alice")
+
+    monkeypatch.setattr(template_reach, "stored_template_ownership", owned)
 
 
 @pytest.mark.parametrize(
@@ -38,17 +53,34 @@ async def test_the_reach_is_what_the_gate_s_listing_admits(monkeypatch: pytest.M
 
     class _Tools:
         async def get_tools(self) -> dict[str, object]:
-            return dict.fromkeys(_NAMES, object())
+            return dict.fromkeys(_NAMES, SimpleNamespace(meta=None))
 
-    async def gate(app: object, names: list[str]) -> set[str]:
+    async def gate(app: object, names: list[str], held: object) -> set[str]:
         seen["names"] = list(names)
         return {name for name in names if name != "secret_admin"}
 
     monkeypatch.setattr(tool_reach, "tai42_app", type("App", (), {"tools": _Tools()})())
     monkeypatch.setattr(tool_reach, "tools_in_reach", gate)
-    reach = await tool_reach.compute_tool_reach("all-readable", DEPLOYMENT_IDENTITY)
+    reach = await tool_reach.compute_tool_reach(_template("all-readable"), DEPLOYMENT_IDENTITY)
     assert reach == ["files_read", "files_write", "notes"]
     assert seen["names"] == _NAMES
+
+
+@pytest.mark.parametrize("tools", ["all-readable", ["notes", "session_answer"], ["*"]])
+async def test_a_hidden_tool_is_in_no_session_s_reach(monkeypatch: pytest.MonkeyPatch, tools: Any) -> None:
+    class _Tools:
+        async def get_tools(self) -> dict[str, object]:
+            return {
+                "notes": SimpleNamespace(meta={"tai42/other": True}),
+                "session_answer": SimpleNamespace(meta={TOOL_META_HIDDEN: True}),
+            }
+
+    async def gate(app: object, names: list[str], held: object) -> set[str]:
+        return set(names)
+
+    monkeypatch.setattr(tool_reach, "tai42_app", type("App", (), {"tools": _Tools()})())
+    monkeypatch.setattr(tool_reach, "tools_in_reach", gate)
+    assert await tool_reach.compute_tool_reach(_template(tools), DEPLOYMENT_IDENTITY) == ["notes"]
 
 
 @pytest.mark.parametrize(

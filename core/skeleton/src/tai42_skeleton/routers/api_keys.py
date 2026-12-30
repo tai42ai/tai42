@@ -9,7 +9,7 @@ in :mod:`tai42_skeleton.operations.api_keys`; no key/scope logic lives here:
 - ``POST   /scopes``             — map a url to a scope (optional dynamic ``pattern``).
 - ``DELETE /scopes/urls``        — unmap one url (registered BEFORE ``/scopes/{scope_id}``
                                     so Starlette matches it, not the id capture).
-- ``DELETE /scopes/{scope_id}``  — delete a scope; unknown (no urls) is a loud 404.
+- ``DELETE /scopes/{scope_id}``  — delete a scope; one with no url and no key is a loud 404.
 - ``GET    /routes``             — the app's own HTTP routes with each route's scope
                                     mapping (``mapped: null`` = the unassigned bucket);
                                     ``Mount`` entries excluded.

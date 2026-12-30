@@ -12,7 +12,6 @@ from tai42_skeleton.marketplace.provides import declared_connector_id
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from tai42_contract.manifest import ToolsConfig
     from tai42_contract.plugins import PluginItem, PluginSpec
 
     from tai42_skeleton.manifest import Manifest
@@ -22,7 +21,8 @@ def refuse_tools_rows_missing_their_connector(manifest: Manifest, specs: Iterabl
     """Raise ``ValueError`` naming every ``tools`` row with no ``connector`` whose item declares one.
 
     A row is an item's where a call of one of the item's tools can resolve to it: the nearest
-    ``tools`` row at or above the item's module, or a row whose module lies under the item's.
+    ``tools`` row at or above the item's module, or a row whose module lies under the item's. It is named
+    by its place alone: an ``!ENV`` marker may have given its title or its module.
     """
     tool_items: list[tuple[str, PluginItem]] = []
     for spec in specs:
@@ -42,18 +42,19 @@ def refuse_tools_rows_missing_their_connector(manifest: Manifest, specs: Iterabl
                 continue
             if nearest_parent_package(item_module, rows) == module or module.startswith(f"{item_module}."):
                 declaring.setdefault(connector, []).append(item.name)
-        refused.extend(_refused_row(row, names, connector) for connector, names in declaring.items())
+        place = f"tools.{manifest.tools.index(row)}"
+        refused.extend(_refused_row(place, names, connector) for connector, names in declaring.items())
     if refused:
         raise ValueError(f"manifest: {'; '.join(refused)}")
 
 
-def _refused_row(row: ToolsConfig, names: list[str], connector: str) -> str:
+def _refused_row(place: str, names: list[str], connector: str) -> str:
     if len(names) == 1:
         return (
-            f"tools row {row.title!r} (module {row.module}) names no connector; "
+            f"{place} names no connector; "
             f"its item {names[0]} declares connector {connector}: set connector: {connector}"
         )
     return (
-        f"tools row {row.title!r} (module {row.module}) names no connector; "
+        f"{place} names no connector; "
         f"its items {', '.join(names)} declare connector {connector}: set connector: {connector}"
     )

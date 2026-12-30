@@ -11,6 +11,7 @@ import pytest
 from fastmcp.utilities.types import Image
 from tai42_contract.template import ImageReference
 
+from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 from tai42_skeleton.template import sources as sources_mod
@@ -37,6 +38,7 @@ def _manager_over(store: InMemoryBytesStorage) -> ResourceManager:
         registry.provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
 

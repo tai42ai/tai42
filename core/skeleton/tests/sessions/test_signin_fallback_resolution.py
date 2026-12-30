@@ -2,8 +2,8 @@
 
 Where the owner holds no connection of the kind's installed connector and the deployment shares
 none, the order reaches the setting; a value that is no credential of that connector refuses the
-turn, ``credential_unresolved`` with the setting's name in the text. A connector not installed
-refuses the turn at the resolver, before the setting is read.
+turn, ``credential_unresolved`` with the setting's name in the text. A connector out of the owner's
+reach refuses the turn at the resolver, before the setting is read.
 """
 
 from __future__ import annotations
@@ -19,11 +19,13 @@ from tai42_contract.app import tai42_app
 from tai42_contract.connectors.installed import InstalledConnector
 from tai42_contract.connectors.models import ResolvedConnection
 from tai42_contract.connectors.providers import ConnectorDescriptor
+from tai42_contract.connectors.store import StoredConnection
 from tai42_kit.sessions.credentials import CredentialUnresolvedError
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.connectors.providers import registry as connector_registry
+from tai42_skeleton.connectors.runtime import resolver
 from tai42_skeleton.sessions.actor import engine
 from tai42_skeleton.sessions.actor.engine import resolve_credentials
 from tai42_skeleton.sessions.actor.held import HeldSession
@@ -51,7 +53,7 @@ def installed() -> Iterator[None]:
     connector = ConnectorDescriptor.model_validate(SIGNIN_CONNECTOR)
     with tai42_app.bound(instance.build_app()), connector_registry.registrations_fresh():
         connector_registry.register_connector(
-            InstalledConnector(item="signing", cardinality="one", display_name="Signing", connector=connector)
+            InstalledConnector(item="signing", plugin="signing", display_name="Signing", connector=connector)
         )
         yield
 
@@ -103,9 +105,13 @@ async def test_a_value_that_is_no_credential_of_the_connector_refuses_naming_the
     assert held.credentials == {}
 
 
-async def test_a_kind_whose_sign_in_connector_is_not_installed_is_refused_by_the_resolver_before_its_fall_back(
+async def test_a_kind_whose_sign_in_connector_is_out_of_reach_is_refused_by_the_resolver_before_its_fall_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    async def none_usable(connector_id: str, principal: str) -> list[StoredConnection]:
+        return []
+
+    monkeypatch.setattr(resolver, "token_store", lambda: SimpleNamespace(usable_connections=none_usable))
     monkeypatch.setenv(_SETTING, json.dumps({"way": "form", "fields": {"token": "t-1"}}))
     held = _held()
 
@@ -116,5 +122,5 @@ async def test_a_kind_whose_sign_in_connector_is_not_installed_is_refused_by_the
     ):
         await resolve_credentials(held, DEPLOYMENT_IDENTITY)
 
-    assert str(refused.value) == f"connector {_CONNECTOR_ID} is not installed"
+    assert str(refused.value) == f"connector {_CONNECTOR_ID} is not yours or does not exist"
     assert held.credentials == {}

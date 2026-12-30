@@ -5,9 +5,6 @@ adapter — to its target's turn, whose answer is durably stored and delivered b
 drives one seam of that path end to end over the live ``bridge_stack`` (access control ON,
 the redis conversations backend, the twilio + whatsapp + web channel plugins — twilio and
 whatsapp on their in-process stubs, web on its own public routes —, and the fake agent kind).
-
-Named ``_bridge_support`` (not ``_support``) so its module basename never collides with the
-channels suite's ``_support`` under pytest's prepend import mode.
 """
 
 from __future__ import annotations
@@ -19,9 +16,18 @@ from dataclasses import dataclass
 from typing import Any, cast
 from urllib.parse import urlencode
 
-from tai42_e2e.channel_stubs import FakeSlack, FakeTelegram, FakeTwilio, FakeWhatsApp
+from tai42_e2e.channel_doors import (
+    TWILIO_INBOUND_PATH,
+    WHATSAPP_INBOUND_PATH,
+    post_inbound,
+    telegram_inbound_path,
+    twilio_status_path,
+)
+from tai42_e2e.channel_stubs import SLACK_TEAM, FakeSlack, FakeTelegram, FakeTwilio, FakeWhatsApp
+from tai42_e2e.connections import CHANNEL_CONNECTORS, connected_account, start_connect
+from tai42_e2e.fresh_digits import fresh_digits
 from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.manifests import BRIDGE_TWILIO_FROM
+from tai42_e2e.manifests import BRIDGE_TWILIO_FROM, TELEGRAM_BOT_ID, channel_account_fields
 from tai42_e2e.probe_records import decoded_records, wait_decoded_records
 from tai42_e2e.provider_stub import SignedInbound
 from tai42_e2e.recorded_sends import wait_one_send
@@ -31,18 +37,10 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e.webchat import WebChatClient
 
-TWILIO_INBOUND_PATH = "/api/channels/twilio/inbound"
-TWILIO_STATUS_PATH = "/api/channels/twilio/status"
-WHATSAPP_INBOUND_PATH = "/api/channels/whatsapp/inbound"
+# A status counts by its message id: the address names the number whose account signs it.
+TWILIO_STATUS_PATH = twilio_status_path(BRIDGE_TWILIO_FROM)
 WHATSAPP_FLOW_DATA_PATH = "/api/channels/whatsapp/flow-data"
-TELEGRAM_INBOUND_PATH = "/api/channels/telegram/inbound"
-SLACK_INBOUND_PATH = "/api/channels/slack/inbound"
-SLACK_INTERACTIVE_PATH = "/api/channels/slack/interactive"
-
-# The echo tool a tool route answers its message back through, and the start that hands it the
-# message as its payload.
-ECHO_TOOL = "e2e_echo"
-ECHO_START = "{payload: .message}"
+TELEGRAM_INBOUND_PATH = telegram_inbound_path(TELEGRAM_BOT_ID)
 
 # Fixed, generic pairing-turn replies (each mirrors the turn engine's own constant); a
 # pairing leg matches the delivered answer against these. They carry no per-test marker, so a
@@ -159,11 +157,11 @@ class BridgeHarness:
     fake_telegram: FakeTelegram | None = None
     fake_slack: FakeSlack | None = None
 
-    # -- credentials read back from the stack env -----------------------------
+    # -- the secrets an inbound is signed with ---------------------------------
 
     @property
     def twilio_secret(self) -> str:
-        return self.stack.config.env["CHANNEL_TWILIO_AUTH_TOKEN"]
+        return channel_account_fields("twilio")["auth_token"]
 
     @property
     def whatsapp_secret(self) -> str:
@@ -191,9 +189,14 @@ class BridgeHarness:
 
     @property
     def telegram_our_identity(self) -> str:
-        """The bot's numeric id (the digits before the ``:`` in the configured token) — a
-        telegram channel route's ``our_identity`` and the identity a bridged turn is sent from."""
-        return self.stack.config.env["CHANNEL_TELEGRAM_BOT_TOKEN"].split(":", 1)[0]
+        """The connected bot's numeric id: its account, and the identity a bridged turn is sent from."""
+        return TELEGRAM_BOT_ID
+
+    @property
+    def slack_our_identity(self) -> str:
+        """The id of the workspace the connected bot is installed in: its account, and the identity a
+        bridged turn is sent from."""
+        return SLACK_TEAM
 
     @property
     def whatsapp_verify_token(self) -> str:
@@ -243,6 +246,18 @@ class BridgeHarness:
     async def delete_key(self, user_id: str) -> None:
         await self.api().delete(f"/api/auth/api-keys/{user_id}")
 
+    # -- accounts --------------------------------------------------------------
+
+    async def connection_id(self, channel: str, account: str) -> str:
+        """The root's connection of ``channel``'s ``account``, connected now where none stands."""
+        return await connected_account(self.api(), channel, account)
+
+    async def _route_account(self, channel: str, our_identity: str) -> dict[str, str]:
+        """What a route on ``channel`` names ``our_identity`` by: its connection where the channel has a connector."""
+        if channel in CHANNEL_CONNECTORS:
+            return {"connection_id": await self.connection_id(channel, our_identity)}
+        return {"our_identity": our_identity}
+
     # -- route CRUD -----------------------------------------------------------
 
     async def create_channel_route(
@@ -265,7 +280,7 @@ class BridgeHarness:
             "target_kind": "agent",
             "target_name": agent,
             "runs_as": runs_as,
-            "our_identity": our_identity,
+            **await self._route_account(channel, our_identity),
         }
         # Omitted leaves the route on its ``agent`` default; a leg that wants a
         # ``manual``-from-the-start route names it here.
@@ -298,6 +313,8 @@ class BridgeHarness:
         overlap: dict[str, Any] | None = None,
         reply_texts: dict[str, dict[str, str]] | None = None,
         locale: str | None = None,
+        turns_per_hour: int | None = None,
+        own_settings: dict[str, int | float] | None = None,
         token: str | None = None,
         expect: int = 200,
     ) -> Any:
@@ -306,7 +323,7 @@ class BridgeHarness:
             "target_kind": "tool",
             "target_name": tool,
             "runs_as": runs_as,
-            "our_identity": our_identity,
+            **await self._route_account(channel, our_identity),
         }
         if start_expr is not None:
             body["start_expr"] = {"content": start_expr}
@@ -316,6 +333,13 @@ class BridgeHarness:
             body["resume_expr"] = {"content": resume_expr}
         if cancel_expr is not None:
             body["cancel_expr"] = {"content": cancel_expr}
+        # Omitted leaves an address on the deployment's own turn rate, which the bridge profile pins low.
+        if turns_per_hour is not None:
+            body["turns_per_hour_override"] = turns_per_hour
+        # Omitted leaves the route on the installation's conversation settings; a leg that gives the route
+        # values of its own names them here, by the setting's name.
+        if own_settings is not None:
+            body.update(own_settings)
         if overlap is not None:
             body["overlap"] = overlap
         if reply_texts is not None:
@@ -352,10 +376,11 @@ class BridgeHarness:
         route_name: str,
         tool: str,
         runs_as: str,
-        callback_url: str,
+        callback_url: str | None = None,
         start_expr: str | None = None,
         reply_expr: str | None = None,
         overlap: dict[str, Any] | None = None,
+        own_settings: dict[str, int | float] | None = None,
         token: str | None = None,
         expect: int = 200,
     ) -> Any:
@@ -364,14 +389,18 @@ class BridgeHarness:
             "target_kind": "tool",
             "target_name": tool,
             "runs_as": runs_as,
-            "callback_url": callback_url,
         }
+        # Omitted leaves the answer to the poll door.
+        if callback_url is not None:
+            body["callback_url"] = callback_url
         if start_expr is not None:
             body["start_expr"] = {"content": start_expr}
         if reply_expr is not None:
             body["reply_expr"] = {"content": reply_expr}
         if overlap is not None:
             body["overlap"] = overlap
+        if own_settings is not None:
+            body.update(own_settings)
         return await self.api(token=token).post(f"/api/conversations/{route_name}", json=body, expect=expect)
 
     async def set_target_config(
@@ -653,21 +682,21 @@ class BridgeHarness:
         )
 
 
-async def post_inbound(stack: TaiStack, path: str, inbound: SignedInbound, *, port: int | None = None) -> Any:
-    """POST a synthesized inbound to a replica's channel door (default B). Returns the raw
-    httpx response."""
-    import httpx
-
-    url = f"{stack.origin(port or stack.port_b)}{path}"
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        return await client.post(url, content=inbound.body, headers=inbound.headers)
-
-
 async def post_twilio_text(bridge: BridgeHarness, text: str, *, our_identity: str, client: str, port: int) -> None:
     """POST a signed twilio inbound ``text`` from ``client`` to ``our_identity`` at the door on ``port`` and assert the
     door accepted it."""
     inbound = bridge.twilio_inbound(our_identity=our_identity, client=client, text=text, port=port)
     assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound, port=port)).status_code == 204
+
+
+async def post_twilio_status(bridge: BridgeHarness, send: dict[str, Any], status: str) -> None:
+    """Report ``send`` as ``status`` at the address it named, signed as Twilio signs it, and assert the door took it."""
+    callback = send["status_callback"]
+    signed = bridge.fake_twilio.build_status(
+        auth_token=bridge.twilio_secret, public_url=callback, message_sid=send["sid"], status=status
+    )
+    path = callback.removeprefix(bridge.stack.origin(bridge.stack.port_b))
+    assert (await post_inbound(bridge.stack, path, signed)).status_code == 204
 
 
 async def twilio_turn(
@@ -678,11 +707,24 @@ async def twilio_turn(
     await wait_one_send(bridge.fake_twilio, answer)
 
 
+async def post_whatsapp(stack: TaiStack, inbound: SignedInbound, *, port: int | None = None) -> None:
+    """POST a signed whatsapp ``inbound`` at the door on ``port`` (default B) and assert the door accepted it."""
+    response = await post_inbound(stack, WHATSAPP_INBOUND_PATH, inbound, port=port)
+    assert response.status_code == 200, response.text
+
+
+async def new_whatsapp_number(api: ApiClient, uniq: Callable[[str], str], **values: str) -> tuple[str, dict[str, str]]:
+    """Connect a number no other case holds, with a token of its own and the ``values`` given: its connection's id and
+    all its values."""
+    fields = {**channel_account_fields("whatsapp", fresh_digits(15)), "access_token": uniq("token"), **values}
+    return str((await start_connect(api, "whatsapp", way="paste", fields=fields))["connection_id"]), fields
+
+
 async def post_whatsapp_text(bridge: BridgeHarness, text: str, *, phone_number_id: str, wa_id: str, port: int) -> None:
     """POST a signed whatsapp inbound ``text`` from ``wa_id`` to ``phone_number_id`` at the door on ``port`` and assert
     the door accepted it."""
     inbound = bridge.whatsapp_inbound(phone_number_id=phone_number_id, wa_id=wa_id, text=text)
-    assert (await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, inbound, port=port)).status_code == 200
+    await post_whatsapp(bridge.stack, inbound, port=port)
 
 
 def transcript_path(route_name: str, thread_id: str, **query: object) -> str:
@@ -753,11 +795,6 @@ async def open_visitor(bridge: BridgeHarness, identity: str) -> WebChatClient:
     web, page = await WebChatClient.open_page(base_url, identity, store_url=bridge.stack.resources.redis_url)
     assert page.status_code == 200, page.text
     return web
-
-
-# The served-media capability reference a bridged attachment carries: the route prefix + a 43-char
-# urlsafe-base64 stored-media id.
-MEDIA_REF_RE = re.compile(r"^/api/interactions/media/[A-Za-z0-9_-]{43}$")
 
 
 async def get_served_media(stack: TaiStack, url: str, *, port: int | None = None) -> Any:

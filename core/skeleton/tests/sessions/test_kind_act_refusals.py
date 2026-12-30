@@ -60,7 +60,7 @@ def holder(ac_env: Any, monkeypatch: pytest.MonkeyPatch) -> Holder:
     monkeypatch.setattr(turns, "logged_bridge_result", nothing_logged)
     monkeypatch.setattr(turns, "bridge_event_writer", writes_nothing)
     monkeypatch.setattr(turns, "bridge_end_writer", writes_nothing)
-    held = held_session(Hold("token-s-1"), record=SimpleNamespace(key="k-open", owner="usr-alice"))
+    held = held_session(Hold("token-s-1"), record=SimpleNamespace(key="k-open", owner="usr-alice", agent="notes"))
     held.turn = running_turn(input_id=None, door="engine")
     return Holder(held, continued=True)
 
@@ -118,7 +118,9 @@ def bound_holder(ac_env: Any, monkeypatch: pytest.MonkeyPatch) -> Holder:
 
     monkeypatch.setattr(turn_binds, "input_of_turn", no_input)
     monkeypatch.setattr(asks, "input_of_turn", no_input)
-    held = held_session(Hold("token-s-1"), record=SimpleNamespace(key="k-live", owner="usr-alice", origin=None))
+    held = held_session(
+        Hold("token-s-1"), record=SimpleNamespace(key="k-live", owner="usr-alice", agent="notes", origin=None)
+    )
     held.turn = running_turn(input_id=None, door="engine")
     bound = Holder(held, continued=True)
     bound.held.turn_binds[1] = TurnBind(door="engine", identity=DEPLOYMENT_IDENTITY, reach=[])
@@ -208,7 +210,9 @@ async def test_a_kind_s_ask_refused_at_its_persist_is_raised_as_the_act_s_refusa
         raise refusal
 
     with pytest.raises(ActRefusedError) as raised:
-        await asks._persist_and_deliver(_draft(refused), asks.AskSite(turn=1), DEPLOYMENT_IDENTITY, _LOGGED, "s-1")
+        await asks._persist_publish_and_deliver(
+            _draft(refused), asks.AskSite(turn=1), DEPLOYMENT_IDENTITY, _LOGGED, "s-1"
+        )
     assert str(raised.value) == str(refusal)
     assert raised.value.__cause__ is refusal
 
@@ -220,7 +224,9 @@ async def test_a_persist_of_the_kind_s_ask_the_machinery_refuses_is_raised_as_th
         raise invalid
 
     with pytest.raises(ActRefusedError) as raised:
-        await asks._persist_and_deliver(_draft(refused), asks.AskSite(turn=1), DEPLOYMENT_IDENTITY, _LOGGED, "s-1")
+        await asks._persist_publish_and_deliver(
+            _draft(refused), asks.AskSite(turn=1), DEPLOYMENT_IDENTITY, _LOGGED, "s-1"
+        )
     assert str(raised.value) == str(invalid)
     assert raised.value.__cause__ is invalid
 
@@ -233,7 +239,7 @@ async def test_a_persist_of_a_bridge_call_s_ask_the_machinery_refuses_raises_the
 
     site = asks.AskSite(turn=1, call_id="c-1")
     with pytest.raises(ValidationError) as raised:
-        await asks._persist_and_deliver(_draft(refused), site, DEPLOYMENT_IDENTITY, _LOGGED, "s-1")
+        await asks._persist_publish_and_deliver(_draft(refused), site, DEPLOYMENT_IDENTITY, _LOGGED, "s-1")
     assert raised.value is invalid
 
 
@@ -243,16 +249,22 @@ async def test_a_delivery_s_value_error_escapes_the_raise_as_it_is(monkeypatch: 
     async def persisted() -> Any:
         return SimpleNamespace()
 
+    async def published(session_id: str, events: Any) -> None:
+        return None
+
     async def not_ended(logged: Any) -> None:
         return None
 
     async def delivery_broke(prepared: Any, session_id: str) -> None:
         raise broke
 
+    monkeypatch.setattr(asks, "publish_committed", published)
     monkeypatch.setattr(asks, "ask_ended", not_ended)
     monkeypatch.setattr(asks, "deliver_session_ask", delivery_broke)
     with pytest.raises(ValueError, match=r"^the channel broke$") as raised:
-        await asks._persist_and_deliver(_draft(persisted), asks.AskSite(turn=1), DEPLOYMENT_IDENTITY, _LOGGED, "s-1")
+        await asks._persist_publish_and_deliver(
+            _draft(persisted), asks.AskSite(turn=1), DEPLOYMENT_IDENTITY, _LOGGED, "s-1"
+        )
     assert raised.value is broke
 
 

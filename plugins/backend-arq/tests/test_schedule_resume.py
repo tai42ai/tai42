@@ -218,7 +218,7 @@ async def test_a_resume_asked_again_after_its_enqueue_failed_queues_the_next_run
 ) -> None:
     store = await _stored(IntervalCadence(every=3600), paused=True, next_run_in=-10)
     _drop_the_next_enqueue(monkeypatch)
-    with pytest.raises(RuntimeError, match="arq did not confirm that its next run"):
+    with pytest.raises(RuntimeError, match="arq did not confirm that the next run of schedule"):
         await store.set_paused(_NAME, False)
 
     assert await store.set_paused(_NAME, False) is True
@@ -233,7 +233,7 @@ async def test_a_resume_of_a_schedule_whose_job_was_lost_queues_its_next_run(
 ) -> None:
     store = await _stored(IntervalCadence(every=3600), paused=paused, next_run_in=50)
     _drop_the_next_enqueue(monkeypatch)
-    with pytest.raises(RuntimeError, match="arq did not confirm that its next run"):
+    with pytest.raises(RuntimeError, match="arq did not confirm that the next run of schedule"):
         await store.update(_NAME, cadence=None, next_run_at_ts=time.time() + next_run_in)
 
     assert await store.set_paused(_NAME, False) is True

@@ -15,6 +15,7 @@ from typing import Any
 
 from tai42_contract.channels import ChannelDeliveryError
 
+from tai42_channel_whatsapp.connection import SendingNumber
 from tai42_channel_whatsapp.flow_assets import FlowSummary, create_flow, delete_flow, list_flows, publish_flow
 from tai42_channel_whatsapp.published_flows import cache_flow_id, flow_resolve_lock, get_cached_flow_id
 from tai42_channel_whatsapp.settings import whatsapp_settings
@@ -51,15 +52,15 @@ def _flow_identity(schema_hash: str, endpoint_uri: str | None) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
-async def _find_named_flow(waba_id: str, name: str) -> str | None:
-    """The live Flow already named ``name`` on the WABA, or ``None`` once the name is clear to create.
+async def _find_named_flow(number: SendingNumber, name: str) -> str | None:
+    """The live Flow already named ``name`` on ``number``'s WABA, or ``None`` once the name is clear to create.
 
     A live match is returned for adoption. A DRAFT match is deleted (a failed delete
     raises: a create beside it would clash on the name). A DEPRECATED match is logged
     and left alone; the create's own answer then says whether Meta still reserves its
     name. Any other status, or more than one live match, raises.
     """
-    matches = [flow for flow in await list_flows(waba_id) if flow.name == name]
+    matches = [flow for flow in await list_flows(number) if flow.name == name]
     known = _LIVE_FLOW_STATUSES | {_DRAFT_FLOW_STATUS, _DEPRECATED_FLOW_STATUS}
     unknown = [flow for flow in matches if flow.status not in known]
     if unknown:
@@ -75,14 +76,14 @@ async def _find_named_flow(waba_id: str, name: str) -> str | None:
     if live:
         return live[0].flow_id
     for draft in (flow for flow in matches if flow.status == _DRAFT_FLOW_STATUS):
-        await delete_flow(draft.flow_id)
+        await delete_flow(number, draft.flow_id)
     deprecated = [flow for flow in matches if flow.status == _DEPRECATED_FLOW_STATUS]
     if deprecated:
         logger.warning(
             "deprecated flow(s) %s already carry name %s on WABA %s; creating a new flow",
             _flow_ids(deprecated),
             name,
-            waba_id,
+            number.waba_id,
         )
     return None
 
@@ -92,9 +93,9 @@ def _flow_ids(flows: list[FlowSummary]) -> str:
 
 
 async def resolve_flow_id(
-    waba_id: str, schema_hash: str, flow_json: dict[str, Any], endpoint_uri: str | None = None
+    number: SendingNumber, schema_hash: str, flow_json: dict[str, Any], endpoint_uri: str | None = None
 ) -> str:
-    """The published flow id for this Flow under ``waba_id``.
+    """The published flow id for this Flow under ``number``'s messaging account.
 
     The Flow's identity is :func:`_flow_identity` of ``schema_hash`` and ``endpoint_uri``;
     it names the Flow on Meta and keys the flow-id cache. The cached id, else — under the
@@ -114,6 +115,7 @@ async def resolve_flow_id(
     next resolve finds that draft by name and deletes it. This is the ONE writer of a
     Flow's lifecycle.
     """
+    waba_id = number.waba_id
     identity = _flow_identity(schema_hash, endpoint_uri)
     cached = await get_cached_flow_id(waba_id, identity)
     if cached is not None:
@@ -124,11 +126,11 @@ async def resolve_flow_id(
         if cached is not None:
             return cached
         name = f"{_FLOW_NAME_PREFIX}{identity}"
-        found = await _find_named_flow(waba_id, name)
+        found = await _find_named_flow(number, name)
         if found is not None:
             await cache_flow_id(waba_id, identity, found)
             return found
-        result = await create_flow(waba_id=waba_id, name=name, flow_json=flow_json, endpoint_uri=endpoint_uri)
+        result = await create_flow(number, name=name, flow_json=flow_json, endpoint_uri=endpoint_uri)
         try:
             if result.validation_errors:
                 # The refusal rides the SAME except that deletes an orphaned draft, so the
@@ -137,11 +139,11 @@ async def resolve_flow_id(
                     "WhatsApp created the flow draft with validation errors and it can never publish: "
                     + json.dumps(result.validation_errors, sort_keys=True, separators=(",", ":"))[:1000]
                 )
-            await publish_flow(result.flow_id)
+            await publish_flow(number, result.flow_id)
             await cache_flow_id(waba_id, identity, result.flow_id)
         except Exception:
             try:
-                await delete_flow(result.flow_id)
+                await delete_flow(number, result.flow_id)
             except Exception:
                 logger.exception("failed to delete orphaned draft flow %s after resolve failure", result.flow_id)
             raise

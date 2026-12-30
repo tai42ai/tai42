@@ -45,7 +45,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 import yaml
 from mcp.types import Tool
-from tai42_skeleton.connectors.service.managed_entries import managed_title
+from tai42_skeleton.connectors.managed_listing import mounted_title
 from tai42_skeleton.tools.naming import normalized_name
 
 from tai42_e2e.connections import connections_of, set_vendor_app
@@ -58,12 +58,13 @@ from tai42_e2e.manifests import (
 )
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_calls import result_text
 from tai42_e2e.waiting import wait_for_async
 
 _SETTINGS = HarnessSettings()
 
 # The sub-service each vendor's leg connects: one whose tools read without a site-specific argument.
-_SUB_SERVICE = {"atlassian": "jira", "slack": "slack", "github": "gists"}
+_SUB_SERVICE = {"atlassian": "atlassian", "slack": "slack", "github": "gists"}
 
 # The read tool each vendor's leg calls, in the vendor's own spelling: one its vendor documents as
 # read-only and taking no argument. The leg looks it up under the name the platform serves it as.
@@ -128,7 +129,8 @@ class _Leg:
         self.stack = stack
         self.vendor = vendor
         self.sub_service = _SUB_SERVICE[vendor]
-        self.item = shipped_installed_connector(vendor).item
+        installed = shipped_installed_connector(vendor)
+        self.title = mounted_title(installed.connector, self.sub_service)
         self.api: ApiClient = stack.api(port=stack.port_a)
         assert _SETTINGS.public_base_url is not None
         self.public_origin = _SETTINGS.public_base_url.rstrip("/")
@@ -138,7 +140,7 @@ class _Leg:
 
     async def set_vendor_app(self, issuer: str | None) -> None:
         """Set the vendor's vendor app from the operator's client credentials, for ``issuer`` where given."""
-        await set_vendor_app(self.api, self.item, self.vendor, issuer, client=shipped_vendor_app(self.vendor))
+        await set_vendor_app(self.api, self.vendor, issuer, client=shipped_vendor_app(self.vendor))
 
     async def connect(self, alias: str, account: str) -> tuple[str, dict[str, str], float]:
         """Start a login from the public origin and wait for its consent; ``alias`` names it in the evidence.
@@ -148,7 +150,7 @@ class _Leg:
         started_at = time.monotonic()
         started = await self.api.post(
             "/api/connections/start",
-            json={"connector_id": self.vendor},
+            json={"connector_id": self.vendor, "way": "signin"},
             headers={"Origin": self.public_origin},
         )
         start_seconds = time.monotonic() - started_at
@@ -187,17 +189,17 @@ class _Leg:
         return result.data
 
     def served_name(self, tool: str) -> str:
-        """The name the platform serves the item's upstream ``tool`` under, on its managed entry."""
-        return normalized_name(managed_title(self.item, self.sub_service), tool)
+        """The name the platform serves the item's upstream ``tool`` under, on its mounted server."""
+        return normalized_name(self.title, tool)
 
     async def named_tool(self, alias: str) -> Tool:
         """The served tool the vendor's read tool is bound as, listed inside connection ``alias``'s connect.
 
-        Waits for the entry's tools to bind and records the whole served listing (name, title,
+        Waits for the server's tools to bind and records the whole served listing (name, title,
         annotations, required arguments) before checking that the named tool is served and
         requires no argument.
         """
-        prefix = normalized_name("", managed_title(self.item, self.sub_service)) + "_"
+        prefix = self.served_name("")
 
         async def bound() -> list[Tool] | None:
             async with self.stack.mcp() as mcp:
@@ -244,7 +246,7 @@ class _Leg:
     async def _answer(self, name: str) -> str:
         async with self.stack.mcp() as mcp:
             result = await mcp.call_tool(name, {}, raise_on_error=False)
-        text = "".join(getattr(part, "text", "") for part in result.content)
+        text = result_text(result)
         assert not result.is_error, f"{name} failed: {text[:500]}"
         return text
 
@@ -274,8 +276,8 @@ class _Leg:
         listed = await self.api.get("/api/connections")
         assert connection_id not in {item["connection_id"] for item in listed["items"]}, listed
         return {
-            "upstream_revoke_outcome": result["upstream_revoke_outcome"],
-            "upstream_revoke_status": result["upstream_revoke_status"],
+            "vendor_revocation": result["vendor_revocation"],
+            "vendor_status": result["vendor_status"],
         }
 
 

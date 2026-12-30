@@ -11,25 +11,33 @@ from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app import registry_staging
 from tai42_skeleton.app.mcp_endpoints import mcp_endpoint_for
-from tai42_skeleton.app.route_registry import RouteOwner, RouteRegistry
+from tai42_skeleton.app.route_registry import RouteOwner, RouteRegistry, route_registry
 from tai42_skeleton.app.serving_core import record_streamable_http_surface
 
+from .. import _staged_generations
 from .._fakes.no_identity_provider import NoIdentityProvider
 from .._staged_generations import (
     _snapshot,
     preserved_staged_generations,
     saved_objects,
+    stage_in_place_of_the_route_registry,
     staged_participants,
     staged_primitives_of,
 )
 
 
 def test_participants_are_every_global_the_staging_phases_reference() -> None:
-    participants = staged_participants()
-    # The route registry's shape index is staged under its own method names, so it is
-    # found by reference from the staging phases rather than by a shared method name.
-    assert participants["route_registry"] is registry_staging.route_registry
-    assert len(participants) >= 2
+    participants = list(staged_participants().values())
+    assert participants == list(registry_staging._STAGED_GLOBALS)
+    assert route_registry in participants
+
+
+def test_a_global_a_phase_references_beside_the_others_is_a_participant(monkeypatch: pytest.MonkeyPatch) -> None:
+    def commit_staging_all() -> None:
+        registry_staging.route_registry.commit_staging()
+
+    monkeypatch.setattr(_staged_generations, "_STAGING_PHASES", (commit_staging_all,))
+    assert staged_participants() == {"route_registry": route_registry}
 
 
 def test_a_registry_wrapping_a_staged_generation_yields_both_primitives() -> None:
@@ -44,7 +52,7 @@ async def _handler(request: Request) -> Response:
 
 def test_an_empty_committed_generation_is_restored_after_the_block(monkeypatch: pytest.MonkeyPatch) -> None:
     registry = RouteRegistry()
-    monkeypatch.setattr(registry_staging, "route_registry", registry)
+    stage_in_place_of_the_route_registry(monkeypatch, registry)
     registry.record(
         path="/api/acme/one/ping",
         methods=["POST"],
@@ -87,8 +95,8 @@ def test_a_committed_identity_provider_is_restored_after_the_block() -> None:
 
 
 def test_a_referenced_global_without_attribute_state_fails_loudly(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(registry_staging, "route_registry", (registry_staging.route_registry,))
-    with pytest.raises(TypeError, match=r"registry_staging\.route_registry \(tuple\)"):
+    stage_in_place_of_the_route_registry(monkeypatch, (route_registry,))
+    with pytest.raises(TypeError, match=r"registry_staging\.\S+ \(tuple\)"):
         staged_participants()
 
 
@@ -104,8 +112,8 @@ class _NoStagedState:
 
 
 def test_a_referenced_global_reaching_no_staged_primitive_fails_loudly(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(registry_staging, "route_registry", _NoStagedState())
-    with pytest.raises(TypeError, match=r"registry_staging\.route_registry \(_NoStagedState\) .* no staged-registry"):
+    stage_in_place_of_the_route_registry(monkeypatch, _NoStagedState())
+    with pytest.raises(TypeError, match=r"registry_staging\.\S+ \(_NoStagedState\) .* no staged-registry"):
         staged_participants()
 
 

@@ -220,6 +220,30 @@ async def test_an_admin_reads_a_record_out_of_its_reach_as_a_count(monkeypatch: 
     assert preview["holders"] == [_hidden(holder_kinds.HOOK, 1).model_dump()]
 
 
+@pytest.mark.usefixtures("gate_on")
+async def test_holders_of_one_kind_the_caller_reads_are_named_beside_the_count_of_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    others = FixtureRecord(owner="someone-else")
+    registered_records(monkeypatch, {"hooks": {"nightly": _OWN, "weekly": others, "monthly": others, "daily": _OWN}})
+    weekly, monthly, daily = (
+        holder_kinds.HOOK.holder(name=name, summary=f"hook {name!r} names 'jq/gate'")
+        for name in ("weekly", "monthly", "daily")
+    )
+    with bound_caller(monkeypatch, {"hooks": "read"}):
+        refused = await holders_refusal(_HEAD, [_HOOK, weekly, monthly, daily], _TAIL)
+    assert refused.extra == {
+        "holders": [_HOOK.model_dump(), _hidden(holder_kinds.HOOK, 2).model_dump(), daily.model_dump()]
+    }
+    assert str(refused) == (
+        f"{_HEAD} — held by:\n"
+        "- hook 'nightly' names 'jq/gate'\n"
+        "- hook: 2 you may not read\n"
+        "- hook 'daily' names 'jq/gate'\n"
+        "remove those references first; the others need their owners"
+    )
+
+
 async def test_a_holder_of_an_owned_kind_no_store_registered_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     registered_records(monkeypatch, {})
     with bound_caller(monkeypatch, {"hooks": "read"}), pytest.raises(KeyError, match="unknown owned kind 'hooks'"):

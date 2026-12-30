@@ -20,6 +20,7 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, WHATSAPP_INBOUND_PATH, post_inbound
 from tai42_e2e.manifests import (
     BRIDGE_TWILIO_CLIENT,
     BRIDGE_TWILIO_FROM,
@@ -31,11 +32,8 @@ from ._bridge_support import (
     INVALID_CODE_TEXT,
     LINK_REPLY_PREFIX,
     LINKED_TEXT,
-    TWILIO_INBOUND_PATH,
-    WHATSAPP_INBOUND_PATH,
     BridgeHarness,
     extract_pair_code,
-    post_inbound,
     wait_send_to,
 )
 
@@ -147,19 +145,15 @@ async def test_a_park_survives_a_mid_park_merge_and_resumes_under_the_merged_sub
         (route_tw, exec_tw, "twilio", ident_tw),
         (route_wa, exec_wa, "whatsapp", ident_wa),
     ):
-        await bridge.api().post(
-            f"/api/conversations/{route_name}",
-            json={
-                "door": f"channel:{channel}",
-                "target_kind": "tool",
-                "target_name": tool,
-                "runs_as": runs_as,
-                "our_identity": our_identity,
-                "start_expr": {"content": start_expr},
-                "reply_expr": {"content": reply_expr},
-                "resume_expr": {"content": resume_expr},
-            },
-            expect=200,
+        await bridge.create_tool_channel_route(
+            route_name=route_name,
+            tool=tool,
+            runs_as=runs_as,
+            channel=channel,
+            our_identity=our_identity,
+            start_expr=start_expr,
+            reply_expr=reply_expr,
+            resume_expr=resume_expr,
         )
 
     # Distinct client addresses per run — the module stack is shared, so a fixed pair would carry a

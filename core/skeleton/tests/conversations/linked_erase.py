@@ -29,8 +29,9 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.app.facets import StatesFacet
 from tai42_skeleton.channels.notify import notify_user
 from tai42_skeleton.conversations.caps import TurnCaps
-from tai42_skeleton.conversations.models import AskSend, ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.persons import PairingTarget, _address_key_of
+from tai42_skeleton.conversations.send_models import AskSend
 from tai42_skeleton.conversations.sends import SendAttempts, recorded_send
 from tai42_skeleton.conversations.thread_ids import (
     RouteThreadId,

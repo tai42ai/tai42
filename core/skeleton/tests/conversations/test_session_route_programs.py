@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import time
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from tai42_contract.channels import ReplyWindow
 from tai42_contract.conversations import ConversationRoute, OverlapPolicy
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem, MediaKind
 from tai42_contract.states import StateInjection
@@ -30,7 +32,8 @@ from tai42_skeleton.conversations.route_turn import RouteTurns
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.sessions.input_shaping import ShapedInput, ShapedLine
 
-from .conftest import media_meta_on_fakeredis, opened_route_turn, put_media_meta
+from .._fakes.jq_owner_views import serve_broken_library, serve_owner_views
+from .conftest import FakeChannel, media_meta_on_fakeredis, opened_route_turn, put_media_meta
 from .session_route_wiring import (
     SESSION,
     MediaAdmission,
@@ -180,6 +183,30 @@ class _Reads:
         monkeypatch.setattr(route_turn_module, "evaluate_start_program", counted_evaluate)
 
 
+class _WindowOfOneAccount(FakeChannel):
+    """A channel whose reply window is open for the account ``+15550001111`` alone."""
+
+    async def reply_window(self, *, recipient: str, sender_identity: str | None = None) -> ReplyWindow:
+        if sender_identity == "+15550001111":
+            return ReplyWindow(state="open", closes_at=datetime(2030, 1, 1, tzinfo=UTC))
+        return ReplyWindow(state="closed", closes_at=None)
+
+
+async def test_the_reply_window_is_the_one_of_the_account_the_route_answers_for_when_the_turn_opens(
+    conversations_env, monkeypatch, target_kind
+):
+    conversations_env.seed_route("line")
+    route = _program_route(target_kind, "{text: .turn.reply_window.state}")
+    # The message was accepted on the account the route has since moved from.
+    moved = route.model_copy(update={"our_identity": "+15550009999"})
+    wire_session_route(monkeypatch, moved, channel=_WindowOfOneAccount())
+    await seed(delivered_message("m1", THREAD_BASE_EPOCH))
+
+    opened = await opened_route_turn(turn_opening("m1", "hi"))
+
+    assert opened.input.text == "closed"
+
+
 @pytest.mark.parametrize(("start", "reads"), [(None, 0), ('{text: "\\($parked | length)"}', 1)])
 async def test_a_program_is_one_jq_evaluation_and_the_reply_window_and_parked_questions_read_only_where_one_is_set(
     conversations_env, monkeypatch, target_kind, start, reads
@@ -234,6 +261,32 @@ async def test_a_start_program_s_failure_and_every_input_of_another_shape_fail_t
     with pytest.raises(StartProgramError, match=match):
         await RouteTurns().open(turn_opening("m1", "hi"))
     assert (await stored_record("m1")).target_action == "none"
+
+
+async def test_the_start_program_composes_in_the_route_owner_s_view(conversations_env, monkeypatch, target_kind):
+    serve_owner_views(svc='def marked: "marked " + .;')
+    conversations_env.seed_route("line")
+    route = _program_route(target_kind, "{text: (.message | marked)}")
+    wire_session_route(monkeypatch, route)
+    await seed(delivered_message("m1", THREAD_BASE_EPOCH))
+
+    assert (await opened_route_turn(turn_opening("m1", "hi"))).input == ShapedInput(text="marked hi")
+
+    wire_session_route(monkeypatch, route.model_copy(update={"owner": "bob"}))
+    with pytest.raises(StartProgramError, match="marked/0 is not defined"):
+        await RouteTurns().open(turn_opening("m1", "hi"))
+
+
+async def test_a_library_that_does_not_build_is_the_start_program_s_failure(
+    conversations_env, monkeypatch, target_kind
+):
+    serve_broken_library()
+    conversations_env.seed_route("line")
+    wire_session_route(monkeypatch, _program_route(target_kind, "{text: .message}"))
+    await seed(delivered_message("m1", THREAD_BASE_EPOCH))
+
+    with pytest.raises(StartProgramError, match=r"^start_expr error: jq library defs call each other in a cycle"):
+        await RouteTurns().open(turn_opening("m1", "hi"))
 
 
 async def test_a_store_failure_while_the_start_program_renders_fails_the_opening_as_itself(

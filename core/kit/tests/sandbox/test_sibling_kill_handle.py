@@ -31,8 +31,10 @@ class _QueueExecHandle(SiblingKillExecHandle):
 
     _status_grace_seconds: ClassVar[float] = 0.05
 
-    def __init__(self, *, deadline: ExecDeadline | None = None, kill_result: KillResult | None = None) -> None:
-        super().__init__(exec_id="e1", deadline=deadline or ExecDeadline.from_now(10.0))
+    def __init__(
+        self, *, deadline: ExecDeadline | None = None, kill_result: KillResult | None = None, bounded: bool = True
+    ) -> None:
+        super().__init__(exec_id="e1", deadline=(deadline or ExecDeadline.from_now(10.0)) if bounded else None)
         self.messages: asyncio.Queue[Any] = asyncio.Queue()
         self.kill_result = kill_result or KillResult(KillOutcome.SIGNALLED)
         self.kill_gate = asyncio.Event()
@@ -952,3 +954,29 @@ async def test_a_callers_kill_after_the_deadline_cut_a_held_stream_yields_what_i
         SandboxStreamChunk(stream="stdout", data=b"held"),
         SandboxStreamExit(exit_code=_KILLED),
     ]
+
+
+# -- no deadline -------------------------------------------------------------------------------
+
+
+@in_virtual_time
+async def test_an_exec_with_no_deadline_yields_output_however_late_it_comes_and_ends_by_itself() -> None:
+    handle = _QueueExecHandle(bounded=False)
+    loop = asyncio.get_running_loop()
+    loop.call_later(100_000, handle.messages.put_nowait, ("stdout", b"late"))
+    loop.call_later(200_000, handle.end_stream)
+    assert await drain(handle.output) == [
+        SandboxStreamChunk(stream="stdout", data=b"late"),
+        SandboxStreamExit(exit_code=0),
+    ]
+    assert handle.kills == 0
+
+
+async def test_a_kill_ends_an_exec_with_no_deadline_and_wakes_its_waiting_reader() -> None:
+    handle = _QueueExecHandle(bounded=False)
+    reading = asyncio.create_task(drain(handle.output))
+    await asyncio.sleep(0)
+    await handle.write_stdin(b"x")
+    await handle.kill()
+    assert await asyncio.wait_for(reading, WAIT_TIMEOUT_S) == [SandboxStreamExit(exit_code=_KILLED)]
+    assert (handle.written, handle.kills) == ([b"x"], 1)

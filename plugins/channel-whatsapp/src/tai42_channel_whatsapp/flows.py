@@ -154,6 +154,7 @@ from tai42_channel_whatsapp.flows_visibility import (
     form_case_names,
     form_ref,
     is_split,
+    refuse_list_controllers,
     screen_field_variants,
     shown_carrier,
 )
@@ -312,8 +313,8 @@ def _validate_form_properties(
 ) -> None:
     """Validate every property is inside the supported per-send subset, before any screen is built.
 
-    Raises ``ChannelInputError`` naming a reserved name, a non-object property, an unsupported type, or a
-    string ``enum`` that is not a non-empty list of strings.
+    Raises ``ChannelInputError`` naming a reserved name, a non-object property, an unsupported type, a
+    string ``enum`` that is not a non-empty list of strings, or a ``visibleWhen`` over a field that holds a list.
     """
     for name, prop in properties.items():
         if name == RESERVED_PROPERTY:
@@ -336,6 +337,7 @@ def _validate_form_properties(
         # control is built: a field's second line and its Meta cap are checked where the field is
         # drawn, since a merged range end draws it as a caption rather than as helper text.
         field_control(name, prop, name in required, option_fields, names)
+    refuse_list_controllers(properties)
 
 
 def _resolve_button_label(page: dict[str, Any]) -> str | None:

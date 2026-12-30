@@ -640,3 +640,10 @@ def test_interaction_form_refuses_a_time_of_on_a_field_that_is_not_a_time():
     }
     with pytest.raises(ValidationError, match="property 'note' carries timeOf but is not a time property"):
         _interaction(answer_format=AnswerFormat.FORM, format_payload={"schema": schema})
+
+
+def test_interaction_carries_the_route_its_delivery_is_made_on():
+    assert _interaction().route_name is None
+    asked = _interaction(route_name="chat-line", sender_identity="+15550001111")
+    restored = InteractionRequest.model_validate_json(asked.model_dump_json())
+    assert (restored.route_name, restored.sender_identity) == ("chat-line", "+15550001111")

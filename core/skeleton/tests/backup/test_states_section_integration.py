@@ -13,10 +13,11 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.states.models import (
     AttachBody,
     StateDeclaration,
@@ -37,12 +38,13 @@ from .._env_gated_tiers import require_real_pg
 from .._fakes.access_control_gate import set_execution_gate
 from .._platform_chains import apply_platform_chains
 
-pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context", "acting_deployment")]
 
 _BASE_SCHEMA = {"type": "object", "properties": {"n": {"type": "integer"}}}
 _MODULE_SCHEMA = {"type": "object", "properties": {"m": {"type": "string"}}}
 _SUBJECT = StateSubject(target_kind="agent", target_name="a", kind="thread", key="t1")
 _ORIGIN = WriteOrigin(consumer="consumer-x")
+_OWNED = {"owner": "deployment"}
 
 
 # Names: a state may carry ``_`` (STATE_NAME_RE), a module may NOT (TEMPLATE_NAME_RE: hyphens
@@ -57,9 +59,8 @@ def _module(token: str) -> str:
 
 
 async def _wipe(token: str) -> None:
-    """Delete every row this run wrote — the state-columned tables by ``state`` and the two
-    global ledgers (``state_templates`` and ``state_applied_ops``, both keyed by names/ids
-    carrying the run token) — so a re-run starts clean."""
+    """Delete every row this run wrote — ``state_templates`` and ``state_applied_ops`` by the
+    names and op ids carrying the run token, the rest by ``state`` — so a re-run starts clean."""
     state = _state(token)
     await execute_store_sql("DELETE FROM state_writes WHERE state = %s", (state,), component=STATES_COMPONENT)
     await execute_store_sql("DELETE FROM state_subject_aliases WHERE state = %s", (state,), component=STATES_COMPONENT)
@@ -127,6 +128,7 @@ def _scope_payload(payload: dict[str, Any], token: str) -> dict[str, Any]:
     return {
         "version": payload["version"],
         "templates": [m for m in payload["templates"] if m.get("name") == module],
+        "template_programs": {name: texts for name, texts in payload["template_programs"].items() if name == module},
         "declarations": [d for d in payload["declarations"] if d["name"] == state],
         "attachments": [mo for mo in payload["attachments"] if mo["state"] == state],
         "aliases": [a for a in payload["aliases"] if a["state"] == state],
@@ -203,17 +205,71 @@ async def test_backup_round_trip_through_facet_doors(run_token: str) -> None:
     assert view.data == {"n": 1}
 
 
+@pytest.mark.parametrize("mode", ["skip", "overwrite"])
+async def test_a_state_restored_after_another_boot_of_the_seeds_is_attached_to_the_seed_that_stands(
+    run_token: str, mode: Literal["skip", "overwrite"]
+) -> None:
+    state, module = _state(run_token), _module(run_token)
+    service = instance.app._states_service
+
+    def shipped(schema: dict[str, Any]) -> StateTemplateDocument:
+        return StateTemplateDocument.model_validate({"kind": "state-template", "name": module, "schema": schema})
+
+    async def standing() -> str:
+        row = await service._store.get_template(module)
+        assert row is not None
+        return row["id"]
+
+    instance.app.states.register_template_seed(shipped(_MODULE_SCHEMA))
+    await service.apply_template_seeds()
+    first = await standing()
+    await tai42_app.states.put_declaration(
+        StateDeclaration(name=state, schema=_BASE_SCHEMA, subject_kinds=["thread"], default_subject_kind="thread")
+    )
+    await tai42_app.states.attach(state, module, AttachBody(path=["a"]))
+    scoped = _scope_payload(await export_states(), run_token)
+    await _wipe(run_token)
+    await service.apply_template_seeds()
+    second = await standing()
+    assert second != first
+
+    with import_mode(mode):
+        assert (await import_states(scoped)).errors == []
+
+    assert await standing() == second
+    assert await service._store.list_states_attaching([module]) == [(module, state)]
+    wider = {"type": "object", "properties": {**_MODULE_SCHEMA["properties"], "z": {"type": "string"}}}
+    await tai42_app.states.put_template(shipped(wider), replace=True)
+    declared = await tai42_app.states.get_declaration(state)
+    assert declared is not None
+    assert declared.effective_schema is not None
+    assert declared.effective_schema["properties"]["a"] == wider
+
+
 async def test_import_reports_refused_entity_and_lands_the_rest(run_token: str) -> None:
     token = run_token
     state = _state(token)
     good_module = f"modg-{token}"
     bad_module = f"modbad-{token}"
     payload: dict[str, Any] = {
-        "version": 3,
+        "version": 4,
         "templates": [
-            {"kind": "state-template", "name": good_module, "schema": _MODULE_SCHEMA},
+            {
+                "kind": "state-template",
+                "name": good_module,
+                "id": good_module,
+                "schema": _MODULE_SCHEMA,
+                "ownership": _OWNED,
+            },
             # a key outside the platform module document's set: refused, reported, skipped
-            {"kind": "state-template", "name": bad_module, "schema": {"type": "object"}, "views": {}},
+            {
+                "kind": "state-template",
+                "name": bad_module,
+                "id": bad_module,
+                "schema": {"type": "object"},
+                "views": {},
+                "ownership": _OWNED,
+            },
         ],
         "declarations": [
             {
@@ -222,6 +278,7 @@ async def test_import_reports_refused_entity_and_lands_the_rest(run_token: str) 
                 "subject_kinds": ["thread"],
                 "default_subject_kind": "thread",
                 "effective_schema": _BASE_SCHEMA,
+                "ownership": _OWNED,
             }
         ],
         "attachments": [],
@@ -249,7 +306,8 @@ async def test_import_reports_refused_entity_and_lands_the_rest(run_token: str) 
     assert report.details["records"] == {"restored": 1, "skipped_existing": 0, "failed": 0}
 
     assert await tai42_app.states.get_template(good_module) is not None
-    assert await tai42_app.states.get_template(bad_module) is None
+    with pytest.raises(RecordOutOfReachError):
+        await tai42_app.states.get_template(bad_module)
     view = await tai42_app.states.read(state, _SUBJECT)
     assert view is not None
     assert view.data == {"n": 5}
@@ -271,8 +329,10 @@ async def test_a_hook_binding_a_state_and_attachment_the_same_document_restores_
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: manager)
     set_execution_gate(monkeypatch, enable=False)
     states_payload: dict[str, Any] = {
-        "version": 3,
-        "templates": [{"kind": "state-template", "name": module, "schema": _MODULE_SCHEMA}],
+        "version": 4,
+        "templates": [
+            {"kind": "state-template", "name": module, "id": module, "schema": _MODULE_SCHEMA, "ownership": _OWNED}
+        ],
         "declarations": [
             {
                 "name": state,
@@ -283,9 +343,19 @@ async def test_a_hook_binding_a_state_and_attachment_the_same_document_restores_
                     "type": "object",
                     "properties": {**_BASE_SCHEMA["properties"], module: _MODULE_SCHEMA},
                 },
+                "ownership": _OWNED,
             }
         ],
-        "attachments": [{"state": state, "template": module, "path": [module], "parameters": {}, "declarations": {}}],
+        "attachments": [
+            {
+                "state": state,
+                "template": module,
+                "template_id": module,
+                "path": [module],
+                "parameters": {},
+                "declarations": {},
+            }
+        ],
         "aliases": [],
         "records": [],
     }
@@ -327,7 +397,7 @@ async def test_a_skip_import_restores_new_records_beside_a_stored_one_the_schema
     await tai42_app.states.replace(state, _SUBJECT, {"b": 0}, origin=_ORIGIN)
     record = {"state": state, "target_kind": "agent", "target_name": "a", "subject_kind": "thread"}
     payload: dict[str, Any] = {
-        "version": 3,
+        "version": 4,
         "templates": [],
         "declarations": [
             {
@@ -336,6 +406,7 @@ async def test_a_skip_import_restores_new_records_beside_a_stored_one_the_schema
                 "subject_kinds": ["thread"],
                 "default_subject_kind": "thread",
                 "effective_schema": _BASE_SCHEMA,
+                "ownership": _OWNED,
             }
         ],
         "attachments": [],

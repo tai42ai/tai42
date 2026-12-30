@@ -2,18 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
-from typing import Any, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 from tai42_contract.jq_library import FunctionText
+from tai42_contract.ownership import PrincipalId
 from tai42_contract.states.consumer_seams import AttachReconciler, AttachValidator, ConsumerLister
 from tai42_contract.states.errors import StateNotFoundError, ValueValidationError
 from tai42_contract.states.migration import StateMigration
 from tai42_contract.states.models import (
     ApplyResult,
     AttachBody,
-    ConsumerRow,
     StateBatchWrite,
     StateContext,
     StateDeclaration,
@@ -45,6 +45,9 @@ from tai42_contract.states.rendered import (
 from tai42_contract.states.unit import StateUnit
 from tai42_contract.states.validation import RecordValidation
 
+if TYPE_CHECKING:
+    from tai42_contract.tools import ReferenceHolder
+
 
 @runtime_checkable
 class AppStates(Protocol):
@@ -58,15 +61,26 @@ class AppStates(Protocol):
     chokepoint, so the audit ledger is never optional or forgeable. While the ``states``
     component's database is unbound every method raises
     :class:`~tai42_contract.states.StatesNotConfiguredError` (501), never an empty read.
+
+    Every method that names a state or a template asks the ownership gate, but one that says it asks
+    nothing. The asked principal is the acting one, or the ``principal`` a caller names for a name its
+    record holds. A read of a declaration, its attachments, its counts or its holders, or of a template, asks READ; a
+    declaration's or a template's write, and an attachment's, EDIT; a delete, DELETE; a record's every
+    act, USE. A state or template out of reach is refused as one that does not exist, with
+    :class:`~tai42_contract.ownership.RecordOutOfReachError`, and one its owner disabled with
+    :class:`~tai42_contract.ownership.RecordDisabledError`; a state absent for a named ``principal`` is
+    refused as deleted. An act that validates, writes or evaluates records asks the USE of each attached
+    template too, of the state's owner, and refuses one that is deleted. An act on a caller's bound
+    transaction asks nothing.
     """
 
     # --- Declarations ---
     async def list_declarations(self) -> list[StateDeclaration]:
-        """Every declared state."""
+        """The declared states the acting principal reads."""
         ...
 
-    async def get_declaration(self, name: str) -> StateDeclaration | None:
-        """The declaration named ``name``, or ``None`` when none is declared."""
+    async def get_declaration(self, name: str) -> StateDeclaration:
+        """The declaration named ``name``."""
         ...
 
     async def put_declaration(
@@ -121,11 +135,11 @@ class AppStates(Protocol):
 
     # --- Templates ---
     async def list_templates(self) -> list[StateTemplateDocument]:
-        """Every stored platform template document."""
+        """The stored platform template documents the acting principal reads."""
         ...
 
-    async def get_template(self, name: str) -> StateTemplateDocument | None:
-        """The template document named ``name``, or ``None`` when none is stored.
+    async def get_template(self, name: str) -> StateTemplateDocument:
+        """The template document named ``name``.
 
         The read a consumer's own sibling document validates against.
         """
@@ -154,7 +168,9 @@ class AppStates(Protocol):
 
         A replace recomposes the effective schema of every state the template is attached to, each
         judged over its own records as a re-declare is:
-        :class:`~tai42_contract.states.SchemaNarrowsError` names the first state it would narrow.
+        :class:`~tai42_contract.states.SchemaNarrowsError` names the first state of the caller's it would
+        narrow. States of others that refuse it are counted, never named, in a
+        :class:`~tai42_contract.states.TemplateInUseError`.
         ``migration`` rewrites the subtree at the attach path of every stored document of every
         attached state, all in the replace's own transaction, so a failure in one state leaves every
         state and the template untouched. ``migration`` and ``origin`` are otherwise as on
@@ -165,7 +181,8 @@ class AppStates(Protocol):
     async def delete_template(self, name: str) -> None:
         """Delete a template document and its jq file.
 
-        Raises :class:`~tai42_contract.states.TemplateInUseError` while it is still attached; a
+        Raises :class:`~tai42_contract.states.TemplateInUseError` while it is still attached, naming the
+        caller's states and counting those of others; a
         removal of a jq file that a stored object names is refused with nothing deleted. A stored
         program that calls a def of the file is not looked for, and fails when it runs.
         """
@@ -175,21 +192,22 @@ class AppStates(Protocol):
         """The stored template ``name`` rendered — every body as jq text, the input programs ordered.
 
         ``None`` when no such template is stored. A body that cannot be rendered raises
-        :class:`~tai42_contract.states.TemplateValidationError` naming the template.
+        :class:`~tai42_contract.states.TemplateValidationError` naming the template. Asks nothing.
         """
         ...
 
     async def rendered_attachments(self, state: str) -> list[RenderedAttachment]:
-        """Every attachment on ``state`` with its rendered template, ordered by template name.
+        """Every attachment on ``state`` whose template stands, with it rendered, ordered by template name.
 
-        Raises :class:`~tai42_contract.states.StateNotFoundError` for an undeclared state.
+        ``parameters`` are the effective ones. Raises :class:`~tai42_contract.states.StateNotFoundError` for an
+        undeclared state. Asks nothing.
         """
         ...
 
     async def render_template(self, doc: StateTemplateDocument) -> RenderedStateTemplate:
         """Render a candidate template document that is not stored (its ``version`` is ``"candidate"``).
 
-        Validates the document as a store would; a refusal raises
+        Validates the document as the acting principal's store would; a refusal raises
         :class:`~tai42_contract.states.TemplateValidationError`.
         """
         ...
@@ -212,7 +230,8 @@ class AppStates(Protocol):
         :class:`~tai42_contract.states.StateNotFoundError`; a name two templates declare, or a
         program whose purpose is not ``purpose``, raises
         :class:`~tai42_contract.states.ValueValidationError`. The rule every ``template_jq`` door
-        evaluates and applies by, so a reference accepted here resolves the same way at run time.
+        evaluates and applies by, so a reference accepted here resolves the same way at run time. Asks
+        nothing.
         """
         ...
 
@@ -228,11 +247,13 @@ class AppStates(Protocol):
         statement reads every named state's declaration version, and each reference resolves against
         its state's catalog at that version; a write that lands on a state during the call can make
         any reference on that state read the catalog's current rows and resolve against the newer
-        version. Any other failure raises for the whole call.
+        version. Any other failure raises for the whole call. Asks nothing.
         """
         ...
 
-    async def resolve_subject(self, state: str, ref: str | Mapping[str, Any] | None) -> StateSubject:
+    async def resolve_subject(
+        self, state: str, ref: str | Mapping[str, Any] | None, *, principal: PrincipalId | None = None
+    ) -> StateSubject:
         """Resolve a subject reference for ``state`` into a full :class:`~tai42_contract.states.StateSubject`.
 
         A mapping with both ``target_kind`` and ``target_name`` is the full subject; a ``{kind, key}``
@@ -241,17 +262,36 @@ class AppStates(Protocol):
         the state's ``default_subject_kind``. A reference that cannot be resolved — one target field
         without the other, no ambient context where one is needed, a blank key, no ambient
         candidate, a malformed mapping, any other shape — raises
-        :class:`~tai42_contract.states.SubjectRefusedError` naming the rule; an undeclared state
-        raises :class:`~tai42_contract.states.StateNotFoundError`.
+        :class:`~tai42_contract.states.SubjectRefusedError` naming the rule. ``principal`` is the one USE
+        on the state is asked of; ``None``, the acting principal. A state that is gone is refused to a
+        ``principal`` named with :class:`~tai42_contract.ownership.HeldNameGoneError`. A mapping reads no
+        declaration and asks nothing: the act on the subject it addresses asks.
         """
         ...
 
     # --- Attachments ---
+    async def assert_usable(self, states: Iterable[str]) -> None:
+        """Assert the acting principal may use each of ``states``, as the save of a binding naming them does.
+
+        Raises :class:`~tai42_contract.ownership.RecordOutOfReachError` for a state they do not reach or none
+        declares, and :class:`~tai42_contract.ownership.RecordDisabledError` for a disabled one.
+        """
+        ...
+
+    async def assert_templates_usable(self, state: str, templates: Collection[str]) -> None:
+        """Assert the owner of ``state`` may use each of ``templates`` attached on it, whoever asks.
+
+        For the save of a binding that attaches a template or calls a program of it. A template not attached on
+        ``state`` is not asked: its attach asks it. Raises the refusals of :meth:`assert_usable` for a template, and
+        for one no document stands under the words of a held name whose record is gone. An undeclared state raises
+        :class:`~tai42_contract.states.StateNotFoundError`.
+        """
+        ...
+
     async def list_attachments(self, state: str | None = None, *, template: str | None = None) -> list[dict[str, Any]]:
         """Attachment rows filtered by ``state``, by ``template``, or every attachment when both are ``None``.
 
-        What the attachments listing and the Consumers tab read. Each row carries ``state``,
-        ``template``, ``path``, ``parameters`` and ``declarations``.
+        Each row is a :class:`~tai42_contract.states.StateAttachmentRow` dump. Asks nothing.
         """
         ...
 
@@ -260,10 +300,13 @@ class AppStates(Protocol):
     ) -> StateAttached:
         """Attach ``template`` on ``state`` at ``body.path``, recomposing the effective schema in one transaction.
 
-        Stores the resolved parameters and declarations. Runs every registered attach validator before the write; a
-        raise refuses the door with the validator's message. Overlapping fragments raise
-        :class:`~tai42_contract.states.AttachConflictError`. The answer names the saves held by a failed save
-        or by a reply's outcome whose subjects the validators and reconcilers read over their committed records.
+        Asks the template's USE beside the state's EDIT.
+
+        Judged with the template's defaults filled in; stores the parameters and declarations as given. Runs
+        every registered attach validator before the write; a raise refuses the door with the validator's
+        message. Overlapping fragments raise :class:`~tai42_contract.states.AttachConflictError`. The answer
+        names the saves held by a failed save or by a reply's outcome whose subjects the validators and
+        reconcilers read over their committed records.
 
         The recomposed schema is judged over the stored records as a re-declare's is
         (:class:`~tai42_contract.states.SchemaNarrowsError`), and ``body.migration`` rewrites them as
@@ -285,7 +328,7 @@ class AppStates(Protocol):
         """The jq library functions ``attach`` would make, without writing; empty for a template with no input program.
 
         Refused as the attach is, by what decides the functions:
-        :class:`~tai42_contract.states.StateNotFoundError` for an undeclared state or a template that is not stored;
+        the asks for the state and the template;
         :class:`~tai42_contract.states.AttachConflictError` for a path the attach refuses, a template already attached
         on the state or a function another attachment makes; :class:`~tai42_contract.states.TemplateValidationError`
         for a parameter or a declaration the attach refuses. The recomposed schema, ``body.migration`` and the attach
@@ -298,9 +341,9 @@ class AppStates(Protocol):
     ) -> list[HeldPendingSave]:
         """Replace an attachment's declaration values, recomposing the effective schema before the write.
 
-        Re-runs every registered attach validator and reconciler before the write.
-        ``options`` is a per-operation directive bag passed to the reconcilers for THIS
-        operation only, never stored or served back (``None`` is an empty bag). The platform's
+        Asks the template's USE of the state's owner beside the state's EDIT. Re-runs every registered attach
+        validator and reconciler before the write. ``options`` is a per-operation directive bag passed to the
+        reconcilers for THIS operation only, never stored or served back (``None`` is an empty bag). The platform's
         reconciler reads its ``close`` key: the close input the template's ``reconcile.input``
         declares, whose presence closes the records the new declarations orphan. Returns the saves
         held by a failed save or by a reply's outcome whose subjects were read over their committed records.
@@ -315,7 +358,7 @@ class AppStates(Protocol):
         migration: StateMigration | None = None,
         origin: WriteOrigin | None = None,
     ) -> StateDetached:
-        """Remove an attachment and recompose the state's effective schema.
+        """Remove an attachment and recompose the state's effective schema, asking nothing of the template.
 
         Over stored records the fragment's fields are lost, so the detach raises
         :class:`~tai42_contract.states.SchemaNarrowsError` unless ``migration`` says what becomes of their
@@ -328,15 +371,19 @@ class AppStates(Protocol):
 
         Once a stored record holds a value at the attachment's path, raises
         :class:`~tai42_contract.states.SchemaNarrowsError` and the attachment stays. A template not
-        attached on the state raises :class:`~tai42_contract.states.StateNotFoundError`.
+        attached on the state raises :class:`~tai42_contract.states.StateNotFoundError`. Asks nothing.
         """
         ...
 
     # --- Records ---
-    async def read(self, state: str, subject: StateSubject) -> StateRecord | None:
+    async def read(
+        self, state: str, subject: StateSubject, *, principal: PrincipalId | None = None
+    ) -> StateRecord | None:
         """The record for ``subject`` (resolving a fold to its canonical subject), or ``None`` when none exists.
 
-        An unknown person or a target mismatch is a refusal, never an empty document.
+        An unknown person or a target mismatch is a refusal, never an empty document. ``principal`` is
+        the one USE on the state is asked of; ``None``, the acting principal. A state that is gone is refused
+        to a ``principal`` named with :class:`~tai42_contract.ownership.HeldNameGoneError`.
         """
         ...
 
@@ -401,7 +448,7 @@ class AppStates(Protocol):
         missing or undeclared ``args`` key, or an evaluation failure, is a
         :class:`~tai42_contract.states.ValueValidationError` naming the program, its template and
         the reason. A refused call refuses the whole batch. Empty ``calls`` returns ``[]``. A
-        read; no write is recorded.
+        read; no write is recorded. The state's USE is asked once of each distinct ``principal`` of the calls.
         """
         ...
 
@@ -440,7 +487,8 @@ class AppStates(Protocol):
         gives it (a replayed key returns ``applied=False`` without re-writing while its siblings
         land). The transaction's connection
         stays hidden behind this seam — a door passes only the write set, never threads a
-        connection. An empty list is a no-op returning ``[]``.
+        connection. An empty list is a no-op returning ``[]``. Each state's USE is asked once of each distinct
+        ``principal`` of its items.
         """
         ...
 
@@ -468,7 +516,8 @@ class AppStates(Protocol):
         written and the result is empty; it asks nothing of a deployment without the states
         feature. A save that fails, a cancelled one included, raises its error and ends the unit:
         the staging is dropped, and every later use of the unit, this one included, raises
-        :class:`~tai42_contract.states.StateUnitSaveFailedError`.
+        :class:`~tai42_contract.states.StateUnitSaveFailedError`. Where a state of
+        the staging was deleted since, that error is :class:`~tai42_contract.ownership.HeldNameGoneError`.
         """
         ...
 
@@ -517,8 +566,7 @@ class AppStates(Protocol):
 
         Returns a :class:`~tai42_contract.states.RecordValidation`: ``fits`` with EVERY reason it
         does not (ordered by JSON path), never only the first. A misfit is a returned answer, not a
-        raise. A non-object ``data`` is a :class:`~tai42_contract.states.ValueValidationError`; an
-        undeclared ``state`` is a :class:`~tai42_contract.states.StateNotFoundError`; an effective
+        raise. A non-object ``data`` is a :class:`~tai42_contract.states.ValueValidationError`; an effective
         schema carrying an unresolvable ``$ref`` raises
         :class:`~tai42_contract.states.ValueValidationError` loudly.
         """
@@ -531,8 +579,7 @@ class AppStates(Protocol):
 
         Pages like :meth:`list_subjects` (optionally one ``kind``): ``checked`` is how many records
         the page read and ``items`` are ONLY those that do not fit, each with every reason. ``held``
-        names the saves held by a failed save or by a reply's outcome whose subjects were skipped. An undeclared
-        ``state`` is a :class:`~tai42_contract.states.StateNotFoundError`.
+        names the saves held by a failed save or by a reply's outcome whose subjects were skipped.
         """
         ...
 
@@ -552,7 +599,7 @@ class AppStates(Protocol):
 
         A record that a save not yet applied writes is kept; a parked save keeps none. ``held`` names the saves
         found held by a failed save or by a reply's outcome before the delete, except one the asking turn
-        itself holds.
+        itself holds. Asks nothing.
         """
         ...
 
@@ -574,8 +621,8 @@ class AppStates(Protocol):
         """
         ...
 
-    async def consumers(self, state: str) -> list[ConsumerRow]:
-        """Everything that binds ``state`` — the union of every registered consumer lister — whoever asks."""
+    async def consumers(self, state: str) -> list[ReferenceHolder]:
+        """Every holder of ``state`` — the union of every registered consumer lister's — for a reader of the state."""
         ...
 
     # --- Seeds ---

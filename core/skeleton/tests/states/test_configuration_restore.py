@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.states.binding import StateAttach, StateBinding
-from tai42_contract.states.errors import SchemaNarrowsError, StateNotFoundError
+from tai42_contract.states.errors import SchemaNarrowsError, StateNotFoundError, TemplateInUseError
 from tai42_contract.states.models import AttachBody, StateDeclaration
 from tai42_contract.template import TemplatedText
 
@@ -36,10 +36,12 @@ from tai42_skeleton.tools import binding_save
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
+from .._fakes.jq_library_rows import install_library_rows
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
 from .conftest import FakeStatesPg
 from .fake_service_store import FakeStatesStore, _template_doc
+from .owned_rows import TEMPLATE_OWNERSHIP
 from .stored_programs import archived_programs
 
 _BASE = {"type": "object", "properties": {"n": {"type": "integer"}}}
@@ -61,6 +63,7 @@ def _gated_service(
         stage_stored_file(records, "x/fragment", json.dumps(_FRAGMENT), owner="x")
         stage_stored_file(records, "x/check", _CHECK, owner="x")
         stage_stored_file(records, "x/prog", _NOT_JQ, owner="x")
+        install_library_rows(monkeypatch)
         svc = StatesService(store=store)
         monkeypatch.setattr(instance.app._serving_core, "_states_service", svc)
         yield svc, records
@@ -96,6 +99,11 @@ def _provider() -> InMemoryBytesStorage:
     return provider
 
 
+def _reads_since(before: int) -> list[Any]:
+    """The provider's calls since its call ``before`` that read a stored file; the library's listing reads none."""
+    return [call for call in _provider().calls[before:] if call != ("list", "jq-library")]
+
+
 async def _source(svc: StatesService) -> dict[str, Any]:
     """The maker declares, saves and attaches through the live doors; answers the export's payload."""
     with bound_caller_identity("x"):
@@ -119,8 +127,16 @@ async def _source(svc: StatesService) -> dict[str, Any]:
     decl = await svc._store.get_declaration("alerts")
     assert decl is not None
     return {
-        "version": 3,
-        "templates": [row["body"] for row in await svc._store.list_templates()],
+        "version": 4,
+        "templates": [
+            {
+                **row["body"],
+                "id": row["id"],
+                "jq_source": row["jq_source"],
+                "ownership": row["ownership"].model_dump(mode="json"),
+            }
+            for row in await svc._store.list_templates()
+        ],
         "declarations": [
             {
                 "name": "alerts",
@@ -130,10 +146,19 @@ async def _source(svc: StatesService) -> dict[str, Any]:
                 "default_subject_kind": decl["default_subject_kind"],
                 "retention_days": decl["retention_days"],
                 "effective_schema": decl["effective_schema"],
+                "ownership": decl["ownership"].model_dump(mode="json"),
             }
         ],
         "attachments": [
-            {"state": "alerts", "template": "frag-by-id", "path": ["a"], "parameters": {}, "declarations": {}}
+            {
+                "state": row["state"],
+                "template": row["template"],
+                "template_id": row["template_id"],
+                "path": ["a"],
+                "parameters": {},
+                "declarations": {},
+            }
+            for row in await svc._store.list_all_attachments()
         ],
         "aliases": [],
         "records": [],
@@ -166,7 +191,7 @@ async def test_an_admin_s_restore_of_another_maker_s_private_state_lands_every_r
     assert _rows(fresh).declarations["alerts"]["effective_schema"] == payload["declarations"][0]["effective_schema"]
     assert TemplatedText.model_validate(_rows(fresh).declarations["alerts"]["schema"]) == TemplatedText(id="x/schema")
     assert set(_rows(fresh).attachments) == {("alerts", "frag-by-id")}
-    assert _provider().calls[reads_before:] == []
+    assert _reads_since(reads_before) == []
 
 
 async def test_the_restore_writes_its_attachments_inside_one_attachments_lock(gated: StatesService) -> None:
@@ -320,7 +345,7 @@ async def test_the_binding_restore_attaches_nothing_and_refuses_a_template_not_a
         await binding_save.validate_restored_binding(instance.app, attached, holder=None)
         with pytest.raises(StateNotFoundError, match=r"^template 'frag2-by-id' is not attached on state 'alerts'$"):
             await binding_save.validate_restored_binding(instance.app, unattached, holder=None)
-    assert _provider().calls[reads_before:] == []
+    assert _reads_since(reads_before) == []
     assert set(_rows(gated).attachments) == {("alerts", "frag-by-id")}
 
 
@@ -369,6 +394,7 @@ def _with_beacons(payload: dict[str, Any]) -> dict[str, Any]:
             "default_subject_kind": "thread",
             "retention_days": None,
             "effective_schema": _BEACONS_SCHEMA,
+            "ownership": {"owner": "x"},
         }
     )
     return payload
@@ -518,9 +544,9 @@ def _inline_program_template(name: str, program: str) -> dict[str, Any]:
 
 def _templates_only(*templates: dict[str, Any], programs: dict[str, dict[str, str]] | None = None) -> dict[str, Any]:
     return {
-        "version": 3,
+        "version": 4,
         "template_programs": archived_programs(templates) | (programs or {}),
-        "templates": list(templates),
+        "templates": [{"id": template["name"], "ownership": {"owner": "x"}, **template} for template in templates],
         "declarations": [],
         "attachments": [],
         "aliases": [],
@@ -541,7 +567,7 @@ async def test_an_admin_s_restore_of_a_by_id_program_body_on_another_maker_s_pri
 
     assert report.errors == []
     assert _rows(fresh).templates["by-id"]["programs"] == {"uses": ".items"}
-    assert _provider().calls[reads_before:] == []
+    assert _reads_since(reads_before) == []
 
 
 async def test_an_inline_body_that_does_not_compile_refuses_its_row_with_the_compile_s_text_and_the_rest_lands(
@@ -617,10 +643,12 @@ async def test_a_skip_restore_leaves_a_held_attachment_its_template_s_newer_rule
 ) -> None:
     payload = await _source(gated)
     newer = {
-        **payload["templates"][0],
+        **_rows(gated).templates["frag-by-id"]["body"],
         "parameters": {"limit": {"schema": {"type": "integer"}}},
     }
-    await _rows(gated).upsert_template("frag-by-id", newer, None, programs={})
+    await _rows(gated).upsert_template(
+        "frag-by-id", newer, None, programs={}, jq_source=None, ownership=TEMPLATE_OWNERSHIP
+    )
     held = dict(_rows(gated).attachments)
 
     with bound_caller_identity("root", is_admin=True):
@@ -652,6 +680,86 @@ async def test_a_skip_restore_lands_a_new_state_on_a_kept_template(gated: States
     assert report.details["declarations"]["created"] == 1
     assert report.details["attachments"]["created"] == 1
     assert set(_rows(fresh).attachments) == {("alerts", "frag-by-id")}
+
+
+_WIDER = {"type": "object", "properties": {"y": {"type": "integer"}, "z": {"type": "string"}}}
+
+
+async def _target_template(svc: StatesService, schema: dict[str, Any], *, replace: bool = False) -> None:
+    """``x`` writes the template of the backup, of ``schema``, in the target."""
+    declarations = {"schema": {"type": "object"}, "check": {"id": "x/check"}}
+    doc = _template_doc("frag-by-id", schema=schema, declarations=declarations)
+    await svc.put_template(doc, replace=replace)
+
+
+async def _attached_to(svc: StatesService) -> int:
+    (row,) = await svc.list_templates_catalog()
+    return row["attached_to_own"] + row["attached_to_others"]
+
+
+def _attached_schema(svc: StatesService, state: str) -> dict[str, Any]:
+    return _rows(svc).declarations[state]["effective_schema"]["properties"]["a"]
+
+
+async def test_a_skip_restore_attaches_to_the_template_the_target_keeps(gated: StatesService) -> None:
+    payload = await _source(gated)
+    fresh = _fresh()
+    with bound_caller_identity("x"):
+        await _target_template(fresh, {"id": "x/fragment"})
+    standing = _rows(fresh).templates["frag-by-id"]["id"]
+    assert standing != payload["templates"][0]["id"]
+
+    with bound_caller_identity("root", is_admin=True):
+        assert (await _restored(payload, mode="skip")).errors == []
+
+    assert _rows(fresh).templates["frag-by-id"]["id"] == standing
+    with bound_caller_identity("x"):
+        assert await _attached_to(fresh) == 1
+        with pytest.raises(TemplateInUseError, match=r"is attached on your state\(s\) alerts "):
+            await fresh.delete_template("frag-by-id")
+        await _target_template(fresh, _WIDER, replace=True)
+    assert _attached_schema(fresh, "alerts") == _WIDER
+
+
+async def test_an_overwrite_restore_keeps_the_template_s_record_and_the_target_s_own_attachments_to_it(
+    gated: StatesService,
+) -> None:
+    payload = await _source(gated)
+    fresh = _fresh()
+    with bound_caller_identity("x"):
+        await _target_template(fresh, {"id": "x/fragment"})
+        await fresh.put_declaration(
+            StateDeclaration(name="own", schema=_BASE, subject_kinds=["thread"], default_subject_kind="thread")
+        )
+        await fresh.attach("own", "frag-by-id", AttachBody(path=["a"]))
+    standing = _rows(fresh).templates["frag-by-id"]["id"]
+
+    with bound_caller_identity("root", is_admin=True):
+        assert (await _restored(payload)).errors == []
+
+    assert _rows(fresh).templates["frag-by-id"]["id"] == standing
+    with bound_caller_identity("x"):
+        assert await _attached_to(fresh) == 2
+        await _target_template(fresh, _WIDER, replace=True)
+    assert _attached_schema(fresh, "own") == _attached_schema(fresh, "alerts") == _WIDER
+
+
+async def test_a_restored_attachment_made_to_a_record_gone_before_the_backup_is_reached_by_no_template(
+    gated: StatesService,
+) -> None:
+    payload = await _source(gated)
+    payload["attachments"][0]["template_id"] = "rec-gone"
+    fresh = _fresh()
+
+    with bound_caller_identity("root", is_admin=True):
+        assert (await _restored(payload)).errors == []
+
+    assert _rows(fresh).attachments["alerts", "frag-by-id"]["template_id"] == "rec-gone"
+    with bound_caller_identity("x"):
+        assert await _attached_to(fresh) == 0
+        await _target_template(fresh, _WIDER, replace=True)
+        assert _attached_schema(fresh, "alerts") == _FRAGMENT
+        await fresh.delete_template("frag-by-id")
 
 
 async def test_a_skip_restore_refuses_a_new_state_on_a_template_kept_with_a_body_differing_from_the_backup_s(
@@ -707,4 +815,4 @@ async def test_an_admin_s_restore_of_an_attachment_whose_check_computes_its_incl
 
     assert report.errors == []
     assert set(_rows(fresh).attachments) == {("alerts", "frag-by-id")}
-    assert [call for call in _provider().calls[reads_before:] if call[0] != "stat"] == []
+    assert [call for call in _reads_since(reads_before) if call[0] != "stat"] == []

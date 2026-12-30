@@ -34,6 +34,7 @@ from tai42_skeleton.states.outbox import outcome as outcome_mod
 from tai42_skeleton.states.outbox.keys import record_key
 from tai42_skeleton.states.outbox.metrics import outbox_metrics
 
+from ..._fakes.caller_identity import deployment_caller
 from ..conftest import REAL_POSTGRES_FIXTURES
 from .conftest import OutboxBed, execute, hold_on_outcome, mark_write, new_turn, on_turn, set_states_env
 
@@ -236,7 +237,8 @@ async def test_attach_and_declarations_update_proceed_and_return_the_held_saves(
 ) -> None:
     failed, held = await _held_pair(bed)
     template = "tpl-" + bed.state.replace("_", "-")
-    await bed.svc.put_template(StateTemplateDocument.model_validate({**_TEMPLATE, "name": template}), replace=False)
+    with deployment_caller():
+        await bed.svc.put_template(StateTemplateDocument.model_validate({**_TEMPLATE, "name": template}), replace=False)
     with caplog.at_level(logging.WARNING, logger="tai42_skeleton.states.service.schema_change"):
         attached = await bed.svc.attach(bed.state, template, AttachBody(path=["t"]))
         updated = await bed.svc.update_attachment_declarations(bed.state, template, {})
@@ -353,7 +355,8 @@ async def test_an_attachment_a_held_save_writes_under_is_not_taken_back(bed: Out
     closed = {"type": "object", "properties": {"n": {"type": "integer"}}, "additionalProperties": False}
     await bed.svc.put_declaration(_decl(bed, {}).model_copy(update={"schema_": closed}))
     await bed.svc.replace(bed.state, bed.subject("c-1", target_name="b"), {"n": 1}, origin=_ORIGIN)
-    await bed.svc.put_template(StateTemplateDocument.model_validate({**_TEMPLATE, "name": template}), replace=False)
+    with deployment_caller():
+        await bed.svc.put_template(StateTemplateDocument.model_validate({**_TEMPLATE, "name": template}), replace=False)
     await bed.svc.attach(bed.state, template, AttachBody(path=["t"]))
     held = await bed.enqueue(bed.write(bed.subject("t-1"), [_set("t", {})]))
     await bed.fail(held)

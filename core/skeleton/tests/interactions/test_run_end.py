@@ -51,6 +51,8 @@ from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions.run_end import answering_run
 from tai42_skeleton.tools.stage_frames import run_stage_scope, stage_frame
 
+from .._fakes.preset_ownership import deployment_presets
+from .._fakes.settled_attaches import settled
 from .._interactions_store import configure_interactions_store
 from ..tools._fake_states_facet import FakeStates, fake_app
 from ._continuation_support import bind_identity_without_authentication, make_wired, owe_continuation, seed_due
@@ -61,7 +63,7 @@ pytestmark = pytest.mark.usefixtures("park_drivers_isolated")
 
 ADDRESS = DeliveryAddress(tool="deliver_tool", context=None)
 BINDING = StateBinding(states=[StateAttach(state="status", subject_expr=TemplatedText(content=".thread_id"))])
-_IN_FORCE = DeferredBinding(binding=BINDING, run_input={"x": 1}, door_id="door-1", run_delivery_id="rd-1")
+_IN_FORCE = DeferredBinding(attaches=settled(BINDING), run_input={"x": 1}, door_id="door-1", run_delivery_id="rd-1")
 #: The stages of the question answered: a map the end of another run must not meet.
 OF_THE_QUESTION = PresetParkStages(terminal=[_mapping("{question: .}", "asked")])
 OF_THE_WAITER = PresetParkStages(terminal=[_mapping("{waiter: .}", "waiter")])
@@ -82,9 +84,9 @@ def updates(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, str]]:
     applied: list[tuple[Any, str]] = []
 
     async def _apply(
-        _app: Any, binding: Any, run_input: Any, output: Any, door: str, *, idempotency_scope: str
+        _app: Any, attaches: Any, run_input: Any, output: Any, door: str, *, idempotency_scope: str
     ) -> None:
-        assert (binding, run_input, door) == (BINDING, {"x": 1}, "door-1")
+        assert (attaches, run_input, door) == (settled(BINDING), {"x": 1}, "door-1")
         applied.append((output, idempotency_scope))
 
     monkeypatch.setattr(run_completion, "apply_binding_updates", _apply)
@@ -102,7 +104,8 @@ def _continued_by(monkeypatch: pytest.MonkeyPatch, continuation: Any) -> _Tools:
             return await continuation() if key == "resume_tool" else None
 
     tools = _Resuming({})
-    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=tools, interactions=park_seams()))
+    presets = deployment_presets("p", "asked", "waiter", "outer", "held", "called")
+    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=tools, interactions=park_seams(), presets=presets))
     return tools
 
 
@@ -135,7 +138,7 @@ async def _answered(
         candidates=None,
         receives_outcome=receives_outcome,
         deferred_binding=DeferredBinding(
-            binding=binding, run_input={"x": 1}, door_id="door-1", run_delivery_id=binding_run
+            attaches=settled(binding), run_input={"x": 1}, door_id="door-1", run_delivery_id=binding_run
         ),
         output_stages=stages,
         chain_keys=list(chain_keys),
@@ -161,7 +164,7 @@ async def _given_up(wired: SimpleNamespace, binding: StateBinding = BINDING, bin
         delivery=ADDRESS,
         deferred_output_stages=OF_THE_QUESTION,
         deferred_binding=DeferredBinding(
-            binding=binding, run_input={"x": 1}, door_id="door-1", run_delivery_id=binding_run
+            attaches=settled(binding), run_input={"x": 1}, door_id="door-1", run_delivery_id=binding_run
         ),
     )
     await giveup_delivery.deliver_park_giveup(wired.store, await owe_continuation(wired, request), at_bound=False)
@@ -264,7 +267,7 @@ async def test_an_end_settled_again_is_the_same_end_its_updates_written_once(mon
         updates=[StateUpdate(jq=TemplatedText(content=closes))],
     )
     in_force = DeferredBinding(
-        binding=StateBinding(states=[closing]), run_input={}, door_id="door-1", run_delivery_id="rd-1"
+        attaches=settled(StateBinding(states=[closing])), run_input={}, door_id="door-1", run_delivery_id="rd-1"
     )
 
     async def _settled() -> Any:
@@ -608,7 +611,8 @@ async def test_a_run_driven_for_no_question_settles_by_its_record_with_no_update
     updates,
 ) -> None:
     record = RunEndRecord(run_delivery_id=None, nested=False, stages=OF_THE_WAITER)
-    with deferred_binding_scope(_IN_FORCE), facet.run_end_record_bound(record):
+    app = SimpleNamespace(presets=deployment_presets("waiter"))
+    with tai42_app.bound(app), deferred_binding_scope(_IN_FORCE), facet.run_end_record_bound(record):
         assert await facet.settle_run_end(3) == {"waiter": 3}
 
     assert updates == []

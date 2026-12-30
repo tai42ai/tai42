@@ -1,0 +1,120 @@
+"""The sandbox profiles' rows in the skeleton's Postgres store, the one the fleet shares."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import Any, Final, LiteralString, cast
+
+from psycopg.rows import dict_row
+from tai42_contract.sandbox_profiles import SandboxProfile
+from tai42_kit.clients.impl.postgres import read_connection
+from tai42_kit.db import component_store_configured
+
+from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.owned_rows import owned_rows_pool, ownership_column, remove_owned_rows
+
+_STORE: Final = "sandbox profile store"
+
+#: The columns an edit changes, each a field of the record.
+_VALUES: Final = ("description", "network", "cpu", "memory_mb", "disk_class", "idle_seconds")
+_WRITTEN: Final = ("name", *_VALUES, "ownership")
+_COLUMNS: Final = f"{', '.join(_WRITTEN)}, created_at, updated_at"
+
+_SELECT: Final = f"SELECT {_COLUMNS} FROM sandbox_profiles "  # noqa: S608 constant columns
+_INSERT: Final = (
+    f"INSERT INTO sandbox_profiles ({', '.join(_WRITTEN)}) "  # noqa: S608 constant columns
+    f"VALUES ({', '.join(f'%({column})s' for column in _WRITTEN)}) ON CONFLICT (name) "
+)
+_CREATE: Final = f"{_INSERT}DO NOTHING RETURNING {_COLUMNS}"
+_REPLACE: Final = (
+    f"{_INSERT}DO UPDATE SET {', '.join(f'{column} = EXCLUDED.{column}' for column in _WRITTEN[1:])}, "
+    f"updated_at = now() RETURNING {_COLUMNS}"
+)
+
+
+def _record(row: Mapping[str, Any]) -> SandboxProfile:
+    return SandboxProfile.model_validate({**row["ownership"], **row})
+
+
+async def list_profiles() -> list[SandboxProfile]:
+    """Every sandbox profile, in name order; a deployment with no skeleton database holds none."""
+    if not component_store_configured(SKELETON_COMPONENT):
+        return []
+    async with owned_rows_pool(_STORE) as pool, read_connection(pool) as conn, conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(_SELECT + "ORDER BY name")
+        return [_record(row) for row in await cur.fetchall()]
+
+
+async def read_profile(name: str) -> SandboxProfile | None:
+    """The sandbox profile ``name``, or ``None`` where none stands."""
+    async with owned_rows_pool(_STORE) as pool, read_connection(pool) as conn, conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(_SELECT + "WHERE name = %s", (name,))
+        row = await cur.fetchone()
+    return None if row is None else _record(row)
+
+
+async def _write(cur: Any, statement: str, params: Mapping[str, Any]) -> SandboxProfile | None:
+    await cur.execute(cast("LiteralString", statement), params)
+    row = await cur.fetchone()
+    return None if row is None else _record(row)
+
+
+def _row(profile: SandboxProfile) -> dict[str, Any]:
+    return {**profile.model_dump(include={"name", *_VALUES}), "ownership": ownership_column(profile)}
+
+
+async def create_profile(profile: SandboxProfile) -> SandboxProfile | None:
+    """Store ``profile`` as a new row, its dates the store's; ``None``, nothing written, where its name stands."""
+    async with owned_rows_pool(_STORE) as pool, pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+        return await _write(cur, _CREATE, _row(profile))
+
+
+async def edit_profile(name: str, values: Mapping[str, Any]) -> SandboxProfile | None:
+    """Set the fields ``values`` holds of the profile ``name`` and nothing else of it; ``None`` where none stands."""
+    changed = [column for column in _VALUES if column in values]
+    assigned = "".join(f"{column} = %({column})s, " for column in changed)
+    async with owned_rows_pool(_STORE) as pool, pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+        return await _write(
+            cur,
+            f"UPDATE sandbox_profiles SET {assigned}updated_at = now() WHERE name = %(name)s RETURNING {_COLUMNS}",  # noqa: S608 constant columns
+            {**{column: values[column] for column in changed}, "name": name},
+        )
+
+
+async def replace_profile(profile: SandboxProfile) -> None:
+    """Write ``profile`` whole under its name, over the row that stands there, whose ``created_at`` it keeps."""
+    async with owned_rows_pool(_STORE) as pool, pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+        await _write(cur, _REPLACE, _row(profile))
+
+
+async def delete_profile(name: str) -> bool:
+    """Delete the profile ``name``; returns whether one stood."""
+    async with owned_rows_pool(_STORE) as pool, pool.connection() as conn, conn.cursor() as cur:
+        await cur.execute("DELETE FROM sandbox_profiles WHERE name = %s", (name,))
+        return cur.rowcount > 0
+
+
+async def write_profile_ownership(profile: SandboxProfile) -> bool:
+    """Store ``profile``'s ownership fields and nothing else of it; returns whether the profile stands."""
+    async with owned_rows_pool(_STORE) as pool, pool.connection() as conn, conn.cursor() as cur:
+        await cur.execute(
+            "UPDATE sandbox_profiles SET ownership = %s WHERE name = %s", (ownership_column(profile), profile.name)
+        )
+        return cur.rowcount > 0
+
+
+async def remove_profiles_of(owner: str, names: Sequence[str]) -> list[str]:
+    """Delete each of ``names`` that is ``owner``'s; returns the names no sandbox profile stands under after it."""
+    return await remove_owned_rows(_STORE, "sandbox_profiles", owner, names)
+
+
+__all__ = [
+    "create_profile",
+    "delete_profile",
+    "edit_profile",
+    "list_profiles",
+    "read_profile",
+    "remove_profiles_of",
+    "replace_profile",
+    "write_profile_ownership",
+]

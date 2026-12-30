@@ -43,7 +43,7 @@ async def test_a_sub_mcp_mount_call_runs_under_the_sub_mcp_door(built_sub_mcp_se
     async with app.app_context(_MANIFEST):
         router = cast("SubMcpAppRouter", app.sub_app.mcp_sub_app_router)
         async with router.lifespan(cast("Starlette", None)):
-            await router.register_sub_mcp_app("door_probe", ["read_door_context"], transport="stdio")
+            await router.register_sub_mcp_app("door_probe", ["read_door_context"])
             await router._get_or_build_app("door_probe")  # pyright: ignore[reportPrivateUsage]
             [mount] = built_sub_mcp_servers
             assert await _call(mount) == {"door": "sub-mcp", **_UNDER_NO_SUBJECT}

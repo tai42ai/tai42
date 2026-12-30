@@ -353,13 +353,14 @@ def test_channel_delivery_rejects_a_wording_member_off_its_format():
         )
 
 
-def test_channel_delivery_carries_a_wording_choice_label_on_select():
+@pytest.mark.parametrize("answer_format", ["select", "text"])
+def test_channel_delivery_carries_a_wording_choice_label_beside_options(answer_format: str):
     from tai42_contract.channels import ChannelDelivery
     from tai42_contract.interactions import Wording
 
     delivery = ChannelDelivery(
         **_delivery_kwargs(
-            answer_format="select",
+            answer_format=answer_format,
             options=["a", "b"],
             wording=Wording.model_validate({"choice": {"label": "Choose one"}}),
         )
@@ -369,13 +370,15 @@ def test_channel_delivery_carries_a_wording_choice_label_on_select():
     assert delivery.wording.choice.label == "Choose one"
 
 
-def test_channel_delivery_rejects_a_choice_label_off_select():
+def test_channel_delivery_rejects_a_choice_label_on_a_text_ask_without_options():
     from pydantic import ValidationError
 
     from tai42_contract.channels import ChannelDelivery
     from tai42_contract.interactions import Wording
 
-    with pytest.raises(ValidationError, match=r"text answer_format draws no wording.choice.label"):
+    with pytest.raises(
+        ValidationError, match=r"text answer_format draws no wording.choice.label without suggested options"
+    ):
         ChannelDelivery(
             **_delivery_kwargs(
                 answer_format="text", wording=Wording.model_validate({"choice": {"label": "Choose one"}})

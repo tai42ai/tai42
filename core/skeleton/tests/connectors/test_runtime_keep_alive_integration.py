@@ -1,5 +1,5 @@
 """Use keeps a connection alive on the REAL token store: a used record about to lapse is still listed after
-one more use, and two processes serving one record write it once (the Redis marker holds across them).
+one more use.
 
 Like its ``*_integration.py`` siblings it needs a live backend: set ``TAI42_SKELETON_REAL_PG=1``, the
 ``TAI_DATABASE_DEFAULT_PG_*`` env and ``CONNECTOR_STORE_REDIS_URL``; selected without them, the tests fail.
@@ -8,6 +8,7 @@ Like its ``*_integration.py`` siblings it needs a live backend: set ``TAI42_SKEL
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -15,17 +16,12 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from pydantic import SecretStr
 from tai42_contract.connectors.models import ConnectionRecord
-from tai42_contract.connectors.store import ConnectionSlot
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.settings import reset_all_settings
-from tests._store_sql import execute_store_sql, fetch_store_value
 
 import tai42_skeleton.connectors.runtime.refresh as refresh_mod
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
-from tai42_skeleton.connectors.oauth import crypto
 from tai42_skeleton.connectors.runtime import refresh_owner
-from tai42_skeleton.connectors.settings import connector_store_settings
+from tai42_skeleton.connectors.store.persistence import sealed_connection
 from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
 
 from .._env_gated_tiers import require_real_pg, require_real_redis
@@ -38,20 +34,15 @@ pytestmark = pytest.mark.integration
 @pytest.fixture
 async def real_store() -> AsyncIterator[tuple[RedisPgConnectorTokenStore, str, str]]:
     require_real_pg("the session-expiry filter")
-    require_real_redis("the cross-process marker", env="CONNECTOR_STORE_REDIS_URL")
+    require_real_redis("the connection cache", env="CONNECTOR_STORE_REDIS_URL")
     reset_all_settings()
     refresh_owner.reset()
-    refresh_mod.reset_keep_alive_stamps()
     await apply_platform_chains()
     store = RedisPgConnectorTokenStore()
     connector_id = f"kalive{uuid.uuid4().hex[:10]}"
     cid = str(uuid.uuid4())
     yield store, connector_id, cid
-    await execute_store_sql("DELETE FROM connector_connections WHERE connector_id = %s", (connector_id,))
-    async with client_ctx(RedisClient, connector_store_settings().redis) as client:
-        await client.delete(store._rec_key(cid))
-        await client.delete(f"{connector_store_settings().key_prefix}keep_alive:{cid}")
-    refresh_mod.reset_keep_alive_stamps()
+    await store.delete(cid)
 
 
 async def _seed(
@@ -61,6 +52,7 @@ async def _seed(
     record = ConnectionRecord(
         connection_id=cid,
         connector_id=connector_id,
+        connector_display_name="Acme",
         kind="oauth",
         way="signin",
         owner=DEPLOYMENT_PRINCIPAL,
@@ -69,20 +61,13 @@ async def _seed(
         access_token=SecretStr("long-lived-at"),
         access_token_expires_at=None,
         state="connected",
+        single=True,
         created_at=now,
+        credential_written_at=now,
     )
-    blob = crypto.encrypt(record.to_storage_json().encode(), aad=cid)
-    slot = ConnectionSlot(connector_id=connector_id, owner=DEPLOYMENT_PRINCIPAL, visibility="private", single=True)
-    await store.put(cid, blob, create_only=True, slot=slot, session_expires_at=session_expires_at)
-    return blob
-
-
-async def _version(cid: str) -> int:
-    version = await fetch_store_value(
-        "SELECT cache_version FROM connector_connections WHERE connection_id = %s", (cid,)
-    )
-    assert isinstance(version, int)
-    return version
+    connection = dataclasses.replace(sealed_connection(record), session_expires_at=session_expires_at)
+    await store.put(connection, create_only=True)
+    return connection.blob
 
 
 async def test_a_used_record_about_to_lapse_is_still_listed_after_one_more_use(real_store, monkeypatch) -> None:
@@ -92,17 +77,8 @@ async def test_a_used_record_about_to_lapse_is_still_listed_after_one_more_use(r
     auth = await refresh_mod.serve_record(cid)
     assert auth is not None
     await asyncio.sleep(2.5)
-    assert cid in [row.connection_id for row in await store.live_connections()]
+    assert cid in [row.facts.connection_id for row in await store.live_connections()]
     # The stored ciphertext is byte-identical: only the session expiry moved.
-    assert await store.get(cid) == blob
-
-
-async def test_two_processes_serving_one_record_write_it_once(real_store, monkeypatch) -> None:
-    store, connector_id, cid = real_store
-    install(make_oauth_descriptor(connector_id=connector_id))
-    await _seed(store, connector_id, cid, session_expires_at=datetime.now(UTC) + timedelta(days=1))
-    seeded = await _version(cid)
-    await refresh_mod.serve_record(cid)
-    refresh_mod.reset_keep_alive_stamps()  # a second process: its own map, the same Redis
-    await refresh_mod.serve_record(cid)
-    assert await _version(cid) == seeded + 1
+    stored = await store.get(cid)
+    assert stored is not None
+    assert stored.blob == blob

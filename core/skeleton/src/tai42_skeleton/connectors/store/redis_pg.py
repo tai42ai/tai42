@@ -1,736 +1,449 @@
 """Redis-cached, Postgres-durable concrete :class:`ConnectorTokenStore`.
 
-Postgres (table ``connector_connections``, defined in the skeleton init SQL) is
-the durable source of truth; Redis is a hot cache in front of ``get``, the one
-read it fronts: ``get`` reads Redis first and falls back to Postgres on a miss
-(repopulating the cache); ``put`` commits to Postgres and then refreshes Redis.
-The reads that serve a connection with its slot — ``usable_connections``,
-``live_connections`` and ``live_connection`` — are each one Postgres read that
-returns the rows with their ciphertext, so they never read the cache, which
-holds no slot.
+Postgres (table ``connector_connections``, defined in the skeleton init SQL) is the durable
+source of truth: a connection's facts one column each, its secrets the sealed blob beside them,
+which the store treats as opaque bytes. ``get`` alone reads through the cache
+(:mod:`tai42_skeleton.connectors.store.connection_cache`) and fills it on a miss; every other
+read is one Postgres read. A write commits to Postgres and then moves the cache.
 
-Single-namespace: each deployment owns its store, so ``connection_id`` (a uuid4)
-is globally unique on its own and keys every record — Redis key ``rec:{cid}``,
-Postgres primary key ``(connection_id)``.
+A row whose ``session_expires_at`` has passed is served by no read but those that say so.
 
-The store treats the blob as opaque ciphertext — the AES-GCM boundary lives at
-``tai42_skeleton.connectors.oauth.crypto``. Both Redis and Postgres hold
-ciphertext only.
-
-Cache coherence is fenced by a per-row monotonic ``cache_version``: every
-durable write bumps it and returns the new value, and the Redis record carries
-it alongside the blob. Both the ``put`` cache refresh and the cache-miss
-read-populate apply their write ONLY when the incoming version is newer than the
-cached one (an atomic set-if-newer in Lua). A reader that loaded an old snapshot
-from Postgres therefore can never overwrite a newer entry a concurrent writer
-already installed — the cache can never regress to a value older than the latest
-durable write, so it never serves an expired token past a completed refresh. A
-delete is the latest durable write too: it leaves a version-fenced tombstone (a
-version-only marker, no blob) at the deleted version, so a read-populate that
-loaded the row just before the delete cannot resurrect it into the cache.
-
-If a ``get``/``put`` cache write itself fails after the durable commit, a stale
-prior entry may still sit in Redis; the store then deletes the key so the next
-read repopulates from Postgres, and if that delete also fails it logs LOUDLY (the
-record could be served stale until its ``session_expires_at`` TTL elapses). A
-``restore`` cache write-back that fails raises instead, after the durable commit.
-
-The connection's slot (``connector_id``, ``owner``, ``visibility``, ``single``) is
-persisted as plaintext columns to back the connector index the choice reads and the
-two partial unique indexes that arbitrate a ``one`` connector's ``single`` records: one ``private`` connection per
-``(connector_id, owner)`` and one ``shared`` connection per ``connector_id``. Every insert path — a create-only
-insert or a plain upsert — writes them, and a compare-and-set writes the slot it is
-given; a write that collides on an index raises :class:`ConnectionSlotTakenError` (the
-durable authority for the connector's cardinality).
-
-``session_expires_at`` (supplied by the caller, who can read the decrypted
-record) is persisted as a column and is the durable dead-session bound: ``get``
-and the live reads read only rows whose ``session_expires_at`` is null or still in the
-future, so a connection idle past its session/refresh-token death stops serving
-even from Postgres. The same column drives the Redis ``EXPIREAT`` so the cache
-evicts around the same time; a cache-miss repopulates with the remaining lifetime
-read back from Postgres.
-
-Both backends are reached through the app-pooled ``PostgresClient`` /
-``RedisClient`` so the connection pools are shared (same-DSN callers — token /
-catalog / sources stores — share one Postgres pool) and closed centrally at app
-shutdown.
+Three partial unique indexes are the authority a claim meets, whichever write makes it: two for
+the slots of a ``one`` connector, whose violation raises :class:`ConnectionSlotTakenError`, and
+one for the accounts of a ``many`` connector, whose violation raises
+:class:`ConnectionAccountTakenError`.
 """
 
 from __future__ import annotations
 
-import logging
-import uuid
-from collections.abc import Awaitable, Sequence
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
-from typing import Literal, cast
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime
+from typing import Any, Literal, LiteralString, cast
 
+from psycopg import Rollback
 from psycopg.errors import UniqueViolation
+from psycopg.types.json import Json
 from tai42_contract.connectors.errors import ConnectorError, MalformedConnectionIdError
+from tai42_contract.connectors.models import CONNECTION_KIND, ConnectionFacts, normalize_uuid
 from tai42_contract.connectors.store import (
+    ConnectionAccountTakenError,
     ConnectionSlot,
     ConnectionSlotTakenError,
     ConnectorTokenStore,
-    LiveConnection,
     SlotHolder,
+    StoredConnection,
+    slot_of,
 )
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient, read_connection
-from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.db import component_store_settings
 
 from tai42_skeleton.connectors.settings import connector_store_settings
+from tai42_skeleton.connectors.store.connection_cache import ConnectionCache
 from tai42_skeleton.db import SKELETON_COMPONENT
-from tai42_skeleton.utils.redis_typing import eval_script
+from tai42_skeleton.ownership.record_lock import lock_owned_records
 
-logger = logging.getLogger(__name__)
-
-_BLOB_FIELD = b"blob"
-_VER_FIELD = b"ver"
-
-# Names of the two partial unique indexes that arbitrate a ``one`` connector's slots (see the
-# skeleton init SQL). A write that trips one is a held slot, distinct from a ``connection_id``
-# primary-key conflict.
 _SLOT_INDEXES = frozenset({"connector_connections_private_slot", "connector_connections_shared_slot"})
+_ACCOUNT_INDEX = "connector_connections_account"
+
+# The facts with a column of their own beside the key. ``enabled`` has none: a connection's is always true.
+_KEPT = tuple(name for name in ConnectionFacts.model_fields if name not in ("connection_id", "enabled"))
+_FACTS = ("connection_id", *_KEPT)
+_WRITTEN = (*_KEPT, "encrypted_blob", "session_expires_at")
+_COLUMNS = ("connection_id", *_WRITTEN)
 
 
-def _slot_taken(exc: UniqueViolation, slot: ConnectionSlot) -> ConnectionSlotTakenError | None:
-    """The held-slot error a unique violation on a slot index means; ``None`` for any other violation."""
-    if getattr(exc.diag, "constraint_name", None) in _SLOT_INDEXES:
-        return ConnectionSlotTakenError(slot)
-    return None
+def _columns(table: str) -> str:
+    return ", ".join(f'{table}."{name}"' for name in _COLUMNS)
 
 
-# Version-fenced cache write: install the blob + version ONLY when the record is
-# absent or the incoming version is newer than the cached one, then (re)apply the
-# key's expiry — all in one atomic server-side step. A late read-populate holding
-# an older version is a no-op, so the cache never regresses to a value older than
-# the latest durable write.
-#   KEYS[1] = record key
-#   ARGV[1] = version field, ARGV[2] = blob field,
-#   ARGV[3] = new blob, ARGV[4] = new version,
-#   ARGV[5] = expireat unix-seconds, or "" for no expiry (persist)
-_CACHE_SET_IF_NEWER_LUA = """
-local curver = redis.call('HGET', KEYS[1], ARGV[1])
-if curver == false or tonumber(curver) < tonumber(ARGV[4]) then
-    redis.call('HSET', KEYS[1], ARGV[2], ARGV[3], ARGV[1], ARGV[4])
-    if ARGV[5] == '' then
-        redis.call('PERSIST', KEYS[1])
-    else
-        redis.call('EXPIREAT', KEYS[1], ARGV[5])
-    end
-    return 1
-end
-return 0
-"""
+_ROW = _columns("connector_connections")
+_LIVE = "(session_expires_at IS NULL OR session_expires_at > now())"
+_LAPSED = "session_expires_at <= now()"
+# The account index's filter, for one connector and account.
+_ACCOUNT_FILTER = "connector_id = %s AND account_identity = %s AND single IS NULL AND state <> 'revoked'"
 
-# Seconds a delete tombstone lives in Redis. A tombstone only needs to outlast an
-# in-flight ``get`` that loaded the row from Postgres just before the delete (a
-# sub-second-to-seconds window); this margin covers a slow/retrying read while
-# staying short enough that the tiny marker auto-cleans well before it matters.
-_TOMBSTONE_TTL_SECONDS = 300
+# The clock carries a row's version past what a cache kept from another database holds of it.
+_NEXT_VERSION = (
+    "GREATEST(connector_connections.cache_version + 1, (extract(epoch FROM clock_timestamp()) * 1000000)::bigint)"
+)
 
-# Version-fenced delete tombstone: replace the record with a version-only marker
-# (no blob) so a concurrent read-populate holding the just-deleted version cannot
-# resurrect the entry. Unlike the set-if-newer write, the fence is ``<=``: the
-# tombstone must overwrite an equal-version blob a racing ``get`` may have already
-# installed, and connection ids are never reused so no legitimate write at this
-# version can follow. A subsequent ``get`` finds no blob field → cache miss →
-# Postgres (now empty) → ``None``.
-#   KEYS[1] = record key
-#   ARGV[1] = version field, ARGV[2] = deleted version,
-#   ARGV[3] = expireat unix-seconds
-_CACHE_TOMBSTONE_LUA = """
-local curver = redis.call('HGET', KEYS[1], ARGV[1])
-if curver == false or tonumber(curver) <= tonumber(ARGV[2]) then
-    redis.call('DEL', KEYS[1])
-    redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
-    redis.call('EXPIREAT', KEYS[1], ARGV[3])
-    return 1
-end
-return 0
-"""
-
-
-@dataclass(frozen=True)
-class StoredConnection:
-    """One durable connection row as stored: the ciphertext and its plaintext identity columns."""
-
-    connection_id: str
-    slot: ConnectionSlot
-    encrypted_blob: bytes
-    session_expires_at: datetime | None
+_INSERT = (
+    f"INSERT INTO connector_connections ({', '.join(f'"{name}"' for name in _COLUMNS)}) "  # noqa: S608 constant columns
+    f"VALUES ({', '.join(['%s'] * len(_COLUMNS))}) ON CONFLICT (connection_id) "
+)
+_CREATE = f"{_INSERT}DO NOTHING RETURNING cache_version"
+_UPSERT = (
+    f"{_INSERT}DO UPDATE SET {', '.join(f'"{name}" = EXCLUDED."{name}"' for name in _WRITTEN)}, "
+    f"cache_version = {_NEXT_VERSION}, updated_at = now() RETURNING cache_version"
+)
+_REPLACE = (
+    f"UPDATE connector_connections SET {', '.join(f'"{name}" = %s' for name in _WRITTEN)}, "  # noqa: S608 constant columns
+    f"cache_version = {_NEXT_VERSION}, updated_at = now() "
+    "WHERE connection_id = %s AND encrypted_blob = %s RETURNING cache_version"
+)
+_DELETE_LAPSED_ACCOUNT_HOLDER = (
+    f"DELETE FROM connector_connections WHERE {_ACCOUNT_FILTER} "  # noqa: S608 constant filter
+    f"AND connection_id <> %s AND {_LAPSED} RETURNING connection_id, cache_version"
+)
+# ``ended`` is each row as it stood, locked in one order so two endings never deadlock.
+_END = (
+    "WITH ended AS (SELECT * FROM connector_connections WHERE connector_id = %s AND state <> 'revoked' "  # noqa: S608 constant columns
+    "ORDER BY connection_id FOR UPDATE) "
+    "UPDATE connector_connections SET state = 'revoked', state_text = %s, vendor_revocation = NULL, "
+    "single = CASE WHEN ended.single IS NULL THEN NULL ELSE false END, access_token_expires_at = NULL, "
+    f"encrypted_blob = ''::bytea, session_expires_at = %s, cache_version = {_NEXT_VERSION}, updated_at = now() "
+    "FROM ended WHERE connector_connections.connection_id = ended.connection_id "
+    f"RETURNING {_columns('ended')}, connector_connections.cache_version"
+)
 
 
 @dataclass(frozen=True)
 class RestoreRowResult:
-    """What :meth:`RedisPgConnectorTokenStore.restore` did with one row, keyed by its canonical id."""
+    """What :meth:`RedisPgConnectorTokenStore.restore` did with one row, keyed by its canonical id.
+
+    ``refusal`` is the text of the ``refused`` row's held slot or account.
+    """
 
     connection_id: str
-    outcome: Literal["created", "updated", "skipped_existing", "slot_taken"]
+    outcome: Literal["created", "updated", "skipped_existing", "refused"]
+    refusal: str | None = None
 
 
-_ROW_COLUMNS = "connection_id, connector_id, owner, visibility, single, encrypted_blob, session_expires_at"
-_LIVE_COLUMNS = "connection_id, owner, visibility, single, encrypted_blob"
-_LIVE_SESSION = "(session_expires_at IS NULL OR session_expires_at > now())"
+@dataclass(frozen=True)
+class EndedConnection:
+    """One connection an ending wrote ``revoked``: as it stood before, and the row's version since."""
+
+    was: StoredConnection
+    version: int
 
 
-def _stored_from_row(row: tuple) -> StoredConnection:
-    connection_id, connector_id, owner, visibility, single, blob, session_expires_at = row
+@dataclass(frozen=True)
+class _Written:
+    """One durable write: the row's version, and the lapsed holder of its account it deleted, with its version."""
+
+    version: int
+    deleted: tuple[str, int] | None
+
+
+def _canonical_id(connection_id: str) -> str:
+    try:
+        return normalize_uuid(connection_id)
+    except (ValueError, TypeError) as exc:
+        raise MalformedConnectionIdError(f"connection_id is not a valid UUID: {connection_id!r}") from exc
+
+
+def _values(connection: StoredConnection) -> list[Any]:
+    """The column values of ``connection``, in ``_COLUMNS`` order."""
+    facts = connection.facts
+    values: list[Any] = [getattr(facts, name) for name in _FACTS]
+    values[_FACTS.index("details")] = Json(facts.details)
+    values[_FACTS.index("settings")] = Json(facts.settings)
+    values[_FACTS.index("grant")] = None if facts.grant is None else Json(facts.grant.model_dump())
+    return [*values, connection.blob, connection.session_expires_at]
+
+
+def _connection(row: Sequence[Any]) -> StoredConnection:
+    """The connection of the leading ``_COLUMNS`` of ``row``."""
+    facts = dict(zip(_FACTS, row, strict=False))
+    facts["connection_id"] = str(facts["connection_id"])
+    blob, session_expires_at = row[len(_FACTS) : len(_COLUMNS)]
     return StoredConnection(
-        connection_id=str(connection_id),
-        slot=ConnectionSlot(connector_id=connector_id, owner=owner, visibility=visibility, single=single),
-        encrypted_blob=bytes(blob),
-        session_expires_at=session_expires_at,
+        facts=ConnectionFacts.model_validate(facts), blob=bytes(blob), session_expires_at=session_expires_at
     )
 
 
-def _live_from_row(row: tuple) -> LiveConnection:
-    connection_id, owner, visibility, single, blob = row
-    return LiveConnection(
-        connection_id=str(connection_id), owner=owner, visibility=visibility, single=single, blob=bytes(blob)
-    )
+def _refusal(exc: UniqueViolation, facts: ConnectionFacts) -> ConnectorError | None:
+    """The refusal a unique violation of a claim's index means; ``None`` for any other violation."""
+    index = exc.diag.constraint_name
+    if index in _SLOT_INDEXES:
+        return ConnectionSlotTakenError(slot_of(facts))
+    if index == _ACCOUNT_INDEX:
+        assert facts.account_identity is not None  # noqa: S101 the index holds no row without one
+        return ConnectionAccountTakenError(facts.account_identity)
+    return None
 
 
-def _expireat_arg(session_expires_at: datetime | None) -> int | None:
-    """Absolute unix-seconds for Redis ``EXPIREAT``, or ``None`` for no expiry."""
-    if session_expires_at is None:
-        return None
-    if session_expires_at.tzinfo is None:
-        session_expires_at = session_expires_at.replace(tzinfo=UTC)
-    return int(session_expires_at.timestamp())
+async def _write(cur: Any, connection: StoredConnection, statement: str, params: Sequence[Any]) -> _Written | None:
+    """Run the write of ``connection``, its account's lapsed holder deleted first; ``None`` where it wrote no row.
+
+    The caller's transaction, or savepoint, undoes the delete with a write that did not happen.
+    """
+    facts = connection.facts
+    deleted = None
+    if facts.single is None and facts.state != "revoked" and facts.account_identity is not None:
+        await cur.execute(
+            _DELETE_LAPSED_ACCOUNT_HOLDER, (facts.connector_id, facts.account_identity, facts.connection_id)
+        )
+        holder = await cur.fetchone()
+        deleted = None if holder is None else (str(holder[0]), int(holder[1]))
+    try:
+        await cur.execute(statement, params)
+    except UniqueViolation as exc:
+        refusal = _refusal(exc, facts)
+        if refusal is None:
+            raise
+        raise refusal from exc
+    row = await cur.fetchone()
+    return None if row is None else _Written(version=int(row[0]), deleted=deleted)
+
+
+def _pool() -> Any:
+    return client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT))
+
+
+async def _read(statement: str, params: Sequence[Any] = ()) -> list[tuple]:
+    async with _pool() as pool, read_connection(pool) as conn, conn.cursor() as cur:
+        await cur.execute(cast("LiteralString", statement), params)
+        return await cur.fetchall()
 
 
 class RedisPgConnectorTokenStore(ConnectorTokenStore):
     """Redis-cached, Postgres-durable token store."""
 
     def __init__(self) -> None:
-        """Load the connector-store settings and cache the Redis key prefix."""
-        settings = connector_store_settings()
-        self._settings = settings
-        self._key_prefix = settings.key_prefix
-
-    # -- key helpers ---------------------------------------------------------
-
-    def _rec_key(self, connection_id: str) -> str:
-        return f"{self._key_prefix}rec:{connection_id}"
-
-    @staticmethod
-    def _as_uuid(connection_id: str) -> uuid.UUID:
-        try:
-            return uuid.UUID(connection_id)
-        except (ValueError, AttributeError, TypeError) as exc:
-            raise MalformedConnectionIdError(f"connection_id is not a valid UUID: {connection_id!r}") from exc
-
-    async def _cache_install(
-        self,
-        connection_id: str,
-        blob: bytes,
-        session_expires_at: datetime | None,
-        version: int,
-    ) -> None:
-        """Version-fenced set-if-newer of ``blob`` at ``version`` (atomic Lua); a Redis failure raises.
-
-        It installs ``blob`` + version only when the cached record is absent or older, so a stale
-        late write-back cannot overwrite a cache entry a peer already moved forward.
-        """
-        expire_at = _expireat_arg(session_expires_at)
-        async with client_ctx(RedisClient, self._settings.redis) as client:
-            await eval_script(
-                client,
-                _CACHE_SET_IF_NEWER_LUA,
-                1,
-                self._rec_key(connection_id),
-                _VER_FIELD,
-                _BLOB_FIELD,
-                blob,
-                version,
-                "" if expire_at is None else expire_at,
-            )
-
-    async def _cache_tombstone(self, connection_id: str, version: int) -> None:
-        """Version-fenced tombstone at ``version`` (atomic Lua) for ``_TOMBSTONE_TTL_SECONDS``; Redis failures raise."""
-        expire_at = int((datetime.now(UTC) + timedelta(seconds=_TOMBSTONE_TTL_SECONDS)).timestamp())
-        async with client_ctx(RedisClient, self._settings.redis) as client:
-            await eval_script(
-                client,
-                _CACHE_TOMBSTONE_LUA,
-                1,
-                self._rec_key(connection_id),
-                _VER_FIELD,
-                version,
-                expire_at,
-            )
-
-    async def _cache_set(
-        self,
-        connection_id: str,
-        blob: bytes,
-        session_expires_at: datetime | None,
-        version: int,
-    ) -> None:
-        """Version-fenced cache refresh after a durable commit, for the serving ``get``/``put`` paths.
-
-        A Redis failure here would otherwise leave a stale prior entry in the
-        cache; that must never mask an already-durable Postgres write, so we log
-        a WARNING, then delete the key so the next ``get`` repopulates from
-        Postgres. If that delete also fails, we log LOUDLY (ERROR) — the record
-        may be served stale until its ``session_expires_at`` TTL elapses.
-        """
-        try:
-            await self._cache_install(connection_id, blob, session_expires_at, version)
-        except Exception:
-            logger.warning(
-                "RedisPgConnectorTokenStore: cache write failed for %s "
-                "(durable write already committed) — invalidating the cache entry "
-                "so the next read repopulates from Postgres",
-                connection_id,
-                exc_info=True,
-            )
-            await self._invalidate_after_failed_write(connection_id)
-
-    async def _invalidate_after_failed_write(self, connection_id: str) -> None:
-        """Drop a possibly-stale cache entry after a failed cache write.
-
-        If the delete itself fails the entry may linger until its TTL, so log LOUDLY.
-        """
-        try:
-            async with client_ctx(RedisClient, self._settings.redis) as client:
-                await client.delete(self._rec_key(connection_id))
-        except Exception:
-            logger.error(
-                "RedisPgConnectorTokenStore: cache write AND its invalidation both "
-                "failed for %s — the cache may serve a stale record until its "
-                "session TTL elapses",
-                connection_id,
-                exc_info=True,
-            )
+        """Put the connector store's cache in front of the skeleton's database."""
+        self._cache = ConnectionCache(connector_store_settings())
 
     # -- ConnectorTokenStore API ---------------------------------------------
 
-    async def get(self, connection_id: str, *, include_expired: bool = False) -> bytes | None:
-        """Return the connection's token blob, hot from Redis then durable from Postgres, or ``None``.
-
-        ``include_expired`` widens the durable fallback to a lapsed-session record for the doors that reach one.
-        """
-        # 1) Redis hot path. A cached entry is only ever an unexpired record (its
-        # key carries the session EXPIREAT, so an expired record has already been
-        # evicted), so this hot hit is valid for both callers — include_expired
-        # only needs to widen the durable fallback below.
-        try:
-            async with client_ctx(RedisClient, self._settings.redis) as client:
-                # redis-py 7.x stubs type hget's field as ``str`` and its value as
-                # ``str``; a bytes field is accepted and the undecoded value comes
-                # back as bytes at runtime.
-                blob = await cast(
-                    "Awaitable[bytes | None]",
-                    client.hget(self._rec_key(connection_id), _BLOB_FIELD),  # pyright: ignore[reportArgumentType]
-                )
-        except Exception:  # degrade to Postgres on cache error
-            logger.warning(
-                "RedisPgConnectorTokenStore: cache read failed for %s — falling back to Postgres",
-                connection_id,
-                exc_info=True,
-            )
-            blob = None
-        if blob is not None:
-            return bytes(blob)
-
-        # 2) Postgres source of truth; repopulate cache (version-fenced) on hit.
-        # The default read hides an expired record (serving reads / the live reads must
-        # never surface a lapsed session); the doors that reach one (include_expired) drop that filter so
-        # the disconnect, a slot claim's purge and the share's replacement can still load it.
-        expiry_filter = "" if include_expired else f"AND {_LIVE_SESSION}"
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
-            await cur.execute(
-                "SELECT encrypted_blob, session_expires_at, cache_version "
-                "FROM connector_connections WHERE connection_id = %s " + expiry_filter,
-                (self._as_uuid(connection_id),),
-            )
-            row = await cur.fetchone()
-        if row is None:
+    async def get(
+        self, connection_id: str, *, include_expired: bool = False, durable: bool = False
+    ) -> StoredConnection | None:
+        """The connection, from the cache first and from Postgres on a miss, or always from Postgres (``durable``)."""
+        connection_id = _canonical_id(connection_id)
+        if not durable:
+            cached = await self._cache.read(connection_id)
+            if cached is not None:
+                return cached
+        live = "" if include_expired else f" AND {_LIVE}"
+        rows = await _read(
+            f"SELECT {_ROW}, cache_version FROM connector_connections WHERE connection_id = %s{live}",  # noqa: S608 constant columns and filter
+            (connection_id,),
+        )
+        if not rows:
             return None
-        blob, session_expires_at, version = bytes(row[0]), row[1], int(row[2])
-        # Never repopulate the hot cache with an already-expired record loaded
-        # solely for cleanup — its EXPIREAT is in the past (Redis would evict it
-        # immediately) and no serving read may see it. An unexpired record (the
-        # only kind the default filter yields) always repopulates.
-        expire_epoch = _expireat_arg(session_expires_at)
-        if expire_epoch is None or expire_epoch > int(datetime.now(UTC).timestamp()):
-            await self._cache_set(connection_id, blob, session_expires_at, version)
-        return blob
+        connection = _connection(rows[0])
+        await self._cache.install_committed(connection, int(rows[0][-1]))
+        return connection
 
     async def put(
-        self,
-        connection_id: str,
-        blob: bytes,
-        *,
-        create_only: bool = False,
-        expected_blob: bytes | None = None,
-        session_expires_at: datetime | None = None,
-        slot: ConnectionSlot | None = None,
+        self, connection: StoredConnection, *, create_only: bool = False, expected_blob: bytes | None = None
     ) -> bool:
-        """Persist the connection's token ``blob`` durably, then refresh the cache; return whether it committed.
+        """Write the connection durably, then move its cache entry; whether the write committed.
 
-        ``create_only`` inserts only when absent; ``expected_blob`` makes it a compare-and-set that
-        returns ``False`` on a miss (a peer rotated the record first).
+        A lost compare-and-set drops the cache entry still serving ``expected_blob``, so the
+        caller's next read is the peer's record.
         """
-        blob, expected_blob = self._validate_put_args(blob, create_only, expected_blob, slot)
-        conn_uuid = self._as_uuid(connection_id)
-
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            pool.connection() as conn,
-            conn.cursor() as cur,
-        ):
-            if create_only:
-                assert slot is not None  # noqa: S101 required for an insert by _validate_put_args
-                version = await self._put_create_only(cur, conn_uuid, slot, blob, session_expires_at, connection_id)
-            elif expected_blob is not None:
-                version = await self._put_compare_and_set(cur, conn_uuid, blob, expected_blob, session_expires_at, slot)
-                if version is None:
-                    return False
-            else:
-                assert slot is not None  # noqa: S101 required for an insert by _validate_put_args
-                version = await self._put_upsert(cur, conn_uuid, slot, blob, session_expires_at, connection_id)
-
-        await self._cache_set(connection_id, blob, session_expires_at, version)
-        return True
-
-    @staticmethod
-    def _validate_put_args(
-        blob: bytes,
-        create_only: bool,
-        expected_blob: bytes | None,
-        slot: ConnectionSlot | None,
-    ) -> tuple[bytes, bytes | None]:
-        """Validate and normalize the ``put`` arguments, returning the coerced ``blob`` and ``expected_blob``."""
-        if not isinstance(blob, (bytes, bytearray)):
-            raise TypeError("blob must be bytes")
-        blob = bytes(blob)
         if create_only and expected_blob is not None:
             raise ValueError("put: create_only and expected_blob are mutually exclusive")
+        connection_id = connection.facts.connection_id
+        params = _values(connection)
         if expected_blob is not None:
-            expected_blob = bytes(expected_blob)
-        # An INSERT path (create-only or plain upsert) writes the plaintext slot columns
-        # that back the slot indexes, so the slot is required there. A compare-and-set
-        # writes the slot it is given and keeps the stored one for ``None``.
-        inserts = create_only or expected_blob is None
-        if inserts and slot is None:
-            raise ValueError("put: the slot is required for an insert (create-only or upsert)")
-        return blob, expected_blob
-
-    @staticmethod
-    async def _put_create_only(cur, conn_uuid, slot, blob, session_expires_at, connection_id) -> int:
-        """The create-only INSERT (ON CONFLICT DO NOTHING), returning the cache version.
-
-        Raises ConnectionSlotTakenError on a held slot and ConnectorError when the record already exists.
-        """
-        try:
-            await cur.execute(
-                "INSERT INTO connector_connections "
-                "(connection_id, connector_id, owner, visibility, single, encrypted_blob, session_expires_at) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s) "
-                "ON CONFLICT (connection_id) DO NOTHING "
-                "RETURNING cache_version",
-                (conn_uuid, slot.connector_id, slot.owner, slot.visibility, slot.single, blob, session_expires_at),
-            )
-        except UniqueViolation as exc:
-            # A connection_id conflict is caught by ON CONFLICT (returns no row); a
-            # UniqueViolation that escapes is a slot index.
-            taken = _slot_taken(exc, slot)
-            if taken is not None:
-                raise taken from exc
-            raise
-        row = await cur.fetchone()
-        if row is None:
-            raise ConnectorError(f"create-only put: record already exists for {connection_id}")
-        return int(row[0])
-
-    @staticmethod
-    async def _put_compare_and_set(cur, conn_uuid, blob, expected_blob, session_expires_at, slot) -> int | None:
-        """Atomic compare-and-set on the durable source of truth, bumping the version on commit.
-
-        Commit only if the stored ciphertext still equals the blob the caller refreshed from. 0
-        rows ⇒ a peer rotated it first (or it's gone) ⇒ CAS miss (``None``), caller lost. A given
-        ``slot`` is written with it (a share or an unshare moves the record's visibility); a held
-        slot raises ConnectionSlotTakenError.
-        """
-        if slot is None:
-            statement = (
-                "UPDATE connector_connections "
-                "SET encrypted_blob = %s, "
-                "    session_expires_at = %s, "
-                "    cache_version = cache_version + 1, "
-                "    updated_at = now() "
-                "WHERE connection_id = %s "
-                "  AND encrypted_blob = %s "
-                "RETURNING cache_version"
-            )
-            params: tuple = (blob, session_expires_at, conn_uuid, expected_blob)
+            statement, params = _REPLACE, [*params[1:], connection_id, expected_blob]
         else:
-            statement = (
-                "UPDATE connector_connections "
-                "SET encrypted_blob = %s, "
-                "    session_expires_at = %s, "
-                "    connector_id = %s, owner = %s, visibility = %s, single = %s, "
-                "    cache_version = cache_version + 1, "
-                "    updated_at = now() "
-                "WHERE connection_id = %s "
-                "  AND encrypted_blob = %s "
-                "RETURNING cache_version"
-            )
-            params = (
-                blob,
-                session_expires_at,
-                slot.connector_id,
-                slot.owner,
-                slot.visibility,
-                slot.single,
-                conn_uuid,
-                expected_blob,
-            )
-        try:
-            await cur.execute(statement, params)
-        except UniqueViolation as exc:
-            taken = None if slot is None else _slot_taken(exc, slot)
-            if taken is not None:
-                raise taken from exc
-            raise
-        row = await cur.fetchone()
-        if row is None:
-            return None
-        return int(row[0])
+            statement = _CREATE if create_only else _UPSERT
 
-    @staticmethod
-    async def _put_upsert(cur, conn_uuid, slot, blob, session_expires_at, connection_id) -> int:
-        """The plain upsert (ON CONFLICT DO UPDATE), returning the cache version.
-
-        It writes the slot on both branches (EXCLUDED.*), so an update overwrites the stored slot to
-        match the incoming one; a slot index can therefore trip here too, surfaced as
-        ConnectionSlotTakenError like the create-only path. Raises loudly if RETURNING yields no row.
-        """
-        try:
-            await cur.execute(
-                "INSERT INTO connector_connections "
-                "(connection_id, connector_id, owner, visibility, single, encrypted_blob, session_expires_at) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s) "
-                "ON CONFLICT (connection_id) DO UPDATE "
-                "SET connector_id = EXCLUDED.connector_id, "
-                "    owner = EXCLUDED.owner, "
-                "    visibility = EXCLUDED.visibility, "
-                "    single = EXCLUDED.single, "
-                "    encrypted_blob = EXCLUDED.encrypted_blob, "
-                "    session_expires_at = EXCLUDED.session_expires_at, "
-                "    cache_version = connector_connections.cache_version + 1, "
-                "    updated_at = now() "
-                "RETURNING cache_version",
-                (conn_uuid, slot.connector_id, slot.owner, slot.visibility, slot.single, blob, session_expires_at),
-            )
-        except UniqueViolation as exc:
-            taken = _slot_taken(exc, slot)
-            if taken is not None:
-                raise taken from exc
-            raise
-        row = await cur.fetchone()
-        if row is None:
-            # An upsert with RETURNING always yields a row; a None here is
-            # a broken driver/contract, not a normal outcome — fail loudly.
-            raise ConnectorError(f"upsert put returned no cache_version for {connection_id}")
-        return int(row[0])
+        written = None
+        async with _pool() as pool, pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            written = await _write(cur, connection, statement, params)
+            if written is None:
+                raise Rollback
+        if written is not None:
+            await self._move_cache(connection, written)
+            return True
+        if expected_blob is None:
+            raise ConnectorError(f"create-only put: record already exists for {connection_id}")
+        await self._cache.drop_served(connection_id, expected_blob)
+        return False
 
     async def delete(self, connection_id: str) -> None:
-        """Delete the connection's durable record, then version-fence-tombstone or drop its cache entry."""
-        conn_uuid = self._as_uuid(connection_id)
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            pool.connection() as conn,
-            conn.cursor() as cur,
-        ):
+        """Delete the connection's row, then put a tombstone over its cache entry."""
+        connection_id = _canonical_id(connection_id)
+        async with _pool() as pool, pool.connection() as conn, conn.cursor() as cur:
             await cur.execute(
-                "DELETE FROM connector_connections WHERE connection_id = %s RETURNING cache_version",
-                (conn_uuid,),
+                "DELETE FROM connector_connections WHERE connection_id = %s RETURNING cache_version", (connection_id,)
             )
             row = await cur.fetchone()
-        deleted_version = int(row[0]) if row is not None else None
+        if row is None:
+            await self._cache.drop(connection_id)
+        else:
+            await self._cache.tombstone_committed(connection_id, int(row[0]))
 
-        # Clear the cache entry (best-effort — the PG delete is authoritative). A
-        # plain ``DEL`` alone would race a concurrent read-populate: a ``get`` that
-        # loaded the row from Postgres just before this delete could re-install it
-        # afterwards and serve it until its TTL. When a row was actually deleted we
-        # instead write a version-fenced tombstone at the deleted version, which
-        # blocks that stale re-install; if nothing was deleted here there is no
-        # version to fence and a plain key drop suffices.
-        try:
-            if deleted_version is None:
-                async with client_ctx(RedisClient, self._settings.redis) as client:
-                    await client.delete(self._rec_key(connection_id))
-            else:
-                await self._cache_tombstone(connection_id, deleted_version)
-        except Exception:  # cache delete must never mask a commit
-            # The durable delete stands; a lingering warm entry here is a
-            # now-revoked token, so escalate exactly like a failed write-back —
-            # try a plain key drop, and if that also fails log LOUDLY (ERROR).
-            # A plain drop trades away the tombstone's resurrection fence, but
-            # clearing a revoked token outweighs that.
-            logger.warning(
-                "RedisPgConnectorTokenStore: cache tombstone write failed for %s "
-                "(durable delete already committed) — dropping the cache key so a "
-                "revoked token is not served",
-                connection_id,
-                exc_info=True,
-            )
-            await self._invalidate_after_failed_write(connection_id)
-
-    async def live_connections(self) -> list[LiveConnection]:
-        """Every live row with its slot and ciphertext, sorted; one Postgres read that never touches the cache."""
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
+    async def delete_lapsed_slot_holder(self, slot: ConnectionSlot, *, claimant: str) -> StoredConnection | None:
+        """Delete the lapsed connection holding ``slot`` unless it is ``claimant``, and return it as it stood."""
+        held, params = _slot_filter(slot)
+        async with _pool() as pool, pool.connection() as conn, conn.cursor() as cur:
             await cur.execute(
-                f"SELECT {_LIVE_COLUMNS} FROM connector_connections "  # noqa: S608 constant column list and filter
-                f"WHERE {_LIVE_SESSION} ORDER BY connection_id"
-            )
-            rows = await cur.fetchall()
-        return [_live_from_row(row) for row in rows]
-
-    async def live_connection(self, connection_id: str) -> LiveConnection | None:
-        """The live row ``connection_id`` with its slot and ciphertext; one Postgres read, never the cache."""
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
-            await cur.execute(
-                f"SELECT {_LIVE_COLUMNS} FROM connector_connections "  # noqa: S608 constant column list and filter
-                f"WHERE connection_id = %s AND {_LIVE_SESSION}",
-                (self._as_uuid(connection_id),),
+                f"DELETE FROM connector_connections WHERE {held} AND connection_id <> %s AND {_LAPSED} "  # noqa: S608 constant columns and filter
+                f"RETURNING {_ROW}, cache_version",
+                (*params, _canonical_id(claimant)),
             )
             row = await cur.fetchone()
-        return None if row is None else _live_from_row(row)
+        if row is None:
+            return None
+        deleted = _connection(row)
+        await self._cache.tombstone_committed(deleted.facts.connection_id, int(row[-1]))
+        return deleted
 
-    async def usable_connections(self, connector_id: str, principal: str) -> list[LiveConnection]:
-        """The principal's own private and every shared live row of ``connector_id``, with ciphertext.
+    async def live_connections(self, connector_id: str | None = None) -> list[StoredConnection]:
+        """Every live connection, of ``connector_id`` alone where given, in ``connection_id`` order."""
+        of_connector = "" if connector_id is None else " AND connector_id = %s"
+        rows = await _read(
+            f"SELECT {_ROW} FROM connector_connections WHERE {_LIVE}{of_connector} ORDER BY connection_id",  # noqa: S608 constant columns and filter
+            () if connector_id is None else (connector_id,),
+        )
+        return [_connection(row) for row in rows]
 
-        One read of Postgres over the connector index; never touches the cache.
-        """
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
-            await cur.execute(
-                f"SELECT {_LIVE_COLUMNS} FROM connector_connections "  # noqa: S608 constant column list and filter
-                f"WHERE connector_id = %s AND (visibility = 'shared' OR owner = %s) AND {_LIVE_SESSION} "
-                "ORDER BY connection_id",
-                (connector_id, principal),
-            )
-            rows = await cur.fetchall()
-        return [_live_from_row(row) for row in rows]
+    async def usable_connections(self, connector_id: str, principal: str) -> list[StoredConnection]:
+        """The principal's own private and every shared live connection of ``connector_id``."""
+        rows = await _read(
+            f"SELECT {_ROW} FROM connector_connections "  # noqa: S608 constant columns and filter
+            f"WHERE connector_id = %s AND (visibility = 'shared' OR owner = %s) AND {_LIVE} ORDER BY connection_id",
+            (connector_id, principal),
+        )
+        return [_connection(row) for row in rows]
+
+    async def account_connection(self, connector_id: str, account_identity: str) -> StoredConnection | None:
+        """The live connection holding ``account_identity`` on ``connector_id``, read over the account index."""
+        rows = await _read(
+            f"SELECT {_ROW} FROM connector_connections WHERE {_ACCOUNT_FILTER} AND {_LIVE}",  # noqa: S608 constant columns and filter
+            (connector_id, account_identity),
+        )
+        return _connection(rows[0]) if rows else None
 
     async def slot_holder(self, slot: ConnectionSlot) -> SlotHolder | None:
-        """The record holding ``slot``, lapsed or live, read over the slot's partial unique index."""
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
-            if slot.visibility == "private":
-                await cur.execute(
-                    "SELECT connection_id, session_expires_at <= now() FROM connector_connections "
-                    "WHERE connector_id = %s AND single AND visibility = 'private' AND owner = %s",
-                    (slot.connector_id, slot.owner),
-                )
-            else:
-                await cur.execute(
-                    "SELECT connection_id, session_expires_at <= now() FROM connector_connections "
-                    "WHERE connector_id = %s AND single AND visibility = 'shared'",
-                    (slot.connector_id,),
-                )
-            row = await cur.fetchone()
-        return None if row is None else SlotHolder(connection_id=str(row[0]), lapsed=bool(row[1]))
+        """The connection holding ``slot``, lapsed or live, read over the slot's index."""
+        held, params = _slot_filter(slot)
+        rows = await _read(
+            f"SELECT connection_id, {_LAPSED} FROM connector_connections WHERE {held}",  # noqa: S608 constant filter
+            params,
+        )
+        return SlotHolder(connection_id=str(rows[0][0]), lapsed=bool(rows[0][1])) if rows else None
+
+    # -- the store's own -----------------------------------------------------
+
+    async def standing_counts(self, connector_ids: Sequence[str]) -> dict[str, dict[str, int]]:
+        """How many live connections of each of ``connector_ids``, none ``revoked``, each owner holds.
+
+        A connector nobody holds one of is absent.
+        """
+        rows = await _read(
+            "SELECT connector_id, owner, count(*) FROM connector_connections "  # noqa: S608 constant filter
+            f"WHERE connector_id = ANY(%s) AND state <> 'revoked' AND {_LIVE} GROUP BY connector_id, owner",
+            (list(connector_ids),),
+        )
+        counts: dict[str, dict[str, int]] = {}
+        for connector_id, owner, held in rows:
+            counts.setdefault(connector_id, {})[owner] = held
+        return counts
 
     async def list_all_including_expired(self) -> list[StoredConnection]:
-        """Every durable row, lapsed sessions included, ordered by ``connection_id``; never touches the cache."""
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
-            await cur.execute(
-                f"SELECT {_ROW_COLUMNS} FROM connector_connections ORDER BY connection_id"  # noqa: S608 a constant column list
-            )
-            rows = await cur.fetchall()
-        return [_stored_from_row(row) for row in rows]
+        """Every connection, lapsed ones included, in ``connection_id`` order."""
+        rows = await _read(f"SELECT {_ROW} FROM connector_connections ORDER BY connection_id")  # noqa: S608 constant columns
+        return [_connection(row) for row in rows]
 
-    async def reread(self, connection_id: str) -> StoredConnection | None:
-        """The durable row as it stands now (no session-expiry filter), or ``None``; never touches the cache."""
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
+    async def rewrite_blob(self, connection: StoredConnection, blob: bytes) -> bool:
+        """Compare-and-set the sealed blob of ``connection`` alone, as it was read; whether it committed.
+
+        No write changes a fact and leaves a held secret's blob as it was; the session's end moves without it.
+        """
+        connection_id = connection.facts.connection_id
+        async with _pool() as pool, pool.connection() as conn, conn.cursor() as cur:
             await cur.execute(
-                f"SELECT {_ROW_COLUMNS} FROM connector_connections WHERE connection_id = %s",  # noqa: S608 a constant column list
-                (self._as_uuid(connection_id),),
+                f"UPDATE connector_connections SET encrypted_blob = %s, cache_version = {_NEXT_VERSION}, "  # noqa: S608 constant columns
+                "updated_at = now() WHERE connection_id = %s AND encrypted_blob = %s "
+                "RETURNING session_expires_at, cache_version",
+                (blob, connection_id, connection.blob),
             )
             row = await cur.fetchone()
-        return None if row is None else _stored_from_row(row)
+        if row is None:
+            return False
+        session_expires_at, version = row
+        rewritten = replace(connection, blob=blob, session_expires_at=session_expires_at)
+        await self._cache.install_committed(rewritten, int(version))
+        return True
 
-    async def restore(self, records: Sequence[StoredConnection], *, overwrite: bool) -> list[RestoreRowResult]:
-        """Write each record durably under its canonical id, then install its cache entry at the new version.
+    async def end_connections(
+        self, connector_id: str, *, state_text: str, session_expires_at: datetime
+    ) -> list[EndedConnection]:
+        """:meth:`end_connections_on` on a connection of its own, committed and out of the cache."""
+        async with _pool() as pool, pool.connection() as conn, conn.transaction():
+            ended = await self.end_connections_on(
+                conn, connector_id, state_text=state_text, session_expires_at=session_expires_at
+            )
+        await self.uncache_ended(ended)
+        return ended
 
-        One Postgres connection; each row runs in its own savepoint through the upsert, so a held
-        slot (a slot index) is that row's ``slot_taken`` outcome while the
-        rest restore, and any other database error aborts the restore. An existing row under
-        ``overwrite=False`` is ``skipped_existing``: neither it nor its cache entry is touched.
+    async def end_connections_on(
+        self, conn: Any, connector_id: str, *, state_text: str, session_expires_at: datetime
+    ) -> list[EndedConnection]:
+        """Write every connection of ``connector_id`` not ``revoked`` ``revoked`` with ``state_text``, in one statement.
 
-        After the commit every written row's cache entry moves to the row's new ``cache_version``:
-        an unexpired row through the set-if-newer write, an expired one through the tombstone (a
-        past ``EXPIREAT`` would drop the key and let a stale read-populate re-install the old
-        blob). Both are version-fenced, so a read-populate holding the pre-restore version is a
-        no-op before or after. A Redis failure here raises — the durable rows stand.
+        Lapsed ones too; each is emptied of its secrets, holds no slot and has no vendor's answer yet.
+        Runs on ``conn``'s transaction: once it has committed, the caller hands the answer to
+        :meth:`uncache_ended`.
         """
-        canonical = [(str(self._as_uuid(record.connection_id)), record) for record in records]
+        async with conn.cursor() as cur:
+            await cur.execute(_END, (connector_id, state_text, session_expires_at))
+            rows = await cur.fetchall()
+        ended = [EndedConnection(was=_connection(row), version=int(row[-1])) for row in rows]
+        return sorted(ended, key=lambda one: one.was.facts.connection_id)
+
+    async def uncache_ended(self, ended: Sequence[EndedConnection]) -> None:
+        """Put a tombstone over each ended connection's cache entry, so it is read from Postgres."""
+        for one in ended:
+            await self._cache.tombstone_committed(one.was.facts.connection_id, one.version)
+
+    async def restore(self, connections: Sequence[StoredConnection], *, overwrite: bool) -> list[RestoreRowResult]:
+        """Write each connection durably, then move its cache entry to the new version.
+
+        One transaction holding the owned-record lock of every connection it is given, taken before
+        it reads which exist: an act on one of them waits, and then decides on what was restored.
+        Each row is written in its own savepoint, so a held slot or account is that row's
+        ``refused`` outcome while the rest restore, and any other database error aborts the
+        restore. An existing row under ``overwrite=False`` is ``skipped_existing``: neither it nor
+        its cache entry is touched. A Redis failure raises; the durable rows stand.
+        """
+        ids = [connection.facts.connection_id for connection in connections]
         results: list[RestoreRowResult] = []
-        written: list[tuple[str, StoredConnection, int]] = []
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            pool.connection() as conn,
-            conn.cursor() as cur,
-        ):
+        restored: list[tuple[StoredConnection, _Written]] = []
+        async with _pool() as pool, pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            await lock_owned_records(conn, CONNECTION_KIND.key, ids)
             await cur.execute(
-                "SELECT connection_id FROM connector_connections WHERE connection_id = ANY(%s)",
-                ([uuid.UUID(cid) for cid, _ in canonical],),
+                "SELECT connection_id FROM connector_connections WHERE connection_id = ANY(%s::uuid[])", (ids,)
             )
             existing = {str(row[0]) for row in await cur.fetchall()}
-            for cid, record in canonical:
-                if cid in existing and not overwrite:
-                    results.append(RestoreRowResult(connection_id=cid, outcome="skipped_existing"))
+            for connection_id, connection in zip(ids, connections, strict=True):
+                if connection_id in existing and not overwrite:
+                    results.append(RestoreRowResult(connection_id, "skipped_existing"))
                     continue
                 try:
                     async with conn.transaction():
-                        version = await self._put_upsert(
-                            cur, uuid.UUID(cid), record.slot, record.encrypted_blob, record.session_expires_at, cid
-                        )
-                except ConnectionSlotTakenError:
-                    results.append(RestoreRowResult(connection_id=cid, outcome="slot_taken"))
+                        written = await _write(cur, connection, _UPSERT, _values(connection))
+                except (ConnectionSlotTakenError, ConnectionAccountTakenError) as exc:
+                    results.append(RestoreRowResult(connection_id, "refused", str(exc)))
                     continue
-                results.append(RestoreRowResult(connection_id=cid, outcome="updated" if cid in existing else "created"))
-                written.append((cid, record, version))
+                if written is None:
+                    raise ConnectorError(f"the restore of connection {connection_id} wrote no row")
+                results.append(RestoreRowResult(connection_id, "updated" if connection_id in existing else "created"))
+                restored.append((connection, written))
 
-        now_epoch = int(datetime.now(UTC).timestamp())
-        for cid, record, version in written:
-            expire_epoch = _expireat_arg(record.session_expires_at)
-            if expire_epoch is None or expire_epoch > now_epoch:
-                await self._cache_install(cid, record.encrypted_blob, record.session_expires_at, version)
-            else:
-                await self._cache_tombstone(cid, version)
+        for connection, written in restored:
+            await self._cache.install(connection, written.version)
+            if written.deleted is not None:
+                await self._cache.tombstone(*written.deleted)
         return results
+
+    async def _move_cache(self, connection: StoredConnection, written: _Written) -> None:
+        await self._cache.install_committed(connection, written.version)
+        if written.deleted is not None:
+            await self._cache.tombstone_committed(*written.deleted)
+
+
+def _slot_filter(slot: ConnectionSlot) -> tuple[str, tuple[str, ...]]:
+    """The filter of the slot's own partial index, and its values."""
+    if slot.visibility == "private":
+        return "single AND visibility = 'private' AND connector_id = %s AND owner = %s", (slot.connector_id, slot.owner)
+    return "single AND visibility = 'shared' AND connector_id = %s", (slot.connector_id,)

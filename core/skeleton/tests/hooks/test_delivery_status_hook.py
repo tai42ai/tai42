@@ -17,7 +17,8 @@ from tai42_skeleton.conversations.delivery_events import (
     announce_delivery_status,
     delivery_status_payload,
 )
-from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, SentMessage
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.send_models import SentMessage
 from tai42_skeleton.hooks import cache as hooks_cache
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings

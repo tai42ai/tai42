@@ -14,12 +14,14 @@ import pytest
 from tai42_contract.channels import ChannelDeliveryError, ChannelInputError
 from tai42_contract.connectors.errors import (
     ConnectionRefusedByResolverError,
+    ConnectionSealMismatchError,
     ConnectorClientRequiredError,
     ConnectorError,
+    ConnectorOutOfReachError,
     MalformedConnectionIdError,
 )
 from tai42_contract.connectors.service import ConnectionConflictError
-from tai42_contract.connectors.store import ConnectionSlot, ConnectionSlotTakenError
+from tai42_contract.connectors.store import ConnectionAccountTakenError, ConnectionSlot, ConnectionSlotTakenError
 from tai42_contract.conversations import (
     CrossTargetMergeError,
     MultichannelDisabledError,
@@ -30,6 +32,7 @@ from tai42_contract.errors import (
     ERROR_KIND_ATTR,
     ClientConnectError,
     ClientDisconnectedError,
+    ClientRequestNotRunError,
     CompletionOwedError,
     ErrorKind,
     error_kind,
@@ -140,6 +143,7 @@ _STAMPED_CONTRACT_ERRORS: list[tuple[BaseException, ErrorKind]] = [
     # shared client errors
     (ClientDisconnectedError(), ErrorKind.UNAVAILABLE),
     (ClientConnectError(), ErrorKind.UNAVAILABLE),
+    (ClientRequestNotRunError(), ErrorKind.UNAVAILABLE),
     # an act that landed, its completion owed
     (CompletionOwedError("landed", "owed", ValueError("x")), ErrorKind.COMPLETION_OWED),
     # sandbox family
@@ -196,9 +200,12 @@ _STAMPED_CONTRACT_ERRORS: list[tuple[BaseException, ErrorKind]] = [
     (MonitoringReadNotServedError("m"), ErrorKind.BAD_INPUT),
     # connectors family
     (ConnectorError("c"), ErrorKind.UPSTREAM_ERROR),
-    (ConnectorClientRequiredError("acme"), ErrorKind.UNAVAILABLE),
+    (ConnectorClientRequiredError("acme", issuer="https://auth.example.invalid", who="alice"), ErrorKind.UNAVAILABLE),
     (ConnectionRefusedByResolverError("connector acme is not installed"), ErrorKind.BAD_INPUT),
-    (ConnectionSlotTakenError(ConnectionSlot("acme", "alice", "private", single=True)), ErrorKind.CONFLICT),
+    (ConnectionSlotTakenError(ConnectionSlot("acme", "alice", "private")), ErrorKind.CONFLICT),
+    (ConnectionAccountTakenError("acct-1"), ErrorKind.CONFLICT),
+    (ConnectionSealMismatchError("c1"), ErrorKind.UPSTREAM_ERROR),
+    (ConnectorOutOfReachError("acme"), ErrorKind.NOT_FOUND),
     (MalformedConnectionIdError("bad-id"), ErrorKind.NOT_FOUND),
     # conversations pairing family
     (PairCodeInvalidError("nope"), ErrorKind.BAD_INPUT),
@@ -383,7 +390,7 @@ def test_client_disconnection_errors_are_transport_errors():
         Exception("unregistered"),
         SandboxExecTimeoutError(timeout_seconds=1, stdout_len=0, stderr_len=0),
         SandboxUnavailableError("down"),
-        ConnectorClientRequiredError("acme"),
+        ConnectorClientRequiredError("acme", issuer="https://auth.example.invalid", who="alice"),
         MediaStoreUnavailableError("no store"),
         MultichannelDisabledError(),
         MonitoringReadNotSupportedError("write-only"),

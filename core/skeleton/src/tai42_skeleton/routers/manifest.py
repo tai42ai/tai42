@@ -11,7 +11,8 @@ stays behind the credential):
 - ``POST /api/mcp-config``                   — replace the MCP section (persist + reload).
 - ``POST /api/mcp-config/entries``           — add/replace MCP entries by title (persist + reload).
 - ``DELETE /api/mcp-config/entries/{title}`` — remove one MCP entry by title (persist + reload).
-- ``PUT /api/mcp-config/entries/{title}/tool-filter`` — set one MCP entry's include/exclude by title (persist + reload).
+- ``PUT /api/mcp-config/entries/{title}/tool-filter`` — set a server's include/exclude by title (persist + reload).
+- ``PUT /api/mcp-config/entries/{title}/settings`` — set a server's own timeouts and depth (persist + reload).
 - ``POST /api/tools-config/entries``         — add/replace tools entries by title (persist + reload).
 - ``DELETE /api/tools-config/entries/{title}``— remove one tools entry by title (persist + reload).
 - ``POST /api/agents-config/entries``        — add/replace agents entries by title (persist + reload).
@@ -43,7 +44,7 @@ from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import read_json_object, validate_body
+from tai42_skeleton.operations.adapter import read_json_object, read_optional_json_object, validate_body
 from tai42_skeleton.operations.manifest import ManifestReplace, SetMcpSecretEnv
 from tai42_skeleton.operations.manifest import add_agents_entries as _add_agents_entries_op
 from tai42_skeleton.operations.manifest import add_mcp_entries as _add_mcp_entries_op
@@ -63,6 +64,7 @@ from tai42_skeleton.operations.manifest import remove_mcp_entry as _remove_mcp_e
 from tai42_skeleton.operations.manifest import remove_tools_entry as _remove_tools_entry_op
 from tai42_skeleton.operations.manifest import set_mcp_config as _set_mcp_config_op
 from tai42_skeleton.operations.manifest import set_mcp_secret_env as _set_mcp_secret_env_op
+from tai42_skeleton.operations.manifest import set_mcp_server_settings as _set_mcp_server_settings_op
 from tai42_skeleton.operations.manifest import set_mcp_tool_filter as _set_mcp_tool_filter_op
 from tai42_skeleton.operations.manifest import update_api_tools as _update_api_tools_op
 from tai42_skeleton.operations.manifest import update_manifest as _update_manifest_op
@@ -146,13 +148,11 @@ async def _optional_targets(request: Request) -> list[str] | None:
     An ABSENT body (nothing sent) restricts nothing — ``targets=None`` fans out to the whole
     fleet. A body that IS sent must parse as a JSON object; a malformed body, a non-object
     body, or a ``targets`` that is not a list of worker-name strings is a loud 400, never a
-    silent widening to the whole fleet. The raw bytes are read so an empty body (the
-    whole-fleet default) is told apart from a malformed one (both of which the JSON parse
-    alone would collapse to the same error).
+    silent widening to the whole fleet.
     """
-    if not (await request.body()).strip():
+    body = await read_optional_json_object(request)
+    if body is None:
         return None
-    body = await read_json_object(request)
     targets = body.get("targets")
     if targets is not None and (not isinstance(targets, list) or not all(isinstance(t, str) for t in targets)):
         raise BadRequestError("'targets' must be a list of worker names")
@@ -238,7 +238,7 @@ set_mcp_config = register_operation_route(
     path="/api/mcp-config",
     method="POST",
     context_extractor=_extract_mcp_config,
-    action="write",
+    action="fenced",
 )
 
 add_mcp_entries = register_operation_route(
@@ -248,7 +248,7 @@ add_mcp_entries = register_operation_route(
     path="/api/mcp-config/entries",
     method="POST",
     context_extractor=_extract_mcp_entries,
-    action="write",
+    action="fenced",
 )
 
 remove_mcp_entry = register_operation_route(
@@ -257,7 +257,7 @@ remove_mcp_entry = register_operation_route(
     door=API_MANIFEST_DOOR.name,
     path="/api/mcp-config/entries/{title}",
     method="DELETE",
-    action="write",
+    action="fenced",
 )
 
 set_mcp_tool_filter = register_operation_route(
@@ -266,7 +266,16 @@ set_mcp_tool_filter = register_operation_route(
     door=API_MANIFEST_DOOR.name,
     path="/api/mcp-config/entries/{title}/tool-filter",
     method="PUT",
-    action="write",
+    action="fenced",
+)
+
+set_mcp_server_settings = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_set_mcp_server_settings_op),
+    door=API_MANIFEST_DOOR.name,
+    path="/api/mcp-config/entries/{title}/settings",
+    method="PUT",
+    action="fenced",
 )
 
 add_tools_entries = register_operation_route(
@@ -381,7 +390,7 @@ reload_mcp = register_operation_route(
     path="/api/mcp-status/{title}/reload",
     method="POST",
     context_extractor=_extract_targets,
-    action="write",
+    action="fenced",
 )
 
 list_mcp_advertised_tools = register_operation_route(
@@ -402,3 +411,10 @@ deregister_mcp = register_operation_route(
     context_extractor=_extract_targets,
     action="fenced",
 )
+
+# A server's title may hold a slash: these doors match on the raw path, so an encoded ``%2F``
+# stays inside its one segment.
+tai42_app.http.use_raw_path_key("/api/mcp-config/entries/{title}")
+tai42_app.http.use_raw_path_key("/api/tools-config/entries/{title}")
+tai42_app.http.use_raw_path_key("/api/agents-config/entries/{title}")
+tai42_app.http.use_raw_path_key("/api/mcp-status/{title}")

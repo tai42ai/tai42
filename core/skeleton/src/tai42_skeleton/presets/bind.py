@@ -49,7 +49,7 @@ from __future__ import annotations
 
 import copy
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from typing import TYPE_CHECKING, Any, cast
 
 from fastmcp.exceptions import ToolError
@@ -58,8 +58,11 @@ from fastmcp.tools import Tool
 from fastmcp.tools.function_tool import FunctionTool
 from fastmcp.tools.tool_transform import ArgTransform
 from tai42_contract.presets import PresetOutputStage
+from tai42_contract.secrets import unwrap_secrets
 from tai42_contract.template import TemplatedText
+from tai42_kit.presets import PresetGoneError, preset_owner
 from tai42_kit.utils.data import JqProgramError, run_jq_first
+from tai42_kit.utils.data.jq_library import bound_view
 from tai42_kit.utils.data.json_schema_util import (
     JsonSchemaValidationError,
     validate_against_json_schema,
@@ -67,6 +70,7 @@ from tai42_kit.utils.data.json_schema_util import (
 from tai42_kit.utils.render import resolve_schema_body
 
 from tai42_skeleton.presets.maps import resolve_preset_maps
+from tai42_skeleton.presets.owner_view import texts_owner
 from tai42_skeleton.presets.secret_refs import resolve_secret_refs
 from tai42_skeleton.tools.binding.preset_tool import PresetTool, fixed_value_copy
 from tai42_skeleton.tools.binding.secret_arguments import reveal_for_validation, secret_accepting_keys
@@ -97,7 +101,8 @@ async def preset_bind(
 
     Resolves the base ``Tool`` object (``app.tools.get_tool`` — hence async), then
     builds the transform in one call. Each ``fixed_kwargs`` key becomes a hidden,
-    fixed constant; the remaining arguments keep the base tool's typed schema. An
+    fixed constant; the remaining arguments keep the base tool's typed schema. A key the base tool
+    does not take is refused first, whatever the preset authors. An
     ``input_map`` builds the arguments from the caller's object validated against the
     authored ``input_schema`` (:func:`_mapped_arguments`). Without one, an ``input_schema``
     makes the exposed tool advertise the AUTHORED schema as its own input contract and routes
@@ -110,14 +115,18 @@ async def preset_bind(
     bake), so it is where a by-id body is RESOLVED before use. An unfetchable stored id, a
     schema body that does not render to a JSON-object schema, a map the jq compile check refuses and
     an input map without an input schema fail LOUDLY here, so a bad body is a 400 at the
-    save's dry-run bake, never a live tool bound on it.
+    save's dry-run bake, never a live tool bound on it. The bodies are the preset's owner's
+    (:func:`~tai42_skeleton.presets.owner_view.texts_owner`): rendered with that principal's right, the
+    maps composed in its view of the jq library.
     """
-    output_schema = await resolve_schema_body(f"preset {name!r} output_schema", output_schema)
-    input_schema = await resolve_schema_body(f"preset {name!r} input_schema", input_schema)
-    input_map_text, output_map_text = await resolve_preset_maps(
-        name, input_map, output_map, has_input_schema=input_schema is not None
-    )
     base = await app.tools.get_tool(base_tool)
+    _refuse_unknown_names(fixed_kwargs, base)
+    owner = texts_owner(name)
+    output_schema = await resolve_schema_body(f"preset {name!r} output_schema", output_schema, holder=owner)
+    input_schema = await resolve_schema_body(f"preset {name!r} input_schema", input_schema, holder=owner)
+    input_map_text, output_map_text = await resolve_preset_maps(
+        name, input_map, output_map, has_input_schema=input_schema is not None, owner=owner
+    )
     # ``$fixed`` reads the fixed kwargs as stored: a secret reference stays its marker text.
     stored_fixed = copy.deepcopy(fixed_kwargs) if input_map_text is not None else {}
     # Materialise every ``!ENV ${VAR}`` secret reference from the process environment
@@ -168,6 +177,17 @@ async def preset_bind(
         output_schema=advertised_output_schema,
         stage=stage,
     )
+
+
+def _refuse_unknown_names(fixed_names: Collection[str], base: Tool) -> None:
+    """Refuse the ``fixed_names`` that are no argument of ``base``."""
+    arguments = base.parameters.get("properties", {})
+    unknown = sorted(name for name in fixed_names if name not in arguments)
+    if unknown:
+        raise ValueError(
+            f"fixed_kwargs names no argument of base tool {base.name!r}: {', '.join(unknown)} "
+            f"(it takes: {', '.join(sorted(arguments)) or 'none'})"
+        )
 
 
 def _hints_of(base: Tool) -> ToolAnnotations | None:
@@ -282,13 +302,17 @@ def _mapped_arguments(
     The object is validated against ``input_schema``, the map is run with ``$fixed`` bound to the
     stored fixed kwargs, and the fixed kwargs are merged over the mapped arguments
     (:func:`merge_fixed`), which the base validates. The map decides where the caller's data goes, so
-    the base needs no ``PresetInputSchemaSupport``.
+    the base needs no ``PresetInputSchemaSupport``. The map composes in the view of the jq
+    library of the preset's owner, read as the preset stands at the call; a preset that is gone refuses it.
     """
 
     async def map_arguments(caller_object: dict[str, Any]) -> dict[str, Any]:
         _validate_caller_object(name, caller_object, input_schema)
         try:
-            mapped = await run_jq_first(input_map, caller_object, variables={"fixed": stored_fixed})
+            async with bound_view(await preset_owner(name)):
+                mapped = await run_jq_first(input_map, caller_object, variables={"fixed": stored_fixed})
+        except PresetGoneError as exc:
+            raise ToolError(str(exc)) from None
         except (JqProgramError, TypeError) as exc:
             # The jq text can quote ``$fixed`` or the caller's values: it stays in the server log.
             logger.warning("preset %r input map failed: %s", name, exc)
@@ -386,9 +410,10 @@ def _payload_arguments(
         merged = deep_merge(baked_payload_defaults, caller_object)
         # Step 2: validate the MERGED object. The caller already cleared step 1, so a
         # fresh violation here is induced by the preset's baked defaults — attribute it
-        # to the preset by name (the caller's own object alone would have passed).
+        # to the preset by name (the caller's own object alone would have passed). A secret is judged
+        # by its value, which no refusal shows, and goes on to the base wrapped.
         try:
-            validate_against_json_schema(merged, input_schema)
+            validate_against_json_schema(unwrap_secrets(merged), input_schema, redact_value=True)
         except JsonSchemaValidationError as exc:
             raise FastMCPValidationError(
                 f"preset {name!r}'s baked payload defaults produce an input that does not match its input_schema: {exc}"

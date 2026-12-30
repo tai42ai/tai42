@@ -9,7 +9,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from tai42_contract.channels import InboundAnswerOutcome
+from tai42_contract.channels import AnswerClaim, AnswerClaimOutcome, InboundAnswerOutcome, ReactionClaim
 from tai42_contract.conversations.receipts import DeliveryReceipt
 
 from tai42_kit.conversations.inbound_claim import _CLAIM_LUA, _COMPLETE_LUA, _RELEASE_LUA
@@ -61,6 +61,43 @@ async def test_an_inbound_answer_plays_the_set_outcome(outcome: InboundAnswerOut
     )
     assert (result.outcome, result.retry_reason, store.released) == (outcome, "why", released)
     assert channels.inbound_calls[0].answer == "yes"
+
+
+async def test_a_claim_and_a_reaction_are_recorded_and_play_what_a_test_set() -> None:
+    channels = StubChannels()
+    claim = await channels.claim_answer("https://h/cb/t1", "yes", medium_message_id="m1", params={"k": "v"})
+    assert claim == AnswerClaim(AnswerClaimOutcome.ANSWERED)
+    assert await channels.react("https://h/cb/t1", {"field": "size"}, {"size": "L"}) == ReactionClaim(update={})
+    call, reaction = channels.claim_calls[0], channels.react_calls[0]
+    assert (call.callback_url, call.answer, call.medium_message_id, call.params) == (
+        "https://h/cb/t1",
+        "yes",
+        "m1",
+        {"k": "v"},
+    )
+    assert (reaction.callback_url, reaction.event, reaction.values) == (
+        "https://h/cb/t1",
+        {"field": "size"},
+        {"size": "L"},
+    )
+    channels.claim_result = AnswerClaim(AnswerClaimOutcome.GONE)
+    channels.react_result = ReactionClaim(gone=True)
+    assert (await channels.claim_answer("u", "no", medium_message_id=None, params=None)).outcome == "gone"
+    assert (await channels.react("u", {}, {})).gone is True
+
+
+async def test_a_set_claim_or_reaction_error_is_raised_until_reset() -> None:
+    channels = StubChannels()
+    channels.claim_error, channels.react_error = RuntimeError("claim down"), RuntimeError("reaction down")
+    with pytest.raises(RuntimeError, match="claim down"):
+        await channels.claim_answer("u", "no", medium_message_id=None, params=None)
+    with pytest.raises(RuntimeError, match="reaction down"):
+        await channels.react("u", {}, {})
+    channels.probe_interval = 5
+    assert channels.probe_interval_seconds() == 5
+    channels.reset()
+    assert channels.claim_calls == channels.react_calls == []
+    assert (channels.claim_error, channels.react_error, channels.probe_interval_seconds()) == (None, None, 300)
 
 
 async def test_a_set_error_is_raised_and_reset_forgets_the_per_test_state() -> None:

@@ -19,15 +19,17 @@ The doors:
 * ``GET /api/presets/{name}/versions`` / ``.../versions/{version}`` — the version
   history / one version.
 * ``POST /api/presets/{name}/versions`` — save a new version (carry-forward
-  sentinels) then reload; ``list_changed`` GUARDED on a real wire/extension change.
-* ``POST /api/presets/{name}/rollback`` — re-point the active version then reload.
+  sentinels) then reload → ``list_changed`` → bus rebind.
+* ``POST /api/presets/{name}/rollback`` — re-point the active version then reload →
+  ``list_changed`` → bus rebind.
 * ``POST /api/presets/{name}/rename`` — rename, ATOMIC (a preset's name IS its live
   tool name; new bound BEFORE the old is torn down).
 * ``DELETE /api/presets/{name}`` — soft-delete a live record (or HARD-delete a
   conflicted one) then tear down + fan out.
 * ``GET /api/presets/{name}/referees?action=rename|delete`` — the live holders the rename
   or delete gate would refuse on (the gate's own gather).
-* ``POST /api/presets/validate`` — dry-run a create/version draft (200 verdict).
+* ``POST /api/presets/validate`` / ``POST /api/presets/{name}/versions/validate`` — dry-run a
+  create's / a new version's draft (200 verdict).
 * ``PUT /api/presets/{name}/versions/{version}/tags`` — relabel a version.
 * ``POST /api/presets/{name}/share`` / ``.../unshare`` — the owner shares the preset (every
   version) with named principals or ``*``, or returns it to private.
@@ -40,6 +42,7 @@ Success bodies are ``{"data": ...}``; failures are ``{"error": "<message>"}``.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from starlette.requests import Request
@@ -51,8 +54,8 @@ from tai42_skeleton.operations import BadRequestError, operation_metadata_of, re
 from tai42_skeleton.operations.adapter import read_json_object, refuse_unknown_fields, require_body_int
 from tai42_skeleton.operations.presets import (
     PresetCreate,
+    PresetValidate,
     PresetVersionSave,
-    read_create_extensions,
     read_edit_extensions,
     read_input_map,
     read_input_schema,
@@ -102,6 +105,9 @@ from tai42_skeleton.operations.presets import (
 from tai42_skeleton.operations.presets import (
     validate_preset as _validate_preset_op,
 )
+from tai42_skeleton.operations.presets import (
+    validate_version as _validate_version_op,
+)
 
 #: The presets family's door.
 API_PRESETS_DOOR = DoorDeclaration(
@@ -124,9 +130,9 @@ def _require_str(body: dict[str, Any], field: str) -> str:
     return value
 
 
-def _optional_str(body: dict[str, Any], field: str, default: str = "") -> str:
-    value = body.get(field, default)
-    if not isinstance(value, str):
+def _optional_str(body: dict[str, Any], field: str) -> str | None:
+    value = body.get(field)
+    if value is not None and not isinstance(value, str):
         raise BadRequestError(f"{field!r} must be a string")
     return value
 
@@ -141,15 +147,13 @@ def _optional_dict(body: dict[str, Any], field: str) -> dict[str, Any]:
 # -- HTTP-edge extractors (validate the body; produce the op's flat kwargs) ----
 
 
-async def _extract_create(request: Request) -> dict[str, Any]:
-    body = await read_json_object(request)
-    refuse_unknown_fields(body, PresetCreate.model_fields, "preset create")
+def _create_fields(body: dict[str, Any]) -> dict[str, Any]:
+    """The create body's fields as the create and its dry run both read them; ``description`` is each door's own."""
     return {
         "name": _require_str(body, "name"),
         "base_tool": _require_str(body, "base_tool"),
-        "description": _require_str(body, "description"),
         "fixed_kwargs": _optional_dict(body, "fixed_kwargs"),
-        "extensions": read_create_extensions("extensions" in body, body.get("extensions")),
+        "extensions": body.get("extensions", []),
         "output_schema": read_output_schema(body.get("output_schema")),
         "input_schema": read_input_schema(body.get("input_schema")),
         "input_map": read_input_map(body.get("input_map")),
@@ -158,70 +162,64 @@ async def _extract_create(request: Request) -> dict[str, Any]:
     }
 
 
-async def _extract_save_version(request: Request) -> dict[str, Any]:
+async def _extract_create(request: Request) -> dict[str, Any]:
     body = await read_json_object(request)
+    refuse_unknown_fields(body, PresetCreate.model_fields, "preset create")
+    return {**_create_fields(body), "description": _require_str(body, "description")}
+
+
+async def _extract_validate(request: Request) -> dict[str, Any]:
+    body = await read_json_object(request)
+    refuse_unknown_fields(body, PresetValidate.model_fields, "preset validate")
+    return {**_create_fields(body), "description": _optional_str(body, "description")}
+
+
+#: The version fields ``null`` clears, each with its reader; one the body leaves out is left out of the arguments too.
+_CLEARABLE_READERS: dict[str, Callable[[Any], Any]] = {
+    "output_schema": read_output_schema,
+    "input_schema": read_input_schema,
+    "input_map": read_input_map,
+    "output_map": read_output_map,
+    "state_binding": read_state_binding,
+}
+
+
+def _version_fields(body: dict[str, Any]) -> dict[str, Any]:
+    """The version body's fields as the save and its dry run both read them; an absent field carries forward."""
     refuse_unknown_fields(body, PresetVersionSave.model_fields, "preset version")
-    fields = (
-        "fixed_kwargs",
-        "extensions",
-        "output_schema",
-        "input_schema",
-        "input_map",
-        "output_map",
-        "description",
-        "state_binding",
-    )
-    if not any(field in body for field in fields):
-        raise BadRequestError(f"body must provide at least one of {', '.join(repr(field) for field in fields)}")
     fixed_kwargs = body.get("fixed_kwargs")
     if fixed_kwargs is not None and not isinstance(fixed_kwargs, dict):
         raise BadRequestError("'fixed_kwargs' must be a JSON object")
-    extensions = read_edit_extensions("extensions" in body, body.get("extensions"))
-    # ``output_schema`` carry-forward is distinct: PRESENT (even as ``null``) is a
-    # deliberate value (a ``null`` CLEARS the field); ABSENT carries the active value
-    # forward. ``None`` alone cannot signal both, so a presence flag drives the
-    # store's carry-forward sentinel in the operation.
-    output_schema_provided = "output_schema" in body
-    output_schema = read_output_schema(body.get("output_schema")) if output_schema_provided else None
-    # ``input_schema`` carry-forward mirrors ``output_schema`` exactly: PRESENT (even as
-    # ``null``) is a deliberate value (a ``null`` CLEARS the field); ABSENT carries the
-    # active value forward. ``None`` alone cannot signal both, so a presence flag drives
-    # the store's carry-forward sentinel in the operation.
-    input_schema_provided = "input_schema" in body
-    input_schema = read_input_schema(body.get("input_schema")) if input_schema_provided else None
-    # The two maps follow the same presence-flag carry-forward.
-    input_map_provided = "input_map" in body
-    input_map = read_input_map(body.get("input_map")) if input_map_provided else None
-    output_map_provided = "output_map" in body
-    output_map = read_output_map(body.get("output_map")) if output_map_provided else None
-    # ``description`` follows the None-carry sentinel: absent → carry forward (``None``);
-    # present → set it (the body rule refuses a blank result at the write). It must be a
-    # string when present.
-    description = None
-    if "description" in body:
-        description = body["description"]
-        if not isinstance(description, str):
-            raise BadRequestError("'description' must be a string")
-    # ``state_binding`` mirrors ``input_schema``'s presence flag: PRESENT (even ``null``) is
-    # a deliberate value (``null`` CLEARS the binding), ABSENT carries the active value
-    # forward — the presence flag drives the store's carry-forward sentinel in the operation.
-    state_binding_provided = "state_binding" in body
-    state_binding = read_state_binding(body.get("state_binding")) if state_binding_provided else None
-    return {
+    fields: dict[str, Any] = {
         "fixed_kwargs": fixed_kwargs,
-        "extensions": extensions,
-        "output_schema": output_schema,
-        "output_schema_provided": output_schema_provided,
-        "input_schema": input_schema,
-        "input_schema_provided": input_schema_provided,
-        "input_map": input_map,
-        "input_map_provided": input_map_provided,
-        "output_map": output_map,
-        "output_map_provided": output_map_provided,
-        "description": description,
-        "state_binding": state_binding,
-        "state_binding_provided": state_binding_provided,
+        "extensions": read_edit_extensions("extensions" in body, body.get("extensions")),
     }
+    # An explicit ``null`` description is refused: a preset always has one.
+    if "description" in body:
+        fields["description"] = _version_description(body["description"])
+    for field, read in _CLEARABLE_READERS.items():
+        if field in body:
+            fields[field] = read(body[field])
+    return fields
+
+
+def _version_description(value: Any) -> str:
+    if not isinstance(value, str):
+        raise BadRequestError("'description' must be a string")
+    return value
+
+
+async def _extract_save_version(request: Request) -> dict[str, Any]:
+    body = await read_json_object(request)
+    fields = _version_fields(body)
+    if not body:
+        named = ", ".join(repr(field) for field in PresetVersionSave.model_fields)
+        raise BadRequestError(f"body must provide at least one of {named}")
+    return fields
+
+
+async def _extract_validate_version(request: Request) -> dict[str, Any]:
+    return _version_fields(await read_json_object(request))
 
 
 async def _extract_rollback(request: Request) -> dict[str, Any]:
@@ -232,32 +230,6 @@ async def _extract_rollback(request: Request) -> dict[str, Any]:
 async def _extract_rename(request: Request) -> dict[str, Any]:
     body = await read_json_object(request)
     return {"new_name": _require_str(body, "new_name")}
-
-
-async def _extract_validate(request: Request) -> dict[str, Any]:
-    body = await read_json_object(request)
-    name = _require_str(body, "name")
-    base_tool_present = "base_tool" in body and body.get("base_tool") is not None
-    description_present = "description" in body and body.get("description") is not None
-    fixed_kwargs_present = "fixed_kwargs" in body and body.get("fixed_kwargs") is not None
-    return {
-        "name": name,
-        "base_tool": _require_str(body, "base_tool") if base_tool_present else None,
-        "description": _optional_str(body, "description") if description_present else None,
-        "fixed_kwargs": _optional_dict(body, "fixed_kwargs") if fixed_kwargs_present else None,
-        "extensions_present": "extensions" in body,
-        "extensions_value": body.get("extensions"),
-        "output_schema_present": "output_schema" in body,
-        "output_schema_value": body.get("output_schema"),
-        "input_schema_present": "input_schema" in body,
-        "input_schema_value": body.get("input_schema"),
-        "input_map_present": "input_map" in body,
-        "input_map_value": body.get("input_map"),
-        "output_map_present": "output_map" in body,
-        "output_map_value": body.get("output_map"),
-        "state_binding_present": "state_binding" in body,
-        "state_binding_value": body.get("state_binding"),
-    }
 
 
 async def _extract_version_tags(request: Request) -> dict[str, Any]:
@@ -324,6 +296,16 @@ save_version = register_operation_route(
     path="/api/presets/{name}/versions",
     method="POST",
     context_extractor=_extract_save_version,
+    action="write",
+)
+
+validate_version = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_validate_version_op),
+    door=API_PRESETS_DOOR.name,
+    path="/api/presets/{name}/versions/validate",
+    method="POST",
+    context_extractor=_extract_validate_version,
     action="write",
 )
 

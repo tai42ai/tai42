@@ -41,7 +41,32 @@ def test_core_sections_restore_the_store_before_every_section_naming_a_stored_id
     registry = BackupRegistry()
     register_core_sections(registry)
     names = [info.name for info in registry.sections()]
-    assert names[:8] == ["manifest", "storage", "env", "jq_library", "access_control", "sub_mcp", "states", "webhooks"]
+    assert names[:5] == ["manifest", "storage", "env", "jq_library", "access_control"]
+
+
+def test_core_sections_restore_the_connectors_before_every_section_naming_a_connection():
+    registry = BackupRegistry()
+    register_core_sections(registry)
+    names = [info.name for info in registry.sections()]
+    connectors = names.index("connector_categories")
+    assert names[connectors : connectors + 7] == [
+        "connector_categories",
+        "connectors",
+        "connector_connections",
+        "connector_oauth_clients",
+        "sub_mcp",
+        "states",
+        "webhooks",
+    ]
+
+
+def test_core_sections_restore_the_sandbox_profiles_before_the_records_that_name_one():
+    registry = BackupRegistry()
+    register_core_sections(registry)
+    names = [info.name for info in registry.sections()]
+    profiles = names.index("sandbox_profiles")
+    assert profiles < names.index("connectors")
+    assert profiles < names.index("versioned_documents")
 
 
 def test_register_duplicate_name_raises():

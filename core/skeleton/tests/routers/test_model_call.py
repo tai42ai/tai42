@@ -115,6 +115,14 @@ async def test_the_json_form_answers_the_run_its_answer_and_its_figures(dispatch
     assert _body(response) == {"data": {"run_id": "run-1", "usage": _USAGE, "answer": "hello"}}
 
 
+async def test_a_run_that_ended_on_a_stop_tool_answers_null_in_both_forms(dispatch: _Dispatch) -> None:
+    dispatch.end = CallEnd(usage=_USAGE)
+    ended = {"run_id": "run-1", "usage": _USAGE, "answer": None}
+    assert _body(await router.call_model(_call({"input": {"text": "hi"}}))) == {"data": ended}
+    frames = _frames(await stream_chunks(await router.call_model(_call({"input": {"text": "hi"}}, stream=True))))
+    assert frames == [("usage", _USAGE), ("result", ended)]
+
+
 async def test_an_unknown_field_is_refused_by_name(dispatch: _Dispatch) -> None:
     response = await router.call_model(_call({"input": {"text": "hi"}, "colour": "blue"}))
     assert response.status_code == 400

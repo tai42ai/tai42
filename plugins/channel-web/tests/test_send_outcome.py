@@ -5,7 +5,7 @@ either addressing: the composite ``"<identity>:<visitor-id>"`` recipient, or the
 ``sender_identity`` beside a bare visitor id. A completed send's :class:`SendOutcome` carries
 that same pair, the one the message door passes to ``accept`` for the visitor, and the
 transcript entry id it appended. The message door passes its provider message id as the
-inbound's medium id, and the answer door forwards the id of the ``chat.answered`` entry it
+inbound's medium id, and the answer door claims with the id of the ``chat.answered`` entry it
 writes.
 """
 
@@ -15,7 +15,6 @@ import json
 
 import pytest
 from tai42_contract.channels import ChannelAddress, ChannelAddressError, ChannelDeliveryError, ReplyOption
-from tai42_kit.clients.testing import queued_response
 
 import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
 from tai42_channel_web.channel import WebChannel
@@ -28,7 +27,6 @@ from .conftest import (
     SESSION_TOKEN,
     TRANSCRIPT_KEY,
     VISITOR_ID,
-    FakeHttpx,
     FakeRedis,
     _answer_request,
     _handler,
@@ -50,31 +48,33 @@ def _entries(fake_redis: FakeRedis) -> list[dict]:
 # -- resolve_address ---------------------------------------------------------------------------
 
 
-def test_resolve_address_splits_a_composite_recipient():
-    assert WebChannel().resolve_address(_COMPOSITE, None) == ChannelAddress(our_identity=IDENTITY, address=VISITOR_ID)
+async def test_resolve_address_splits_a_composite_recipient():
+    assert await WebChannel().resolve_address(_COMPOSITE, None) == ChannelAddress(
+        our_identity=IDENTITY, address=VISITOR_ID
+    )
 
 
-def test_resolve_address_with_a_sender_identity_takes_the_bare_visitor_id():
-    assert WebChannel().resolve_address(VISITOR_ID, f"  {IDENTITY} ") == ChannelAddress(
+async def test_resolve_address_with_a_sender_identity_takes_the_bare_visitor_id():
+    assert await WebChannel().resolve_address(VISITOR_ID, f"  {IDENTITY} ") == ChannelAddress(
         our_identity=IDENTITY, address=VISITOR_ID
     )
 
 
 @pytest.mark.parametrize("sender_identity", [None, IDENTITY])
-def test_resolve_address_with_no_recipient_is_an_address_error(sender_identity: str | None):
+async def test_resolve_address_with_no_recipient_is_an_address_error(sender_identity: str | None):
     with pytest.raises(ChannelAddressError, match="no default recipient"):
-        WebChannel().resolve_address(None, sender_identity)
+        await WebChannel().resolve_address(None, sender_identity)
 
 
 @pytest.mark.parametrize("recipient", [VISITOR_ID, f":{VISITOR_ID}", f"{IDENTITY}:", f"a:b:{VISITOR_ID}"])
-def test_resolve_address_refuses_a_malformed_composite_as_an_address_error(recipient: str):
+async def test_resolve_address_refuses_a_malformed_composite_as_an_address_error(recipient: str):
     with pytest.raises(ChannelAddressError):
-        WebChannel().resolve_address(recipient, None)
+        await WebChannel().resolve_address(recipient, None)
 
 
-def test_resolve_address_refuses_an_unusable_sender_identity_as_a_delivery_error():
+async def test_resolve_address_refuses_an_unusable_sender_identity_as_a_delivery_error():
     with pytest.raises(ChannelDeliveryError, match="not a usable web route identity") as refused:
-        WebChannel().resolve_address(VISITOR_ID, "a:b")
+        await WebChannel().resolve_address(VISITOR_ID, "a:b")
     assert not isinstance(refused.value, ChannelAddressError)
 
 
@@ -90,7 +90,7 @@ async def test_a_bridge_notify_reports_the_pair_and_the_entry_it_appended(fake_r
 
 async def test_a_composite_notify_reports_the_pair_the_message_door_passes(stub_app, registered_session: FakeRedis):
     outcome = await WebChannel().notify(make_notification(sender_identity=None, recipient=_COMPOSITE))
-    target = WebChannel().resolve_address(_COMPOSITE, None)
+    target = await WebChannel().resolve_address(_COMPOSITE, None)
     assert (outcome.our_identity, outcome.address) == (target.our_identity, target.address)
 
     resp = await _handler(stub_app, _MESSAGES)(
@@ -155,36 +155,27 @@ async def test_a_widget_message_quotes_no_earlier_message(stub_app, registered_s
     assert call["reply_to_medium_message_id"] is None
 
 
-async def test_the_answer_door_forwards_the_id_of_the_answered_entry(
-    stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx
-):
+async def test_the_answer_door_claims_with_the_id_of_the_answered_entry(stub_app, registered_session: FakeRedis):
     await _seed_question()
-    fake_httpx.responses.append(queued_response(200, json={"data": {"status": "answered"}}))
 
     resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="staging"))
 
     assert resp.status_code == 200
     [answered] = _entries(registered_session)
-    assert fake_httpx.calls[0] == {
-        "url": CALLBACK,
-        "json": {"answer": "staging", "medium_message_id": answered["id"]},
-        "headers": None,
-    }
+    (claimed,) = stub_app.channels.claim_calls
+    assert (claimed.callback_url, claimed.answer, claimed.medium_message_id) == (CALLBACK, "staging", answered["id"])
 
 
 # -- a sensitive answer ----------------------------------------------------------------------
 
 
-async def test_a_sensitive_answer_is_recorded_as_answered_without_its_body(
-    stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx
-):
+async def test_a_sensitive_answer_is_recorded_as_answered_without_its_body(stub_app, registered_session: FakeRedis):
     await WebChannel().deliver(make_delivery(sensitive=True))
-    fake_httpx.responses.append(queued_response(200, json={"data": {"status": "answered"}}))
 
     resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="s3cret-reply"))
 
     assert resp.status_code == 200
-    assert fake_httpx.calls[0]["json"]["answer"] == "s3cret-reply"
+    assert stub_app.channels.claim_calls[0].answer == "s3cret-reply"
     _question, answered = _entries(registered_session)
     assert answered == {
         "id": answered["id"],
@@ -195,11 +186,8 @@ async def test_a_sensitive_answer_is_recorded_as_answered_without_its_body(
     assert all("s3cret-reply" not in json.dumps(fields) for _, fields in registered_session.streams[TRANSCRIPT_KEY])
 
 
-async def test_an_ordinary_answer_keeps_its_body_on_the_answered_entry(
-    stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx
-):
+async def test_an_ordinary_answer_keeps_its_body_on_the_answered_entry(stub_app, registered_session: FakeRedis):
     await WebChannel().deliver(make_delivery(sensitive=False))
-    fake_httpx.responses.append(queued_response(200, json={"data": {"status": "answered"}}))
 
     await _handler(stub_app, _ANSWER)(_answer_request(answer="staging"))
 

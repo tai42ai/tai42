@@ -5,7 +5,8 @@ The self-describing shape each registered route carries and the loud failures it
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Literal
 
 from pydantic import BaseModel
@@ -121,6 +122,9 @@ class RouteMetadata:
     # read). It is the only way a WRITE-method door documents the query it reads.
     query_model: type[BaseModel] | None = None
     destructive: bool = False
+    # The body of each refusal the route answers with a model of its own in place of the plain
+    # ``{"error": ...}`` envelope, by status; wrapped as the success body is.
+    error_models: Mapping[int, type[BaseModel]] = field(default_factory=dict[int, type[BaseModel]])
     # Whether the route answers the ``503`` of a change that landed whose completion is owed
     # (``CompletionOwedError``'s own body), published as landed, not retriable.
     answers_completion_owed: bool = False
@@ -151,6 +155,9 @@ class RouteMetadata:
     # route, because every other route is matched by Starlette on the decoded path and
     # authz must never reason on a different form than the router.
     raw_path_matched: bool = False
+    # Whether a ``mounted`` surface is tried before every handler route (an MCP transport) or after
+    # them (the sub-MCP mount). Meaningless on a handler route.
+    ahead_of_handlers: bool = False
     # Whether the serving router holds this route out of the control-plane path spaces, so a
     # path under a control-plane prefix is never served by it (the Studio SPA catch-all, see
     # :meth:`RouteRegistry.mark_control_plane_excluded` and ``HttpSurface.use_spa_fallback_route``).

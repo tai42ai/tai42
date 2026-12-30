@@ -20,10 +20,12 @@ __all__ = [
     "LIBRARY_FILES_DIR_ID",
     "TEMPLATE_FILES_DIR_ID",
     "check_library_file_ids",
+    "library_file_refusal",
     "place_file_id",
     "template_file_id",
     "template_name",
     "uploaded_file_id",
+    "uploaded_file_key",
 ]
 
 LIBRARY_DIR_ID: Final = JQ_LIBRARY_PLACE.directory
@@ -44,9 +46,20 @@ def check_library_file_ids(file_ids: Iterable[str]) -> None:
         raise JqLibraryError(f"jq library directory {LIBRARY_DIR_ID!r} holds files that are not .jq files: {stray}")
 
 
+def library_file_refusal(file_id: str, reason: str) -> JqLibraryError:
+    """The refusal of a write of the library file ``file_id``: an uploaded file by its key, any other by its id."""
+    return JqLibraryError(f"jq library file {uploaded_file_key(file_id) or file_id}{reason}")
+
+
 def uploaded_file_id(key: str) -> str:
     """The stored id of the uploaded library file ``key``, a store key relative to :data:`LIBRARY_FILES_DIR_ID`."""
     return f"{LIBRARY_FILES_DIR_ID}/{key}"
+
+
+def uploaded_file_key(file_id: str) -> str | None:
+    """The key of the uploaded library file ``file_id``; ``None`` for any other id."""
+    head = f"{LIBRARY_FILES_DIR_ID}/"
+    return file_id.removeprefix(head) if file_id.startswith(head) else None
 
 
 def place_file_id(key: str) -> str:
@@ -56,7 +69,7 @@ def place_file_id(key: str) -> str:
     template's jq file under :data:`TEMPLATE_FILES_DIR_ID`.
     """
     file_id = f"{LIBRARY_DIR_ID}/{key}"
-    if file_id.startswith(f"{LIBRARY_FILES_DIR_ID}/") or template_name(file_id) is not None:
+    if uploaded_file_key(file_id) is not None or template_name(file_id) is not None:
         return file_id
     raise ValueError(
         f"jq library file key {key!r} lies under neither {LIBRARY_FILES_DIR_ID!r} nor a template's jq file "

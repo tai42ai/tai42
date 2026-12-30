@@ -45,12 +45,12 @@ provides:
                 audience: api.atlassian.com
                 prompt: consent
       sub_services:
-        jira:
-          id: jira
-          display_name: Jira
+        atlassian:
+          id: atlassian
+          display_name: Atlassian
           description: >-
-            Read and search issues, sprints, and projects; create, update, and
-            delete issues; update sprints.
+            Read, search, write and delete Jira issues; read and update sprints; read,
+            search and write Confluence pages; read and update Compass components.
           scopes:
             - offline_access
             - read:issue:jira
@@ -67,30 +67,12 @@ provides:
             - write:issue-worklog:jira
             - delete:issue:jira
             - write:sprint:jira-software
-          mcp_server:
-            type: http
-            url: https://mcp.atlassian.com/v1/mcp/authv2
-        confluence:
-          id: confluence
-          display_name: Confluence
-          description: Read and search pages, spaces, and comments; write pages.
-          scopes:
-            - offline_access
             - read:page:confluence
             - read:hierarchical-content:confluence
             - read:comment:confluence
             - read:space:confluence
             - write:page:confluence
             - read:content-details:confluence
-          mcp_server:
-            type: http
-            url: https://mcp.atlassian.com/v1/mcp/authv2
-        compass:
-          id: compass
-          display_name: Compass
-          description: Read and update components in the service catalog.
-          scopes:
-            - offline_access
             - read:component:compass
             - write:component:compass
           mcp_server:

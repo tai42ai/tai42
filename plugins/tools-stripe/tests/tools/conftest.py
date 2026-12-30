@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -80,9 +81,15 @@ def stripe_env(monkeypatch: pytest.MonkeyPatch, interactions_facet: Any) -> Iter
                 ResolvedConnection(
                     id="0b6f6d0e-2f6a-4f4c-9a3c-5d1e2f3a4b5c",
                     connector_id="stripe",
-                    shared=False,
+                    connector_display_name="Stripe",
                     way="secret_key",
+                    kind="form",
+                    owner="alice",
+                    shared=False,
                     enabled_sub_services=[],
+                    single=True,
+                    created_at=datetime(2026, 1, 1, tzinfo=UTC),
+                    credential_written_at=datetime(2026, 1, 1, tzinfo=UTC),
                     credential=ConnectionCredential(fields=fields),
                 )
             )

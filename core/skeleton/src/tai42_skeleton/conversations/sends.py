@@ -12,6 +12,11 @@ the turn's thread and names the turn in ``turn_message_id``. A session's own sen
 names the session as its target, so the thread reads it as the session's own output. A send
 with no route, or on a deployment with no conversations store, is outside any conversation and
 goes out unrecorded.
+
+A send made on a named route is that route's: once the record is begun the connection the route names
+is read for the route's owner and the send goes as the route's identity, the account that connection
+is of. A refused connection, and a send begun as another identity than the route's (the route moved
+meanwhile), end the record ``failed`` with nothing sent.
 """
 
 from __future__ import annotations
@@ -23,28 +28,24 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from tai42_contract.channels import Channel, ChannelAddress, ChannelDeliveryError, ChannelNotification, SendOutcome
-from tai42_contract.conversations import AnswerPart, channel_door, door_channel
+from tai42_contract.conversations import AnswerPart, ChannelConversationRoute, channel_door, door_channel
 from tai42_contract.interactions import MediaItem
 from tai42_contract.monitoring import MonitoringLevel
+from tai42_kit.utils.error_text import named_error_text
 
 from tai42_skeleton.channels.registry import resolve_channel
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.address import canonical_address
-from tai42_skeleton.conversations.models import (
-    AskSend,
-    ConversationRecord,
-    DeliveryStatus,
-    SentBy,
-    SentMessage,
-)
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.outbound_order import ordered_send
 from tai42_skeleton.conversations.record_send import SendEndStatus, SendPlacement, send_placement_warning
-from tai42_skeleton.conversations.send_media import SendClaim, open_send_claim, send_route
+from tai42_skeleton.conversations.route_connection import RouteConnectionRefusedError, read_route_connection
+from tai42_skeleton.conversations.send_media import SendClaim, open_send_claim, resolved_address, send_route
+from tai42_skeleton.conversations.send_models import AskSend, SentBy, SentMessage
 from tai42_skeleton.conversations.send_scope import send_scope
 from tai42_skeleton.conversations.settings import conversations_settings
 from tai42_skeleton.conversations.turn_lead import turn_lead_record
 from tai42_skeleton.monitoring import get_monitoring
-from tai42_skeleton.runs.recorded_values import named_error_text
 
 if TYPE_CHECKING:
     from tai42_contract.conversations import ConversationRoute
@@ -95,18 +96,23 @@ class SendAttempts:
 
 @dataclass(frozen=True)
 class _Placement:
-    """Where a send is attributed: its route, thread, address and the turn it ran inside."""
+    """Where a send is attributed: its route, thread, address and the turn it ran inside.
+
+    ``multichannel`` states whether the route's target has it on.
+    """
 
     route: ConversationRoute
     our_identity: str
     client_address: str
     thread_id: str
     turn_message_id: str | None
+    multichannel: bool
 
 
 def notification_part(notification: ChannelNotification) -> AnswerPart:
     """The :class:`AnswerPart` a notification's content surface records as."""
-    return AnswerPart.model_validate({name: getattr(notification, name) for name in AnswerPart.model_fields})
+    content = AnswerPart.model_fields.keys() - {"delivery_text"}
+    return AnswerPart.model_validate({name: getattr(notification, name) for name in content})
 
 
 def notification_media(notification: ChannelNotification) -> list[MediaItem]:
@@ -114,33 +120,39 @@ def notification_media(notification: ChannelNotification) -> list[MediaItem]:
     return _parts_media([notification_part(notification)])
 
 
+def _route_identity(route: ConversationRoute) -> str:
+    if route.our_identity is None:
+        raise RuntimeError(f"conversations: channel route {route.route_name!r} carries no our_identity")
+    return route.our_identity
+
+
 async def _attribute(store: ConversationRecordStore, route: ConversationRoute, address: str) -> _Placement:
     """The thread of ``address`` on ``route``, or the ambient turn's own thread when it is that turn's participant."""
     # Deferred: the turn package reads this module.
-    from tai42_skeleton.conversations.turn.routing import resolve_thread_id
+    from tai42_skeleton.conversations.turn.routing import _multichannel_context, _resolve_thread
 
     client_address = canonical_address(address)
-    thread_id = await resolve_thread_id(route, client_address)
+    multichannel = await _multichannel_context(route, address=client_address, accountable=client_address)
+    thread_id = (await _resolve_thread(route, multichannel, client_address)).thread_id
     turn_message_id = None
     lead = await turn_lead_record(store)
     if lead is not None and lead.route_name == route.route_name and lead.client_address == client_address:
         thread_id = lead.thread_id
         turn_message_id = lead.message_id
-    if route.our_identity is None:
-        raise RuntimeError(f"conversations: channel route {route.route_name!r} carries no our_identity")
     return _Placement(
         route=route,
-        our_identity=route.our_identity,
+        our_identity=_route_identity(route),
         client_address=client_address,
         thread_id=thread_id,
         turn_message_id=turn_message_id,
+        multichannel=multichannel is not None,
     )
 
 
-def _answer_fields(parts: list[AnswerPart]) -> tuple[str, list[AnswerPart] | None]:
+def _answer_fields(parts: list[AnswerPart], *, multichannel: bool) -> tuple[str, list[AnswerPart] | None]:
     from tai42_skeleton.conversations.turn.record import _answer_fields as answer_fields
 
-    return answer_fields(parts)
+    return answer_fields(parts, multichannel=multichannel)
 
 
 def _parts_media(parts: list[AnswerPart]) -> list[MediaItem]:
@@ -159,7 +171,7 @@ def _begin_record(
     ask: AskSend | None,
     session_id: str | None,
 ) -> ConversationRecord:
-    answer, answer_parts = _answer_fields(parts)
+    answer, answer_parts = _answer_fields(parts, multichannel=placement.multichannel)
     now = time.time()
     return ConversationRecord(
         message_id=message_id,
@@ -171,6 +183,7 @@ def _begin_record(
         origin="send",
         sent_by=sent_by,
         turn_message_id=placement.turn_message_id,
+        multichannel=placement.multichannel,
         inbound_text="",
         answer_status="answered",
         answer=answer,
@@ -309,6 +322,34 @@ def _check_ask(ask: AskSend | None, attempts: SendAttempts | None) -> None:
         raise ValueError("an ask send is recorded with its attempts, and only an ask send carries them")
 
 
+async def route_sender(route: ConversationRoute, channel: str) -> str:
+    """The identity a send of ``channel`` on ``route`` goes as, the route's connection read for its owner.
+
+    A route naming no connection has none to read. A connection the owner cannot use raises a
+    non-retryable :class:`ChannelDeliveryError` with the refusal's own text; so does a route moved to
+    another door, which has no identity on ``channel``.
+    """
+    if route.door != channel_door(channel):
+        raise ChannelDeliveryError(
+            f"route {route.route_name} answers on {route.door} now, not on {channel_door(channel)}", retryable=False
+        )
+    if isinstance(route, ChannelConversationRoute) and route.connection_id is not None:
+        try:
+            await read_route_connection(route.connection_id, route.owner)
+        except RouteConnectionRefusedError as refusal:
+            raise ChannelDeliveryError(refusal.text, retryable=False) from refusal
+    return _route_identity(route)
+
+
+async def _require_sender(route: ConversationRoute, channel: str, our_identity: str) -> None:
+    """Refuse a send of ``channel`` begun as ``our_identity`` where ``route`` sends as another or not at all."""
+    sender = await route_sender(route, channel)
+    if canonical_address(our_identity) != sender:
+        raise ChannelDeliveryError(
+            f"route {route.route_name} answers for {sender} now; the send was begun as {our_identity}", retryable=False
+        )
+
+
 async def recorded_send(
     *,
     channel: str,
@@ -322,6 +363,7 @@ async def recorded_send(
     attempts: SendAttempts | None = None,
     session_id: str | None = None,
     claim: SendClaim | None = None,
+    route_name: str | None = None,
 ) -> SendOutcome | None:
     """Record ``send`` as a send record, record first, and return what it returned.
 
@@ -344,6 +386,10 @@ async def recorded_send(
     none, the recorder opens it from ``parts``. It is settled once the record is written, before anything is sent, and
     released where the send ends first; a media the send may not name refuses it with nothing written or sent.
 
+    ``route_name`` names the route the send is made on: the record is that route's, and before anything is
+    sent the route's connection is read (:func:`route_sender`) and ``address`` must be of the route's identity.
+    With none, the route the address's identity finds serves the record alone and no connection is read.
+
     A send with no route, or with no conversations store, goes out unrecorded and unbounded.
     With a store, a send on a channel that confirms delivery by receipt first holds for the
     participant's previous outbound message (:func:`~tai42_skeleton.conversations.outbound_order.ordered_send`),
@@ -353,7 +399,7 @@ async def recorded_send(
     """
     _check_ask(ask, attempts)
     if claim is None:
-        claim = await open_send_claim(_parts_media(parts), channel=channel, resolve_address=lambda: address)
+        claim = await open_send_claim(_parts_media(parts), channel=channel, resolve_address=resolved_address(address))
     try:
         if conversations_settings().in_memory:
             logger.debug("conversations: no conversations store; %s send on %r goes out unrecorded", sent_by, channel)
@@ -378,6 +424,7 @@ async def recorded_send(
                 attempts=attempts,
                 session_id=session_id,
                 claim=claim,
+                route_name=route_name,
             ),
         )
     finally:
@@ -397,9 +444,13 @@ async def _record_and_send(
     attempts: SendAttempts | None,
     session_id: str | None,
     claim: SendClaim,
+    route_name: str | None,
 ) -> SendOutcome | None:
     """Write the send record, run ``send`` under it and complete the record; with no route, send unrecorded."""
-    route = claim.route or await send_route(channel, address.our_identity)
+    if route_name is not None:
+        route = await cache.get_conversations_manager().get_route(route_name)
+    else:
+        route = claim.route or await send_route(channel, address.our_identity)
     if route is None:
         logger.debug(
             "conversations: no channel route for %r identity %r; %s send goes out unrecorded",
@@ -421,6 +472,13 @@ async def _record_and_send(
     settle_deadline = begun.created_at + bound + store.settings.delivery_claim_lease_seconds
     await store.begin_send_record(begun, route=route, settle_deadline=settle_deadline)
     await claim.settle()
+    if route_name is not None:
+        try:
+            await _require_sender(route, channel, address.our_identity)
+        except BaseException as exc:
+            ended = None if ask is None or attempts is None else attempts.ask(ask)
+            await _end(store, begun, status=DeliveryStatus.FAILED, error=named_error_text(exc), ask=ended)
+            raise
     if ask is not None and attempts is not None:
         return await _run_ask(store, begun, route, send, ask, attempts)
     return await _run_single(store, begun, route, send, bound)
@@ -546,9 +604,10 @@ async def send_recorded(
 ) -> SendOutcome:
     """Record a send a channel plugin makes itself as a ``channel`` send record, and return its outcome.
 
-    ``our_identity`` and ``client_address`` are the plugin's pre-send address; the send is
-    bounded by ``delivery_send_timeout_seconds``.
+    ``our_identity`` and ``client_address`` are the plugin's pre-send address; the send is made on the
+    route ``our_identity`` finds, where one stands, and bounded by ``delivery_send_timeout_seconds``.
     """
+    route = None if conversations_settings().in_memory else await send_route(channel, our_identity)
     outcome = await recorded_send(
         channel=channel,
         channel_obj=resolve_channel(channel),
@@ -557,10 +616,18 @@ async def send_recorded(
         sent_by="channel",
         send=send,
         bound=conversations_settings().delivery_send_timeout_seconds,
+        route_name=None if route is None else route.route_name,
     )
     if outcome is None:
         raise RuntimeError(f"channel {channel!r} send returned no outcome")
     return outcome
 
 
-__all__ = ["SendAttempts", "notification_media", "notification_part", "recorded_send", "send_recorded"]
+__all__ = [
+    "SendAttempts",
+    "notification_media",
+    "notification_part",
+    "recorded_send",
+    "route_sender",
+    "send_recorded",
+]

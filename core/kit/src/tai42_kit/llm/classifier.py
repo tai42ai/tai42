@@ -24,9 +24,10 @@ so a caller never receives an answer it did not declare.
 """
 
 import asyncio
+import inspect
 from typing import Annotated, Any, Literal, cast
 
-from langchain_core.decisions import ClassifierRequest, ClassifierResponse, Question, State
+from langchain_core.decisions import BaseDecisionModel, ClassifierRequest, ClassifierResponse, Question, State
 from langchain_core.runnables import Runnable, RunnableConfig, RunnableLambda
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 from tai42_contract.app import tai42_app
@@ -305,15 +306,15 @@ def _monitored_classifier(
 
 
 def _build_classifier(provider: str, **kwargs) -> Runnable[ClassifyRequest, ClassifyResponse]:
-    return classifier_build(provider).build(provider, kwargs)
+    return _decision_pipeline(classifier_build(provider).build(provider, kwargs))
 
 
-def classifier_build(provider: str) -> ProviderBuild[Runnable[ClassifyRequest, ClassifyResponse]]:
-    """How ``provider``'s classifier is built; an unknown provider raises ``ValueError``."""
+def classifier_build(provider: str) -> ProviderBuild[BaseDecisionModel]:
+    """How ``provider``'s decision model is built; an unknown provider raises ``ValueError``."""
     return provider_build(_CLASSIFIER_BUILDS, provider, "classifier")
 
 
-def _decision_pipeline(decision_model: Any) -> Runnable[ClassifyRequest, ClassifyResponse]:
+def _decision_pipeline(decision_model: BaseDecisionModel) -> Runnable[ClassifyRequest, ClassifyResponse]:
     """The kit's contract over ``decision_model``, a LangChain decision model of any provider."""
     questions_adapter: TypeAdapter[dict[str, Question]] = TypeAdapter(dict[str, Question])
 
@@ -341,8 +342,8 @@ def _decision_pipeline(decision_model: Any) -> Runnable[ClassifyRequest, Classif
     )
 
 
-def _build_decision_classifier(cls: type[Any], kwargs: dict[str, Any]) -> Runnable[ClassifyRequest, ClassifyResponse]:
-    return _decision_pipeline(cls(**kwargs))
+def _build_decision_model(cls: type[Any], kwargs: dict[str, Any]) -> BaseDecisionModel:
+    return cls(**kwargs)
 
 
 def _typesafe_class() -> type[Any]:
@@ -363,20 +364,32 @@ def _google_class() -> type[Any]:
     return GoogleGenAIClassifier
 
 
-_CLASSIFIER_BUILDS: dict[str, ProviderBuild[Runnable[ClassifyRequest, ClassifyResponse]]] = {
+def _openai_sdk_clients(model: Any) -> list[tuple[Any, Any]]:
+    """The clients of an ``OpenAIClassifier``, made here, each with the model's own headers.
+
+    A model whose key is an async function has no sync client: the library raises when asked for it.
+    """
+    clients = [model._async_client]
+    if not inspect.iscoroutinefunction(model.api_key):
+        clients.append(model._client)
+    return [(client, model.default_headers) for client in clients]
+
+
+_CLASSIFIER_BUILDS: dict[str, ProviderBuild[BaseDecisionModel]] = {
     "typesafe": ProviderBuild(
         _typesafe_class,
         lambda cls: Connection(declared(cls, "base_url", "client", "async_client"), declared(cls, "api_key")),
-        _build_decision_classifier,
+        _build_decision_model,
     ),
     "openai": ProviderBuild(
         _openai_class,
         lambda cls: Connection(declared(cls, "base_url", "http_client", "http_async_client"), declared(cls, "api_key")),
-        _build_decision_classifier,
+        _build_decision_model,
+        header_reading_clients=_openai_sdk_clients,
     ),
     "google": ProviderBuild(
         _google_class,
         lambda cls: Connection(declared(cls, "base_url", "client"), declared(cls, "api_key")),
-        _build_decision_classifier,
+        _build_decision_model,
     ),
 }

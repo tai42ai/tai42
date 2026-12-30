@@ -8,18 +8,20 @@ state), and a consumer lister per consumer ``kind``, unioned by the facet's
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 from tai42_contract.states.models import (
     ApplyResult,
-    ConsumerRow,
     StateRecord,
     StateSubject,
     StateTemplateDocument,
     WriteOrigin,
 )
+
+if TYPE_CHECKING:
+    from tai42_contract.tools import ReferenceHolder
 
 #: A data-dependent attach validator a consumer registers on the states facet. Its arguments, in
 #: order: the state name, the attachment's path (the list of object keys below the state's root
@@ -93,8 +95,11 @@ class AttachReconcileContext:
 #: before the write.
 AttachReconciler = Callable[["AttachReconcileContext"], Awaitable[None]]
 
-#: A consumer lister a plugin registers per consumer ``kind``: given a state name,
-#: returns every :class:`ConsumerRow` for that kind, whoever asks: a state's delete is refused
-#: over the rows, and the platform withholds from a caller the names of the records of a row's
-#: ``owned_kind`` it may not open. The facet's ``consumers`` unions every registered lister.
-ConsumerLister = Callable[[str], Awaitable[Sequence[ConsumerRow]]]
+#: A consumer lister a plugin registers per consumer ``kind``: given the set of state names asked,
+#: answers, keyed by asked name, one :class:`~tai42_contract.tools.ReferenceHolder` per place of
+#: that kind that holds the state, whoever asks. A name nothing holds is left out or
+#: maps to an empty list; a key that was not asked is the lister's bug and fails the read. It is
+#: asked once per read, for all of those names together, and has no side effect. A holder's
+#: ``summary`` is the whole line a person reads, and names the state it holds. A lister raising
+#: fails the read — it is never read as nothing held.
+ConsumerLister = Callable[[frozenset[str]], Awaitable[dict[str, list["ReferenceHolder"]]]]

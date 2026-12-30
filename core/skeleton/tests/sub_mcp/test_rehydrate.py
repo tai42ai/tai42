@@ -11,6 +11,7 @@ from typing import cast
 import pytest
 from tai42_contract.sub_mcp import RouteConfig
 
+from tai42_skeleton.app.boot_rules import SERVE_WORKERS_VAR
 from tai42_skeleton.app.instance import app, rehydrate_sub_mcp_apps
 from tai42_skeleton.app.sub_mcp_app import SubMcpAppRouter
 from tai42_skeleton.sub_mcp import store as store_mod
@@ -65,3 +66,12 @@ async def test_rehydrate_no_registrations_is_a_noop(monkeypatch, clean_router):
     monkeypatch.setattr(store_mod, "_IN_MEMORY_STORE", InMemorySubMcpStore())
     await rehydrate_sub_mcp_apps()
     assert clean_router.routes == {}
+
+
+async def test_a_stored_sse_mount_fails_the_start_of_a_server_with_several_workers(monkeypatch, clean_router):
+    fresh = InMemorySubMcpStore()
+    await fresh.save_route("news", RouteConfig(tools=["headlines"], transport="sse"))
+    monkeypatch.setattr(store_mod, "_IN_MEMORY_STORE", fresh)
+    monkeypatch.setenv(SERVE_WORKERS_VAR, "2")
+    with pytest.raises(ValueError, match="'news' is not supported on a server with 2 workers"):
+        await rehydrate_sub_mcp_apps()

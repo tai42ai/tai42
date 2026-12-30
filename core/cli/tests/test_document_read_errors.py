@@ -43,6 +43,7 @@ _FILE_DOORS: list[tuple[list[str], str, str]] = [
     (["mcp", "add", "--file"], "", "--file"),
     (["templates", "upload", "prompts/greeting.md", "--file"], "", "--file"),
     (["backup", "import", "--section", "access_control"], "", "FILE"),
+    (["variables", "set", "REPORT_TOKEN", "--value-file"], "", "--value-file"),
 ]
 
 _PATH = "<path>"
@@ -60,6 +61,7 @@ _STDIN_DOORS: list[tuple[list[str], str]] = [
     (["hooks", "register", "--params-file", "-"], "--params-file"),
     (["config", "env", "set", "--stdin"], "--stdin"),
     (["config", "profile", "set", "staging", "--stdin"], "--stdin"),
+    (["variables", "set", "REPORT_TOKEN", "-"], "-"),
 ]
 
 

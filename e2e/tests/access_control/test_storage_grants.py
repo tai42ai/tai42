@@ -15,6 +15,7 @@ from urllib.parse import quote
 
 import pytest
 
+from tai42_e2e.keys import signed_in_member
 from tai42_e2e.stack import TaiStack
 
 from ._rbac_support import create_role, create_user_with_role
@@ -52,9 +53,10 @@ async def test_a_storage_or_templates_grant_reaches_its_doors(
     accounts_stack: TaiStack, uniq: Callable[[str], str], tag: str, level: str
 ) -> None:
     admin = accounts_stack.api(port=accounts_stack.port_a)
+    _, maker = await signed_in_member(accounts_stack, admin, uniq)
     resource_id = f"{uniq('grants')}/note.txt"
-    await admin.post("/api/storage/resources", json={"id": resource_id, "content_text": "Hello {{ name }}"})
-    await admin.post(f"/api/storage/resources/{quote(resource_id)}/share", json={"with": "*"})
+    await maker.post("/api/storage/resources", json={"id": resource_id, "content_text": "Hello {{ name }}"})
+    await maker.post(f"/api/storage/resources/{quote(resource_id)}/share", json={"with": "*"})
     try:
         role = uniq(f"{tag}-{level}")
         await create_role(admin, name=role, base_tier="editor", grants={tag: level})
@@ -66,7 +68,7 @@ async def test_a_storage_or_templates_grant_reaches_its_doors(
             reached.append(response.status_code)
         assert reached == _REACH[(tag, level)]
     finally:
-        await admin.delete(f"/api/storage/resources/{resource_id}")
+        await maker.delete(f"/api/storage/resources/{resource_id}")
 
 
 async def test_a_private_stored_file_is_out_of_another_principal_s_reach_at_both_entry_doors(

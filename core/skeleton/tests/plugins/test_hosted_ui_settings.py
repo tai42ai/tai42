@@ -134,6 +134,8 @@ def test_a_path_refuses_a_character_its_composed_address_cannot_keep(
     [
         # An invite link appends its own ``?<key>=<token>`` to the login path.
         ("LOGIN_PATH", "/login?x=1"),
+        # A connector's page appends ``/<connector id>`` and its own query to the connectors path.
+        ("CONNECTORS_PATH", "/connectors?tab=mine"),
         # A session's page appends ``/<session id>`` to the sessions path.
         ("SESSIONS_PATH", "/sessions?tab=asks"),
     ],
@@ -144,12 +146,9 @@ def test_a_path_a_link_extends_carries_no_query(monkeypatch: pytest.MonkeyPatch,
         HostedUiSettings()
 
 
-def test_the_connectors_and_callback_paths_may_carry_a_query(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HOSTED_UI_CONNECTORS_PATH", "/connectors?tab=mine")
+def test_the_callback_path_may_carry_a_query(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOSTED_UI_OAUTH_CALLBACK_PATH", "/oauth-bridge.html?v=2")
-    settings = HostedUiSettings()
-    assert settings.connectors_path == "/connectors?tab=mine"
-    assert settings.oauth_callback_path == "/oauth-bridge.html?v=2"
+    assert HostedUiSettings().oauth_callback_path == "/oauth-bridge.html?v=2"
 
 
 def test_a_malformed_value_refuses_boot_naming_the_setting(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -16,7 +16,7 @@ from starlette.formparsers import MultiPartException
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.interactions import MediaSourceReadError, MediaStoreUnavailableError
-from tai42_kit.interactions import media_ingest_cap_settings
+from tai42_kit.interactions import media_ingest_settings
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
@@ -39,7 +39,7 @@ _MULTIPART_FRAMING_BYTES = 16 * 1024
 #: The door's body bound declared to the body-limit middleware: the largest media read bound and its framing, read at
 #: the router's import, which every epoch build repeats after its settings reset. The ingest bounds the file by the
 #: read bound of the kind it sniffs.
-_MEDIA_READ_BOUND = media_ingest_cap_settings().max_cap
+_MEDIA_READ_BOUND = media_ingest_settings().max_cap
 _UPLOAD_MAX_BODY_BYTES = _MEDIA_READ_BOUND + _MULTIPART_FRAMING_BYTES
 
 

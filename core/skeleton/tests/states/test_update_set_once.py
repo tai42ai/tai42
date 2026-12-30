@@ -6,12 +6,13 @@ over the real store on the in-memory Postgres.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_contract.interactions import DeferredBinding, DeliveryAddress
+from tai42_contract.interactions import DeferredBinding, DeliveryAddress, current_deferred_binding
 from tai42_contract.states import (
     AttachBody,
     StateBinding,
@@ -22,6 +23,7 @@ from tai42_contract.states import (
     StateUpdate,
     SubjectCandidates,
 )
+from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions.delivery_ladder import deliver_run_outcome
@@ -29,8 +31,11 @@ from tai42_skeleton.sessions.input_binding import BoundInput, InputBinding
 from tai42_skeleton.sessions.input_shaping import ShapedInput
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.tools import state_binding
-from tai42_skeleton.tools.state_binding import apply_binding_updates
+from tai42_skeleton.tools.door_run import door_run
+from tai42_skeleton.tools.state_binding import apply_binding_updates, run_attaches
 
+from .._fakes.settled_attaches import settled
+from .._fakes.template_renderer import FakeTemplateRenderer
 from ._update_sets import (
     CLOSE_PROGRAM,
     RECORD_SCHEMA,
@@ -98,11 +103,11 @@ async def _record(svc: StatesService) -> dict[str, Any] | None:
 
 
 async def _apply(svc: StatesService, binding: StateBinding, *, scope: str | None = "run-1") -> None:
-    await apply_binding_updates(binding_app(svc), binding, {}, "done", "door-1", idempotency_scope=scope)
+    await apply_binding_updates(binding_app(svc), settled(binding), {}, "done", "door-1", idempotency_scope=scope)
 
 
 def _in_force(binding: StateBinding) -> DeferredBinding:
-    return DeferredBinding(binding=binding, run_input={}, door_id="door-1", run_delivery_id="rd-1")
+    return DeferredBinding(attaches=settled(binding), run_input={}, door_id="door-1", run_delivery_id="rd-1")
 
 
 class _AddressDownOnce:
@@ -119,7 +124,7 @@ class _AddressDownOnce:
         self.told.append(arguments["result"])
 
 
-async def _deliver(binding: StateBinding) -> None:
+async def _deliver(deferred: DeferredBinding) -> None:
     await deliver_run_outcome(
         InteractionStore("t"),
         interaction_id="iid-1",
@@ -127,31 +132,54 @@ async def _deliver(binding: StateBinding) -> None:
         delivery=DeliveryAddress(tool="deliver_tool", context=None),
         run_delivery_id="rd-1",
         candidates=None,
-        deferred_binding=_in_force(binding),
+        deferred_binding=deferred,
+        follow_up=None,
     )
 
 
-async def _deliver_past_a_failed_fire(binding: StateBinding, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
-    """What the address is told once its first fire failed and the end was delivered again."""
+async def _deliver_past_a_failed_fire(
+    deferred: DeferredBinding, monkeypatch: pytest.MonkeyPatch, *, meanwhile: Callable[[], None] = lambda: None
+) -> list[Any]:
+    """What the address is told once its first fire failed and, after ``meanwhile``, the end was delivered again."""
     address = _AddressDownOnce()
     monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=address, storage=tai42_app.storage))
     with pytest.raises(ConnectionError, match="address down"):
-        await _deliver(binding)
-    await _deliver(binding)
+        await _deliver(deferred)
+    meanwhile()
+    await _deliver(deferred)
     return address.told
 
 
 async def test_a_bare_end_is_delivered_after_a_failed_fire_its_updates_evaluated_once(
     notes: StatesService, states_pg: FakeStatesPg, evaluations: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert await _deliver_past_a_failed_fire(closing("notes"), monkeypatch) == ["done"]
+    assert await _deliver_past_a_failed_fire(_in_force(closing("notes")), monkeypatch) == ["done"]
     assert (await _record(notes), len(states_pg.writes), len(evaluations)) == ({"closed": True}, 1, 1)
 
 
 async def test_a_template_s_program_is_evaluated_once_across_a_redelivery(
     notes: StatesService, states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert await _deliver_past_a_failed_fire(_CLOSING_TEMPLATE, monkeypatch) == ["done"]
+    assert await _deliver_past_a_failed_fire(_in_force(_CLOSING_TEMPLATE), monkeypatch) == ["done"]
+    assert (await _record(notes), len(states_pg.writes)) == ({"closed": True}, 1)
+
+
+async def test_an_end_is_delivered_again_though_the_texts_its_binding_was_settled_by_are_gone(
+    notes: StatesService, states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    texts = {"when": ".open", "whose": _SUBJECT.model_dump_json()}
+    app: Any = SimpleNamespace(states=notes, storage=SimpleNamespace(resource_manager=FakeTemplateRenderer(texts)))
+    monkeypatch.setattr("tai42_skeleton.app.instance.build_app", lambda: app)
+    (attach,) = closing("notes").states
+    by_id = {"scope_expr": TemplatedText(id="when"), "subject_expr": TemplatedText(id="whose")}
+    settling = run_attaches(StateBinding(states=[attach.model_copy(update=by_id)]), owner="alice")
+    async with door_run(app, settling, {"open": True}, "door-1", run_delivery_id="rd-1") as run:
+        deferred = current_deferred_binding()
+        run.observe_park()
+    assert deferred is not None
+
+    assert await _deliver_past_a_failed_fire(deferred, monkeypatch, meanwhile=texts.clear) == ["done"]
+
     assert (await _record(notes), len(states_pg.writes)) == ({"closed": True}, 1)
 
 
@@ -161,7 +189,7 @@ async def test_an_input_s_updates_applied_again_under_it_are_evaluated_once(
     context = StateContext(
         door="hook", candidates=SubjectCandidates(target_kind="agent", target_name="helper"), thread=None
     )
-    bound = BoundInput(InputBinding(state_binding=closing("notes"), state_context=context), ShapedInput(text="hi"))
+    bound = BoundInput(InputBinding(attaches=settled(closing("notes")), state_context=context), ShapedInput(text="hi"))
 
     for _ in range(2):
         await bound.apply_updates(binding_app(notes), "done", input_id="in-1", answers_reply=True)

@@ -26,6 +26,11 @@ def callback_uri(base: str) -> str:
     return f"{base}{hosted_ui_settings().oauth_callback_path}"
 
 
+def callback_uris() -> list[str]:
+    """The OAuth callback address on each origin of the redirect allow-list, in the operator's order."""
+    return [callback_uri(origin) for origin in connector_engine_config().redirect_uri_allowlist_origins]
+
+
 def _resolve_origin(request: Request) -> str:
     """This deployment's own origin, read at call time.
 

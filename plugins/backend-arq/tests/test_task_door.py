@@ -115,10 +115,10 @@ async def test_a_callback_rides_as_the_jobs_callback_kwargs(arq: _RecordingArq) 
     assert kwargs["text"] == "hi"
 
 
-async def test_an_enqueue_arq_refuses_raises(bind_pool: Any) -> None:
+async def test_an_enqueue_arq_did_not_confirm_raises(bind_pool: Any) -> None:
     bind_pool(_RecordingArq(refuse=True))
 
-    with pytest.raises(RuntimeError, match="arq refused to enqueue the job on queue 'arq:queue'"):
+    with pytest.raises(RuntimeError, match="arq did not confirm that the job on queue 'arq:queue' was queued"):
         await ArqTaskDoor().submit((), {}, {}, None)
 
 

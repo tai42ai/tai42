@@ -1,4 +1,4 @@
-"""The callback door's channel-typed answer body: the medium ids a channel sends beside the answer."""
+"""The callback door's typed answer body: the medium ids sent beside the answer."""
 
 from __future__ import annotations
 

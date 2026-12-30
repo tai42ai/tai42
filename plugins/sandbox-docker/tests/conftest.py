@@ -937,10 +937,13 @@ class _Images:
         self._docker = docker
 
     async def inspect(self, name: str) -> dict[str, Any]:
-        image = self._docker.store_images.get(name)
+        """The image ``name`` names, by one of its tags or by its id."""
+        images = self._docker.store_images
+        image = images.get(name) or next((held for held in images.values() if held.id == name), None)
         if image is None:
             raise _not_found("image", name)
-        return {"Id": image.id, "RepoTags": [name], "Config": {"User": image.user, "Labels": image.labels}}
+        user = {} if image.user is None else {"User": image.user}
+        return {"Id": image.id, "RepoTags": [name], "Config": {**user, "Labels": image.labels}}
 
     async def pull(self, *, from_image: str, **_: Any) -> list[dict[str, Any]]:
         self._docker.pulled.append(from_image)
@@ -984,9 +987,13 @@ class _Networks:
 
 
 class FakeImage:
-    """An image the engine holds under one name: its id, its user and its labels."""
+    """An image the engine holds under one name: its id, its user and its labels.
 
-    def __init__(self, image_id: str, *, user: str = "", labels: dict[str, str] | None = None) -> None:
+    An image that names no user has the user ``""`` on an engine that reports the field empty, ``None`` on one
+    that leaves it out.
+    """
+
+    def __init__(self, image_id: str, *, user: str | None = "", labels: dict[str, str] | None = None) -> None:
         self.id = image_id
         self.user = user
         self.labels = labels or {}
@@ -1146,7 +1153,7 @@ class FakeDocker:
                 self.store_volumes[source] = volume
         return volume
 
-    def seed_image(self, image: str, *, user: str = "") -> None:
+    def seed_image(self, image: str, *, user: str | None = "") -> None:
         self.store_images[image] = FakeImage(f"sha256:{image}", user=user)
 
 

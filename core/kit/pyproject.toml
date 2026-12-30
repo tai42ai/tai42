@@ -43,9 +43,8 @@ dependencies = [
     # The YAML helpers import it directly (comment-preserving manifest round-trip:
     # load/merge/dump keeping comments, ordering, and !ENV tags).
     "ruamel.yaml>=0.18",
-    # The YAML helpers import it directly (the manifest's run-time read, its !ENV tags resolved).
-    "pyaml-env>=1.2",
-    # The plugin loader imports it directly (the strict plugin-spec SafeLoader).
+    # The YAML helpers import it directly (the manifest's run-time read, its !ENV markers
+    # resolved), and so does the plugin loader (the strict plugin-spec SafeLoader).
     "PyYAML>=6",
     # The JSON Schema helpers import it directly (the draft-2020-12
     # validate_against_json_schema path; validators take ``registry=``), and their schema
@@ -75,6 +74,8 @@ dependencies = [
     "cachetools>=7.2.8",
     # The template's stored-name scan imports it directly (the names an inline body loads).
     "jinja2>=3.1",
+    # The media ingest settings import it directly (the types a file's content can be identified as).
+    "filetype>=1.2,<2",
 ]
 
 [project.urls]

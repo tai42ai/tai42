@@ -8,6 +8,7 @@ agents are all typed VIEWS on top. Identity is ``(kind, name)`` throughout.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -16,6 +17,8 @@ from pydantic import BaseModel, ConfigDict, Field
 class DocumentRecord(BaseModel):
     """A versioned document's live record: its identity plus the active pointer.
 
+    ``id`` is the record's own identity: a rename keeps it, and a document made again under the
+    same name has another.
     ``active_version`` names the version currently served for ``(kind, name)``;
     rollback re-points it without copying data. ``is_active`` is the soft-delete
     flag — a soft-deleted document keeps its version history (audit) but drops out
@@ -24,12 +27,25 @@ class DocumentRecord(BaseModel):
     shared by every version; ``None`` for a kind whose documents have no owner.
     """
 
+    id: int
     kind: str
     name: str
     active_version: int
     is_active: bool = True
     created_at: str
     ownership: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ActiveVersion[BodyT]:
+    """A document's active version as one read found it: which record, which version, and its body.
+
+    ``record_id`` is the document's :attr:`DocumentRecord.id`.
+    """
+
+    record_id: int
+    version: int
+    body: BodyT
 
 
 class DocumentVersion(BaseModel):

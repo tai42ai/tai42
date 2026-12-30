@@ -58,38 +58,69 @@ channel_modules: ["tai42_channel_twilio.register"]
 ```
 
 At app load the runtime imports `register.py`, which fires the registrations as
-its import side-effect: the `"twilio"` channel on `tai42_app.channels`, and —
-via the `inbound` import — the unauthenticated webhook route on
-`tai42_app.http`. A bare `import tai42_channel_twilio` registers **nothing** —
-the package is library-safe; only the register module carries the side-effect.
+its import side-effect: the `"twilio"` channel on `tai42_app.channels`, the steps and
+the probe of its connector, and — via the `inbound` import — the two unauthenticated
+webhook routes on `tai42_app.http`. A bare `import tai42_channel_twilio` registers
+**nothing** — the package is library-safe; only the register module carries the
+side-effect.
 
 ## Configuration
 
-Settings are read from the `CHANNEL_TWILIO_` environment group (see
-`TwilioSettings` / `TwilioRedisSettings`):
+A Twilio number is a **connection** of the `twilio` connector: its account SID, auth
+token and number are the connection's, so one deployment serves as many numbers as its
+people connect. The settings describe the deployment, never a number. They are read from
+the `CHANNEL_TWILIO_` environment group (see `TwilioSettings` / `TwilioRedisSettings`):
 
 | Env var | Required | Meaning |
 |---|---|---|
-| `CHANNEL_TWILIO_ACCOUNT_SID` | yes | Twilio Account SID (Basic-auth username, URL path segment) |
-| `CHANNEL_TWILIO_AUTH_TOKEN` | yes | Auth token (`SecretStr`) — Basic-auth password AND webhook signature HMAC key |
-| `CHANNEL_TWILIO_FROM` | yes | The deployment's Twilio number (E.164, or `whatsapp:+...`) |
+| `CHANNEL_TWILIO_DEFAULT_CONNECTION` | for sends on no conversation route | Id of the connection such a send goes out from, as `tai connections list` prints it |
 | `CHANNEL_TWILIO_DEFAULT_RECIPIENT` | for recipient-less asks | Destination number used when the caller requests no recipient (E.164, or `whatsapp:+...`) |
 | `CHANNEL_TWILIO_ALLOWED_RECIPIENTS` | for caller-requested recipients | Whitelist a caller-requested recipient must be on — comma-separated or a JSON list; an unlisted request is refused loudly |
 | `CHANNEL_TWILIO_REDIS_URL` | yes | Correlation and reply-window store (plugin-owned Redis) |
 | `CHANNEL_TWILIO_REDIS_MAX_CONNECTIONS` … | no | The rest of the kit `RedisConnectionSettings` fields, same names under this prefix |
-| `CHANNEL_TWILIO_HTTP_TIMEOUT_SECONDS` | no (30.0) | Outbound send + answer-forward timeout, seconds |
+| `CHANNEL_TWILIO_API_BASE_URL` | no (`https://api.twilio.com/2010-04-01`) | Origin of the Twilio REST API; change it only to point at a test stand-in |
+| `CHANNEL_TWILIO_HTTP_TIMEOUT_SECONDS` | no (30.0) | Longest one call to Twilio may take, seconds |
 | `CHANNEL_TWILIO_DEDUPE_TTL` | no (172800) | Seen-MessageSid replay-guard window, seconds |
+
+Every send also needs the deployment's public address, `TAI_PUBLIC_BASE_URL`: the
+message names its delivery-status address under it. Without it a send is refused before
+anything goes out.
 
 Recipient policy is operator-owned: a caller may request a recipient per ask,
 but it is sent to only if it is on `CHANNEL_TWILIO_ALLOWED_RECIPIENTS` (fail
 closed — an unlisted recipient raises, nothing is sent); with no requested
 recipient the ask goes to `CHANNEL_TWILIO_DEFAULT_RECIPIENT`, which is trusted
-without an allowlist check. Secrets live only in the environment.
+without an allowlist check.
 
-Two steps happen **out-of-band** (the plugin never mutates Twilio account
-configuration at startup):
+## Connect a number
 
-1. Point the Twilio number's *"A message comes in"* webhook at
+Connect **twilio** on the Connectors screen, or from the CLI:
+
+```bash
+tai connections connect twilio --way paste \
+  --field account_sid=AC... --field-file auth_token=token.txt \
+  --field from_number=+15550001111
+```
+
+`from_number` is the number people text; a WhatsApp sender is written
+`whatsapp:+15550001111`. Spaces, hyphens, dots and parentheses in it are dropped; a
+number without its `+` and country code is refused, a short code is taken as it is. A
+number connects once per deployment. Twilio is not asked at the connect: a wrong SID or
+token shows at the first send or at the next probe (§ A refused credential).
+
+A conversation route answers from the number of the connection it names, and a number
+answers through one route:
+
+```bash
+tai conversations create chat-line \
+  --door channel:twilio --connection <connection id> \
+  --target-name chat --runs-as chat-bot
+```
+
+Two steps happen **out-of-band** (the plugin never changes a Twilio account's
+configuration):
+
+1. Point each number's *"A message comes in"* webhook at
    `{public base URL}/api/channels/twilio/inbound`, HTTP POST (Twilio console
    or REST API). Configure the inbound webhook URL with `#rp=5xx` (and `#rc=` of
    at least 1) so a message refused while the server reloads is delivered again.
@@ -101,14 +132,33 @@ configuration at startup):
    validated against the public URL reconstructed from those headers, so it
    always tracks what Twilio actually called.
 
+The **delivery-status address** needs no step: every message names its own as its
+`StatusCallback`, `{public base URL}/api/channels/twilio/status/<number>` with the number
+URL-encoded, so a late failure is recorded on every number, SMS and WhatsApp alike.
+
+### A refused credential
+
+When Twilio refuses a connection's credential (its error `20003`: a wrong or rotated
+token, a suspended or closed account), the connection goes to the `error` state with
+Twilio's text and its owner gets a notice. It is found at a send, or by the probe: every
+`CHANNELS_PROBE_INTERVAL_SECONDS` (default `300`) the deployment reads each connected
+number's account at Twilio. A rate limit, an outage or a refused recipient says nothing
+of the credential and changes nothing. **Reconnect** with the current token is the way
+back.
+
+A disconnect revokes nothing at Twilio: the auth token is the whole account's and stays
+live until its holder rotates it there. The number's inbound webhook also stays set at
+Twilio until it is removed there.
+
 ## How a human answers
 
 A `text` or `select` question arrives as a normal SMS (a select ask lists its
 options numbered). The human **just replies** — no code to quote, no prefix.
-Correlation is fully out-of-band: any text reply from the configured number resolves
-the pair's pending question, so one question can be pending per number pair at
-a time; a second concurrent one is rejected loudly. A reply that carries media is
-never an answer: it bridges as one turn per media item and the question stays pending.
+Correlation is fully out-of-band: the next text from that person to the number that
+asked is the answer of the pair's pending question, so one question can be pending per
+number pair at a time; a second concurrent one is rejected loudly. A reply that carries
+media is never an answer: it bridges as one turn per media item and the question stays
+pending.
 
 A `confirm` or `external` question arrives as a tappable link and is answered
 in the browser via the callback door — no SMS reply is expected or matched, and
@@ -128,9 +178,9 @@ Both `deliver` (questions) and `notify` (fire-and-forget) support **display
 media**, degraded honestly per kind to this text-first medium — so this channel
 advertises `supports_media_notifications`:
 
-| Media kind | SMS/MMS rendering |
+| Media kind | Rendering |
 |---|---|
-| `image` / `video` / `audio` | A repeated Twilio `MediaUrl` attachment (a public `https` url Twilio fetches; the carrier applies its own per-type fallback). An inline `data:` image is refused with `ChannelInputError` — Twilio fetches a url, not inline bytes. The item's caption is alt-text a `MediaUrl` cannot carry, so it is dropped rather than leaked into the body. |
+| `image` / `video` / `audio` | A Twilio `MediaUrl` attachment (a public `https` url Twilio fetches). To an SMS number every item rides the first message, beside its words, and the carrier applies its own per-type fallback. To a `whatsapp:` number each item is a message of its own with no words, since WhatsApp carries one media object per message and drops the words sent beside a video or an audio; the items go first, in order, then the words. An inline `data:` image is refused with `ChannelInputError` — Twilio fetches a url, not inline bytes. The item's caption is alt-text a `MediaUrl` cannot carry, so it is dropped rather than leaked into the body. |
 | `document` | A `filename: url` body line (its suggested download name — which a `MediaUrl` cannot carry — followed by the link; `caption` then bare `url` are the fallbacks). MMS document rendering is carrier-unreliable, so a named tappable link is the honest degradation. |
 | `link` | A `caption: url` body line, or the bare `url` when no caption rides (SMS has no rich link cards; the human taps through). |
 
@@ -138,6 +188,12 @@ A **content-only** notify (blank message) sends its media alone: an image/video/
 send goes out as a **body-less MMS** (the `Body` field is omitted, only the `MediaUrl`
 rides — Twilio accepts that when media is present); a document/link-only send renders that
 labelled line **as** the body.
+
+**Long text.** Twilio takes at most 1600 characters in one message. A longer notice or
+question goes out in several, in order, broken at a line end or a space; the media of an
+SMS rides the first. Between two messages of one send the channel waits for the first one's
+delivery receipt, at most `CONVERSATIONS_DELIVERY_RECEIPT_WAIT_SECONDS`; a failed one stops the
+rest and fails the send.
 
 ### What does NOT reach this channel (honest reachability)
 
@@ -172,8 +228,8 @@ number are the dedicated `channel-whatsapp` plugin's job).
 
 A `select` **ask** (the `deliver` path, whose `options` are a plain `list[str]`, not the
 notify vocabulary) still renders its options as numbered body lines, and the human answers
-by **typing** one option — the inbound webhook forwards the typed reply verbatim to the
-callback door, which validates it against the option set. That typed-reply mapping is a
+by **typing** one option — the typed reply is taken verbatim as the question's answer and
+checked against the option set. That typed-reply mapping is a
 real answer path and the medium's honest ceiling for choice input; there is no button-tap
 or reply-by-number machinery. Because an inbound SMS matches purely by its **text**, an
 author-set option **id** can never round-trip over this channel — it is dropped, never
@@ -181,11 +237,11 @@ echoed back on the reply.
 
 ## Security
 
-- Inbound requests authenticate via `X-Twilio-Signature`:
-  `base64(HMAC-SHA1(auth_token, public_url + sorted form pairs))`, validated
-  **fail-closed** with a constant-time compare before one byte of the body is
-  trusted. A missing/empty auth token is an operator error that raises loudly —
-  never a soft 401 that reads like a bad signature.
+- Each number's requests authenticate with its own connection's auth token, via
+  `X-Twilio-Signature`: `base64(HMAC-SHA1(auth_token, public_url + sorted form pairs))`,
+  validated **fail-closed** with a constant-time compare. Before it only the number is
+  used, to find the connection: a message's `To`, or the path of a delivery status. A bad
+  signature, and a number with no served connection, are answered `401`.
 - Twilio's signature scheme carries no timestamp, so a captured request
   validates forever; the `MessageSid` dedupe window (48h default) plus HTTPS
   are the replay guards.
@@ -219,17 +275,18 @@ uv run --no-sync pyright
 ```
 
 The live integration suite (`pytest -m integration`) sends real messages via the
-Twilio API with the `CHANNEL_TWILIO_*` credentials of the environment; without
-one it needs, a test fails naming the variable.
+Twilio API. It reads its account from environment variables of its own, which the plugin
+itself does not read: `CHANNEL_TWILIO_ACCOUNT_SID`, `CHANNEL_TWILIO_AUTH_TOKEN` and
+`CHANNEL_TWILIO_FROM` (the sending number), and sends to
+`CHANNEL_TWILIO_DEFAULT_RECIPIENT`; without one of them a test fails naming it.
 
 ## License
 
 Apache-2.0. See `LICENSE` and `NOTICE`.
 
-## Correlation surface (2.0)
+## Correlation surface
 
-Since 2.0 inbound answers resolve through the platform's shared inbound-answer
-ladder: the plugin exposes its correlation store over the contract's
-`CorrelationStore` port (reserve / peek / release) plus a transport ack, and the
-skeleton owns the forward / retry-in-place / bridge ladder. The plugin-local
-`pop`/`restore` correlation helpers from 1.x are gone.
+Inbound answers resolve through the platform's shared inbound-answer ladder: the plugin
+exposes its correlation store over the contract's `CorrelationStore` port (reserve /
+peek / release) plus a transport ack, and the platform decides whether a message answers
+the pending question, asks for another answer, or enters the conversation.

@@ -10,6 +10,8 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence, Set
 from typing import TYPE_CHECKING, Any, cast
 
+from tai42_kit.utils.error_text import named_error_text
+
 from tai42_skeleton.app.bus import (
     FleetResult,
     LocalApplyResult,
@@ -39,7 +41,6 @@ from tai42_skeleton.config.service.deferred_roll import (
 from tai42_skeleton.config.service.results import (
     ApplyResult,
     FleetReloadOutcome,
-    joined_span_release_errors,
 )
 from tai42_skeleton.operations._broadcast import (
     FleetBroadcastError,
@@ -49,7 +50,6 @@ from tai42_skeleton.operations._broadcast import (
     op_start_census,
     validate_fleet_targets,
 )
-from tai42_skeleton.runs.recorded_values import named_error_text
 
 if TYPE_CHECKING:
     from tai42_skeleton.app.recycle import RecycleReport
@@ -351,7 +351,6 @@ class _BroadcastMixin(_ConfigServiceBase):
         self,
         *,
         document: dict[str, Any] | None,
-        continues: ApplyResult | None = None,
         span_release_error: str | None = None,
     ) -> ApplyResult:
         """Locally reload through the gate, broadcast the reload to the whole fleet, and settle its recycle.
@@ -365,10 +364,6 @@ class _BroadcastMixin(_ConfigServiceBase):
         :func:`~tai42_skeleton.config.service.deferred_roll.deferring_rolls` scope the reload is
         recorded there instead: the result reads ``roll_deferred`` and carries no decision and no
         verdict — the scope's decision judges once (:meth:`run_deferred_rolls`).
-
-        ``continues`` is the result of an earlier run of the SAME change (the marketplace's
-        post-record remount): its failed span release is the same change's and is kept on this
-        result beside this run's own.
 
         ``span_release_error`` names the write exclusion's releases that failed after the
         persist. Its exit is a post-persist step too: its failures are recorded on the result and
@@ -454,9 +449,6 @@ class _BroadcastMixin(_ConfigServiceBase):
         roll = await self._settle_recycle(
             report, writer, pinned, local=local, change="this config change", span_release_error=span_release_error
         )
-        if continues is not None:
-            # The continued run's failed release is the same change's, so the result keeps it.
-            span_release_error = joined_span_release_errors(continues.span_release_error, span_release_error)
         # local_result is set on the success path (no local_failure).
         return ApplyResult(
             fleet=report,

@@ -1,25 +1,21 @@
 """Anchored ``CONNECTOR_ERROR_PREFIX`` scan.
 
-The previous ``text.find(CONNECTOR_ERROR_PREFIX)`` matched the prefix at
-ANY position in the content block. A managed tool that echoed
-user-controlled input into its error text could thereby plant
-``tai-hub-err:{"code":"token_expired"}`` and trigger a phantom force-
-refresh + retry from the adapter. The anchored regex below requires
-the prefix to be either at position 0 (bare hub framing) or
-immediately after fastmcp's ``Error calling tool '<name>': `` prefix
-(the only framing fastmcp emits around hub errors).
+A managed tool that echoes user-controlled input into its error text must not
+plant ``tai-hub-err:{"code":"token_expired"}`` and trigger a phantom force-
+refresh + retry from the adapter: the prefix counts only at position 0 (bare
+hub framing) or immediately after fastmcp's ``Error calling tool '<name>': ``
+prefix (the only framing fastmcp emits around hub errors).
 """
 
 from __future__ import annotations
 
 import json
-import re
 
 import mcp.types
+from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.app.instance  # noqa: F401 — bind app
 from tai42_skeleton.connectors.token_injection import (
-    _CONNECTOR_ERROR_FRAMING_RE,
     CONNECTOR_ERROR_PREFIX,
     extract_connector_error_payload,
 )
@@ -80,13 +76,13 @@ def test_lookalike_framing_with_different_tool_quote_char_does_not_match():
     assert extract_connector_error_payload(_result(text)) is None
 
 
-# -- regex contract -----------------------------------------------------------
+# -- the prefix in force ------------------------------------------------------
 
 
-def test_framing_regex_is_anchored_at_start():
-    """``^`` anchor must remain so a future re-build cannot drop the
-    anchor accidentally."""
-    # The module exposes this lazily via __getattr__ (typed ``object``); it is a
-    # compiled regex, so narrow before reading ``.pattern``.
-    assert isinstance(_CONNECTOR_ERROR_FRAMING_RE, re.Pattern)
-    assert _CONNECTOR_ERROR_FRAMING_RE.pattern.startswith("^")
+def test_an_error_is_recognised_by_the_prefix_as_it_is_set_now(monkeypatch):
+    before = _result(f"{CONNECTOR_ERROR_PREFIX}{_payload()}")
+    assert extract_connector_error_payload(before) is not None
+    monkeypatch.setenv("CONNECTORS_ERROR_PREFIX", "other-err:")
+    reset_all_settings()
+    assert extract_connector_error_payload(_result(f"other-err:{_payload()}")) is not None
+    assert extract_connector_error_payload(before) is None

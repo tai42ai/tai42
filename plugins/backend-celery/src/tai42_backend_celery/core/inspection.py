@@ -1,11 +1,12 @@
 """The Celery worker inspection: Celery's control ``inspect`` API and ``AsyncResult``.
 
 Each worker view broadcasts one ``inspect`` call and replies Celery's own shape, a mapping of
-worker name to that worker's answer, in worker name order, except the scheduled tasks view, which
-keys each held task by its id and adds the ones the schedule store holds; with no worker answering a
-worker view is ``{}``. A cancel of a task that has not ended takes it out of the schedule store,
-broadcasts one revoke and replies from the workers' answers to it and the task's state. Every
-broadcast waits for answers for :data:`REPLY_SECONDS`. The calls block, so each runs on a thread.
+worker name to that worker's answer, in worker name order, the arguments of a task shown as a record
+of its job shows them, except the scheduled tasks view, which keys each held task by its id and adds
+the ones the schedule store holds; with no worker answering a worker view is ``{}``. A cancel of a
+task that has not ended takes it out of the schedule store, broadcasts one revoke and replies from
+the workers' answers to it and the task's state. Every broadcast waits for answers for
+:data:`REPLY_SECONDS`. The calls block, so each runs on a thread.
 Celery keeps no queryable index of failed tasks, so ``failed_tasks`` keeps the base's refusal.
 """
 
@@ -19,12 +20,13 @@ from typing import Any
 from celery.app.control import Inspect
 from celery.exceptions import TimeoutError as CeleryTimeoutError
 from celery.result import AsyncResult
-from tai42_kit.backend import BackendInspection, UnsupportedBackendTool
+from tai42_kit.backend import BackendInspection, UnsupportedBackendTool, recorded_job_kwargs
 
 from tai42_backend_celery.core import held_jobs
 from tai42_backend_celery.core.app import celery_app
 from tai42_backend_celery.core.result_release import released
 from tai42_backend_celery.core.result_waits import wait_off_loop
+from tai42_backend_celery.core.settings import celery_settings
 
 #: How long a broadcast to the workers waits for their answers: Celery's own default for ``inspect``.
 REPLY_SECONDS = 1.0
@@ -44,9 +46,18 @@ async def _replies(worker_name: str | None, view: Callable[[Inspect], dict[str, 
     return dict(sorted((answers or {}).items()))
 
 
-def _by_id(answer: Any) -> Any:
-    """A worker's task list in id order: Celery reads it from a set. The error a failed command replies is kept."""
-    return sorted(answer, key=lambda task: task["id"]) if isinstance(answer, list) else answer
+async def _listed(answer: Any) -> Any:
+    """A worker's task list, each task's keyword arguments as a record of the job shows them.
+
+    It is in id order: Celery reads it from a set. The error a failed command replies is kept.
+    """
+    if not isinstance(answer, list):
+        return answer
+    name_arg = celery_settings().tool_name_arg
+    return [
+        {**task, "kwargs": await recorded_job_kwargs(task["kwargs"], name_arg)}
+        for task in sorted(answer, key=lambda task: task["id"])
+    ]
 
 
 def _due_ts(task_id: str, eta: str | None) -> float:
@@ -175,12 +186,12 @@ class CeleryInspection(BackendInspection):
     async def active_tasks(self, worker_name: str | None) -> dict[str, Any]:
         """Each worker's running tasks, by id."""
         replies = await _replies(worker_name, lambda workers: workers.active())
-        return {worker: _by_id(answer) for worker, answer in replies.items()}
+        return {worker: await _listed(answer) for worker, answer in replies.items()}
 
     async def reserved_tasks(self) -> dict[str, Any]:
         """Each worker's prefetched tasks, not yet started, by id."""
         replies = await _replies(None, lambda workers: workers.reserved())
-        return {worker: _by_id(answer) for worker, answer in replies.items()}
+        return {worker: await _listed(answer) for worker, answer in replies.items()}
 
     async def scheduled_tasks(self) -> dict[str, float]:
         """Each task held for its time, by a worker or in the schedule store, by its id, with its due POSIX timestamp.

@@ -12,6 +12,7 @@ import {
   MP_ADMIN_TOKEN,
   MP_PORT,
   MP_WEB_PORT,
+  OAUTH_MCP_PORT,
   SETUP_PORT,
   UI_PORT,
 } from "./tests/helpers";
@@ -54,7 +55,9 @@ function specFiles(...names: string[]): RegExp[] {
 
 /** The opt-in specs whose flag is not `1`: every project leaves them out of the run. */
 const notOptedIn = specFiles(
-  ...(process.env.TAI_E2E_MARKETPLACE === "1" ? [] : ["marketplace"]),
+  ...(process.env.TAI_E2E_MARKETPLACE === "1"
+    ? []
+    : ["marketplace", "marketplace-connectors"]),
   ...(process.env.TAI_E2E_MARKETPLACE_SITE === "1"
     ? []
     : ["marketplace-web", "viewport-sweep", "a11y-audit"]),
@@ -196,6 +199,7 @@ export default defineConfig({
           TAI_E2E_UI_PORT: String(UI_PORT),
           TAI_E2E_UI_LLM_PORT: String(LLM_PORT),
           TAI_E2E_UI_IDP_PORT: String(IDP_PORT),
+          TAI_E2E_UI_OAUTH_MCP_PORT: String(OAUTH_MCP_PORT),
           TAI_E2E_UI_API_KEY: API_KEY,
           // The opt-in marketplace gates + their pinned coordinates. With the first unset
           // the runner boots nothing marketplace-flavored and the specs are left out of the

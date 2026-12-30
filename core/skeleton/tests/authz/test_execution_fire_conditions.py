@@ -11,7 +11,7 @@ which carry full claims, are untouched.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Callable, Coroutine, Iterator
 
 import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
@@ -22,7 +22,7 @@ import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control.policy import PolicyEnforcer
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz.check import check
-from tai42_skeleton.authz.execution import assert_identity_carries_authority, bind_execution_identity
+from tai42_skeleton.authz.execution import RunsAsScan, assert_identity_carries_authority, bind_execution_identity
 from tai42_skeleton.authz.execution_evaluability import ExecutionConditionError, assert_runs_as_evaluable
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
@@ -34,6 +34,7 @@ from tai42_skeleton.operations.errors import PermissionDeniedError
 
 from .._fakes.access_control_gate import set_caller_resolution_gate
 from .._fakes.caller_identity import caller_identity
+from .._fakes.jq_owner_views import serve_broken_library, serve_owner_views
 from .._fakes.memory_versioned_store import MemoryVersionedStore
 from .._fakes.template_renderer import FakeTemplateRenderer
 from ..access_control.conftest import FakeRedis, install_access_control_redis
@@ -128,6 +129,74 @@ def test_a_key_whose_condition_is_evaluable_binds_and_fires(ac_env, renderer, pr
 
     asyncio.run(_bind_scan("k-fire"))  # the bind scan passes
     asyncio.run(_fire("k-fire", probe_op, settings))  # and so does the fire
+
+
+# -- the view a condition composes in -------------------------------------------
+
+
+def _add_owned_key(ac_env, *, condition: str) -> None:
+    """``k-fire``, a key of ``alice``, both carrying ``condition``."""
+    ac_env.add_route(_ROUTE, _SCOPE)
+    ac_env.add_policy(
+        "k-fire",
+        scopes=[_SCOPE],
+        condition={"content": condition},
+        policy_data={KEY_FINGERPRINT_CLAIM: "fp-k-fire", OWNER_USER_ID_CLAIM: "alice"},
+    )
+    ac_env.add_policy("alice", scopes=[_SCOPE], condition={"content": condition})
+
+
+def test_a_fire_binds_its_holders_view_once_for_the_compile_and_the_enforcement(
+    ac_env, renderer, probe_op, settings
+) -> None:
+    _add_owned_key(ac_env, condition=_EVALUABLE)
+    asked = serve_owner_views()
+
+    asyncio.run(_fire("k-fire", probe_op, settings))
+
+    assert asked == ["alice"]
+
+
+def test_a_condition_no_request_bound_is_compiled_in_its_holders_view(
+    ac_env, renderer, probe_op, settings, caplog: pytest.LogCaptureFixture
+) -> None:
+    _add_owned_key(ac_env, condition="theirs")
+    serve_owner_views(bob="def theirs: true;")
+
+    with pytest.raises(PermissionDeniedError):
+        asyncio.run(_fire("k-fire", probe_op, settings))
+
+    assert "theirs/0 is not defined" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "ask",
+    [
+        lambda: _bind_scan("k-fire"),
+        lambda: RunsAsScan().assert_usable("schedule", "k-fire", bound_fingerprint="fp-k-fire"),
+    ],
+    ids=["bind", "restore"],
+)
+def test_the_bind_and_the_restore_compile_a_condition_in_its_holders_view(
+    ac_env, renderer, ask: Callable[[], Coroutine[None, None, None]]
+) -> None:
+    _add_owned_key(ac_env, condition=f"{_EVALUABLE} and theirs")
+    asked = serve_owner_views(bob="def theirs: true;")
+
+    with pytest.raises(ExecutionConditionError, match="theirs/0 is not defined"):
+        asyncio.run(ask())
+
+    assert asked == ["alice"]
+
+
+def test_a_library_that_does_not_build_refuses_the_bind_naming_the_conditions_principal(ac_env, renderer) -> None:
+    _add_owned_key(ac_env, condition="true")
+    serve_broken_library()
+
+    with pytest.raises(ExecutionConditionError, match="call each other in a cycle") as refused:
+        asyncio.run(_bind_scan("k-fire"))
+
+    assert refused.value.principal == "k-fire"
 
 
 # -- mutation shape (i): the POLICY ROW, edited through the real door ----------

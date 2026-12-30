@@ -62,7 +62,7 @@ def _bundle(log: list[str], *, website: _Surface | None, registry: _Surface | No
 def _wire_surfaces(monkeypatch: pytest.MonkeyPatch, log: list[str], site: _Surface) -> None:
     """Stand the surfaces ``_start_marketplace`` starts in with recorded ones."""
 
-    async def seed(*_: object) -> None:
+    async def seed(*_: object, **__: object) -> None:
         log.append("seed")
 
     def resolve_web_repo() -> Path:
@@ -74,6 +74,8 @@ def _wire_surfaces(monkeypatch: pytest.MonkeyPatch, log: list[str], site: _Surfa
     monkeypatch.setattr(studio_runner, "MarketplaceService", lambda *_, **__: _Surface("registry", log))
     monkeypatch.setattr(studio_runner, "seed_fixture_catalog", seed)
     monkeypatch.setattr(studio_runner, "seed_epsilon_listing", seed)
+    monkeypatch.setattr(studio_runner, "seed_iota_listing", seed)
+    monkeypatch.setattr(studio_runner, "seed_kappa_listing", seed)
     monkeypatch.setattr(studio_runner, "_resolve_web_repo", resolve_web_repo)
     monkeypatch.setattr(studio_runner, "_MarketplaceWebSite", lambda *_, **__: site)
 
@@ -115,25 +117,31 @@ def test_the_site_port_is_claimed_only_with_the_site_on() -> None:
 def test_site_off_starts_the_registry_alone(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     log: list[str] = []
     _wire_surfaces(monkeypatch, log, _Surface("site", log))
-    bundle = _start_marketplace(cast(Any, None), tmp_path, StudioRunnerSettings(), with_site=False)
+    bundle = _start_marketplace(
+        cast(Any, None), tmp_path, StudioRunnerSettings(), idp_base_url="http://127.0.0.1:3", with_site=False
+    )
     assert bundle.website is None
-    assert log == ["index.start", "registry.boot", "seed", "seed"]
+    assert log == ["index.start", "registry.boot", *["seed"] * 4]
 
 
 def test_site_on_builds_and_serves_it_over_the_registry(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     log: list[str] = []
     site = _Surface("site", log)
     _wire_surfaces(monkeypatch, log, site)
-    bundle = _start_marketplace(cast(Any, None), tmp_path, StudioRunnerSettings(), with_site=True)
+    bundle = _start_marketplace(
+        cast(Any, None), tmp_path, StudioRunnerSettings(), idp_base_url="http://127.0.0.1:3", with_site=True
+    )
     assert bundle.website is cast(Any, site)
-    assert log == ["index.start", "registry.boot", "seed", "seed", "site.checkout", "site.build", "site.start"]
+    assert log == ["index.start", "registry.boot", *["seed"] * 4, "site.checkout", "site.build", "site.start"]
 
 
 def test_a_failed_site_build_reaps_every_surface_and_raises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     log: list[str] = []
     _wire_surfaces(monkeypatch, log, _Surface("site", log, frozenset({"build", "teardown"})))
     with pytest.raises(RuntimeError, match="site build failed"):
-        _start_marketplace(cast(Any, None), tmp_path, StudioRunnerSettings(), with_site=True)
+        _start_marketplace(
+            cast(Any, None), tmp_path, StudioRunnerSettings(), idp_base_url="http://127.0.0.1:3", with_site=True
+        )
     assert log[-3:] == ["site.teardown", "registry.teardown", "index.stop"]
 
 

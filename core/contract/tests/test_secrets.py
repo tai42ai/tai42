@@ -12,6 +12,7 @@ import pickle
 from typing import Any
 
 import pytest
+from pydantic import SecretStr, TypeAdapter
 
 
 def test_repr_and_str_never_show_the_value():
@@ -124,3 +125,11 @@ def test_contains_secrets_false_for_secret_free_structures():
     assert contains_secrets({"token": "[secret]", "nested": [1, "keep"]}) is False
     assert contains_secrets([]) is False
     assert contains_secrets(None) is False
+
+
+def test_secret_text_is_a_plain_str_its_schema_marks_as_it_marks_a_secret_str():
+    from tai42_contract.secrets import SecretText
+
+    adapter = TypeAdapter(SecretText)
+    assert adapter.json_schema() == TypeAdapter(SecretStr).json_schema()
+    assert type(adapter.validate_python("tok-4242-xyzzy")) is str

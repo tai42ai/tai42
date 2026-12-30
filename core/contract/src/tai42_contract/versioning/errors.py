@@ -62,3 +62,17 @@ class DocumentVersionNotFoundError(DocumentStoreError):
         self.version = version
         detail = "" if version is None else f" version {version}"
         super().__init__(kind, name, f"no{detail} version for document {name!r} of kind {kind!r}")
+
+
+class DocumentActiveVersionMovedError(DocumentStoreError):
+    """The ``version`` a write was checked against is no longer the ``(kind, name)`` document's active one."""
+
+    # Another write moved the active pointer after the caller's check.
+    __tai_error_kind__ = ErrorKind.CONFLICT
+
+    def __init__(self, kind: str, name: str, version: int):
+        """Build the error for the ``(kind, name)`` document, recording the checked ``version``."""
+        self.version = version
+        super().__init__(
+            kind, name, f"version {version} of document {name!r} of kind {kind!r} is no longer the active one"
+        )

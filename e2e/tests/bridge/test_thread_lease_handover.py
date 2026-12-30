@@ -13,11 +13,12 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, post_inbound
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.waiting import WaitTimeoutError, wait_for_async
 
-from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, wait_probe_entries, wait_send_to
+from ._bridge_support import BridgeHarness, wait_probe_entries, wait_send_to
 from ._overlap_support import probe_start_expr
 
 # FakeTwilio's signed inbound is the 'twilio' mock leg.

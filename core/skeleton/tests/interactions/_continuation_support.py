@@ -33,6 +33,7 @@ from tai42_skeleton.authz.execution_identity import reset_execution_identity, se
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.interactions import (
     InteractionStore,
+    callback_claim,
     continuation_due,
     continuation_frame,
     door_delivery,
@@ -54,6 +55,7 @@ from tai42_skeleton.states.context import current_state_context
 
 from .._fakes.interactions_redis import FakeRedis
 from .._fakes.mcp_surface import remove_every_surface_tool
+from .._fakes.settled_attaches import settled
 
 # The door a conversation turn that parked entered through; its thread is the park's thread.
 PARK_DOOR = channel_door("web")
@@ -63,6 +65,8 @@ def make_wired(monkeypatch, fake_redis, fake_client_ctx) -> SimpleNamespace:
     settings = InteractionsSettings()
     monkeypatch.setattr(ops, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(ops, "interactions_settings", lambda: settings)
+    monkeypatch.setattr(callback_claim, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(callback_claim, "interactions_settings", lambda: settings)
     monkeypatch.setattr(reaper_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(reaper_module, "interactions_settings", lambda: settings)
     # The detached fire's own client (the clear of the durable due-record) opens
@@ -317,7 +321,7 @@ async def drive_resumed_run(
     if deferred_binding is not None:
         assert run_delivery_id is not None, "a deferred binding names the run it belongs to"
         deferred = DeferredBinding(
-            binding=deferred_binding, run_input={}, door_id="door-1", run_delivery_id=run_delivery_id
+            attaches=settled(deferred_binding), run_input={}, door_id="door-1", run_delivery_id=run_delivery_id
         )
     return await continuation_module.drive_and_deliver(
         wired.store,

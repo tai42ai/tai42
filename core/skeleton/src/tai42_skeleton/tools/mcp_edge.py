@@ -15,7 +15,7 @@ import logging
 from collections.abc import Awaitable, Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
-from fastmcp.exceptions import NotFoundError, ToolError
+from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import Middleware
 from fastmcp.tools.base import ToolResult
 from mcp.types import CallToolResult, TextContent
@@ -29,9 +29,9 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.secrets import unwrap_secrets
 from tai42_kit.interactions.park_marker import carries_park_marker
-from tai42_kit.media import holds_media_content
 
 from tai42_skeleton.tools.binding.door_call import ToolFailureNote
+from tai42_skeleton.tools.binding.errors import UnreachedToolError
 from tai42_skeleton.tools.binding.in_process_run import output_mapped
 from tai42_skeleton.tools.binding.preset_tool import base_tool_of
 from tai42_skeleton.tools.declared_listing import in_declared_schema_listing
@@ -79,32 +79,36 @@ def _mcp_call_subject(context: MiddlewareContext[Any]) -> StateSubject | None:
 # schema ROOT.
 _FASTMCP_WRAP_RESULT_KEY = "x-fastmcp-wrap-result"
 
+_PARK_MARKER_SCHEMAS = (
+    SUSPENDED_INTERACTION_MARKER_SCHEMA,
+    RESUME_BUFFERED_MARKER_SCHEMA,
+    RESUME_HANDED_OFF_MARKER_SCHEMA,
+)
+
 
 def park_admitting_output_schema(declared: dict[str, Any]) -> dict[str, Any]:
     """The output schema an MCP edge advertises for a tool that can pause and declares ``declared``.
 
-    ``anyOf`` the declared schema and the park markers (the suspended interaction, the
-    resume-buffered partial and the handed-off resume), so an MCP client that validates
-    ``structuredContent`` against the advertised schema accepts a park as well as the tool's result,
-    and still refuses a result that matches neither. ``$defs`` sit at the composed root, since a
-    ``$ref`` resolves against the root. fastmcp's wrap flag and the wrapped ``result`` property are
-    restated at the root, where fastmcp's client reads them to unwrap a wrapped result. Nothing else is hoisted, and
-    ``declared`` is never mutated.
+    An object, as MCP asks of an output schema's root, that is ``anyOf`` the declared schema and the
+    park markers (the suspended interaction, the resume-buffered partial and the handed-off resume),
+    so an MCP client that validates ``structuredContent`` against the advertised schema accepts a park
+    as well as the tool's result, and still refuses a result that matches neither. ``$defs`` sit at the
+    composed root, since a ``$ref`` resolves against the root. fastmcp's client reads an object's members
+    at the root alone: the declared properties are restated there and the markers' named, none required,
+    with fastmcp's wrap flag and a declared openness to further members. A declared object that names no
+    property is an open mapping to that client, and stays one. ``declared`` is never mutated.
     """
     branch = {key: value for key, value in declared.items() if key != "$defs"}
-    composed: dict[str, Any] = {
-        "anyOf": [
-            branch,
-            SUSPENDED_INTERACTION_MARKER_SCHEMA,
-            RESUME_BUFFERED_MARKER_SCHEMA,
-            RESUME_HANDED_OFF_MARKER_SCHEMA,
-        ]
-    }
+    composed: dict[str, Any] = {"type": "object", "anyOf": [branch, *_PARK_MARKER_SCHEMAS]}
     if "$defs" in declared:
         composed["$defs"] = declared["$defs"]
+    if declared.get("properties"):
+        markers = {key: {} for marker in _PARK_MARKER_SCHEMAS for key in marker["properties"]}
+        composed["properties"] = {**declared["properties"], **markers}
+        if declared.get("additionalProperties") is True:
+            composed["additionalProperties"] = True
     if declared.get(_FASTMCP_WRAP_RESULT_KEY):
         composed[_FASTMCP_WRAP_RESULT_KEY] = True
-        composed["properties"] = {"result": declared["properties"]["result"]}
     return composed
 
 
@@ -129,14 +133,17 @@ def wire_result(tool: Tool, returned: Any, value: Any) -> ToolResult:
     if _is_wire_object(returned):
         return base_tool_of(tool).convert_result(returned)
     result = tool.convert_result(unwrap_secrets(content_form(returned, value)))
-    if tool.output_schema is None or not isinstance(value, dict) or not holds_media_content(result.content):
+    if tool.output_schema is None or result.structured_content is not None:
         return result
-    # The conversion of a media makes blocks alone, where an advertised schema asks for the object it describes.
-    return ToolResult(content=result.content, structured_content=unwrap_secrets(value), meta=result.meta)
-
-
-class _UnservedToolError(NotFoundError):
-    """The server a call came in on serves no tool of its name."""
+    # The conversion of a live media makes blocks alone, where an advertised schema asks for the object it describes.
+    structured = unwrap_secrets(value)
+    if tool.output_schema.get(_FASTMCP_WRAP_RESULT_KEY):
+        return ToolResult(
+            content=result.content,
+            structured_content={"result": structured},
+            meta={"fastmcp": {"wrap_result": True}},
+        )
+    return ToolResult(content=result.content, structured_content=structured)
 
 
 def _failure_error(name: str, exc: Exception) -> ToolError:
@@ -182,7 +189,7 @@ class _McpToolCall:
         if fastmcp_context is None:
             raise RuntimeError(f"the call of tool {self._name!r} came in on no server")
         if resolved is None or await fastmcp_context.fastmcp.get_tool(self._name) is None:
-            raise _UnservedToolError(f"Unknown tool: {self._name!r}")
+            raise UnreachedToolError(self._name)
         return resolved
 
     async def invoke(self, tool: Tool, arguments: dict[str, Any]) -> Any:
@@ -204,7 +211,7 @@ class _McpToolCall:
         await self._binding._refuse_an_undeclared_park(
             self._name, parked=not signalled and carries_park_marker(result.structured_content)
         )
-        scope.observe(value)
+        scope.observe(returned, value)
         self.result = result
 
 
@@ -284,8 +291,8 @@ class McpToolEdgeMiddleware(Middleware):
                 # authorization before the tool ran, an undeclared park after — answers the edge's
                 # tool error of its words, the refusal as its cause.
                 raise ToolError(str(exc)) from exc
-            except (ToolError, _UnservedToolError):
-                # Already in the client's words: a body's own, a stage's, a name the server does not serve.
+            except ToolError:
+                # Already in the client's words: a body's own or a stage's.
                 raise
             except RunTerminalFailed as exc:
                 # This ``except`` sits OUTSIDE the seam on purpose — the raise first unwinds the

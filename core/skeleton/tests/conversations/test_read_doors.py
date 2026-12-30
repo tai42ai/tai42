@@ -14,10 +14,13 @@ import time
 from datetime import UTC, datetime
 
 import pytest
-from tai42_contract.conversations import Person
+from tai42_contract.conversations import AnswerPart, Person
 from tai42_contract.ownership import RecordDisabledError, RecordOutOfReachError
+from tai42_kit.clients.testing import client_ctx_yielding
 
+from tai42_skeleton.conversations import persons as persons_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.pair_code_mask import PAIR_CODE_MASK, masked_part
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_ids import person_thread_id
 from tai42_skeleton.operations import conversations as ops
@@ -26,12 +29,14 @@ from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition
 
 from .conftest import create_record, person_address
 from .read_doors_harness import (
+    API_READ_ROUTE,
     answer_record,
     reading_as,
     routed_record_redis,
     routed_record_store,
     serve_read_route_as_api,
     serve_read_route_with,
+    serve_read_routes,
     the_route_owner_reading,
 )
 
@@ -162,7 +167,9 @@ async def test_another_principal_reads_no_api_thread_of_the_route(routed_record_
             await ops.get_conversation_thread("chat", _THREAD)
 
 
-async def _seed_person_thread_record(routed_record_redis, routed_record_store, *, operator: str | None = None) -> None:
+async def _seed_person_thread_record(
+    routed_record_redis, routed_record_store, *, operator: str | None = None, **update: object
+) -> None:
     """``m2`` on the api route, keyed to the person alice's api address joined, addressed to it.
 
     An ``operator`` record when ``operator`` names its sender; alice's own client record otherwise.
@@ -188,7 +195,7 @@ async def _seed_person_thread_record(routed_record_redis, routed_record_store, *
         record = ConversationRecord.model_validate(
             record.model_dump() | {"origin": "operator", "operator_send": True, "inbound_text": ""}
         )
-    await create_record(routed_record_store, record)
+    await create_record(routed_record_store, record.model_copy(update=update))
 
 
 async def test_the_principal_the_records_address_names_polls_it_on_a_person_thread(
@@ -204,6 +211,48 @@ async def test_the_principal_the_records_address_names_polls_it_on_a_person_thre
     assert view["thread_id"] == _PERSON_THREAD
     assert view["answer"] == "the answer"
     assert "error" not in view
+
+
+_CODE = "LINK-ABCDEFGH"
+_MASKED_REPLY = [masked_part(AnswerPart(message=f"Send {_CODE} from your other chat."))]
+
+
+async def _seed_masked_reply(routed_record_redis, routed_record_store) -> None:
+    """``m2`` as :func:`_seed_person_thread_record` writes it, answered with a pairing code its record masks."""
+    await _seed_person_thread_record(
+        routed_record_redis, routed_record_store, answer=_MASKED_REPLY[0].message, answer_parts=_MASKED_REPLY
+    )
+
+
+async def test_the_principal_the_records_address_names_polls_a_masked_code_as_it_is_delivered(
+    routed_record_redis, routed_record_store, monkeypatch
+):
+    serve_read_route_as_api(monkeypatch)
+    await _seed_masked_reply(routed_record_redis, routed_record_store)
+    with reading_as(monkeypatch, "alice"):
+        view = await ops.get_conversation_message("chat", "m2")
+    assert view["answer"] == f"Send {_CODE} from your other chat."
+    # One plain text is the whole answer, as an unmasked one is served.
+    assert view["answer_parts"] is None
+    assert "error" not in view
+
+
+async def test_every_other_read_serves_a_masked_code_masked(routed_record_redis, routed_record_store, monkeypatch):
+    serve_read_routes(monkeypatch, API_READ_ROUTE.model_copy(update={"visibility": "shared", "shared_with": ["alice"]}))
+    monkeypatch.setattr(persons_module, "client_ctx", client_ctx_yielding(routed_record_redis))
+    await _seed_masked_reply(routed_record_redis, routed_record_store)
+    with reading_as(monkeypatch, "svc"):
+        reads = [await ops.get_conversation_message("chat", "m2")]
+    # The address's own principal reads it masked too, wherever it is not the delivery.
+    with reading_as(monkeypatch, "alice"):
+        reads += (await ops.get_conversation_thread("chat", _PERSON_THREAD))["items"]
+        reads += (await ops.search_conversation_messages("chat", q="other chat"))["items"]
+        assert (await ops.search_conversation_messages("chat", q=_CODE))["items"] == []
+    assert [read["message_id"] for read in reads] == ["m2"] * 3
+    for read in reads:
+        assert read["answer"] == f"Send {PAIR_CODE_MASK} from your other chat."
+        assert _CODE not in str(read)
+        assert "delivery_text" not in str(read)
 
 
 async def test_an_operator_record_addressed_to_the_principal_is_polled_by_it(
@@ -374,6 +423,7 @@ async def test_a_thread_reads_oldest_first(routed_record_store):
     assert read["order"] == "asc"
     # A route-keyed thread aggregates no linked person.
     assert read["person_id"] is None
+    assert read["person_addresses"] is None
     assert read["items"][0]["inbound_text"] == "ask t0"
     assert read["unreadable"] == 0
 

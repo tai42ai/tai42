@@ -12,7 +12,6 @@ are overridden, so it holds across the declared ``pydantic-settings>=2.15`` floo
 """
 
 import logging
-import os
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -23,6 +22,7 @@ from pydantic.fields import FieldInfo
 from pydantic_settings import PydanticBaseSettingsSource
 
 from tai42_kit.settings.env_file import env_file_in_effect, read_env_file
+from tai42_kit.settings.judged_env import settings_env
 
 TAI_DEFAULT_ENV_PREFIX = "TAI_DEFAULT_"
 
@@ -100,10 +100,10 @@ class _DefaultNamespaceSource(PydanticBaseSettingsSource):
 
 
 class DefaultNamespaceEnvSource(_DefaultNamespaceSource):
-    """Reads ``os.environ`` for the ``TAI_DEFAULT_*`` fallbacks."""
+    """Reads the settings env for the ``TAI_DEFAULT_*`` fallbacks."""
 
     def _values(self) -> Mapping[str, str | None]:
-        return os.environ
+        return settings_env()
 
 
 class DefaultNamespaceDotEnvSource(_DefaultNamespaceSource):

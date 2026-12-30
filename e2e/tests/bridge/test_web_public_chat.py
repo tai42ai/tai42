@@ -1,6 +1,6 @@
 """The public web chat round trip (no vendor, the plugin's own doors).
 
-A visitor opens the chat page and is minted a ``tai_web_session`` cookie holding a SECRET
+A visitor opens the chat page and is minted that chat's session cookie holding a SECRET
 token; the server registers that token against an opaque ``visitor_id`` which is the
 conversation's durable address and is never sent to the client. A message POSTed to the
 public message route reaches to the bridge under that address, runs the turn of the address's
@@ -28,7 +28,7 @@ import pytest
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from tai42_e2e.asks import ask_over
-from tai42_e2e.webchat import SESSION_COOKIE, WebChatClient, mint_unregistered_token, transcript_keys
+from tai42_e2e.webchat import WebChatClient, mint_unregistered_token, session_cookie_name, transcript_keys
 
 from ._bridge_support import BridgeHarness
 
@@ -169,7 +169,7 @@ async def test_ask_lands_in_the_live_web_conversation(bridge: BridgeHarness, uni
         # visitor's REGISTERED session cannot answer this conversation's question (404,
         # never "exists, but not yours"). The owning session then does.
         invented = await web.answer(
-            asked["interaction_id"], ask_answer, cookies={SESSION_COOKIE: mint_unregistered_token()}
+            asked["interaction_id"], ask_answer, cookies={session_cookie_name(web.identity): mint_unregistered_token()}
         )
         assert invented.status_code == 401, invented.text
         assert invented.json()["code"] == "session_missing"
@@ -216,7 +216,7 @@ async def test_an_invented_cookie_cannot_open_a_conversation(bridge: BridgeHarne
     assert refused.status_code == 401, refused.text
     assert refused.json()["code"] == "session_missing"
     # The refusal hands back no session either — the message door never mints one.
-    assert SESSION_COOKIE not in refused.cookies
+    assert session_cookie_name(identity) not in refused.cookies
     # The read door is shut the same way, so the invented token cannot even watch.
     async with speculative.hold_stream() as stream:
         assert stream.status_code == 401, stream.text

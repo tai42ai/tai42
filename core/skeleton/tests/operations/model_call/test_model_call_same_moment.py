@@ -25,7 +25,7 @@ from ._another_driver import a_run_of_another_driver, delivered_to, held_call_pa
 from ._asking_platform import AskingPlatform, answer, ask_call, asking_platform, step, tool_call
 from ._rig import DURABLE, HeldTool
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "access_control_off")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "every_preset_has_an_owner", "access_control_off")
 
 
 @pytest.fixture

@@ -125,7 +125,7 @@ async def test_a_question_the_threads_store_would_not_outlive_is_withdrawn(
     platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     horizon = datetime.now(UTC) + timedelta(hours=2)
-    monkeypatch.setattr(thread_store, "latest_park_deadline", lambda _provider: horizon)
+    monkeypatch.setattr(thread_store, "latest_park_deadline", lambda _provider, _retention: horizon)
     served, outliving = horizon - timedelta(hours=1), horizon + timedelta(hours=1)
     platform.stores.script(step(ask_call("c1", expiry_at=served), ask_call("c2", expiry_at=outliving)))
 

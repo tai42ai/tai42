@@ -49,6 +49,10 @@ ANSWERLESS_ANSWER_STATUSES: frozenset[AnswerStatus] = frozenset({"silent", "merg
 SUCCESSOR_ANSWER_STATUSES: frozenset[AnswerStatus] = frozenset({"merged", "superseded"})
 
 
+def _absent(value: object) -> bool:
+    return value is None
+
+
 with warnings.catch_warnings():
     # The ``schema`` field intentionally shadows pydantic's deprecated
     # ``BaseModel.schema()`` alias (the current API is ``model_json_schema()``);
@@ -85,6 +89,10 @@ with warnings.catch_warnings():
         non-blank ``message`` too — so a media-only part carries only ``media``. Unlike
         ``ChannelNotification`` (always constructed in code), a part is authored as JSON where the
         ``message`` key may be ABSENT, so it defaults to ``""`` — a media-only part is just ``{"media": …}``.
+
+        ``delivery_text`` is the one field with no notification counterpart: set on a stored part whose
+        ``message`` masks a live pairing code, it is the text the recipient is sent in its place. A
+        delivery reads it; a part a recipient or a reader is served never carries it.
         """
 
         model_config = ConfigDict(frozen=True, extra="forbid")
@@ -121,6 +129,8 @@ with warnings.catch_warnings():
         # The time zone of the people the form is sent to, an IANA key: what its dates and times are
         # read in where a surface does not know the person's own zone. Rides ONLY a form send.
         time_zone: str | None = None
+        # The text sent in place of a masked ``message``; None -> ``message`` is what is sent.
+        delivery_text: str | None = Field(default=None, exclude_if=_absent)
 
         @field_validator("time_zone")
         @classmethod
@@ -237,8 +247,8 @@ with warnings.catch_warnings():
 
             This is the case a single-message answer degenerates to (``parts`` then adds nothing
             over the joined ``answer`` and is dropped). A part carrying media, a location, a
-            template, options, sections, a header, a footer or a schema is NOT plain text — it
-            adds what the joined ``answer`` cannot carry.
+            template, options, sections, a header, a footer, a schema or a delivery text is NOT
+            plain text — it adds what the joined ``answer`` cannot carry.
             """
             return (
                 self.media is None
@@ -249,6 +259,7 @@ with warnings.catch_warnings():
                 and self.header is None
                 and self.footer is None
                 and self.schema is None
+                and self.delivery_text is None
             )
 
 

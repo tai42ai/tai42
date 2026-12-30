@@ -1,7 +1,8 @@
 """Declared preset seeds over the REAL versioned store on a running stack: a boot makes
-a seed a LIVE callable preset in the SAME epoch, a re-boot is idempotent, a preset already
-present is left untouched even when the declared body changes, and a store-OFF profile
-skips visibly while booting healthy.
+a seed a LIVE callable preset in the SAME epoch, a re-boot is idempotent, the seed's own
+preset is left untouched even when the declared body changes, another preset under the
+seed's name gives it up and is freed by a rename, and a store-OFF profile skips visibly
+while booting healthy.
 
 The seed-lifecycle legs each boot their OWN store-backed / store-off stack through
 ``fresh_stack`` so a leg owns its seed's global version history. Reloads are driven
@@ -69,7 +70,7 @@ async def test_content_change_leaves_present_preset_untouched(fresh_stack: Calla
     assert (await _active_body(stack))["fixed_kwargs"]["payload"] == "seeded-base"
 
     # Flip the seed variant and reload: the re-imported module re-declares a CHANGED body.
-    # The applier only creates an absent seed, so the already-present preset is left untouched.
+    # The preset this seed wrote stands under its name, so the applier leaves it untouched.
     await _reload_env(stack, {"E2E_SEED_VARIANT": "upgraded"})
 
     versions = await _versions(stack)
@@ -90,6 +91,49 @@ async def test_operator_edit_survives_reboot(fresh_stack: Callable[..., TaiStack
     versions_after = await _versions(stack)
     assert len(versions_after) == 2
     assert (await _active_body(stack))["fixed_kwargs"]["payload"] == "operator"
+
+
+@pytest.mark.needs("kind:versioning", "probe-tools")
+async def test_another_preset_gives_the_seed_its_name_and_is_freed_by_a_rename(
+    fresh_stack: Callable[..., TaiStack], uniq: Callable[[str], str]
+) -> None:
+    stack = fresh_stack(build_seams_seed_stack)
+    api = stack.api()
+    # The seed's preset is deleted and a person makes their own under the freed name.
+    await api.delete(f"/api/presets/{_SEED}")
+    await api.post(
+        "/api/presets",
+        json={
+            "name": _SEED,
+            "base_tool": "e2e_echo",
+            "description": "a preset under the seed's name",
+            "fixed_kwargs": {"payload": "own"},
+        },
+    )
+
+    await _reload_env(stack, {})
+
+    # The seed's preset is live under its name; the other stands under its displaced key, unbound.
+    assert (await _active_body(stack))["fixed_kwargs"]["payload"] == "seeded-base"
+    displaced_key = f"{_SEED}~1"
+    displaced = await api.get(f"/api/presets/{displaced_key}")
+    assert displaced["conflicted"] is True
+    assert displaced["conflicted_reason"] == f"its name {_SEED!r} is taken"
+    assert displaced["displaced_from"] == _SEED
+    async with stack.mcp() as mcp:
+        assert displaced_key not in await mcp.tool_names()
+
+    new_name = uniq("freed")
+    await api.post(f"/api/presets/{displaced_key}/rename", json={"new_name": new_name})
+
+    freed = await api.get(f"/api/presets/{new_name}")
+    assert freed["conflicted"] is False
+    assert freed["displaced_from"] is None
+    await api.get(f"/api/presets/{displaced_key}", expect=404)
+    async with stack.mcp() as mcp:
+        for name, payload in ((new_name, "own"), (_SEED, "seeded-base")):
+            result = await mcp.call_tool(name)
+            assert (result.data if result.data is not None else result.structured_content) == payload
 
 
 async def test_store_off_visible_skip_boots_healthy(fresh_stack: Callable[..., TaiStack]) -> None:

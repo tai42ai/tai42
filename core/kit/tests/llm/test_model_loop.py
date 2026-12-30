@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -20,9 +21,11 @@ from langgraph.checkpoint.memory import InMemorySaver
 from mcp.types import ResourceLink, TextContent
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import AnyUrl
+from tai42_contract.app import tai42_app
 from tai42_contract.monitoring import SpanKind, StepRole, TraceContext
 from tai42_contract.tools import ClientToolError
 
+from tai42_kit.backend.testing import StoredTemplates
 from tai42_kit.llm import loop as loop_module
 from tai42_kit.llm.loop import INTERRUPTED_TOOL_RESULT, LoopThread, ModelLoop, build_model_loop
 from tai42_kit.llm.middleware.rolling_cache_mark import RollingCacheMarkMiddleware
@@ -30,6 +33,8 @@ from tai42_kit.llm.middleware.trimming import TrimmingBudgetTooSmallError
 from tai42_kit.llm.model_requests import CutOffToolCallError
 from tai42_kit.llm.platform_tools import UncarriedMediaResultError, platform_tool_handle
 from tai42_kit.llm.settings import (
+    ContextOverflowEffective,
+    ContextOverflowOwn,
     context_editing_settings,
     context_overflow_settings,
     summarization_middleware_settings,
@@ -40,6 +45,7 @@ from tai42_kit.llm.structured_rail import CutOffStructuredAnswerError, structure
 from tai42_kit.llm.thread_write import write_thread_messages
 from tai42_kit.llm.usage import UsageFiguresMissingError
 from tai42_kit.monitoring.otel import OtelWriter
+from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import poll_until
 
 from ._scripted_chat import ScriptedChatModel, StreamingScriptedChatModel, answer
@@ -422,7 +428,7 @@ async def test_beside_a_structured_answer_only_a_cut_call_of_a_tool_of_the_loop_
     model = StreamingScriptedChatModel(
         script=[_cut_answer(name), answer(tool_calls=[_call("Place", {"q": "x", "n": 1}, "c1")])], profile=_TOOL_TIER
     )
-    loop = await _loop(model, call, rail=structured_output_rail(model, _PROVIDER, schema, binds_tools=True))
+    loop = await _loop(model, call, rail=structured_output_rail(model, _PROVIDER, schema, binds_tools=True, retries=3))
 
     if name == "lookup":
         with pytest.raises(CutOffToolCallError, match="'lookup'"):
@@ -453,7 +459,7 @@ def _city_answer(tier: str, told: dict[str, Any]) -> AIMessage:
 async def _city_loop(tier: str, told: dict[str, Any], **options: Any) -> tuple[StreamingScriptedChatModel, ModelLoop]:
     profile: ModelProfile = {"structured_output": True} if tier == "native" else _TOOL_TIER
     model = StreamingScriptedChatModel(script=[_city_answer(tier, told), answer("done")], profile=profile)
-    rail = structured_output_rail(model, _PROVIDER, _CITY, binds_tools=False)
+    rail = structured_output_rail(model, _PROVIDER, _CITY, binds_tools=False, retries=3)
     assert bool(rail.tool_names) is (tier == "tool")
     return model, await _loop(model, rail=rail, **options)
 
@@ -587,17 +593,20 @@ async def test_the_context_overflow_runs_after_the_step_bound_and_the_history_sh
 
 
 async def test_the_loop_hands_the_context_overflow_its_own_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    given: list[BaseChatModel] = []
+    given: list[tuple[BaseChatModel, BaseChatModel | None]] = []
 
-    async def overflow(model: BaseChatModel, system_prompt: str | None = None) -> list[AgentMiddleware]:
-        given.append(model)
+    async def overflow(
+        model: BaseChatModel, *, summary_model: BaseChatModel | None, **_given: Any
+    ) -> list[AgentMiddleware]:
+        given.append((model, summary_model))
         return []
 
     monkeypatch.setattr(loop_module, "context_overflow_middlewares", overflow)
-    model = _model()
+    model, summary = _model(), _model()
     await _loop(model)
+    await _loop(model, summary_llm=summary)
 
-    assert given == [model]
+    assert given == [(model, None), (model, summary)]
 
 
 async def test_a_history_clearing_brings_under_the_trigger_is_not_summarized(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -627,6 +636,78 @@ async def test_a_history_clearing_brings_under_the_trigger_is_not_summarized(mon
     assert results == ["[cleared]", "[cleared]", "x" * 800]
 
 
+@pytest.fixture
+def other_installation(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """An installation that trims, at a budget the tests' histories stay under."""
+    monkeypatch.setenv("CONTEXT_OVERFLOW_METHODS", '["trimming"]')
+    monkeypatch.setenv("TRIMMING_MIDDLEWARE_MAX_TOKENS", "5000")
+    reset_all_settings()
+    yield
+    monkeypatch.undo()
+    reset_all_settings()
+
+
+def _long_talk() -> list[BaseMessage]:
+    return [HumanMessage("old " * 200), AIMessage("older answer " * 100), HumanMessage("now")]
+
+
+@pytest.mark.usefixtures("other_installation")
+async def test_a_loop_with_its_own_trimming_budget_trims_to_it() -> None:
+    own = ContextOverflowOwn.model_validate({"trimming": {"max_tokens": 60}})
+    model, by_the_installation = _model(answer("done")), _model(answer("done"))
+
+    await (await _loop(model, context_overflow=ContextOverflowEffective.of(own))).run(_long_talk())
+    await (await _loop(by_the_installation)).run(_long_talk())
+
+    assert [message.text for message in model.sent[0][1:]] == ["now"]
+    assert len(by_the_installation.sent[0][1:]) == 3
+
+
+@pytest.mark.usefixtures("other_installation")
+async def test_a_loop_with_its_own_summarization_summarizes_at_its_trigger_with_its_prompt() -> None:
+    own = ContextOverflowOwn.model_validate(
+        {
+            "methods": ["summarization"],
+            "summarization": {
+                "trigger_tokens": 100,
+                "keep_messages": 1,
+                "summary_prompt": {"content": "In one line."},
+            },
+        }
+    )
+    model = _model(answer("a summary"), answer("done"))
+    app = SimpleNamespace(storage=SimpleNamespace(resource_manager=StoredTemplates()))
+
+    with tai42_app.bound(app):
+        loop = await _loop(model, context_overflow=ContextOverflowEffective.of(own))
+    await loop.run(_long_talk())
+
+    asked, answered = model.sent
+    assert asked[0].text.startswith("In one line.")
+    assert "a summary" in answered[1].text
+    assert answered[-1].text == "now"
+    assert "older answer" not in "".join(message.text for message in answered)
+
+
+async def test_the_stop_stands_after_the_callers_middlewares_and_before_the_step_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stacks: list[list[str]] = []
+    create_agent = loop_module.create_agent
+
+    def noting(*arguments: Any, middleware: Any, **options: Any) -> Any:
+        stacks.append([type(one).__name__ for one in middleware])
+        return create_agent(*arguments, middleware=middleware, **options)
+
+    monkeypatch.setattr(loop_module, "create_agent", noting)
+    await _loop(_model(), _RecordingCall(show="shown"), middlewares=[_OrderMiddleware()], stop_after=["show"])
+    await _loop(_model(), _RecordingCall(show="shown"), middlewares=[_OrderMiddleware()])
+
+    stopping, plain = stacks
+    assert stopping[:3] == ["_OrderMiddleware", "StopAfterTools", "StepBound"]
+    assert plain[:2] == ["_OrderMiddleware", "StepBound"]
+
+
 async def test_instructions_and_a_newest_message_over_the_budget_together_raise() -> None:
     budget = trimming_middleware_settings().max_tokens
     instructions, newest = "i " * budget, HumanMessage("m " * budget)
@@ -643,7 +724,7 @@ async def test_instructions_and_a_newest_message_over_the_budget_together_raise(
 
 async def test_the_rail_answers_with_the_validated_structured_value() -> None:
     model = _model(answer(tool_calls=[_call("Answer", {"value": 7}, "c1")]))
-    rail = structured_output_rail(model, _PROVIDER, _SCHEMA, binds_tools=False)
+    rail = structured_output_rail(model, _PROVIDER, _SCHEMA, binds_tools=False, retries=3)
     loop = await _loop(model, rail=rail)
 
     state = await loop.run([HumanMessage("seven?")])
@@ -868,7 +949,7 @@ async def test_the_stream_is_the_projection_of_the_run() -> None:
 
 async def test_the_stream_leaves_the_rails_call_out() -> None:
     model = _model(answer(tool_calls=[_call("Answer", {"value": 7}, "c1")]))
-    loop = await _loop(model, rail=structured_output_rail(model, _PROVIDER, _SCHEMA, binds_tools=False))
+    loop = await _loop(model, rail=structured_output_rail(model, _PROVIDER, _SCHEMA, binds_tools=False, retries=3))
 
     events = [event async for event in loop.stream([HumanMessage("seven?")])]
 
@@ -898,7 +979,7 @@ async def test_a_structured_run_streams_no_text_of_an_answer_the_rail_rejects() 
         ],
         profile=_TOOL_TIER,
     )
-    loop = await _loop(model, rail=structured_output_rail(model, _PROVIDER, _SCHEMA, binds_tools=False))
+    loop = await _loop(model, rail=structured_output_rail(model, _PROVIDER, _SCHEMA, binds_tools=False, retries=3))
 
     events = [event async for event in loop.stream([HumanMessage("seven?")])]
 
@@ -918,7 +999,7 @@ async def test_a_structured_run_streams_a_steps_text_whole_once_the_rail_has_jud
         ],
         profile=_TOOL_TIER,
     )
-    loop = await _loop(model, call, rail=structured_output_rail(model, _PROVIDER, _SCHEMA, binds_tools=True))
+    loop = await _loop(model, call, rail=structured_output_rail(model, _PROVIDER, _SCHEMA, binds_tools=True, retries=3))
 
     events = [event async for event in loop.stream([HumanMessage("seven?")])]
 
@@ -938,7 +1019,7 @@ async def test_a_structured_runs_figures_count_every_attempt_the_rail_judged() -
         ],
         profile=_TOOL_TIER,
     )
-    loop = await _loop(model, rail=structured_output_rail(model, _PROVIDER, _SCHEMA, binds_tools=False))
+    loop = await _loop(model, rail=structured_output_rail(model, _PROVIDER, _SCHEMA, binds_tools=False, retries=3))
 
     [event async for event in loop.stream([HumanMessage("seven?")])]
 

@@ -12,6 +12,7 @@ from tai42_contract.conversations import InboundRejectionReason
 from tai42_kit.clients.testing import queued_response
 
 import tai42_channel_whatsapp.inbound  # noqa: F401  (route registration side-effect)
+from tai42_channel_whatsapp.correlation import reserve_pending
 
 from .conftest import (
     _CONTACT_KEY,
@@ -24,11 +25,76 @@ from .conftest import (
     _params_envelope,
     _seed_pending,
     interactive_payload,
+    make_connection,
+    make_delivery,
     message_payload,
     signed_request,
 )
 
 pytestmark = pytest.mark.usefixtures("whatsapp_env")
+
+
+# --- The sender: a number, or the vendor's id where the number is withheld ---
+
+_VENDOR_ID = "US.13491208655302741918"
+
+
+def _message_by_id(**fields: Any) -> dict[str, Any]:
+    payload = message_payload(**fields)
+    message = payload["entry"][0]["changes"][0]["value"]["messages"][0]
+    del message["from"]
+    message["from_user_id"] = _VENDOR_ID
+    return payload
+
+
+async def test_a_person_who_withholds_their_number_is_heard_under_the_vendors_id(
+    handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
+    result = await handler(signed_request(_message_by_id(text="hello")))
+
+    assert result.status_code == 200
+    (call,) = stub_app.conversations.accept_calls
+    assert (call["client_address"], call["cap_key"], call["text"]) == (_VENDOR_ID, _VENDOR_ID, "hello")
+    assert f"channel:whatsapp:known-contact:{PHONE_NUMBER_ID}:{_VENDOR_ID}" in fake_redis.store
+    assert f"channel:whatsapp:reply-window:{PHONE_NUMBER_ID}:{_VENDOR_ID}" in fake_redis.store
+
+
+async def test_a_person_known_by_the_vendors_id_answers_their_question(
+    handler, stub_app, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
+    delivery = make_delivery()
+    await reserve_pending(
+        PHONE_NUMBER_ID, _VENDOR_ID, delivery.callback_url, delivery.timeout_at, interaction_id="int-1"
+    )
+    channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
+
+    await handler(signed_request(_message_by_id(text="yes")))
+
+    (call,) = channels.inbound_calls
+    assert call.correlation_key == f"{PHONE_NUMBER_ID}:{_VENDOR_ID}"
+    assert (call.bridge.client_address, call.bridge.cap_key) == (_VENDOR_ID, _VENDOR_ID)
+    assert stub_app.conversations.accept_calls == []
+
+
+async def test_a_refused_message_of_a_person_known_by_the_vendors_id_is_answered_there(
+    handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
+    await handler(signed_request(_message_by_id(text="   ")))
+
+    (call,) = stub_app.conversations.rejected_calls
+    assert call["recipient"] == _VENDOR_ID
+
+
+async def test_a_message_that_names_both_keeps_the_number_as_the_address(
+    handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
+    payload = message_payload(text="hello")
+    payload["entry"][0]["changes"][0]["value"]["messages"][0]["from_user_id"] = _VENDOR_ID
+
+    await handler(signed_request(payload))
+
+    (call,) = stub_app.conversations.accept_calls
+    assert call["client_address"] == WA_ID
 
 
 # --- Known-contact marker (template recipient policy) -------------------------
@@ -75,6 +141,16 @@ async def test_inbound_window_zero_writes_no_marker(
     await handler(signed_request(message_payload(text="hello")))
 
     assert _CONTACT_KEY not in fake_redis.store  # allowlist-only mode: no tracking
+
+
+async def test_an_inbound_message_marks_its_contact_for_the_numbers_own_window(
+    handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
+    stub_app.connectors.hold(make_connection(settings={"template_contact_window_days": 7}))
+
+    await handler(signed_request(message_payload(text="hello")))
+
+    assert fake_redis.ttls[_CONTACT_KEY] == 7 * 86_400
 
 
 # --- Inbound read receipt ----------------------------------------------------

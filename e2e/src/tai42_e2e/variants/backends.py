@@ -65,6 +65,9 @@ class BackendVariant(abc.ABC):
     # The env key of the settings queue every worker without a label serves.
     queue_name_env: str
 
+    # Whether the backend's store holds a paused schedule.
+    holds_paused_schedules: bool = True
+
     @abc.abstractmethod
     def feature_env(self, res: StackResources) -> dict[str, str]:
         """The backend plugin's env group, pointed at this stack's resources."""
@@ -192,6 +195,7 @@ class ArqVariant(BackendVariant):
 class RqVariant(BackendVariant):
     name = "rq"
     queue_name_env = "RQ_QUEUE_NAME"
+    holds_paused_schedules = False
     module = "tai42_backend_rq"
     provider_class = "RqBackend"
     provider_module = "tai42_backend_rq.backend"

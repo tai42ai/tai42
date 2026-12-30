@@ -1,7 +1,8 @@
 """The environment checks of the sandbox conformance suite: the credential channels and the prepared environments.
 
 A secret in a session's ``spec.env``, an exec's ``env`` or an exec's ``stdin`` is readable neither from a
-command line inside the session nor from the provider's own description of its objects.
+command line inside the session nor from the provider's own description of its objects. The
+directory the base-env file stands in is not the temp folder the session's commands use.
 
 A second prepare of one definition returns its name with no work; a prepare's hit and a create naming
 the environment each move its ``last_used_at``, so the retention keeps it within a retention of
@@ -10,8 +11,9 @@ claim whose preparer stopped lapses and the next caller prepares; a prepare refu
 after its claim was taken removes its claim and raises with its class kept; the retention
 removes an environment past it that no row names and keeps one a row names. A provider that
 prepares no environment refuses the prepare, its claim removed so the next caller is refused at
-once too. An exec in a session naming the config's template finds each of its packages on ``PATH``,
-and finds them again in the compute a wake brings up.
+once too. A prepared environment whose object is gone from the provider is prepared again at the next
+prepare, and a session opens on it. An exec in a session naming the config's template finds each of its
+packages on ``PATH``, and finds them again in the compute a wake brings up.
 """
 
 from __future__ import annotations
@@ -48,6 +50,7 @@ from tai42_kit.sandbox.conformance_harness import (
     persistent_spec,
     raising,
     recorded,
+    runtime_of,
     wrapped_primitive,
 )
 from tai42_kit.sandbox.conformance_key import drop_key
@@ -168,6 +171,8 @@ async def _check_a_use_moves_last_used_at(
             )
 
 
+_NOT_THE_TEMP_FOLDER_SCRIPT = 'p=$(cd "$1" && pwd -P) && t=$(cd /tmp && pwd -P) && [ "$p" != "$t" ]'
+
 # Every process's command line inside the session, read from ``/proc``.
 _PROCESS_LIST_ARGV = ("sh", "-c", "cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' '")
 _CHANNEL_SECRETS = {"spec": "conf-secret-spec-7c1", "exec": "conf-secret-exec-7c2", "stdin": "conf-secret-stdin-7c3"}
@@ -210,6 +215,23 @@ async def check_credential_channels_are_invisible(sandbox: ManagedSandbox, confi
         await session.destroy()
 
 
+async def check_the_private_directory_is_not_the_temp_folder(
+    sandbox: ManagedSandbox, config: SandboxConformanceConfig
+) -> None:
+    """The compute's private directory is not ``/tmp``, which a command may empty.
+
+    The folder is only looked at: a provider whose sessions run on the host shares the host's.
+    """
+    session = await sandbox.create_session(conformance_spec(config, workspace_key="conf-private-dir"))
+    try:
+        private = (await runtime_of(session)).private_dir_path
+        looked = await session.exec(["sh", "-c", _NOT_THE_TEMP_FOLDER_SCRIPT, "sh", private], timeout_seconds=30)
+        if looked.exit_code != 0:
+            raise AssertionError(f"the private directory {private} is not one apart from /tmp: {looked.stderr.strip()}")
+    finally:
+        await session.destroy()
+
+
 async def check_a_package_on_path(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
     """An exec in a session naming the template's environment finds each of its packages on ``PATH``."""
     template = environment_template_of(config)
@@ -217,6 +239,25 @@ async def check_a_package_on_path(sandbox: ManagedSandbox, config: SandboxConfor
     session = await sandbox.create_session(_spec_on(config, ref, workspace_key="conf-env-path"))
     try:
         await _expect_packages_found(session, template, "an exec in a session naming a prepared environment")
+    finally:
+        await session.destroy()
+
+
+async def check_a_removed_environment_is_prepared_again(
+    sandbox: ManagedSandbox, config: SandboxConformanceConfig
+) -> None:
+    """A prepare of a ``ready`` environment whose object is gone makes it anew, and a session opens on it."""
+    template = environment_template_of(config)
+    ref = await sandbox.prepare_environment(template.definition)
+    await sandbox._remove_environment(ref.cache_key)
+    prepares: list[tuple[Any, ...]] = []
+    with wrapped_primitive(sandbox, "_prepare_environment", recorded(prepares)):
+        again = await sandbox.prepare_environment(template.definition)
+    if again != ref or len(prepares) != 1:
+        raise AssertionError("a prepare of an environment whose object is gone did not prepare it again")
+    session = await sandbox.create_session(_spec_on(config, ref, workspace_key="conf-env-removed"))
+    try:
+        await _expect_packages_found(session, template, "an exec on an environment prepared again after its removal")
     finally:
         await session.destroy()
 

@@ -16,8 +16,8 @@ Two doors carry the sharp rules:
   CLEARS it (``display_name``/``folder_id``/``hidden`` back to their empty state, and
   ``hidden``'s cleared state is the tri-state NULL "defer to the plugin declaration").
   A present ``tags`` or ``badges`` array REPLACES that whole set (array values are
-  atomic). Field presence is detected at the HTTP edge (the extractor sends only the
-  keys the caller provided). A full-row replace is deliberately NOT offered — it would force every
+  atomic). A key that is no field and a value of the wrong type are refused, naming the
+  field. A full-row replace is deliberately NOT offered — it would force every
   partial editor (a display-name+tags editor, the visibility control) to re-send
   baselines, and one missed field would silently wipe another surface's data.
 * **A blank display_name is REFUSED loudly.** Any value empty AFTER ``strip()`` —
@@ -26,6 +26,13 @@ Two doors carry the sharp rules:
   blanks unstorable, the ``display_name ?? name`` fallback renders a real label
   everywhere (CLI and raw-API writers included), never an empty one.
 
+The per-tool rows answer the caller's reach: the list holds the rows of the tools the
+caller reaches, and a write or a delete over a name outside it is the call door's
+``404 unknown tool: <name>``, whatever else the request carries. A write or a delete of the
+row of a tool an owned record stands behind (a preset or a custom connector's tool, or an
+extension branch of either) is an edit of that record, its owner's alone, disabled or not;
+the list holds each row its caller may so edit too.
+
 Folder mutations raise loudly: an unknown folder is a 404, a would-be cycle a 400, a
 non-empty delete or a sibling-name collision a 409. A folder name is likewise
 non-empty after strip and stored stripped.
@@ -33,9 +40,12 @@ non-empty after strip and stored stripped.
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Iterable
+from typing import Annotated, Any
 
-from pydantic import BaseModel
+from pydantic import AfterValidator, BaseModel, ConfigDict, ValidationError
+from tai42_contract.ownership import OwnershipAct, RecordOutOfReachError
+from tai42_contract.plugins import TAG_RE
 from tai42_contract.tool_meta import (
     FolderCycleError,
     FolderNameConflictError,
@@ -45,6 +55,7 @@ from tai42_contract.tool_meta import (
     ToolMetaRecord,
 )
 from tai42_kit.db import component_store_configured
+from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
@@ -55,7 +66,10 @@ from tai42_skeleton.operations import (
     NotSupportedError,
     operation,
 )
+from tai42_skeleton.operations.owned_tools import record_behind, records_behind
 from tai42_skeleton.operations.response_models.tool_meta import FolderDeleted, ToolMetaDeleted, ToolMetaListView
+from tai42_skeleton.ownership import check_act, records_permitting
+from tai42_skeleton.tools.dispatch_gate import tools_in_reach
 
 # The machine-readable code the tool-meta write OFF refusals carry when the overlay
 # store is unconfigured; the message is rendered from the live binding at raise time.
@@ -66,6 +80,13 @@ _NOT_CONFIGURED_NOUN = "tool-metadata store"
 # -- request models (the emitted spec's requestBody schemas) -----------------
 
 
+def _known_badge(badge: str) -> str:
+    """``badge`` in the charset its record demands, which the record itself checks only once stored."""
+    if not TAG_RE.fullmatch(badge):
+        raise ValueError(f"badge {badge!r} must match {TAG_RE.pattern}")
+    return badge
+
+
 class ToolMetaUpsert(BaseModel):
     """A merge-patch overlay edit.
 
@@ -74,11 +95,13 @@ class ToolMetaUpsert(BaseModel):
     fields are unchanged — there is no full-row replace.
     """
 
+    model_config = ConfigDict(extra="forbid", strict=True)
+
     display_name: str | None = None
     folder_id: str | None = None
     tags: list[str] = []
     hidden: bool | None = None
-    badges: list[str] = []
+    badges: list[Annotated[str, AfterValidator(_known_badge)]] = []
 
 
 class FolderCreate(BaseModel):
@@ -118,10 +141,62 @@ def _clean_label(value: str, field: str) -> str:
 # -- overlay -----------------------------------------------------------------
 
 
+def _read_patch(patch: dict[str, Any]) -> dict[str, Any]:
+    """The fields ``patch`` carries, checked; a patch of none, an unknown key or a mistyped value is a 400."""
+    try:
+        fields = ToolMetaUpsert.model_validate(patch).model_dump(exclude_unset=True)
+    except ValidationError as exc:
+        raise BadRequestError(f"invalid tool overlay: {refusals_text(ToolMetaUpsert, exc, given=patch)}") from exc
+    if not fields:
+        raise BadRequestError(f"provide at least one of {list(ToolMetaUpsert.model_fields)}")
+    if fields.get("display_name") is not None:
+        fields["display_name"] = _clean_label(fields["display_name"], "display_name")
+    return fields
+
+
+async def _bound(names: Iterable[str]) -> list[str]:
+    """The names among ``names`` a tool is bound to."""
+    return [name for name in names if await instance.app.tools.has_tool(name)]
+
+
+async def _rows_shown(tool_names: Iterable[str]) -> set[str]:
+    """The names among ``tool_names`` whose row the caller reads: the tools they reach, and those they may edit."""
+    bound = await _bound(tool_names)
+    reached = await tools_in_reach(instance.app, bound)
+    behind = await records_behind(set(bound) - reached)
+    standing = [(tool, record) for tool, record in behind.items() if record is not None]
+    editable = await records_permitting(standing, OwnershipAct.EDIT)
+    return reached | {tool for tool, _ in editable}
+
+
+async def _require_editable(tool_name: str) -> None:
+    """Refuse a write of ``tool_name``'s row the caller may not make.
+
+    A tool an owned record stands behind asks for an edit of that record, whose refusal is given only to a
+    caller who reaches the tool. A tool nobody owns asks for the reach alone. A name outside the caller's
+    reach is refused as the call door refuses it.
+    """
+    refused: RecordOutOfReachError | None = None
+    try:
+        behind = await record_behind(tool_name)
+        if behind is not None:
+            name, record = behind
+            await check_act(record, OwnershipAct.EDIT, name=name)
+            return
+    except RecordOutOfReachError as exc:
+        refused = exc
+    if tool_name not in await tools_in_reach(instance.app, await _bound([tool_name])):
+        raise NotFoundError(f"unknown tool: {tool_name}")
+    if refused is not None:
+        raise refused
+
+
 @operation(summary="List the tool-metadata overlay", tags=["tool_meta"], response_model=ToolMetaListView)
 async def list_tool_meta() -> dict[str, Any]:
-    """The whole overlay in one read: every folder (the flat tree) plus every per-tool row.
+    """The overlay in one read: every folder (the flat tree) plus the row of every tool in the caller's reach.
 
+    The row of a preset or of a custom connector's tool, or of a branch of either, is its owner's to read
+    while it is disabled too.
     The UI builds the tree and merges the rows against the live tool list client-side.
     """
     # OFF gate: with no overlay store the honest answer is the empty overlay — the
@@ -131,9 +206,10 @@ async def list_tool_meta() -> dict[str, Any]:
     store = instance.app.tool_meta.store
     folders = await store.list_folders()
     rows = await store.list_meta()
+    shown = await _rows_shown(row.tool_name for row in rows)
     return {
         "folders": [folder.model_dump() for folder in folders],
-        "meta": [row.model_dump() for row in rows],
+        "meta": [row.model_dump() for row in rows if row.tool_name in shown],
     }
 
 
@@ -141,58 +217,55 @@ async def list_tool_meta() -> dict[str, Any]:
     summary="Upsert a tool's overlay",
     tags=["tool_meta"],
     destructive=True,
-    errors=[BadRequestError, NotSupportedError],
+    errors=[BadRequestError, NotFoundError, NotSupportedError, RecordOutOfReachError],
     request_model=ToolMetaUpsert,
     response_model=ToolMetaRecord,
 )
 async def upsert_tool_meta(tool_name: str, patch: dict[str, Any]) -> dict[str, Any]:
     """Merge-patch the overlay row for ``tool_name`` (create it if absent).
 
-    ``patch`` holds ONLY the fields the caller sent; each is applied over the current row (or
+    ``patch`` holds ONLY the fields the caller sent, at least one of ``display_name``, ``folder_id``,
+    ``tags``, ``hidden`` and ``badges``; each is applied over the current row (or
     the empty defaults when none exists), absent fields unchanged. A blank
     ``display_name`` is refused; a present-null clears; a present ``tags`` or
-    ``badges`` array replaces that set. An unknown ``folder_id`` is a loud 400.
+    ``badges`` array replaces that set. An unknown field, a value of the wrong type and an unknown
+    ``folder_id`` are each a loud 400; a tool outside the caller's reach is a 404. The row of a
+    preset or of a custom connector's tool, or of a branch of either, is written by the owner of the
+    preset or the connector alone, to anyone else a 404.
     """
     # OFF gate: a write needs the store — refuse with a named, machine-readable
     # reason rather than reaching for an absent Postgres.
     if not component_store_configured(SKELETON_COMPONENT):
         raise NotSupportedError(not_configured_message(_NOT_CONFIGURED_NOUN), extra={"code": _NOT_CONFIGURED_CODE})
-    store = instance.app.tool_meta.store
-    # Build a SPARSE patch of only the fields the caller sent (present keys), each
-    # already normalized here at the door — a blank ``display_name`` is refused
-    # loudly before the store is touched. The read-modify-write itself is atomic in
-    # the store (``merge_meta`` runs it in one transaction), so two concurrent
-    # patches to the same tool serialize instead of losing an update.
-    resolved: dict[str, Any] = {}
-    if "display_name" in patch:
-        raw = patch["display_name"]
-        resolved["display_name"] = None if raw is None else _clean_label(raw, "display_name")
-    if "folder_id" in patch:
-        resolved["folder_id"] = patch["folder_id"]
-    if "tags" in patch:
-        resolved["tags"] = patch["tags"]
-    if "hidden" in patch:
-        resolved["hidden"] = patch["hidden"]
-    if "badges" in patch:
-        resolved["badges"] = patch["badges"]
-
+    await _require_editable(tool_name)
+    fields = _read_patch(patch)
     try:
-        record = await store.merge_meta(tool_name, patch=resolved)
+        record = await instance.app.tool_meta.store.merge_meta(tool_name, patch=fields)
     except FolderNotFoundError as exc:
-        raise BadRequestError(f"folder {resolved.get('folder_id')!r} does not exist") from exc
+        raise BadRequestError(f"folder {fields.get('folder_id')!r} does not exist") from exc
     return record.model_dump()
 
 
-@operation(summary="Delete a tool's overlay row", tags=["tool_meta"], destructive=True, response_model=ToolMetaDeleted)
+@operation(
+    summary="Delete a tool's overlay row",
+    tags=["tool_meta"],
+    destructive=True,
+    errors=[NotFoundError, RecordOutOfReachError],
+    response_model=ToolMetaDeleted,
+)
 async def delete_tool_meta(tool_name: str) -> dict[str, Any]:
     """Drop the overlay row for ``tool_name``.
 
     Idempotent — deleting a tool with no row is a no-op, not an error (most tools never own one).
+    A tool outside the caller's reach is a 404. The row of a preset or of a custom
+    connector's tool, or of a branch of either, is dropped by the owner of the preset or the connector
+    alone, to anyone else a 404.
     """
     # OFF gate: with no store there is no row to drop — the same idempotent success
     # the documented no-op contract already answers, no store touched.
     if not component_store_configured(SKELETON_COMPONENT):
         return {"tool_name": tool_name, "deleted": True}
+    await _require_editable(tool_name)
     await instance.app.tool_meta.store.delete_meta(tool_name)
     return {"tool_name": tool_name, "deleted": True}
 

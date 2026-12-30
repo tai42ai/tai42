@@ -11,13 +11,13 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from tai42_contract.channels import AnswerClaimOutcome
 from tai42_contract.interactions import AnswerFormat, InteractionRequest
 
-from tai42_skeleton.interactions import InteractionStore, continuation_due
+from tai42_skeleton.interactions import InteractionStore, callback_claim, continuation_due
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
-from tai42_skeleton.routers import interactions as router
 
 from .._deployment_settings import set_public_base_url
 from .._interactions_store import configure_interactions_store
@@ -33,8 +33,8 @@ def _interactions_store_configured(monkeypatch):
 def wired(monkeypatch, fake_redis, fake_client_ctx):
     set_public_base_url(monkeypatch, "https://cb.example")
     settings = InteractionsSettings()
-    monkeypatch.setattr(router, "client_ctx", fake_client_ctx)
-    monkeypatch.setattr(router, "interactions_settings", lambda: settings)
+    monkeypatch.setattr(callback_claim, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(callback_claim, "interactions_settings", lambda: settings)
     # The detached fire's own client (the clear of the durable due-record) opens
     # through the continuation module's seam — point it at the same fake.
     monkeypatch.setattr(continuation_module, "client_ctx", fake_client_ctx)
@@ -77,10 +77,16 @@ async def test_callback_door_fires_continuation_under_stored_identity(wired, cap
     )
     state = await wired.store.get_state(wired.fake, "c1")
     assert state is not None
-    response = await router._record_callback_answer(
-        wired.fake, wired.store, wired.settings, "tkt", "c1", state, {"ok": True}
+    claim = await callback_claim.claim_typed_answer(
+        "c1",
+        state,
+        {"ok": True},
+        ticket="tkt",
+        params=None,
+        medium_message_id=None,
+        reply_to_medium_message_id=None,
     )
-    assert response.status_code == 200
+    assert claim.outcome is AnswerClaimOutcome.ANSWERED
     await asyncio.sleep(0)
     await asyncio.sleep(0)
     assert len(captured) == 1

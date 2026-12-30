@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from tai42_contract.channels import ChannelAddress, ChannelAddressError, ChannelNotification, ReplyOption
 from tai42_contract.conversations import AnswerPart
-from tai42_contract.interactions import FormData, InteractionResponse, MediaItem
+from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, FormData, InteractionResponse, MediaItem, MediaKind
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.channels import notify as notify_module
@@ -195,7 +195,7 @@ async def _session_form_ask(picture: MediaItem) -> None:
         identity="alice-key",
         fingerprint="",
         state_context=None,
-        address=AnsweredAddress(_CHANNEL, _ADDRESS, _IDENTITY),
+        address=AnsweredAddress(_CHANNEL, _ADDRESS, _IDENTITY, "line"),
     )
     draft = await draft_session_ask(
         place,
@@ -328,6 +328,7 @@ async def test_with_no_conversations_store_a_send_names_only_an_ask_s_stored_ima
     register_channel: Any,
 ) -> None:
     channel = register_channel(_CHANNEL, FetchingChannel())
+    set_public_base_url(monkeypatch, "https://box.example")
     stored = await stored_ask_image(monkeypatch, fake_redis, fake_client_ctx)
     unknown = media_id("u")
 
@@ -337,6 +338,26 @@ async def test_with_no_conversations_store_a_send_names_only_an_ask_s_stored_ima
 
     assert channel.fetched == [PICTURE]
     assert len(channel.sends) == len(await read_notifications(_ACTING, deployment_wide=True)) == 1
+
+
+async def test_a_notification_s_record_keeps_its_media_as_the_caller_named_them(
+    world: _World, monkeypatch: pytest.MonkeyPatch, fake_redis: Any, fake_client_ctx: Any
+) -> None:
+    await world.routed()
+    named = served(await stored_ask_image(monkeypatch, fake_redis, fake_client_ctx))
+    embedded = MediaItem(kind=MediaKind.IMAGE, url="data:image/png;base64,iVBORw0KGgo=")
+
+    await _notify([named], header=embedded)
+
+    [record] = await send_records(world.lua)
+    assert record.answer_parts is not None
+    [part] = record.answer_parts
+    assert (part.media, part.header) == ([named], embedded)
+    [sent] = world.channel.sends
+    assert sent.media is not None
+    assert sent.header is not None
+    assert sent.media[0].url == f"https://box.example{named.url}"
+    assert sent.header.url.startswith(f"https://box.example{MEDIA_ROUTE_PREFIX}")
 
 
 async def test_an_ask_s_record_carries_the_form_its_channel_was_sent(world: _World) -> None:
@@ -437,7 +458,7 @@ async def test_a_send_whose_record_write_fails_leaves_the_upload_the_principal_s
 class _NoTargetChannel(FetchingChannel):
     """A channel with no target: it refuses every address."""
 
-    def resolve_address(self, recipient: str | None, sender_identity: str | None) -> ChannelAddress:
+    async def resolve_address(self, recipient: str | None, sender_identity: str | None) -> ChannelAddress:
         raise ChannelAddressError("no target")
 
 
@@ -451,6 +472,7 @@ async def test_a_notification_to_an_address_its_channel_refuses_raises_the_chann
         await notify_user(ChannelNotification(message="hello"), channel="nowhere")
 
     assert channel.sends == []
+    assert await world.nothing_written()
 
 
 @pytest.mark.parametrize("case", ["the principal's own", "another's"])

@@ -8,9 +8,11 @@ from typing import ClassVar
 
 import pytest
 from tai42_contract.connectors.models import CONNECTION_KIND
+from tai42_contract.connectors.types import CUSTOM_CONNECTOR_KIND
 from tai42_contract.ownership import (
     SHARED_CONNECTION_KIND_KEY,
     ExistenceQuery,
+    KeySharesWithEveryoneError,
     KindNoun,
     OwnedKind,
     OwnedKindRegistration,
@@ -21,7 +23,10 @@ from tai42_contract.ownership import (
     OwnershipLevel,
     RecordOutOfReachError,
 )
+from tai42_contract.sandbox_profiles import SANDBOX_PROFILE_KIND
 from tai42_contract.sessions import SESSION_KIND
+from tai42_contract.states.ownership import JQ_LIBRARY_FILE_KIND, STATE_KIND, STATE_TEMPLATE_KIND
+from tai42_contract.variables import VARIABLE_KIND
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app import platform_owned_kinds
@@ -47,11 +52,11 @@ async def _rows(_: object) -> Sequence[OwnedRecordRow]:
     return []
 
 
-async def _rewrite(_: OwnerRewrite) -> None:
+async def _rewrite(_: OwnerRewrite, _record: OwnedRecord) -> None:
     return None
 
 
-async def _write_enabled(_name: str, _enabled: bool) -> None:
+async def _write_enabled(_name: str, _record: OwnedRecord, _enabled: bool) -> None:
     return None
 
 
@@ -119,6 +124,14 @@ async def test_the_facet_checks_a_registered_kind_through_the_one_check(monkeypa
         await app.ownership.check(Widget(owner="alice"), OwnershipAct.EDIT, name="w1")
 
 
+async def test_the_facet_checks_a_sharing_through_the_one_check(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(check_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
+    app = TaiMCP(name="ownership-facet")
+
+    with bound_caller_identity("k-1", owner="alice"), pytest.raises(KeySharesWithEveryoneError):
+        await app.ownership.check_share_with("*")
+
+
 async def test_the_facet_refuses_a_kind_never_registered():
     app = TaiMCP(name="ownership-facet")
 
@@ -145,14 +158,19 @@ def test_the_facet_answers_every_registration_in_key_order():
     assert app.ownership.registrations() == [gadgets, widgets]
 
 
-def test_the_platform_registers_the_connection_and_session_kinds_among_its_own(monkeypatch: pytest.MonkeyPatch):
+def test_the_platform_registers_its_own_kinds(monkeypatch: pytest.MonkeyPatch):
     app = TaiMCP(name="ownership-facet")
     monkeypatch.setattr(platform_owned_kinds, "tai42_app", SimpleNamespace(ownership=app.ownership))
 
     platform_owned_kinds.register_platform_owned_kinds()
 
     assert app.ownership.registration(SHARED_CONNECTION_KIND_KEY).kind is CONNECTION_KIND
+    assert app.ownership.registration(CUSTOM_CONNECTOR_KIND.key).kind is CUSTOM_CONNECTOR_KIND
     assert app.ownership.registration(SESSION_KIND.key).kind is SESSION_KIND
+    assert app.ownership.registration(SANDBOX_PROFILE_KIND.key).kind is SANDBOX_PROFILE_KIND
+    assert app.ownership.registration(VARIABLE_KIND.key).kind is VARIABLE_KIND
+    for kind in (STATE_KIND, STATE_TEMPLATE_KIND, JQ_LIBRARY_FILE_KIND):
+        assert app.ownership.registration(kind.key).kind is kind
 
 
 async def test_a_start_empties_the_registry_its_modules_fill_again():

@@ -18,9 +18,9 @@ import logging
 from secrets import token_urlsafe
 
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM, UNIVERSAL_SCOPE
-from tai42_contract.accounts import LoginAttachingProvider
 from tai42_contract.accounts.errors import LoginAttachError, LoginConflictError
 from tai42_contract.accounts.models import LoginAttachment, LoginCredential
+from tai42_contract.secrets import SecretText
 from tai42_contract.setup import SetupRequest, SetupResult
 
 from tai42_skeleton.access_control import api_key_lifecycle, policy_version, roles
@@ -46,23 +46,9 @@ from tai42_skeleton.operations import (
     NotSupportedError,
     operation,
 )
-from tai42_skeleton.operations.accounts_providers import active_accounts_providers
+from tai42_skeleton.operations.accounts_providers import active_login_attaching_provider
 
 logger = logging.getLogger(__name__)
-
-
-def _active_login_attaching_provider() -> LoginAttachingProvider | None:
-    """The first active accounts provider that can attach an interactive login, or ``None``.
-
-    Reads the CURRENT epoch's live accounts-provider instances, name-sorted for a
-    deterministic choice. A provider whose login lives at an external issuer (OIDC) does
-    not implement :class:`LoginAttachingProvider`, so a keys-only or OIDC-only deployment
-    yields ``None`` and the owner's login is reported as not attached.
-    """
-    return next(
-        (provider for _name, provider in active_accounts_providers() if isinstance(provider, LoginAttachingProvider)),
-        None,
-    )
 
 
 async def _clear_first_key(key_user_id: str) -> None:
@@ -124,7 +110,7 @@ def _first_ids(owner_user_id: str | None, key_user_id: str | None) -> tuple[str,
     response_model=SetupResult,
 )
 async def setup_deployment(
-    setup_token: str = "",
+    setup_token: SecretText = "",
     owner_user_id: str | None = None,
     owner_display_name: str = "",
     key_user_id: str | None = None,
@@ -214,7 +200,7 @@ async def setup_deployment(
 
 
 async def _attach_owner_login(owner_id: str, login: LoginCredential | None) -> LoginAttachment:
-    """Attach the owner's login through the first active login-attaching provider, or report not-attached.
+    """Attach the owner's login through :func:`active_login_attaching_provider`, or report not-attached.
 
     Returns the provider's :class:`~tai42_contract.accounts.models.LoginAttachment` when a
     login is requested and a provider can attach it; otherwise a not-attached attachment
@@ -222,7 +208,7 @@ async def _attach_owner_login(owner_id: str, login: LoginCredential | None) -> L
     """
     if login is None:
         return LoginAttachment(attached=False)
-    provider = _active_login_attaching_provider()
+    provider = active_login_attaching_provider()
     if provider is None:
         return LoginAttachment(attached=False)
     return await provider.attach_login(owner_id, credential=login)

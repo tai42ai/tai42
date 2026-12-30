@@ -19,6 +19,7 @@ import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -283,6 +284,48 @@ async def sse_session_tools(url: str, headers: dict[str, str], log: ResponseLog)
             await session.initialize()
             listed = await session.list_tools()
             return [tool.name for tool in listed.tools]
+
+
+@asynccontextmanager
+async def mcp_session(url: str, *, call_timeout: float = MCP_CALL_TIMEOUT_S) -> AsyncIterator[ClientSession]:
+    """An initialised SDK client session at ``url`` whose server-to-client stream the server has opened.
+
+    ``call_timeout`` is the session's read timeout: a call unanswered by then fails with the
+    SDK's named timeout error. A streamable-HTTP POST's HTTP read bound stays above it.
+    """
+    log = ResponseLog()
+    factory = logging_client_factory(log)
+    read_timeout = timedelta(seconds=call_timeout)
+    if url.endswith("/sse"):
+        async with (
+            sse_client(url, headers=bearer(ADMIN_KEY), timeout=REQUEST_TIMEOUT_S, httpx_client_factory=factory) as (
+                read,
+                write,
+            ),
+            ClientSession(read, write, read_timeout_seconds=read_timeout) as session,
+        ):
+            await session.initialize()
+            await session.list_tools()
+            yield session
+        return
+    # The HTTP read bound stays above the session's: the SDK's streamable-HTTP client ends a
+    # POST whose HTTP read times out without telling the caller, so that call would wait unbounded.
+    client = factory(
+        headers=bearer(ADMIN_KEY), timeout=httpx.Timeout(REQUEST_TIMEOUT_S, read=call_timeout + REQUEST_TIMEOUT_S)
+    )
+    async with (
+        client,
+        streamable_http_client(url, http_client=client) as (read, write, _session_id),
+        ClientSession(read, write, read_timeout_seconds=read_timeout) as session,
+    ):
+        await session.initialize()
+        await session.list_tools()
+        # The SDK client opens its standalone GET stream after ``initialized``; wait until
+        # the server has answered it (the stream is then admitted and open).
+        async with asyncio.timeout(REQUEST_TIMEOUT_S):
+            while not log.get_streams():
+                await asyncio.sleep(0.01)
+        yield session
 
 
 async def raw_request(

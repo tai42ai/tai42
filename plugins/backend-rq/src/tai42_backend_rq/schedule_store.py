@@ -4,15 +4,17 @@ A schedule is the scheduled job whose id is its name, plus its member in the sch
 scored with the next run's timestamp. The job ``meta`` mirrors the cadence (the interval seconds
 or the cron string), so a read rebuilds it, and holds the schedule's ownership fields under
 ``ownership`` (a ``ScheduleOwnership`` dump). The scheduler holds no paused job: no stored
-schedule is paused. The job hash's ``fire_error`` field holds the refusal of the schedule's last
-fire, a ``ScheduleRowError`` dump; RQ rewrites a job hash field by field, so the field outlives
-the job's own saves and goes with the hash. The scheduler API and the ``Job`` accessors are blocking, so every call runs
-on a thread over the pooled sync Redis client.
+schedule is paused. The job hash's ``fire_error`` field holds the words of the schedule's failed
+fire, or of its removed target, a ``ScheduleRowError`` dump; RQ rewrites a job hash field by field,
+so the field outlives the job's own saves and goes with the hash. The scheduler API and the ``Job``
+accessors are blocking, so every call runs on a thread over the pooled sync Redis client.
 """
 
 from __future__ import annotations
 
 import asyncio
+import math
+from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -22,27 +24,34 @@ from rq.job import validate_job_id
 from tai42_contract.backend import (
     CrontabCadence,
     IntervalCadence,
-    ScheduleOwnership,
+    OwnedSchedule,
     ScheduleRecord,
     ScheduleRowError,
     StoredSchedule,
 )
-from tai42_kit.backend import UnsupportedBackendTool, fired_kwargs, read_stored_ownership
+from tai42_kit.backend import (
+    UnsupportedBackendTool,
+    error_written_since_read,
+    fired_kwargs,
+    read_stored_ownership,
+    rekeyed_kwargs,
+)
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import SyncRedisClient
 from tai42_kit.utils.runtime.schedule_util import normalize_schedule
 
 from tai42_backend_rq.backend import RqBackend
+from tai42_backend_rq.job_description import tool_job_description
 from tai42_backend_rq.schedules import (
     apply_normalized_schedule,
+    queue_schedule_entry,
     schedule_entry_for,
     scheduler_for,
-    write_schedule_entry,
 )
 from tai42_backend_rq.settings import rq_client_kwargs, rq_settings
 from tai42_backend_rq.tasks import tool_execution
 
-#: The job-hash field holding the refusal of the schedule's last fire.
+#: The job-hash field holding the words of the schedule's failed fire, or of its removed target.
 _FIRE_ERROR_FIELD = "fire_error"
 
 #: The job-meta key holding the schedule's ownership fields.
@@ -69,6 +78,19 @@ def _cadence_from_meta(name: str, meta: dict[str, Any]) -> IntervalCadence | Cro
     )
 
 
+def _read_fire_error(stored: bytes | None) -> ScheduleRowError | None:
+    """The error a job hash's ``fire_error`` field holds, ``None`` where the field is absent."""
+    return None if stored is None else ScheduleRowError.model_validate_json(stored)
+
+
+def _queue_fire_error(pipe: Any, key: str, error: ScheduleRowError | None) -> None:
+    """Queue the write of the job hash's ``fire_error``, or the field's removal."""
+    if error is None:
+        pipe.hdel(key, _FIRE_ERROR_FIELD)
+    else:
+        pipe.hset(key, _FIRE_ERROR_FIELD, error.model_dump_json())
+
+
 def _stored(name: str, job: Any, next_run_at_ts: float | None, fire_error: bytes | None) -> StoredSchedule:
     meta = dict(job.meta or {})
     return StoredSchedule(
@@ -79,7 +101,7 @@ def _stored(name: str, job: Any, next_run_at_ts: float | None, fire_error: bytes
         paused=False,
         ownership=read_stored_ownership(name, meta.get(_OWNERSHIP_META), f"job {name!r} meta"),
         next_run_at_ts=next_run_at_ts,
-        error=None if fire_error is None else ScheduleRowError.model_validate_json(fire_error),
+        error=_read_fire_error(fire_error),
     )
 
 
@@ -124,6 +146,7 @@ class RqScheduleStore:
         if record.paused:
             raise ValueError(f"schedule {record.name!r} has paused=True; the rq backend holds no paused schedule")
         kwargs = fired_kwargs(record, rq_settings().tool_name_arg)
+        description = await tool_job_description(record.args, kwargs)
         async with _sync_redis() as r:
             await apply_normalized_schedule(
                 r,
@@ -132,6 +155,7 @@ class RqScheduleStore:
                 record.args,
                 kwargs,
                 record.name,
+                description=description,
                 extra_meta={_OWNERSHIP_META: record.ownership.model_dump_json()},
             )
 
@@ -177,15 +201,16 @@ class RqScheduleStore:
             return await asyncio.to_thread(_read)
 
     async def delete(self, name: str) -> bool:
-        """Remove the zset member, then the job hash."""
+        """Remove the zset member and the job hash in one transaction, so no act finds one without the other."""
         settings = rq_settings()
         async with _sync_redis() as r:
 
             def _delete() -> bool:
-                if not r.zrem(settings.rq_scheduler_zset, name):
-                    return False
-                r.delete(settings.rq_job_key(name))
-                return True
+                with r.pipeline() as pipe:
+                    pipe.zrem(settings.rq_scheduler_zset, name)
+                    pipe.delete(settings.rq_job_key(name))
+                    stored, _ = pipe.execute()
+                return bool(stored)
 
             return await asyncio.to_thread(_delete)
 
@@ -193,37 +218,62 @@ class RqScheduleStore:
         """Never called: the store holds no paused schedule (:attr:`holds_paused`), so it raises."""
         raise UnsupportedBackendTool(RqBackend.label, "a paused schedule")
 
-    async def set_ownership(self, name: str, ownership: ScheduleOwnership) -> bool:
-        """Write the scheduled job's ``ownership`` meta where the scheduler holds the job."""
+    async def _edited(self, name: str, edit: Callable[[Any, Any], None]) -> bool:
+        """Change the scheduled job of ``name`` in one transaction on the job as it stands; ``False`` when none is held.
+
+        ``edit`` is handed the transaction to queue its writes on and the job. The transaction watches the job's
+        hash, which a delete removes with the zset member, and is decided again when the hash changed under it, so
+        a schedule deleted meanwhile stays deleted.
+        """
         async with _sync_redis() as r:
             scheduler = scheduler_for(r)
 
-            def _set() -> bool:
+            def change(pipe: Any) -> bool:
                 job = _fetch(scheduler, r, name)
                 if job is None:
                     return False
-                job.meta[_OWNERSHIP_META] = ownership.model_dump_json()
-                job.save_meta()
+                pipe.multi()
+                edit(pipe, job)
                 return True
 
-            return await asyncio.to_thread(_set)
+            return await asyncio.to_thread(
+                r.transaction, change, rq_settings().rq_job_key(name), value_from_callable=True
+            )
+
+    async def set_ownership(self, name: str, record: OwnedSchedule) -> bool:
+        """Write the scheduled job's ``ownership`` meta and the ``runs_as`` pair in its kwargs."""
+
+        def edit(pipe: Any, job: Any) -> None:
+            job.kwargs = rekeyed_kwargs(job.kwargs, record)
+            job.meta[_OWNERSHIP_META] = record.stored_ownership().model_dump_json()
+            job.save(pipeline=pipe)
+
+        return await self._edited(name, edit)
 
     async def set_fire_error(self, name: str, error: ScheduleRowError | None) -> bool:
-        """Write the job hash's ``fire_error`` where the scheduler holds the job, or remove the field."""
-        settings = rq_settings()
-        key = settings.rq_job_key(name)
-        async with _sync_redis() as r:
+        """Write the job hash's ``fire_error``, or remove the field."""
+        key = rq_settings().rq_job_key(name)
 
-            def _set() -> bool:
-                if r.zscore(settings.rq_scheduler_zset, name) is None or not r.exists(key):
-                    return False
-                if error is None:
-                    r.hdel(key, _FIRE_ERROR_FIELD)
-                else:
-                    r.hset(key, _FIRE_ERROR_FIELD, error.model_dump_json())
-                return True
+        def edit(pipe: Any, _job: Any) -> None:
+            _queue_fire_error(pipe, key, error)
 
-            return await asyncio.to_thread(_set)
+        return await self._edited(name, edit)
+
+    async def set_fire_outcome(
+        self, name: str, outcome: ScheduleRowError | None, *, read: ScheduleRowError | None
+    ) -> bool:
+        """Write ``outcome`` to the job hash's ``fire_error`` unless an error was written there since ``read``.
+
+        The field is read once the transaction watches the hash, so one written after that decides it again.
+        """
+        key = rq_settings().rq_job_key(name)
+
+        def edit(pipe: Any, job: Any) -> None:
+            found = _read_fire_error(job.connection.hget(key, _FIRE_ERROR_FIELD))
+            if not error_written_since_read(found, read):
+                _queue_fire_error(pipe, key, outcome)
+
+        return await self._edited(name, edit)
 
     async def run_now(self, name: str) -> bool:
         """Queue a fire of the scheduled job at once, as a job of its own; its next run is left as it is."""
@@ -248,35 +298,24 @@ class RqScheduleStore:
     ) -> bool:
         """Replace the job under a new cadence, or move its next run in place.
 
-        A new cadence replaces the job under the same id, in one transaction, with its args, kwargs
-        and custom meta; the replaced kind's meta key is dropped, so it reads back as one kind. It
-        runs first at ``next_run_at_ts``, or, when none is given, at the new cadence's next time from
+        A new cadence replaces the job under the same id, in one transaction, with its args, kwargs,
+        description and custom meta; the replaced kind's meta key is dropped, so it reads back as one
+        kind. It runs first at ``next_run_at_ts``, or, when none is given, at the new cadence's next time from
         now (:func:`~tai42_backend_rq.schedules.schedule_entry_for`). A next run
         alone moves the job's next execution in place (for a crontab, only that one run).
         """
-        explicit = None if next_run_at_ts is None else datetime.fromtimestamp(next_run_at_ts, tz=UTC)
-        async with _sync_redis() as r:
-            scheduler = scheduler_for(r)
+        if cadence is None:
+            assert next_run_at_ts is not None  # noqa: S101 the contract gives at least one change
+            next_run = {name: math.floor(next_run_at_ts)}
+            return await self._edited(name, lambda pipe, _job: pipe.zadd(rq_settings().rq_scheduler_zset, next_run))
+        first_run_at = None if next_run_at_ts is None else datetime.fromtimestamp(next_run_at_ts, tz=UTC)
 
-            if cadence is None:
-                assert explicit is not None  # noqa: S101 the contract gives at least one change
-
-                def _move() -> bool:
-                    job = _fetch(scheduler, r, name)
-                    if job is None:
-                        return False
-                    scheduler.change_execution_time(job, explicit)
-                    return True
-
-                return await asyncio.to_thread(_move)
-
-            job = await asyncio.to_thread(_fetch, scheduler, r, name)
-            if job is None:
-                return False
+        def replace(pipe: Any, job: Any) -> None:
             entry = schedule_entry_for(
                 cadence,
                 extra_meta={k: v for k, v in dict(job.meta or {}).items() if k not in ("interval", "cron_string")},
-                first_run_at=explicit,
+                first_run_at=first_run_at,
             )
-            await write_schedule_entry(r, entry, tool_execution, job.args, job.kwargs, name)
-            return True
+            queue_schedule_entry(pipe, entry, tool_execution, job.args, job.kwargs, name, description=job.description)
+
+        return await self._edited(name, replace)

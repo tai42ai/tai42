@@ -8,7 +8,7 @@ pip, the config pipeline and a recording fleet lock), wired with the pipeline
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from click.testing import CliRunner, Result
 from tai42_cli import app as app_module
-from tests.marketplace._specs import make_spec
+from tests.marketplace._specs import connector_item, make_spec
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.cli.native import marketplace_uninstall
@@ -27,6 +27,8 @@ from tai42_skeleton.marketplace.manifest_apply import converge_at_next_start
 from tai42_skeleton.marketplace.unwind import ENVIRONMENT_RESTORED
 from tai42_skeleton.storage import ownership as ownership_module
 
+from ..connectors.conftest import CID, CID2
+from ..marketplace._connector_stores import ConnectorStores
 from ..marketplace._installer_fakes import Harness, layer_inputs
 from ..marketplace._skill_files_world import SkillWorld, skill_spec, skill_world
 
@@ -54,8 +56,9 @@ def _harness(monkeypatch: pytest.MonkeyPatch) -> Harness:
     return h
 
 
-def _invoke(*args: str) -> Result:
-    return CliRunner().invoke(app_module.app, [*args, "marketplace", "uninstall", "--offline", _REF])
+def _invoke(*args: str, options: Sequence[str] = (), answer: str | None = None) -> Result:
+    command = [*args, "marketplace", "uninstall", "--offline", *options, _REF]
+    return CliRunner().invoke(app_module.app, command, input=answer)
 
 
 def _effects(h: Harness) -> list[str]:
@@ -71,13 +74,66 @@ def test_an_offline_uninstall_strips_the_plugin_and_says_a_server_loads_it_on_it
     result = _invoke("--json")
 
     assert result.exit_code == 0, result.output
-    assert _effects(h) == ["boot:read", "lock:acquire", "store:get", "cm:write", "store:delete", "lock:release"]
+    assert _effects(h) == [
+        "boot:read",
+        "store:get",
+        "lock:acquire",
+        "store:get",
+        "cm:write",
+        "store:delete",
+        "lock:release",
+    ]
     payload = json.loads(result.output)
     assert payload["ref"] == _REF
     assert payload["uninstalled"] is True
     assert payload["manifest_written"] is True
     assert payload["notes"][-1] == marketplace_uninstall.NEXT_START
     assert _REF not in h.store.rows
+
+
+def test_an_offline_uninstall_ends_the_connectors_and_returns_with_the_vendors_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    h = _harness(monkeypatch)
+    h.store.preload(make_spec(package=None, contract=None, provides=[connector_item("acme")]), version="1.0.0")
+    stores = ConnectorStores(monkeypatch)
+    stores.connect(CID)
+    stores.add_client("acme")
+
+    result = _invoke("--json", options=["--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr == "This revokes 1 connection\n"
+    assert json.loads(result.stdout)["connectors_ended"] == [
+        {
+            "connector_id": "acme",
+            "display_name": "acme",
+            "noun": {"one": "connection", "many": "connections"},
+            "revoked_connections": 1,
+        }
+    ]
+    ended = stores.connection(CID)
+    assert (ended.state, ended.vendor_revocation) == ("revoked", "revoked")
+    assert stores.clients.rows == []
+
+
+def test_an_offline_uninstall_answered_no_removes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = _harness(monkeypatch)
+    provides = [connector_item("acme"), connector_item("board")]
+    h.store.preload(make_spec(package=None, contract=None, provides=provides), version="1.0.0")
+    stores = ConnectorStores(monkeypatch)
+    stores.connect(CID)
+    stores.connect(CID2, owner="user:bob", state="expired")
+    stores.connect("33333333-3333-4333-8333-333333333333", owner="user:carol", state="revoked")
+
+    result = _invoke(answer="n\n")
+
+    assert result.exit_code == 1, result.output
+    assert result.stderr.startswith(f"This revokes 2 connections\nUninstall {_REF}?")
+    assert result.stderr.count("This revokes") == 1
+    assert _REF in h.store.rows
+    assert "cm:write" not in h.events
+    assert stores.connection(CID).state == "connected"
 
 
 def test_an_offline_uninstall_prints_the_next_start_note_last(monkeypatch: pytest.MonkeyPatch) -> None:

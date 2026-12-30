@@ -11,6 +11,7 @@ import pytest
 from tai42_contract.app import tai42_app
 
 from tai42_skeleton.app import instance as instance_mod
+from tai42_skeleton.app.boot_rules import SERVE_WORKERS_VAR
 from tai42_skeleton.sub_mcp import service
 from tai42_skeleton.sub_mcp import store as store_mod
 from tai42_skeleton.sub_mcp.store import InMemorySubMcpStore
@@ -102,11 +103,13 @@ async def test_invalid_slug_never_reaches_the_store(wired):
     assert router.registered == []
 
 
-async def test_invalid_transport_never_reaches_the_store(wired):
+@pytest.mark.parametrize(("transport", "workers"), [("carrier-pigeon", "1"), ("stdio", "1"), ("sse", "2")])
+async def test_a_transport_the_server_cannot_serve_never_reaches_the_store(wired, monkeypatch, transport, workers):
     router = _FakeRouter()
     store = wired(router)
+    monkeypatch.setenv(SERVE_WORKERS_VAR, workers)
     with pytest.raises(ValueError, match="transport"):
-        await service.register_sub_mcp_app("weather", ["get_forecast"], transport="carrier-pigeon")
+        await service.register_sub_mcp_app("weather", ["get_forecast"], transport=transport)
     assert await store.list_routes() == {}
 
 

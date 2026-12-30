@@ -79,7 +79,10 @@ provides:
   - kind: extension
     name: cache
     module: tai42_toolbox.extensions.cache
-    description: Branch a tool into a variant that memoizes results by call arguments.
+    description: >-
+      Branch a tool into a variant that keeps each result and gives it again to a
+      call with the same arguments by the same person, in the same session and
+      with the same connection.
     tags:
       - cache
     group: extensions
@@ -111,7 +114,19 @@ provides:
   - kind: extension
     name: proxy
     module: tai42_toolbox.extensions.proxy
-    description: Branch a tool into a variant that runs the wrapped tool through a proxy.
+    description: >-
+      Branch a tool into a variant whose TCP connections go through a proxy. Not
+      routed are the requests of a client with a native transport of its own, such
+      as one built on curl (the request tool is one), the platform's own backend
+      clients (Redis, Postgres, S3 storage), which connect from the server's own
+      context, UDP traffic, the connections of another process, or of a thread,
+      that the tool starts, and a connection already open before the call. A
+      client that looks its host up here and then connects natively on the
+      answer, the Postgres driver psycopg (libpq) among them, is answered the
+      name under a proxy that resolves names (http, https, socks5h, socks4a) and
+      cannot connect by it: give it the address instead (psycopg: hostaddr, or
+      an IP address as host); under a socks5 or socks4 proxy it looks the name
+      up here and connects directly.
     tags:
       - proxy
     group: extensions

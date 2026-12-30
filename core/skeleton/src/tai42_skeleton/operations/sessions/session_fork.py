@@ -12,6 +12,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 from tai42_contract.errors import UnavailableError
+from tai42_contract.ownership import OwnerEndedError
 from tai42_contract.sessions import ForkedFrom
 
 from tai42_skeleton.operations import BadRequestError, ConflictError, LimitReachedError, NotFoundError, operation
@@ -36,7 +37,15 @@ class SessionFork(BaseModel):
 @operation(
     summary="Fork a session",
     tags=["sessions"],
-    errors=[BadRequestError, NotFoundError, ConflictError, LimitReachedError, UnavailableError, *USE_ERRORS],
+    errors=[
+        BadRequestError,
+        NotFoundError,
+        ConflictError,
+        LimitReachedError,
+        OwnerEndedError,
+        UnavailableError,
+        *USE_ERRORS,
+    ],
     request_model=SessionFork,
     response_model=SessionView,
 )

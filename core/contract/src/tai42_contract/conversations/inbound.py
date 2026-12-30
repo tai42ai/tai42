@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from pydantic import UUID4, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from tai42_contract.conversations.inbound_form import validate_bounded_object, validate_inbound_form
 from tai42_contract.entry_params import validate_entry_params
@@ -87,14 +87,15 @@ class ConversationMessage(BaseModel):
             "means none supplied (no silent default)."
         ),
     )
-    reply_to_message_id: UUID4 | None = Field(
+    reply_to_message_id: str | None = Field(
         default=None,
         description=(
             "The platform ``message_id`` of a message this conversation delivered to the caller "
-            "that this message replies to (a turn's answer, an operator's message, or an event "
-            "turn's answer): the ``message_id`` carried by the ``200`` answer, the signed callback, "
-            "or the poll-door record. The platform resolves its text from the conversation record: "
-            "the text delivered under that id. ``null`` means it replies to none."
+            "that this message replies to (a turn's answer, an operator's message, an event turn's "
+            "answer, a session's reply, or a late answer of a paused run): the ``message_id`` carried "
+            "by the ``200`` answer, the signed callback, or the poll-door record, whatever its shape. "
+            "The platform resolves its text from the conversation record: the text delivered under "
+            "that id. ``null`` means it replies to none."
         ),
     )
     form_tag: str | None = Field(
@@ -113,6 +114,13 @@ class ConversationMessage(BaseModel):
     def _non_blank(cls, value: str) -> str:
         if not value.strip():
             raise ValueError("must be non-blank")
+        return value
+
+    @field_validator("reply_to_message_id")
+    @classmethod
+    def _non_blank_reply_to(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("reply_to_message_id must be non-blank when given")
         return value
 
     @field_validator("params")
@@ -211,8 +219,8 @@ class ConversationEventSubmission(BaseModel):
     """The inbound body of the event door ``POST /api/conversations/{route_name}/events``.
 
     An :class:`ConversationEvent` addressed to an EXISTING thread by EXACTLY ONE (non-blank)
-    of ``address`` (the thread's client address) or ``thread_id`` (the id the monitoring
-    listing exposes). ``wait_seconds`` bounds a sync-wait window exactly as
+    of ``address`` (the thread's client address, as the thread listing shows it) or ``thread_id``
+    (the id the listing shows). ``wait_seconds`` bounds a sync-wait window exactly as
     :attr:`ConversationMessage.wait_seconds`. There is NO callback field — an event's answer
     is delivered against the target thread's route. Frozen.
     """

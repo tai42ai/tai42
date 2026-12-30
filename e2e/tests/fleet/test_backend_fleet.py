@@ -6,7 +6,7 @@ The stack this module boots is a MULTIWORKER(2)+backend profile (``build_core_st
 with one extra ingredient: a manifest ``mcp`` server — the harness's self-contained
 managed MCP fixture (``tai42_e2e_fixtures.managed_mcp_server``) spawned as a stdio child
 in EVERY worker (both serve workers and the backend runtime). Its ``ping`` tool binds
-as ``fleetmcp_ping`` on each worker's live registry, which gives these scenarios a
+as ``fleetmcp__ping`` on each worker's live registry, which gives these scenarios a
 detachable tool. Every op's proof is its fan-out report, by worker name; each kind adds
 its own read:
 
@@ -64,10 +64,9 @@ if TYPE_CHECKING:
     from tai42_e2e.variants import Variants
 
 # The seeded managed MCP server and the tool it contributes to every worker's live
-# registry. ``ping`` binds under the ``<title>_`` prefix (``normalized_name``), so the
-# detach target is ``fleetmcp_ping``.
+# registry. ``ping`` is served as ``<title>__ping``, so the detach target is ``fleetmcp__ping``.
 _MCP_TITLE = "fleetmcp"
-_MCP_TOOL = "fleetmcp_ping"
+_MCP_TOOL = "fleetmcp__ping"
 
 # The in-flight task runtime and the bus apply deadline sized above it. The deadline
 # must exceed the task runtime so a fleet op fired mid-task still observes the backend
@@ -86,7 +85,7 @@ def _build_fleet_mcp_stack(res: StackResources, variants: Variants) -> StackConf
     (this process's interpreter) already has ``tai42_e2e_fixtures`` importable, so
     ``sys.executable`` is a valid absolute command regardless of the child ``PATH``.
     Every worker (both serve workers and the backend runtime) probes and binds it at
-    boot, so ``fleetmcp_ping`` is live on every worker before the first assertion, and
+    boot, so ``fleetmcp__ping`` is live on every worker before the first assertion, and
     re-probes it on every reload within the reload probe budget the stack sizes to the
     child's start."""
     base = build_core_stack(res, variants)
@@ -283,9 +282,9 @@ async def test_targeted_deregister_reaches_the_backend_worker(fleet_mcp_stack: T
 
     Celery's backend runtime is a PREFORK pool: the managed stdio MCP server's live
     subprocess connection does not survive the fork into the pool child, so
-    ``fleetmcp_ping`` is ENTIRELY ABSENT from the child's live registry — a
+    ``fleetmcp__ping`` is ENTIRELY ABSENT from the child's live registry — a
     ``list_tools`` readback run INSIDE the backend never lists it and a dispatch
-    answers ``No such tool: fleetmcp_ping`` (whereas every serve worker still binds
+    answers ``No such tool: fleetmcp__ping`` (whereas every serve worker still binds
     and serves it). The observable here is a detach moving the tool ``present -> absent``
     in the backend's OWN registry; with the tool never present in the prefork child,
     that observable does not exist on celery, so the celery backend leaves it out of the run.
@@ -295,7 +294,7 @@ async def test_targeted_deregister_reaches_the_backend_worker(fleet_mcp_stack: T
 
     _, backend = await _await_fleet(stack)
 
-    # Precondition: the backend worker dispatches fleetmcp_ping (the tool is bound).
+    # Precondition: the backend worker dispatches fleetmcp__ping (the tool is bound).
     before = await _backend_dispatch(stack, _MCP_TOOL, {})
     assert not before.is_error, f"the backend could not dispatch {_MCP_TOOL} before the detach: {before}"
 

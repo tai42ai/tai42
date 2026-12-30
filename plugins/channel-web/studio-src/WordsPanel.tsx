@@ -4,9 +4,10 @@
  * request is refused (`transport`). The panel draws one input per member, filled with the
  * route's stored words; an empty input is a member left unset, which draws the built-in
  * English. Save replaces the route's whole words object with the set inputs, and is off
- * while no input is set (the door refuses empty words); Clear deletes it after a confirm. Each of the three words doors surfaces its failures LOUDLY here: a
- * save the door refuses for one member shows on that member's input, every other failure
- * as an error.
+ * while no input is set (the door refuses empty words); Clear deletes it after a confirm.
+ * Each is left out where the caller may not write its door. Each of the three words doors
+ * surfaces its failures LOUDLY here: a save the door refuses for one member shows on that
+ * member's input, every other failure as an error.
  *
  * Where the web channel's routes are not mounted on this deployment the panel makes no
  * request and says so. The panel holds its own query cache with the host's rule (no
@@ -25,6 +26,7 @@ import {
   Skeleton,
   TextInput,
   useApi,
+  useCanWrite,
 } from '@tai42/studio-sdk';
 import { QueryClientProvider, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type CSSProperties, type ReactNode, useState } from 'react';
@@ -221,6 +223,9 @@ function WordsForm({
 }): ReactNode {
   const api = useApi();
   const queryClient = useQueryClient();
+  // The projection lists a door under its route template, not under a route's own identity.
+  const canSave = useCanWrite(`${base}/words/{identity}`, 'PUT');
+  const canClear = useCanWrite(`${base}/words/{identity}`, 'DELETE');
   const [drafts, setDrafts] = useState<Drafts>(() => draftsOf(stored));
   const [memberErrors, setMemberErrors] = useState<Readonly<Record<string, string>>>({});
   const [saved, setSaved] = useState(false);
@@ -299,20 +304,22 @@ function WordsForm({
         <ErrorState message={errorMessage(save.error)} />
       ) : null}
       <div style={actionsStyle}>
-        <Button
-          variant="primary"
-          pending={save.isPending}
-          pendingLabel="Saving"
-          disabled={nothingSet}
-          onClick={() => {
-            setMemberErrors({});
-            setSaved(false);
-            save.mutate(next);
-          }}
-        >
-          Save words
-        </Button>
-        {stored === null ? null : (
+        {canSave ? (
+          <Button
+            variant="primary"
+            pending={save.isPending}
+            pendingLabel="Saving"
+            disabled={nothingSet}
+            onClick={() => {
+              setMemberErrors({});
+              setSaved(false);
+              save.mutate(next);
+            }}
+          >
+            Save words
+          </Button>
+        ) : null}
+        {stored === null || !canClear ? null : (
           <Button
             variant="danger"
             onClick={() => {

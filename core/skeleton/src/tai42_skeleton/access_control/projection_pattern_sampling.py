@@ -2,9 +2,9 @@
 
 A dynamic route pattern is a regex, non-enumerable into concrete paths. To jq-check
 it a single concrete path that PROVABLY matches the pattern is derived from the regex
-AST and validated with ``fullmatch`` before use — a pattern whose representative cannot
-be derived is EXCLUDED (under-showing is safe; over-showing is the topology-leak bug),
-never emitted unfiltered.
+AST, put in the form of a path the pattern is matched on, and validated in that form with
+``fullmatch`` before use — a pattern whose representative cannot be derived is EXCLUDED
+(under-showing is safe; over-showing is the topology-leak bug), never emitted unfiltered.
 
 :func:`_sample_path_for_pattern` is the one entry point the projection build consumes;
 the ``_emit_*`` opcode samplers and their helpers walk the parsed regex AST, each
@@ -18,6 +18,8 @@ import re
 from collections.abc import Callable, Mapping
 from re import _parser as _re_parser  # type: ignore[attr-defined]
 from typing import Any
+
+from tai42_skeleton.access_control.path_canon import MalformedPathError
 
 _NEGATE_CANDIDATES = "abcdefghijkxyz0123456789-_"
 
@@ -182,10 +184,11 @@ def _emit_seq(seq: Any) -> str | None:
     return "".join(parts)
 
 
-def _sample_path_for_pattern(regex: str) -> str | None:
-    """A concrete path that PROVABLY matches ``regex`` (validated with ``fullmatch``).
+def _sample_path_for_pattern(regex: str, form: Callable[[str], str]) -> str | None:
+    """A concrete path, in the ``form`` that ``regex`` is matched on, that PROVABLY matches it (``fullmatch``).
 
-    Returns ``None`` when no representative can be safely derived.
+    Returns ``None`` when no representative can be safely derived: the regex yields no sample,
+    or its sample has no such form or one ``regex`` does not match.
     """
     try:
         parsed = _re_parser.parse(regex)
@@ -195,4 +198,8 @@ def _sample_path_for_pattern(regex: str) -> str | None:
     sample = _emit_seq(parsed)
     if sample is None:
         return None
-    return sample if compiled.fullmatch(sample) is not None else None
+    try:
+        path = form(sample)
+    except MalformedPathError:
+        return None
+    return path if compiled.fullmatch(path) is not None else None

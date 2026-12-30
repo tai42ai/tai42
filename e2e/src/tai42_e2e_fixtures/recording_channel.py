@@ -70,7 +70,7 @@ class _RecordingChannel(StubAddressing):
         self.supports_form_delivery = supports_form_delivery
 
     async def notify(self, notification: ChannelNotification) -> SendOutcome:
-        outcome = self._outcome(notification, [uuid4().hex])
+        outcome = await self._outcome(notification, [uuid4().hex])
         refused = REFUSES_NOTICES_MARK in outcome.address
         record = {"act": "notify", "message": notification.message, "refused": refused}
         key = recording_key(outcome.address)
@@ -82,7 +82,7 @@ class _RecordingChannel(StubAddressing):
         return outcome
 
     async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:
-        outcome = self._outcome(delivery, [uuid4().hex])
+        outcome = await self._outcome(delivery, [uuid4().hex])
         refused = REFUSES_DELIVERIES_MARK in outcome.address or (
             REFUSES_FORMS_MARK in outcome.address and delivery.answer_format == "form"
         )
@@ -102,7 +102,7 @@ class _RecordingChannel(StubAddressing):
         return outcome
 
     async def settle(self, settlement: ChannelSettlement) -> None:
-        address = self.resolve_address(settlement.recipient, None).address
+        address = (await self.resolve_address(settlement.recipient, None)).address
         record = {
             "act": "settle",
             "interaction_id": settlement.interaction_id,

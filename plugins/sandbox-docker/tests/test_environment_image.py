@@ -237,6 +237,20 @@ async def test_a_definition_is_built_over_the_egress_network_and_its_image_retur
     assert "tai-sbx-egress" in fake_docker.store_networks
 
 
+@pytest.mark.parametrize("reported", ["", None], ids=["an-empty-user", "no-user-field"])
+async def test_an_environment_on_a_base_image_that_names_no_user_is_built_and_runs_as_root(
+    fake_docker: FakeDocker, reported: str | None
+) -> None:
+    sandbox = docker_sandbox(fake_docker)
+    fake_docker.seed_image(_BASE, user=reported)
+
+    ready = await _prepare(sandbox, _definition(pip=("six",)))
+
+    [build] = fake_docker.builds
+    assert build.dockerfile.splitlines()[-1] == "USER root"
+    assert ready == ReadyEnvironment(mount="/opt/tai-env", provider_ref={"image": "sha256:built-1"})
+
+
 async def test_a_build_installs_the_filter_first_where_it_is_not_installed(fake_docker: FakeDocker) -> None:
     sandbox = _provider(fake_docker)
     await _prepare(sandbox, _definition(pip=("six",)))
@@ -396,6 +410,28 @@ async def test_a_session_on_a_prepared_environment_runs_its_built_image(fake_doc
     await sandbox.create_session(session_spec(image=None, prepared_environment=ref))
     [container] = fake_docker.store_containers
     assert container.config["Image"] == "sha256:built-1"
+
+
+async def test_a_session_on_an_environment_whose_image_was_pruned_runs_the_image_built_again(
+    fake_docker: FakeDocker,
+) -> None:
+    sandbox = _provider(fake_docker)
+    definition = _definition(pip=("six",))
+    await sandbox.prepare_environment(definition)
+    del fake_docker.store_images[environment_tag(definition.cache_key)]
+    ref = await sandbox.prepare_environment(definition)
+    await sandbox.create_session(session_spec(image=None, prepared_environment=ref))
+    [container] = fake_docker.store_containers
+    assert container.config["Image"] == "sha256:built-2"
+
+
+async def test_an_environment_that_is_an_image_of_its_own_is_pulled_again_once_pruned(fake_docker: FakeDocker) -> None:
+    sandbox = _provider(fake_docker)
+    definition = PreparedEnvironment(image="custom:1", home_path="/home/user")
+    await sandbox.prepare_environment(definition)
+    del fake_docker.store_images["custom:1"]
+    await sandbox.prepare_environment(definition)
+    assert "custom:1" in fake_docker.store_images
 
 
 # -- the removal and the listing ---------------------------------------------------------

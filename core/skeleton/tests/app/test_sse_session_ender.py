@@ -28,7 +28,7 @@ from starlette.routing import Mount
 from starlette.types import Receive, Scope, Send
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from tai42_skeleton.app.sub_mcp_app import SubAppLifespan
+from tai42_skeleton.app.sub_mcp_lifespan import SubAppLifespan
 from tai42_skeleton.app.transport_stream import bind_sse_session_ender, transport_session_ender
 
 from ._served_app import IGNORE_UNCLOSED_SSE_READER

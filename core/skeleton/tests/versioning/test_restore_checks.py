@@ -15,9 +15,10 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 import pytest
+from pydantic import BaseModel
 from tai42_contract.states.errors import StateNotFoundError, StatesError, StatesNotConfiguredError
 from tai42_contract.tools import TemplateRef
 from tai42_contract.versioning.models import DocumentRecord
@@ -26,11 +27,14 @@ from tai42_skeleton.versioning import restore_checks
 from tai42_skeleton.versioning.backup import import_versioned_documents
 from tai42_skeleton.versioning.restore_checks import (
     AfterRestoreOutcome,
+    BodyReader,
     RestoreChecker,
     RestoredLive,
     after_restore,
+    body_reader,
     is_history_only,
     register_after_restore,
+    register_body_reader,
     register_configuration_reader,
     register_history_only,
     register_restore_check,
@@ -348,8 +352,8 @@ async def test_a_preset_row_the_body_model_refuses_is_refused_naming_the_rule(pg
     report = await import_versioned_documents(payload)
 
     assert report.errors == [
-        "preset 'p': extensions.1: Value error, an extension combo must not be empty; "
-        "a combo names at least one extension"
+        "preset 'p': its active version 1 does not read: extensions.1: Value error, "
+        "an extension combo must not be empty; a combo names at least one extension"
     ]
     assert pg.documents == []
 
@@ -393,10 +397,113 @@ async def test_a_role_row_whose_condition_is_no_templated_text_is_refused_naming
     assert pg.documents == []
 
 
+@pytest.mark.parametrize("mode", ["skip", "overwrite"])
+async def test_a_preset_s_older_version_that_does_not_read_is_left_out(pg, mode: Literal["skip", "overwrite"]) -> None:
+    import tai42_skeleton.presets  # noqa: F401  (the presets package registers its kind's body reader)
+
+    document = _document(1, "p", active=2, kind="preset") | {"ownership": DEPLOYMENT_PRESET_FIELDS}
+    good = {"base_tool": "b", "description": "d"}
+    payload = {
+        "documents": [document],
+        "versions": [_version(1, 1, 1, good | {"extensions": [[]]}), _version(2, 1, 2, good)],
+    }
+
+    report = await import_versioned_documents(payload, mode)
+
+    assert report.errors == [
+        "preset 'p': version 1 is left out: extensions.0: Value error, an extension combo must not be empty; "
+        "a combo names at least one extension"
+    ]
+    assert (report.created, report.skipped) == (1, 1)
+    assert [(version["version"], version["body"]) for version in pg.versions] == [(2, good)]
+
+
 def test_presets_register_their_restore_checker_opener() -> None:
     import tai42_skeleton.presets  # noqa: F401  (the presets package registers its kind's check)
 
     assert restore_check_opener("preset") is not None
+
+
+# -- a kind that reads its stored bodies ------------------------------------------------------
+
+
+class _Probe(BaseModel):
+    n: int
+
+
+@pytest.fixture
+def read(monkeypatch: pytest.MonkeyPatch, seen: list[tuple[str, dict[str, Any]]]) -> list[tuple[str, dict[str, Any]]]:
+    """``probe-doc`` with a body reader beside its probe check, whose calls these are."""
+    monkeypatch.setitem(restore_checks._body_readers, _KIND, BodyReader(_Probe, _Probe.model_validate))
+    return seen
+
+
+def test_a_second_body_reader_for_one_kind_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(restore_checks, "_body_readers", {})
+    reader = BodyReader(_Probe, _Probe.model_validate)
+    register_body_reader(_KIND, reader)
+    with pytest.raises(ValueError, match="already registered"):
+        register_body_reader(_KIND, reader)
+    assert body_reader(_KIND) is reader
+    assert body_reader("other-kind") is None
+
+
+async def test_an_active_version_that_does_not_read_refuses_the_document_unchecked(pg, read) -> None:
+    payload = {
+        "documents": [_document(1, "doc-a", active=2)],
+        "versions": [_version(1, 1, 1, {"n": "x"}), _version(2, 1, 2, {}), _version(3, 1, 3, {"n": 3})],
+    }
+
+    report = await import_versioned_documents(payload)
+
+    assert report.errors == ["probe-doc 'doc-a': its active version 2 does not read: n: Field required"]
+    assert (report.created, report.skipped) == (0, 1)
+    assert (pg.documents, pg.versions, read) == ([], [], [])
+
+
+async def test_a_deleted_document_s_versions_are_read_too(pg, read) -> None:
+    payload = {
+        "documents": [
+            _document(1, "doc-a", active=2, is_active=False),
+            _document(2, "doc-b", is_active=False),
+        ],
+        "versions": [_version(1, 1, 1, {}), _version(2, 1, 2, {"n": 2}), _version(3, 2, 1, {})],
+    }
+
+    report = await import_versioned_documents(payload)
+
+    assert report.errors == [
+        "probe-doc 'doc-a': version 1 is left out: n: Field required",
+        "probe-doc 'doc-b': its active version 1 does not read: n: Field required",
+    ]
+    assert (report.created, report.skipped) == (1, 2)
+    assert [(version["version"], version["body"]) for version in pg.versions] == [(2, {"n": 2})]
+
+
+async def test_a_document_its_check_refuses_reports_no_version_left_out(pg, read) -> None:
+    payload = {
+        "documents": [_document(1, "doc-a", active=2)],
+        "versions": [_version(1, 1, 1, {}), _version(2, 1, 2, {"n": 2, "refuse": "value"})],
+    }
+
+    report = await import_versioned_documents(payload)
+
+    assert report.errors == ["probe-doc 'doc-a': the body is refused"]
+    assert (report.created, report.skipped) == (0, 1)
+
+
+@pytest.mark.parametrize("mode", ["skip", "overwrite"])
+async def test_a_kind_with_no_body_reader_restores_every_version(pg, mode: Literal["skip", "overwrite"]) -> None:
+    bodies = [{}, {"n": "x"}]
+    payload = {
+        "documents": [_document(1, "a", active=2, kind="other-kind")],
+        "versions": [_version(number, 1, number, body) for number, body in enumerate(bodies, start=1)],
+    }
+
+    report = await import_versioned_documents(payload, mode)
+
+    assert (report.created, report.skipped, report.errors) == (1, 0, [])
+    assert [version["body"] for version in pg.versions] == bodies
 
 
 # -- a kind whose documents are configurations -------------------------------------------------

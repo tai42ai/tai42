@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import os
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -69,6 +70,97 @@ async def test_apply_env_change_writes_reloads_broadcasts(monkeypatch: pytest.Mo
     # An env change touches no manifest document.
     assert result.document is None
     assert result.local == {"status": "ok", "env_keys": 0, "awaiting_respawn": []}
+
+
+class _EnvReadingChecks(FakeLiveSurfaceChecks):
+    """The live checks, noting what the process env holds of ``name`` while a write is judged."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__()
+        self.name = name
+        self.read: list[str | None] = []
+
+    def check_curation(self, config: Any) -> None:
+        self.read.append(os.environ.get(self.name))
+        super().check_curation(config)
+
+
+@pytest.mark.parametrize("refused", [False, True])
+async def test_judging_an_env_change_leaves_the_process_env_as_it_is(
+    monkeypatch: pytest.MonkeyPatch, refused: bool
+) -> None:
+    enable_bus(monkeypatch)
+    monkeypatch.setenv("LIVE", "running")
+    curation = {"include": ["no_such_face"]} if refused else {}
+    checks = _EnvReadingChecks("LIVE")
+    store = FakeConfigStore(manifest={"api_tools": curation}, env={"LIVE": "running"})
+    service, _admin, _bus = _service(store, live_surface_checks=checks)
+
+    if refused:
+        with pytest.raises(ValueError, match=r"^api_tools\.include\.0: no operation face has this name"):
+            await service.apply_env_change({"LIVE": "proposed"})
+    else:
+        await service.apply_env_change({"LIVE": "proposed"})
+
+    assert checks.read
+    assert set(checks.read) == {"running"}
+    assert os.environ["LIVE"] == "running"
+    assert store.env_writes == ([] if refused else [{"LIVE": "proposed"}])
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"PLAIN": "hid\0den"}, r"^setting PLAIN: its value holds a NUL character or one the environment cannot hold$"),
+        ({"PLAIN": "hid\ud800den"}, r"^setting PLAIN: its value holds a NUL character or one the environment"),
+        ({"PL\0AIN": "hidden"}, r"^setting 'PL\\x00AIN': a name must match \[A-Za-z_\]\[A-Za-z0-9_\]\*$"),
+        ({"PL=AIN": "hidden"}, r"^setting 'PL=AIN': a name must match"),
+        ({"": "hidden"}, r"^setting '': a name must match"),
+        ({"MY KEY": "hidden"}, r"^setting 'MY KEY': a name must match"),
+        ({"MY-KEY": "hidden"}, r"^setting 'MY-KEY': a name must match"),
+        ({"my.key": "hidden"}, r"^setting 'my\.key': a name must match"),
+        ({"1KEY": "hidden"}, r"^setting '1KEY': a name must match"),
+        ({"PLAIN\n": "hidden"}, r"^setting 'PLAIN\\n': a name must match"),
+    ],
+)
+@pytest.mark.parametrize("door", ["change", "combined", "replace", "profile save"])
+async def test_a_setting_with_a_malformed_name_or_value_is_refused_before_any_write(
+    monkeypatch: pytest.MonkeyPatch, door: str, changes: dict[str, str], message: str
+) -> None:
+    enable_bus(monkeypatch)
+    store = FakeConfigStore(manifest={"mcp": []}, env={})
+    service, _admin, _bus = _service(store)
+
+    async def prepare(_stored: dict[str, str]) -> tuple[dict[str, str], Callable[[dict[str, Any]], None]]:
+        return changes, lambda _document: None
+
+    async def save_previous(_env: dict[str, str]) -> None:
+        raise AssertionError("a refused profile is never applied")
+
+    write: Callable[[], Awaitable[object]] = {
+        "change": lambda: service.apply_env_change(changes),
+        "combined": lambda: service.apply_env_and_change(prepare),
+        "replace": lambda: service.apply_replace_env(changes, save_previous=save_previous),
+        "profile save": lambda: service.validate_profile_env(changes, DeploymentOwnership()),
+    }[door]
+    with pytest.raises(ValueError, match=message) as caught:
+        await write()
+
+    assert "den" not in str(caught.value)
+    assert store.env == {}
+    assert store.persisted == []
+
+
+async def test_a_stored_setting_with_a_malformed_name_is_removed_by_an_empty_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    enable_bus(monkeypatch)
+    store = FakeConfigStore(manifest={"mcp": []}, env={"MY-KEY": "stored", "KEPT": "1"})
+    service, _admin, _bus = _service(store)
+
+    await service.apply_env_change({"MY-KEY": ""})
+
+    assert store.env_writes == [{"MY-KEY": ""}]
 
 
 async def test_a_derived_env_change_derives_from_a_write_that_landed_while_it_waited(
@@ -503,95 +595,6 @@ async def test_an_env_change_in_a_forked_job_child_applies_nothing_locally_and_a
     assert [r for r in caplog.records if r.levelno == logging.ERROR] == []
 
 
-class _CountingMovedBus(MovedBus):
-    """A moved-env bus that counts its census reads: each write's ownership read and each recycle pin."""
-
-    def __init__(self, moved: dict[str, Any], **kwargs: Any) -> None:
-        super().__init__(moved, **kwargs)
-        self.census_reads = 0
-
-    async def census(self) -> list[Any]:
-        self.census_reads += 1
-        return await super().census()
-
-
-def _counting(
-    spy: Callable[..., Awaitable[RecycleReport]],
-) -> tuple[Callable[..., Awaitable[RecycleReport]], list[int]]:
-    calls: list[int] = []
-
-    async def counted(*args: Any, **kwargs: Any) -> RecycleReport:
-        calls.append(1)
-        return await spy(*args, **kwargs)
-
-    return counted, calls
-
-
-async def test_a_reapply_that_continues_a_converged_change_decides_again_from_its_own_report(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    enable_bus(monkeypatch)
-    store = FakeConfigStore(manifest={"mcp": []}, env={"BACKEND_MANIFEST_KEY": "OLD"})
-    spy, seen = _orchestrate_spy()
-    orch, rolls = _counting(spy)
-    bus = _CountingMovedBus(_MOVED, origin="serve-writer", remotes=["serve-b"])
-    service, _admin, _bus = _service(store, admin=_moved_admin(), bus=bus, orchestrate=orch)
-    prior = await service.apply_env_change({"BACKEND_MANIFEST_KEY": "NEW"})
-    # The first roll restarted serve-b under the new env; the writer still awaits its own exit.
-    bus.remote_payloads["serve-b"] = {"status": "ok", "env_keys": 1, "awaiting_respawn": []}
-    census_after_change = bus.census_reads
-
-    with caplog.at_level(logging.ERROR):
-        result = await service.reapply_manifest(continues=prior)
-
-    # The reapply's own report decides: serve-b is clean and left running, the writer still
-    # needs its restart, so the roll runs with no target and arms the writer's exit.
-    assert rolls == [1, 1]
-    assert seen["decision"].clean == {"serve-b"}
-    # The reload reads the fleet's ownership once and the op-start census once.
-    assert bus.census_reads == census_after_change + 2
-    assert result.decision is not None
-    assert result.decision.reported == {}
-    assert result.decision.unconfirmed == {}
-    assert result.decision.writer_needs
-    assert result.self_exit_armed is True
-    assert result.awaiting_respawn == []
-    assert [r for r in caplog.records if r.levelno == logging.ERROR] == []
-
-
-async def test_a_reapply_that_continues_a_stopped_change_names_the_unreached_and_the_writer(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    enable_bus(monkeypatch)
-    store = FakeConfigStore(manifest={"mcp": []}, env={"BACKEND_MANIFEST_KEY": "OLD"})
-    partial = RecycleReport(
-        rows=[
-            RecycleRow(
-                name="serve-b",
-                kind="serve",
-                generation_before=1,
-                status=TIMED_OUT,
-                keys=["BACKEND_MANIFEST_KEY"],
-                detail="slow",
-            )
-        ],
-        stopped=RecycleStop(kind="serve", name="serve-b", detail="slow"),
-    )
-    orch, _seen = _orchestrate_spy(raises=RecycleError("recycle: slow", partial))
-    bus = MovedBus(_MOVED, origin="serve-writer", remotes=["serve-b", "serve-c"])
-    service, _admin, _bus = _service(store, admin=_moved_admin(), bus=bus, orchestrate=orch)
-    prior = await service.apply_env_change({"BACKEND_MANIFEST_KEY": "NEW"})
-    caplog.clear()
-
-    with caplog.at_level(logging.ERROR):
-        result = await service.reapply_manifest(continues=prior)
-
-    assert result.recycle is partial
-    assert result.self_exit_armed is False
-    assert [w.name for w in result.awaiting_respawn] == ["serve-b", "serve-c", "serve-writer"]
-    assert len([r for r in caplog.records if "awaiting a respawn" in r.getMessage()]) == 1
-
-
 async def test_a_local_reload_failure_still_rolls_and_raises_with_the_roll(monkeypatch: pytest.MonkeyPatch) -> None:
 
     from .fake_pipeline import FakeReloadAdmin
@@ -614,26 +617,6 @@ async def test_a_local_reload_failure_still_rolls_and_raises_with_the_roll(monke
     assert seen["applier_self_deferred"] is True
     assert raised.value.roll is not None
     assert raised.value.roll.self_exit_armed is True
-
-
-async def test_a_reapply_after_a_failed_change_restarts_every_worker_still_reporting_the_moved_key(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    enable_bus(monkeypatch)
-    store = FakeConfigStore(manifest={"mcp": []}, env={"BACKEND_MANIFEST_KEY": "NEW"})
-    orch, seen = _orchestrate_spy()
-    bus = FakeBus(origin="serve-writer", remotes=["serve-b", "serve-c"])
-    bus.remote_payloads["serve-b"] = dict(_MOVED)
-    service, _admin, _bus = _service(store, admin=_moved_admin(), bus=bus, orchestrate=orch)
-
-    result = await service.reapply_manifest()
-
-    assert seen["decision"].writer.name == "serve-writer"
-    assert seen["decision"].clean == {"serve-c"}
-    assert result.recycle is not None
-    assert [row.name for row in result.recycle.rows] == ["serve-b"]
-    assert result.self_exit_armed is True
-    assert result.awaiting_respawn == []
 
 
 # ---------------------------------------------------------------------------
@@ -720,42 +703,58 @@ async def test_apply_env_and_change_writes_env_and_mutates_manifest_consistently
     assert result.document is not None
 
 
-async def test_apply_env_and_change_manifest_failure_leaves_orphan_no_rollback(
+class _FailingMutateStore(FakeConfigStore):
+    def mutate_manifest(self, mutator: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+        raise OSError(28, "No space left on device")
+
+
+class _MovedManifestStore(FakeConfigStore):
+    """A store whose manifest another writer broke since the change was validated."""
+
+    def mutate_manifest(self, mutator: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+        self.manifest["toolz"] = []
+        return super().mutate_manifest(mutator)
+
+
+async def test_a_manifest_the_store_cannot_write_says_why_what_stays_and_to_run_it_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # partial-failure contract: env-FIRST/manifest-SECOND; a manifest
-    # persist failure AFTER the env write does NOT roll the env back — the env write STANDS as
-    # an inert, re-runnable orphan — and the op raises loudly (OrphanEnvWriteError) NAMING the
-    # orphan env key AND the manifest pointer, stating the env write stands / re-run.
     disable_bus(monkeypatch)
-
-    class FailingMutateStore(FakeConfigStore):
-        def mutate_manifest(self, mutator: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
-            raise RuntimeError("manifest persist boom")
-
-    store = FailingMutateStore(manifest={"mcp": []}, env={"EXISTING": "1"})
+    store = _FailingMutateStore(manifest={"mcp": []}, env={"EXISTING": "1"})
     service, admin, _bus = _service(store)
 
-    with pytest.raises(OrphanEnvWriteError) as excinfo:
+    with pytest.raises(OrphanEnvWriteError) as caught:
         await service.apply_env_and_change(
             _prepare({"GH": "the-secret"}, _secret_marker_mutator("GH")),
             manifest_pointer="mcp/0/config/headers/Authorization",
         )
 
-    message = str(excinfo.value)
-    assert "GH" in message  # names the now-orphan env key
-    assert "mcp/0/config/headers/Authorization" in message  # names the manifest pointer
-    assert "stands" in message.lower()  # env write stands
-    assert "re-run" in message.lower()  # re-runnable
-    # The original persist failure is chained, not swallowed.
-    assert isinstance(excinfo.value.__cause__, RuntimeError)
-
-    # NO rollback: the env write STANDS — the orphan key REMAINS in the store (a single
-    # write_env, no compensating replace_env), and nothing persisted / reloaded.
+    assert str(caught.value) == (
+        "The manifest was not written at mcp/0/config/headers/Authorization: [Errno 28] No space left on device\n"
+        "The settings written before it stay as written: GH.\n"
+        "Run the same change again to write the manifest."
+    )
+    assert isinstance(caught.value.__cause__, OSError)
+    # The settings stay: one write, none taking it back.
     assert store.env == {"EXISTING": "1", "GH": "the-secret"}
-    assert store.env_writes == [{"GH": "the-secret"}]  # only the write_env; no rollback restore
+    assert store.env_writes == [{"GH": "the-secret"}]
     assert store.persisted == []
     assert admin.calls == 0
+
+
+async def test_a_manifest_refused_after_its_settings_were_written_advises_no_other_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    disable_bus(monkeypatch)
+    store = _MovedManifestStore(manifest={"mcp": []}, env={})
+    service, _admin, _bus = _service(store)
+
+    with pytest.raises(OrphanEnvWriteError) as caught:
+        await service.apply_env_and_change(_prepare({"GH": "the-secret"}, _secret_marker_mutator("GH")))
+
+    assert str(caught.value) == (
+        "The manifest was not written: unknown field toolz\nThe settings written before it stay as written: GH."
+    )
 
 
 async def test_apply_env_and_change_external_store_409_replay_writes_env_once(monkeypatch: pytest.MonkeyPatch) -> None:

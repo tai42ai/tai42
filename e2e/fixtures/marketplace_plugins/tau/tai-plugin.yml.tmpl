@@ -1,0 +1,41 @@
+spec_version: 1
+namespace: tai42
+name: tau
+version: {{VERSION}}
+display_name: Tau
+description: >-
+  Marketplace fixture (descriptor-only) taking several names: a connector of several
+  sub-services beside an mcp entry, each running the managed stdio MCP server. Ships no package.
+license: Apache-2.0
+homepage: https://tai42.ai
+repository: https://github.com/tai42ai/tai-e2e-market-tau
+categories:
+  - connectors
+tags:
+  - connector
+  - tau
+permissions:
+  network: false
+  subprocess: true
+  filesystem: false
+provides:
+  - kind: mcp-server
+    name: tau
+    description: Connector fixture of several sub-services launching the managed stdio MCP server.
+    connector:
+      id: tau
+      category: dev-tools
+      ways:
+        - id: connect
+          label: Connect
+          credential:
+            kind: none
+      sub_services:
+{{SUB_SERVICES}}
+  - kind: mcp-server
+    name: tau-probe
+    description: The managed stdio MCP server as a manifest mcp entry.
+    mcp:
+      type: stdio
+      command: {{PYTHON}}
+      args: [-m, tai42_e2e_fixtures.managed_mcp_server]

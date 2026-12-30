@@ -3,15 +3,25 @@ the sub-service descriptor, and the connector block with its ways."""
 
 from __future__ import annotations
 
+import re
+from collections.abc import Callable
+from datetime import timedelta
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
+from tai42_contract.connectors.installed import InstalledConnector
+from tai42_contract.connectors.models import PatchSubServicesRequest
 from tai42_contract.connectors.providers import (
+    MAX_SUB_SERVICES,
     ConfigFieldSpec,
     ConnectorDescriptor,
+    ConnectorLines,
+    ConnectorNoun,
     ConnectorWay,
+    DetailsLabel,
+    LaunchPrepare,
     McpServerDescriptor,
     OAuthEndpoints,
     OAuthSignIn,
@@ -19,6 +29,7 @@ from tai42_contract.connectors.providers import (
     WayCredential,
     connector_ways_refusal,
 )
+from tai42_contract.plugins import PluginItem
 
 # === connectors/providers.py ================================================
 
@@ -84,9 +95,39 @@ def test_mcp_http_forbids_command_args_env():
         McpServerDescriptor(type="http", url="https://x", command="run")
 
 
-def test_mcp_transport_type_outside_http_and_stdio_raises():
-    with pytest.raises(ValidationError, match="Input should be 'http' or 'stdio'"):
+def test_mcp_transport_type_outside_the_three_launches_raises():
+    with pytest.raises(ValidationError, match="Input should be 'http', 'stdio' or 'sandbox'"):
         McpServerDescriptor.model_validate({"type": "websocket", "url": "https://x"})
+
+
+def test_mcp_sandbox_holds_its_files_and_its_prepare():
+    server = McpServerDescriptor.model_validate(
+        {
+            "type": "sandbox",
+            "command": "uvx",
+            "args": ["acme-mcp"],
+            "env": {"MODE": "plain"},
+            "files": {"server.py": "print()"},
+            "prepare": {"command": ["uv", "lock"], "keeps": ["uv.lock"]},
+        }
+    )
+    assert server.files == {"server.py": "print()"}
+    assert server.prepare == LaunchPrepare(command=["uv", "lock"], keeps=["uv.lock"])
+
+
+def test_mcp_sandbox_requires_command_and_forbids_url_and_headers():
+    with pytest.raises(ValidationError, match="sandbox MCP server requires command"):
+        McpServerDescriptor(type="sandbox")
+    for reached in ({"url": "https://x"}, {"extra_headers": {"H": "v"}}):
+        with pytest.raises(ValidationError, match="sandbox MCP server must not set url/extra_headers"):
+            McpServerDescriptor.model_validate({"type": "sandbox", "command": "uvx", **reached})
+
+
+@pytest.mark.parametrize("launch", [{"type": "http", "url": "https://x"}, {"type": "stdio", "command": "run"}])
+@pytest.mark.parametrize("of_a_sandbox", [{"files": {"a.txt": "a"}}, {"prepare": {"command": ["run"]}}])
+def test_mcp_files_and_prepare_are_a_sandbox_launch_s_alone(launch: dict[str, Any], of_a_sandbox: dict[str, Any]):
+    with pytest.raises(ValidationError, match=f"{launch['type']} MCP server must not set files/prepare"):
+        McpServerDescriptor.model_validate({**launch, **of_a_sandbox})
 
 
 def test_a_sub_service_transport_error_names_its_field_path():
@@ -109,9 +150,17 @@ def test_config_field_key_valid():
     assert f.key == "api_key"
 
 
-def test_config_field_key_invalid_raises():
+@pytest.mark.parametrize("key", ["API_KEY", "api_key\n"])
+def test_config_field_key_invalid_raises(key: str):
     with pytest.raises(ValueError, match="config field key"):
-        ConfigFieldSpec(key="API_KEY", label="x", target="env")
+        ConfigFieldSpec(key=key, label="x", target="env")
+
+
+def test_config_field_names_what_it_is_sent_as_and_the_text_before_its_value():
+    field = ConfigFieldSpec(key="token", label="Token", target="header", name="Authorization", prefix="Bearer ")
+    assert (field.name, field.prefix) == ("Authorization", "Bearer ")
+    bare = ConfigFieldSpec(key="token", label="Token", target="header")
+    assert (bare.name, bare.prefix) == (None, "")
 
 
 # -- SubServiceDescriptor._check_slug + _check_launch_spec -------------------
@@ -216,8 +265,47 @@ def _connector(**overrides: Any) -> ConnectorDescriptor:
 
 def test_a_connector_id_is_a_slug():
     assert _connector(id="acme_mail").id == "acme_mail"
-    with pytest.raises(ValidationError, match="connector id must match"):
-        _connector(id="Acme")
+    for refused in ("Acme", "acme\n"):
+        with pytest.raises(ValidationError, match="connector id must match"):
+            _connector(id=refused)
+
+
+def test_a_connector_s_words_and_its_cardinality_have_defaults():
+    connector = ConnectorDescriptor(id="acme", ways=[_form_way()])
+    assert connector.category == "other"
+    assert connector.cardinality == "one"
+    assert connector.noun == ConnectorNoun(one="connection", many="connections")
+    assert connector.details_labels == []
+    assert connector.lines == ConnectorLines(about=None, connect=None)
+
+
+def test_a_connector_declares_its_words_and_its_cardinality():
+    connector = _connector(
+        noun={"one": "number", "many": "numbers"},
+        cardinality="many",
+        details_labels=[{"key": "region", "label": "Region"}],
+        lines={"about": "Runs in a sandbox.", "connect": "It receives what you enter."},
+    )
+    assert (connector.noun.one, connector.noun.many) == ("number", "numbers")
+    assert connector.cardinality == "many"
+    assert connector.details_labels == [DetailsLabel(key="region", label="Region")]
+    assert connector.lines.connect == "It receives what you enter."
+    with pytest.raises(ValidationError, match=r"noun\.few"):
+        _connector(noun={"one": "number", "many": "numbers", "few": "numbers"})
+
+
+@pytest.mark.parametrize("written", [3600, "PT1H", timedelta(hours=1)])
+def test_a_connector_declares_its_session_life_and_its_written_form_reads_back(written: object):
+    connector = _connector(session_ttl=written)
+    assert connector.session_ttl == timedelta(hours=1)
+    assert ConnectorDescriptor.model_validate(connector.model_dump(mode="json")) == connector
+    assert _connector().session_ttl is None
+
+
+@pytest.mark.parametrize("refused", [0, -1, "-PT1H"])
+def test_a_connector_s_session_life_is_above_zero(refused: object):
+    with pytest.raises(ValidationError, match="Input should be greater than 0 seconds"):
+        _connector(session_ttl=refused)
 
 
 def test_sub_service_keys_match_their_ids():
@@ -258,6 +346,35 @@ def test_a_form_credential_has_no_sign_in_and_unique_field_keys():
         _form_way(keys=("api_key", "api_key"))
 
 
+def test_a_none_credential_holds_nothing():
+    assert WayCredential(kind="none").fields == []
+    with pytest.raises(ValidationError, match="takes no fields"):
+        WayCredential(kind="none", fields=[ConfigFieldSpec(key="k", label="k", target="env")])
+    with pytest.raises(ValidationError, match="takes no oauth sign-in"):
+        WayCredential(kind="none", oauth=OAuthSignIn())
+
+
+def test_an_external_credential_may_hold_fields_and_has_no_sign_in():
+    fields = [ConfigFieldSpec(key="k", label="k", target="env")]
+    assert WayCredential(kind="external", fields=fields).fields == fields
+    with pytest.raises(ValidationError, match="takes no oauth sign-in"):
+        WayCredential(kind="external", oauth=OAuthSignIn())
+
+
+def test_an_external_way_names_its_page_and_no_other_way_does():
+    way = ConnectorWay(id="hosted", label="Hosted", credential=WayCredential(kind="external"), page="connect")
+    assert way.page == "connect"
+    with pytest.raises(ValidationError, match="an external way names its page, and no other way does"):
+        ConnectorWay(id="hosted", label="Hosted", credential=WayCredential(kind="external"))
+    with pytest.raises(ValidationError, match="an external way names its page, and no other way does"):
+        ConnectorWay(id="open", label="Open", credential=WayCredential(kind="none"), page="connect")
+
+
+def test_a_sign_in_names_the_errors_its_service_answers_for_a_dead_grant():
+    assert OAuthSignIn().dead_grant_errors == []
+    assert OAuthSignIn(dead_grant_errors=["grant_gone"]).dead_grant_errors == ["grant_gone"]
+
+
 def test_a_sign_in_declares_its_endpoints_and_issuer_together():
     with pytest.raises(ValidationError, match="together, or neither"):
         OAuthSignIn(endpoints=OAuthEndpoints(authorize="https://a", token="https://t"))
@@ -278,6 +395,15 @@ def test_a_sign_in_issuer_is_https_or_loopback_http():
         OAuthSignIn(
             endpoints=OAuthEndpoints(authorize="https://a", token="https://t"), issuer="http://a.example.invalid"
         )
+
+
+@pytest.mark.parametrize("address", ["ftp//x", "x.example.invalid/token", "http://x.example.invalid/token", "ftp://x"])
+@pytest.mark.parametrize("endpoint", ["authorize", "token", "revoke"])
+def test_a_sign_in_address_is_https_or_loopback_http(endpoint: str, address: str):
+    addresses = {"authorize": "https://a.example.invalid", "token": "https://t.example.invalid", endpoint: address}
+    with pytest.raises(ValidationError, match=re.escape(f"{endpoint} {address!r} must be a")):
+        OAuthEndpoints.model_validate(addresses)
+    assert OAuthEndpoints.model_validate({**addresses, endpoint: "http://localhost:9000/x"})
 
 
 def test_a_connector_declares_one_oauth_way_at_most():
@@ -330,6 +456,20 @@ def test_a_form_field_target_matches_the_sub_services_channel():
         _connector(ways=[_form_way(target="env")], sub_services={"files": stdio, "web": http})
 
 
+def test_a_sandbox_launch_takes_its_fields_in_its_environment():
+    sandbox = SubServiceDescriptor(
+        id="default", display_name="Own", mcp_server=McpServerDescriptor(type="sandbox", command="uvx")
+    )
+    assert _connector(ways=[_form_way(target="env")], sub_services={"default": sandbox})
+    with pytest.raises(ValidationError, match="must match the transport channel 'env'"):
+        _connector(ways=[_form_way(target="header")], sub_services={"default": sandbox})
+
+
+def test_a_header_field_of_a_connector_with_no_sub_service_is_refused():
+    with pytest.raises(ValidationError, match="a field's target names no server"):
+        _connector(ways=[_form_way(target="header")], sub_services={})
+
+
 def test_the_way_lookups():
     connector = _connector(ways=[_form_way(target="header"), _declared_way()])
     assert connector.way("token") is not None
@@ -342,15 +482,126 @@ def test_the_way_lookups():
     assert form_only.sign_in is None
 
 
-def test_the_ways_refusal_names_the_item_and_the_connector():
-    assert connector_ways_refusal("acme-tools", _connector(ways=[])) == (
+def test_the_ways_refusal_names_the_declaration_s_source_and_the_connector():
+    assert connector_ways_refusal("plugin item acme-tools", _connector(ways=[])) == (
         "plugin item acme-tools: connector acme declares no way"
     )
     twice = _connector(ways=[_form_way("token", target="header"), _form_way("token", target="header")])
-    assert connector_ways_refusal("acme-tools", twice) == (
-        "plugin item acme-tools: connector acme declares way token twice"
+    assert connector_ways_refusal("connector mine", twice) == "connector mine: connector acme declares way token twice"
+    assert connector_ways_refusal("plugin item acme-tools", _connector()) is None
+
+
+# -- the plugin item's connector ---------------------------------------------
+
+
+def _item(block: dict[str, Any]) -> dict[str, Any]:
+    return {"kind": "tool", "name": "acme-tools", "module": "acme.tools", "description": "d", "connector": block}
+
+
+def _installed(block: dict[str, Any]) -> dict[str, Any]:
+    return {"item": "acme-tools", "plugin": "acme", "display_name": "Acme", "connector": block}
+
+
+def _refused_at_each_read(block: dict[str, Any], refusal: str) -> None:
+    with pytest.raises(ValidationError, match=re.escape(refusal)):
+        PluginItem.model_validate(_item(block))
+    with pytest.raises(ValidationError, match=re.escape(refusal)):
+        InstalledConnector.model_validate(_installed(block))
+
+
+def _block(connector_id: str = "acme", sub_ids: tuple[str, ...] = ("mail",)) -> dict[str, Any]:
+    return _connector(id=connector_id, sub_services={sub_id: _oauth_sub(sub_id) for sub_id in sub_ids}).model_dump()
+
+
+@pytest.mark.parametrize(
+    ("refused_id", "rule"),
+    [
+        ("a" * 33, "is longer than 32 characters"),
+        ("acme__mail", "must not hold __ or end in _"),
+        ("acme_", "must not hold __ or end in _"),
+    ],
+)
+def test_a_plugin_item_s_connector_and_sub_service_ids_keep_the_ids_rule(refused_id: str, rule: str):
+    _refused_at_each_read(_block(refused_id), f"plugin item acme-tools: connector name {refused_id} {rule}")
+    _refused_at_each_read(
+        _block(sub_ids=("mail", refused_id)), f"plugin item acme-tools: sub-service name {refused_id} {rule}"
     )
-    assert connector_ways_refusal("acme-tools", _connector()) is None
+
+
+def test_a_plugin_item_s_ids_hold_32_characters():
+    longest = "a" * 32
+    assert PluginItem.model_validate(_item(_block(longest, (longest,)))).connector is not None
+    assert InstalledConnector.model_validate(_installed(_block(longest, (longest,)))).connector.id == longest
+
+
+def test_a_descriptor_alone_keeps_an_id_past_a_plugin_item_s_length():
+    assert _connector(id=f"{'a' * 32}_0a1b2c3d").id.endswith("_0a1b2c3d")
+
+
+def test_a_connector_declares_no_more_sub_services_than_a_connection_holds():
+    most = tuple(f"s{index}" for index in range(MAX_SUB_SERVICES))
+    assert PatchSubServicesRequest(enabled_sub_services=list(most))
+    block = _block(sub_ids=most)
+    assert PluginItem.model_validate(_item(block)).connector is not None
+    block["sub_services"]["more"] = _oauth_sub("more").model_dump()
+    _refused_at_each_read(block, f"at most {MAX_SUB_SERVICES} items")
+    with pytest.raises(ValidationError, match=f"at most {MAX_SUB_SERVICES} items"):
+        PatchSubServicesRequest(enabled_sub_services=[*most, "more"])
+
+
+def test_a_declaration_s_refusal_names_the_item_and_keeps_its_place():
+    block = _block()
+    block["ways"][0]["credential"]["oauth"]["endpoints"]["token"] = "ftp//x"
+    _refused_at_each_read(block, "plugin item acme-tools: token 'ftp//x' must be a https or http URL")
+    with pytest.raises(ValidationError) as refused:
+        PluginItem.model_validate(_item(block))
+    (error,) = refused.value.errors()
+    assert error["loc"] == ("connector", "ways", 0, "credential", "oauth", "endpoints", "token")
+    assert error["input"] == "ftp//x"
+
+
+def _with_too_many_sub_services(block: dict[str, Any]) -> None:
+    names = [f"s{index}" for index in range(MAX_SUB_SERVICES + 1)]
+    block["sub_services"] = {name: _oauth_sub(name).model_dump() for name in names}
+
+
+def _with_no_label(block: dict[str, Any]) -> None:
+    del block["ways"][0]["label"]
+
+
+def _with_an_unknown_key(block: dict[str, Any]) -> None:
+    block["client_id_env"] = "X"
+
+
+def _with_a_bad_credential_kind(block: dict[str, Any]) -> None:
+    block["ways"][0]["credential"]["kind"] = "zz"
+
+
+@pytest.mark.parametrize(
+    "spoil", [_with_too_many_sub_services, _with_no_label, _with_an_unknown_key, _with_a_bad_credential_kind]
+)
+@pytest.mark.parametrize(("model", "entry"), [(PluginItem, _item), (InstalledConnector, _installed)])
+def test_a_refusal_of_pydantic_s_own_names_the_item_once_and_changes_nothing_else(
+    model: type[BaseModel], entry: Callable[[dict[str, Any]], dict[str, Any]], spoil: Callable[[dict[str, Any]], None]
+):
+    block = _block()
+    spoil(block)
+    with pytest.raises(ValidationError) as unsourced:
+        ConnectorDescriptor.model_validate(block)
+    with pytest.raises(ValidationError) as refused:
+        model.model_validate(entry(block))
+    assert refused.value.errors(include_url=False) == [
+        {**error, "loc": ("connector", *error["loc"]), "msg": f"plugin item acme-tools: {error['msg']}"}
+        for error in unsourced.value.errors(include_url=False)
+    ]
+
+
+def test_an_installed_connector_reads_its_cardinality_off_its_declaration():
+    entry = InstalledConnector.model_validate(_installed({**_block(), "cardinality": "many"}))
+    assert entry.cardinality == "many"
+    assert "cardinality" not in entry.model_dump()
+    with pytest.raises(ValidationError, match="cardinality"):
+        InstalledConnector.model_validate({**_installed(_block()), "cardinality": "many"})
 
 
 def test_an_unknown_key_is_refused():

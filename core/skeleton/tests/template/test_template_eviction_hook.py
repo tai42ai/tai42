@@ -65,7 +65,7 @@ def manager(monkeypatch: pytest.MonkeyPatch) -> ResourceManager:
                 }
             )
 
-    monkeypatch.setattr(app, "_storage_registry", registry)
+    monkeypatch.setattr(app._serving_core, "_storage_registry", registry)
     monkeypatch.setattr(app, "_resource_manager_cache", None)
     install_stored_file_ownership(monkeypatch, records_of(_Provider().items))
     set_ownership_gate(monkeypatch, enable=False)

@@ -1,7 +1,8 @@
 """A session's replies to an address of a conversation route, each sent through the route's answer delivery.
 
 A reply is a text of the session's — a turn's ``message.final`` — or a line of the route's catalogue the session owes
-the address — ``unavailable`` for an input it dropped, ``error`` for an input whose turn ended with no reply. It is
+the address — ``unavailable`` for an input it dropped, ``error`` for an input whose turn ended with no reply — sent
+as a failed turn's line is. It is
 minted as an ``operator`` record of the address's conversation, keyed by what it answers — a text names the session
 as its target, so the thread reads it as the session's own, and a text of a turn on a route's message names that
 message's record as its turn, so the message's held state writes settle on it — and driven through the delivery
@@ -21,6 +22,7 @@ and nothing is sent.
 from __future__ import annotations
 
 import logging
+from typing import Literal
 
 from tai42_contract.conversations import ConversationRoute
 
@@ -38,7 +40,6 @@ from tai42_skeleton.conversations.turn.outcome import (
     _ResolvedOutcome,
     _SilentOutcome,
     _text_part,
-    owed_line_text,
 )
 from tai42_skeleton.conversations.turn.record import _new_record, _outcome_fields
 from tai42_skeleton.conversations.turn.route_identity import route_turn_principal
@@ -53,6 +54,12 @@ logger = logging.getLogger(__name__)
 
 #: The sending principal of a session's reply: no person sent it.
 SESSION_REPLY_PRINCIPAL = f"{PLATFORM_PROVENANCE_PREFIX}session-reply"
+
+#: What failed of the input each catalogue line answers, as the line's record keeps it.
+_LINE_FAILURES: dict[Literal["unavailable", "error"], str] = {
+    "unavailable": "the session dropped the input",
+    "error": "the session's turn on the input ended with no text",
+}
 
 
 async def send_session_reply(reply: SessionReply) -> None:
@@ -131,6 +138,7 @@ async def _mint_reply_record(manager: BaseConversationsManager, route: Conversat
         inbound_locale=inbound_locale,
         origin="operator",
         engine_originated=reply.engine_originated,
+        multichannel=multichannel is not None,
         turn_message_id=None if isinstance(outcome, _SilentOutcome) or reply.text is None else reply.turn_message_id,
         **_outcome_fields(
             route.door,
@@ -141,6 +149,7 @@ async def _mint_reply_record(manager: BaseConversationsManager, route: Conversat
             target_action=None,
             target=None if reply.session_id is None else ("session", reply.session_id),
             unseen_pending=None,
+            multichannel=multichannel is not None,
         ),
     )
 
@@ -162,12 +171,14 @@ async def _reply_outcome(
 ) -> _ResolvedOutcome | _SilentOutcome | _FailedOutcome:
     """What ``reply`` sends: its text, through the route's reply program where it has one, or its catalogue line.
 
-    ``answered`` is the route's record of the message it answers, ``address`` where it goes,
-    ``thread_id`` the thread it is delivered on and ``locales`` the conversation's languages.
+    A catalogue line is a failed turn's. ``answered`` is the route's record of the message it answers,
+    ``address`` where it goes, ``thread_id`` the thread it is delivered on and ``locales`` the
+    conversation's languages.
     """
     session_id = reply.session_id
     if reply.text is None or session_id is None:
-        return _ResolvedOutcome(parts=[_text_part(owed_line_text(route, reply.line or "error", locales))])
+        line = reply.line or "error"
+        return _FailedOutcome(error=_LINE_FAILURES[line], reply=None, owed=line)
     if route.reply_expr is None:
         return _ResolvedOutcome(parts=[_text_part(reply.text)])
     value: dict[str, object] = {"text": reply.text}

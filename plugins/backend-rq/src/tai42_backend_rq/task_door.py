@@ -3,7 +3,7 @@
 The task options map onto RQ's enqueue API: ``eta`` (a datetime) through ``enqueue_at``,
 ``countdown`` (seconds) through ``enqueue_in``, ``expires`` onto the job ``ttl`` (whole seconds),
 and ``queue`` (a label) onto ``<RQ_QUEUE_NAME>.<label>``. A callback becomes a ``callback_job``
-enqueued ``depends_on`` the job.
+enqueued ``depends_on`` the job, whose result is kept until the callback has read it.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from tai42_kit.backend import derived_queue
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import SyncRedisClient
 
+from tai42_backend_rq.job_description import tool_job_description
 from tai42_backend_rq.job_outcome import (
     JobEnded,
     JobFailed,
@@ -57,6 +58,9 @@ class RqTaskDoor:
         countdown = options.get("countdown")
         expires = options.get("expires")
         ttl = int(expires) if expires is not None else None
+        # rq's -1 is no expiry; ``None`` leaves the result to the worker's own.
+        result_ttl = None if callback is None else -1
+        description = await tool_job_description(args, kwargs)
 
         async with client_ctx(SyncRedisClient, **rq_client_kwargs()) as r:
             queue = TaskBudgetQueue(queue_name, connection=r)
@@ -65,13 +69,34 @@ class RqTaskDoor:
                 # Explicit args=/kwargs= form: rq's *args/**kwargs form would consume a
                 # tool parameter named like a job option (description/ttl/meta/...).
                 if eta is not None:
-                    job = queue.enqueue_at(eta, tool_execution, args=args, kwargs=kwargs, ttl=ttl)
+                    job = queue.enqueue_at(
+                        eta,
+                        tool_execution,
+                        args=args,
+                        kwargs=kwargs,
+                        ttl=ttl,
+                        result_ttl=result_ttl,
+                        description=description,
+                    )
                 elif countdown:
                     job = queue.enqueue_in(
-                        timedelta(seconds=countdown), tool_execution, args=args, kwargs=kwargs, ttl=ttl
+                        timedelta(seconds=countdown),
+                        tool_execution,
+                        args=args,
+                        kwargs=kwargs,
+                        ttl=ttl,
+                        result_ttl=result_ttl,
+                        description=description,
                     )
                 else:
-                    job = queue.enqueue(tool_execution, args=args, kwargs=kwargs, ttl=ttl)
+                    job = queue.enqueue(
+                        tool_execution,
+                        args=args,
+                        kwargs=kwargs,
+                        ttl=ttl,
+                        result_ttl=result_ttl,
+                        description=description,
+                    )
                 if callback is not None:
                     queue.enqueue(callback_job, args=(job.id, callback), depends_on=job)
                 return job

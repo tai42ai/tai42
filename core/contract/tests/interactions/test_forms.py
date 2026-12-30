@@ -365,6 +365,17 @@ def test_form_reactions_valid():
     assert req.answer_format is AnswerFormat.FORM
 
 
+def test_form_reactions_carry_the_forms_own_deadline_and_none_unset():
+    assert FormReactions(submitted=True).deadline_seconds is None
+    assert FormReactions(submitted=True, deadline_seconds=2.5).deadline_seconds == 2.5
+
+
+@pytest.mark.parametrize("deadline", [0, -1])
+def test_form_reactions_deadline_not_above_zero_raises(deadline: float):
+    with pytest.raises(ValueError, match="greater than 0"):
+        _form(reactions={"submitted": True, "deadline_seconds": deadline})
+
+
 def test_form_reactions_unknown_field_raises():
     with pytest.raises(ValueError, match="field_changed names unknown property 'ghost'"):
         _form(reactions={"field_changed": ["ghost"]})

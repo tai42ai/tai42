@@ -109,9 +109,11 @@ async def open_run_parks(run_delivery_id: str) -> list[str]:
 async def withdraw_left_question(interaction_id: str) -> str | None:
     """Withdraw the question ``interaction_id`` its asker left, as a cancelled synchronous ask withdraws its own.
 
-    Returns the prune's result (``"pruned"``, ``"answered"``, ``"withdrawn"`` or ``"gone"``), or ``None`` where the
-    store no longer holds the question.
+    Returns the prune's result (``"pruned"``, ``"answered"`` or ``"gone"``), or ``None`` where the
+    store no longer holds the question or is unconfigured.
     """
+    if not interactions_store_configured():
+        return None
     store = InteractionStore(interactions_settings().key_prefix)
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
         state = await store.get_state(r, interaction_id)

@@ -235,11 +235,11 @@ uv add --editable ../tai42/plugins/accounts-postgres
 
 ## Development
 
-**Python** (from the repo root):
+From `plugins/accounts-postgres` of a source checkout, install the package with its dev tools into
+the repository's one environment, `.venv` at its root, and run the gates:
 
 ```bash
-uv venv --python 3.13
-uv pip install --no-sources --editable ".[dev]"
+uv sync --locked --extra dev
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .
 uv run --no-sync pyright

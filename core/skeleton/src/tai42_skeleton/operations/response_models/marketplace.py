@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field, JsonValue
 from tai42_contract.app.responses import ApplyResponse, AwaitingWorker, RecycleRoll
+from tai42_contract.connectors.providers import ConnectorNoun
 from tai42_contract.plugins import PluginDelivery, RouteMethod
 
 from tai42_skeleton.marketplace.compat import CompatState, UpgradeOutcome
@@ -154,12 +155,22 @@ class InstallPreview(BaseModel):
     delivery: PluginDelivery
 
 
+class EndedConnector(BaseModel):
+    """A connector the uninstalled plugin shipped, and how many of its connections the uninstall revoked."""
+
+    connector_id: str
+    display_name: str
+    noun: ConnectorNoun
+    revoked_connections: int
+
+
 class UninstallResult(BaseModel):
     """The uninstall receipt.
 
     ``manifest_written`` is whether the manifest was written (a re-run writes it again even when
     the plugin's entries are already gone); ``reload`` is ``null`` when nothing was written.
-    ``notes`` are removal notes (e.g. orphaned env vars left in place).
+    ``notes`` are removal notes (e.g. orphaned env vars left in place); ``connectors_ended`` lists
+    each connector the plugin shipped.
     """
 
     ref: str
@@ -167,6 +178,7 @@ class UninstallResult(BaseModel):
     manifest_written: bool
     reload: ApplyResponse | None
     notes: list[str]
+    connectors_ended: list[EndedConnector]
 
 
 class UpgradeRow(BaseModel):

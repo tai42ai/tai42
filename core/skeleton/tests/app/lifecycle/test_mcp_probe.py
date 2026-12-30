@@ -21,6 +21,7 @@ from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app import lifecycle as lifecycle_module
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.lifecycle import mcp_probe as mcp_probe_module
+from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.connectors import managed_listing as listing_module
 from tai42_skeleton.connectors.store.listing_store import KeptListing
 from tai42_skeleton.manifest import Manifest
@@ -36,6 +37,7 @@ from ...connectors.credential_path import (
 )
 from ._credential_app import BUDGET
 from ._doubles import _cfg, _failed_row, _FakeMcpTool, _Mixin, _mixin
+from ._stdio_servers import end_every_bounded_connect
 
 
 class _Resp:
@@ -139,36 +141,36 @@ def test_missing_tools_ignore_maps_failed_titles_to_tool_names():
     m._failed_mcps = {"svc": _failed_row()}
 
     class _M:
-        include_title_mcp_tools_map: ClassVar[dict[str, set[str]]] = {"svc": {"svc_a", "svc_b"}}
+        include_title_mcp_tools_map: ClassVar[dict[str, set[str]]] = {"svc": {"svc__a", "svc__b"}}
 
     # _missing_tools_ignore only reads include_title_mcp_tools_map; the pydantic
     # Manifest cannot be structurally matched by this minimal stand-in.
     m._manifest = cast("Manifest", _M())
-    assert m._missing_tools_ignore() == frozenset({"svc_a", "svc_b"})
+    assert m._missing_tools_ignore() == frozenset({"svc__a", "svc__b"})
 
 
 class _UnusableIncludeManifest:
     """A stand-in carrying the two maps ``_missing_tools_ignore`` reads."""
 
     def __init__(self, module_tools: set[str]) -> None:
-        self.include_title_mcp_tools_map = {"svc": {"svc_good", "svc_broken"}}
+        self.include_title_mcp_tools_map = {"svc": {"svc__good", "svc__broken"}}
         self.include_module_tools_map = {"mod": module_tools}
 
 
 def test_missing_tools_ignore_holds_an_included_tool_skipped_for_an_unusable_schema():
     m = _Mixin()
-    m._mcp_bound_tools = {"svc": {"svc_good"}}
-    m._mcp_unusable_tools = {"svc": {"svc_broken"}}
+    m._mcp_bound_tools = {"svc": {"svc__good"}}
+    m._mcp_skipped_tools = {"svc": {"svc__broken": "unusable_schema"}}
     m._manifest = cast("Manifest", _UnusableIncludeManifest(module_tools=set()))
 
-    assert m._missing_tools_ignore() == frozenset({"svc_broken"})
+    assert m._missing_tools_ignore() == frozenset({"svc__broken"})
 
 
 def test_missing_tools_ignore_checks_an_unusable_schema_name_a_tools_entry_also_includes():
     m = _Mixin()
-    m._mcp_bound_tools = {"svc": {"svc_good"}}
-    m._mcp_unusable_tools = {"svc": {"svc_broken"}}
-    m._manifest = cast("Manifest", _UnusableIncludeManifest(module_tools={"svc_broken"}))
+    m._mcp_bound_tools = {"svc": {"svc__good"}}
+    m._mcp_skipped_tools = {"svc": {"svc__broken": "unusable_schema"}}
+    m._manifest = cast("Manifest", _UnusableIncludeManifest(module_tools={"svc__broken"}))
 
     assert m._missing_tools_ignore() == frozenset()
 
@@ -176,12 +178,12 @@ def test_missing_tools_ignore_checks_an_unusable_schema_name_a_tools_entry_also_
 @pytest.mark.parametrize(
     ("down", "tools", "excused"),
     [
-        ({"extensions": {"svc_a": [["loud"]]}}, [], {"svc_a"}),
-        ({}, [{"include": ["local"], "extensions": {"svc_a": [["loud"]]}}], {"svc_a"}),
-        ({"exclude": ["svc_a"], "extensions": {"svc_a": [["loud"]]}}, [], set()),
-        ({"include": ["svc_b"], "extensions": {"svc_a": [["loud"]]}}, [], {"svc_b"}),
+        ({"extensions": {"svc__a": [["loud"]]}}, [], {"svc__a"}),
+        ({}, [{"include": ["local"], "extensions": {"svc__a": [["loud"]]}}], {"svc__a"}),
+        ({"exclude": ["svc__a"], "extensions": {"svc__a": [["loud"]]}}, [], set()),
+        ({"include": ["svc__b"], "extensions": {"svc__a": [["loud"]]}}, [], {"svc__b"}),
         ({"extensions": {"local": [["loud"]]}}, [], set()),
-        ({"extensions": {"svc_a": [["loud"]]}}, [{"include": ["svc_a"]}], set()),
+        ({"extensions": {"svc__a": [["loud"]]}}, [{"include": ["svc__a"]}], set()),
     ],
     ids=["its-own", "extended-by-another-entry", "excluded", "not-in-include", "another-name", "a-tools-entry-s-own"],
 )
@@ -230,16 +232,22 @@ def test_load_mcps_early_returns_without_mcp():
     assert asyncio.run(m._load_mcps()) == ([], [])
 
 
-def _captured_start(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """Replace the start loop's entry with one that records the wait and the start budget it is handed."""
-    seen: dict[str, Any] = {}
+def _captured_start(monkeypatch: pytest.MonkeyPatch) -> dict[str, tuple[float | None, float]]:
+    """Replace the start loop's entry with one that records each server's wait and start budget."""
+    seen: dict[str, tuple[float | None, float]] = {}
 
     async def fake_start_listing(run, *, title, key, wait, lifetime, on_late_outcome):
-        seen.update(title=title, wait=wait, lifetime=lifetime)
+        seen[title] = (wait, lifetime)
         return []
 
     monkeypatch.setattr(mcp_probe_module, "start_listing", fake_start_listing)
     return seen
+
+
+def _two_servers() -> Manifest:
+    """``svc`` on the installation's start budget and ``slow`` on its own."""
+    slow = _cfg("slow").model_copy(update={"probe_timeout_seconds": 60.0})
+    return Manifest.model_validate({"mcp": [_cfg("svc").model_dump(), slow.model_dump()]})
 
 
 def test_load_mcps_waits_the_short_reload_budget_during_a_rebuild(monkeypatch):
@@ -248,13 +256,16 @@ def test_load_mcps_waits_the_short_reload_budget_during_a_rebuild(monkeypatch):
     from tai42_skeleton.settings.cache import mcp_probe_timeout, mcp_reload_probe_timeout
 
     m = _Mixin()
-    m._manifest = Manifest.model_validate({"mcp": [_cfg("svc").model_dump()]})
+    m._manifest = _two_servers()
     seen = _captured_start(monkeypatch)
     monkeypatch.setattr(lifecycle_module, "is_epoch_rebuild_in_progress", lambda: True)
     with owner_loop() as serving:
         bind_as_serving(m, serving)
         asyncio.run(m._load_mcps())
-    assert seen == {"title": "svc", "wait": mcp_reload_probe_timeout(), "lifetime": mcp_probe_timeout()}
+    assert seen == {
+        "svc": (mcp_reload_probe_timeout(), mcp_probe_timeout()),
+        "slow": (mcp_reload_probe_timeout(), 60.0),
+    }
     assert mcp_reload_probe_timeout() < mcp_probe_timeout()  # short reload wait vs the start budget
 
 
@@ -264,13 +275,13 @@ def test_load_mcps_waits_the_whole_start_budget_at_cold_boot(monkeypatch):
     from tai42_skeleton.settings.cache import mcp_probe_timeout
 
     m = _Mixin()
-    m._manifest = Manifest.model_validate({"mcp": [_cfg("svc").model_dump()]})
+    m._manifest = _two_servers()
     seen = _captured_start(monkeypatch)
     monkeypatch.setattr(lifecycle_module, "is_epoch_rebuild_in_progress", lambda: False)
     with owner_loop() as serving:
         bind_as_serving(m, serving)
         asyncio.run(m._load_mcps())
-    assert seen == {"title": "svc", "wait": mcp_probe_timeout(), "lifetime": mcp_probe_timeout()}
+    assert seen == {"svc": (None, mcp_probe_timeout()), "slow": (None, 60.0)}
 
 
 def test_a_reload_lists_a_server_that_ignores_sigterm_without_waiting_for_its_end(monkeypatch, stdio_servers):
@@ -285,8 +296,18 @@ def test_a_reload_lists_a_server_that_ignores_sigterm_without_waiting_for_its_en
     assert stdio_servers.running == set()
 
 
-def test_probe_mcp_uses_pooled_client_seam(monkeypatch):
-    # The real ``_probe_mcp`` opens a fresh pooled FastMCPClient and lists tools.
+def test_a_boot_lists_a_server_that_comes_up_later_than_the_clients_connect_bound(monkeypatch, stdio_servers):
+    end_every_bounded_connect(monkeypatch)
+    m = _mixin(stdio_servers.entry())
+    monkeypatch.setattr(lifecycle_module, "is_epoch_rebuild_in_progress", lambda: False)
+    with owner_loop() as serving:
+        bind_as_serving(m, serving)
+        successes, failures = on_loop(serving, m._load_mcps())
+    assert failures == []
+    assert [(config.title, [tool.name for tool in tools]) for config, tools in successes] == [("srv", ["ping"])]
+
+
+def test_probe_mcp_opens_its_client_through_the_clients_facet(monkeypatch):
     class _Client:
         async def list_tools(self):
             return [_FakeMcpTool()]
@@ -327,10 +348,6 @@ def test_unusable_schema_tool_named_in_skipped_tools(monkeypatch):
     # A server advertising one unusable-schema tool + one usable one: the reload result
     # NAMES the skipped tool (``skipped_tools``) and still binds the usable one — the skip
     # is operator-visible on the result, not only in the log.
-    import mcp
-
-    from tai42_skeleton.app.reload_gate import reload_gate
-
     manifest = Manifest.model_validate({"mcp": [_cfg("svc").model_dump()]})
     probe = AsyncMock(
         return_value=[
@@ -345,9 +362,9 @@ def test_unusable_schema_tool_named_in_skipped_tools(monkeypatch):
             result = await reload_gate.run(lambda: app.admin.reload_mcp("svc"), reimports=False)
 
             assert result["status"] == "ok"
-            assert result["skipped_tools"] == ["svc_broken"]
-            assert "svc_good" in result["tools"]
-            assert "svc_broken" not in result["tools"]
+            assert result["skipped_tools"] == [{"name": "svc__broken", "reason": "unusable_schema"}]
+            assert "svc__good" in result["tools"]
+            assert "svc__broken" not in result["tools"]
 
     asyncio.run(run())
 
@@ -355,9 +372,7 @@ def test_unusable_schema_tool_named_in_skipped_tools(monkeypatch):
 def test_a_boot_whose_include_names_an_unusable_schema_tool_binds_the_rest(monkeypatch, caplog):
     # The include names a usable tool and one the binder skips for its schema: the boot
     # comes up with the usable tool bound and the skip logged, never failing validation.
-    import mcp
-
-    manifest = Manifest.model_validate({"mcp": [{**_cfg("svc").model_dump(), "include": ["svc_good", "svc_broken"]}]})
+    manifest = Manifest.model_validate({"mcp": [{**_cfg("svc").model_dump(), "include": ["svc__good", "svc__broken"]}]})
     probe = AsyncMock(
         return_value=[
             cast(mcp.types.Tool, _UsableSchemaTool()),
@@ -368,8 +383,8 @@ def test_a_boot_whose_include_names_an_unusable_schema_tool_binds_the_rest(monke
 
     async def run():
         async with app.app_context(manifest):
-            assert app._mcp_bound_tools["svc"] == {"svc_good"}
-            assert app._mcp_unusable_tools["svc"] == {"svc_broken"}
+            assert app._mcp_bound_tools["svc"] == {"svc__good"}
+            assert app._mcp_skipped_tools["svc"] == {"svc__broken": "unusable_schema"}
 
     with caplog.at_level(logging.ERROR):
         asyncio.run(run())
@@ -384,7 +399,7 @@ def test_a_boot_whose_include_names_an_unusable_schema_tool_binds_the_rest(monke
 # act resolves a connection, so none sends a credential. With no store configured nothing is kept.
 
 _NEEDS_A_CONNECTION = (
-    "acme_mail needs a connection of connector acme: its tools are listed inside a connect, a reconnect or a "
+    "acme needs a connection of connector acme: its tools are listed inside a connect, a reconnect or a "
     "sub-services act of it"
 )
 
@@ -482,7 +497,7 @@ def test_a_managed_form_entry_gets_one_request_and_no_store_read(path, server_po
         },
     )
     registry.register_connector(
-        InstalledConnector(item="statics", cardinality="one", display_name="Statics", connector=statics)
+        InstalledConnector(item="statics", plugin="statics", display_name="Statics", connector=statics)
     )
     entry = TaiMCPConfig(
         title="statics_main",
@@ -734,7 +749,7 @@ def test_a_failed_act_listing_with_none_kept_records_auth_and_with_one_kept_reco
     assert asyncio.run(m._list_entries_with_connection([path.entry.title], CONNECTION_ID, principal)) == []
     record = m._failed_mcps[path.entry.title]
     assert record["category"] == "auth"
-    assert record["message"].startswith(f"acme_mail: the listing with connection {CONNECTION_ID} failed: ")
+    assert record["message"].startswith(f"{path.entry.title}: the listing with connection {CONNECTION_ID} failed: ")
     assert text in record["message"]
     assert path.entry.title not in kept.rows
 
@@ -743,3 +758,78 @@ def test_a_failed_act_listing_with_none_kept_records_auth_and_with_one_kept_reco
     assert asyncio.run(m._list_entries_with_connection([path.entry.title], CONNECTION_ID, principal)) == []
     assert m._failed_mcps == {}
     assert [t.name for t in kept.rows[path.entry.title].tools] == ["kept_tool"]
+
+
+def _listed(*names: str) -> AsyncMock:
+    return AsyncMock(
+        return_value=[mcp.types.Tool(name=name, inputSchema={"type": "object", "properties": {}}) for name in names]
+    )
+
+
+def _extended(title: str, extensions: dict[str, list[list[str]]]) -> Manifest:
+    entry = {**_cfg(title).model_dump(), "extensions": extensions}
+    return Manifest.model_validate({"extensions_modules": ["tests.app._fixtures.pause_extensions"], "mcp": [entry]})
+
+
+@pytest.mark.parametrize(
+    ("listed", "extensions", "bound", "skipped"),
+    [
+        (
+            ("send-mail", "send_mail", "read"),
+            {},
+            {"svc__send_mail", "svc__read"},
+            {"svc__send_mail": "svc__send_mail is taken by the manifest entry svc"},
+        ),
+        (("search", "svc_search"), {}, {"svc__search", "svc__svc_search"}, {}),
+        (
+            ("send_plainwrap", "send", "read"),
+            {"svc__send": [["plainwrap"]]},
+            {"svc__send_plainwrap", "svc__read"},
+            {"svc__send": "svc__send_plainwrap is taken by the manifest entry svc"},
+        ),
+    ],
+    ids=["two-spellings", "carries-the-title", "a-branch"],
+)
+def test_a_boot_skips_a_listed_tool_whose_name_or_branch_is_taken_and_binds_the_rest(
+    monkeypatch, caplog, listed: tuple[str, ...], extensions: dict, bound: set[str], skipped: dict[str, str]
+):
+    monkeypatch.setattr(app, "_probe_mcp", _listed(*listed))
+
+    async def run():
+        async with app.app_context(_extended("svc", extensions)):
+            assert app._mcp_bound_tools["svc"] == bound
+            assert app._mcp_skipped_tools["svc"] == skipped
+            assert app._failed_mcps == {}
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(run())
+    logged = [record.getMessage() for record in caplog.records]
+    assert all(any(reason in line for line in logged) for reason in skipped.values())
+
+
+def test_a_reload_answers_each_skipped_tool_with_its_reason(monkeypatch):
+    too_long = "x" * 60
+    monkeypatch.setattr(app, "_probe_mcp", _listed("send", "read", too_long))
+
+    async def run():
+        async with app.app_context(Manifest.model_validate({"mcp": [_cfg("svc").model_dump()]})):
+            app._tool_binding.remove_tool("svc__read")
+            app._mcp_bound_tools["svc"].discard("svc__read")
+
+            @app.tools.tool(force=True, name="svc__read")
+            def held() -> str:
+                """The tool that holds the name."""
+                return "held"
+
+            result = await reload_gate.run(lambda: app.admin.reload_mcp("svc"), reimports=False)
+            assert result == {
+                "title": "svc",
+                "status": "ok",
+                "tools": ["svc__send"],
+                "skipped_tools": [
+                    {"name": "svc__read", "reason": "svc__read is taken by the platform"},
+                    {"name": f"svc__{too_long}", "reason": f"svc__{too_long} is longer than 64 characters"},
+                ],
+            }
+
+    asyncio.run(run())

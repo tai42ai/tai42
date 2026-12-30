@@ -210,7 +210,7 @@ async def test_a_roll_with_no_writer_exit_lists_the_writer_in_the_verdict(monkey
     assert [(worker.name, worker.keys) for worker in outcome.awaiting_respawn] == [("serve-writer", [_KEY])]
 
 
-async def test_a_reload_that_continues_a_deferred_run_records_its_reload_too(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_second_change_in_a_scope_records_its_reload_too(monkeypatch: pytest.MonkeyPatch) -> None:
     enable_bus(monkeypatch)
     orch, _seen = _orchestrate_spy()
     counted, calls = _counting(orch)
@@ -219,14 +219,14 @@ async def test_a_reload_that_continues_a_deferred_run_records_its_reload_too(mon
 
     with deferring_rolls() as deferral:
         first = await service.apply_env_change({_KEY: "NEW"})
-        continued = await service.reapply_manifest(continues=first)
+        second = await service.apply_env_change({_KEY: "NEWER"})
 
     assert calls == []
-    assert continued.roll_deferred is True
-    assert [reload.report for reload in deferral.reloads] == [first.fleet, continued.fleet]
+    assert second.roll_deferred is True
+    assert [reload.report for reload in deferral.reloads] == [first.fleet, second.fleet]
     merged = deferral.merged()
     assert merged is not None
-    assert merged.report is continued.fleet
+    assert merged.report is second.fleet
 
 
 def _reload_report(

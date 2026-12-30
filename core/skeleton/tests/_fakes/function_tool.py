@@ -10,8 +10,9 @@ from tai42_skeleton.tools import binding as binding_module
 
 
 def function_tool_running(fn: Callable[..., Any]) -> MagicMock:
-    """A ``FunctionTool`` double whose ``fn`` is ``fn`` and whose ``meta`` is the real tool's default ``None``."""
+    """A ``FunctionTool`` double whose ``fn`` is ``fn``, with no ``meta`` and an input schema naming no property."""
     tool = MagicMock(spec=binding_module.FunctionTool)
     tool.fn = fn
     tool.meta = None
+    tool.parameters = {}
     return tool

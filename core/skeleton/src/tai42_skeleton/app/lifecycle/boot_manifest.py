@@ -6,6 +6,7 @@ import os
 from tai42_kit.utils.data.env_markers import scan_env_marker_refs
 
 from tai42_skeleton.app.bus import WorkerKind
+from tai42_skeleton.app.lifecycle.config_reload import stored_env
 from tai42_skeleton.app.lifecycle.state import LifecycleState
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.manifest.refusals import read_configured_manifest, read_configured_manifest_as_written
@@ -75,10 +76,7 @@ class BootManifestMixin(LifecycleState):
             resolve_deployment_ownership,
         )
 
-        try:
-            stored = self._config_manager.read_env()
-        except FileNotFoundError:
-            stored = {}
+        stored = stored_env(self._config_manager)
         capture_deployment_env()
         apply_env_and_reset_settings(stored, DeploymentOwnership())
         self._bus = self._build_bus(kind)

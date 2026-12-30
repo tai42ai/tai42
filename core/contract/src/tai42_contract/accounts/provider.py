@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import abstractmethod
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel
@@ -17,6 +17,7 @@ from tai42_contract.accounts.models import (
     MemberAction,
     MemberEntry,
     MemberListing,
+    OwnedChoice,
     SessionRevocation,
 )
 
@@ -66,17 +67,34 @@ class AccountsAdminServices(Protocol):
         """
         ...
 
-    async def remove_policy(self, user_id: str) -> None:
+    async def remove_policy(self, user_id: str, owned: OwnedChoice | None) -> None:
         """Delete the principal's enforced policy and row (and revoke keys it owned).
+
+        ``owned`` is the caller's one choice over everything the principal owns: ``keep`` passes it
+        to the administrator, ``delete`` removes it. ``None`` says the caller made no choice, which
+        stands only for a principal owning no team thing and no shared connection.
 
         Guarded: raises :class:`~tai42_contract.accounts.errors.LastAdminError` (nothing
         written) when the principal is the last enabled admin, and
         :class:`~tai42_contract.accounts.errors.PrincipalEndRefusedError` (nothing written) when
-        it holds things nobody can receive. Raises ``KeyError`` when the principal or its policy
-        is absent. Raises :class:`~tai42_contract.errors.CompletionOwedError` after the removal
-        landed where what the platform still owes of it failed — its owned keys' revocation, its
-        enforcement refresh, a step of its end or a reader's notification; a provider with steps of
-        its own after the call runs them on it and raises it again.
+        it holds things nobody can receive, or owns things the choice decides and ``owned`` is
+        ``None``. Raises ``KeyError`` when the principal or its policy is absent. Raises
+        :class:`~tai42_contract.errors.CompletionOwedError` after the removal landed where what the
+        platform still owes of it failed — its owned keys' revocation, its enforcement refresh, a
+        step of its end or a reader's notification; a provider with steps of its own after the call
+        runs them on it and raises it again.
+        """
+        ...
+
+    async def refuse_removals(self, user_ids: Collection[str], owned: OwnedChoice | None) -> None:
+        """Raise what :meth:`remove_policy` would refuse of removing ``user_ids`` together; nothing is written.
+
+        ``owned`` is the caller's one choice over everything they own. The principals are judged as one
+        removal: :class:`~tai42_contract.accounts.errors.LastAdminError` when no enabled admin would be left
+        once all are gone, and :class:`~tai42_contract.accounts.errors.PrincipalEndRefusedError` for each of
+        its reasons, an administrator among them receiving nothing of the others'. An id with no principal
+        has nothing to refuse. A provider of several principals a person asks it before its first write, and
+        removes the acting principal last.
         """
         ...
 
@@ -109,6 +127,17 @@ class AccountsAdminServices(Protocol):
         The reserved admin role name when its own policy is admin-shaped, else its role
         pointer, else ``None`` (a policy not written from a role template). A user id with no
         principal is absent from the mapping.
+        """
+        ...
+
+    async def role_exists(self, role: str) -> bool:
+        """Whether ``role`` names a platform role: ``False`` for one a principal's create refuses as unknown."""
+        ...
+
+    def acting_principal(self) -> str | None:
+        """The principal acting now, whom a provider names as the creator of what it creates.
+
+        A key acts as its owner, an account as itself; ``None`` where nobody acts.
         """
         ...
 

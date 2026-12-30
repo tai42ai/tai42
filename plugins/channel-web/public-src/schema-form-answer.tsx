@@ -43,9 +43,9 @@ export function MalformedNotice({ message }: { readonly message: string }): Reac
   );
 }
 
-/** One field of the current step: nothing when a `visibleWhen` predicate hides it, a loud
- * notice for a field the schema does not declare, else the schema's own single-field control
- * over the choices the send carries for it. The control is narrowed from the schema with each
+/** One field of the current step: nothing when a `visibleWhen` predicate or a hidden
+ * controller hides it, a loud notice for a field the schema does not declare, else the
+ * schema's own single-field control over the choices the send carries for it. The control is narrowed from the schema with each
  * range END bounded by its START's current date, so an END's picker starts at its START. */
 function FormField({
   field,
@@ -66,11 +66,11 @@ function FormField({
   readonly fieldWording: Readonly<Record<string, FieldWording>>;
   readonly onChange: (value: unknown) => void;
 }): ReactElement | null {
-  const prop = isRecord(schema.properties) ? schema.properties[field] : undefined;
-  // A field hidden by its `visibleWhen` predicate (evaluated against the whole value) is
-  // not shown; the answer facet drops its value from the answer the consumer receives.
-  if (prop !== undefined && !isFieldVisible(prop, isRecord(value) ? value : {})) return null;
-  if (prop === undefined) {
+  const properties = isRecord(schema.properties) ? schema.properties : {};
+  // Visibility is judged over the whole form's fields and value, before the schema is
+  // narrowed to this field; the answer facet drops a hidden field's value from the answer.
+  if (!isFieldVisible(field, properties, isRecord(value) ? value : {})) return null;
+  if (properties[field] === undefined) {
     return <MalformedNotice message={`This form is malformed: it has no field "${field}".`} />;
   }
   const offered = schemaWithSendOptions(schemaWithRangeFloors(schema, value), options);

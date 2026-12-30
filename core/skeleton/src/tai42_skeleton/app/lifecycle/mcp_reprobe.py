@@ -47,7 +47,7 @@ class McpReprobeMixin(LifecycleState):
         await asyncio.sleep(seconds)
 
     def _reprobe_snapshot(self, titles: Iterable[str], mcp_map: dict[str, TaiMCPConfig]) -> dict[str, TaiMCPConfig]:
-        """The ``{title: config}`` a re-probe probes: those of ``titles`` failed, in the manifest, on no start.
+        """The ``{title: config}`` a re-probe probes: those of ``titles`` failed, in ``mcp_map``, on no start.
 
         A ``starting`` title is left to the start its record waits on, whose outcome is applied to it
         (:meth:`_apply_late_probe`); a re-probe launches no second start beside it.
@@ -64,12 +64,12 @@ class McpReprobeMixin(LifecycleState):
         ``snapshot`` is the ``{title: config}`` a reprobe pass captured under the
         gate (:meth:`_reprobe_snapshot`), so each title's record waited on no start. The
         probe is a network read that mutates no shared state, so it runs off the gate and
-        holds nothing while it waits; it waits the whole start budget (``mcp_probe_timeout``),
+        holds nothing while it waits; it waits each server's whole start budget,
         exactly as boot and the ``reload_failed_mcps`` door do.
         The gate is re-acquired only to apply, as a reload body (``reload_gate.run``, so gated doors
         refuse while it rebinds), each outcome through :meth:`_apply_probe_outcome`, which
         re-verifies the title STILL failed, its record
-        STILL waiting on no start, and STILL in the manifest with the probed config: a
+        STILL waiting on no start, and STILL a server of the generation with the probed config: a
         concurrent admin reload/deregister/edit may have cleared, removed or changed it while
         probing, or a newer start recorded it ``starting``, and a stale outcome must not be
         applied. An empty snapshot applies nothing, so it only reads the still-failed set under
@@ -134,8 +134,7 @@ class McpReprobeMixin(LifecycleState):
                 # The probe that follows runs OFF the gate.
                 async with reload_gate.synchronized():
                     self._refresh_manifest_mcp()
-                    manifest = self._manifest
-                    mcp_map = (manifest.mcp_map if manifest else {}) or {}
+                    mcp_map = self._server_configs()
                     current_failed = set(self._failed_mcps)
                     if known_failed is None:
                         known_failed = current_failed

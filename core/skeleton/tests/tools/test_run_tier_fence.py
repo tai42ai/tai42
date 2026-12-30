@@ -29,6 +29,7 @@ from tai42_skeleton.app.instance import app as process_app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.errors import ForbiddenError
 from tai42_skeleton.tools.binding import ToolBinding
+from tai42_skeleton.tools.dispatch_gate import tools_in_reach
 from tai42_skeleton.tools.retry import ToolRetryRegistry
 from tai42_skeleton.tools.tier import ToolTierRegistry
 
@@ -74,6 +75,9 @@ def _binding(
     app_mock.tools.base_of.side_effect = lambda name: base_map.get(name, name)
     presets = presets or {}
     app_mock.preset_manager.is_registered.side_effect = lambda name: name in presets
+    app_mock.preset_manager.preset_origin.side_effect = lambda name: next(
+        (preset for preset in (name, base_map.get(name)) if preset in presets), None
+    )
     # A preset key resolves to its base tool; a run of one never enters the preset
     # attribution path here (version None → plain dispatch), so the fence, not the
     # runs-index machinery, is what these tests exercise.
@@ -87,6 +91,7 @@ def _binding(
 
     app_mock.preset_manager.get_spec.side_effect = _get_spec
     binding = ToolBinding(app_mock)
+    app_mock._tool_binding = binding
     binding.get_tool = async_returning(function_tool_running(_echo))  # type: ignore[method-assign]
     return binding
 
@@ -163,6 +168,46 @@ async def test_extension_branch_over_fenced_base_is_fenced_for_non_admin(non_adm
         await binding.run_tool("sandbox_exec_chain", {"x": 1})
 
 
+@pytest.fixture
+def deploy_env_usable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The caller may use the preset ``deploy_env``."""
+    monkeypatch.setattr(
+        "tai42_skeleton.operations.presets.ownership.usable_preset_names", async_returning({"deploy_env"})
+    )
+
+
+# A branch of a preset over the fenced tool, and a branch of a preset over a branch of it.
+_CHAINS = [
+    pytest.param({"deploy_env": "sandbox_exec"}, {"deploy_env_chain": "deploy_env"}, id="branch-of-preset"),
+    pytest.param(
+        {"deploy_env": "sandbox_exec_chain"},
+        {"deploy_env_chain": "deploy_env", "sandbox_exec_chain": "sandbox_exec"},
+        id="branch-of-preset-over-branch",
+    ),
+]
+
+
+@pytest.mark.usefixtures(deploy_env_usable.__name__)
+@pytest.mark.parametrize(("presets", "base_map"), _CHAINS)
+async def test_a_branch_of_a_preset_is_fenced_like_the_tool_it_settles_on(
+    non_admin: None, presets: dict[str, str], base_map: dict[str, str]
+) -> None:
+    binding = _binding(tiers={"sandbox_exec": "fenced"}, presets=presets, base_map=base_map)
+    with pytest.raises(ForbiddenError, match="'deploy_env_chain' is fenced"):
+        await binding.run_tool("deploy_env_chain", {"x": 1})
+    assert await tools_in_reach(binding._app, ["deploy_env_chain", "echo"]) == {"echo"}
+
+
+@pytest.mark.usefixtures(deploy_env_usable.__name__)
+@pytest.mark.parametrize(("presets", "base_map"), _CHAINS)
+async def test_a_branch_of_a_preset_over_a_fenced_tool_is_admitted_for_admin(
+    admin: None, presets: dict[str, str], base_map: dict[str, str]
+) -> None:
+    binding = _binding(tiers={"sandbox_exec": "fenced"}, presets=presets, base_map=base_map)
+    assert await binding.run_tool("deploy_env_chain", {"x": 5}) == 5
+    assert await tools_in_reach(binding._app, ["deploy_env_chain", "echo"]) == {"deploy_env_chain", "echo"}
+
+
 def test_binding_helpers_typed() -> None:
     # ``_binding`` returns a callable-driving ToolBinding; a light guard so the helper's
     # contract (get_tool stubbed to a FunctionTool) stays intact under refactors.
@@ -181,6 +226,7 @@ def test_tier_decorator_registers_like_the_programmatic_call(monkeypatch: pytest
     app_mock._registration_tier_registry = registry
     app_mock._manifest.should_include_tool.return_value = True
     binding = ToolBinding(app_mock)
+    app_mock._tool_binding = binding
     monkeypatch.setattr(binding, "bind_tool_func", lambda *_a, **_k: lambda fn: fn)
 
     @binding.tool(tier="fenced", name="risky")
@@ -209,6 +255,7 @@ def test_tier_decorator_skips_a_manifest_excluded_tool(monkeypatch: pytest.Monke
     app_mock._registration_tier_registry = registry
     app_mock._manifest.should_include_tool.return_value = False
     binding = ToolBinding(app_mock)
+    app_mock._tool_binding = binding
     monkeypatch.setattr(binding, "bind_tool_func", lambda *_a, **_k: lambda fn: fn)
 
     @binding.tool(tier="fenced", name="risky")

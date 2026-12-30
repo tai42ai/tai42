@@ -56,7 +56,7 @@ test.describe('', { tag: needs('mutable', 'setting:TAI_BUS_HEARTBEAT_TTL=unset')
 
   async function openProfilesTab(page: Page): Promise<void> {
     await page.goto('/settings');
-    await page.getByRole('tab', { name: 'Profiles' }).click();
+    await page.getByRole('tab', { name: 'Profiles', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Settings profiles' })).toBeVisible();
   }
 

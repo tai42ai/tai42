@@ -4,7 +4,7 @@ Human-readable tables by default; raw JSON under the global ``--json`` flag for
 scripting and piping. All human-readable output of this package, on stdout and stderr,
 is written by :func:`write_text`, which treats it as untrusted: control characters (which include
 terminal escape sequences) are stripped as it is written, so a malicious tool/resource
-name cannot inject cursor moves or colour codes. The raw JSON and a download's body are
+name cannot inject cursor moves or colour codes. The raw JSON and a file's body are
 printed exact, never stripped. A table cell first reads each whitespace run
 (line breaks and tabs included) as one space, so a multi-line value stays on its row
 with its words apart.
@@ -37,6 +37,11 @@ def write_text(text: str, *, err: bool = False, nl: bool = True, file: IO[str] |
     line break.
     """
     typer.echo(strip_control(text), file=file, nl=nl, err=err)  # noqa: TID251 the one human-readable write
+
+
+def write_exact(body: bytes) -> None:
+    """Write ``body`` to stdout byte for byte: nothing stripped, no line break added."""
+    typer.echo(body, nl=False)  # noqa: TID251 a file's body is written exact
 
 
 def one_line(text: str) -> str:

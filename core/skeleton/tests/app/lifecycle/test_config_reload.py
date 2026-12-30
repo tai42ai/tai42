@@ -112,11 +112,11 @@ def test_a_reload_resolves_no_credential_and_leaves_a_protected_entry_unbound(mo
     async def run():
         async with app.app_context(harness.manifest()):
             await harness.reload(door)
-            for title in (path.entry.title, other.title):
+            for title in (harness.title, other):
                 assert not bound(title)
                 assert app._failed_mcps[title]["category"] == "auth"
-            assert app._failed_mcps[path.entry.title]["message"] == (
-                f"{path.entry.title} needs a connection of connector acme: its tools are listed inside a connect, "
+            assert app._failed_mcps[harness.title]["message"] == (
+                f"{harness.title} needs a connection of connector acme: its tools are listed inside a connect, "
                 "a reconnect or a sub-services act of it"
             )
 
@@ -128,7 +128,6 @@ def test_a_reload_resolves_no_credential_and_leaves_a_protected_entry_unbound(mo
 @pytest.mark.parametrize("door", DOORS)
 def test_an_entry_that_fails_the_server_check_is_not_resolved(monkeypatch, path, door, caplog):
     harness = AppHarness(monkeypatch, path)
-    harness.entries = []
     forged = harness.forged()
     path.connect(expires_in=-5)
     path.mcp.reset(mcp_fakes.bearer_only("at-old", "at-new"))
@@ -169,7 +168,7 @@ def test_a_server_that_lists_without_a_credential_causes_no_refresh_and_no_write
             writes_before = path.store.writes
             await harness.reload(door)
             await harness.reload(door)
-            assert bound(path.entry.title)
+            assert bound(harness.title)
             assert path.store.writes == writes_before
 
     asyncio.run(run())

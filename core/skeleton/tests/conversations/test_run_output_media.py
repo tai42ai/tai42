@@ -27,7 +27,7 @@ from tai42_skeleton.conversations.settings import conversations_settings
 from tai42_skeleton.conversations.turn.message_media import ROUTE_RECORD_MEDIA_KIND
 from tai42_skeleton.runs.chokepoint import delivery_fire
 from tai42_skeleton.sessions.address_reply import SessionReply
-from tai42_skeleton.settings.media_ingest import media_ingest_settings
+from tai42_skeleton.settings.media_ingest import media_retention_settings
 
 from .._deployment_settings import set_public_base_url
 from .._fakes.caller_identity import caller_identity, executing_as
@@ -37,6 +37,7 @@ from .fetched_media import (
     PICTURE,
     FetchingChannel,
     Uploads,
+    configured_media_store,
     media_id,
     picture_pages,
     served,
@@ -60,8 +61,9 @@ class _Line:
 
 
 @pytest.fixture
-async def line(conversations_env: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Line]:
+async def line(conversations_env: Any, monkeypatch: pytest.MonkeyPatch, fake_client_ctx: Any) -> AsyncIterator[_Line]:
     set_public_base_url(monkeypatch, _BASE)
+    configured_media_store(monkeypatch, fake_client_ctx)
     for name in ("tool-line", "line"):
         conversations_env.seed_route(name)
 
@@ -176,8 +178,8 @@ async def test_an_upload_of_the_run_s_principal_is_served_to_the_channel_that_fe
 
     assert record.delivery_status is DeliveryStatus.DELIVERED
     assert line.channel.fetched == [PICTURE, PICTURE, PICTURE, PICTURE]
-    pending_ends = time.time() + media_ingest_settings().pending_ttl_seconds
-    assert conversations_settings().answer_retention_ttl_seconds > media_ingest_settings().pending_ttl_seconds
+    pending_ends = time.time() + media_retention_settings().pending_ttl_seconds
+    assert conversations_settings().answer_retention_ttl_seconds > media_retention_settings().pending_ttl_seconds
     for named in (picture, second, banner, drawn):
         assert await line.uploads.owner(named) == (False, ROUTE_RECORD_MEDIA_KIND, record.message_id)
         assert (await line.uploads.store.score(named) or 0) > pending_ends

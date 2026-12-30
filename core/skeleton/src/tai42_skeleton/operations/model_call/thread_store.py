@@ -2,12 +2,13 @@
 
 A thread lives in the store of ``checkpoint_provider``, else the deployment's, under its stored name. A call marks it
 active as it starts and never finished, since its caller may continue it; a thread minted for one run is marked
-finished when the run ends.
+finished when the run ends. How long it is kept is the call's own declaration, else the installation's.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -22,7 +23,8 @@ from tai42_kit.llm.checkpoint import (
     mark_threads_finished,
 )
 from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry, configured_store
-from tai42_kit.llm.settings import llm_provider_settings
+from tai42_kit.llm.checkpoint.retention import ThreadRetention, ThreadRetentionError, resolve_retention
+from tai42_kit.llm.settings import ThreadRetentionOwn, llm_provider_settings
 
 from tai42_skeleton.conversations.target_validators import active_target_candidate_body
 from tai42_skeleton.operations.errors import BadRequestError
@@ -33,28 +35,64 @@ from tai42_skeleton.presets.baked import baked_closest_to_base
 logger = logging.getLogger(__name__)
 
 
-async def thread_saver(provider: str) -> BaseCheckpointSaver[Any]:
-    """The saver of the store ``provider`` names, opened once per process by the kit's registry."""
+def drive_retention(own: ThreadRetentionOwn | None) -> ThreadRetention | None:
+    """How long a drive's thread is kept, by the call's ``own`` declaration; ``None`` where it declares nothing.
+
+    Raises:
+        ThreadRetentionError: The installation does not admit the declaration.
+    """
+    if own is None or (own.waiting_minutes is None and own.finished_minutes is None):
+        return None
+    return resolve_retention(waiting_minutes=own.waiting_minutes, finished_minutes=own.finished_minutes)
+
+
+def end_retention(entry: Mapping[str, Any]) -> ThreadRetention | None:
+    """How long the thread of the pause ``entry`` is kept once its run is ended with no drive of its thread.
+
+    A declaration the installation no longer admits is logged as an error and gives ``None``: the end is written under
+    the installation's values. The thread is then kept no longer than those, and what it held before stays as written.
+    """
+    own = entry["call"]["thread_retention"]
+    try:
+        return drive_retention(None if own is None else ThreadRetentionOwn.model_validate(own))
+    except ThreadRetentionError as exc:
+        logger.error(
+            "model call: the end of thread %s on %s is written under the installation's retention: %s",
+            entry["stored_name"],
+            entry["provider"],
+            exc,
+            exc_info=True,
+        )
+        return None
+
+
+async def thread_saver(provider: str, retention: ThreadRetention | None = None) -> BaseCheckpointSaver[Any]:
+    """The saver of the store ``provider`` names, opened once per process by the kit's registry.
+
+    What it writes is kept by ``retention``, the installation's for ``None``.
+    """
     named, conn_string = configured_store(provider, None)
-    return await checkpoint_registry().get_checkpointer(provider=named, conn_string=conn_string)
+    return await checkpoint_registry().get_checkpointer(provider=named, conn_string=conn_string, retention=retention)
 
 
-def retention_bound(provider: str) -> datetime | None:
+def retention_bound(provider: str, retention: ThreadRetention | None = None) -> datetime | None:
     """The latest question deadline a pause kept from now on the store ``provider`` names can serve."""
-    return latest_park_deadline(provider)
+    return latest_park_deadline(provider, retention)
 
 
 @dataclass(frozen=True)
 class CallThread:
     """The thread a call runs on: its store, its stored name, the name its caller gave and the point it runs from.
 
-    ``given`` is ``None`` for a thread minted for the run.
+    ``given`` is ``None`` for a thread minted for the run. ``retention`` is how long the call declares the thread kept,
+    ``None`` for the installation's.
     """
 
     provider: str
     stored_name: str
     given: str | None
     checkpoint: str | None = None
+    retention: ThreadRetention | None = None
 
     @property
     def minted(self) -> bool:
@@ -77,7 +115,7 @@ class CallThread:
 
     def retention_bound(self) -> datetime | None:
         """The latest question deadline a pause taken now on the thread can serve."""
-        return retention_bound(self.provider)
+        return retention_bound(self.provider, self.retention)
 
 
 async def refuse_foreign_checkpoint(thread: CallThread) -> None:
@@ -92,8 +130,8 @@ async def refuse_foreign_checkpoint(thread: CallThread) -> None:
 
 
 async def mark_thread_active(thread: CallThread) -> None:
-    """Take the thread out of the finished ledger as the call starts on it."""
-    await mark_threads_active([thread.stored_name], provider=thread.provider)
+    """Take the thread out of the finished ledger as the call starts on it, recording how long it is kept waiting."""
+    await mark_threads_active([thread.stored_name], retention=thread.retention, provider=thread.provider)
 
 
 async def keep_thread_until(provider: str, stored_name: str, until: datetime) -> None:
@@ -101,14 +139,14 @@ async def keep_thread_until(provider: str, stored_name: str, until: datetime) ->
     await keep_checkpoint_thread(stored_name, until=until, provider=provider)
 
 
-async def mark_minted_thread_finished(provider: str, stored_name: str) -> None:
-    """Mark a thread minted for one run finished, its run having ended: the retention sweep may take it.
+async def mark_minted_thread_finished(provider: str, stored_name: str, retention: ThreadRetention | None) -> None:
+    """Mark a thread minted for one run finished, its run having ended: the sweep may take it, by ``retention``.
 
     A failed mark is logged and the run's end stands: no caller can name the thread again, and unmarked it is kept as
     any thread is, its waiting retention after its last write in place of the shorter finished one.
     """
     try:
-        await mark_threads_finished([stored_name], provider=provider)
+        await mark_threads_finished([stored_name], retention=retention, provider=provider)
     except Exception:
         logger.error(
             "model call: thread %s on %s, its run ended, could not be marked finished; it is kept its waiting "
@@ -144,6 +182,8 @@ async def delete_call_thread(thread: CallThread) -> None:
 __all__ = [
     "CallThread",
     "delete_call_thread",
+    "drive_retention",
+    "end_retention",
     "keep_thread_until",
     "mark_minted_thread_finished",
     "mark_thread_active",

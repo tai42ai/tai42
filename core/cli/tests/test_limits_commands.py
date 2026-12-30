@@ -7,7 +7,7 @@ import json
 import httpx
 import pytest
 
-from .remote_harness import data_response, run_cli, visible
+from .remote_harness import data_response, error_response, run_cli, visible
 
 _PERSON = {
     "person": "usr-1",
@@ -16,19 +16,17 @@ _PERSON = {
         "max_open_sessions": 5,
         "max_agents": 20,
         "max_lifetime_seconds": 604800,
-        "idle_shutdown_seconds": 1800,
         "network_reach": "open",
         "environment_reach": "custom",
-        "disk_class": None,
+        "share_with_everyone": True,
     },
     "effective": {
         "max_open_sessions": 3,
         "max_agents": 20,
         "max_lifetime_seconds": 604800,
-        "idle_shutdown_seconds": 1800,
         "network_reach": "open",
         "environment_reach": "custom",
-        "disk_class": None,
+        "share_with_everyone": True,
     },
 }
 
@@ -37,10 +35,9 @@ _MINE = {
     "max_open_sessions": {"limit": 5, "used": 3},
     "max_agents": {"limit": 20, "used": 0},
     "max_lifetime_seconds": 604800,
-    "idle_shutdown_seconds": 1800,
     "network_reach": "tools-only",
     "environment_reach": "base",
-    "disk_class": "fast",
+    "share_with_everyone": True,
 }
 
 
@@ -58,10 +55,9 @@ def test_limits_me_prints_each_counted_limit_as_used_of_limit(monkeypatch: pytes
         ["max_open_sessions", "3 of 5"],
         ["max_agents", "0 of 20"],
         ["max_lifetime_seconds", "604800"],
-        ["idle_shutdown_seconds", "1800"],
         ["network_reach", "tools-only"],
         ["environment_reach", "base"],
-        ["disk_class", "fast"],
+        ["share_with_everyone", "true"],
     ]
 
 
@@ -112,11 +108,11 @@ def test_limits_set_network_reach_default_clears_it(monkeypatch: pytest.MonkeyPa
         (["--environment-reach", "base"], {"environment_reach": "base"}),
         (["--environment-reach", "custom"], {"environment_reach": "custom"}),
         (["--environment-reach", "default"], {"environment_reach": None}),
-        (["--disk-class", "fast-ssd"], {"disk_class": "fast-ssd"}),
-        (["--disk-class", "default"], {"disk_class": None}),
+        (["--share-with-everyone", "on"], {"share_with_everyone": True}),
+        (["--share-with-everyone", "off"], {"share_with_everyone": False}),
     ],
 )
-def test_limits_set_sends_the_environment_reach_and_the_disk_class_or_null_for_default(
+def test_limits_set_sends_each_setting_as_named_and_null_for_default(
     monkeypatch: pytest.MonkeyPatch, argv: list[str], sent: dict
 ) -> None:
     bodies: list[dict] = []
@@ -137,12 +133,10 @@ def test_limits_set_sends_the_environment_reach_and_the_disk_class_or_null_for_d
         ("--max-open-sessions", "max_open_sessions"),
         ("--max-agents", "max_agents"),
         ("--max-lifetime-seconds", "max_lifetime_seconds"),
-        ("--idle-shutdown-seconds", "idle_shutdown_seconds"),
     ],
 )
-@pytest.mark.parametrize(("value", "sent"), [("default", None), ("1", 1), (str(2**63 - 1), 2**63 - 1)])
 def test_limits_set_sends_a_limit_s_number_or_null_for_default(
-    monkeypatch: pytest.MonkeyPatch, option: str, setting: str, value: str, sent: int | None
+    monkeypatch: pytest.MonkeyPatch, option: str, setting: str
 ) -> None:
     bodies: list[dict] = []
 
@@ -150,9 +144,21 @@ def test_limits_set_sends_a_limit_s_number_or_null_for_default(
         bodies.append(json.loads(request.content))
         return data_response(_PERSON)
 
-    result = run_cli(monkeypatch, handler, ["limits", "set", "usr-1", option, value])
-    assert result.exit_code == 0, result.output
-    assert bodies == [{setting: sent}]
+    for value in ("default", "1", str(2**63)):
+        result = run_cli(monkeypatch, handler, ["limits", "set", "usr-1", option, value])
+        assert result.exit_code == 0, result.output
+    assert bodies == [{setting: None}, {setting: 1}, {setting: 2**63}]
+
+
+def test_limits_set_prints_the_maximum_the_server_refuses_a_limit_with(monkeypatch: pytest.MonkeyPatch) -> None:
+    refusal = "max_lifetime_seconds must be at most 3153600000"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return error_response(refusal, 400)
+
+    result = run_cli(monkeypatch, handler, ["limits", "set", "usr-1", "--max-lifetime-seconds", "3153600001"])
+    assert result.exit_code == 1, result.output
+    assert refusal in visible(result.output)
 
 
 def test_limits_set_refuses_a_value_the_settings_do_not_admit(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -161,10 +167,11 @@ def test_limits_set_refuses_a_value_the_settings_do_not_admit(monkeypatch: pytes
 
     for argv in (
         ["--max-agents", "0"],
-        ["--max-lifetime-seconds", str(2**63)],
-        ["--idle-shutdown-seconds", "soon"],
+        ["--max-lifetime-seconds", "-1"],
+        ["--max-open-sessions", "soon"],
         ["--network-reach", "closed"],
         ["--environment-reach", "any"],
+        ["--share-with-everyone", "maybe"],
         [],
     ):
         result = run_cli(monkeypatch, handler, ["limits", "set", "usr-1", *argv])
@@ -179,4 +186,4 @@ def test_limits_set_names_the_option_whose_value_it_refuses(monkeypatch: pytest.
     assert result.exit_code == 2, result.output
     text = visible(result.output)
     assert "--max-open-sessions" in text
-    assert "must be a whole number from 1 to 9223372036854775807, or default" in text
+    assert "must be a whole number from 1, or default" in text

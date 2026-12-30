@@ -5,8 +5,9 @@ leaves, paid by a later shutdown or the next start."""
 
 from __future__ import annotations
 
+import contextlib
 import signal
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from pathlib import Path
 
 import pytest
@@ -30,6 +31,7 @@ from tai42_e2e.manifests.sessions import (
 )
 from tai42_e2e.notifications_feed import messages_naming
 from tai42_e2e.restarts import deployment_settings
+from tai42_e2e.sandbox_profiles import set_default_idle_seconds
 from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.session_files import file_put
 from tai42_e2e.session_log import event, event_names, events
@@ -57,9 +59,8 @@ from ._claude_support import (
 
 pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"), SCRIPTED_LEG]
 
-#: Sessions that sleep after a few idle seconds.
-_SLEEPY = {
-    "TAI_SESSIONS_IDLE_SHUTDOWN_SECONDS": str(SESSIONS_CLOCK_IDLE_SECONDS),
+#: A walk that finds a session idle past its bound within seconds.
+_FAST_WALK = {
     "TAI_SESSIONS_LEASE_SECONDS": str(SESSIONS_SHORT_LEASE_SECONDS),
     "TAI_SESSIONS_REAP_INTERVAL_SECONDS": str(SESSIONS_FAST_WALK_SECONDS),
 }
@@ -92,11 +93,22 @@ def _leave_unwritable_transcript_and_irremovable_credentials(home: Path) -> None
     leave_irremovable_credentials(home)
 
 
+@contextlib.asynccontextmanager
+async def _sleepy(stack: TaiStack, settings: Mapping[str, str]) -> AsyncIterator[TaiStack]:
+    """``stack`` under ``settings`` and the fast walk, a session opened meanwhile asleep after a few idle seconds."""
+    with deployment_settings(stack, {**_FAST_WALK, **settings}):
+        replaced = await set_default_idle_seconds(stack.api(), SESSIONS_CLOCK_IDLE_SECONDS)
+        try:
+            yield stack
+        finally:
+            await set_default_idle_seconds(stack.api(), replaced)
+
+
 @pytest.fixture
-def sleepy_stack(claude_agent_stack: TaiStack) -> Iterator[TaiStack]:
+async def sleepy_stack(claude_agent_stack: TaiStack) -> AsyncIterator[TaiStack]:
     """The set's stack with sessions that sleep after a few idle seconds."""
-    with deployment_settings(claude_agent_stack, _SLEEPY):
-        yield claude_agent_stack
+    async with _sleepy(claude_agent_stack, {}) as stack:
+        yield stack
 
 
 @pytest.fixture
@@ -107,11 +119,11 @@ def deadline_stack(claude_agent_stack: TaiStack) -> Iterator[TaiStack]:
 
 
 @pytest.fixture
-def slow_engine_stack(claude_agent_stack: TaiStack) -> Iterator[TaiStack]:
+async def slow_engine_stack(claude_agent_stack: TaiStack) -> AsyncIterator[TaiStack]:
     """The set's stack with sessions that sleep after a few idle seconds, the kind's commands on a short deadline and
     the kept transcript redacted."""
-    with deployment_settings(claude_agent_stack, {**_SLEEPY, **_SHORT_DEADLINE_AND_REDACTION}):
-        yield claude_agent_stack
+    async with _sleepy(claude_agent_stack, _SHORT_DEADLINE_AND_REDACTION) as stack:
+        yield stack
 
 
 async def _closed_with_failure(api: ApiClient, agent: str, session_id: str) -> str:

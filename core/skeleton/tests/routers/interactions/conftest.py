@@ -9,7 +9,7 @@ import pytest
 from tai42_contract.app import tai42_app
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.interactions import InteractionStore
+from tai42_skeleton.interactions import InteractionStore, callback_claim
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions import served_media as served_media_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
@@ -54,6 +54,9 @@ def wired(monkeypatch, fake_redis, fake_client_ctx):
     monkeypatch.setattr(ops, "interactions_settings", lambda: settings)
     monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(helper_module, "interactions_settings", lambda: settings)
+    # The two callback POST doors reach the store through the claim.
+    monkeypatch.setattr(callback_claim, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(callback_claim, "interactions_settings", lambda: settings)
     # The media door reads both stores through the shared stored-media reader.
     monkeypatch.setattr(served_media_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(served_media_module, "interactions_settings", lambda: settings)

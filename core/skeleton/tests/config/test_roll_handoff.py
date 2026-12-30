@@ -49,6 +49,7 @@ from tai42_skeleton.config.roll_handoff import RollHandOffUnknownError, RollNotH
 from tai42_skeleton.tools.turn_budget import turn_budget
 
 from .._fakes.bus import FakeBus
+from .._fakes.undeclared_tool import declares_no_turn_timeout
 
 pytestmark = pytest.mark.usefixtures("process_app_bound")
 
@@ -291,7 +292,7 @@ async def test_a_change_in_a_live_callers_turn_hands_its_roll_off_only_under_an_
     seen: list[str] = []
 
     with writer_exit_scope():
-        async with turn_budget():
+        async with turn_budget("change", declares_no_turn_timeout):
             outcome = await _decide(bus, _report(sibling_keys=[_KEY]), _never_rolls(seen))
 
     assert outcome.deferred_to == deferred_to
@@ -328,7 +329,7 @@ _BOUND_S = 0.2
 @asynccontextmanager
 async def _under_turn_budget(turn_timeout: Any) -> AsyncIterator[None]:
     turn_timeout(str(_BOUND_S))
-    async with turn_budget():
+    async with turn_budget("change", declares_no_turn_timeout):
         yield
 
 

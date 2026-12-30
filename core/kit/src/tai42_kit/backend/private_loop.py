@@ -4,6 +4,9 @@ A backend whose pool gives every running job an OS thread with no loop running o
 run its coroutine on a loop of its own: :class:`PrivateLoop`. A backend may make one for each job
 and close it as the job ends, or keep one for job after job and close it as the process that ran
 them stops; each run is one job's, and :meth:`PrivateLoop.close` ends the loop the same way for both.
+A loop kept so outlives client epochs, and nothing on it closes what a retired one left there while no
+job runs: its keeper asks between jobs (:attr:`PrivateLoop.holds_retired_epochs`) and has it closed
+(:meth:`PrivateLoop.close_retired_epochs`).
 
 Every run of the loop makes it the thread's current event loop while it runs and leaves the thread
 with none after, as ``asyncio.Runner`` does, and runs it until the future it waits for is done and
@@ -71,10 +74,11 @@ import functools
 import inspect
 import logging
 import weakref
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Iterable
 from typing import Any, cast
 
-from tai42_kit.loop_bound import release_loop_bound_resources
+from tai42_kit.clients.base import close_retired_clients, current_client_epoch
+from tai42_kit.loop_bound import close_retired_registries, release_loop_bound_resources
 from tai42_kit.loop_closing import mark_loop_closing
 
 __all__ = ["PrivateLoop"]
@@ -89,6 +93,8 @@ class PrivateLoop:
         """Make the loop, with a record of the tasks it makes."""
         self._loop = asyncio.new_event_loop()
         self._loop.set_task_factory(_LoopRecord(self._loop))
+        # The oldest client epoch the loop may still hold resources of.
+        self._oldest_epoch = current_client_epoch()
 
     @property
     def loop(self) -> asyncio.AbstractEventLoop:
@@ -99,6 +105,23 @@ class PrivateLoop:
     def closed(self) -> bool:
         """Whether the loop is closed: by :meth:`close`, by a job whose work on it could not be ended, or directly."""
         return self._loop.is_closed()
+
+    @property
+    def holds_retired_epochs(self) -> bool:
+        """Whether a client epoch retired since the loop was made, or since :meth:`close_retired_epochs` last ran."""
+        return self._oldest_epoch != current_client_epoch()
+
+    def close_retired_epochs(self) -> None:
+        """Close what the kit keeps on the loop for every retired client epoch, between two jobs.
+
+        The retired epochs' registries close first, since a resource of one may be built on a pooled client, then
+        their clients; a client that a task left on the loop still leases closes on its last release. Runs on
+        the loop as a job does (:meth:`run`). Every close is tried even after a failure; the failures are
+        raised together as one ``ExceptionGroup``, and what failed is not tried again.
+        """
+        retired = range(self._oldest_epoch, current_client_epoch())
+        self._oldest_epoch = retired.stop
+        self.run(_close_epochs(retired))
 
     def run(self, coroutine: Coroutine[Any, Any, Any]) -> Any:
         """Run ``coroutine`` to completion on the loop as one job, and return its result.
@@ -307,6 +330,19 @@ class Task(asyncio.Task[Any]):
         """Name the task ``value``; ``None`` leaves its name as it is."""
         if value is not None:
             super().set_name(value)
+
+
+async def _close_epochs(epochs: Iterable[int]) -> None:
+    """Close the registries, then the unleased clients, of each of the retired ``epochs`` on the running loop."""
+    errors: list[Exception] = []
+    for epoch in epochs:
+        for close in (close_retired_registries, close_retired_clients):
+            try:
+                await close(epoch)
+            except Exception as exc:
+                errors.append(exc)
+    if errors:
+        raise ExceptionGroup("closing the retired client epochs of the job loop failed", errors)
 
 
 def _exception_of(task: asyncio.Task[Any]) -> BaseException | None:

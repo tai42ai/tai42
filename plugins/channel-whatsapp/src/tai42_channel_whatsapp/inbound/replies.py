@@ -14,6 +14,7 @@ from tai42_contract.conversations import InboundRejectionReason
 from tai42_kit.conversations.entry_params import put_entry_param
 
 from tai42_channel_whatsapp.channel_door import CHANNEL_DOOR_NAME
+from tai42_channel_whatsapp.connection import SendingNumber
 from tai42_channel_whatsapp.correlation import PendingQuestion, peek_pending
 from tai42_channel_whatsapp.inbound.answers import bridge_inbound, resolve_answer
 from tai42_channel_whatsapp.inbound.forms import handle_form_reply
@@ -97,7 +98,7 @@ def _read_tap(interactive: dict[str, Any], subtype: str) -> tuple[str | None, _W
 
 
 async def _route_words(
-    phone_number_id: str,
+    number: SendingNumber,
     wa_id: str,
     wamid: str,
     words: _Words,
@@ -109,18 +110,18 @@ async def _route_words(
 
     The pending question is read NON-destructively (``peek_pending``); ``answer_for`` maps it to
     the answer these words give, or ``None`` when they are not an answer to it (a stale or
-    malformed tap, a tap against a text ask): the words are then bridged and the ask is left
+    malformed tap, a tap against an ask with no options): the words are then bridged and the ask is left
     untouched. With nothing pending the words are bridged. The bridged turn carries the
     message-level ``context`` params merged with the words' own; both paths carry the quoted
     message's ``wamid``. One-pending is enforced on reserve and the ``wamid`` claim guards a
     redelivery, so the peek-then-resolve needs no destructive claim of the ask.
     """
     params = merged_params(context.params, words.params)
-    pending = await peek_pending(phone_number_id, wa_id)
+    pending = await peek_pending(number.phone_number_id, wa_id)
     answer = answer_for(pending) if pending is not None else None
     if pending is None or answer is None:
         await bridge_inbound(
-            phone_number_id,
+            number.phone_number_id,
             wa_id,
             words.text,
             wamid,
@@ -129,7 +130,7 @@ async def _route_words(
         )
         return
     await resolve_answer(
-        phone_number_id,
+        number,
         wa_id,
         wamid,
         answer,
@@ -139,23 +140,29 @@ async def _route_words(
     )
 
 
-async def _refuse_unreadable(phone_number_id: str, wa_id: str, wamid: str, kind: str) -> None:
-    await notify_rejected(phone_number_id, wa_id, wamid, kind=kind, reason=InboundRejectionReason.UNREADABLE)
+async def _refuse_unreadable(number: SendingNumber, wa_id: str, wamid: str, kind: str) -> None:
+    await notify_rejected(number.phone_number_id, wa_id, wamid, kind=kind, reason=InboundRejectionReason.UNREADABLE)
+
+
+async def _handle_typed(
+    words: _Words | None, kind: str, number: SendingNumber, wa_id: str, wamid: str, context: MessageContext
+) -> None:
+    """Answer a pending question with the words, minus outer whitespace; ``None`` gets the unreadable notice."""
+    if words is None:
+        await _refuse_unreadable(number, wa_id, wamid, kind)
+        return
+    await _route_words(number, wa_id, wamid, words, context, answer_for=lambda _pending: words.text.strip())
 
 
 async def handle_text(
-    message: dict[str, Any], phone_number_id: str, wa_id: str, wamid: str, context: MessageContext
+    message: dict[str, Any], number: SendingNumber, wa_id: str, wamid: str, context: MessageContext
 ) -> None:
     """A typed reply: it answers a pending question with its body minus outer whitespace, else is bridged.
 
     A text with no or a blank body gets the one unreadable notice (kind ``text``), deduped per
     ``wamid``, with or without a question pending (the question stays open).
     """
-    words = _read_text(message)
-    if words is None:
-        await _refuse_unreadable(phone_number_id, wa_id, wamid, "text")
-        return
-    await _route_words(phone_number_id, wa_id, wamid, words, context, answer_for=lambda _pending: words.text.strip())
+    await _handle_typed(_read_text(message), "text", number, wa_id, wamid, context)
 
 
 def _map_tap_to_answer(reply_id: str | None, pending: PendingQuestion) -> str | None:
@@ -164,7 +171,7 @@ def _map_tap_to_answer(reply_id: str | None, pending: PendingQuestion) -> str | 
     A tap answers only when its id's interaction part EQUALS the pending ask's and
     its index is in range for that ask's options. A malformed id, an out-of-range
     index, a mismatched interaction part (a stale button from an earlier ask), or a
-    pending question with no options (a text ask) all yield ``None`` — the pending
+    pending question with no options all yield ``None`` — the pending
     question stays open and the caller bridges the tap's title instead.
     """
     if reply_id is None or pending.options is None:
@@ -185,7 +192,7 @@ def _map_tap_to_answer(reply_id: str | None, pending: PendingQuestion) -> str | 
 
 
 async def handle_interactive(
-    message: dict[str, Any], phone_number_id: str, wa_id: str, wamid: str, context: MessageContext
+    message: dict[str, Any], number: SendingNumber, wa_id: str, wamid: str, context: MessageContext
 ) -> None:
     """A button tap or list pick: map it to a pending ask's option, else bridge the tap's title.
 
@@ -207,7 +214,7 @@ async def handle_interactive(
     if subtype == "nfm_reply":
         await handle_form_reply(
             interactive,
-            phone_number_id,
+            number,
             wa_id,
             wamid,
             context.params,
@@ -216,7 +223,7 @@ async def handle_interactive(
         return
     if subtype not in _TAP_REPLY_TYPES:
         await notify_rejected(
-            phone_number_id,
+            number.phone_number_id,
             wa_id,
             wamid,
             kind=subtype or "interactive",
@@ -225,11 +232,11 @@ async def handle_interactive(
         return
     tap = _read_tap(interactive, subtype)
     if tap is None:
-        await _refuse_unreadable(phone_number_id, wa_id, wamid, subtype)
+        await _refuse_unreadable(number, wa_id, wamid, subtype)
         return
     reply_id, words = tap
     await _route_words(
-        phone_number_id,
+        number,
         wa_id,
         wamid,
         words,
@@ -239,7 +246,7 @@ async def handle_interactive(
 
 
 async def handle_button(
-    message: dict[str, Any], phone_number_id: str, wa_id: str, wamid: str, context: MessageContext
+    message: dict[str, Any], number: SendingNumber, wa_id: str, wamid: str, context: MessageContext
 ) -> None:
     """A template quick-reply tap (a ``button`` message): it answers like a typed reply, else is bridged.
 
@@ -249,8 +256,4 @@ async def handle_button(
     outer whitespace answers the ask. A button with no or a blank text gets the one unreadable
     notice (kind ``button``), deduped per ``wamid``, and leaves a pending question open.
     """
-    words = _read_button(message)
-    if words is None:
-        await _refuse_unreadable(phone_number_id, wa_id, wamid, "button")
-        return
-    await _route_words(phone_number_id, wa_id, wamid, words, context, answer_for=lambda _pending: words.text.strip())
+    await _handle_typed(_read_button(message), "button", number, wa_id, wamid, context)

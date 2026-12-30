@@ -309,3 +309,21 @@ def test_validate_config_unknown_raises():
     reg = _settings_registry()
     with pytest.raises(TaiValidationError, match="not registered"):
         reg.validate_config("ghost")
+
+
+def test_a_declared_tool_refs_extractor_is_kept_and_defaults_to_none():
+    reg = ExtensionRegistry(requested_extensions=frozenset())
+
+    def reads(extended_tool, kwargs):
+        return []
+
+    @reg.extension(kind=ExtensionKind.WRAPPER, tool_refs=reads)
+    def declaring(func, name, desc):
+        return func
+
+    reg.register_extension(_noop, ExtensionKind.WRAPPER, "plain")
+    assert reg.tool_refs("declaring") is reads
+    assert reg.tool_refs({"name": "declaring", "config": {}}) is reads
+    assert reg.tool_refs("plain") is None
+    with pytest.raises(TaiValidationError, match="not registered"):
+        reg.tool_refs("ghost")

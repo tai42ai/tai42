@@ -1,4 +1,4 @@
-"""The refusals of the ownership rule, each with its one text."""
+"""The refusals of the ownership rule."""
 
 from __future__ import annotations
 
@@ -49,6 +49,12 @@ class RecordOutOfReachError(OperationError):
         super().__init__(f"{kind.noun.one} {name} is not yours or does not exist")
 
 
+class HeldNameGoneError(FileNotFoundError):
+    """No record stands under a name a record or a stored text holds; the message says so of the name."""
+
+    __tai_error_kind__: ClassVar[ErrorKind] = ErrorKind.NOT_FOUND
+
+
 class RecordDisabledError(OperationError):
     """The record is disabled: it is used by nobody and read by its owner alone."""
 
@@ -60,10 +66,47 @@ class RecordDisabledError(OperationError):
         super().__init__(f"{kind.noun.one} {name} is disabled")
 
 
+class KeySharesWithEveryoneError(OperationError):
+    """A key would share a record with the whole deployment: a member does that, signed in."""
+
+    status: ClassVar[int] = 403
+    __tai_error_kind__: ClassVar[ErrorKind] = ErrorKind.UNAUTHORIZED
+
+    def __init__(self) -> None:
+        """Carry the one refusal text."""
+        super().__init__("sharing with everyone is done signed in, not with a key")
+
+
+class MemberSharesWithEveryoneError(OperationError):
+    """A member an administrator turned sharing with everyone off for would share with the whole deployment."""
+
+    status: ClassVar[int] = 403
+    __tai_error_kind__: ClassVar[ErrorKind] = ErrorKind.UNAUTHORIZED
+
+    def __init__(self, display_name: str) -> None:
+        """Refuse the member shown as ``display_name``."""
+        super().__init__(f"{display_name} may not share with everyone")
+
+
+class UnknownShareeError(OperationError):
+    """A share names a principal that does not exist."""
+
+    status: ClassVar[int] = 400
+    __tai_error_kind__: ClassVar[ErrorKind] = ErrorKind.BAD_INPUT
+
+    def __init__(self, principal: str) -> None:
+        """Refuse the share naming the id ``principal``."""
+        super().__init__(f"principal {principal} does not exist")
+
+
 __all__ = [
+    "HeldNameGoneError",
+    "KeySharesWithEveryoneError",
+    "MemberSharesWithEveryoneError",
     "OwnerEndedError",
     "OwnerUnboundError",
     "RecordDisabledError",
     "RecordOutOfReachError",
+    "UnknownShareeError",
     "no_owner_message",
 ]

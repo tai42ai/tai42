@@ -18,12 +18,14 @@ from tai42_kit.interactions import park_drivers
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.interactions import InteractionStore
 
+from .._fakes.preset_ownership import deployment_presets
+
 
 @pytest.fixture(autouse=True)
 def interactions_facet() -> Iterator[None]:
-    """Serve the app's own interactions facet, which an ask reads its run's identity by; a test that binds an app of
-    its own replaces it."""
-    with tai42_app.bound(SimpleNamespace(interactions=app.interactions)):
+    """Serve the app's own interactions facet, which an ask reads its run's identity by, and
+    one preset; a test that binds an app of its own replaces it."""
+    with tai42_app.bound(SimpleNamespace(interactions=app.interactions, presets=deployment_presets("p"))):
         yield
 
 

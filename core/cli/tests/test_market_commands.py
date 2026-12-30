@@ -8,6 +8,7 @@ harness (an httpx ``MockTransport``), so no request leaves the process.
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import httpx
 import pytest
@@ -315,6 +316,25 @@ def test_install_dry_run_shows_delivery_and_required_env(monkeypatch) -> None:
     assert "secret" in out
 
 
+@pytest.mark.parametrize("command", ["install", "update"])
+def test_dry_run_names_as_missing_only_the_settings_not_given_with_it(monkeypatch, command: str) -> None:
+    handler, calls = _route_capture({"missing_env": ["IOTA_TOKEN", "KAPPA_KEY"]}, {})
+    args = ["marketplace", command, "acme/iota", "--dry-run", "--env", "IOTA_TOKEN=abc"]
+    assert run_cli(monkeypatch, handler, args).stdout == "missing env (supply with --env): KAPPA_KEY\n"
+    assert json.loads(run_cli(monkeypatch, handler, ["--json", *args]).stdout) == {"missing_env": ["KAPPA_KEY"]}
+    # The value stays with the caller: a preview reads none.
+    assert [call["body"] for call in calls] == [{"ref": "acme/iota"}] * 2
+
+
+@pytest.mark.parametrize("command", ["install", "update"])
+def test_dry_run_given_every_missing_setting_names_none(monkeypatch, command: str) -> None:
+    handler, _ = _route_capture({"delivery": "descriptor", "missing_env": ["IOTA_TOKEN"]}, {})
+    result = run_cli(
+        monkeypatch, handler, ["marketplace", command, "acme/iota", "--dry-run", "--env", "IOTA_TOKEN=abc"]
+    )
+    assert (result.exit_code, result.stdout) == (0, "delivery: descriptor\n")
+
+
 def test_install_dry_run_strips_control_characters_from_every_line(monkeypatch) -> None:
     dirty = "x\x07\x9b"
     route = {"full_path": dirty, "methods": [dirty], "public": True}
@@ -338,7 +358,7 @@ def test_install_dry_run_strips_control_characters_from_every_line(monkeypatch) 
         "item x (base x):",
         "  x x [public]",
         "collision: x x clashes with x x — remap the item base",
-        "public routes answer WITHOUT authentication; pass --accept-public-routes to install:",
+        "public routes answer WITHOUT authentication; pass --accept-public-routes to accept them:",
         "  x x",
     ]
 
@@ -367,7 +387,7 @@ def test_install_dry_run_keeps_a_value_with_a_line_break_on_its_line(monkeypatch
         f"item {shown} (base {shown}):",
         f"  {shown} {shown} [public]",
         f"collision: {shown} {shown} clashes with {shown} {shown} — remap the item base",
-        "public routes answer WITHOUT authentication; pass --accept-public-routes to install:",
+        "public routes answer WITHOUT authentication; pass --accept-public-routes to accept them:",
         f"  {shown} {shown}",
     ]
 
@@ -401,6 +421,24 @@ def test_update_dry_run_previews_only(monkeypatch) -> None:
     assert "delivery: descriptor" in strip_ansi(result.output)
 
 
+def test_update_takes_the_option_its_preview_names_for_public_routes(monkeypatch) -> None:
+    preview = {
+        "requires_public_acceptance": True,
+        "new_public_routes": [{"item": "iota", "full_path": "/api/iota/hook", "methods": ["POST"]}],
+    }
+    handler, calls = _route_capture(preview, {"ref": "acme/iota"})
+    shown = run_cli(monkeypatch, handler, ["marketplace", "update", "acme/iota", "--dry-run"])
+    assert shown.stdout.splitlines() == [
+        "public routes answer WITHOUT authentication; pass --accept-public-routes to accept them:",
+        "  POST /api/iota/hook",
+    ]
+    result = run_cli(monkeypatch, handler, ["marketplace", "update", "acme/iota", "--accept-public-routes"])
+    assert result.exit_code == 0, result.output
+    update = _last(calls, "/update")
+    assert update is not None
+    assert update["body"] == {"ref": "acme/iota", "accept_public_routes": True}
+
+
 def test_update_uncovered_required_env_exits_nonzero(monkeypatch) -> None:
     handler, calls = _route_capture({"missing_env": ["KAPPA_KEY"]}, {"ref": "acme/iota"})
     result = run_cli(monkeypatch, handler, ["marketplace", "update", "acme/iota"])
@@ -409,26 +447,138 @@ def test_update_uncovered_required_env_exits_nonzero(monkeypatch) -> None:
     assert _last(calls, "/update") is None
 
 
-def test_uninstall_posts_ref(monkeypatch) -> None:
-    handler, captured = _capture()
-    captured["_payload"] = {"ref": "tai42/toolbox", "uninstalled": True}
-    result = run_cli(monkeypatch, handler, ["marketplace", "uninstall", "tai42/toolbox"])
+def _shipped(connector_id: str, *, plugin: str = "toolbox", others: int | None = 0) -> dict:
+    return {
+        "id": connector_id,
+        "noun": {"one": "account", "many": "accounts"},
+        "source": {"kind": "marketplace", "item": connector_id, "plugin": plugin},
+        "others_connected": others,
+    }
+
+
+_CUSTOM = {
+    "id": "notes_0a1b2c3d",
+    "noun": {"one": "account", "many": "accounts"},
+    "source": {"kind": "custom"},
+    "others_connected": None,
+}
+
+
+def _connected(connector_id: str, *, own: bool = True, state: str = "connected") -> dict:
+    return {"connector_id": connector_id, "values": {} if own else None, "state": state}
+
+
+def _ended(connector_id: str, count: int) -> dict:
+    return {
+        "connector_id": connector_id,
+        "display_name": connector_id.title(),
+        "noun": {"one": "account", "many": "accounts"},
+        "revoked_connections": count,
+    }
+
+
+def _uninstall_server(connectors: list[dict], connections: list[dict], ended: list[dict]):
+    """A server holding ``connectors`` and ``connections``; returns ``(handler, posts, receipt)``."""
+    posts: list[tuple[str, Any]] = []
+    receipt = {"ref": "acme/toolbox", "uninstalled": True, "notes": [], "connectors_ended": ended}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            answers = {"/api/connectors": {"connectors": connectors}, "/api/connections": {"items": connections}}
+            return data_response(answers[request.url.path])
+        posts.append((request.url.path, json.loads(request.content)))
+        return data_response(receipt)
+
+    return handler, posts, receipt
+
+
+_UNINSTALL = ["marketplace", "uninstall", "acme/toolbox"]
+_UNINSTALL_POST = ("/api/marketplace/uninstall", {"ref": "acme/toolbox"})
+
+
+@pytest.mark.parametrize(
+    ("options", "answer", "sent"), [([], "y\n", True), ([], "n\n", False), (["--yes"], None, True)]
+)
+def test_uninstall_says_what_it_revokes_and_asks(monkeypatch, options: list[str], answer: str | None, sent) -> None:
+    handler, posts, _ = _uninstall_server(
+        [_shipped("mail", others=2), _shipped("files"), _shipped("board"), _shipped("other", plugin="kit"), _CUSTOM],
+        [
+            _connected("mail"),
+            _connected("mail", own=False),
+            _connected("files"),
+            _connected("board", state="revoked"),
+            _connected("other"),
+        ],
+        [_ended("mail", 3), _ended("files", 1), _ended("board", 0)],
+    )
+    result = run_cli(monkeypatch, handler, [*_UNINSTALL, *options], stdin=answer)
+    assert result.exit_code == (0 if sent else 1), result.output
+    assert result.stderr.startswith("This revokes 3 accounts (2 of other people)\nThis revokes 1 account\n")
+    assert ("Uninstall acme/toolbox?" in result.stderr) == (not options)
+    assert posts == ([_UNINSTALL_POST] if sent else [])
+    revoked = ["Revoked 3 accounts of mail.", "Revoked 1 account of files.", "Revoked 0 accounts of board."]
+    assert result.stdout.strip().splitlines()[-3:] == (revoked if sent else [])
+    assert "connectors_ended" not in result.stdout
+
+
+@pytest.mark.parametrize("connectors", [[], [_shipped("mail")]])
+def test_uninstall_that_revokes_nothing_does_not_ask(monkeypatch, connectors: list[dict]) -> None:
+    handler, posts, _ = _uninstall_server(connectors, [], [])
+    result = run_cli(monkeypatch, handler, _UNINSTALL)
+    assert (result.exit_code, result.stderr) == (0, "")
+    assert posts == [_UNINSTALL_POST]
+
+
+@pytest.mark.parametrize(
+    ("connections", "answer", "said"),
+    [
+        ([], None, "How many accounts of other people this revokes is not shown to you\n"),
+        (
+            [_connected("mail"), _connected("mail", own=False)],
+            "y\n",
+            "This revokes 1 account of yours; how many of other people is not shown to you\nUninstall acme/toolbox?",
+        ),
+    ],
+    ids=["none-of-the-caller-s", "one-of-the-caller-s"],
+)
+def test_uninstall_by_one_not_shown_the_others_count_says_so_and_prints_the_servers_refusal(
+    monkeypatch, connections: list[dict], answer: str | None, said: str
+) -> None:
+    serving, _, _ = _uninstall_server([_shipped("mail", others=None)], connections, [])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return serving(request) if request.method == "GET" else httpx.Response(403, json={"error": "admins alone"})
+
+    result = run_cli(monkeypatch, handler, _UNINSTALL, stdin=answer)
+    assert result.exit_code != 0
+    assert result.stderr.startswith(said)
+    assert "admins alone" in result.stderr
+
+
+def test_uninstall_json_prints_the_answer_as_it_is(monkeypatch) -> None:
+    handler, _, receipt = _uninstall_server([_shipped("mail")], [_connected("mail")], [_ended("mail", 1)])
+    result = run_cli(monkeypatch, handler, [*_UNINSTALL, "--yes"], json_output=True)
     assert result.exit_code == 0, result.output
-    assert captured["path"] == "/api/marketplace/uninstall"
-    assert captured["body"] == {"ref": "tai42/toolbox"}
+    assert json.loads(result.stdout) == receipt
 
 
 def _no_http(request: httpx.Request) -> httpx.Response:
     raise AssertionError(f"--offline made an HTTP request: {request.method} {request.url}")
 
 
-_OFFLINE_RECEIPT = {"ref": "tai42/toolbox", "uninstalled": True, "manifest_written": True, "notes": ["next start"]}
+_OFFLINE_RECEIPT = {
+    "ref": "tai42/toolbox",
+    "uninstalled": True,
+    "manifest_written": True,
+    "notes": ["next start"],
+    "connectors_ended": [_ended("mail", 2)],
+}
 
 
 def test_register_offline_uninstall_installs_the_handler(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(marketplace_cmd, "_offline_uninstall", None)
 
-    def handler(ref: str) -> dict:
+    def handler(ref: str, *, confirm: Any) -> dict:
         return {}
 
     marketplace_cmd.register_offline_uninstall(handler)
@@ -445,7 +595,7 @@ def test_uninstall_offline_unregistered_reports_the_missing_server_package(monke
 def test_uninstall_offline_runs_the_registered_handler_with_no_request(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[str] = []
 
-    def handler(ref: str) -> dict:
+    def handler(ref: str, *, confirm: Any) -> dict:
         seen.append(ref)
         return _OFFLINE_RECEIPT
 
@@ -456,6 +606,36 @@ def test_uninstall_offline_runs_the_registered_handler_with_no_request(monkeypat
     assert result.exit_code == 0, result.output
     assert seen == ["tai42/toolbox"]
     assert json.loads(result.output) == _OFFLINE_RECEIPT
+
+
+@pytest.mark.parametrize(
+    ("options", "answer", "removed"), [([], "y\n", True), ([], "n\n", False), (["--yes"], None, True)]
+)
+def test_uninstall_offline_says_what_it_revokes_and_asks(
+    monkeypatch: pytest.MonkeyPatch, options: list[str], answer: str | None, removed: bool
+) -> None:
+    done: list[str] = []
+    noun = {"one": "account", "many": "accounts"}
+
+    def handler(ref: str, *, confirm: Any) -> dict:
+        confirm(
+            [
+                {"connector_id": "mail", "noun": noun, "connections": 2},
+                {"connector_id": "files", "noun": noun, "connections": 0},
+            ]
+        )
+        done.append(ref)
+        return _OFFLINE_RECEIPT
+
+    monkeypatch.setattr(marketplace_cmd, "_offline_uninstall", handler)
+    args = ["marketplace", "uninstall", "tai42/toolbox", "--offline", *options]
+    result = run_cli(monkeypatch, _no_http, args, stdin=answer)
+    assert result.exit_code == (0 if removed else 1), result.output
+    assert result.stderr.startswith("This revokes 2 accounts\n")
+    assert result.stderr.count("This revokes") == 1
+    assert ("Uninstall tai42/toolbox?" in result.stderr) == (not options)
+    assert done == (["tai42/toolbox"] if removed else [])
+    assert ("Revoked 2 accounts of mail." in result.stdout) == removed
 
 
 def test_update_posts_ref_without_version_when_omitted(monkeypatch) -> None:

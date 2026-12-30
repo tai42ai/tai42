@@ -5,13 +5,16 @@ The scheduler ticks on a clock the test moves, and each case asserts what is sen
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from datetime import timedelta
 from typing import Any
 
 import pytest
-from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRowError
+from tai42_contract.backend import CrontabCadence, IntervalCadence, OwnedSchedule, ScheduleRowError
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.utils.schedule_subject import SCHEDULE_RUNS_AS_ARG
 
 from tai42_backend_celery.core.schedule_store import CeleryScheduleStore
 from tai42_backend_celery.core.tasks import tool_execution
@@ -54,11 +57,96 @@ async def test_run_now_sends_a_schedule_that_has_just_run(store: CeleryScheduleS
     assert beat.sent == [("job", 30.0), ("job", 31.0), ("job", 60.0)]
 
 
+class _SentTask:
+    """A sent task's result object, noting the thread it is made on and the one it is freed on."""
+
+    id = "task-1"
+
+    def __init__(self, made_on: list[int], freed_on: list[int]) -> None:
+        self._freed_on = freed_on
+        made_on.append(threading.get_ident())
+
+    def __del__(self) -> None:
+        self._freed_on.append(threading.get_ident())
+
+
+@pytest.mark.usefixtures("beat")
+async def test_run_now_frees_the_sent_task_s_result_object_on_the_thread_that_made_it(
+    store: CeleryScheduleStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made_on: list[int] = []
+    freed_on: list[int] = []
+    monkeypatch.setattr(tool_execution, "apply_async", lambda **_: _SentTask(made_on, freed_on))
+    await store.write(record("job", HOURLY))
+
+    assert await store.run_now("job") is True
+    # The future that carried the thread's answer is freed at the loop's next turn.
+    await asyncio.sleep(0)
+
+    assert freed_on == made_on
+    assert made_on != [threading.get_ident()]
+
+
 async def test_run_now_of_a_name_not_stored_sends_nothing(stub_app: Any, beat: Beat) -> None:
     out = await stub_app.tools.registered["backend_run_schedule_now"]("ghost")
     assert out == {"status": "not_found", "name": "ghost"}
     beat.run_until(5)
     assert beat.sent == []
+
+
+# --- what a sent job shows of its arguments ------------------------------------
+
+
+async def test_a_schedule_s_jobs_carry_its_secret_argument_and_show_the_placeholder_for_it(
+    store: CeleryScheduleStore, beat: Beat, secret_tool: str
+) -> None:
+    schedule = record("job", HOURLY)
+    await store.write(
+        schedule.model_copy(update={"target_name": secret_tool, "kwargs": {"n": "job", "value": "s3cr3t"}})
+    )
+    beat.run_until(HOUR)
+    assert await store.run_now("job") is True
+    keyed = OwnedSchedule(owner="deployment", runs_as="key-1", runs_as_fingerprint="fp-1")
+    assert await store.set_ownership("job", keyed) is True
+    beat.run_until(2 * HOUR)
+
+    assert [kwargs["value"] for _, kwargs in beat.jobs] == ["s3cr3t"] * 3
+    assert beat.shown == [str({**kwargs, "value": "[secret]"}) for _, kwargs in beat.jobs]
+    assert [kwargs.get(SCHEDULE_RUNS_AS_ARG) for _, kwargs in beat.jobs] == [None, None, "key-1"]
+
+
+async def test_a_schedule_written_before_its_tool_is_held_fires_with_its_arguments_and_shows_none(
+    stub_app: Any, store: CeleryScheduleStore, beat: Beat, secret_tool: str
+) -> None:
+    held = stub_app.tools.held.pop(secret_tool)
+    schedule = record("job", HOURLY)
+    await store.write(
+        schedule.model_copy(update={"target_name": secret_tool, "kwargs": {"n": "job", "value": "s3cr3t"}})
+    )
+    stub_app.tools.held[secret_tool] = held
+    beat.run_until(HOUR)
+
+    [(_, kwargs)] = beat.jobs
+    assert (kwargs["n"], kwargs["value"]) == ("job", "s3cr3t")
+    assert beat.shown == [str({**kwargs, "n": "[secret]", "value": "[secret]"})]
+
+
+async def test_a_schedule_whose_ownership_is_set_while_its_tool_is_gone_shows_no_argument(
+    stub_app: Any, store: CeleryScheduleStore, beat: Beat, secret_tool: str
+) -> None:
+    schedule = record("job", HOURLY)
+    await store.write(
+        schedule.model_copy(update={"target_name": secret_tool, "kwargs": {"n": "job", "value": "s3cr3t"}})
+    )
+    held = stub_app.tools.held.pop(secret_tool)
+    shared = OwnedSchedule(owner="deployment", visibility="shared", shared_with=["bob"])
+    assert await store.set_ownership("job", shared) is True
+    stub_app.tools.held[secret_tool] = held
+    beat.run_until(HOUR)
+
+    [(_, kwargs)] = beat.jobs
+    assert (kwargs["n"], kwargs["value"]) == ("job", "s3cr3t")
+    assert beat.shown == [str({**kwargs, "n": "[secret]", "value": "[secret]"})]
 
 
 # --- a set next run ----------------------------------------------------------

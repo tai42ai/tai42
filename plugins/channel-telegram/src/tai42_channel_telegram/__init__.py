@@ -1,11 +1,10 @@
 """Telegram channel plugin.
 
-A :class:`~tai42_contract.channels.Channel` that delivers ``ask`` questions
-to a configured Telegram chat (ForceReply for typed text/select, a URL button to
-the callback door for confirm/external) and bridges typed replies back through
-its own webhook route. Importing this package does NOT register anything (library
-use); the runtime imports :mod:`tai42_channel_telegram.register` to register the
-``"telegram"`` channel, its inbound route, and the setWebhook startup hook.
+A :class:`~tai42_contract.channels.Channel` whose accounts are Telegram bots, each a
+connection of the plugin's connector: it delivers questions and notifications to a chat
+and hands what a person sends the bot to the platform. Importing this package does NOT
+register anything (library use); the runtime imports
+:mod:`tai42_channel_telegram.register`.
 """
 
 from tai42_channel_telegram.channel import TelegramChannel

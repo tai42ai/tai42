@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from typing import ClassVar
 
 from tai42_contract.errors import ErrorKind, OperationError
+from tai42_contract.template import TemplateNotFoundError
 from tai42_contract.tools import ReferenceHolder
 
 # The machine-readable code every content load answers when the skeleton's ``files``
@@ -36,6 +37,15 @@ class NoStorageProviderError(OperationError):
     def __init__(self) -> None:
         """Build the error with :data:`NO_PROVIDER_MESSAGE`."""
         super().__init__(NO_PROVIDER_MESSAGE)
+
+
+class IncludeNotFoundError(TemplateNotFoundError):
+    """A text includes a stored id that is not stored, or that whoever the include is asked as may not use."""
+
+    def __init__(self, message: str, include_id: str) -> None:
+        """Say ``message`` of the include ``include_id``."""
+        super().__init__(message)
+        self.include_id = include_id
 
 
 class HoldersRefusalError(Exception):

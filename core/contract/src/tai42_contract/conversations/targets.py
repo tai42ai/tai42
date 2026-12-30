@@ -36,6 +36,16 @@ class PairCodeInvalidError(Exception):
     __tai_error_kind__ = ErrorKind.BAD_INPUT
 
 
+class PairCodeOwnConversationError(Exception):
+    """A live pair code was sent back in the conversation it was minted for.
+
+    Nothing is redeemed: the code stays open for the person's other conversation.
+    """
+
+    # The code was sent from the one conversation it cannot link.
+    __tai_error_kind__ = ErrorKind.BAD_INPUT
+
+
 class NotLinkedError(Exception):
     """An unlink was asked of an address that is not part of a multi-address person.
 

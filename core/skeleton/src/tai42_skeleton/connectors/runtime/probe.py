@@ -7,7 +7,7 @@ It opens the same MCP transport the runtime uses for the sub-service and runs th
 MCP handshake plus a ``tools/list`` round-trip as an MCP start
 (:func:`~tai42_skeleton.tools.mcp_start.start_listing`), waiting a short time for the
 answer. A start still in progress when the wait ends reads as not live, but it is never
-torn down for that: it goes on up to the start budget (``mcp_probe_timeout``), closes its
+torn down for that: it goes on up to the server's start budget, closes its
 client itself, and its late outcome is logged at INFO. With no serving loop bound (a forked
 job child), the start runs on the probe's own loop and the probe waits it out instead. A
 probe of the same config while such a start is in flight joins it instead of starting the
@@ -19,9 +19,10 @@ A stdio OAuth token travels per call in ``_meta``, which ``initialize`` and
 ``tools/list`` do not carry, so a stdio child answers the probe without it.
 Liveness is "the server initialised and answered".
 
-The client is the app-pooled ``FastMCPClient`` taken ``fresh=True`` — a one-shot
-client built outside the shared pool and closed on exit, so a probe (which may
-spawn a stdio child) never holds or leaks a shared-pool connection.
+The client is a start's (:class:`~tai42_skeleton.tools.mcp_start.StartClient`), taken
+``fresh=True`` — a one-shot client built outside the shared pool and closed on exit, so
+a probe (which may spawn a stdio child) never holds or leaks a shared-pool connection,
+and its connect is bounded by the start budget alone.
 """
 
 from __future__ import annotations
@@ -32,12 +33,13 @@ from typing import Any
 from tai42_contract.connectors.providers import ConnectorDescriptor
 from tai42_contract.manifest import TaiMCPConfig
 from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.mcp import FastMCPClient
 
+from tai42_skeleton.app import instance
+from tai42_skeleton.connectors.entry_settings import entry_settings
+from tai42_skeleton.connectors.managed_listing import mounted_title
 from tai42_skeleton.connectors.runtime.launch import mcp_config_for, resolve_mcp_server
 from tai42_skeleton.connectors.token_injection import ManagedAuth, prepare_managed_request
-from tai42_skeleton.settings.cache import mcp_probe_timeout
-from tai42_skeleton.tools.mcp_start import StartId, outcome_text, start_listing
+from tai42_skeleton.tools.mcp_start import StartClient, StartId, outcome_text, start_listing
 
 logger = logging.getLogger(__name__)
 
@@ -60,8 +62,21 @@ def _build_probe_config(descriptor: ConnectorDescriptor, sub_service: str, auth:
 
 
 def _probe_client(config: TaiMCPConfig):
-    """A one-shot pooled MCP client for ``config`` (built off-pool, closed on exit)."""
-    return client_ctx(FastMCPClient, config=config.model_dump(mode="json"), fresh=True)
+    """A one-shot MCP client for ``config`` (built off-pool, closed on exit)."""
+    return client_ctx(StartClient, config=config.model_dump(mode="json"), fresh=True)
+
+
+def _start_budget(descriptor: ConnectorDescriptor, sub_service: str) -> float:
+    """The start budget in force for the mounted server of ``sub_service``; the installation's where none is held."""
+    server = instance.app._mounted_servers.get(mounted_title(descriptor, sub_service))
+    return entry_settings(None if server is None else server.config).probe_timeout_seconds
+
+
+def is_probed(descriptor: ConnectorDescriptor, sub_service: str) -> bool:
+    """Whether a read of a connection may probe ``sub_service``: a ``sandbox`` server's answer would start it."""
+    declared = descriptor.sub_services.get(sub_service)
+    server = None if declared is None else declared.mcp_server
+    return server is None or server.type != "sandbox"
 
 
 async def probe(
@@ -109,7 +124,7 @@ async def probe(
             title=config.title,
             key=(_PROBE_KEY, config.model_dump_json()),
             wait=_PROBE_WAIT_SECONDS,
-            lifetime=mcp_probe_timeout(),
+            lifetime=_start_budget(descriptor, sub_service),
             on_late_outcome=late,
         )
     except Exception:

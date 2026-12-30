@@ -1,4 +1,4 @@
-"""A person thread is torn down on every route its writes recorded, not only its addresses' routes.
+"""A person thread is listed and torn down on every route its writes recorded, not only its addresses' routes.
 
 An ``/unlink`` takes a route off the person, and a send can land in the person thread on a route
 no address names; the person's erase, the erase of a person that absorbed it and a thread delete
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pytest
 
+from tai42_skeleton.conversations.person_thread import listed_person, written_threads
 from tai42_skeleton.operations import conversations as ops
 
 from .conftest import _channel_route
@@ -128,3 +129,35 @@ async def test_a_thread_delete_of_a_person_thread_reaches_every_recorded_route(w
     assert result["removed"] == len(ids)
     await _thread_gone(world, thread, LINE.route_name, LINE_B.route_name)
     assert [message_id for message_id in ids if await world.lua_env.store.get_record(message_id)] == []
+
+
+async def test_a_person_writes_in_their_own_thread_from_two_addresses_and_in_the_addresss_from_one(world):
+    first, second = channel_address(LINE, P1), channel_address(LINE_B, P2)
+    assert written_threads(person(P, first, second)) == [person_thread_id(P)]
+    both_routes = first.model_copy(update={"routes": [LINE.route_name, LINE_B.route_name]})
+    assert written_threads(person(P, both_routes)) == [f"bridge:line:{P1}", f"bridge:line-b:{P1}"]
+
+
+async def test_a_listed_thread_names_its_person_on_every_route_after_an_unlink(world):
+    await world.routes(LINE, LINE_B)
+    await _unlinked_on_line_b(world, P, P1, P2, age_days=0)
+    listed = await listed_person(world.persons, P)
+    assert listed is not None
+    assert [address.address for address in listed.person.addresses] == [P1]
+    assert listed.routes == {LINE.route_name, LINE_B.route_name}
+
+
+async def test_an_absorbed_persons_listed_thread_names_the_survivor(world):
+    await world.routes(LINE, LINE_B)
+    await two_address_person(world, P, P1, P2, age_days=2)
+    await two_address_person(world, Q, Q1, Q2, age_days=1)
+    survivor = await world.link(P, Q)
+    absorbed = Q if survivor.person_id == P else P
+    listed = await listed_person(world.persons, absorbed)
+    assert listed is not None
+    assert listed.person == survivor
+    assert listed.routes == {LINE.route_name, LINE_B.route_name}
+
+
+async def test_an_unknown_id_lists_no_person(world):
+    assert await listed_person(world.persons, "nobody") is None

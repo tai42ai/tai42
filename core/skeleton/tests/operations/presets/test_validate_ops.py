@@ -1,9 +1,10 @@
-"""Oracles for the dry-run validate door: create-mode and version-mode verdict
+"""Oracles for the dry-run doors: the create's and the new version's verdict
 branches, the write-validator verdict, and the referees store-less 404."""
 
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 import pytest
 from tai42_contract.ownership import RecordOutOfReachError
@@ -76,8 +77,7 @@ def test_validate_create_write_validator_sees_the_state_binding(versioning_pg) -
                 name="w",
                 base_tool="weather",
                 fixed_kwargs={"units": "v"},
-                state_binding_present=True,
-                state_binding_value=binding.model_dump(mode="json"),
+                state_binding=binding,
             )
             assert seen["state_binding"] is not None
 
@@ -102,9 +102,7 @@ def test_validate_create_reports_an_empty_combo_as_the_body_rule_verdict(version
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             for extensions in ([[]], [["exta"], []]):
-                data = await preset_ops.validate_preset(
-                    name="drafted", base_tool="weather", extensions_present=True, extensions_value=extensions
-                )
+                data = await preset_ops.validate_preset(name="drafted", base_tool="weather", extensions=extensions)
                 assert data["valid"] is False
                 assert data["error"].startswith("invalid preset body: extensions.")
                 assert data["error"].endswith(
@@ -117,9 +115,8 @@ def test_validate_create_reports_an_empty_combo_as_the_body_rule_verdict(version
 def test_validate_create_reports_a_malformed_element_as_the_body_rule_verdict(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            data = await preset_ops.validate_preset(
-                name="drafted", base_tool="weather", extensions_present=True, extensions_value=[[5]]
-            )
+            malformed: Any = [[5]]
+            data = await preset_ops.validate_preset(name="drafted", base_tool="weather", extensions=malformed)
             assert data == {
                 "valid": False,
                 "error": "invalid preset body: extensions.0: Value error, an extension element is a non-empty "
@@ -153,7 +150,7 @@ def test_validate_version_reports_a_blank_description_as_the_body_rule_verdict(v
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("ver", fixed_kwargs={"units": "v"})
-            data = await preset_ops.validate_preset(name="ver", description="  ")
+            data = await preset_ops.validate_version(name="ver", description="  ")
             assert data == {"valid": False, "error": "a preset description must not be empty"}
 
     asyncio.run(run())

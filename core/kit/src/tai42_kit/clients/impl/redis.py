@@ -20,10 +20,10 @@ that retry is a :class:`KitSyncRedis`, whose pub/sub is a :class:`ReentrantPubSu
 Every connection these clients use is a kit connection
 (:mod:`tai42_kit.clients.impl.redis_connections`), whose whole connect (socket open,
 handshake, connect callbacks) is one attempt of that retry, so a connection dropped during
-its handshake is retried and logged like a refused one.
+its handshake is retried and logged like a refused one, and whose socket opens from an empty
+context, never from the caller whose command opened it.
 
-Every async client the kit builds comes from :func:`async_redis_from_url`, whose
-connections connect from an empty context, never from the caller whose command opened them.
+Every async client the kit builds comes from :func:`async_redis_from_url`.
 On the asyncio selector loop (not uvloop), a reply larger than the stream reader's pause
 threshold re-registers the connection's reader in the context of the request reading it,
 which then stays held until the next such reply on that connection or the connection's close.
@@ -185,7 +185,11 @@ def async_redis_from_url(url: str, *, single_connection_client: bool = False, **
 
 
 class _RedisPooledClient[C](PooledClient[C]):
-    """What both pooled Redis clients take for a lost connection."""
+    """What both pooled Redis clients share: one client for every scope, and what a lost connection is."""
+
+    def _per_scope(self, **kwargs) -> bool:
+        # Its connections connect from an empty context.
+        return False
 
     def _disconnection_exceptions(self) -> tuple[type[Exception], ...]:
         return RedisConnectionError, RedisTimeoutError

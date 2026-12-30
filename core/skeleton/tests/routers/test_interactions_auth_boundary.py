@@ -23,7 +23,7 @@ from tests._route_door import TEST_ROUTES_DOOR
 from tai42_skeleton.access_control import verifier as verifier_module
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app.route_registry import CORE_OWNER, RouteAction, RouteRegistry
-from tai42_skeleton.interactions import served_media
+from tai42_skeleton.interactions import callback_claim, served_media
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.routers import interactions as router
@@ -107,8 +107,9 @@ def interactions_seam(monkeypatch) -> _InteractionsSeam:
 
     interactions_ctx = client_ctx_yielding(interactions_fake)
 
-    monkeypatch.setattr(router, "client_ctx", interactions_ctx)
-    monkeypatch.setattr(router, "interactions_settings", lambda: isettings)
+    for module in (router, callback_claim):
+        monkeypatch.setattr(module, "client_ctx", interactions_ctx)
+        monkeypatch.setattr(module, "interactions_settings", lambda: isettings)
     monkeypatch.setattr(served_media, "client_ctx", interactions_ctx)
     monkeypatch.setattr(served_media, "interactions_settings", lambda: isettings)
     return _InteractionsSeam(fake=interactions_fake, settings=isettings)

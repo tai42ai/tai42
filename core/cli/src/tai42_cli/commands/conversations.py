@@ -139,12 +139,21 @@ def create_route(
         str,
         typer.Option("--initial-mode", help="Default control mode when a thread has no override: 'agent' or 'manual'."),
     ] = "agent",
+    connection_id: Annotated[
+        str | None,
+        typer.Option(
+            "--connection",
+            help="A channel door whose channel names a connector (`tai channels list` shows it): the id of the "
+            "connection the route answers from, the route owner's own or a shared one.",
+            metavar="ID",
+        ),
+    ] = None,
     our_identity: Annotated[
         str | None,
         typer.Option(
             "--identity",
-            help="A channel door: the address on that channel clients message; `tai channels list` shows each "
-            "channel's hint.",
+            help="A channel door whose channel names no connector: the address on that channel clients message; "
+            "`tai channels list` shows each channel's hint.",
         ),
     ] = None,
     callback_url: Annotated[
@@ -159,6 +168,53 @@ def create_route(
         typer.Option(
             "--turns-per-hour-override",
             help="Per-route override (positive) of the global per-address turns/hour cap; unset uses the global rate.",
+        ),
+    ] = None,
+    answer_retention_ttl_seconds: Annotated[
+        int | None,
+        typer.Option(
+            "--answer-retention-ttl-seconds",
+            help="Per-route override (positive) of the seconds a finished answer record is kept; unset uses the "
+            "global value.",
+        ),
+    ] = None,
+    sync_wait_max_seconds: Annotated[
+        int | None,
+        typer.Option(
+            "--sync-wait-max-seconds",
+            help="Per-route override (positive) of the longest wait for an inline answer; unset uses the global value.",
+        ),
+    ] = None,
+    working_signal_max_seconds: Annotated[
+        float | None,
+        typer.Option(
+            "--working-signal-max-seconds",
+            help="Per-route override of the longest stretch the typing indicator is shown; 0 turns it off; unset "
+            "uses the global value.",
+        ),
+    ] = None,
+    max_outbound_chunks: Annotated[
+        int | None,
+        typer.Option(
+            "--max-outbound-chunks",
+            help="Per-route override (positive) of the most channel messages one answer may be split into; unset "
+            "uses the global value.",
+        ),
+    ] = None,
+    pair_code_ttl_seconds: Annotated[
+        int | None,
+        typer.Option(
+            "--pair-code-ttl-seconds",
+            help="Per-route override (positive) of the seconds a pairing code stays valid; unset uses the global "
+            "value.",
+        ),
+    ] = None,
+    owed_greeting_ttl_seconds: Annotated[
+        int | None,
+        typer.Option(
+            "--owed-greeting-ttl-seconds",
+            help="Per-route override (positive) of the seconds a first-contact greeting without a pairing code "
+            "waits for the first reply; unset uses the global value.",
         ),
     ] = None,
     reply_error: Annotated[
@@ -221,6 +277,14 @@ def create_route(
             "--reply-pairing-code-invalid",
             metavar="LOCALE=TEXT",
             help="Reply sent when a pair-code redeem was refused. " + _PER_LANGUAGE,
+        ),
+    ] = None,
+    reply_pairing_code_own_conversation: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--reply-pairing-code-own-conversation",
+            metavar="LOCALE=TEXT",
+            help="Reply sent when a pair code is sent back in the conversation it was minted for. " + _PER_LANGUAGE,
         ),
     ] = None,
     reply_pairing_code: Annotated[
@@ -347,8 +411,9 @@ def create_route(
     ``--reply-expr`` map each final message ``{text, structured?}`` to the reply; it takes none of
     ``--extras-expr``, ``--cancel-expr`` or ``--resume-expr``.
 
-    Example: ``tai conversations create chat-line --door channel:twilio --target-name relay \\
-    --runs-as svc --identity +15550001111``
+    Example: ``tai conversations create chat-line --door channel:twilio \
+    --connection 4f1c2a7e-0b5d-4c3a-9e61-2d8f7b6a5c10 --target-name relay \
+    --runs-as svc``
     """
     ctx_obj = app_context(ctx)
     body: dict = {
@@ -367,12 +432,25 @@ def create_route(
     ):
         if value is not None:
             body[name] = {"content": value}
+    if connection_id is not None:
+        body["connection_id"] = connection_id
     if our_identity is not None:
         body["our_identity"] = our_identity
     if callback_url is not None:
         body["callback_url"] = callback_url
     if turns_per_hour_override is not None:
         body["turns_per_hour_override"] = turns_per_hour_override
+    # Pack only the settings the operator gave, so the route follows the installation's value of every other.
+    body |= compact(
+        {
+            "answer_retention_ttl_seconds": answer_retention_ttl_seconds,
+            "sync_wait_max_seconds": sync_wait_max_seconds,
+            "working_signal_max_seconds": working_signal_max_seconds,
+            "max_outbound_chunks": max_outbound_chunks,
+            "pair_code_ttl_seconds": pair_code_ttl_seconds,
+            "owed_greeting_ttl_seconds": owed_greeting_ttl_seconds,
+        }
+    )
     if locale is not None:
         body["locale"] = locale
     # Pack only the overlap keys the operator gave, so the server applies its own policy default
@@ -394,6 +472,7 @@ def create_route(
             ("pairing_unlinked", reply_pairing_unlinked),
             ("pairing_not_linked", reply_pairing_not_linked),
             ("pairing_code_invalid", reply_pairing_code_invalid),
+            ("pairing_code_own_conversation", reply_pairing_code_own_conversation),
             ("pairing_code", reply_pairing_code),
             ("pairing_link_unavailable", reply_pairing_link_unavailable),
             ("pairing_unlink_unavailable", reply_pairing_unlink_unavailable),

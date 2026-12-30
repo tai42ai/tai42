@@ -305,7 +305,10 @@ class MCPClientSettings(TaiBaseSettings):
     call_timeout_seconds: float = Field(
         default=300,
         gt=0,
-        description="Seconds one tool call on a remote MCP server may take before it fails.",
+        description=(
+            "Seconds a tool call made through the kit's LangChain helper may take on a remote MCP server before it "
+            "fails; it limits no other tool call."
+        ),
     )
     keepalive_expiry_seconds: float = Field(
         default=30,

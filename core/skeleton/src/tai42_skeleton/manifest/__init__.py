@@ -15,7 +15,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from copy import deepcopy
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, ValidationInfo, field_validator
 from tai42_contract.manifest import (
     AgentsConfig,
     BaseConfig,
@@ -27,6 +27,10 @@ from tai42_contract.manifest import (
 from tai42_contract.manifest import (
     Manifest as ManifestContract,
 )
+
+type Section = Literal["tools", "agents", "mcp"]
+type SelectionKey = tuple[Section, str]
+"""One config row: the section it stands in and its key there, a module or an MCP title."""
 
 
 def union_tool_extensions(
@@ -89,12 +93,20 @@ class Manifest(ManifestContract):
     include_title_mcp_tools_map: dict[str, frozenset[str]] = Field(default_factory=dict, exclude=True)
     exclude_title_mcp_tools_map: dict[str, frozenset[str]] = Field(default_factory=dict, exclude=True)
 
-    # Resolved include/exclude decisions recorded per config key as tools/agents/
+    # Resolved include/exclude decisions recorded per config row as tools/agents/
     # mcp-tools are gated. Kept OUT of the emitted config (``exclude=True``) so
     # ``live_manifest`` reports the operator's original include/exclude lists
     # rather than being polluted with every auto-resolved base name.
-    resolved_includes: dict[str, set[str]] = Field(default_factory=dict, exclude=True)
-    resolved_excludes: dict[str, set[str]] = Field(default_factory=dict, exclude=True)
+    resolved_includes: dict[SelectionKey, set[str]] = Field(default_factory=dict, exclude=True)
+    resolved_excludes: dict[SelectionKey, set[str]] = Field(default_factory=dict, exclude=True)
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _refuse_written_derived_field(cls, value: object, info: ValidationInfo) -> object:
+        """Refuse a derived field the manifest writes: the build would replace what was written."""
+        if info.field_name is not None and cls.model_fields[info.field_name].exclude:
+            raise ValueError("derived from the manifest's own blocks, so it cannot be written")
+        return value
 
     def model_post_init(self, __context) -> None:
         """Build the derived include/exclude, config, tool and extension lookup maps."""
@@ -168,10 +180,10 @@ class Manifest(ManifestContract):
         self,
         name: str,
         key: str,
+        section: Section,
         prefix: str,
-        is_title_key: bool = False,
     ) -> bool:
-        if not is_title_key:
+        if section != "mcp":
             include_map_attr = f"include_{prefix}_map"
             modules_set: set[str] = set(getattr(self, include_map_attr).keys())
             try:
@@ -192,22 +204,22 @@ class Manifest(ManifestContract):
         # Record the resolved decision off to the side, never into the emitted
         # ``cfg.include``/``cfg.exclude`` (which back ``live_manifest``).
         if should_include:
-            self.resolved_includes.setdefault(key, set()).add(name)
+            self.resolved_includes.setdefault((section, key), set()).add(name)
         else:
-            self.resolved_excludes.setdefault(key, set()).add(name)
+            self.resolved_excludes.setdefault((section, key), set()).add(name)
         return should_include
 
     def should_include_tool(self, name: str, module: str) -> bool:
         """Whether tool ``name`` from ``module`` passes the manifest's include/exclude filter."""
-        return self._should_include(name, module, "module_tools", is_title_key=False)
+        return self._should_include(name, module, "tools", "module_tools")
 
     def should_include_agent(self, name: str, module: str) -> bool:
         """Whether agent kind ``name`` from ``module`` passes the manifest's include/exclude filter."""
-        return self._should_include(name, module, "module_agents", is_title_key=False)
+        return self._should_include(name, module, "agents", "module_agents")
 
     def should_include_mcp_tool(self, name: str, title: str) -> bool:
         """Whether MCP tool ``name`` under ``title`` passes the manifest's include/exclude filter."""
-        return self._should_include(name, title, "title_mcp_tools", is_title_key=True)
+        return self._should_include(name, title, "mcp", "title_mcp_tools")
 
     def replace_mcp(self, mcp: list["TaiMCPConfig"]) -> None:
         """Swap the MCP rows and rebuild the derived maps.
@@ -224,8 +236,8 @@ class Manifest(ManifestContract):
         # old tool names recorded under the title and corrupt extension ownership.
         # Fresh ``should_include_mcp_tool`` calls during rebind repopulate them.
         for title in {cfg.title for cfg in self.mcp} | {cfg.title for cfg in mcp}:
-            self.resolved_includes.pop(title, None)
-            self.resolved_excludes.pop(title, None)
+            self.resolved_includes.pop(("mcp", title), None)
+            self.resolved_excludes.pop(("mcp", title), None)
         self.mcp = list(mcp)
         (
             self.include_title_mcp_tools_map,
@@ -257,21 +269,19 @@ class Manifest(ManifestContract):
         key = nearest_parent_package(module, self.tools_map)
         return None if key is None else self.tools_map[key]
 
-    def _is_plugin_module(self, module: str) -> bool:
-        """Whether ``module`` belongs to an explicitly-loaded plugin the manifest names directly.
+    @property
+    def plugin_modules(self) -> list[str]:
+        """The explicitly-loaded plugin modules the manifest names directly, rather than in a ``tools:`` entry.
 
-        Such a plugin is the backend/sandbox/storage/monitoring module or a lifecycle
-        module, rather than a ``tools:`` entry. Its registered tools/agents are always
-        included — they carry no include/exclude list.
+        The backend/sandbox/storage/monitoring modules and the lifecycle modules. The tools/agents they
+        register are always included — they carry no include/exclude list.
         """
-        roots = [
-            self.backend_module,
-            self.sandbox_module,
-            self.storage_module,
-            self.monitoring_module,
-            *self.lifecycle_modules,
-        ]
-        return any(root and (module == root or module.startswith(f"{root}.")) for root in roots)
+        slots = (self.backend_module, self.sandbox_module, self.storage_module, self.monitoring_module)
+        return [module for module in (*slots, *self.lifecycle_modules) if module]
+
+    def _is_plugin_module(self, module: str) -> bool:
+        """Whether ``module`` belongs to one of :attr:`plugin_modules`."""
+        return any(module == root or module.startswith(f"{root}.") for root in self.plugin_modules)
 
     @staticmethod
     def _find_module(current_module: str, modules: set[str]) -> str:

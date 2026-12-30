@@ -8,7 +8,9 @@ announced status. The record decides what the turn held:
 
 - a ``send`` record, a record of no turn and a record shed at intake settle nothing;
 - an intake record whose reply is still pending (the visit parked) parks what the turn held: its
-  reply comes from the resumed turn, and nothing waits on it meanwhile;
+  reply comes from the resumed turn, and nothing waits on it meanwhile; so does the record of a
+  message a session took, landing before or after the session's turn ended: its reply is never this
+  record;
 - a turn that landed without the run's reply — an ``error`` outcome, or one merged into or superseded
   by a later turn — finishes them unmade: the participant never read that reply;
 - every other landing is the reply itself (taken by the medium, confirmed, refused by it, or a designed
@@ -51,6 +53,13 @@ def _landed_without_reply(record: ConversationRecord) -> bool:
     )
 
 
+def _reply_is_anothers(record: ConversationRecord) -> bool:
+    """Whether the reply to ``record``'s message is a later record's: a parked turn's, or the session's that took it."""
+    return record.reply_pending or (
+        record.origin == "client" and record.target_kind == "session" and not _landed_without_reply(record)
+    )
+
+
 def _first_announced(record: ConversationRecord) -> str:
     """The first announced status ``record`` landed in; a landed record that carries none raises."""
     if record.first_announced_status is None:
@@ -63,12 +72,12 @@ def _first_announced(record: ConversationRecord) -> str:
 async def arm_outcome_writes(record: ConversationRecord) -> None:
     """Re-arm what ``record``'s turn left parked as awaiting its reply, before the reply is sent; never raises.
 
-    A ``send`` record, a record of no turn and a record whose reply is still pending arm nothing. A
+    A ``send`` record, a record of no turn and a record whose reply is another record's arm nothing. A
     failure is logged and counted, never raised past the record write: the rows stay parked and the
     reply's landing settles them.
     """
     turn_id = turn_id_of(record)
-    if record.origin == "send" or turn_id is None or record.reply_pending:
+    if record.origin == "send" or turn_id is None or _reply_is_anothers(record):
         return
     try:
         await rearm_outcome_writes(turn_id)
@@ -92,12 +101,12 @@ async def settle_outcome_writes(record: ConversationRecord) -> None:
     if record.origin == "send" or turn_id is None or record.delivery_status is DeliveryStatus.SHED:
         return
     try:
-        if record.reply_pending:
+        if _reply_is_anothers(record):
             parked = await park_outcome_writes(turn_id)
             if parked:
                 logger.info(
-                    "conversations: turn %s parked with its reply pending; the %d set(s) of state writes it held "
-                    "wait for the resumed turn's reply",
+                    "conversations: the reply of turn %s is a later record's; the %d set(s) of state writes it held "
+                    "wait for that reply",
                     turn_id,
                     parked,
                 )

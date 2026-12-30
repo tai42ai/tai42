@@ -19,9 +19,11 @@ import asyncio
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import fastmcp
 import pytest
 from fastmcp.tools.function_tool import FunctionTool
 from starlette.routing import Mount
+from starlette.testclient import TestClient
 from starlette.types import ASGIApp
 from tai42_contract.errors import OperationError
 from tai42_contract.extensions import ExtensionKind
@@ -33,6 +35,7 @@ from tai42_skeleton.app import error_envelope
 from tai42_skeleton.app import server as server_module
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.server import TaiMCP
+from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.app.transport_stream import TransportStreamDrainExemptMiddleware
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import CorePluginBootError
@@ -42,8 +45,9 @@ from tai42_skeleton.middleware.door_deposit import DoorDepositMiddleware
 from tai42_skeleton.middleware.rate_limit import RateLimitMiddleware
 from tai42_skeleton.middleware.writer_exit import WriterExitMiddleware
 from tai42_skeleton.monitoring import registry as monitoring_registry
+from tai42_skeleton.storage.ownership import stored_ids_starting_with
 from tai42_skeleton.storage.stored_files import StoredFileUses
-from tai42_skeleton.tools.binding import ToolBinding, UnknownToolError
+from tai42_skeleton.tools.binding import UnknownToolError
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.mcp_surface import clean_server
@@ -126,7 +130,7 @@ def test_live_manifest_and_tool_title_require_start():
     with pytest.raises(RuntimeError, match="not started"):
         a.tools.tool_title(lambda: None)
     with pytest.raises(RuntimeError, match="not started"):
-        a._mcp_tools(TaiMCPConfig(title="x", config=MCPConfig(type="http", url="http://x")), [], frozenset())
+        a._mcp_tools(TaiMCPConfig(title="x", config=MCPConfig(type="http", url="http://x")), [])
 
 
 # -- FastMCP forwarders -------------------------------------------------------
@@ -154,6 +158,24 @@ def test_run_and_run_async_and_custom_route_forward():
         door=TEST_ROUTES_DOOR.name,
     )
     mcp.custom_route.assert_called_once_with("/p", ["GET"], "n", False)
+
+
+@pytest.mark.parametrize("shown", [True, False])
+@pytest.mark.parametrize("entry", ["run", "run_async"])
+def test_the_banner_setting_decides_where_the_call_says_nothing(
+    monkeypatch: pytest.MonkeyPatch, entry: str, shown: bool
+) -> None:
+    monkeypatch.setattr(fastmcp.settings, "show_server_banner", shown)
+    a = _fresh()
+    serve = AsyncMock()
+    monkeypatch.setattr(a._fast_mcp, "run_stdio_async", serve)
+
+    if entry == "run":
+        a.run("stdio")
+    else:
+        asyncio.run(a.run_async("stdio"))
+
+    serve.assert_awaited_once_with(show_banner=shown)
 
 
 def test_run_backend_requires_configured_backend():
@@ -256,6 +278,7 @@ def test_sse_app_builds_and_finalizes(monkeypatch: pytest.MonkeyPatch):
     with (
         patch.object(server_module, "create_sse_app", return_value=sentinel) as mk,
         patch.object(server_module, "bind_sse_session_ender") as bind,
+        patch.object(server_module, "lift_sse_body_cap"),
     ):
         result = a.sse_app()
     mk.assert_called_once()
@@ -286,6 +309,36 @@ def test_sse_app_builds_and_finalizes(monkeypatch: pytest.MonkeyPatch):
     assert result.app is sentinel
 
 
+def _built_app(a: TaiMCP, transport: str) -> Any:
+    return a.sse_app() if transport == "sse" else a.http_app()
+
+
+@pytest.mark.parametrize("transport", ["http", "sse"])
+def test_the_host_and_origin_check_holds_on_every_transport(monkeypatch: pytest.MonkeyPatch, transport: str) -> None:
+    set_access_control(monkeypatch, enable=False)
+    monkeypatch.setattr(fastmcp.settings, "http_host_origin_protection", True)
+    monkeypatch.setattr(fastmcp.settings, "http_allowed_hosts", ["served.example"])
+    monkeypatch.setattr(fastmcp.settings, "http_allowed_origins", ["https://trusted.example"])
+    path = "/messages/" if transport == "sse" else "/mcp"
+
+    def status(client: TestClient, **headers: str) -> int:
+        return client.post(path, json={}, headers=headers).status_code
+
+    with TestClient(_built_app(_fresh(), transport)) as client:
+        assert status(client, host="other.example") == 421
+        assert status(client, host="served.example", origin="https://other.example") == 403
+        assert status(client, host="served.example", origin="https://trusted.example") not in (403, 421)
+
+
+@pytest.mark.parametrize("debug", [True, False])
+@pytest.mark.parametrize("transport", ["http", "sse"])
+def test_the_debug_setting_holds_on_every_transport(
+    monkeypatch: pytest.MonkeyPatch, transport: str, debug: bool
+) -> None:
+    monkeypatch.setattr(fastmcp.settings, "debug", debug)
+    assert _built_app(_fresh(), transport).mcp_lifespan_app.debug is debug
+
+
 def test_http_app_builds_and_finalizes(monkeypatch: pytest.MonkeyPatch):
     # The middleware list asserted is the one access control on builds.
     set_access_control(monkeypatch, enable=True)
@@ -294,7 +347,8 @@ def test_http_app_builds_and_finalizes(monkeypatch: pytest.MonkeyPatch):
     sentinel.router.routes = []
     mcp = a._serving_core._fast_mcp = MagicMock()
     mcp.http_app.return_value = sentinel
-    result = a.http_app(path="/mcp", transport="http")
+    with patch.object(server_module, "lift_streamable_http_body_cap"):
+        result = a.http_app(path="/mcp", transport="http")
     mcp.http_app.assert_called_once()
     # The writer's exit, the audit trail and the body-size cap are injected into the base
     # app's own middleware list (inside ServerErrorMiddleware), the writer's exit outermost and the
@@ -336,6 +390,7 @@ def test_sse_app_registers_error_handlers():
     with (
         patch.object(server_module, "create_sse_app", return_value=sentinel),
         patch.object(server_module, "bind_sse_session_ender"),
+        patch.object(server_module, "lift_sse_body_cap"),
     ):
         a.sse_app()
     _assert_error_handlers_installed(sentinel)
@@ -347,7 +402,8 @@ def test_http_app_registers_error_handlers():
     sentinel = MagicMock()
     mcp = a._serving_core._fast_mcp = MagicMock()
     mcp.http_app.return_value = sentinel
-    a.http_app(path="/mcp", transport="http")
+    with patch.object(server_module, "lift_streamable_http_body_cap"):
+        a.http_app(path="/mcp", transport="http")
     _assert_error_handlers_installed(sentinel)
 
 
@@ -688,9 +744,9 @@ def test_register_monitoring_builds_and_installs():
 
 def test_register_storage_forwards_to_registry():
     a = _fresh()
-    a._storage_registry = MagicMock()
+    a._serving_core._storage_registry = registry = MagicMock()
     a.storage.register_storage(_Storage)
-    a._storage_registry.register_storage.assert_called_once_with(_Storage)
+    registry.register_storage.assert_called_once_with(_Storage)
 
 
 def test_register_connector_forwards_to_engine_registry():
@@ -702,7 +758,7 @@ def test_register_connector_forwards_to_engine_registry():
 
 def test_token_store_property_forwards():
     a = _fresh()
-    with patch("tai42_skeleton.connectors.store.token_store", return_value="the-store"):
+    with patch("tai42_skeleton.app.connectors_facet.token_store", return_value="the-store"):
         assert a.connectors.token_store == "the-store"
 
 
@@ -714,16 +770,18 @@ def test_resource_manager_caches_instance():
     assert a.storage.resource_manager == "cached"
 
     b = _fresh()
-    b._storage_registry = MagicMock()
+    b._serving_core._storage_registry = MagicMock()
     with patch.object(server_module, "ResourceManager", return_value="built") as rm:
         assert b.storage.resource_manager == "built"
     rm.assert_called_once()
     args, kwargs = rm.call_args
     assert args == (b._storage_registry.provider,)
-    assert kwargs.keys() == {"on_evicted", "held_templates", "stored_uses"}
+    assert kwargs.keys() == {"on_evicted", "held_templates", "held_alone", "stored_uses", "stored_ids_starting_with"}
     assert kwargs["on_evicted"] == b._fire_template_evicted
+    assert kwargs["held_alone"] is agent_holders_of
     # Every stored id a render or a source load reads is the stored file kind's use check.
     assert kwargs["stored_uses"] is StoredFileUses
+    assert kwargs["stored_ids_starting_with"] is stored_ids_starting_with
 
     # The held gather reads the registry of the serving epoch current at delete time,
     # not the one present when the manager was built.
@@ -767,23 +825,6 @@ def test_tool_decorator_noop_without_manifest():
     assert fn() == 1
 
 
-def test_normalized_name_prefixes_and_dedupes():
-    assert ToolBinding.normalized_name("srv", "Look-Up") == "srv_look_up"
-    # Already-prefixed names are left as-is.
-    assert ToolBinding.normalized_name("srv", "srv_tool") == "srv_tool"
-    # No prefix -> bare normalized name.
-    assert ToolBinding.normalized_name("", "Tool") == "tool"
-
-
-def test_normalized_name_mixed_case_prefix_no_double_prefix():
-    # A mixed-case prefix normalizes to lowercase before the prefix check, so
-    # the result is a single lowercase-prefixed name.
-    assert ToolBinding.normalized_name("GitHub", "list_repos") == "github_list_repos"
-    # A name already carrying the lowercased prefix is left as-is — never a
-    # "GitHub_github_" style double prefix.
-    assert ToolBinding.normalized_name("GitHub", "github_list_repos") == "github_list_repos"
-
-
 def test_tool_registry_info_forwarders():
     a = _fresh()
     a._tool_registry = MagicMock()
@@ -801,7 +842,8 @@ def test_tool_registry_info_forwarders():
 @pytest.mark.usefixtures("as_the_platform")
 def test_run_tool_rejects_non_function_tool():
     a = _fresh()
-    a._tool_binding.get_tool = AsyncMock(return_value=MagicMock())  # not a FunctionTool
+    a._manifest = Manifest()
+    a._tool_binding.get_tool = AsyncMock(return_value=MagicMock(meta=None))  # not a FunctionTool
     with pytest.raises(RuntimeError, match="no callable body"):
         asyncio.run(a.tools.run_tool("k", {}))
 
@@ -964,11 +1006,8 @@ def test_toolkit_binds_adapted_tools():
     asyncio.run(run())
 
 
-def test_extension_returning_same_name_is_rejected():
-    # An extension must rename the tool to create a branch; returning the same
-    # name raises during binding (which happens at module-import time in start()),
-    # aborting boot through the shared abort seam — a manifest-declared module that
-    # cannot load.
+@pytest.mark.usefixtures("door_context", "as_the_platform")
+def test_a_branch_is_named_after_its_extension_whatever_the_factory_names_it():
     manifest = Manifest.model_validate(
         {
             "extensions_modules": ["tests.app._fixtures.ext_samename"],
@@ -985,10 +1024,10 @@ def test_extension_returning_same_name_is_rejected():
 
     async def run():
         async with app.app_context(manifest):
-            pass  # pragma: no cover — start() aborts before the body runs
+            assert {"shout", "shout_samename"} <= set(await app.tools.get_tools())
+            assert await app.tools.run_tool("shout_samename", {"text": "hi"}) == "hi"
 
-    with pytest.raises(CorePluginBootError, match="same name"):
-        asyncio.run(run())
+    asyncio.run(run())
 
 
 def _fake_mcp_tool(name):
@@ -1013,7 +1052,7 @@ def test_mcp_tools_binds_probed_tool(monkeypatch):
 
     async def run():
         async with app.app_context(Manifest.model_validate({"mcp": [cfg.model_dump()]})):
-            assert "probed_ping" in await app.tools.get_tools()
+            assert "probed__ping" in await app.tools.get_tools()
 
     asyncio.run(run())
 
@@ -1021,13 +1060,13 @@ def test_mcp_tools_binds_probed_tool(monkeypatch):
 def test_mcp_tools_skips_excluded_tool(monkeypatch):
     # Two probed tools; the manifest excludes one by its normalized name, so
     # ``mcp_tools`` skips binding it (the should_include_mcp_tool false branch).
-    cfg = TaiMCPConfig(title="ex", include=[], exclude=["ex_ping2"], config=MCPConfig(type="http", url="http://x/mcp"))
+    cfg = TaiMCPConfig(title="ex", include=[], exclude=["ex__ping2"], config=MCPConfig(type="http", url="http://x/mcp"))
     monkeypatch.setattr(app, "_probe_mcp", AsyncMock(return_value=[_fake_mcp_tool("ping"), _fake_mcp_tool("ping2")]))
 
     async def run():
         async with app.app_context(Manifest.model_validate({"mcp": [cfg.model_dump()]})):
             tools = await app.tools.get_tools()
-            assert "ex_ping" in tools
-            assert "ex_ping2" not in tools
+            assert "ex__ping" in tools
+            assert "ex__ping2" not in tools
 
     asyncio.run(run())

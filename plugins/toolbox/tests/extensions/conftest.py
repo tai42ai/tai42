@@ -8,7 +8,6 @@ composed callable, restoring a null app afterwards.
 from __future__ import annotations
 
 import importlib
-import socket
 from collections.abc import Awaitable, Callable, Iterator
 from types import ModuleType
 from typing import Any
@@ -17,6 +16,9 @@ import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.extensions import ExtensionKind
 from tai42_contract.template import TemplateNotFoundError
+from tai42_kit.presets.testing import StoredPresets
+
+from .._record_frames import FramedInteractions  # noqa: TID252 shared with the base-call tests
 
 
 class _NullTools:
@@ -40,6 +42,7 @@ class _NullExtensions:
         requires_body_locality: bool = False,
         pauses: bool = False,
         declares_output_schema: bool = False,
+        tool_refs: Callable[..., Any] | None = None,
     ) -> Any:
         if callable(f):
             return f
@@ -48,11 +51,6 @@ class _NullExtensions:
             return fn
 
         return decorate
-
-
-class _NullApp:
-    tools = _NullTools()
-    extensions = _NullExtensions()
 
 
 class CapturingExtensions:
@@ -67,6 +65,8 @@ class CapturingExtensions:
         self.declares_output_schema: dict[str, bool] = {}
         # Each registered extension's declared settings schema, by name.
         self.config_schemas: dict[str, dict[str, Any] | None] = {}
+        # Each registered extension's declared tool-references extractor, by name.
+        self.tool_refs: dict[str, Callable[..., Any] | None] = {}
 
     def extension(
         self,
@@ -78,12 +78,14 @@ class CapturingExtensions:
         pauses: bool = False,
         declares_output_schema: bool = False,
         config_schema: dict[str, Any] | None = None,
+        tool_refs: Callable[..., Any] | None = None,
     ) -> Any:
         def decorate(fn: Callable[..., Any]) -> Callable[..., Any]:
             self.registered.append((name or fn.__name__, kind, requires_body_locality))
             self.pauses[name or fn.__name__] = pauses
             self.declares_output_schema[name or fn.__name__] = declares_output_schema
             self.config_schemas[name or fn.__name__] = config_schema
+            self.tool_refs[name or fn.__name__] = tool_refs
             return fn
 
         if callable(f):
@@ -108,7 +110,7 @@ class FakeTools:
         self._run_tool = run_tool
         self._tool_title = tool_title
 
-    async def run_tool(self, key: str, arguments: dict[str, Any]) -> Any:
+    async def run_tool(self, key: str, arguments: dict[str, Any], *, offload_sync: bool = False) -> Any:
         if self._run_tool is None:
             raise AssertionError("run_tool was not provided to FakeTools")
         return await self._run_tool(key, arguments)
@@ -145,29 +147,24 @@ class FakeApp:
         self.tools = tools
         self.extensions = _NullExtensions()
         self.storage = _FakeStorage(_FakeResourceManager(by_id))
+        self.interactions = FramedInteractions()
+        self.presets = StoredPresets()
 
 
 @pytest.fixture(autouse=True)
-def restore_null_app() -> Iterator[None]:
-    """Rebind a stateless null app after every test so rebinding within a test
+def restore_null_app(null_app: Any) -> Iterator[None]:
+    """Rebind the null app after every test so rebinding within a test
     never leaks into the next."""
     yield
-    tai42_app.bind(_NullApp())
-
-
-@pytest.fixture(autouse=True)
-def _restore_socket() -> Iterator[None]:
-    """Restore ``socket.socket`` after each test so an ``install_dispatcher`` call
-    (permanent by design) never leaks the routing class into the next test."""
-    original = socket.socket
-    yield
-    socket.socket = original
+    tai42_app.bind(null_app)
 
 
 @pytest.fixture
-def bind_fake_app() -> Callable[..., None]:
-    def _bind(tools: FakeTools, by_id: dict[str, str] | None = None) -> None:
-        tai42_app.bind(FakeApp(tools, by_id))
+def bind_fake_app() -> Callable[..., FakeApp]:
+    def _bind(tools: FakeTools, by_id: dict[str, str] | None = None) -> FakeApp:
+        app = FakeApp(tools, by_id)
+        tai42_app.bind(app)
+        return app
 
     return _bind
 

@@ -20,9 +20,9 @@ from typing import cast
 from redis.asyncio import Redis
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem, MediaKind, check_media_list
 from tai42_kit.data_uri import read_data_uri
+from tai42_kit.interactions import media_ingest_settings
 
 from tai42_skeleton.interactions.store import InteractionStore, as_str
-from tai42_skeleton.settings.media_ingest import media_ingest_settings
 
 _DATA_IMAGE_PREFIX = "data:image/"
 

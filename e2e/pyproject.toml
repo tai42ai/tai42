@@ -37,6 +37,10 @@ dependencies = [
     # The Stripe payment tools plugin (split out of toolbox); its curl backing
     # dependency for the REST calls is unconditional.
     "tai42-tools-stripe>=7.0,<8",
+    # The Twilio number tools plugin, which stands on the Twilio channel's connector.
+    "tai42-tools-twilio>=5.0,<6",
+    # The WhatsApp template tools plugin, which stands on the WhatsApp channel's connector.
+    "tai42-tools-whatsapp>=5.0,<6",
     "tai42-agents>=20.0,<21",
     # The sandbox provider plugins the sandbox-axis stacks boot: the Docker-backed
     # provider and the in-process local provider. Workspace siblings, floated at
@@ -83,8 +87,7 @@ dependencies = [
     "pydantic>=2.12",
     "pydantic-settings>=2.15.0",
     "PyYAML>=6.0",
-    # The per-stack business key pair the WhatsApp bridge env generates for the Flow
-    # encryption provisioning door and the Flow data endpoint, and the WhatsApp stub's
+    # The per-stack business key pair the WhatsApp bridge env generates, and the WhatsApp stub's
     # Meta-side encryption of a data-endpoint request and decryption of its reply.
     "cryptography>=44",
     # The Celery client library the celery-backend census pings the control plane
@@ -194,6 +197,8 @@ tai42-kit = { workspace = true }
 tai42-skeleton = { workspace = true }
 tai42-toolbox = { workspace = true }
 tai42-tools-stripe = { workspace = true }
+tai42-tools-twilio = { workspace = true }
+tai42-tools-whatsapp = { workspace = true }
 tai42-agents = { workspace = true }
 tai42-sandbox-docker = { workspace = true }
 tai42-sandbox-local = { workspace = true }

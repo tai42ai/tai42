@@ -1,4 +1,4 @@
-"""A local HTTP server standing in for every provider's API, and the models built through the kit against it."""
+"""Stand-ins for the providers' APIs, and the models built through the kit against them."""
 
 import json
 import threading
@@ -8,7 +8,9 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+import httpx
 import pytest
+from langchain_core.language_models import BaseChatModel
 
 from tai42_kit.llm import classifier, embedding, models
 from tai42_kit.time_testing import poll_until_blocking
@@ -35,6 +37,13 @@ _OPENAI_REPLY = {
     "model": "m",
     "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}],
     "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+}
+_OPENAI_STREAM_CHUNK = {
+    "id": "c1",
+    "object": "chat.completion.chunk",
+    "created": 1,
+    "model": "m",
+    "choices": [{"index": 0, "delta": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}],
 }
 _RESPONSES_REPLY = {
     "id": "resp_1",
@@ -179,8 +188,12 @@ class ProviderStub:
                 else:
                     reply = _OLLAMA_REPLY
                 data = (json.dumps(reply) + ("\n" if ndjson else "")).encode()
+                content_type = "application/x-ndjson" if ndjson else "application/json"
+                if self.path.endswith("/chat/completions") and stub.requests[-1].body.get("stream"):
+                    data = f"data: {json.dumps(_OPENAI_STREAM_CHUNK)}\n\ndata: [DONE]\n\n".encode()
+                    content_type = "text/event-stream"
                 self.send_response(200)
-                self.send_header("content-type", "application/x-ndjson" if ndjson else "application/json")
+                self.send_header("content-type", content_type)
                 self.send_header("content-length", str(len(data)))
                 # Each client closes its connection after the reply, so no test leaves a socket open.
                 self.send_header("connection", "close")
@@ -266,3 +279,25 @@ def build_against(provider: str, stub: ProviderStub, **settings: Any) -> Any:
     """The chat model of ``provider`` pointed at ``stub``."""
     target, _ = PROVIDERS[provider]
     return models._build_llm(provider, model="m", **target(stub.url), **settings)
+
+
+class ScriptedProvider:
+    """An OpenAI-shaped server answering each request with the next of ``answers``; keeps each request's body."""
+
+    def __init__(self, *answers: dict[str, Any]) -> None:
+        self.bodies: list[dict[str, Any]] = []
+        self._answers = list(answers)
+
+    def _answer(self, request: httpx.Request) -> httpx.Response:
+        self.bodies.append(json.loads(request.content))
+        message = {"role": "assistant", "content": None, **self._answers[len(self.bodies) - 1]}
+        choice = {"index": 0, "message": message, "finish_reason": "stop"}
+        usage = {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
+        body = {"id": "r", "object": "chat.completion", "created": 1, "model": "m", "choices": [choice], "usage": usage}
+        return httpx.Response(200, json=body)
+
+    def model(self) -> BaseChatModel:
+        """The provider's chat model, declaring native structured output, over this server."""
+        client = httpx.AsyncClient(transport=httpx.MockTransport(self._answer))
+        llm = models.get_llm("openai", model="m", api_key="k", http_async_client=client)
+        return llm.model_copy(update={"profile": {"structured_output": True}})

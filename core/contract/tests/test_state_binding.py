@@ -11,6 +11,7 @@ from tai42_contract.hooks import HookRegister
 from tai42_contract.presets.models import PresetBody, PresetSeed
 from tai42_contract.states import (
     OUTCOME_STATUS_KEY,
+    SettledUpdate,
     StateAttach,
     StateBinding,
     StateInjection,
@@ -166,6 +167,21 @@ def test_every_door_definition_carries_the_optional_binding() -> None:
     assert hook.state_binding == binding
     assert ToolInvocation(tool_name="x", state_binding=binding).state_binding == binding
     assert ToolInvocation(tool_name="x").state_binding is None
+    assert ToolInvocation(tool_name="x", state_binding=binding, binding_owner="alice").binding_owner == "alice"
+    assert ToolInvocation(tool_name="x", state_binding=binding).binding_owner is None
+
+
+@pytest.mark.parametrize("whose", [{"preset": "echo-run"}, {"owner": "alice"}], ids=["a preset's", "a door's"])
+def test_a_settled_update_reads_back_whose_it_is(whose: dict[str, str]) -> None:
+    settled = SettledUpdate(update=StateUpdate(jq=TemplatedText(content="[]")), **whose)
+    assert SettledUpdate.model_validate_json(settled.model_dump_json()) == settled
+    assert (settled.preset, settled.owner) == (whose.get("preset"), whose.get("owner"))
+
+
+@pytest.mark.parametrize("whose", [{}, {"preset": "echo-run", "owner": "alice"}], ids=["nobody's", "both's"])
+def test_a_settled_update_is_a_preset_s_or_a_door_s_and_never_both(whose: dict[str, str]) -> None:
+    with pytest.raises(ValidationError, match="exactly one of preset and owner"):
+        SettledUpdate(update=StateUpdate(jq=TemplatedText(content="[]")), **whose)
 
 
 @pytest.mark.parametrize("declared", [[], ["status"], ["status", "amount"]])

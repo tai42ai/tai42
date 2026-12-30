@@ -1,37 +1,32 @@
-"""The public inbound route Telegram's webhook POSTs updates to.
+"""The public inbound route Telegram's webhook POSTs a bot's updates to.
 
-``POST /api/channels/telegram/inbound`` (declared ``public: true`` in
-``tai-plugin.yml``): verify the ``X-Telegram-Bot-Api-Secret-Token`` header against
-the configured webhook secret
-(constant-time over sha256 digests; FAIL CLOSED on missing config). A ForceReply
-reply — text OR a media member — from a configured recipient chat whose question is
-still pending resolves that ask, forwarded to its callback door; a media reply resolves
-it with the caption/placeholder text and the parity ``media_*`` params (the answer ladder
-carries no typed attachment). Every other user message — a fresh text or media member
-(photo/document/audio/voice/video/video_note/animation/sticker), and a ForceReply reply
-whose question has expired — is a bridge message handed to the conversation bridge keyed by
-this bot's numeric id and the chat id. A text that is blank gets the one unreadable notice; any
-other content a user sends that this channel has no reader for (a labelled member such as
-poll/dice/venue/contact/location/game, or a member it does not name) gets the one generic
-unsupported notice instead of a silent drop. A service message (a chat event, not the user's
-message) is acked and ignored.
+``POST /api/channels/telegram/inbound/{bot_id}`` (declared ``public: true`` in
+``tai-plugin.yml``): an update names no bot, so the path does. The door checks the webhook
+secret, reads the bounded body, finds the connection of the path's bot, claims the update,
+then routes it. An update of a bot no connection serves is logged and acked, so Telegram
+does not repeat it.
 
-Transport authentication runs first on every path; the recipient allowlist and
-the reply shape gate only the ask path, never the bridge.
+A reply quoting a pending question's message, or a tap on its keyboard, answers the question
+from whatever chat it was sent to; a media reply answers with the caption/placeholder text and
+the parity ``media_*`` params (the answer ladder carries no typed attachment). Every other user
+message — a fresh text or media member (photo/document/audio/voice/video/video_note/animation/
+sticker), and a reply whose question is over — is a bridge message handed to the conversation
+bridge keyed by the bot's id and the chat id. A text that is blank gets the one unreadable
+notice; any other content a user sends that this channel has no reader for (a labelled member
+such as poll/dice/venue/contact/location/game, or a member it does not name) gets the one
+generic unsupported notice instead of a silent drop. A service message (a chat event, not the
+user's message) is acked and ignored.
 
 Telegram redelivers until a 2xx, so each branch picks its status deliberately:
 verification failures deny (401/500), an unrouted or out-of-scope update acks
 (200, logged), and a transient failure raises (500) so redelivery is the recovery.
-Each update is claimed on its ``update_id`` before any work: an update already handled
+Each update is claimed on its bot and ``update_id`` before any work: an update already handled
 is acked, one another delivery is handling now answers 503 so Telegram repeats it after
 that delivery, and an update answered with anything but a 2xx is released for the repeat.
 """
 
 from __future__ import annotations
 
-import hashlib
-import hmac
-import json
 import logging
 from typing import Literal, NamedTuple
 
@@ -42,33 +37,26 @@ from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDeliveryError
 from tai42_contract.conversations import InboundRejectionReason
 from tai42_kit.conversations.inbound_claim import DeliveryInFlightError
-from tai42_kit.net.request_body import RequestBodyTooLargeError, read_bounded_body
 
 from tai42_channel_telegram.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_telegram.client import answer_callback_query
-from tai42_channel_telegram.correlation import claim_delivery, get_options, settle_delivery
+from tai42_channel_telegram.connections import Bot, served_bot
+from tai42_channel_telegram.correlation import claim_delivery, get_options, scoped_correlation_key, settle_delivery
 from tai42_channel_telegram.inbound_bridge import (
     _bridge,
     _ignored,
     _inbound_locale,
-    _is_recipient_chat,
-    _misconfigured,
-    _our_identity,
     _reply_params,
     _reply_to_message_id,
     _resolve_answer,
     _resolve_or_bridge,
 )
 from tai42_channel_telegram.inbound_media import _bridge_media, _MediaMessage, _resolve_media
-from tai42_channel_telegram.settings import TelegramSettings, telegram_settings
+from tai42_channel_telegram.webhook import read_update, verify_webhook_secret
 
 tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
 
 logger = logging.getLogger(__name__)
-
-_SECRET_HEADER = "X-Telegram-Bot-Api-Secret-Token"  # noqa: S105 constant identifier, not a secret value
-# Bound what an unauthenticated route reads into memory — loud 413, never truncation.
-_MAX_BODY_BYTES = 1 * 1024 * 1024
 
 
 class StatusAck(BaseModel):
@@ -83,11 +71,6 @@ class _UpdateNotHandledError(Exception):
     def __init__(self, response: Response) -> None:
         super().__init__(response.status_code)
         self.response = response
-
-
-def _denied() -> JSONResponse:
-    # One constant deny for every verification failure — no missing-vs-wrong oracle.
-    return JSONResponse({"error": "verification failed"}, status_code=401)
 
 
 def _tapped_label(message: dict[str, object], data: str) -> str | None:
@@ -112,7 +95,7 @@ def _tapped_label(message: dict[str, object], data: str) -> str | None:
 
 
 async def _bridge_stale_tap(
-    settings: TelegramSettings,
+    bot: Bot,
     chat_id: int,
     message: dict[str, object],
     data: str,
@@ -128,11 +111,9 @@ async def _bridge_stale_tap(
     """
     label = _tapped_label(message, data)
     if label is None:
-        return await _notify_rejected(
-            settings, chat_id, update, "callback_query", InboundRejectionReason.CHOICE_UNAVAILABLE
-        )
+        return await _notify_rejected(bot, chat_id, update, "callback_query", InboundRejectionReason.CHOICE_UNAVAILABLE)
     return await _bridge(
-        settings,
+        bot,
         chat_id,
         label,
         update,
@@ -142,7 +123,7 @@ async def _bridge_stale_tap(
 
 
 async def _notify_rejected(
-    settings: TelegramSettings, chat_id: int, update: dict[str, object], kind: str, reason: InboundRejectionReason
+    bot: Bot, chat_id: int, update: dict[str, object], kind: str, reason: InboundRejectionReason
 ) -> Response:
     """Send the user the one notice for an inbound content that cannot become a turn, then ack.
 
@@ -150,13 +131,10 @@ async def _notify_rejected(
     notice + operator event) rather than silently dropping the update, then acks so Telegram
     stops redelivering it.
     """
-    our_identity = _our_identity(settings)
-    if isinstance(our_identity, JSONResponse):
-        return our_identity
     await tai42_app.conversations.notify_inbound_rejected(
         channel_id="telegram",
         recipient=str(chat_id),
-        sender_identity=our_identity,
+        sender_identity=bot.id,
         kind=kind,
         reason=reason,
         locale=_inbound_locale(update),
@@ -164,20 +142,19 @@ async def _notify_rejected(
     return _ignored(f"inbound {kind} rejected: {reason}")
 
 
-async def _resolve_callback(settings: TelegramSettings, update: dict[str, object]) -> Response:
+async def _resolve_callback(bot: Bot, update: dict[str, object]) -> Response:
     """Resolve an inline-keyboard button tap (a ``callback_query`` update).
 
-    The tapped button's ``callback_data`` is the option's wire token; the anchor
-    ``message_id`` the query reports keys the side record holding that message's option
-    records, so the token maps back to the exact :class:`StoredOption` — its text (submitted
-    as the turn) and its author-set id / description (carried as ``params.reply_id`` /
-    ``params.reply_description`` on a BRIDGED tap). A select / suggested-reply tap from a
-    recipient chat resolves through the shared ladder (like a typed reply); a notify-option
-    tap (no pending ask — a correlation miss) enters the conversation as a visitor message
-    via the bridge. A tap whose token no live option record holds (an expired ask, a stale
-    keyboard) answers nothing and claims no ask: the tapped button's label, read off the
-    query's own keyboard, bridges as the user's message with no params; when the query
-    carries no such label (an inaccessible message has no keyboard) the user gets the one
+    The tapped button's ``callback_data`` is the option's wire token; the anchor ``message_id``
+    the query reports keys the side record holding that message's option records, so the token
+    maps back to the exact :class:`StoredOption` — its text (submitted as the turn) and its
+    author-set id / description (carried as ``params.reply_id`` / ``params.reply_description``).
+    A select / suggested-reply tap resolves through the shared ladder (like a typed reply); a
+    notify-option tap (no pending ask — a correlation miss) enters the conversation as a visitor
+    message via the bridge. A tap whose token no live option record holds (an expired ask, a
+    stale keyboard) answers nothing and claims no ask: the tapped button's label, read off the
+    query's own keyboard, bridges as the user's message with no params; when the query carries
+    no such label (an inaccessible message has no keyboard) the user gets the one
     choice-unavailable notice.
 
     The callback query is answered first (best-effort) so the button's spinner clears
@@ -191,7 +168,7 @@ async def _resolve_callback(settings: TelegramSettings, update: dict[str, object
     query_id = callback_query.get("id")
     if isinstance(query_id, str) and query_id:
         try:
-            await answer_callback_query(query_id)
+            await answer_callback_query(bot.token, query_id)
         except ChannelDeliveryError as exc:
             logger.warning("telegram inbound: answerCallbackQuery for %s failed: %s", query_id, exc)
 
@@ -202,40 +179,37 @@ async def _resolve_callback(settings: TelegramSettings, update: dict[str, object
     message_id = message.get("message_id")
     chat_id = chat.get("id") if isinstance(chat, dict) else None
     data = callback_query.get("data")
-    if not isinstance(message_id, int) or not isinstance(chat, dict) or not isinstance(chat_id, int):
+    if not isinstance(message_id, int) or not isinstance(chat_id, int):
         return _ignored("callback query carries no anchor message/chat id")
     if not isinstance(data, str) or not data:
         return _ignored("callback query carries no callback_data token")
 
     # A tap is a reply to the message holding the keyboard, in the tapping chat.
     tapped_message_id = str(message_id)
-    options = await get_options(str(chat_id), str(message_id))
+    options = await get_options(scoped_correlation_key(bot.id, str(chat_id), tapped_message_id))
     matched = None if options is None else next((option for option in options if option.callback_data == data), None)
     if matched is None:
-        return await _bridge_stale_tap(settings, chat_id, message, data, update, tapped_message_id)
+        return await _bridge_stale_tap(bot, chat_id, message, data, update, tapped_message_id)
     text = matched.text
-    # Opaque tap enrichment carried onto a BRIDGED turn (never surfaced on a clean answer
-    # forward, whose seam takes only the answer): the author-set id and any row description.
+    # Opaque tap enrichment: the author-set id and any row description.
     reply_params = _reply_params(matched)
 
-    # A recipient-chat tap on a select/suggested-reply ask resolves via the ladder; a
-    # miss (a notify option, or an expired ask) falls through to the bridge — the same
-    # split the typed-reply path takes, keyed on the anchor message id.
-    if _is_recipient_chat(chat, settings):
-        resolved = await _resolve_answer(
-            settings,
-            message_id,
-            chat_id,
-            text,
-            update,
-            medium_message_id=None,
-            reply_to_medium_message_id=tapped_message_id,
-            params=reply_params,
-        )
-        if resolved is not None:
-            return resolved
+    # A tap on a pending ask resolves via the ladder; a miss (a notify option, or an ask
+    # that is over) falls through to the bridge, as the typed reply does.
+    resolved = await _resolve_answer(
+        bot,
+        message_id,
+        chat_id,
+        text,
+        update,
+        medium_message_id=None,
+        reply_to_medium_message_id=tapped_message_id,
+        params=reply_params,
+    )
+    if resolved is not None:
+        return resolved
     return await _bridge(
-        settings,
+        bot,
         chat_id,
         text,
         update,
@@ -245,59 +219,9 @@ async def _resolve_callback(settings: TelegramSettings, update: dict[str, object
     )
 
 
-def _verify_secret(request: Request, settings: TelegramSettings) -> Response | None:
-    """Transport auth for the inbound door, FAILING CLOSED.
-
-    Returns a 500 when the webhook secret is unconfigured, a constant 401 deny when
-    the ``X-Telegram-Bot-Api-Secret-Token`` header is absent or wrong, or ``None``
-    when the request is authenticated.
-    """
-    configured = settings.webhook_secret.get_secret_value() if settings.webhook_secret else ""
-    if not configured:
-        return _misconfigured("CHANNEL_TELEGRAM_WEBHOOK_SECRET")
-
-    provided = request.headers.get(_SECRET_HEADER)
-    # Hash both sides before the constant-time compare so an unequal-length raw
-    # input can't leak the secret's length; sha256 fixes both at 32 bytes.
-    if provided is None or not hmac.compare_digest(
-        hashlib.sha256(provided.encode()).digest(),
-        hashlib.sha256(configured.encode()).digest(),
-    ):
-        return _denied()
-    return None
-
-
-class _UpdateRejectedError(Exception):
-    """A bounded-read or parse failure carrying the webhook response to return."""
-
-    def __init__(self, response: Response) -> None:
-        super().__init__()
-        self.response = response
-
-
-async def _read_update(request: Request) -> dict[str, object]:
-    """Read the bounded request body and parse it into an update dict.
-
-    Raises :class:`_UpdateRejectedError` carrying a 413 (over the byte cap), or a 400
-    (unparseable body, or a body that is not a JSON object).
-    """
-    try:
-        body = await read_bounded_body(request, _MAX_BODY_BYTES)
-    except RequestBodyTooLargeError:
-        raise _UpdateRejectedError(JSONResponse({"error": "payload too large"}, status_code=413)) from None
-    try:
-        update = json.loads(body)
-    except ValueError:
-        raise _UpdateRejectedError(JSONResponse({"error": "body must be a JSON object"}, status_code=400)) from None
-    if not isinstance(update, dict):
-        raise _UpdateRejectedError(JSONResponse({"error": "body must be a JSON object"}, status_code=400))
-    return update
-
-
 class _Bridgeable(NamedTuple):
-    """A text message that becomes a turn: its chat and numeric chat id, and the turn text."""
+    """A text message that becomes a turn: its numeric chat id and the turn text."""
 
-    chat: dict[str, object]
     chat_id: int
     text: str
 
@@ -413,13 +337,12 @@ def _message_fields(message: dict[str, object]) -> _Bridgeable | _MediaMessage |
     if isinstance(text, str):
         if not text.strip():
             return _Refused(chat_id, "text", InboundRejectionReason.UNREADABLE)
-        return _Bridgeable(chat, chat_id, text)
+        return _Bridgeable(chat_id, text)
     member = _resolve_media(message)
     if member is not None:
         raw_caption = message.get("caption")
         caption = raw_caption.strip() if isinstance(raw_caption, str) and raw_caption.strip() else None
         return _MediaMessage(
-            chat=chat,
             chat_id=chat_id,
             member=member,
             caption=caption,
@@ -440,7 +363,7 @@ def _message_fields(message: dict[str, object]) -> _Bridgeable | _MediaMessage |
 
 
 @tai42_app.http.custom_route(
-    "/inbound",
+    "/inbound/{bot_id}",
     door=CHANNEL_DOOR_NAME,
     methods=["POST"],
     summary="Telegram channel inbound webhook",
@@ -450,52 +373,57 @@ def _message_fields(message: dict[str, object]) -> _Bridgeable | _MediaMessage |
 async def inbound(request: Request) -> Response:
     """Receive a Telegram webhook update, resolve a pending ask or bridge the message.
 
-    Transport auth runs first. A ForceReply reply from a recipient chat matching a
-    pending question is forwarded to its callback door; any other text message — or
-    an expired reply — is bridged to the conversation route.
+    A reply to a pending question, or a tap on its keyboard, is claimed as its answer; any
+    other message is bridged to the conversation route.
     """
-    settings = telegram_settings()
-
-    denied = _verify_secret(request, settings)
+    denied = verify_webhook_secret(request)
     if denied is not None:
         return denied
+    update = await read_update(request)
+    if isinstance(update, JSONResponse):
+        return update
 
-    try:
-        update = await _read_update(request)
-    except _UpdateRejectedError as rejected:
-        return rejected.response
+    bot_id = request.path_params["bot_id"]
+    bot = await served_bot(bot_id)
+    if bot is None:
+        return _ignored(f"no connection serves the bot {bot_id}")
+
     update_id = update.get("update_id")
     if not isinstance(update_id, int):
         return JSONResponse({"error": "update carries no integer update_id"}, status_code=400)
 
     try:
-        claim = await claim_delivery(str(update_id))
+        claim = await claim_delivery(bot.id, str(update_id))
     except DeliveryInFlightError:
-        logger.info("telegram inbound: update %s is being handled by another delivery; answered 503", update_id)
+        logger.info(
+            "telegram inbound: update %s of bot %s is being handled by another delivery; answered 503",
+            update_id,
+            bot.id,
+        )
         return JSONResponse({"error": "update in flight"}, status_code=503)
     if claim is None:
         return _ignored(f"update {update_id} already handled")
     try:
         async with settle_delivery(claim):
-            return await _route_handled_update(settings, update)
+            return await _route_handled_update(bot, update)
     except _UpdateNotHandledError as unhandled:
         return unhandled.response
 
 
-async def _route_handled_update(settings: TelegramSettings, update: dict[str, object]) -> Response:
+async def _route_handled_update(bot: Bot, update: dict[str, object]) -> Response:
     """Route one claimed update, raising :class:`_UpdateNotHandledError` for an answer that is not a 2xx."""
-    response = await _route_update(settings, update)
+    response = await _route_update(bot, update)
     if not 200 <= response.status_code < 300:
         raise _UpdateNotHandledError(response)
     return response
 
 
-async def _route_update(settings: TelegramSettings, update: dict[str, object]) -> Response:
+async def _route_update(bot: Bot, update: dict[str, object]) -> Response:
     """Route one claimed update: a button tap, a refused content, a media message or a text message."""
     # An inline-keyboard button tap arrives as a callback_query, not a message: it
     # maps the tapped option's index back to its text and resolves/bridges it.
     if isinstance(update.get("callback_query"), dict):
-        return await _resolve_callback(settings, update)
+        return await _resolve_callback(bot, update)
 
     message = update.get("message")
     if not isinstance(message, dict):
@@ -504,17 +432,16 @@ async def _route_update(settings: TelegramSettings, update: dict[str, object]) -
     if isinstance(fields, Response):
         return fields
     if isinstance(fields, _Refused):
-        return await _notify_rejected(settings, fields.chat_id, update, fields.kind, fields.reason)
+        return await _notify_rejected(bot, fields.chat_id, update, fields.kind, fields.reason)
 
     # A media message is fetched and ingested into served media FIRST, then routed by the same
     # reply-correlation the text path uses: a reply to a still-pending ask resolves it (text +
     # parity params), otherwise the typed attachment turn bridges.
     if isinstance(fields, _MediaMessage):
-        return await _bridge_media(settings, fields, message, update)
+        return await _bridge_media(bot, fields, message, update)
 
     return await _resolve_or_bridge(
-        settings,
-        fields.chat,
+        bot,
         fields.chat_id,
         fields.text,
         message,

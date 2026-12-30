@@ -1,33 +1,46 @@
 """The refusal of an MCP selection change that would stop picking a tool something still uses.
 
-Every manifest write passes :class:`~tai42_skeleton.config.service.ConfigService`, which runs
-:func:`refuse_held_unpicks` on the stored document and the one it would persist; this module is
-that pipeline's check. The check judges the write's candidate: the manifest it would persist and
-the env it would leave, with the stored presets and the listing this worker bound the server
-from, not the bound set, which holds only the selected tools.
+Every write of a server's selection passes :class:`~tai42_skeleton.config.service.ConfigService`: a
+manifest write runs :func:`refuse_held_unpicks` on the stored document and the one it would persist, a
+write of a mounted server's settings :func:`refuse_unpicks` on the two selections. The check judges the
+write's candidate: the configuration it would persist and the env it would leave, with the stored
+presets and the listing this worker bound the server from, not the bound set, which holds only the
+selected tools.
 """
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from typing import TYPE_CHECKING
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import selection_admits
-from tai42_skeleton.operations.holders import JudgedConfig, holders_refusal, rename_holders_by_tool
+from tai42_skeleton.operations.holders import JudgedConfig, rename_holders_by_tool, used_by_refusal
 from tai42_skeleton.operations.listing_failure import listing_failure
 from tai42_skeleton.operations.reference_graph import StoredPresets
 from tai42_skeleton.tools import holder_kinds
-from tai42_skeleton.tools.naming import normalized_name
+from tai42_skeleton.tools.naming import is_served_under
 
 if TYPE_CHECKING:
     from tai42_contract.manifest import TaiMCPConfig
 
     from tai42_skeleton.manifest import Manifest
 
-_TAIL = "remove those references first, or keep those tools picked"
+
+@dataclass(frozen=True)
+class SelectionChange:
+    """One server's entry before and after a write; ``name`` is what a refusal calls the server.
+
+    ``prefix`` is what its tools are served under.
+    """
+
+    name: str
+    prefix: str
+    before: TaiMCPConfig
+    after: TaiMCPConfig
 
 
 async def unpick_holders(names: Sequence[str], config: JudgedConfig) -> dict[str, list[ReferenceHolder]]:
@@ -60,10 +73,10 @@ def _place(holder: ReferenceHolder) -> tuple[str, str, str, tuple[tuple[str, str
     return holder.kind, holder.tag, holder.name, tuple(sorted(holder.locator.items()))
 
 
-def _listed_names(entry: TaiMCPConfig) -> list[str]:
-    """The names ``entry``'s lists carry that are served names of its title."""
-    names = [*entry.include, *entry.exclude]
-    return [name for name in dict.fromkeys(names) if normalized_name(entry.title, name) == name]
+def _listed_names(change: SelectionChange) -> list[str]:
+    """The names the lists of ``change``'s two entries carry that are served names of its server."""
+    names = [name for entry in (change.before, change.after) for name in (*entry.include, *entry.exclude)]
+    return [name for name in dict.fromkeys(names) if is_served_under(change.prefix, name)]
 
 
 async def _served(entry: TaiMCPConfig, served_names: Callable[[TaiMCPConfig], Awaitable[Sequence[str]]]) -> set[str]:
@@ -79,32 +92,32 @@ class _CandidateOnce:
     """The write's candidate configuration, built at the first ask and kept for the rest of one check.
 
     Its presets are the stored ones read then, its settings env the one the write leaves, its
-    tool-extensions map the persisted manifest's.
+    tool-extensions map the one the write leaves.
     """
 
-    def __init__(self, env: Mapping[str, str], after: Manifest) -> None:
+    def __init__(self, env: Mapping[str, str], tool_extensions: Mapping[str, Sequence[Any]]) -> None:
         self._env = env
-        self._after = after
+        self._tool_extensions = tool_extensions
         self._config: JudgedConfig | None = None
 
     async def get(self) -> JudgedConfig:
         if self._config is None:
-            self._config = await JudgedConfig.build(await StoredPresets.read(), self._env, self._after.tool_extensions)
+            self._config = await JudgedConfig.build(await StoredPresets.read(), self._env, self._tool_extensions)
         return self._config
 
 
 async def _blocked_unpicks(
-    old: TaiMCPConfig,
-    new: TaiMCPConfig,
+    change: SelectionChange,
     served_names: Callable[[TaiMCPConfig], Awaitable[Sequence[str]]],
     candidate: _CandidateOnce,
 ) -> dict[str, list[ReferenceHolder]]:
-    """The names ``new`` stops picking that something still uses, each with its holders."""
+    """The names ``change`` stops picking that something still uses, each with its holders."""
+    old, new = change.before, change.after
 
     def leaves(name: str) -> bool:
         return selection_admits(name, old.include, old.exclude) and not selection_admits(name, new.include, new.exclude)
 
-    leaving = {name for name in [*_listed_names(old), *_listed_names(new)] if leaves(name)}
+    leaving = {name for name in _listed_names(change) if leaves(name)}
     served: set[str] | None = None
     if not old.include and new.include:
         served = await _served(old, served_names)
@@ -118,46 +131,54 @@ async def _blocked_unpicks(
         return {}
     if served is None:
         served = await _served(old, served_names)
-    bodies = (await candidate.get()).presets.bodies
-    return {name: holders for name, holders in held.items() if name in served and name not in bodies}
+    return {name: holders for name, holders in held.items() if name in served}
 
 
 async def refuse_held_unpicks(
-    before: Manifest,
+    before: Iterable[TaiMCPConfig],
     after: Manifest,
     served_names: Callable[[TaiMCPConfig], Awaitable[Sequence[str]]],
     env: Mapping[str, str],
 ) -> None:
-    """Raise ``ConflictError`` when ``after`` would stop picking a tool something still uses.
+    """:func:`refuse_unpicks` for each title both the stored ``mcp`` entries ``before`` and ``after`` hold."""
+    stored = {entry.title: entry for entry in before}
+    changes = [
+        SelectionChange(name=entry.title, prefix=entry.title, before=stored[entry.title], after=entry)
+        for entry in after.mcp
+        if entry.title in stored
+    ]
+    await refuse_unpicks(changes, after.tool_extensions, served_names, env)
 
-    For each ``mcp`` title in both manifests whose ``include`` or ``exclude`` differs, the
-    leaving names are the entry's listed names (those carrying the title's served-name prefix)
-    that ``selection_admits`` turns from picked under ``before`` to not picked under ``after``,
-    plus, when ``before`` picks by exclusion and ``after`` by an include list, the served names
-    it turns so (``served_names`` lists ``before``'s entry for that). The holders are judged in the
+
+async def refuse_unpicks(
+    changes: Iterable[SelectionChange],
+    tool_extensions: Mapping[str, Sequence[Any]],
+    served_names: Callable[[TaiMCPConfig], Awaitable[Sequence[str]]],
+    env: Mapping[str, str],
+) -> None:
+    """Raise ``ConflictError`` when one of ``changes`` would stop picking a tool something still uses.
+
+    For each whose ``include`` or ``exclude`` differs, the leaving names are the listed names (those
+    carrying the server's served-name prefix) that ``selection_admits`` turns from picked before to not
+    picked after, plus, when it picked by exclusion and then picks by an include list, the served names
+    it turns so (``served_names`` lists the entry before for that). The holders are judged in the
     write's candidate: the stored presets' active bodies, read once, at the first leaving name, each
     walked at most once for the whole check; the settings ``env`` gives, walked at most once; and
-    ``after``'s tool-extensions map. The leaving names are put to :func:`unpick_holders` together. When a leaving
-    name has a holder, the server is listed (once per title): a held name it does not serve is
-    not bound through this entry and does not refuse, a served one that a stored preset owns is
-    dropped (the binder binds no MCP tool under a stored preset's name), and any other refuses.
+    ``tool_extensions``. The leaving names are put to :func:`unpick_holders` together. When a leaving
+    name has a holder, the server is listed (once per change): a held name it does not serve is
+    not bound through this entry and does not refuse, and any other refuses.
     A listing failure raises naming the title (:func:`listing_failure`): a 503 with ``code``
     ``mcp-server-starting`` while the server's start is in progress, a 503 with ``code``
     ``mcp-server-not-loaded`` when this worker has not loaded the server, else a 502 with the
     recorded cause. The check never passes on a server it could not list.
     """
-    before_entries = {entry.title: entry for entry in before.mcp}
-    candidate = _CandidateOnce(env, after)
-    heads: list[str] = []
-    refusing: list[ReferenceHolder] = []
-    for entry in after.mcp:
-        old = before_entries.get(entry.title)
-        if old is None or (list(old.include), list(old.exclude)) == (list(entry.include), list(entry.exclude)):
+    candidate = _CandidateOnce(env, tool_extensions)
+    used: list[tuple[str, list[ReferenceHolder]]] = []
+    for change in changes:
+        old, new = change.before, change.after
+        if (list(old.include), list(old.exclude)) == (list(new.include), list(new.exclude)):
             continue
-        blocked = await _blocked_unpicks(old, entry, served_names, candidate)
-        if blocked:
-            heads.append(f"tool selection of {entry.title!r} cannot unpick {', '.join(repr(n) for n in blocked)}")
-            for holders in blocked.values():
-                refusing.extend(holders)
-    if heads:
-        raise await holders_refusal("; ".join(heads), refusing, _TAIL)
+        blocked = await _blocked_unpicks(change, served_names, candidate)
+        used.extend((f"{change.name}: {name}", holders) for name, holders in blocked.items())
+    if used:
+        raise await used_by_refusal(used)

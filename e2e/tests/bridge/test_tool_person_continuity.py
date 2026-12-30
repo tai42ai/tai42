@@ -24,6 +24,7 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, WHATSAPP_INBOUND_PATH, post_inbound
 from tai42_e2e.manifests import (
     BRIDGE_TWILIO_CLIENT,
     BRIDGE_TWILIO_FROM,
@@ -34,12 +35,9 @@ from tai42_e2e.manifests import (
 from ._bridge_support import (
     LINK_REPLY_PREFIX,
     LINKED_TEXT,
-    TWILIO_INBOUND_PATH,
     UNLINKED_TEXT,
-    WHATSAPP_INBOUND_PATH,
     BridgeHarness,
     extract_pair_code,
-    post_inbound,
     post_twilio_text,
     post_whatsapp_text,
     transcript_path,

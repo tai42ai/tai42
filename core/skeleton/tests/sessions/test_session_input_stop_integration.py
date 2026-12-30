@@ -25,6 +25,7 @@ from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWERED_BY
 from tai42_skeleton.interactions.session_ask import SESSION_ANSWER_TOOL
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
 from tai42_skeleton.operations.sessions.session_acts import stop_input
+from tai42_skeleton.runs.chokepoint import resume_origin
 from tai42_skeleton.sessions.actor import turns
 from tai42_skeleton.sessions.actor.running_holders import held_here
 from tai42_skeleton.sessions.answer_continuation import session_answer
@@ -255,10 +256,10 @@ async def test_an_ask_that_kills_its_turn_expiring_after_the_turn_s_last_event_l
     await wait_reached(events_ended, "the end of the turn's events")
     (asked,) = await asks_stored(world, session_id)
 
-    with state_context(StateContext(door="continuation", candidates=None, thread=session_id, run=None)):
-        await session_answer(
-            str(asked.data["ask_id"]), {"answer": None, "reply_to": None, "params": None}, EXPIRY_ANSWERED_BY
-        )
+    ask_id = str(asked.data["ask_id"])
+    context = StateContext(door="continuation", candidates=None, thread=session_id, run=None)
+    with state_context(context), resume_origin(ask_id):
+        await session_answer(ask_id, {"answer": None, "reply_to": None, "params": None}, EXPIRY_ANSWERED_BY)
     await _command_executed(world, session_id, "answer")
     released.set()
     (ended,) = await world.until_event(session_id, "turn.ended")

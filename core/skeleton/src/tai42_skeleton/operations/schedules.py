@@ -15,7 +15,8 @@ List/create/delete each dispatch a NAMED inner tool and wrap that dispatch ident
 * an ``UnknownToolError`` naming a DIFFERENT tool escaped the running tool's own body —
   a structured :class:`OperationFailedError` (500);
 * a typed :class:`OperationError` (most sharply ``PermissionDeniedError``) passes through as
-  the answer it already is;
+  the answer it already is; on create, which runs any tool once, so do the dispatch gate's
+  typed refusal of a DIFFERENT tool and the typed error a tool error was raised from;
 * any other exception becomes a structured ``OperationFailedError`` (500), never an opaque
   "Internal Server Error".
 
@@ -114,7 +115,7 @@ from tai42_skeleton.operations.ownership_acts import (
     ShareRequest,
     ShareWith,
 )
-from tai42_skeleton.operations.record_target import release_unnamed_record_media
+from tai42_skeleton.operations.record_target import record_media_let_go
 from tai42_skeleton.operations.reference_check import RegistryReference
 from tai42_skeleton.operations.reference_graph import assert_blob_references_resolve
 from tai42_skeleton.operations.response_models.schedules import ScheduleListResponse
@@ -143,14 +144,22 @@ _SCHEDULE_RECORDS: TypeAdapter[list[ScheduleRecord]] = TypeAdapter(list[Schedule
 
 
 async def _resolve_schedule_dispatch(
-    tool_name: str, tool_kwargs: dict[str, Any], cadence: ScheduleCadence | None, schedule_name: str | None
+    tool_name: str,
+    tool_kwargs: dict[str, Any],
+    cadence: ScheduleCadence | None,
+    schedule_name: str | None,
+    *,
+    subject: StateSubject | None,
+    state_binding: StateBinding | None,
+    contract: ParkableDoorMixin | None,
 ) -> tuple[str, dict[str, Any]]:
     """Resolve the (tool name, arguments) the create door dispatches.
 
     No cadence dispatches the base tool once with its own arguments. A cadence dispatches the base
     tool's ``<tool_name>_schedule_task`` vehicle (the backend's ``schedule_task`` extension), which must
     be registered, with the schedule's name and the dumped cadence merged over the tool's arguments
-    (the schedule keys win on collision).
+    (the schedule keys win on collision). A schedule given no name takes the one derived from what it
+    fires, which the subject, the binding and the contract are part of.
     """
     if cadence is None:
         return tool_name, {**tool_kwargs}
@@ -163,7 +172,14 @@ async def _resolve_schedule_dispatch(
     return branch_name, {
         **tool_kwargs,
         SCHEDULE_NAME_KEY: schedule_name
-        or derived_schedule_name(tool_name, {"tool_name": tool_name, "tool_kwargs": tool_kwargs}, cadence),
+        or derived_schedule_name(
+            tool_name,
+            {"tool_name": tool_name, "tool_kwargs": tool_kwargs},
+            cadence,
+            subject=subject,
+            state_binding=state_binding,
+            contract=contract,
+        ),
         SCHEDULE_CADENCE_KEY: cadence.model_dump(mode="json"),
     }
 
@@ -212,6 +228,14 @@ async def list_schedules() -> list[dict[str, Any]]:
             f"{refusals_text(list[ScheduleListRow], exc)}"
         ) from exc
     return [row.model_dump(mode="json") for row in rows]
+
+
+async def stored_schedules() -> list[ScheduleRecord]:
+    """Every stored schedule as :func:`export_schedules_raw` reads it; none where no scheduling backend is installed."""
+    try:
+        return await export_schedules_raw()
+    except NotSupportedError:
+        return []
 
 
 async def export_schedules_raw() -> list[ScheduleRecord]:
@@ -389,6 +413,7 @@ async def _fire_run_once(
             arguments,
             subject=subject,
             state_binding=state_binding,
+            binding_owner=None,
             contract=contract,
             receives_outcome=True,
         )
@@ -489,7 +514,15 @@ async def create_schedule(
     await assert_blob_references_resolve(
         RegistryReference("scheduled tool", tool_name), tool_name, tool_kwargs, "tool_kwargs"
     )
-    dispatch_name, arguments = await _resolve_schedule_dispatch(tool_name, tool_kwargs, cadence, schedule_name)
+    dispatch_name, arguments = await _resolve_schedule_dispatch(
+        tool_name,
+        tool_kwargs,
+        cadence,
+        schedule_name,
+        subject=subject,
+        state_binding=state_binding,
+        contract=contract if has_contract else None,
+    )
     _refuse_reserved_schedule_keys(arguments)
     # Admit the binding into the save region before persisting the schedule — a refusal fails the
     # create as a 4xx; a failed dispatch detaches what the create attached; a run-once fire runs
@@ -528,9 +561,8 @@ async def create_schedule(
 
             name = arguments[SCHEDULE_NAME_KEY]
             held = await schedule_held_media(name)
-            written = await dispatch_schedule_creation(dispatch_name, _submit)
-            await release_unnamed_record_media("schedule", name, held, ())
-            return written
+            async with record_media_let_go("schedule", name, held, ()):
+                return await dispatch_schedule_creation(dispatch_name, _submit)
 
     async def _fire() -> Any:
         return await _fire_run_once(
@@ -553,20 +585,23 @@ async def delete_schedule(schedule_name: str) -> Any:
 
     The media its stored input held go with it.
     """
-    held = await schedule_held_media(schedule_name) if await _scheduling_backend_present() else []
-    deleted = await _run_schedule_tool(
+    return await _run_schedule_tool(
         SCHEDULE_DELETE_TOOL, {"name": schedule_name}, door="delete-schedule", act="deletion"
     )
-    if isinstance(deleted, dict) and deleted.get("status") == "deleted":
-        await release_unnamed_record_media("schedule", schedule_name, held, ())
-    return deleted
 
 
 @operation(
     summary="Share a schedule",
     tags=["schedules"],
     reload_gated=True,
-    errors=[NotSupportedError, PermissionDeniedError, UnavailableError, OperationFailedError, *_OWNER_ACT_ERRORS],
+    errors=[
+        BadRequestError,
+        NotSupportedError,
+        PermissionDeniedError,
+        UnavailableError,
+        OperationFailedError,
+        *_OWNER_ACT_ERRORS,
+    ],
     request_model=ShareRequest,
     response_model=SharedRecordView,
 )

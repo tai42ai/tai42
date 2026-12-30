@@ -43,20 +43,21 @@ from contextvars import ContextVar
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 
-from tai42_contract.states.errors import InvalidPathError
+from tai42_contract.states.errors import InvalidPathError, StateNotFoundError
 from tai42_contract.states.models import ApplyResult, StateSubject, UnitCommitResult
 from tai42_contract.states.unit import StateUnitClosedError, StateUnitSaveFailedError
 from tai42_kit.states.apply import apply_ops as apply_path_ops
 from tai42_kit.states.apply import guard_skip_rows, partition_guarded, validate_ops
 from tai42_kit.states.record_validation import validate_document
 from tai42_kit.utils.data import current_user
+from tai42_kit.utils.error_text import named_error_text
 
-from tai42_skeleton.runs.recorded_values import named_error_text
 from tai42_skeleton.states.outbox.calls import deferred_call_kind
 from tai42_skeleton.states.outbox.drain import drained
 from tai42_skeleton.states.outbox.keys import record_key
 from tai42_skeleton.states.outbox.models import OutboxCall, OutboxItem, OutboxSubject
 from tai42_skeleton.states.service.base import _StatesServiceBase
+from tai42_skeleton.states.service.gate import absent_state, ask_record_use
 from tai42_skeleton.states.service.outcome_hold import OutcomeHold
 from tai42_skeleton.states.service.staging import (
     RecordName,
@@ -72,6 +73,7 @@ from tai42_skeleton.states.store.trace import _refuse_composing_shape, stamp_tra
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
 
+    from tai42_contract.ownership import PrincipalId
     from tai42_contract.states.models import StateBatchWrite, WriteOrigin
 
     from tai42_skeleton.states.store.base import ApplyEntry
@@ -171,12 +173,15 @@ class _StateUnit:
 
         Each touched subject's document is validated once. The hold runs last and changes nothing
         until every held write is validated, so a refused hold leaves only the projection to roll back.
+        The use of each state, and of its templates, is asked first, once of each distinct principal of the set.
         """
         async with self._staging:
             self._ensure_open()
             snapshot = self._snapshot()
             batch = self._next_batch()
             try:
+                for state, principal in dict.fromkeys((w.state, w.principal) for w in [*writes, *on_outcome]):
+                    await self._ask(state, principal)
                 out: list[ApplyResult] = []
                 touched: dict[RecordName, tuple[str, StateSubject]] = {}
                 for item in writes:
@@ -206,6 +211,7 @@ class _StateUnit:
             batch = self._next_batch()
             item = StagedReplace(state=state, subject=subject, data=data, origin=origin)
             try:
+                await self._ask(state, None)
                 record = await self._project_replace(item, batch)
             except BaseException:
                 self._restore(snapshot)
@@ -225,6 +231,17 @@ class _StateUnit:
             ctx = await self._service._store.read_apply_context(state, catalog=self._service._catalog)
             self._contexts[state] = ctx
         return ctx
+
+    async def _ask(self, state: str, principal: PrincipalId | None) -> None:
+        """Ask the use of ``state``, templates included, of ``principal``, the acting one where ``None``."""
+        try:
+            version, _kinds, _entry = await self._apply_context(state)
+        except StateNotFoundError as exc:
+            raise absent_state(state, principal) from exc
+        entry = await self._service._catalog.catalog_entry_at(state, version)
+        if entry is None:
+            raise absent_state(state, principal)
+        await ask_record_use(state, entry, principal=principal)
 
     async def _base_view(self, state: str, subject: StateSubject) -> tuple[RecordName, dict[str, Any]]:
         """The key and the committed view of the record ``subject`` addresses, both read once per record."""
@@ -367,7 +384,7 @@ class _StateUnit:
         """Stage a call of ``tool`` with ``arguments`` to run after the unit's pending save applies.
 
         The registered ``tool`` call kind captures it with the caller's identity, state context,
-        run attribution and trace; it is dropped with the unit on discard.
+        run attribution, trace and the records it runs under; it is dropped with the unit on discard.
         """
         async with self._staging:
             self._ensure_open()

@@ -24,6 +24,7 @@ from starlette.responses import JSONResponse, PlainTextResponse
 from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration
 from tai42_kit.clients import ClientSettings, client_ctx
+from tai42_kit.clients.base import PoolKey
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.doors import register_door
@@ -156,8 +157,8 @@ async def readiness_check(request: Request) -> JSONResponse:
     # Two Redis subsystems on an explicit TAI_DEFAULT_REDIS_URL, or two Postgres
     # subsystems whose settings prefixes differ but resolve to one DSN, dedupe to a
     # single ping; two distinct DSNs (or URLs) stay two pings.
-    distinct: dict[tuple[type, str], tuple[type, ClientSettings]] = {}
-    subsystem_keys: dict[str, list[tuple[type, str]]] = {}
+    distinct: dict[tuple[type, PoolKey], tuple[type, ClientSettings]] = {}
+    subsystem_keys: dict[str, list[tuple[type, PoolKey]]] = {}
     for name, client_cls, settings in targets:
         key = (client_cls, client_cls().pool_key(**settings.client_kwargs()))
         distinct.setdefault(key, (client_cls, settings))
@@ -165,7 +166,7 @@ async def readiness_check(request: Request) -> JSONResponse:
 
     keys = list(distinct)
     results = await asyncio.gather(*(_ping_connection(*distinct[key]) for key in keys))
-    outcome: dict[tuple[type, str], Exception | None] = dict(zip(keys, results, strict=True))
+    outcome: dict[tuple[type, PoolKey], Exception | None] = dict(zip(keys, results, strict=True))
 
     checks: dict[str, str] = {}
     ready = True

@@ -7,6 +7,7 @@ carries; a task's job carrying no context runs the tool directly, with no deposi
 from __future__ import annotations
 
 import pytest
+from celery.backends.cache import CacheBackend
 from tai42_contract.backend import IntervalCadence, ScheduleRowError, StoredSchedule
 from tai42_kit.backend.testing import RecordingFireStore, fire_store_on
 from tai42_kit.utils.schedule_subject import (
@@ -63,12 +64,40 @@ async def test_scheduled_fire_with_key_and_contract_drives_the_door(stub_app, mo
     # The stamped identity is bound and the door is driven receiver-less; the contract's ``start_expr``
     # replaces the base arguments, and the tool runs under the ``schedule`` subject context.
     assert stub_app.interactions.binds == [("schedule", "svc", "fp-1")]
-    # The bind held, so the fire clears the error the row held.
+    # The fire worked, so it clears the error the row held.
     assert store.fire_errors == [("nightly", None)]
     assert stub_app.interactions.visit_calls[0].receives_outcome is False
     assert stub_app.interactions.visit_calls[0].context.door == "schedule"
     assert stub_app.interactions.visit_calls[0].context.candidates.by_kind == {"person": "p-1"}
     assert stub_app.tools.run_calls == [("greet", {"greeting": "hi"})]
+
+
+async def test_scheduled_fire_whose_tool_fails_records_it_on_the_schedule_s_row(
+    stub_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = RecordingFireStore(
+        StoredSchedule(
+            name="nightly",
+            cadence=IntervalCadence(every=60),
+            paused=False,
+            ownership=SCHEDULE_OWNERSHIP,
+            error=ScheduleRowError(message="an earlier refusal"),
+        )
+    )
+    monkeypatch.setattr(stub_app.tools, "run_error", RuntimeError("the tool is down"))
+    with fire_store_on(store), pytest.raises(RuntimeError, match="the tool is down"):
+        await run_tool(
+            "task-1",
+            **{
+                celery_settings().tool_name_arg: "greet",
+                SCHEDULE_DOOR_ARG: "nightly",
+                SCHEDULE_TARGET_KIND_ARG: "tool",
+                SCHEDULE_RUNS_AS_ARG: "svc",
+                SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp-1",
+            },
+        )
+    ((name, error),) = store.fire_errors
+    assert (name, error.message) == ("nightly", "the tool is down")
 
 
 async def test_task_job_runs_as_the_continuation_door_on_its_carried_context(stub_app) -> None:
@@ -103,7 +132,9 @@ async def test_plain_background_job_runs_the_tool_directly(stub_app) -> None:
     assert stub_app.tools.run_calls == [("greet", {"subject": _SUBJECT, "message": "hi"})]
 
 
-def test_a_scheduled_fire_at_an_agent_hands_its_input_over_under_the_celery_task_s_id(stub_app) -> None:
+def test_a_scheduled_fire_at_an_agent_hands_its_input_over_under_the_celery_task_s_id(
+    stub_app, result_backend: CacheBackend
+) -> None:
     store = RecordingFireStore(
         StoredSchedule(name="nightly", cadence=IntervalCadence(every=60), paused=False, ownership=SCHEDULE_OWNERSHIP)
     )

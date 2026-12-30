@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Any
 
 import pytest
@@ -25,7 +26,7 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.db.transactions import skeleton_transaction
-from tai42_skeleton.operations.sessions import fork_session, get_session
+from tai42_skeleton.operations.sessions import fork_session, get_session, open_session
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
 from tai42_skeleton.sessions import writes
 from tai42_skeleton.sessions.actor import engine_turns, turns
@@ -96,6 +97,20 @@ async def test_an_engine_event_with_no_engine_up_under_the_holder_is_refused_at_
     (refused,) = await world.until_event(session_id, "error")
     assert refused.data == {"code": "engine_turn_refused", "message": "engine ended before the turn opened"}
     assert refused.turn == 0
+
+
+async def test_an_engine_event_of_a_template_naming_a_deleted_tool_is_refused_at_turn_zero(world: SessionWorld) -> None:
+    view = await open_session(agent=await world.agent_naming("engine_probe_gone"), keep_running=True)
+    session_id = str(view["id"])
+    await world.until_event(session_id, "session.opened")
+    text = "tool engine_probe_gone does not exist (deleted)"
+    with pytest.raises(RuntimeRefused, match=rf"^{re.escape(text)}$"):
+        await world.runtime.open_turn(ENGINE_ORIGIN, "fe9")
+    (refused,) = await world.until_event(session_id, "error")
+    assert (refused.turn, refused.data) == (0, {"code": "held_name_gone", "message": text})
+    assert await commands_taken_and_done(session_id, "engine_turn") == [(True, True)]
+    assert "turn.started" not in await world.event_names(session_id)
+    assert await world.state(session_id) == "idle"
 
 
 async def test_an_engine_event_through_an_ended_hold_is_refused_at_the_call(world: SessionWorld) -> None:

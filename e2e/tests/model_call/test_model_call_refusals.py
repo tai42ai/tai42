@@ -43,7 +43,7 @@ def _refusals(uniq: Callable[[str], str]) -> list[tuple[dict[str, Any], tuple[in
             {"input": words, "presets": [{"name": "p", "base_tool": "e2e_echo", "fixed_kwarg": {}}]},
             (400, "unknown field presets.0.fixed_kwarg"),
         ),
-        ({"input": words, "tools": [missing_tool]}, (400, f"unknown tool {missing_tool}")),
+        ({"input": words, "tools": [missing_tool]}, (404, f"unknown tool: {missing_tool}")),
         (
             {
                 "input": words,
@@ -51,7 +51,7 @@ def _refusals(uniq: Callable[[str], str]) -> list[tuple[dict[str, Any], tuple[in
                     {"name": "over_nothing", "base_tool": missing_tool, "description": "d", "fixed_kwargs": {}}
                 ],
             },
-            (400, f"unknown tool {missing_tool}"),
+            (404, f"unknown tool: {missing_tool}"),
         ),
         (
             {

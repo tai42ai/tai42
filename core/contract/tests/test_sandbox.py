@@ -5,13 +5,18 @@ manifest wiring (kind, binding, ``sandbox_module`` field)."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from contextlib import AbstractContextManager
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from pydantic import ValidationError
 
 from ._helpers import protocol_members
+
+if TYPE_CHECKING:
+    from tai42_contract.ownership import RecordFrame
 
 # -- Models --------------------------------------------------------------------
 
@@ -305,6 +310,7 @@ def test_session_info_carries_workspace_path_state_and_resources():
         durability="persistent",
         state="running",
         created_at=now,
+        ttl_seconds=None,
         expires_at=None,
         cpu=SandboxResourceReading(value=1.0),
         memory=SandboxResourceReading(reason="not reported"),
@@ -328,6 +334,7 @@ def _info(**overrides: Any):
         "durability": "persistent",
         "state": "asleep",
         "created_at": datetime.now(UTC),
+        "ttl_seconds": None,
         "expires_at": None,
         "cpu": SandboxResourceReading(reason="asleep"),
         "memory": SandboxResourceReading(reason="asleep"),
@@ -785,10 +792,14 @@ def test_app_interactions_exposes_ask_typed_by_the_contract_protocol():
         "resume_parked",
         "cancel_parked",
         "current_fire_identity",
+        "current_record_frames",
+        "record_frames_bound",
+        "run_record_frames",
         "bound_execution_identity_for_fire",
         "continuation_job_frame",
         "assert_resume_authorized",
         "assert_delivery_authorized",
+        "claim_follow_up",
         "redelivery_horizon_seconds",
         "callback_url_prefix",
         "chain_keys_admitted",
@@ -806,6 +817,7 @@ def test_app_interactions_exposes_ask_typed_by_the_contract_protocol():
         "kill_park",
         "kill_run_if_pending",
         "abort_parked_step",
+        "withdraw_question",
     }
     # ``ask`` is a read property typed as the already-carried Ask Protocol.
     prop = inspect.getattr_static(AppInteractions, "ask")
@@ -905,6 +917,15 @@ def test_app_interactions_double_threads_on_mismatch_through_the_typed_facet():
         async def cancel_parked(self, ids: list[str]) -> object:
             return None
 
+        def current_record_frames(self) -> tuple[RecordFrame, ...]:
+            raise AssertionError("not exercised")
+
+        def run_record_frames(self) -> tuple[RecordFrame, ...]:
+            raise AssertionError("not exercised")
+
+        def record_frames_bound(self, frames: Sequence[RecordFrame]) -> AbstractContextManager[None]:
+            raise AssertionError("not exercised")
+
         def current_fire_identity(self) -> tuple[str, str] | None:
             return None
 
@@ -913,6 +934,9 @@ def test_app_interactions_double_threads_on_mismatch_through_the_typed_facet():
 
         def continuation_job_frame(self, runs_as: str | None, fingerprint: str | None, context: object) -> object:
             return None
+
+        async def claim_follow_up(self, completion_id: str) -> bool:
+            raise AssertionError("not exercised")
 
         async def assert_resume_authorized(self, interaction_id: str) -> None:
             return None
@@ -963,6 +987,9 @@ def test_app_interactions_double_threads_on_mismatch_through_the_typed_facet():
             return False
 
         async def abort_parked_step(self, interaction_id: str, *, reason: str) -> bool:
+            return False
+
+        async def withdraw_question(self, interaction_id: str) -> bool:
             return False
 
         async def deliver_run_end(self, end: object, chain_key: str, *, refusal: object = None) -> None:

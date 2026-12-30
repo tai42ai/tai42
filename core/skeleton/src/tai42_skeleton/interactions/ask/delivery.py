@@ -23,17 +23,17 @@ from tai42_contract.interactions import (
     MediaItem,
     Wording,
 )
+from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.channels.send_span import send_span
 from tai42_skeleton.channels.settle import complete_owed_settle
-from tai42_skeleton.conversations.models import AskSend
 from tai42_skeleton.conversations.send_media import SendClaim
+from tai42_skeleton.conversations.send_models import AskSend
 from tai42_skeleton.conversations.sends import SendAttempts, recorded_send
 from tai42_skeleton.hooks.platform_events import emit_platform_event
 from tai42_skeleton.interactions import helper
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore, PruneResult, ttl
-from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.tools.turn_budget import mark_parked_question
 
 from .text_form import ask_text_form
@@ -174,7 +174,7 @@ def build_delivery_frame(
     Carries the recipient and the sending identity (the conversation's, when the ask is delivered
     into the conversation the run answers), the ask's text form (:func:`~.text_form.ask_text_form`)
     + format + suggested options, a form's normalized schema/prefill/pages, the display media
-    (absolute served refs), the per-send ``wording`` catalogue, the digression policy, the answer
+    (served refs as the platform keeps them), the per-send ``wording`` catalogue, the digression policy, the answer
     sink — the callback URL, or an external ask's own URL, the one its person visits — the stored
     deadline, the time zone of the people asked and whether the answer is ``sensitive`` (its body not to be persisted).
     """
@@ -198,7 +198,7 @@ def build_delivery_frame(
         pages=form_pages(fmt, format_payload),
         # A reacting form's triggers ride the delivery too, re-parsed from the payload the
         # request already validated, so the channel renders the reactive controls and routes
-        # each trigger back through the reaction door. None for a static form / non-form.
+        # each trigger back as a reaction. None for a static form / non-form.
         reactions=(
             FormReactions.model_validate(fields["reactions"])
             if is_form and fields.get("reactions") is not None
@@ -209,13 +209,12 @@ def build_delivery_frame(
         # re-checked on the frame against this format — the delivery frame is bounded exactly as the
         # ask. None otherwise.
         wording=(Wording.model_validate(fields["wording"]) if fields.get("wording") is not None else None),
-        # The question's display media rides the delivery too — the SAME stored items,
-        # here with any data: image substituted to an ABSOLUTE served reference, so a
-        # vendor can fetch it off-origin. None when the ask carried no media.
+        # The question's display media rides the delivery too — the SAME stored items, made
+        # ready for the channel's reader at the send. None when the ask carried no media.
         media=stored_media,
         # The ladder's authoritative path: the channel copies this (with ``wording``) onto the
-        # ``Correlation`` it parks, and the shared inbound-answer ladder reads them at the 400
-        # decision (bridge the digression / send the caller's refusal sentence).
+        # ``Correlation`` it parks, and the shared inbound-answer ladder reads them when the ask refuses
+        # a reply (bridge the digression / send the caller's refusal sentence).
         on_mismatch=on_mismatch,
         callback_url=fields["url"] if fmt is AnswerFormat.EXTERNAL else callback_url,
         timeout_at=timeout_at,
@@ -262,6 +261,7 @@ async def deliver_with_retry(
     question: str,
     sensitive: bool,
     session_id: str | None = None,
+    route_name: str | None = None,
     claim: SendClaim | None = None,
 ) -> None:
     """Deliver the question within the ask's budget, retrying typed-retryable failures with exponential backoff.
@@ -281,9 +281,14 @@ async def deliver_with_retry(
     written before the first attempt and ended once, by the attempt that succeeded or by the
     attempt history (see :func:`~tai42_skeleton.conversations.sends.recorded_send`); an ask
     outside any conversation goes out unrecorded. The ask of the session ``session_id`` is
-    recorded as that session's own words. The pre-send address is the channel's
-    ``resolve_address`` over the frame's recipient and sending identity, the pair its ``deliver``
-    resolves; a target it refuses is a terminal failure before any attempt.
+    recorded as that session's own words. ``route_name`` names the route the ask is sent on, whose
+    connection the record's send reads; ``None`` is a send on no named route. The pre-send address is
+    the channel's ``resolve_address`` over the frame's recipient and sending identity, the pair its
+    ``deliver`` resolves; a target it refuses, and a refused connection, is a terminal failure before
+    any attempt.
+
+    The frames' media is made ready for the channel's reader once, at the send; the send record
+    keeps the platform's own form.
 
     ``frames.first`` is sent; a typed refusal of it at its send (the channel's
     ``ChannelInputError``, or a ``ChannelDeliveryError`` that is not ``retryable``) falls to
@@ -315,6 +320,7 @@ async def deliver_with_retry(
             question=question,
             sensitive=sensitive,
             session_id=session_id,
+            route_name=route_name,
             claim=claim,
         )
     finally:
@@ -323,17 +329,34 @@ async def deliver_with_retry(
         await report_delivery_over(store, interaction_id, window)
 
 
-def _sent_part(question: str, frame: ChannelDelivery) -> AnswerPart:
-    """The part an ask's send record carries: its question, and the media and the form ``frame`` sends with it."""
+def _sent_part(frame: ChannelDelivery) -> AnswerPart:
+    """The part an ask's send record carries: the text, the media and the form ``frame`` sends."""
     if frame.answer_format != AnswerFormat.FORM:
-        return AnswerPart(message=question, media=frame.media)
+        return AnswerPart(message=frame.question, media=frame.media)
     return AnswerPart(
-        message=question,
+        message=frame.question,
         media=frame.media,
         schema=frame.schema,
         data=frame.data,
         pages=frame.pages,
         time_zone=frame.time_zone,
+    )
+
+
+async def _frames_for_reader(channel_obj: Channel, frames: DeliveryFrames) -> DeliveryFrames:
+    """``frames`` with the ask's media, which both carry, made ready for the reader of ``channel_obj``."""
+    # Deferred: the notify module imports the interactions package, which imports this one.
+    from tai42_skeleton.channels.notify import prepare_channel_media
+
+    if frames.first.media is None:
+        return frames
+    media = await prepare_channel_media(channel_obj, frames.first.media)
+
+    def carrying(frame: ChannelDelivery) -> ChannelDelivery:
+        return frame.model_copy(update={"media": media})
+
+    return DeliveryFrames(
+        first=carrying(frames.first), fallback=None if frames.fallback is None else carrying(frames.fallback)
     )
 
 
@@ -350,15 +373,25 @@ async def _deliver(
     question: str,
     sensitive: bool,
     session_id: str | None,
+    route_name: str | None,
     claim: SendClaim | None,
 ) -> None:
-    """The body of :func:`deliver_with_retry`: the address, the send record and the frames' retry loops."""
-    loop = asyncio.get_running_loop()
+    """The body of :func:`deliver_with_retry`: the recorded send, its failure abandoning the question."""
     try:
-        address = channel_obj.resolve_address(recipient, frames.first.sender_identity)
-    except Exception as exc:
-        # The target is refused before anything is sent: the question is abandoned like any
-        # terminal delivery failure.
+        await _send_recorded(
+            channel_obj,
+            frames,
+            store,
+            window,
+            channel=channel,
+            recipient=recipient,
+            interaction_id=interaction_id,
+            sensitive=sensitive,
+            session_id=session_id,
+            route_name=route_name,
+            claim=claim,
+        )
+    except BaseException as exc:
         if await _prune_and_report_failure(
             store,
             exc,
@@ -370,10 +403,26 @@ async def _deliver(
             recipient=recipient,
         ):
             raise
-        return
+
+
+async def _send_recorded(
+    channel_obj: Channel,
+    frames: DeliveryFrames,
+    store: InteractionStore,
+    window: DeadlineWindow,
+    *,
+    channel: str,
+    recipient: str | None,
+    interaction_id: str,
+    sensitive: bool,
+    session_id: str | None,
+    route_name: str | None,
+    claim: SendClaim | None,
+) -> None:
+    """Resolve the address and run the frames' retry loops inside the ask's one send record."""
+    loop = asyncio.get_running_loop()
+    address = await channel_obj.resolve_address(recipient, frames.first.sender_identity)
     attempts = SendAttempts()
-    ask = AskSend(interaction_id=interaction_id, answer_format=frames.first.answer_format, sensitive=sensitive)
-    part = _sent_part(question, frames.first)
 
     async def send_frame(frame: ChannelDelivery) -> SendOutcome | None:
         return await _attempt_loop(
@@ -388,44 +437,32 @@ async def _deliver(
         )
 
     async def send() -> SendOutcome | None:
+        ready = await _frames_for_reader(channel_obj, frames)
         try:
-            try:
-                return await send_frame(frames.first)
-            except Exception as exc:
-                if frames.fallback is None or not _refused_by_the_channel(exc):
-                    raise
-                logger.warning(
-                    "channel %r refused the form of interaction %s (%s); sending the link to its question card",
-                    channel,
-                    interaction_id,
-                    exc,
-                )
-            return await send_frame(frames.fallback)
-        except BaseException as exc:
-            if await _prune_and_report_failure(
-                store,
-                exc,
-                interaction_id=interaction_id,
-                group=group,
-                question=question,
-                sensitive=sensitive,
-                channel=channel,
-                recipient=recipient,
-            ):
+            return await send_frame(ready.first)
+        except Exception as exc:
+            if ready.fallback is None or not _refused_by_the_channel(exc):
                 raise
-            return None
+            logger.warning(
+                "channel %r refused the form of interaction %s (%s); sending the link to its question card",
+                channel,
+                interaction_id,
+                exc,
+            )
+        return await send_frame(ready.fallback)
 
     await recorded_send(
         channel=channel,
         channel_obj=channel_obj,
         address=address,
-        parts=[part],
+        parts=[_sent_part(frames.first)],
         sent_by="ask",
         send=send,
         bound=max(window.deadline - loop.time(), 0.0),
-        ask=ask,
+        ask=AskSend(interaction_id=interaction_id, answer_format=frames.first.answer_format, sensitive=sensitive),
         attempts=attempts,
         session_id=session_id,
+        route_name=route_name,
         claim=claim,
     )
 
@@ -534,7 +571,7 @@ async def _prune_and_report_failure(
 
     Returns ``True`` when the failure is terminal
     (pruned, or a non-``Exception`` like cancellation — the caller re-raises loudly),
-    ``False`` when a resolution beat the failure (``answered``/``withdrawn``/``gone`` — fall
+    ``False`` when a resolution beat the failure (``answered``/``gone`` — fall
     through to the answer wait). On a pruned cancellation the parked-question turn
     budget is marked; on a pruned genuine failure the abandonment event is stated.
     """
@@ -557,13 +594,12 @@ async def _prune_and_report_failure(
                 error=error_text(exc),
             )
         return True
-    if result in ("answered", "withdrawn"):
+    if result == "answered":
         logger.warning(
             "channel %r delivery failed for interaction %s after the question"
-            " was already %s; falling through to the answer wait",
+            " was already answered; falling through to the answer wait",
             channel,
             interaction_id,
-            result,
             exc_info=exc,
         )
     else:

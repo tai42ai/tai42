@@ -313,7 +313,7 @@ async def append_answered(
     An ordinary answer's frame carries the ``answer``. A ``sensitive`` question's frame carries
     ``"sensitive": true`` and no ``answer`` key: the transcript records that the question was
     answered and never keeps the body. ``entry_id`` is supplied when the caller already named the
-    answer by it (the answer door forwards it as the answer's medium id); otherwise one is minted.
+    answer by it (the answer door claims with it as the answer's medium id); otherwise one is minted.
     """
     answered_id = entry_id if entry_id is not None else _mint_id()
     data: dict[str, Any] = {"id": answered_id, "interaction_id": interaction_id, "ts": _now_iso()}

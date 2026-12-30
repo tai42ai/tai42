@@ -5,8 +5,8 @@ a silent drop. Slack reports most send failures as HTTP 200 with
 ``{"ok": false, "error": …}``, so success is decided by the JSON ``ok`` field,
 not the HTTP status. ``notify`` shares recipient resolution and send validation
 but posts a plain message (no correlation, no deadline, no reply) and returns the
-posted ``ts``. A ``notify`` carrying ``sender_identity`` must name this
-deployment's single bot identity (``CHANNEL_SLACK_BOT_USER_ID``) or it is refused.
+posted ``ts``. Every send goes out as the bot of the workspace ``sender_identity`` names, else of
+the default connection.
 
 The recipient allowlist governs ask deliveries; a bridge reply goes solely to
 the conversation that initiated it, resolved by the bridge, not the allowlist.
@@ -19,13 +19,18 @@ typed-reply path.
 ``form`` questions (``supports_form_delivery``) take a third path: the message
 carries a button that opens a Block Kit modal, and the answer arrives as a
 ``view_submission`` on the interactivity door — the form record reserved here (in
-Redis, before the send) holds the schema and callback URL that door needs.
+Redis, before the send) holds what that door needs.
+
+A message is drawn from its blocks, their sections its whole composed text: each author's text is escaped as it
+enters the composition, and the channel's own codes are written into the escaped text.
 """
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any, ClassVar
 
+from redis.exceptions import RedisError
 from tai42_contract.channels import (
     ChannelAddress,
     ChannelAddressError,
@@ -33,12 +38,15 @@ from tai42_contract.channels import (
     ChannelDeliveryError,
     ChannelInputError,
     ChannelNotification,
+    ChannelSettlement,
+    Correlation,
     SendOutcome,
 )
 from tai42_contract.interactions import CALLBACK_LINK_FORMATS
 from tai42_kit.settings import NotConfiguredError, require
 
 from tai42_channel_slack.blocks import (
+    authored_mrkdwn,
     build_flat_option_blocks,
     build_footer_block,
     build_header_blocks,
@@ -46,107 +54,75 @@ from tai42_channel_slack.blocks import (
     build_media_blocks,
     build_option_blocks,
     build_section_blocks,
+    escape_mrkdwn,
     flat_options_text_lines,
     location_text_line,
-    options_text_lines,
+    options_fit_buttons,
     sections_text_lines,
     text_section,
 )
-from tai42_channel_slack.client import post_message, require_for_delivery, require_secret_for_delivery
+from tai42_channel_slack.client import PostedMessage, post_message
+from tai42_channel_slack.connection import CONNECTOR_ID, SlackBot, bot_for_send
 from tai42_channel_slack.correlation import (
-    delete_form_record,
+    QuestionRecord,
+    complete_question,
+    release_question,
+    reserve_question,
     store_correlation,
-    store_form_record,
+    thread_key,
 )
 from tai42_channel_slack.form_blocks import FormSchemaError, slack_instant
-from tai42_channel_slack.forms import (
-    build_message_blocks,
-    build_modal_view,
-    check_update_failed_line,
-    validate_form_schema,
-)
+from tai42_channel_slack.form_views import review_page, review_view
+from tai42_channel_slack.forms import build_message_blocks, fields_view, start_view, validate_form_schema
 from tai42_channel_slack.settings import SlackSettings, slack_settings
 
 # The default message lines, each the platform's word a caller's ``wording.lines`` member
-# overrides. ``{url}``/``{deadline}``/``{options}`` are filled by a plain substitution with the
-# channel's own value (the callback URL, the deadline, the joined option list); the caller
-# sets the sentence, the channel the value.
+# overrides. ``{url}``/``{deadline}``/``{options}`` are filled by a plain substitution, after the line is
+# escaped, with the channel's own value (the callback URL's link, the deadline's date token, the joined
+# option list); the caller sets the sentence, the channel the value.
 _ANSWER_LINK_LINE = "Answer here: {url}"
 _DEADLINE_LINE = "Deadline: {deadline}"
 _REPLY_LINE = "Reply in this thread."
 _OPTIONS_LINE = "Options: {options}"
 
 
-def _render_text(delivery: ChannelDelivery, *, plain: bool = False) -> str:
-    """The question as Slack message text, for a ``plain`` text object or a message's own text.
+def _render_text(delivery: ChannelDelivery) -> str:
+    """The question's whole message as composed mrkdwn: what its sections draw, and the notification's text.
 
-    Tier-2 (``text``/``select``) carries the reply-in-thread instruction (the
-    thread is the correlation key); Tier-1 (``confirm``/``external``) carries the
-    callback URL as a plain link. ``select`` enumerates its options inline; the
-    answer is validated at the callback door.
+    After the question: a ``confirm``/``external`` one carries the callback URL as a link and the deadline; a
+    ``text``/``select`` one its options where they fit no button, then the reply-in-thread line (the thread is the
+    correlation key) and the deadline; a ``form`` one, answered in its modal, the deadline alone.
 
-    Each line carries the caller's ``wording.lines`` member when set, the platform's word
-    otherwise, with the channel's own value substituted in (plainly, never ``str.format``):
-    the link line's ``{url}`` is the callback URL, the deadline line's ``{deadline}`` the
-    instant (:func:`~tai42_channel_slack.form_blocks.slack_instant`), the options line's ``{options}``
-    the joined option list.
+    Each line is the caller's ``wording.lines`` member when set, the platform's word otherwise.
     """
-    lines_wording = delivery.wording.lines if delivery.wording is not None else None
-    deadline_template = (
-        lines_wording.deadline if lines_wording is not None and lines_wording.deadline else _DEADLINE_LINE
+    words = delivery.wording.lines if delivery.wording is not None else None
+
+    def line(word: str | None, default: str) -> str:
+        return authored_mrkdwn(word or default)
+
+    deadline = line(words and words.deadline, _DEADLINE_LINE).replace(
+        "{deadline}", slack_instant(delivery.timeout_at, delivery.time_zone)
     )
-    deadline_line = deadline_template.replace(
-        "{deadline}", slack_instant(delivery.timeout_at, delivery.time_zone, plain=plain)
-    )
-    lines = [delivery.question]
+    lines = [authored_mrkdwn(delivery.question)]
+    if delivery.answer_format == "form":
+        return "\n".join([*lines, deadline])
     if delivery.answer_format in CALLBACK_LINK_FORMATS:
-        link_template = (
-            lines_wording.answer_link if lines_wording is not None and lines_wording.answer_link else _ANSWER_LINK_LINE
-        )
-        lines.append(link_template.replace("{url}", delivery.callback_url))
-        lines.append(deadline_line)
-        return "\n".join(lines)
-    if delivery.options:
-        options_template = (
-            lines_wording.options if lines_wording is not None and lines_wording.options else _OPTIONS_LINE
-        )
-        lines.append(options_template.replace("{options}", ", ".join(delivery.options)))
-    reply_line = lines_wording.reply if lines_wording is not None and lines_wording.reply else _REPLY_LINE
-    lines.append(f"{reply_line} {deadline_line}")
+        url = f"<{escape_mrkdwn(delivery.callback_url)}>"
+        lines.append(line(words and words.answer_link, _ANSWER_LINK_LINE).replace("{url}", url))
+        return "\n".join([*lines, deadline])
+    if delivery.options and not options_fit_buttons(delivery.options):
+        options = ", ".join(authored_mrkdwn(option) for option in delivery.options)
+        lines.append(line(words and words.options, _OPTIONS_LINE).replace("{options}", options))
+    lines.append(f"{line(words and words.reply, _REPLY_LINE)} {deadline}")
     return "\n".join(lines)
 
 
-def _display_blocks(body_text: str, media: list[Any] | None, options: list[str] | None) -> list[dict[str, Any]] | None:
-    """The Block Kit blocks for a richer (non-form) send, or ``None`` for a plain send.
+def _notification_blocks(notification: ChannelNotification) -> list[dict[str, Any]]:
+    """The Block Kit blocks of a ``notify`` send.
 
-    A body section carries the question/message, then any display media (image / link
-    blocks), then the options as an actions block of buttons when they fit Slack's caps
-    — else a suggestion section so they stay visible (a tapped button submits its text;
-    an over-cap select still answers by a thread reply, a notify option by a typed
-    reply). ``None`` when there is neither media nor options, so a plain ask/notify
-    posts text only (unchanged). A blank ``body_text`` (a MEDIA-ONLY notify) OMITS the body
-    section entirely — Slack rejects an empty ``plain_text`` — so the blocks are the image
-    block(s) alone. An image Slack cannot load (a ``data:`` url, a relative served-media
-    reference) raises :class:`~tai42_contract.channels.ChannelInputError` here, before any send.
-    """
-    media_blocks = build_media_blocks(media)
-    option_blocks = build_option_blocks(options)
-    if options and not option_blocks:
-        # Past Slack's button caps — keep the options visible as a suggestion list
-        # rather than dropping them or truncating a label.
-        option_blocks = [text_section(options_text_lines(options))]
-    if not media_blocks and not option_blocks:
-        return None
-    body_section = [text_section(body_text)] if body_text.strip() else []
-    return [*body_section, *media_blocks, *option_blocks]
-
-
-def _notification_blocks(notification: ChannelNotification) -> list[dict[str, Any]] | None:
-    """The Block Kit blocks for a ``notify`` send, or ``None`` for a plain text-only send.
-
-    Order: an optional header display item, then the message body section (omitted when the
-    message is blank — a content-only send), then display media, a shared location, the
-    interactive choice surface (flat options OR a sectioned list), and finally the footer.
+    Order: an optional header display item, then the message's sections (none when the message is
+    blank — a content-only send), then display media, a shared location, the interactive choice
+    surface (flat options OR a sectioned list), and finally the footer.
     An image Slack cannot load (header or media; a ``data:`` url, a relative served-media
     reference) raises :class:`ChannelInputError` here, before any send. A
     :class:`ChannelTemplate` and a form ``schema`` are not renderable on this channel (see the
@@ -162,40 +138,26 @@ def _notification_blocks(notification: ChannelNotification) -> list[dict[str, An
         raise ChannelInputError(
             "slack does not render ask-less form notifications; it has no notify-form submission surface"
         )
-    # The rich content that WARRANTS Block Kit (header/media/location/options/sections/
-    # footer). With none of it a plain message posts text only (no blocks), unchanged.
-    header_blocks = build_header_blocks(notification.header)
-    media_blocks = build_media_blocks(notification.media)
-    location_blocks = [build_location_block(notification.location)] if notification.location is not None else []
-    option_blocks = build_flat_option_blocks(notification.options) if notification.options else []
-    section_blocks = build_section_blocks(notification.sections) if notification.sections else []
-    footer_blocks = [build_footer_block(notification.footer)] if notification.footer is not None else []
-    rich = [*header_blocks, *media_blocks, *location_blocks, *option_blocks, *section_blocks, *footer_blocks]
-    if not rich:
-        return None
-    # A blank message (a content-only send) OMITS the body section — Slack rejects an empty
-    # plain_text — so the rich blocks carry it alone. The header stays ABOVE the body.
-    body_section = [text_section(notification.message)] if notification.message.strip() else []
+    location, footer = notification.location, notification.footer
     return [
-        *header_blocks,
-        *body_section,
-        *media_blocks,
-        *location_blocks,
-        *option_blocks,
-        *section_blocks,
-        *footer_blocks,
+        *build_header_blocks(notification.header),
+        *text_section(authored_mrkdwn(notification.message)),
+        *build_media_blocks(notification.media),
+        *([build_location_block(location)] if location is not None else []),
+        *build_flat_option_blocks(notification.options),
+        *build_section_blocks(notification.sections),
+        *([build_footer_block(footer)] if footer is not None else []),
     ]
 
 
 def _notification_text_fallback(notification: ChannelNotification) -> str:
-    """The ``text`` field Slack requires alongside blocks.
+    """The ``text`` a notification's preview shows: the message as its sections draw it.
 
-    It carries the message plus the interactive/location content as suggestion
-    lines so the notification PREVIEW (the push Slack shows before blocks render)
-    still surfaces them; visual-only content (media, header, footer) rides the
-    blocks alone. Blank for a content-only send.
+    The interactive/location content follows as lines, so the preview names what the blocks draw
+    beside the message; visual-only content (media, header, footer) rides the blocks alone, and a
+    send of nothing else has a blank ``text``.
     """
-    parts = [notification.message] if notification.message.strip() else []
+    parts = [authored_mrkdwn(notification.message)] if notification.message.strip() else []
     if notification.options:
         parts.append(flat_options_text_lines(notification.options))
     if notification.sections:
@@ -230,45 +192,24 @@ def _default_recipient(settings: SlackSettings) -> str:
         raise ChannelAddressError(str(exc)) from exc
 
 
-def _sent_outcome(identity: str, body: dict[str, Any], *, ts_required: bool) -> SendOutcome:
-    """The outcome of one accepted ``chat.postMessage``: the bot, the conversation id, the ``ts``.
+def _sent_outcome(bot: SlackBot, posted: PostedMessage) -> SendOutcome:
+    """The outcome of one accepted ``chat.postMessage``: the workspace, the conversation id, the ``ts``.
 
-    The address is the ``channel`` the response names, the conversation id the events door
-    passes as ``client_address`` (a send to a user id lands in a direct-message conversation
-    whose id only the response gives). An ok response with no ``channel``, or with no ``ts``
-    where the send needs it, raises :class:`ChannelDeliveryError`; a send that needs no ``ts``
-    and got none reports no id.
+    The address is the conversation the response names, the id the events door passes as
+    ``client_address`` (a send to a user id lands in a direct-message conversation whose id only
+    the response gives).
     """
-    channel = body.get("channel")
-    if not isinstance(channel, str) or not channel:
-        raise ChannelDeliveryError("chat.postMessage ok response carried no channel")
-    ts = body.get("ts")
-    if isinstance(ts, str) and ts:
-        return SendOutcome(our_identity=identity, address=channel, message_ids=[ts])
-    if ts_required:
-        raise ChannelDeliveryError("chat.postMessage ok response carried no ts")
-    return SendOutcome(our_identity=identity, address=channel, message_ids=[])
+    return SendOutcome(our_identity=bot.workspace_id, address=posted.channel, message_ids=[posted.ts])
 
 
-def _form_data_dict(delivery: ChannelDelivery) -> dict[str, Any] | None:
-    """The form's per-send ``{values, options}`` as plain JSON for the record and the modal builder.
-
-    Each option is ``{"value", "label"?, "description"?}`` (``label`` and the second-line
-    ``description`` each omitted when absent). ``None`` when the ask carried no data.
-    """
+def _form_options_dict(delivery: ChannelDelivery) -> dict[str, list[dict[str, Any]]]:
+    """The form's per-send options as plain JSON, by field; empty when the ask carried none."""
     if delivery.data is None:
-        return None
-    options: dict[str, list[dict[str, Any]]] = {}
-    for name, choices in delivery.data.options.items():
-        options[name] = [
-            {
-                "value": choice.value,
-                **({"label": choice.label} if choice.label is not None else {}),
-                **({"description": choice.description} if choice.description is not None else {}),
-            }
-            for choice in choices
-        ]
-    return {"values": delivery.data.values, "options": options}
+        return {}
+    return {
+        name: [choice.model_dump(exclude_none=True) for choice in choices]
+        for name, choices in delivery.data.options.items()
+    }
 
 
 def _form_pages_list(delivery: ChannelDelivery) -> list[dict[str, Any]] | None:
@@ -294,27 +235,6 @@ def _form_pages_list(delivery: ChannelDelivery) -> list[dict[str, Any]] | None:
     return pages
 
 
-def _wording_dict(delivery: ChannelDelivery) -> dict[str, Any] | None:
-    """The per-send ``wording`` catalogue as plain JSON, or ``None`` when the ask carried none.
-
-    The same shape the form record carries, so the compose-and-discard reads the chapters the
-    modal built AT CLICK TIME reads off the record.
-    """
-    if delivery.wording is None:
-        return None
-    return delivery.wording.model_dump(mode="json", exclude_none=True)
-
-
-def _form_wording_dict(delivery: ChannelDelivery) -> dict[str, Any]:
-    """The ``wording.form`` chapter as plain JSON, or ``{}`` when the ask set no form words.
-
-    The chapter the modal builder reads its title/submit/close/review-line/placeholders from.
-    """
-    if delivery.wording is None or delivery.wording.form is None:
-        return {}
-    return delivery.wording.form.model_dump(mode="json", exclude_none=True)
-
-
 def _form_reactions_dict(delivery: ChannelDelivery) -> dict[str, Any] | None:
     """The form's reaction triggers as plain JSON, or ``None`` when the form does not react.
 
@@ -332,87 +252,75 @@ def _form_reactions_dict(delivery: ChannelDelivery) -> dict[str, Any] | None:
     }
 
 
-async def _deliver_form(token: str, target: str, delivery: ChannelDelivery) -> dict[str, Any]:
-    """Deliver a ``form`` question: post a section and an open-modal button after reserving the form's state.
+def _form_question(delivery: ChannelDelivery, schema: dict[str, Any]) -> QuestionRecord:
+    """The record of the form as asked, before its message is posted."""
+    return QuestionRecord(
+        interaction_id=delivery.interaction_id,
+        question=delivery.question,
+        schema=schema,
+        pages=_form_pages_list(delivery),
+        reactions=_form_reactions_dict(delivery),
+        wording=delivery.wording.model_dump(mode="json", exclude_none=True) if delivery.wording is not None else None,
+        values=dict(delivery.data.values) if delivery.data is not None else {},
+        options=_form_options_dict(delivery),
+        display={},
+        time_zone=delivery.time_zone,
+        timeout_at=delivery.timeout_at,
+        conversation=None,
+        thread_key=None,
+    )
 
-    The full modal view the click will build is composed here (and discarded)
-    BEFORE any Redis or network work — so an unmappable schema OR a modal past a
-    Slack cap (including the 100-block cap the click enforces) is a
-    :class:`ChannelDeliveryError` naming the fault, and nothing is stored or sent;
-    an uncompletable form is never delivered only to 500 at the click. The form
-    record is written (reserve-before-send) and released if the send fails, so a
-    failed post never leaves a live record with no message behind it. Returns the post's
-    response body.
+
+async def _deliver_form(bot: SlackBot, target: str, delivery: ChannelDelivery) -> PostedMessage:
+    """Deliver a ``form`` question: post its text and an open-modal button after reserving the form's state.
+
+    The message and the views of the form as it opens are composed BEFORE any store or send, so a
+    part Slack cannot draw is a permanent refusal here (:class:`FormSchemaError`, a
+    ``ChannelInputError``), never a form that fails at the click. The record is reserved before the
+    send, so a quick tap finds it, and released if the send fails, so no live record stands with no
+    message behind it; once posted, it is completed with where the message stands.
     """
-    schema = delivery.schema
-    if not schema:
+    if not delivery.schema:
         # The contract guarantees a non-empty schema for a form; a gap here is a
         # delivery failure, not a silent plain-text send.
         raise ChannelDeliveryError("form answer_format requires a non-empty schema")
-    # The per-send prefill/choices, the step layout (display/review), and the reaction
-    # triggers are what the modal (built AT CLICK TIME) renders, so they ride the record and
-    # the compose-and-discard below.
-    form_data = _form_data_dict(delivery)
-    pages = _form_pages_list(delivery)
-    reactions = _form_reactions_dict(delivery)
-    wording = _wording_dict(delivery)
-    form_wording = _form_wording_dict(delivery)
-    # The caller's form chrome: the open button on the message, and the title/submit/close label,
-    # review line and per-field placeholders on the modal. Each is drawn with its cap enforced in
-    # the compose/compose-and-discard below, BEFORE any store or send.
-    open_label = form_wording.get("open")
-    values = form_data.get("values") if form_data is not None else None
-    options = form_data.get("options") if form_data is not None else None
-    # Compose the exact modal the click will build, discarding it — same single
-    # source of truth, so every cap it enforces is enforced here. An unmappable
-    # schema, an unmappable per-send extra, a modal past a Slack cap, a title/submit/cancel
-    # label over the 24-character modal-text cap, or a field placeholder over the 150-character
-    # select-placeholder cap is a permanent input refusal (:class:`FormSchemaError`, a
-    # ``ChannelInputError``), raised before any store or send — never a retryable delivery failure.
-    # The caller's ``status.unavailable`` rides the modal's private_metadata, so a line that pushes
-    # it past Slack's cap is refused here too, never at the click; the caller's ``update_failed``
-    # banner line is checked against the section cap.
-    status = wording.get("status") if wording is not None else None
-    build_modal_view(
-        delivery.interaction_id,
-        delivery.question,
-        schema,
-        values,
-        options,
-        pages,
-        reactions=reactions,
-        form_wording=form_wording,
-        time_zone=delivery.time_zone,
-        status_unavailable=status.get("unavailable") if isinstance(status, dict) else None,
-    )
-    check_update_failed_line(form_wording.get("update_failed"))
-    # Any display media rides above the form's section + open-modal button (an image Slack
-    # cannot load is refused here, before the reserve or send). The open button's own 75-character
-    # cap is enforced in build_message_blocks, also before the reserve or send.
-    message_blocks = [
+    question = _form_question(delivery, delivery.schema)
+    opening = start_view(question, view_id="", workspace_id=bot.workspace_id, time_zone=question.time_zone)
+    fields_view(question, opening)
+    if review_page(question) is not None:
+        review_view(question, opening)
+    words = delivery.wording
+    text = _render_text(delivery)
+    blocks = [
         *build_media_blocks(delivery.media),
-        *build_message_blocks(delivery.question, delivery.interaction_id, open_label),
+        *build_message_blocks(
+            text,
+            delivery.interaction_id,
+            words.form.open if words is not None and words.form is not None else None,
+            words.status.unavailable if words is not None and words.status is not None else None,
+        ),
     ]
-    await store_form_record(
-        delivery.interaction_id,
-        delivery.callback_url,
-        schema,
-        delivery.question,
-        delivery.timeout_at,
-        data=form_data,
-        pages=pages,
-        reactions=reactions,
-        wording=delivery.wording,
-        on_mismatch=delivery.on_mismatch,
-        time_zone=delivery.time_zone,
+    await reserve_question(
+        question,
+        Correlation(
+            callback_url=delivery.callback_url,
+            interaction_id=delivery.interaction_id,
+            ttl_deadline=delivery.timeout_at,
+            on_mismatch=delivery.on_mismatch,
+            wording=delivery.wording,
+        ),
     )
     try:
-        return await post_message(token, target, delivery.question, blocks=message_blocks)
-    except ChannelDeliveryError:
-        # Reserve-before-send: a failed post releases the reservation so no live
-        # form record dangles without a message.
-        await delete_form_record(delivery.interaction_id)
+        posted = await post_message(bot, target, text, blocks)
+    except Exception:
+        await release_question(delivery.interaction_id)
         raise
+    await complete_question(
+        delivery.interaction_id,
+        conversation=posted.channel,
+        thread_key=thread_key(bot.workspace_id, posted.channel, posted.ts),
+    )
+    return posted
 
 
 class SlackChannel:
@@ -453,115 +361,96 @@ class SlackChannel:
     # Slack accepts a large message body; the conversation-delivery machine splits a long answer
     # against this generous cap (an operator may override it per deployment).
     max_message_chars: ClassVar[int] = 40000
-    # The address a conversation route on this channel names as its ``our_identity``.
-    identity_hint: ClassVar[str] = (
-        "The bot's Slack user id (it starts with U), the same value as CHANNEL_SLACK_BOT_USER_ID."
-    )
+    # The connector whose connections are the accounts this channel sends as.
+    connector_id: ClassVar[str] = CONNECTOR_ID
 
-    def validate_form_schema(self, schema: dict[str, Any], question: str) -> None:
+    def validate_form_schema(self, schema: dict[str, Any], question: str, option_fields: Collection[str]) -> None:
         """Enforce this channel's ask-time-knowable Block Kit caps at ask-time, before any state is written.
 
-        Covers the question-text section cap, the supported property subset, the
-        label cap, the static-select option-count and per-option text caps, and
-        the modal 100-block cap. A violation is refused here as a ``ValueError``
-        so a question or schema the delivery path could never render is rejected
-        up front instead of persisting a question that only fails at delivery;
-        ``forms`` is the single mapping definition, its delivery-time
-        ``FormSchemaError`` becoming the ask-time ``ValueError``.
+        Covers the supported property subset, the label cap, the static-select option-count and
+        per-option text caps, and the modal 100-block cap. A violation is refused here as a
+        ``ValueError`` so a schema the delivery path could never render is rejected up front instead
+        of persisting a question that only fails at delivery; ``forms`` is the single mapping
+        definition, its delivery-time ``FormSchemaError`` becoming the ask-time ``ValueError``.
         """
         try:
-            validate_form_schema(schema, question)
+            validate_form_schema(schema, question, option_fields)
         except FormSchemaError as exc:
             raise ValueError(str(exc)) from exc
 
-    def resolve_address(self, recipient: str | None, sender_identity: str | None) -> ChannelAddress:
-        """The bot identity and the conversation a send with these values posts as and into.
+    async def resolve_address(self, recipient: str | None, sender_identity: str | None) -> ChannelAddress:
+        """The workspace and the conversation a send with these values posts as and into.
 
-        The identity is ``CHANNEL_SLACK_BOT_USER_ID``, this deployment's single bot (unset is a
-        :class:`ChannelDeliveryError`). A ``sender_identity`` must name it, or the send is
-        refused with :class:`ChannelDeliveryError` (never a send from the wrong face); with it
-        set (a bridge reply) the recipient is taken as given, the allowlist bypassed, else
+        The identity is the workspace of ``sender_identity``'s connection, or of the default
+        connection where none is given (:func:`bot_for_send`). With a ``sender_identity`` (a
+        bridge reply) the recipient is taken as given, the allowlist bypassed, else
         ``CHANNEL_SLACK_DEFAULT_RECIPIENT``. Without it the recipient follows
         ``_resolve_recipient``'s allowlist policy. The address is the recipient as the caller
         names it, which for a user id is not the direct-message conversation id the send's
-        outcome reports. An unresolvable recipient raises :class:`ChannelAddressError`.
+        outcome reports. An unresolvable connection or recipient raises :class:`ChannelAddressError`.
         """
         settings = slack_settings()
-        identity = require_for_delivery(settings.bot_user_id, "CHANNEL_SLACK_BOT_USER_ID")
+        identity = (await bot_for_send(sender_identity)).workspace_id
         if sender_identity is None:
             return ChannelAddress(our_identity=identity, address=_resolve_recipient(settings, recipient))
-        if sender_identity != identity:
-            raise ChannelDeliveryError(
-                f"sender_identity {sender_identity!r} is not this channel's identity {identity!r}"
-            )
         address = recipient if recipient is not None else _default_recipient(settings)
         return ChannelAddress(our_identity=identity, address=address)
 
     async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:
         """Deliver ``delivery`` as a Slack message, storing the reply correlation for a Tier-2 typed reply.
 
-        Returns the outcome of the posted message (``_sent_outcome``): a Tier-2 question needs
-        its ``ts`` as the reply correlation, a link-answered or form question reports it when
-        the response carries one.
+        Returns the outcome of the posted message (``_sent_outcome``).
         """
-        # Settings read fresh each call so a rotated token or changed recipient
-        # policy takes effect on the next question. Missing config is a delivery
-        # failure: ChannelDeliveryError naming the env var, before any network call.
-        settings = slack_settings()
-        token = require_secret_for_delivery(settings.bot_token, "CHANNEL_SLACK_BOT_TOKEN")
-        pair = self.resolve_address(delivery.recipient, delivery.sender_identity)
+        # The connection is read at each send, so one written since serves this one.
+        pair = await self.resolve_address(delivery.recipient, delivery.sender_identity)
+        bot = await bot_for_send(pair.our_identity)
         target = pair.address
         if delivery.answer_format == "form":
-            return _sent_outcome(pair.our_identity, await _deliver_form(token, target, delivery), ts_required=False)
-        # Display media and tappable options ride as Block Kit blocks alongside the
-        # text (the notification fallback Slack requires). An image Slack cannot
-        # load is refused here, before the send. Tier-1 (confirm/external) carries no options — its
-        # answer is the plain callback link, so its block body keeps the full rendered
-        # text (link included) and only display media rides beneath it.
-        is_tier1 = delivery.answer_format in CALLBACK_LINK_FORMATS
-        section_text = _render_text(delivery, plain=True) if is_tier1 else delivery.question
-        block_options = None if is_tier1 else delivery.options
-        blocks = _display_blocks(section_text, delivery.media, block_options)
-        body = await post_message(token, target, _render_text(delivery), blocks=blocks)
+            return _sent_outcome(bot, await _deliver_form(bot, target, delivery))
+        text = _render_text(delivery)
+        blocks = [*text_section(text), *build_media_blocks(delivery.media), *build_option_blocks(delivery.options)]
+        posted = await post_message(bot, target, text, blocks)
         if delivery.answer_format in CALLBACK_LINK_FORMATS:
             # Tier-1 (confirm/external): the plain link IS the answer path — no
             # correlation entry, no threaded reply expected.
-            return _sent_outcome(pair.our_identity, body, ts_required=False)
-        outcome = _sent_outcome(pair.our_identity, body, ts_required=True)
+            return _sent_outcome(bot, posted)
         await store_correlation(
-            outcome.message_ids[0],
+            thread_key(bot.workspace_id, posted.channel, posted.ts),
             delivery.callback_url,
             delivery.interaction_id,
             delivery.timeout_at,
             on_mismatch=delivery.on_mismatch,
             wording=delivery.wording,
         )
-        return outcome
+        return _sent_outcome(bot, posted)
+
+    async def settle(self, settlement: ChannelSettlement) -> None:
+        """Release what this channel kept for a delivered question that ended, whatever its end.
+
+        A form question's record and the views open on it, or a thread question's correlation, each only
+        while it is still held for ``settlement.interaction_id``. Idempotent, and a no-op when nothing is
+        held. The message sent is left as it is. A store fault raises a retryable :class:`ChannelDeliveryError`.
+        """
+        try:
+            await release_question(settlement.interaction_id)
+        except RedisError as exc:
+            raise ChannelDeliveryError(
+                f"could not release the settled question {settlement.interaction_id}: {exc}", retryable=True
+            ) from exc
 
     async def notify(self, notification: ChannelNotification) -> SendOutcome:
         """Post one plain fire-and-forget message via ``chat.postMessage``, returning its outcome.
 
-        No correlation, no deadline, no reply — the text is sent as-is. The bot identity and
+        No correlation, no deadline, no reply. The workspace and
         the recipient are ``resolve_address``'s for the notification's recipient and
         ``sender_identity``. The outcome carries the posted conversation id and ``ts``
         (``_sent_outcome``). A return means Slack ACCEPTED it (not that a human saw it); any
-        failure raises ``ChannelDeliveryError``. Settings read fresh.
+        failure raises ``ChannelDeliveryError``.
         """
-        settings = slack_settings()
-        token = require_secret_for_delivery(settings.bot_token, "CHANNEL_SLACK_BOT_TOKEN")
-        pair = self.resolve_address(notification.recipient, notification.sender_identity)
-        target = pair.address
-        # The full richer-send vocabulary rides as Block Kit blocks: header/media/location,
-        # typed options (reply buttons submit their text; link buttons open a url) or a
-        # sectioned option list, and a footer. A tap on a reply button enters the
-        # conversation as a visitor message (the interactivity door bridges it, echoing any
-        # author-set option id back as ``params.reply_id``). The text fallback carries the
-        # message plus the interactive/location content as suggestion lines so the
-        # notification preview still shows them. A MEDIA-ONLY notify (blank message) posts
-        # the media block(s) alone with an empty text fallback — Slack accepts that when
-        # blocks carry the content. An image Slack cannot load, a vendor template, or a form
-        # schema is refused before the send.
+        pair = await self.resolve_address(notification.recipient, notification.sender_identity)
+        bot = await bot_for_send(pair.our_identity)
+        # A tap on a reply button enters the conversation as a visitor message (the interactivity
+        # door bridges it, echoing any author-set option id back as ``params.reply_id``).
         blocks = _notification_blocks(notification)
         text = _notification_text_fallback(notification)
-        body = await post_message(token, target, text, blocks=blocks)
-        return _sent_outcome(pair.our_identity, body, ts_required=True)
+        return _sent_outcome(bot, await post_message(bot, pair.address, text, blocks))

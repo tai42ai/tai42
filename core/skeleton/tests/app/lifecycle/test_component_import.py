@@ -6,24 +6,43 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import logging
 import sys
+from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock
 
+import mcp.types
 import pytest
+from tai42_contract.connectors import types as contract_types
+from tai42_contract.connectors.providers import ConnectorDescriptor
+from tai42_contract.connectors.types import CustomConnectorRecord
 
 from tai42_skeleton.app import lifecycle as lifecycle_module
 from tai42_skeleton.app.instance import app
+from tai42_skeleton.app.lifecycle import component_import
+from tai42_skeleton.connectors.providers import registry as conn_registry
+from tai42_skeleton.connectors.store.listing_store import KeptListing
+from tai42_skeleton.connectors.store.mounted_settings_store import MountedServerSettings
+from tai42_skeleton.connectors.types import MCP_COMMAND
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.manifest.refusals import InvalidManifestError
 from tai42_skeleton.marketplace import compat as mkt_compat
 from tai42_skeleton.marketplace.compat import CompatVerdict, CorePluginBootError
 from tai42_skeleton.marketplace.installed_packages import InstalledPackages
 from tai42_skeleton.tools import mcp_health
 
+from ...connectors.conftest import form_descriptor, installed
+from ...connectors.custom._records import custom_record
 from ...db import _chain_plugin
 from .._fixtures.reload import reload_with
 from ._doubles import _cfg, _FakeMcpTool, _Mixin
+
+#: The title and the connector id of the custom record these tests hold.
+_RELAY = "relay_0a1b2c3d"
 
 
 def _boot(manifest: Manifest) -> None:
@@ -153,27 +172,243 @@ def test_initialize_components_binds_probed_mcp_tools(monkeypatch):
     asyncio.run(run())
 
 
-def test_initialize_components_prunes_health_to_configured_titles(monkeypatch):
-    """A fresh epoch's MCP load prunes the health store to the CONFIGURED titles: a
-    title dropped from the manifest loses its history, while a configured title keeps
-    it — even when that title probed unavailable this build."""
+class _Stored:
+    """The stored settings and kept listings of the mounted servers, wired over the read; ``reads`` counts each."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, configured: bool = True) -> None:
+        self.settings: list[MountedServerSettings] = []
+        self.kept: dict[str, KeptListing] = {}
+        self.reads: list[str] = []
+
+        async def read_settings(connector_id: str | None = None) -> list[MountedServerSettings]:
+            self.reads.append("settings")
+            return [row for row in self.settings if connector_id in (None, row.connector_id)]
+
+        async def read_all() -> list[KeptListing]:
+            self.reads.append("listings")
+            return list(self.kept.values())
+
+        async def read_connectors(connector_id: str) -> list[KeptListing]:
+            self.reads.append(f"listings of {connector_id}")
+            return [kept for kept in self.kept.values() if kept.connector_id == connector_id]
+
+        monkeypatch.setattr(component_import, "listing_store_configured", lambda: configured)
+        monkeypatch.setattr(component_import, "read_mounted_settings", read_settings)
+        monkeypatch.setattr(component_import, "read_all_listings", read_all)
+        monkeypatch.setattr(component_import, "read_connector_listings", read_connectors)
+
+
+@pytest.fixture
+def two_connectors() -> Iterator[None]:
+    with conn_registry.registrations_fresh():
+        conn_registry.register_connector(installed(form_descriptor("acme", "mail", "files")))
+        conn_registry.register_connector(installed(form_descriptor("notes", "main")))
+        yield
+
+
+@pytest.mark.usefixtures("two_connectors")
+async def test_every_sub_service_is_read_with_its_own_settings_and_kept_listing(monkeypatch):
+    stored = _Stored(monkeypatch)
+    mail = MountedServerSettings(connector_id="acme", sub_service="mail", exclude=["send"])
+    tools = [mcp.types.Tool(name="read", inputSchema={"type": "object"})]
+    stored.settings = [mail]
+    stored.kept = {"acme_files": KeptListing("acme_files", "acme", tools, datetime(2026, 1, 1, tzinfo=UTC))}
+
+    servers = await component_import.read_mounted_servers()
+
+    assert {title: server.title for title, server in servers.items()} == {
+        "acme_mail": "acme_mail",
+        "acme_files": "acme_files",
+        "notes": "notes",
+    }
+    assert servers["acme_mail"].settings == mail
+    assert servers["acme_files"].settings == MountedServerSettings(connector_id="acme", sub_service="files")
+    assert {title: server.kept_tools for title, server in servers.items()} == {
+        "acme_mail": None,
+        "acme_files": tools,
+        "notes": None,
+    }
+    assert stored.reads == ["settings", "listings"]
+
+
+@pytest.mark.usefixtures("two_connectors")
+async def test_a_servers_entry_holds_the_values_of_the_markers_its_settings_keep(monkeypatch):
+    monkeypatch.setenv("LABEL", "kept4nobody")
+    monkeypatch.setenv("COUNT", "7")
+    marked = {"label": "!ENV ${LABEL}", "n": "!ENV tag:yaml.org,2002:int ${COUNT}"}
+    stored = _Stored(monkeypatch)
+    mail = MountedServerSettings(
+        connector_id="acme", sub_service="mail", extensions={"send": [[{"name": "wrap", "config": marked}]]}
+    )
+    stored.settings = [mail.model_copy(deep=True)]
+
+    server = (await component_import.read_mounted_servers("acme"))["acme_mail"]
+
+    resolved = {"name": "wrap", "config": {"label": "kept4nobody", "n": 7}}
+    assert server.config.extensions == {"acme_mail__send": [[resolved]]}
+    assert server.settings == mail
+    assert "kept4nobody" not in repr(server)
+
+
+@pytest.mark.usefixtures("two_connectors")
+async def test_a_value_its_marker_does_not_take_refuses_the_read_by_the_servers_title(monkeypatch):
+    monkeypatch.setenv("COUNT", "kept4nobody")
+    stored = _Stored(monkeypatch)
+    marked = {"name": "wrap", "config": {"n": "!ENV tag:yaml.org,2002:int ${COUNT}"}}
+    stored.settings = [MountedServerSettings(connector_id="acme", sub_service="mail", extensions={"send": [[marked]]})]
+
+    with pytest.raises(InvalidManifestError, match="the settings of 'acme_mail'") as refused:
+        await component_import.read_mounted_servers()
+
+    assert "kept4nobody" not in str(refused.value)
+
+
+@pytest.mark.usefixtures("two_connectors")
+async def test_one_connectors_servers_are_read_alone(monkeypatch):
+    stored = _Stored(monkeypatch)
+    assert set(await component_import.read_mounted_servers("notes")) == {"notes"}
+    assert stored.reads == ["settings", "listings of notes"]
+    assert await component_import.read_mounted_servers("gone") == {}
+
+
+@pytest.mark.usefixtures("two_connectors")
+async def test_with_no_store_the_servers_have_nothing_stored_and_nothing_is_read(monkeypatch):
+    stored = _Stored(monkeypatch, configured=False)
+    servers = await component_import.read_mounted_servers()
+    assert [server.kept_tools for server in servers.values()] == [None, None, None]
+    assert stored.reads == []
+
+
+def _custom_records(monkeypatch: pytest.MonkeyPatch, *records: CustomConnectorRecord) -> None:
+    held = {record.connector_id: record for record in records}
+
+    async def every() -> list[CustomConnectorRecord]:
+        return list(held.values())
+
+    async def one(connector_id: str) -> CustomConnectorRecord | None:
+        return held.get(connector_id)
+
+    monkeypatch.setattr(component_import, "list_custom_connectors", every)
+    monkeypatch.setattr(component_import, "read_custom_connector", one)
+
+
+@pytest.mark.usefixtures("two_connectors")
+async def test_a_custom_record_is_read_beside_the_installed_connectors(monkeypatch):
+    stored = _Stored(monkeypatch)
+    _custom_records(monkeypatch, custom_record())
+    tools = [mcp.types.Tool(name="read", inputSchema={"type": "object"})]
+    stored.kept = {_RELAY: KeptListing(_RELAY, _RELAY, tools, datetime(2026, 1, 1, tzinfo=UTC))}
+
+    servers = await component_import.read_mounted_servers()
+
+    assert set(servers) == {"acme_mail", "acme_files", "notes", _RELAY}
+    relay = servers[_RELAY]
+    assert (relay.prefix, relay.connector.name, relay.kept_tools) == ("relay", "relay", tools)
+    assert await component_import.read_mounted_servers(_RELAY) == {_RELAY: relay}
+    # The read alone holds nothing: the registry follows where the servers are taken up.
+    assert _RELAY not in {entry.descriptor.id for entry in conn_registry.list_connectors()}
+
+
+@pytest.mark.usefixtures("two_connectors")
+async def test_taking_up_a_connector_holds_it_as_its_record_stands_and_drops_it_once_gone(monkeypatch):
+    _Stored(monkeypatch)
+    _custom_records(monkeypatch, custom_record())
+    await component_import.take_up_connectors()
+    assert conn_registry.get_connector(_RELAY).display_name == "Relay"
+    _custom_records(monkeypatch, custom_record(display_name="Status"))
+    await component_import.take_up_connectors(_RELAY)
+    assert conn_registry.get_connector(_RELAY).display_name == "Status"
+    _custom_records(monkeypatch)
+    assert await component_import.take_up_connectors(_RELAY) == {}
+    assert {entry.descriptor.id for entry in conn_registry.list_connectors()} == {"acme", "notes"}
+
+
+@pytest.mark.usefixtures("two_connectors")
+async def test_a_record_that_cannot_be_served_leaves_every_other_connector(monkeypatch, caplog):
+    _Stored(monkeypatch)
+
+    def broken(_record: CustomConnectorRecord) -> ConnectorDescriptor:
+        raise KeyError("url")
+
+    monkeypatch.setattr(contract_types, "_CONNECTOR_TYPES", dict(contract_types._CONNECTOR_TYPES))
+    contract_types.register_connector_type(MCP_COMMAND.model_copy(update={"id": "broken", "compile": broken}))
+    _custom_records(
+        monkeypatch,
+        custom_record(connector_id="gone_0a1b2c3d", name="gone", type="unregistered"),
+        custom_record(connector_id="broken_0a1b2c3d", name="broken", type="broken"),
+        custom_record(),
+    )
+
+    with caplog.at_level(logging.ERROR):
+        servers = await component_import.take_up_connectors()
+
+    assert set(servers) == {"acme_mail", "acme_files", "notes", _RELAY}
+    assert [record.getMessage() for record in caplog.records] == [
+        "custom connector gone_0a1b2c3d is not served",
+        "custom connector broken_0a1b2c3d is not served",
+    ]
+
+
+def test_each_generation_holds_the_servers_its_own_build_read(monkeypatch):
+    _Stored(monkeypatch)
+    acme, notes = (
+        installed(form_descriptor(connector_id, "main")).model_dump(mode="json") for connector_id in ("acme", "notes")
+    )
+    broken = {"tools": [{"title": "fxt", "module": "tests.app._fixtures.plain_tools", "include": ["no_such_tool"]}]}
+
+    async def run():
+        async with app.app_context(Manifest.model_validate({"connectors": [acme]})):
+            assert set(app._mounted_servers) == {"acme"}
+            with pytest.raises(TaiValidationError, match="no_such_tool"):
+                await reload_with(app, Manifest.model_validate({"connectors": [notes], **broken}))
+            assert set(app._mounted_servers) == {"acme"}
+            await reload_with(app, Manifest.model_validate({"connectors": [notes]}))
+            assert set(app._mounted_servers) == {"notes"}
+
+    with conn_registry.registrations_fresh():
+        asyncio.run(run())
+
+
+@pytest.fixture
+def health() -> Iterator[dict[str, Any]]:
+    """The dispatch health store, empty before and after."""
     mcp_health._HEALTH.clear()
-    manifest = Manifest.model_validate({"mcp": [_cfg("svc").model_dump()]})
-    # "svc" probes unavailable this build (lands in failures), so its history must
-    # survive; "gone" is not in config and must be pruned.
+    yield mcp_health._HEALTH
+    mcp_health._HEALTH.clear()
+
+
+def test_a_taken_generation_keeps_the_health_of_its_own_titles_alone(monkeypatch, health):
     monkeypatch.setattr(app, "_probe_mcp", AsyncMock(side_effect=TimeoutError("slow")))
+    both = Manifest.model_validate({"mcp": [_cfg("svc").model_dump(), _cfg("dropped").model_dump()]})
+    one = Manifest.model_validate({"mcp": [_cfg("svc").model_dump()]})
     mcp_health.record_success("svc")
     mcp_health.record_failure("gone", RuntimeError("was removed"))
 
     async def run():
-        async with app.app_context(manifest):
-            assert "svc" in mcp_health._HEALTH
-            assert "gone" not in mcp_health._HEALTH
+        async with app.app_context(both):
+            assert set(health) == {"svc"}
+            mcp_health.record_failure("dropped", RuntimeError("down"))
+            await reload_with(app, one)
+            assert set(health) == {"svc"}
 
-    try:
-        asyncio.run(run())
-    finally:
-        mcp_health._HEALTH.clear()
+    asyncio.run(run())
+
+
+def test_a_refused_change_leaves_every_servers_failure_history(monkeypatch, health):
+    monkeypatch.setattr(app, "_probe_mcp", AsyncMock(side_effect=TimeoutError("slow")))
+    with_server = Manifest.model_validate({"mcp": [_cfg("svc").model_dump()]})
+    refused = Manifest.model_validate(
+        {"tools": [{"title": "fxt", "module": "tests.app._fixtures.plain_tools", "include": ["no_such_tool"]}]}
+    )
+
+    async def run():
+        async with app.app_context(with_server):
+            mcp_health.record_failure("svc", RuntimeError("down"))
+            with pytest.raises(TaiValidationError, match="no_such_tool"):
+                await reload_with(app, refused)
+            assert health["svc"].consecutive_failures == 1
+
+    asyncio.run(run())
 
 
 async def test_initialize_helpers_require_started():
@@ -387,10 +622,9 @@ def test_start_aborts_on_broken_tools_module():
 
 def test_cross_owner_route_collision_keeps_its_type_through_the_seam():
     # A cross-owner route collision raised while a module registers is a resolvable DOMAIN
-    # condition — the operator remaps the item's base and the marketplace remount reload
-    # applies it — not an import/compat failure. The seam lets it keep its own type so those
-    # callers can act on it; at boot, with no remount to follow, it still propagates and
-    # aborts boot. Every OTHER import-time exception is wrapped as CorePluginBootError.
+    # condition — the operator remaps the item's base — not an import/compat failure. The seam
+    # lets it keep its own type so the marketplace install door can answer it; at boot it still
+    # propagates and aborts boot. Every OTHER import-time exception is wrapped as CorePluginBootError.
     from tai42_skeleton.app.route_registry import CrossOwnerRouteCollisionError
 
     manifest = Manifest.model_validate({"lifecycle_modules": ["tests.app._fixtures.neutral"]})

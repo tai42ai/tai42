@@ -2,7 +2,8 @@
 
 A :class:`Channel` pushes an ``ask`` question to a human on a specific
 medium (Telegram, Slack, SMS, ...) and bridges the human's reply back into the
-interactions store by forwarding it to the delivery's public ``callback_url``.
+interactions store by claiming it, in-process, for the question the delivery's
+``callback_url`` names.
 Channels are registered on the app handle (``tai42_app.channels``) by channel
 plugins and looked up by name when ``ask`` is called with ``channel=...``.
 Delivery either returns a :class:`SendOutcome` (success) or raises
@@ -16,7 +17,7 @@ medium assigned the send (empty when the medium exposes none), never a bool.
 Before either send, ``resolve_address`` gives the :class:`ChannelAddress` the
 channel would send to, or raises :class:`ChannelAddressError`.
 
-When a delivered question ends by a path that is not the channel's own forwarded reply, the
+When a delivered question ends before its deadline, the channel's own claimed reply included, the
 platform hands the channel a :class:`ChannelSettlement` through the channel's optional
 ``settle`` member, so the channel releases what it kept for that question and settles what its
 medium shows of it.
@@ -36,7 +37,14 @@ from tai42_contract.channels.errors import (
     ChannelDeliveryError,
     ChannelInputError,
 )
-from tai42_contract.channels.inbound import InboundAnswerOutcome, InboundAnswerResult, InboundBridge
+from tai42_contract.channels.inbound import (
+    AnswerClaim,
+    AnswerClaimOutcome,
+    InboundAnswerOutcome,
+    InboundAnswerResult,
+    InboundBridge,
+    ReactionClaim,
+)
 
 # Message/address caps and per-option caps are part of the channels attribute surface
 # (read by the conversations part shapes and by the ask/notify helpers) though not in the
@@ -68,6 +76,8 @@ __all__ = [
     "NOTIFICATION_FOOTER_MAX_CHARS",
     "NOTIFICATION_SECTIONS_MAX",
     "OPTION_ID_MAX_CHARS",
+    "AnswerClaim",
+    "AnswerClaimOutcome",
     "AnswerForwardError",
     "Channel",
     "ChannelAddress",
@@ -86,6 +96,7 @@ __all__ = [
     "LinkOption",
     "Option",
     "OptionSection",
+    "ReactionClaim",
     "ReplyOption",
     "ReplyWindow",
     "SendOutcome",

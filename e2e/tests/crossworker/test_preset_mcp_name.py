@@ -1,12 +1,11 @@
-"""A stored preset keeps its name over an MCP tool served under the same name, on every replica.
+"""No preset takes the name an MCP server's tool is served under, on any replica.
 
 The managed http MCP server is the ``acme`` entry on a two-replica fleet and is down at
-boot. The preset ``acme_ping`` (over the probe tool ``e2e_echo``) is created while nothing
-serves that name; the server then starts and ``acme`` is reloaded, and replica B is
-restarted so it binds from a fresh boot. Every replica runs the preset under the name and
-reports the server's ``acme_ping`` as unbound for a preset conflict, whatever the order of
-boots and binds. Deleting the preset and reloading ``acme`` hands the name to the MCP tool
-on both replicas.
+boot. A preset ``acme__ping`` is refused while nothing serves that name and while the
+server serves it, at the create and at a rename. The preset ``acme_ping`` (over the probe
+tool ``e2e_echo``) is created before the server starts; ``acme`` is then reloaded, and
+replica B is restarted so it binds both from a fresh boot. Every replica serves the preset
+and the server's tool side by side, each under its own name.
 """
 
 from __future__ import annotations
@@ -17,6 +16,7 @@ from collections.abc import Iterator
 import pytest
 
 from tai42_e2e import Infra, wait_for_async
+from tai42_e2e.httpapi import refusal_of
 from tai42_e2e.managed_mcp import ManagedHttpMcpServer, replicas_mcp_stack
 from tai42_e2e.manifests import REPLICAS_MCP_TITLE, replicas_mcp_tool_name
 from tai42_e2e.stack import TaiStack
@@ -24,9 +24,10 @@ from tai42_e2e.tool_runs import run_result
 
 pytestmark = pytest.mark.needs("process", "helper:managed-mcp-server", "topology:replicas", "mutable")
 
-_NAME = replicas_mcp_tool_name("ping")
+_SERVED = replicas_mcp_tool_name("ping")
+_PRESET = f"{REPLICAS_MCP_TITLE}_ping"
 _PRESET_PAYLOAD = "preset-base-ran"
-_ADVERTISED = f"/api/mcp-status/{REPLICAS_MCP_TITLE}/advertised-tools"
+_REFUSAL = (400, f"preset name {_SERVED} must not hold __ or end in _")
 
 # How long a reload on one replica may take to land on the other (the fleet fan-out
 # re-probes the server and rebinds).
@@ -43,43 +44,33 @@ def fleet(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[tu
         server.stop()
 
 
-async def _row(stack: TaiStack, port: int) -> dict:
-    body = await stack.api(port=port).get(_ADVERTISED)
-    return next(row for row in body["tools"] if row["name"] == _NAME)
+def _preset(name: str) -> dict:
+    return {
+        "name": name,
+        "base_tool": "e2e_echo",
+        "description": "echo preset beside an MCP tool",
+        "fixed_kwargs": {"payload": _PRESET_PAYLOAD},
+    }
 
 
-async def _run(stack: TaiStack, port: int) -> str:
-    return json.dumps(await run_result(stack.api(port=port), _NAME, {}))
-
-
-async def _wait_row(stack: TaiStack, *, bound: bool, reason: str | None) -> None:
+async def _assert_served_name_refused(stack: TaiStack) -> None:
     for port in (stack.port_a, stack.port_b):
+        assert await refusal_of(stack.api(port=port), "POST", "/api/presets", json=_preset(_SERVED)) == _REFUSAL
 
-        async def settled(port: int = port) -> bool:
-            row = await _row(stack, port)
-            return row["bound"] is bound and row["unbound_reason"] == reason
 
-        await wait_for_async(
-            settled, deadline=_REBIND_S, message=f"replica on {port} never read {_NAME} bound={bound} reason={reason}"
-        )
+async def _run(stack: TaiStack, port: int, name: str) -> str:
+    return json.dumps(await run_result(stack.api(port=port), name, {}))
 
 
 @pytest.mark.timeout(480)
-async def test_a_stored_preset_keeps_its_name_over_a_served_mcp_tool_on_every_replica(
+async def test_a_served_mcp_tool_name_is_no_preset_s_on_every_replica(
     fleet: tuple[TaiStack, ManagedHttpMcpServer],
 ) -> None:
     stack, server = fleet
     api_a = stack.api(port=stack.port_a)
 
-    await api_a.post(
-        "/api/presets",
-        json={
-            "name": _NAME,
-            "base_tool": "e2e_echo",
-            "description": "echo preset under an MCP tool name",
-            "fixed_kwargs": {"payload": _PRESET_PAYLOAD},
-        },
-    )
+    await _assert_served_name_refused(stack)
+    await api_a.post("/api/presets", json=_preset(_PRESET))
 
     server.start()
     await server.wait_serving()
@@ -87,21 +78,25 @@ async def test_a_stored_preset_keeps_its_name_over_a_served_mcp_tool_on_every_re
     assert report["reachable"] is True, report
     stack.restart("serve-b")
 
-    await _wait_row(stack, bound=False, reason="preset_conflict")
     for port in (stack.port_a, stack.port_b):
-        presets = await stack.api(port=port).get("/api/presets")
-        row = next(item for item in presets if item["name"] == _NAME)
-        assert row["conflicted"] is False, row
-        result = await _run(stack, port)
-        assert _PRESET_PAYLOAD in result, result
-        assert "pong" not in result, result
 
-    # The remedy the row names: delete the preset, reload the server; the MCP tool takes the name.
-    await api_a.delete(f"/api/presets/{_NAME}")
-    report = await api_a.post(f"/api/mcp-status/{REPLICAS_MCP_TITLE}/reload", json={})
-    assert report["reachable"] is True, report
+        async def both_listed(port: int = port) -> bool:
+            return {_SERVED, _PRESET} <= set(await stack.api(port=port).get("/api/tools"))
 
-    await _wait_row(stack, bound=True, reason=None)
+        await wait_for_async(
+            both_listed, deadline=_REBIND_S, message=f"replica on {port} never listed {_SERVED} and {_PRESET}"
+        )
+
+    await _assert_served_name_refused(stack)
     for port in (stack.port_a, stack.port_b):
-        result = await _run(stack, port)
-        assert "pong" in result, result
+        api = stack.api(port=port)
+        renamed = await refusal_of(api, "POST", f"/api/presets/{_PRESET}/rename", json={"new_name": _SERVED})
+        assert renamed == _REFUSAL
+        presets = {row["name"]: row["conflicted"] for row in await api.get("/api/presets")}
+        assert presets[_PRESET] is False, presets
+        assert _SERVED not in presets, presets
+
+        served = await _run(stack, port, _SERVED)
+        assert "pong" in served, served
+        preset = await _run(stack, port, _PRESET)
+        assert _PRESET_PAYLOAD in preset, preset

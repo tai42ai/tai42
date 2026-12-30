@@ -1,10 +1,13 @@
-"""The deployment defaults of the seven per-person settings: the four limits, the two reaches and the disk class."""
+"""The deployment defaults of the per-person settings: the three limits and the two reaches.
+
+Sharing with everyone is on for every person with no override of it, whatever the deployment.
+"""
 
 from __future__ import annotations
 
-from typing import Literal, Self
+from typing import Final, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field
 from pydantic_settings import SettingsConfigDict
 from tai42_kit.settings import TaiBaseSettings, settings_cache
 
@@ -15,9 +18,11 @@ NetworkReach = Literal["open", "tools-only"]
 EnvironmentReach = Literal["base", "custom"]
 
 
-def idle_shutdown_exceeds_lifetime(idle_shutdown_seconds: int, max_lifetime_seconds: int) -> bool:
-    """Whether an idle shutdown exceeds the lifetime in effect with it: a pair no default or override may set."""
-    return idle_shutdown_seconds > max_lifetime_seconds
+#: The longest lifetime a setting admits, a hundred years: a session's end stays a date the calendar holds.
+LIFETIME_SECONDS_MAX: Final = 100 * 365 * 24 * 60 * 60
+
+#: Whether a person with no override may share a thing with the whole deployment.
+SHARE_WITH_EVERYONE_DEFAULT: Final = True
 
 
 class PersonSettingsDefaults(TaiBaseSettings):
@@ -33,10 +38,10 @@ class PersonSettingsDefaults(TaiBaseSettings):
     )
     agents_max_per_person: int = Field(default=20, gt=0, description="The most agent templates a person may own.")
     sessions_max_lifetime_seconds: int = Field(
-        default=604800, gt=0, description="The longest a session may run in total, in seconds."
-    )
-    sessions_idle_shutdown_seconds: int = Field(
-        default=1800, gt=0, description="How long a session may sit idle before it sleeps, in seconds."
+        default=604800,
+        gt=0,
+        le=LIFETIME_SECONDS_MAX,
+        description="The longest a session may run in total, in seconds.",
     )
     sessions_network_reach: NetworkReach = Field(
         default="open",
@@ -49,25 +54,6 @@ class PersonSettingsDefaults(TaiBaseSettings):
             "images, `base` the kind's base image as it is."
         ),
     )
-    sessions_disk_class: str | None = Field(
-        default=None,
-        min_length=1,
-        description=(
-            "The sandbox provider's class for the saved disks of a person's sessions, a name the platform never "
-            "reads; unset, the provider's own default."
-        ),
-    )
-
-    @model_validator(mode="after")
-    def _idle_shutdown_within_lifetime(self) -> Self:
-        idle = self.sessions_idle_shutdown_seconds
-        lifetime = self.sessions_max_lifetime_seconds
-        if idle_shutdown_exceeds_lifetime(idle, lifetime):
-            raise ValueError(
-                f"TAI_SESSIONS_IDLE_SHUTDOWN_SECONDS ({idle}) must not exceed "
-                f"TAI_SESSIONS_MAX_LIFETIME_SECONDS ({lifetime})"
-            )
-        return self
 
 
 @settings_cache
@@ -77,9 +63,10 @@ def person_settings_defaults() -> PersonSettingsDefaults:
 
 
 __all__ = [
+    "LIFETIME_SECONDS_MAX",
+    "SHARE_WITH_EVERYONE_DEFAULT",
     "EnvironmentReach",
     "NetworkReach",
     "PersonSettingsDefaults",
-    "idle_shutdown_exceeds_lifetime",
     "person_settings_defaults",
 ]

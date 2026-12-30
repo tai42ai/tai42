@@ -20,6 +20,7 @@ from tai42_contract.plugins import PluginSpec
 from tai42_kit.plugins import accepts_env, required_env_for_spec
 
 from tai42_skeleton.app.boot_rules import translate_config_invariants
+from tai42_skeleton.app.lifecycle.config_reload import stored_env
 from tai42_skeleton.config.errors import ManifestSchemaError
 from tai42_skeleton.config.service import ApplyResult, ConfigService
 from tai42_skeleton.marketplace.errors import EnvRevertConflictError, InstallEnvError, InstallStateError
@@ -44,12 +45,7 @@ def precheck_required_env(cm: Any, spec: PluginSpec, env: dict[str, str] | None)
     required = required_env_for_spec(spec)
     if not required:
         return
-    supplied = set(env or {})
-    try:
-        stored = set(cm.read_env())
-    except FileNotFoundError:
-        stored = set()
-    available = supplied | stored | set(os.environ)
+    available = set(env or {}) | set(stored_env(cm)) | set(os.environ)
     missing = [req.name for req in required if req.name not in available]
     if missing:
         raise InstallStateError(
@@ -119,11 +115,7 @@ async def revert_env_write(svc: ConfigService, cm: Any, written: EnvWrite | None
     """
     if written is None or not (written.values or written.added_marks):
         return None
-    try:
-        current = cm.read_env()
-    except FileNotFoundError:
-        current = {}
-    changes, conflicts = _revert_plan(written, current)
+    changes, conflicts = _revert_plan(written, stored_env(cm))
     if not changes and not conflicts:
         return None
 

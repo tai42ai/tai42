@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import re
+from collections.abc import Collection
 from typing import cast
 
 import pytest
@@ -37,6 +38,7 @@ from tai42_contract.interactions.models import (
     MediaKind,
     Wording,
 )
+from tai42_contract.interactions.models.media import MEDIA_MAX_ITEMS
 from tai42_kit.clients.testing import client_ctx_yielding
 from tests._fakes.addressing_channels import AddressingChannel, NotifyRecordingChannel
 
@@ -66,16 +68,16 @@ class RichChannel(NotifyRecordingChannel):
 
 class FormHookChannel(RichChannel):
     """A form-capable channel that ALSO declares the OPTIONAL ``validate_form_schema``
-    hook, recording every ``(schema, question)`` pair the notify door hands it and
+    hook, recording every ``(schema, question, option_fields)`` the notify door hands it and
     refusing a schema naming a ``reserved`` property — a stand-in for a medium's own
     form limits the shared subset walk does not know."""
 
     def __init__(self) -> None:
         super().__init__()
-        self.hook_calls: list[tuple[dict, str]] = []
+        self.hook_calls: list[tuple[dict, str, Collection[str]]] = []
 
-    def validate_form_schema(self, schema: dict, question: str) -> None:
-        self.hook_calls.append((schema, question))
+    def validate_form_schema(self, schema: dict, question: str, option_fields: Collection[str]) -> None:
+        self.hook_calls.append((schema, question, option_fields))
         if "reserved" in schema.get("properties", {}):
             raise ValueError("form schema property 'reserved' is a reserved name on this channel")
 
@@ -706,7 +708,7 @@ async def test_schema_channel_hook_receives_the_message_as_the_question(register
 
     await notify_user(ChannelNotification(message="fill this in", schema=_FORM_SCHEMA), channel="hooky")
 
-    assert channel.hook_calls == [(_FORM_SCHEMA, "fill this in")]
+    assert channel.hook_calls == [(_FORM_SCHEMA, "fill this in", frozenset())]
     assert channel.notifications == [ChannelNotification(message="fill this in", schema=_FORM_SCHEMA)]
 
 
@@ -951,37 +953,117 @@ async def test_notify_relative_route_ref_absolutized_for_the_channel(
     assert forwarded[0].caption == "receipt"
 
 
-async def test_notify_relative_route_ref_passes_through_when_no_public_base_url(
-    register_channel, sink_redis, monkeypatch, fake_redis, fake_client_ctx
-):
-    # With no public base url (an inbox-only deployment) a relative route reference passes
-    # through UNCHANGED and the rewrite opens no media store: notify's own client_ctx raises on
-    # any open, while the feed write and the held check go through their own clients.
-    channel = register_channel("rich", RichChannel())
-    set_public_base_url(monkeypatch, None)
-    stored = await stored_ask_image(monkeypatch, fake_redis, fake_client_ctx)
-    monkeypatch.setattr(notify_module, "client_ctx", client_ctx_raising(AssertionError, "the media store was opened"))
+class PageChannel(RichChannel):
+    """A channel whose messages are read on a page this deployment serves."""
 
-    route_ref = MediaItem(kind=MediaKind.IMAGE, url=MEDIA_ROUTE_PREFIX + stored)
-    await notify_user(ChannelNotification(message="your receipt", media=[route_ref]), channel="rich")
+    fetches_media_from_this_deployment = True
+
+
+@pytest.mark.parametrize("base", [None, "https://box.example"])
+async def test_a_channel_read_on_this_deployment_is_handed_the_served_reference_as_kept(
+    register_channel, sink_redis, monkeypatch, fake_redis, fake_client_ctx, base
+):
+    channel = register_channel("page", PageChannel())
+    set_public_base_url(monkeypatch, base)
+    stored = await stored_ask_image(monkeypatch, fake_redis, fake_client_ctx)
+    monkeypatch.setattr(notify_module, "client_ctx", client_ctx_yielding(fake_redis))
+    monkeypatch.setattr(media_module.secrets, "token_urlsafe", lambda n: "N" * 43)
+
+    media = [
+        MediaItem(kind=MediaKind.IMAGE, url=MEDIA_ROUTE_PREFIX + stored),
+        MediaItem(kind=MediaKind.IMAGE, url=_DATA_PNG),
+    ]
+    await notify_user(ChannelNotification(message="hi", media=media), channel="page")
 
     forwarded = channel.notifications[0].media
     assert forwarded is not None
-    assert forwarded[0].url == MEDIA_ROUTE_PREFIX + stored
+    assert [item.url for item in forwarded] == [MEDIA_ROUTE_PREFIX + stored, MEDIA_ROUTE_PREFIX + "N" * 43]
 
 
-async def test_notify_data_image_without_public_base_url_raises(register_channel, monkeypatch):
-    # A data:image needs an absolute url to reach a channel; with no public base url the
-    # seam refuses LOUDLY (ChannelInputError, the op maps it to a 400) naming the setting,
-    # and never sends.
+@pytest.mark.parametrize("url", [MEDIA_ROUTE_PREFIX + "S" * 43, _DATA_PNG], ids=["served", "embedded"])
+@pytest.mark.parametrize("place", ["media", "header"])
+async def test_a_held_media_with_no_public_address_is_refused_before_anything_is_written(
+    register_channel, sink_redis, monkeypatch, url, place
+):
     channel = register_channel("rich", RichChannel())
     set_public_base_url(monkeypatch, None)
+    item = MediaItem(kind=MediaKind.IMAGE, url=url)
+    notification = ChannelNotification(
+        message="hi",
+        media=[item] if place == "media" else None,
+        header=item if place == "header" else None,
+        options=[ReplyOption(text="Ok")],
+    )
 
-    with pytest.raises(ChannelInputError, match="TAI_PUBLIC_BASE_URL"):
-        await notify_user(
-            ChannelNotification(message="hi", media=[MediaItem(kind=MediaKind.IMAGE, url=_DATA_PNG)]), channel="rich"
-        )
+    with pytest.raises(
+        ChannelInputError,
+        match=r"^a media this platform holds on a channel send requires TAI_PUBLIC_BASE_URL to be set$",
+    ):
+        await notify_user(notification, channel="rich", audience="alice")
+
     assert channel.notifications == []
+    assert await notifications_sink.read_notifications("alice", deployment_wide=True) == []
+
+
+async def test_a_header_is_prepared_with_the_media_and_outside_the_media_list_s_own_cap(
+    register_channel, sink_redis, monkeypatch, fake_redis
+):
+    channel = register_channel("rich", RichChannel())
+    set_public_base_url(monkeypatch, "https://box.example")
+    monkeypatch.setattr(notify_module, "client_ctx", client_ctx_yielding(fake_redis))
+    monkeypatch.setattr(media_module.secrets, "token_urlsafe", lambda n: "N" * 43)
+
+    await notify_user(
+        ChannelNotification(
+            message="pick",
+            media=[_IMAGE] * MEDIA_MAX_ITEMS,
+            header=MediaItem(kind=MediaKind.IMAGE, url=_DATA_PNG),
+            options=[ReplyOption(text="Ok")],
+        ),
+        channel="rich",
+    )
+
+    [sent] = channel.notifications
+    assert sent.media == [_IMAGE] * MEDIA_MAX_ITEMS
+    assert sent.header is not None
+    assert sent.header.url == "https://box.example" + MEDIA_ROUTE_PREFIX + "N" * 43
+
+
+async def test_an_embedded_picture_of_a_type_the_platform_does_not_store_is_an_input_refusal(
+    register_channel, sink_redis, monkeypatch, fake_redis
+):
+    channel = register_channel("rich", RichChannel())
+    set_public_base_url(monkeypatch, "https://box.example")
+    monkeypatch.setattr(notify_module, "client_ctx", client_ctx_yielding(fake_redis))
+    picture = MediaItem(kind=MediaKind.IMAGE, url="data:image/x-unknown;base64,AAAA")
+
+    with pytest.raises(ChannelInputError, match="not an accepted image type"):
+        await notify_user(ChannelNotification(message="hi", media=[picture]), channel="rich", audience="alice")
+
+    assert channel.notifications == []
+    assert await notifications_sink.read_notifications("alice", deployment_wide=True) == []
+
+
+async def test_a_plain_link_media_opens_no_media_store(register_channel, sink_redis, monkeypatch):
+    channel = register_channel("rich", RichChannel())
+    set_public_base_url(monkeypatch, None)
+    monkeypatch.setattr(notify_module, "client_ctx", client_ctx_raising(AssertionError, "the media store was opened"))
+
+    await notify_user(ChannelNotification(message="hi", media=[_IMAGE]), channel="rich")
+
+    assert channel.notifications[0].media == [_IMAGE]
+
+
+async def test_the_channel_s_form_check_is_told_the_fields_whose_choices_come_with_the_send(
+    register_channel, sink_redis
+):
+    channel = register_channel("hooky", FormHookChannel())
+    data = FormData(options={"name": [FormOption(value="a", label="A")]})
+    schema = {"type": "object", "properties": {"name": {"type": "string"}}}
+
+    await notify_user(ChannelNotification(message="who?", schema=schema, data=data), channel="hooky")
+
+    assert channel.hook_calls == [(schema, "who?", frozenset({"name"}))]
 
 
 async def test_notify_dict_media_coerced_and_data_image_substituted(

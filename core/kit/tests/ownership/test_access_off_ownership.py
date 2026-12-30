@@ -43,10 +43,24 @@ async def _holding(record: _Widget) -> _Widget:
     return record
 
 
+async def test_every_sharing_is_recorded_and_none_refused() -> None:
+    ownership = AccessOffOwnership()
+    for share_with in (["alice"], "*", None):
+        await ownership.check_share_with(share_with)
+    assert ownership.shares == [["alice"], "*", None]
+
+
 async def test_every_record_is_in_reach() -> None:
     ownership = AccessOffOwnership()
     keyed = [("a", _Widget(owner="alice")), ("b", _Widget(owner="bob"))]
     assert await ownership.in_reach(keyed) == keyed
+
+
+async def test_a_record_held_checks_nothing() -> None:
+    ownership = AccessOffOwnership()
+    async with ownership.record_held(_KIND, "a"):
+        pass
+    assert ownership.checks == []
 
 
 async def test_an_owner_s_write_yields_the_record_read_once_its_act_is_checked() -> None:

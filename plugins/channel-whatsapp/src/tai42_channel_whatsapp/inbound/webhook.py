@@ -9,18 +9,21 @@ from typing import Any
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse, Response
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors.models import ConnectionRefusal
 from tai42_kit.conversations.inbound_claim import DeliveryInFlightError
 from tai42_kit.net.request_body import RequestBodyTooLargeError
 from tai42_kit.settings import NotConfiguredError
 
 from tai42_channel_whatsapp.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
+from tai42_channel_whatsapp.connection import SendingNumber, number_by_account
+from tai42_channel_whatsapp.inbound.account_events import ACCOUNT_UPDATE_FIELD, handle_account_event
 from tai42_channel_whatsapp.inbound.auth import (
     SignatureRejectedError,
     auth_error_response,
     authenticated_body,
     verify_handshake,
 )
-from tai42_channel_whatsapp.inbound.envelope import as_list, iter_values
+from tai42_channel_whatsapp.inbound.envelope import WebhookValue, as_list, iter_values
 from tai42_channel_whatsapp.inbound.messages import handle_message
 from tai42_channel_whatsapp.inbound.status import handle_status
 
@@ -45,12 +48,13 @@ async def whatsapp_inbound(request: Request) -> Response:
     POST order is load-bearing: bounded body read (413) → X-Hub-Signature-256
     (nothing trusted before it) → parse → dispatch. A single POST batches many
     entries/changes/messages/statuses; every one is processed. Each status records
-    a delivery receipt; each message runs the wamid claim → pending-question
-    correlation → bridge on a MISS. A correlated reply forwards to the callback
-    door; a bridge message with no route is logged and skipped (the provider must
-    not retry a permanently-unrouted address). A propagating (non-LookupError)
-    failure surfaces as a 5xx so Meta redelivers the whole batch — safe because
-    each message is claimed on its own wamid, so already-handled ones are skipped.
+    a delivery receipt; an account event is written on the connections it takes out of
+    use; a value's messages read the connection of the number they came to once, and each
+    runs the wamid claim → pending-question correlation → bridge on a MISS. Messages to a
+    number no connection serves are logged and dropped before any claim, and a bridge
+    message with no route is logged and skipped (the provider must not retry either). A
+    propagating (non-LookupError) failure surfaces as a 5xx so Meta redelivers the whole
+    batch — safe because each message is claimed on its own wamid, so already-handled ones are skipped.
     With no such failure, a message another delivery is handling now answers the batch
     503, so Meta redelivers it once that delivery has finished.
     """
@@ -68,8 +72,8 @@ async def whatsapp_inbound(request: Request) -> Response:
         return PlainTextResponse("invalid JSON", status_code=400)
 
     failures: list[Exception] = []
-    for value in iter_values(payload):
-        failures.extend(await _process_value(value))
+    for event in iter_values(payload):
+        failures.extend(await _process_event(event))
     # An earlier item's failure never abandons later independent items: they commit their own
     # claim/correlation above, then the batch fails for the failed items only, which retry under
     # their own wamids on redelivery. A real failure outranks a message still in flight.
@@ -85,29 +89,66 @@ async def whatsapp_inbound(request: Request) -> Response:
     return Response(status_code=200)
 
 
-async def _process_value(value: dict[str, Any]) -> list[Exception]:
-    """Dispatch every status then every message in one webhook value, returning the propagating failures in order.
+async def _process_event(event: WebhookValue) -> list[Exception]:
+    """Dispatch one webhook value, returning the propagating failures in order.
 
-    Processes all of them even if some fail.
-    A non-object ``statuses``/``messages`` item is odd and skipped (logged), never
-    a 500. A per-item propagating (non-LookupError) failure does not abort the
+    An account event is handled whole; any other value's statuses, then its messages, are all
+    processed even if some fail. A non-object ``statuses``/``messages`` item is odd and skipped
+    (logged), never a 500. A per-item propagating (non-LookupError) failure does not abort the
     batch — it is remembered so the caller can answer for the batch.
     """
+    if event.field == ACCOUNT_UPDATE_FIELD:
+        try:
+            await handle_account_event(event)
+        except Exception as exc:
+            return [exc]
+        return []
     failures: list[Exception] = []
-    for status in as_list(value.get("statuses")):
-        if not isinstance(status, dict):
-            logger.warning("whatsapp status item is not an object; skipping: %r", status)
-            continue
+    for status in _objects(event.value, "statuses"):
         try:
             await handle_status(status)
         except Exception as exc:
             failures.append(exc)
-    for message in as_list(value.get("messages")):
-        if not isinstance(message, dict):
-            logger.warning("whatsapp message item is not an object; skipping: %r", message)
-            continue
+    messages = _objects(event.value, "messages")
+    if not messages:
+        return failures
+    try:
+        number = await _receiving_number(event.value, messages)
+    except Exception as exc:
+        return [*failures, exc]
+    if number is None:
+        return failures
+    for message in messages:
         try:
-            await handle_message(message, value)
+            await handle_message(message, number)
         except Exception as exc:
             failures.append(exc)
     return failures
+
+
+def _objects(value: dict[str, Any], key: str) -> list[dict[str, Any]]:
+    """The objects of the list ``value`` holds under ``key``; any other item is logged and left out."""
+    objects: list[dict[str, Any]] = []
+    for item in as_list(value.get(key)):
+        if isinstance(item, dict):
+            objects.append(item)
+        else:
+            logger.warning("whatsapp %s item is not an object; skipping: %r", key, item)
+    return objects
+
+
+async def _receiving_number(value: dict[str, Any], messages: list[dict[str, Any]]) -> SendingNumber | None:
+    """The number ``value``'s ``messages`` came to, or ``None``, logged, where no connection of it is served."""
+    metadata = value.get("metadata")
+    phone_number_id = metadata.get("phone_number_id") if isinstance(metadata, dict) else None
+    if not isinstance(phone_number_id, str) or not phone_number_id:
+        reason = "the webhook names no phone_number_id"
+    else:
+        number = await number_by_account(phone_number_id)
+        if isinstance(number, SendingNumber):
+            return number
+        reason = (
+            number.text if isinstance(number, ConnectionRefusal) else f"the number {phone_number_id} has no connection"
+        )
+    logger.warning("whatsapp inbound %s dropped: %s", ", ".join(str(message.get("id")) for message in messages), reason)
+    return None

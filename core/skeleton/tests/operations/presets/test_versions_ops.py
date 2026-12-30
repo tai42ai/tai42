@@ -9,11 +9,16 @@ from types import SimpleNamespace
 import pytest
 from tai42_contract.presets import PresetBody
 from tai42_contract.presets.errors import PresetNotFoundError
+from tai42_kit.utils.data import JqProgramError, run_jq_first
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.authz.execution import bind_internal_identity
 from tai42_skeleton.operations import NotFoundError
 from tai42_skeleton.operations import presets as preset_ops
 
+from ..._fakes.binding_save_seam import admit_every_state
+from ..._fakes.caller_identity import bound_caller_identity
+from ..._fakes.jq_owner_views import serve_owner_views
 from .conftest import _create, _manifest
 
 # -- save_version: schema branch + store errors ------------------------------
@@ -26,11 +31,7 @@ def test_save_version_schema_error_400(versioning_pg) -> None:
             with pytest.raises(preset_ops.BadRequestError, match="object schema"):
                 await preset_ops.save_version(
                     name="s",
-                    fixed_kwargs=None,
-                    extensions=None,
                     output_schema={"type": "string"},
-                    output_schema_provided=True,
-                    description=None,
                 )
 
     asyncio.run(run())
@@ -49,10 +50,6 @@ def test_save_version_store_not_found_404(versioning_pg, monkeypatch) -> None:
                 await preset_ops.save_version(
                     name="s",
                     fixed_kwargs={"units": "z"},
-                    extensions=None,
-                    output_schema=None,
-                    output_schema_provided=False,
-                    description=None,
                 )
 
     asyncio.run(run())
@@ -68,10 +65,6 @@ def test_rollback_target_schema_error_400(versioning_pg, monkeypatch) -> None:
             await preset_ops.save_version(
                 name="r",
                 fixed_kwargs={"units": "w"},
-                extensions=None,
-                output_schema=None,
-                output_schema_provided=False,
-                description=None,
             )
 
             real_get_version = instance.app.presets.store.get_version
@@ -156,22 +149,20 @@ def test_save_version_rejected_by_write_validator_400(versioning_pg) -> None:
                 await preset_ops.save_version(
                     name="w",
                     fixed_kwargs={"units": "z"},
-                    extensions=None,
-                    output_schema=None,
-                    output_schema_provided=False,
-                    description=None,
                 )
             assert exc_info.value.message == "save rejected"
 
     asyncio.run(run())
 
 
-def test_save_version_write_validator_sees_the_state_binding(versioning_pg) -> None:
+def test_save_version_write_validator_sees_the_state_binding(versioning_pg, monkeypatch) -> None:
     # The save-version write validator must judge the SAME body create's does — the active
     # binding carried forward included. Otherwise a base tool whose validator inspects the
     # binding blesses a version-save that create would 400 (or the reverse).
     from tai42_contract.states import StateAttach, StateBinding
     from tai42_contract.template import TemplatedText
+
+    admit_every_state(monkeypatch)
 
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
@@ -196,10 +187,6 @@ def test_save_version_write_validator_sees_the_state_binding(versioning_pg) -> N
             await preset_ops.save_version(
                 name="wv",
                 fixed_kwargs={"units": "z"},
-                extensions=None,
-                output_schema=None,
-                output_schema_provided=False,
-                description=None,
             )
             # A version edit carries the active binding forward, so the body the save-version
             # validator judges carries it too — never a binding-less stand-in.
@@ -221,10 +208,6 @@ def test_rollback_rejected_by_write_validator_400(versioning_pg) -> None:
             await preset_ops.save_version(
                 name="w",
                 fixed_kwargs={"units": "z"},
-                extensions=None,
-                output_schema=None,
-                output_schema_provided=False,
-                description=None,
             )
             issues.append("rollback rejected")
             with pytest.raises(preset_ops.BadRequestError) as exc_info:
@@ -241,11 +224,7 @@ def test_save_version_refuses_an_empty_combo_by_the_body_rule(versioning_pg) -> 
             with pytest.raises(preset_ops.BadRequestError) as caught:
                 await preset_ops.save_version(
                     name="s",
-                    fixed_kwargs=None,
                     extensions=[["exta"], []],
-                    output_schema=None,
-                    output_schema_provided=False,
-                    description=None,
                 )
             assert caught.value.message == (
                 "invalid preset body: extensions.1: Value error, an extension combo must not be empty; "
@@ -263,10 +242,6 @@ def test_save_version_refuses_an_explicit_blank_description_by_the_body_rule(ver
             with pytest.raises(preset_ops.BadRequestError) as caught:
                 await preset_ops.save_version(
                     name="s",
-                    fixed_kwargs=None,
-                    extensions=None,
-                    output_schema=None,
-                    output_schema_provided=False,
                     description="",
                 )
             assert caught.value.message == "a preset description must not be empty"
@@ -284,10 +259,6 @@ def test_rollback_refuses_a_stored_version_with_a_blank_description_by_the_body_
             await preset_ops.save_version(
                 name="r",
                 fixed_kwargs={"units": "w"},
-                extensions=None,
-                output_schema=None,
-                output_schema_provided=False,
-                description=None,
             )
 
             real_get_version = instance.app.presets.store.get_version
@@ -320,12 +291,94 @@ def test_every_write_door_names_the_preset_to_its_write_validator(versioning_pg)
             await preset_ops.save_version(
                 name="w",
                 fixed_kwargs={"units": "z"},
-                extensions=None,
-                output_schema=None,
-                output_schema_provided=False,
-                description=None,
             )
             await preset_ops.rollback_preset(name="w", version=1)
             assert seen == [("w", "draft"), ("w", "v"), ("w", "z"), ("w", "v")]
+
+    asyncio.run(run())
+
+
+def test_the_write_validator_judges_in_the_view_of_the_preset_s_owner(versioning_pg, ownership_gate_on) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            serve_owner_views(alice='def whose: "alice";')
+
+            async def validator(name, body):
+                return [] if await run_jq_first("whose", None) == "alice" else ["not alice's"]
+
+            instance.app.presets.register_write_validator("weather", validator)
+            with bound_caller_identity("alice"):
+                await _create("w", fixed_kwargs={"units": "v"})
+                await preset_ops.save_version(name="w", fixed_kwargs={"units": "z"})
+            async with bind_internal_identity():
+                await preset_ops.save_version(name="w", fixed_kwargs={"units": "y"})
+            with bound_caller_identity("bob"), pytest.raises(JqProgramError, match="whose/0 is not defined"):
+                await _create("b", fixed_kwargs={"units": "v"})
+
+    asyncio.run(run())
+
+
+def test_an_unknown_fixed_name_beside_an_input_schema_is_a_400_at_every_write(versioning_pg) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            authored = {"input_schema": {"type": "object"}, "input_map": "{city: .city}"}
+            named = "fixed_kwargs names no argument of base tool 'weather': nope"
+            draft = {"name": "w", "base_tool": "weather", "description": "d", "fixed_kwargs": {"nope": 1}}
+            verdict = await preset_ops.validate_preset(**draft, **authored)
+            assert named in str(verdict)
+            with pytest.raises(preset_ops.BadRequestError, match=named):
+                await preset_ops.create_preset(**draft, extensions=[], output_schema=None, **authored)
+            await _create("w")
+            with pytest.raises(preset_ops.BadRequestError, match=named):
+                await preset_ops.save_version(name="w", fixed_kwargs={"nope": 1}, **authored)
+
+    asyncio.run(run())
+
+
+# -- a branch a version write adds starts with no display row -----------------
+
+
+async def _leave_a_display_row_of_an_earlier_preset() -> None:
+    """Leave the row of ``p_exta`` behind: the save drops the branch, so the delete has no branch to clear it for."""
+    await _create("p", extensions=[["exta"]])
+    await instance.app.tool_meta.store.merge_meta("p_exta", patch={"display_name": "Old label", "hidden": True})
+    await preset_ops.save_version(name="p", extensions=[])
+    await preset_ops.delete_preset(name="p")
+    assert await instance.app.tool_meta.store.get_meta("p_exta") is not None
+
+
+def test_a_save_that_adds_a_branch_starts_it_with_no_display_row_of_an_earlier_preset(versioning_pg) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            meta = instance.app.tool_meta.store
+            await _leave_a_display_row_of_an_earlier_preset()
+            await _create("p")
+            await meta.merge_meta("p", patch={"display_name": "Mine"})
+
+            await preset_ops.save_version(name="p", extensions=[["exta"]])
+
+            assert await meta.get_meta("p_exta") is None
+            assert await instance.app.tools.has_tool("p_exta")
+            # The name the preset held already keeps its row.
+            own = await meta.get_meta("p")
+            assert own is not None
+            assert own.display_name == "Mine"
+
+    asyncio.run(run())
+
+
+def test_a_rollback_that_adds_a_branch_starts_it_with_no_display_row_of_an_earlier_preset(versioning_pg) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _leave_a_display_row_of_an_earlier_preset()
+            # The version with the branch was written under another name, so no write of ``p`` cleared the row.
+            await _create("o", extensions=[["exta"]])
+            await preset_ops.save_version(name="o", extensions=[])
+            await preset_ops.rename_preset(name="o", new_name="p")
+
+            await preset_ops.rollback_preset(name="p", version=1)
+
+            assert await instance.app.tool_meta.store.get_meta("p_exta") is None
+            assert await instance.app.tools.has_tool("p_exta")
 
     asyncio.run(run())

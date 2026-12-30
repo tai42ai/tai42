@@ -282,7 +282,7 @@ def mark_current_request_drain_exempt() -> None:
     """Exempt the CURRENT request from its generation's in-flight RETIRE DRAIN.
 
     Called for a request that has committed to a LONG-LIVED stream which cannot finish on its
-    own: the interactions inbox SSE (``GET /api/interactions/stream``) the Studio shell holds
+    own, such as the interactions inbox SSE (``GET /api/interactions/stream``) the Studio shell holds
     open, and an MCP transport's server-to-client stream (the streamable-HTTP standalone GET,
     the SSE session GET; see :mod:`tai42_skeleton.app.transport_stream`). Such a stream can
     never "drain", so a retire that WAITED on it would burn the whole drain budget, report it

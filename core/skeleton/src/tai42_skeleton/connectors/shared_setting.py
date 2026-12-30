@@ -1,20 +1,23 @@
-"""A connection is named by a setting only where it is marked ``shared`` — the rule and its one text.
-
-The resolver of the connection a setting names refuses with it.
-"""
+"""A setting names a connection only where it is ``shared`` — the rule, and what a setting's reader refuses with."""
 
 from __future__ import annotations
 
 from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
-from tai42_contract.connectors.models import ConnectionRecord
+from tai42_contract.connectors.models import CONNECTION_KIND, ConnectionRecord
+from tai42_kit.ownership import held_name_gone
 
 
-def not_shared_refusal(setting: str, connection_id: str) -> str:
-    """The refusal of a connection ``setting`` names that is not marked ``shared``."""
-    return f"setting {setting} names connection {connection_id}, which is not shared"
+def missing_refusal(connection_id: str) -> str:
+    """The refusal of a connection a setting names that nothing stands under."""
+    return held_name_gone(CONNECTION_KIND.noun.one, connection_id)
 
 
-def require_shared(setting: str, record: ConnectionRecord) -> None:
-    """Refuse ``record`` as the connection ``setting`` names unless it is the deployment's shared one."""
+def not_shared_refusal(connection_id: str) -> str:
+    """The refusal of a connection a setting names that is not ``shared``."""
+    return f"connection {connection_id} is not shared"
+
+
+def require_shared(record: ConnectionRecord) -> None:
+    """Refuse ``record`` as the connection a setting names unless it is a shared one."""
     if not record.shared:
-        raise ConnectionRefusedByResolverError(not_shared_refusal(setting, record.connection_id))
+        raise ConnectionRefusedByResolverError(not_shared_refusal(record.connection_id))

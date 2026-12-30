@@ -48,11 +48,11 @@ class RecordingStatesFacet:
     def context(self):
         return None
 
-    async def resolve_subject(self, state, ref) -> StateSubject:
+    async def resolve_subject(self, state, ref, *, principal=None) -> StateSubject:
         # The bindings here yield full subject objects, which the platform resolver validates as is.
         return StateSubject.model_validate(ref)
 
-    async def read(self, state, subject):
+    async def read(self, state, subject, *, principal=None):
         return StateRecord(state=state, subject=subject, data=self._record, seq=1.0, canonical_subject=subject)
 
     async def eval_template_jq_batch(self, state, subject, calls) -> list[TemplateJqResult]:

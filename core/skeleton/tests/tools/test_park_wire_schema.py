@@ -2,8 +2,8 @@
 
 An MCP client validates ``structuredContent`` against the ``outputSchema`` a tool advertises on
 ``tools/list``. A tool that can pause answers a park as a reserved marker in ``structuredContent``, so
-the edge advertises ``anyOf[declared, suspended-interaction marker, resume-buffered marker]`` for it
-(``$defs`` and fastmcp's result-wrap keys kept at the root). The tool's own declared schema stays what
+the edge advertises for it an object that is ``anyOf`` the declared schema and the park markers
+(``$defs``, the members and fastmcp's result-wrap flag kept at the root). The tool's own declared schema stays what
 every in-process reader sees. Covered here: the composition itself, the ``tools/list`` advertisement,
 what an MCP client reads for a normal result and for a park, and the unchanged in-process readers.
 """
@@ -47,6 +47,7 @@ pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_
 
 _MOD = "tests.app._fixtures.suspend_tool"
 _STRICT = {"type": "object", "properties": {"v": {"type": "integer"}}, "required": ["v"]}
+_OPEN = {**_STRICT, "additionalProperties": True}
 _PARK = suspended_interaction_marker("p-1", None, None, interaction_ids=["p-1"], caller_interaction_ids=[])
 
 
@@ -86,8 +87,28 @@ _PARK_SCHEMAS = [SUSPENDED_INTERACTION_MARKER_SCHEMA, RESUME_BUFFERED_MARKER_SCH
 # -- the composition -------------------------------------------------------------------------
 
 
-def test_a_plain_object_schema_composes_to_any_of_the_declared_schema_and_the_park_markers() -> None:
-    assert _compose(_STRICT) == {"anyOf": [_STRICT, *_PARK_SCHEMAS]}
+_MARKER_PROPERTIES = {key: {} for schema in _PARK_SCHEMAS for key in schema["properties"]}
+
+
+def test_an_object_schema_composes_to_an_object_of_the_declared_schema_or_a_park_marker() -> None:
+    assert _compose(_STRICT) == {
+        "type": "object",
+        "anyOf": [_STRICT, *_PARK_SCHEMAS],
+        "properties": {**_STRICT["properties"], **_MARKER_PROPERTIES},
+    }
+
+
+def test_a_closed_object_schema_still_admits_a_park_and_refuses_another_member() -> None:
+    composed = _compose({**_STRICT, "additionalProperties": False})
+    validate_against_json_schema({"v": 1}, composed)
+    validate_against_json_schema(_PARK, composed)
+    with pytest.raises(JsonSchemaValidationError):
+        validate_against_json_schema({"v": 1, "more": "m"}, composed)
+
+
+def test_an_object_schema_that_names_no_property_composes_to_one_that_names_none() -> None:
+    declared = {"type": "object", "additionalProperties": True}
+    assert _compose(declared) == {"type": "object", "anyOf": [declared, *_PARK_SCHEMAS]}
 
 
 def test_defs_move_to_the_composed_root_so_a_ref_still_resolves() -> None:
@@ -115,9 +136,8 @@ def test_a_wrapped_result_schema_keeps_the_wrap_keys_at_the_composed_root() -> N
     }
     composed = _compose(declared)
     assert composed["x-fastmcp-wrap-result"] is True
-    assert composed["properties"] == {"result": {"type": "string"}}
+    assert composed["properties"] == {"result": {"type": "string"}, **_MARKER_PROPERTIES}
     assert composed["anyOf"][0] == declared
-    assert "type" not in composed
     assert "required" not in composed
 
 
@@ -163,6 +183,16 @@ def _bind_shapes() -> None:
         if park:
             return SuspendedInteraction(interaction_id="nested-1")  # type: ignore[return-value]
         return _Nested(inner=_Inner(n=3), label="x")
+
+    @app.tools.tool(force=True, meta={TOOL_META_PAUSES: True})
+    async def mapping_parker() -> dict[str, Any]:
+        """A pausing tool answering an open object."""
+        return {"k": [1]}
+
+    @app.tools.tool(force=True, meta={TOOL_META_PAUSES: True}, output_schema=_OPEN)
+    async def open_parker() -> dict:
+        """A pausing tool answering a named member and one of its own."""
+        return {"v": 1, "more": "m"}
 
     @app.tools.tool(force=True, meta={TOOL_META_PAUSES: True}, output_schema=_STRICT)
     async def strict_parker() -> dict:
@@ -215,6 +245,13 @@ def test_tools_list_advertises_the_park_markers_only_for_a_pausing_tool_with_a_d
     assert listed["schemaless_parker"] is None
 
 
+def test_every_advertised_output_schema_is_an_object_at_its_root() -> None:
+    listed, _ = _over_the_edge([])
+    declared = {name: schema for name, schema in listed.items() if schema is not None}
+    assert {"wrap_parker", "nested_parker", "mapping_parker", "make_suspend", "strict_plain"} <= set(declared)
+    assert {name: schema.get("type") for name, schema in declared.items()} == dict.fromkeys(declared, "object")
+
+
 def test_a_pausing_string_tool_answers_its_result_and_its_park() -> None:
     _, (normal, parked) = _over_the_edge([("wrap_parker", {}), ("wrap_parker", {"park": True})])
     assert normal.is_error is False
@@ -234,6 +271,13 @@ def test_a_pausing_model_tool_answers_its_typed_result_and_its_park() -> None:
     marker = read_suspended_interaction_marker(parked.structured_content)
     assert marker is not None
     assert marker["interaction_id"] == "nested-1"
+    assert parked.data.tai42_suspended_interaction["interaction_id"] == "nested-1"
+
+
+def test_a_pausing_tools_open_object_reaches_the_client_whole() -> None:
+    _, (mapping, opened) = _over_the_edge([("mapping_parker", {}), ("open_parker", {})])
+    assert mapping.data == {"k": [1]}
+    assert (opened.data.v, opened.data.more) == (1, "m")
 
 
 def test_a_pausing_tools_result_that_breaks_its_declared_schema_is_still_refused() -> None:

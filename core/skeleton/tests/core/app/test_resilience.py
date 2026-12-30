@@ -45,15 +45,16 @@ class _Mixin(TaiMCPLifecycleMixin):
             _tool_registry=MagicMock(),
             _extension_registry=MagicMock(),
             _failed_mcps={},
+            _mounted_servers={},
             _mcp_bound_tools={},
-            _mcp_preset_conflicts={},
+            _mcp_skipped_tools={},
             _resource_manager_cache=None,
             _fast_mcp=SimpleNamespace(local_provider=SimpleNamespace(remove_tool=lambda name: None)),
         )
         self._config_manager = _NoManifestConfig()  # pyright: ignore[reportAttributeAccessIssue]
 
-    def _mcp_tools(self, config, tools, preset_names):  # abstract in the mixin
-        self._mcp_bound_tools[config.title] = {f"{config.title}_t"}
+    def _mcp_tools(self, config, tools):  # abstract in the mixin
+        self._mcp_bound_tools[config.title] = {f"{config.title}__t"}
 
 
 def _cfg(title="x", **config):

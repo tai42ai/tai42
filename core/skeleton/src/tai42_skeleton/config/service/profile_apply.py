@@ -43,7 +43,7 @@ class _ProfileApplyMixin(_ValidationMixin, _BroadcastMixin):
         profile_env: dict[str, str],
         *,
         save_previous: Callable[[dict[str, str]], Awaitable[None]],
-        judge_setting_values: bool = True,
+        puts_back_what_stood: bool = False,
         build_and_swap: Callable[..., Awaitable[Epoch]] = build_and_swap_epoch,
         build_and_discard: Callable[..., Awaitable[None]] = build_and_discard_epoch,
     ) -> ProfileApplyOutcome:
@@ -58,12 +58,12 @@ class _ProfileApplyMixin(_ValidationMixin, _BroadcastMixin):
 
         1. Read the fleet's deployment ownership once from the census (every step below
            judges by it); ``_validate_replace`` (X-band payload refusal + deployment-owned
-           refusal + dangling ``!ENV`` + backend-needs-bus), validated again after the
-           held-unpick check when its inputs moved; diff the proposed env against the
-           stored env, both without the keys the deployment sets (the change the reload really
-           produces); refuse a diff no recycle can carry; read the applier's own identity
-           and, in one census read, the fleet membership the step-5 report is judged against
-           and the recycle targets.
+           refusal + dangling ``!ENV`` + backend-needs-bus), then the held-unpick and
+           unbound-extension checks, validated again after them when its inputs moved; diff
+           the proposed env against the stored env, both without the keys the deployment sets
+           (the change the reload really produces); refuse a diff no recycle can carry; read
+           the applier's own identity and, in one census read, the fleet membership the step-5
+           report is judged against and the recycle targets.
         2. Snapshot the stored env that counts — the stored keys the deployment does not set —
            as the reserved ``@previous`` version. A stored copy of a deployment key is not
            snapshotted: it never applies, and no write may set one, so applying ``@previous``
@@ -94,9 +94,10 @@ class _ProfileApplyMixin(_ValidationMixin, _BroadcastMixin):
            respawn after the roll — and a non-empty verdict is ERROR-logged once.
 
         ``save_previous`` persists the ``@previous`` snapshot it is handed (step 2).
-        ``judge_setting_values=False`` is for a replace that puts back an env that stood before
+        ``puts_back_what_stood`` is for a replace that puts back an env that stood before
         (``@previous``): a value a loaded settings group refuses, bad when it stood, then stands
-        again, except one of the settings the validation itself reads. Every other refusal still
+        again, except one of the settings the validation itself reads, and so does key material
+        the stored env no longer holds; a value over a stored one stays refused. Every other refusal still
         runs, and a build that cannot read the env still fails it.
         ``build_and_swap`` defaults to the running primitive and is injectable (the recycle roll
         through the service's ``orchestrate``) so the ordering / drain / recycle contract is
@@ -112,7 +113,7 @@ class _ProfileApplyMixin(_ValidationMixin, _BroadcastMixin):
             ownership = await self.deployment_ownership("apply_replace_env")
 
             def validate(inputs: _ManifestValidationInputs) -> None:
-                self._validate_replace(profile_env, ownership, inputs, judge_setting_values=judge_setting_values)
+                self._validate_replace(profile_env, ownership, inputs, puts_back_what_stood=puts_back_what_stood)
 
             validated = await self._env_validation_inputs()
             validate(validated.process)
@@ -120,7 +121,7 @@ class _ProfileApplyMixin(_ValidationMixin, _BroadcastMixin):
             # replace may stop picking a tool something still uses.
             document = self._read_preserved_manifest()
             after = self._effective_replace_env(profile_env, ownership)
-            await self._refuse_held_unpicks(document, document, ownership, env=after)
+            await self._refuse_left_out_tools(document, document, ownership, env=after)
             await self._hold_named_stored_files(span, after, ownership)
             # Validated again when the process env, the stored env or manifest, or the live serving
             # generation or its tool surface changed while the held-unpick and stored-file checks awaited.
@@ -162,7 +163,7 @@ class _ProfileApplyMixin(_ValidationMixin, _BroadcastMixin):
             # no serving surface to swap into: it builds the same epoch and discards it.
             async def _build() -> None:
                 # Validated again, last, against its inputs re-taken here on the serving loop, when
-                # the process env, the stored env or manifest, the bus setting, the live serving
+                # the process env, the stored env or manifest, the live serving
                 # generation or its tool surface changed since the check above: no await stands
                 # between this check and the build, and the write exclusion keeps every other write
                 # out until the env persists.

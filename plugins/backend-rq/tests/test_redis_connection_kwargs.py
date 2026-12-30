@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -84,6 +85,7 @@ async def test_the_inspection_leases_with_the_full_settings(
 async def test_the_callback_job_leases_with_the_full_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[tuple[Any, dict[str, Any]]] = []
     monkeypatch.setattr(tasks, "client_ctx", _recording_lease(seen))
+    monkeypatch.setattr(tasks, "get_current_job", lambda: SimpleNamespace(worker_result_ttl=500))
 
     with pytest.raises(_LeasedError):
         await tasks.callback_job("job-1", CallbackSchema(tool="next_tool"))

@@ -16,6 +16,7 @@ from tai42_kit.doors import lookup_door_staged
 from tai42_kit.registry import StagedGeneration
 
 from tai42_skeleton.access_control.path_canon import canonicalize_path, under_prefix
+from tai42_skeleton.app.route_registry.generation_view import GenerationView
 from tai42_skeleton.app.route_registry.metadata import (
     CORE_OWNER,
     CrossOwnerRouteCollisionError,
@@ -30,10 +31,10 @@ from tai42_skeleton.app.route_registry.route_action import (
     Handler,
     RouteAction,
     _resolve_route_action,
-    _shape_specificity,
     derive_route_action,
 )
-from tai42_skeleton.app.route_shapes import collision, is_fallback_shape, overlap, parse_concrete, parse_shape
+from tai42_skeleton.app.route_registry.serving_order import ServingTable, in_serving_order, served_methods
+from tai42_skeleton.app.route_shapes import collision, is_fallback_shape, parse_shape
 
 RouteKey = tuple[str, tuple[str, ...]]
 
@@ -43,8 +44,9 @@ class _RouteGeneration:
     """The routes one epoch serves: every served row, its ownership shape index and its control-plane transport.
 
     ``served`` holds every route the generation serves — handler routes, the fallback catch-all and the
-    mounted surfaces — keyed as the dedup map keys them; ``shapes`` the handler routes that own a shape;
-    ``control_plane_mount`` the canonical path of the streamable-http transport the generation mounted.
+    mounted surfaces — keyed as the dedup map keys them, in the order they were recorded;
+    ``shapes`` the handler routes that own a shape; ``control_plane_mount``
+    the canonical path of the streamable-http transport the generation mounted.
     """
 
     served: dict[RouteKey, RouteMetadata] = field(default_factory=dict[RouteKey, RouteMetadata])
@@ -65,13 +67,15 @@ class RouteRegistry:
     and the catalogs read it through :meth:`routes`.
 
     The STAGED GENERATION holds the routes one epoch serves (:class:`_RouteGeneration`): every
-    served row, the ownership shape index (the cross-owner collision check at registration and
-    the concrete-path :meth:`match`) and the control-plane transport. An epoch build records into
+    served row, the ownership shape index (the cross-owner collision check at registration)
+    and the control-plane transport. Of an address recorded twice in one generation the first
+    row stays, as the router runs it. An epoch build records into
     a staged generation and commits it atomically with the other per-generation registries, so a
     route whose module stops re-registering, or a transport a reload stops mounting, leaves it
     the instant the build commits. Every served-now reader — the per-request matcher tables, the
-    access-control route index, the MCP endpoint table, the control-plane prefixes — reads the
-    committed generation (:meth:`live_routes`).
+    access-control route index, the concrete-path :meth:`match`, the MCP endpoint table, the
+    control-plane prefixes — reads the committed generation, a reader that picks one route for a
+    request in serving order (:meth:`serving_routes`).
     """
 
     def __init__(self) -> None:
@@ -79,6 +83,7 @@ class RouteRegistry:
         self._routes: dict[RouteKey, RouteMetadata] = {}
         self._version = 0
         self._generation: StagedGeneration[_RouteGeneration] = StagedGeneration(_RouteGeneration)
+        self._serving: GenerationView[ServingTable] = GenerationView(self, lambda routes: ServingTable(routes, self))
         # Per plugin owner, the import module(s) whose ``@custom_route`` registered its
         # routes — the module the handler is DEFINED in, which is the module whose
         # import fires the decorator. A plugin whose routes register in a SIBLING of its
@@ -183,6 +188,7 @@ class RouteRegistry:
             answers_completion_owed=behaviour.answers_completion_owed,
             reads_body=behaviour.reads_body,
             error_statuses=behaviour.error_statuses,
+            error_models=behaviour.error_models,
             success_status=behaviour.success_status,
             additional_success_statuses=behaviour.additional_success_statuses,
             success_media_types=resolved_media_types,
@@ -205,7 +211,8 @@ class RouteRegistry:
         )
         self._record_shape(meta, method_key)
         self._routes[path, method_key] = meta
-        self._generation.write_target().served[path, method_key] = meta
+        # The router keeps an address registered twice and runs the first.
+        self._generation.write_target().served.setdefault((path, method_key), meta)
         if owner.kind == "plugin":
             # Remember which import module registered this plugin route, keyed on the
             # owner a reload resolves from its mount binding, so the reload re-fires the
@@ -217,7 +224,15 @@ class RouteRegistry:
         self._version += 1
 
     def record_mounted(
-        self, *, path: str, methods: list[str], name: str, door: str, summary: str, control_plane: bool = False
+        self,
+        *,
+        path: str,
+        methods: list[str],
+        name: str,
+        door: str,
+        summary: str,
+        ahead_of_handlers: bool,
+        control_plane: bool = False,
     ) -> None:
         """Record one path TEMPLATE served by a mounted ASGI app — an MCP transport route or the sub-MCP mount.
 
@@ -241,6 +256,9 @@ class RouteRegistry:
         claiming methods this deployment no longer serves.
 
         The record lands in the dedup map and in the generation under construction alike.
+
+        ``ahead_of_handlers`` states where the serving app put the mount: before every handler route,
+        or behind them and before the Studio SPA catch-all.
 
         ``control_plane=True`` marks the mount as the generation's control-plane transport: its
         canonical path joins :meth:`control_plane_prefixes` once the generation commits.
@@ -269,6 +287,7 @@ class RouteRegistry:
             action=derive_route_action(method_key),
             door=door,
             mounted=True,
+            ahead_of_handlers=ahead_of_handlers,
         )
         target = self._generation.write_target()
         for rows in (self._routes, target.served):
@@ -324,20 +343,19 @@ class RouteRegistry:
         self._mark(lambda meta: meta.path == path, control_plane_excluded=True)
 
     def _mark(self, chosen: Callable[[RouteMetadata], bool], **flags: bool) -> None:
-        """Replace every chosen row with ``flags`` set, one replaced row per key.
+        """Replace every chosen row with ``flags`` set, a row both maps share replaced by one row.
 
         In the dedup map and the generation under construction's served rows and shape index alike.
         """
         target = self._generation.write_target()
-        marked: dict[RouteKey, RouteMetadata] = {}
+        # Keyed by the row itself: the two maps hold different rows of an address registered twice.
+        marked: dict[int, RouteMetadata] = {}
         for rows in (self._routes, target.served):
             for key, meta in list(rows.items()):
                 if chosen(meta):
-                    rows[key] = marked.setdefault(key, replace(meta, **flags))
+                    rows[key] = marked.setdefault(id(meta), replace(meta, **flags))
         target.shapes[:] = [
-            replace(entry, meta=marked[entry.meta.path, entry.meta.methods])
-            if (entry.meta.path, entry.meta.methods) in marked
-            else entry
+            replace(entry, meta=marked[id(entry.meta)]) if id(entry.meta) in marked else entry
             for entry in target.shapes
         ]
         self._version += 1
@@ -346,16 +364,7 @@ class RouteRegistry:
         """Every recorded route, ordered by path then methods for a stable spec."""
         return [self._routes[key] for key in sorted(self._routes)]
 
-    # -- shape index (cross-owner collision + concrete-path ownership) ----------
-
-    @staticmethod
-    def _served_methods(method_key: tuple[str, ...]) -> frozenset[str]:
-        """The methods a route is served on — ``GET`` implies ``HEAD`` (Starlette adds it).
-
-        So a public GET route answers HEAD probes on the same tier.
-        """
-        declared = frozenset(method_key)
-        return declared | {"HEAD"} if "GET" in declared else declared
+    # -- shape index (cross-owner collision) ------------------------------------
 
     def _shape_target(self) -> list[_ShapeEntry]:
         """The write-target shape list: the staged generation's during an epoch build, else the committed one's.
@@ -367,16 +376,15 @@ class RouteRegistry:
     def _record_shape(self, meta: RouteMetadata, method_key: tuple[str, ...]) -> None:
         """Index one handler route by shape, raising on a cross-owner collision.
 
-        Every handler route of any path shape is indexed so the ownership :meth:`match` answers
-        for it. Two kinds stay out: a MOUNTED surface (served behind the mount's own credential
-        gate, not a handler), and a BARE REST-CONVERTER fallback (``/{name:path}`` — see
-        :func:`is_fallback_shape`), which claims no path of its own and is governed by the
-        gate's fallback tier instead.
+        Every handler route of any path shape is indexed. Two kinds stay out: a MOUNTED surface
+        (served behind the mount's own credential gate, not a handler), and a BARE REST-CONVERTER
+        fallback (``/{name:path}`` — see :func:`is_fallback_shape`), which claims no path of its own
+        and is governed by the gate's fallback tier instead.
         """
         shape = parse_shape(meta.path)
         if meta.mounted or is_fallback_shape(shape):
             return
-        served = self._served_methods(method_key)
+        served = served_methods(method_key)
         target = self._shape_target()
         for entry in target:
             if entry.meta.owner != meta.owner and collision(shape, served, entry.shape, entry.methods):
@@ -385,7 +393,8 @@ class RouteRegistry:
                     f"{'/'.join(sorted(entry.methods))} {entry.meta.path} (owner {entry.meta.owner}) — "
                     "one owner per route shape; remap the mount base to resolve"
                 )
-        target[:] = [e for e in target if not (e.meta.path == meta.path and e.methods == served)]
+        if any(e.meta.path == meta.path and e.methods == served for e in target):
+            return
         target.append(_ShapeEntry(shape=shape, methods=served, meta=meta))
 
     def api_shape_index(self) -> list[_ShapeEntry]:
@@ -408,33 +417,29 @@ class RouteRegistry:
         served = self._generation.committed().served
         return [served[key] for key in sorted(served)]
 
+    def serving_routes(self) -> list[RouteMetadata]:
+        """Every route the committed generation serves, in the order the router tries them."""
+        return in_serving_order(self._generation.committed().served.values())
+
     def pending_routes(self) -> list[RouteMetadata]:
-        """Every route of the generation being built, in path then methods order.
+        """Every route of the generation being built, in the order its router will try them.
 
         The staged one during an epoch build, else the committed one.
         """
-        served = self._generation.write_target().served
-        return [served[key] for key in sorted(served)]
+        return in_serving_order(self._generation.write_target().served.values())
 
     def match(self, path: str, method: str) -> RouteMetadata | None:
         """The registered handler route that OWNS the concrete request ``(path, method)``, or ``None``.
 
-        Deterministic: cross-owner shapes never overlap, so at most one owner matches; among a single
-        owner's overlapping shapes the most specific (most literal segments) wins.
+        ``path`` is routed (:func:`~tai42_skeleton.access_control.path_canon.routed_path`). The answer
+        is the route the router runs — the first that matches, in serving order — so a route public by
+        its declaration is never named for a request another route answers. ``None`` too where a mount
+        or a bare rest-converter fallback answers.
         """
-        concrete = parse_concrete(path)
-        best: _ShapeEntry | None = None
-        for entry in self._generation.committed().shapes:
-            if method not in entry.methods or not overlap(concrete, entry.shape):
-                continue
-            # Strict ``>`` keeps the FIRST-registered entry on an equal-specificity,
-            # same-owner, same-method overlap, and this MUST equal Starlette's first-match:
-            # the declared-public tier reads this match, so the authed route of such an
-            # overlap must be registered before the public one, else an authed route resolves
-            # public.
-            if best is None or _shape_specificity(entry.shape) > _shape_specificity(best.shape):
-                best = entry
-        return best.meta if best is not None else None
+        meta = self._serving.current().answering(path, method)
+        if meta is None or meta.mounted or is_fallback_shape(parse_shape(meta.path)):
+            return None
+        return meta
 
     def serves_operation(self, name: str) -> bool:
         """Whether the committed route generation serves a core handler route registered for operation ``name``."""

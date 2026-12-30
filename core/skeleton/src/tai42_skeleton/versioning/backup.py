@@ -9,8 +9,8 @@ The export is a faithful row copy of BOTH ``versioned_documents`` (soft-deleted
 ghosts included, so history survives) and ``versioned_document_versions``. A row's
 ``id`` is the exporting store's own: in the archive it only links a version to its
 document, and a restore gives every row it adds an id of the target's. The opaque
-``body`` JSON is never inspected, and is carried as it was written, the order of an
-object's members included.
+``body`` JSON is judged by its kind's registrations alone, and is carried as it was
+written, the order of an object's members included.
 
 Registered ``secret=True`` (default-OFF in the export UI): the opaque bodies are
 secret-bearing — the ``settings_profile`` kind stores env values verbatim,
@@ -38,15 +38,16 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import Json, PostgresClient
 from tai42_kit.db import component_store_settings
 from tai42_kit.model_refusals import refusals_text
+from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.db import SKELETON_COMPONENT
-from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone_per_configuration
 from tai42_skeleton.tools.binding_save import is_binding_refusal
 from tai42_skeleton.versioning.restore_checks import (
     RestoreChecker,
     RestoredLive,
     after_restore,
+    body_reader,
     configuration_reader,
     is_history_only,
     restore_check_opener,
@@ -109,32 +110,56 @@ async def export_versioned_documents() -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class _Checked:
-    """A document's verdict by its kind's restore rules: its refusal, else the configuration it is, if any."""
+    """A document's verdict by its kind's restore rules: its refusal, else what of it is restored.
+
+    ``left_out`` holds the reason of each version that does not read, by number; ``configuration``
+    is the configuration the document is, if any.
+    """
 
     refusal: str | None = None
+    left_out: dict[int, str] = field(default_factory=dict[int, str])
     configuration: tuple[str, list[TemplateRef]] | None = None
 
 
-async def _check_document(
-    document: dict[str, Any], bodies: dict[tuple[Any, Any], Any], checkers: dict[str, RestoreChecker]
-) -> _Checked:
-    """The document kind's restore checker over its row and active body, and the configuration it is.
+def _unread_versions(kind: str, bodies: dict[int, Any]) -> dict[int, str]:
+    """Why each of ``bodies``, by version number, does not read as ``kind``'s; one that reads is absent."""
+    reader = body_reader(kind)
+    if reader is None:
+        return {}
+    unread: dict[int, str] = {}
+    for number, body in bodies.items():
+        try:
+            reader.read(body)
+        except ValidationError as exc:
+            unread[number] = refusals_text(reader.model, exc, given=body)
+    return unread
 
-    A soft-deleted document (history, never live) passes unchecked, as does the body of a kind
-    registering neither a checker nor a configuration reader. An active document whose active
-    version row is absent from the backup has no text to restore and is refused. A row that does
-    not parse as a document record, a checker's or the configuration's ``ValueError`` or a states
-    binding refusal is the document's refusal; any other error propagates and fails the section.
+
+async def _check_document(
+    document: dict[str, Any], versions: list[dict[str, Any]], checkers: dict[str, RestoreChecker]
+) -> _Checked:
+    """The versions that do not read as their kind's, its checker over the row and active body, its configuration.
+
+    An active document whose active version row is absent from the backup has no text to restore and
+    is refused, and so is any document whose active version does not read. Past that, a soft-deleted
+    document (history, never live) passes unchecked, as does the body of a kind registering neither
+    a checker nor a configuration reader. A row that does not parse as a document record, a
+    checker's or the configuration's ``ValueError`` or a states binding refusal is the document's
+    refusal; any other error propagates and fails the section.
     """
+    bodies = {version["version"]: version["body"] for version in versions}
+    active = document["active_version"]
+    if document["is_active"] and active not in bodies:
+        return _Checked(refusal=f"its active version {active} is not in the backup")
+    unread = _unread_versions(document["kind"], bodies)
+    if active in unread:
+        return _Checked(refusal=f"its active version {active} does not read: {unread[active]}")
     if not document["is_active"]:
-        return _Checked()
-    active = (document["id"], document["active_version"])
-    if active not in bodies:
-        return _Checked(refusal=f"its active version {document['active_version']} is not in the backup")
+        return _Checked(left_out=unread)
     check = checkers.get(document["kind"])
     reader = configuration_reader(document["kind"])
     if check is None and reader is None:
-        return _Checked()
+        return _Checked(left_out=unread)
     body = bodies[active]
     try:
         record = DocumentRecord.model_validate(document)
@@ -143,7 +168,7 @@ async def _check_document(
     try:
         if check is not None:
             await check(record, body)
-        return _Checked(configuration=None if reader is None else reader(record, body))
+        return _Checked(left_out=unread, configuration=None if reader is None else reader(record, body))
     except ValueError as exc:
         return _Checked(refusal=str(exc))
     except StatesError as exc:
@@ -177,12 +202,15 @@ async def import_versioned_documents(
     text as its active one (:func:`_overwrite`), except for a history-only kind, whose standing
     document is left alone. The documents left alone count as ``skipped_existing``.
 
-    Before any document is written, each one's kind's restore checker
-    (:mod:`tai42_skeleton.versioning.restore_checks`) runs over its active version body, and the
-    stored files the documents' configurations name are held, in one hold, through the import's
-    commit: a refused document and its version rows are skipped and reported as
-    ``"<kind> <name>: <reason>"``, and a check's or the hold's store or transport failure fails the
-    section. Each kind's checker is opened before this import's connection and closed after its
+    Before any document is written, each one's version bodies are read by its kind's body reader,
+    its kind's restore checker (:mod:`tai42_skeleton.versioning.restore_checks`) runs over the
+    active one, and the stored files the documents' configurations name are held, in one hold,
+    through the import's commit. A refused document and its version rows are skipped and reported as
+    ``"<kind> <name>: <reason>"``; a version other than the active one that does not read is left
+    out of a document written, reported as ``"<kind> <name>: version <n> is left out: <reason>"``;
+    a check's or the hold's store or transport failure fails the section.
+
+    Each kind's checker is opened before this import's connection and closed after its
     commit, so what it judges is held until the rows are stored. A check reads its stores on
     connections of its own while this import holds one, so a restore needs two connections of the
     database's pool at once.
@@ -263,12 +291,7 @@ async def _import_rows(
         written = [document for document in documents if not standing.keeps(document, mode)]
         report.details["skipped_existing"] = len(documents) - len(written)
 
-        bodies = {
-            (document_id, version["version"]): version["body"]
-            for document_id, versions in histories.items()
-            for version in versions
-        }
-        checked = [await _check_document(document, bodies, checkers) for document in written]
+        checked = [await _check_document(document, histories[document["id"]], checkers) for document in written]
         # Taken before the first row lock and released after the commit: the
         # record-then-row order every hold of a role's files takes.
         file_refusals = await holds.enter_async_context(
@@ -286,7 +309,11 @@ async def _import_rows(
                 report.errors.append(f"{document['kind']} {document['name']!r}: {refusal}")
                 report.skipped += 1
                 continue
-            await _write_document(cur, restored, document, histories[document["id"]], mode)
+            for number, reason in verdict.left_out.items():
+                report.errors.append(f"{document['kind']} {document['name']!r}: version {number} is left out: {reason}")
+                report.skipped += 1
+            kept = [version for version in histories[document["id"]] if version["version"] not in verdict.left_out]
+            await _write_document(cur, restored, document, kept, mode)
     return restored
 
 

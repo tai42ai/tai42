@@ -10,8 +10,10 @@ the docs validator enforces.
 
 from __future__ import annotations
 
+import compileall
 import json
 import re
+import shutil
 import subprocess
 import zipfile
 from importlib import resources
@@ -20,9 +22,11 @@ from pathlib import Path
 import pytest
 import yaml
 from click.testing import CliRunner
+from pydantic import ValidationError
 from tai42_contract.plugins import PluginSpec
 
 from tai42_cli import app as app_module
+from tai42_cli.commands import marketplace as marketplace_cmd
 
 from .remote_harness import visible
 
@@ -168,6 +172,46 @@ def test_the_oauth_scaffold_without_endpoints_is_a_discovered_sign_in(tmp_path: 
     connector = PluginSpec.model_validate(raw).provides[0].connector
     assert connector is not None
     assert connector.is_discovered
+
+
+def test_the_tool_oauth_scaffold_says_to_keep_the_endpoints_and_issuer_it_needs(tmp_path: Path) -> None:
+    dest = _init(tmp_path, "acme", "--kind", "tool", "--with-connector", "oauth")
+    text = (dest / "tai-plugin.yml").read_text()
+    comment = " ".join(line.strip().lstrip("# ") for line in text.splitlines() if line.strip().startswith("#"))
+    assert "keep both ``endpoints`` and ``issuer``" in comment
+    raw = yaml.safe_load(text)
+    sign_in = raw["provides"][0]["connector"]["ways"][0]["credential"]["oauth"]
+    del sign_in["endpoints"], sign_in["issuer"]
+    with pytest.raises(ValidationError, match="discovered sign-in"):
+        PluginSpec.model_validate(raw)
+
+
+@pytest.mark.parametrize("kind", ["tool", "mcp-server"])
+@pytest.mark.parametrize("page", ["tai-plugin.yml", "docs/index.mdx"])
+def test_the_oauth_scaffold_names_the_command_that_stores_the_vendor_app(tmp_path: Path, kind: str, page: str) -> None:
+    dest = _init(tmp_path, "acme", "--kind", kind, "--with-connector", "oauth")
+    text = " ".join(line.strip().lstrip("# ") for line in (dest / page).read_text().splitlines())
+    assert "tai connectors vendor-app set" in text
+    assert _run(["connectors", "vendor-app", "set", "--help"]).exit_code == 0
+
+
+@pytest.mark.parametrize("kind", ["tool", "mcp-server"])
+def test_the_readme_names_the_checks_there_are(tmp_path: Path, kind: str) -> None:
+    readme = " ".join((_init(tmp_path, "acme", "--kind", kind) / "README.md").read_text().split())
+    assert "Check `tai-plugin.yml` against the JSON Schema that `tai marketplace schema` prints." in readme
+    assert "The marketplace checks the docs when you publish a version." in readme
+
+
+def test_init_leaves_out_the_bytecode_an_installer_compiled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    installed = tmp_path / "site" / "tai42_cli"
+    with resources.as_file(resources.files("tai42_cli") / "templates") as templates:
+        shutil.copytree(templates, installed / "templates", ignore=shutil.ignore_patterns("__pycache__"))
+    own = {path.relative_to(installed / "templates" / "tool") for path in (installed / "templates" / "tool").rglob("*")}
+    assert compileall.compile_dir(installed, quiet=1)
+    assert list(installed.rglob("*.pyc"))
+    monkeypatch.setattr(marketplace_cmd.resources, "files", lambda _package: installed)
+    dest = _init(tmp_path, "acme-tools", "--kind", "tool")
+    assert {path.relative_to(dest) for path in dest.rglob("*")} == own
 
 
 def test_init_rejects_an_unknown_connector_way(tmp_path: Path) -> None:

@@ -71,6 +71,7 @@ __all__ = [
     "held_landing",
     "kill",
     "leave_waited_runs",
+    "unbound_failure",
 ]
 
 logger = logging.getLogger(__name__)
@@ -203,11 +204,11 @@ async def _give_up_on_waiter(record: ResolutionRecord, waiter: Waiter, abandoned
     return RunFailed(outcome=dict(abandoned.outcome), run_delivery_id=waiter.chain_key) if end is None else end
 
 
-def _unbound(refusal: RunIdentityUnboundError) -> ParkGiveUpFailure:
-    """The failure a waiter is given up with whose own identity is refused."""
+def unbound_failure(refusal: RunIdentityUnboundError, *, answer_abandoned: bool) -> ParkGiveUpFailure:
+    """The failure a run is given up with whose own identity is refused."""
     text, error_type = str(refusal), type(refusal).__name__
     outcome = {"status": "error", "error_type": error_type, "error": text}
-    return ParkGiveUpFailure(outcome, text, error_type, ErrorKind.UNAUTHORIZED, False, True)
+    return ParkGiveUpFailure(outcome, text, error_type, ErrorKind.UNAUTHORIZED, False, answer_abandoned)
 
 
 def _went_on(owned: tuple[ParkDriver, dict[str, Any]] | None) -> bool:
@@ -242,7 +243,7 @@ async def _tell(
             await frame.enter_async_context(tai42_app.interactions.waiter_frame(waiter.chain_key, unbound=True))
         with _nested_as(waiter, nesting):
             if refusal is not None:
-                end = await _give_up_on_waiter(record, waiter, _unbound(refusal))
+                end = await _give_up_on_waiter(record, waiter, unbound_failure(refusal, answer_abandoned=True))
             elif owned is None and abandoned is not None:
                 end = await _give_up_on_waiter(record, waiter, abandoned)
             else:

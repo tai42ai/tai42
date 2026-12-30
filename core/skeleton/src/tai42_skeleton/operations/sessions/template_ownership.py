@@ -7,14 +7,15 @@ act, every write the owner's; publishing is the share act.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from contextlib import AbstractAsyncContextManager
+import dataclasses
+from collections.abc import Collection, Sequence
+from contextlib import AbstractAsyncContextManager, suppress
 
 from tai42_contract.ownership import OwnedKindRegistration, OwnershipAct, RecordOutOfReachError
 from tai42_contract.sessions import AGENT_TEMPLATE_KIND, AgentTemplateOwnership
 from tai42_contract.versioning.errors import DocumentNotFoundError
 from tai42_kit.db import component_store_configured
-from tai42_kit.ownership import whole_store_registration
+from tai42_kit.ownership import records_to_remove, whole_store_registration
 
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.operations import BadRequestError, operation
@@ -60,13 +61,37 @@ async def _all_ownership() -> list[tuple[str, AgentTemplateOwnership]]:
     return await agent_template_store().list_ownership()
 
 
+async def _remove_with_owner(owner: str, names: Sequence[str]) -> list[str]:
+    """Delete each template of ``names`` that is ``owner``'s, one with open sessions too; answer the names gone.
+
+    Its version history is kept.
+    """
+    leaving = records_to_remove(owner, names, await _all_ownership())
+    for name, ownership in leaving.items():
+        if ownership is not None:
+            # One deleted since the read is gone, as the removal leaves it.
+            with suppress(DocumentNotFoundError):
+                await agent_template_store().soft_delete(name)
+    return list(leaving)
+
+
+async def _ownership_named(names: Collection[str]) -> list[tuple[str, AgentTemplateOwnership]]:
+    return await agent_template_store().ownership_named(names)
+
+
 def agent_template_registration() -> OwnedKindRegistration:
-    """The template kind's ownership registration, over the template store's ownership records."""
-    return whole_store_registration(
+    """The template kind's ownership registration, over the template store's ownership records.
+
+    The records of given names are read by name: every fire at an agent reads its template so.
+    """
+    registration = whole_store_registration(
         AGENT_TEMPLATE_KIND,
         read_all=_all_ownership,
         rewrite=lambda name, _as_read, ownership: _rewrite_ownership(name, ownership),
+        remove_with_owner=_remove_with_owner,
+        share_route="/api/agents/{name}/share",
     )
+    return dataclasses.replace(registration, records_named=_ownership_named)
 
 
 async def _share(name: str, share_with: ShareWith | None) -> SharedRecordView:

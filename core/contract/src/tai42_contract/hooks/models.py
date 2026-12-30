@@ -135,6 +135,15 @@ class HookRegister(ConditionMixin, ParkableDoorMixin):
     tool_kwargs: dict[str, Any] = Field(default_factory=dict)
     input: SessionInput | None = None
 
+    run_max_attempts: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Attempts in all a run of this hook gets when it fails before the hook acts; unset, the deployment's "
+            "own number applies."
+        ),
+    )
+
     # The optional state subject the fire targets; ``None`` leaves the fire with no
     # ambient state context, so a state tool it calls must carry an explicit subject.
     subject: HookSubject | None = None

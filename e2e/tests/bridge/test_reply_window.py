@@ -5,7 +5,8 @@ the channel the turn replies on; an agent or session target's turn reads none:
 
 * WhatsApp Cloud opens the pair's 24-hour window at the client message's own Meta ``timestamp``, so a
   fresh message reads ``open`` with ``closes_at`` = timestamp + 24h, and a message older than 24 hours
-  opens nothing (``closed``). An event turn on the same thread reads the same pair's window.
+  opens nothing (``closed``), whatever window the person has with another number. An event turn on the same
+  thread reads the same pair's window.
 * Twilio opens the window for a ``whatsapp:`` pair at receive time; an SMS pair has no window
   (``none``).
 * A channel with no window (web) and the api door (no channel) read ``none``.
@@ -25,16 +26,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, WHATSAPP_INBOUND_PATH, post_inbound
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.webchat import WebChatClient
 
-from ._bridge_support import (
-    TWILIO_INBOUND_PATH,
-    WHATSAPP_INBOUND_PATH,
-    BridgeHarness,
-    post_inbound,
-    wait_probe_entries,
-)
+from ._bridge_support import BridgeHarness, wait_probe_entries
 
 _DAY = timedelta(hours=24)
 
@@ -120,11 +116,20 @@ async def test_whatsapp_message_opens_the_window_from_its_timestamp_and_an_event
 async def test_whatsapp_message_older_than_a_day_leaves_the_window_closed(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
-    identity = _fresh_phone_id()
+    identity, other_identity, wa_id = _fresh_phone_id(), _fresh_phone_id(), _fresh_wa_id()
     _route_name, probe = await _record_route(bridge, uniq, "rwold", channel="whatsapp", our_identity=identity)
+    _other, other_probe = await _record_route(bridge, uniq, "rwnew", channel="whatsapp", our_identity=other_identity)
 
-    sent_at = int(time.time()) - int((_DAY + timedelta(hours=1)).total_seconds())
-    inbound = bridge.whatsapp_inbound(phone_number_id=identity, wa_id=_fresh_wa_id(), text="late", timestamp=sent_at)
+    # The person's window with another number is open, and is that number's alone.
+    now = int(time.time())
+    fresh = bridge.whatsapp_inbound(phone_number_id=other_identity, wa_id=wa_id, text="hello", timestamp=now)
+    resp = await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, fresh, port=bridge.stack.port_b)
+    assert resp.status_code == 200, resp.text
+    (entry,) = await wait_decoded_records(bridge.stack, other_probe, deadline=20.0)
+    assert _window(entry) == _open_until(now)
+
+    sent_at = now - int((_DAY + timedelta(hours=1)).total_seconds())
+    inbound = bridge.whatsapp_inbound(phone_number_id=identity, wa_id=wa_id, text="late", timestamp=sent_at)
     resp = await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, inbound, port=bridge.stack.port_b)
     assert resp.status_code == 200, resp.text
     (entry,) = await wait_decoded_records(bridge.stack, probe, deadline=20.0)

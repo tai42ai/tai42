@@ -147,8 +147,9 @@ async def _complete_stranded_turn(store: ConversationRecordStore, record: Conver
     a failed turn the participant sent delivers the route's ``reply_texts.error`` (else the built-in line)
     and an event turn delivers nothing, its failure kept on the record and in the ERROR log. Either
     way the stored failure is announced (:func:`announce_failed_turn`), and a re-drive that lost the
-    guard announces nothing. The route, and the conversation's languages, are read only for the error outcome and only
-    gives its line the text: a route gone, or a lookup that fails (logged with its traceback), leaves the built-in line.
+    guard announces nothing. The route, and the conversation's languages, are read here only for the error outcome and
+    only give its line the text: a route gone, or a lookup that fails (logged with its traceback), leaves the built-in
+    line.
     """
     taken = await session_took(record)
     outcome: _ToolOutcome

@@ -33,7 +33,12 @@ from ..states.fake_service_store import _FakeApp
 from ._binding_save_fixtures import Stored, binding, door_app
 from ._binding_save_fixtures import template as make_template
 
-pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context", "library_evictions_land")]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.usefixtures(
+        "door_context", "library_evictions_land", "acting_deployment", "ownership_gate_off", "empty_jq_library"
+    ),
+]
 
 _SUBJECT = StateSubject(target_kind="agent", target_name="a", kind="thread", key="k1")
 

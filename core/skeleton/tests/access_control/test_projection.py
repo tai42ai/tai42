@@ -19,11 +19,12 @@ from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.models import PATH_COVERAGE_VECTORS, PATTERN_OPEN_PREFIX_VECTORS, JqAuthContext
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.utils.data.jq_library import bound_view
 from tests._route_generations import ProbeRoute, commit_generation
 
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import policy_version, projection
-from tai42_skeleton.access_control.path_canon import under_prefix
+from tai42_skeleton.access_control.path_canon import canonicalize_path, routed_path, under_prefix
 from tai42_skeleton.access_control.policy import PolicyEnforcer, RenderedCondition
 from tai42_skeleton.access_control.projection import RouteEntry, build_projection, synthetic_full_projection
 from tai42_skeleton.access_control.projection_pattern_sampling import pattern_open_prefix
@@ -35,6 +36,7 @@ from tai42_skeleton.app.route_registry import route_registry
 from tai42_skeleton.app.sub_mcp_app import sub_mcp_access_pattern, sub_mcp_mount_url
 
 from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.jq_owner_views import serve_broken_library, serve_owner_views
 from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_redis
 
 
@@ -86,20 +88,25 @@ def env(monkeypatch: pytest.MonkeyPatch, pg: FakeAccessControlPg, bound_app) -> 
 
 
 def test_sample_path_for_pattern_variants():
-    assert projection._sample_path_for_pattern(r"^/api/x/\d+$") == "/api/x/1"
-    assert projection._sample_path_for_pattern(r"/a/[^/]+") == "/a/a"
-    sample = projection._sample_path_for_pattern(r"^/(foo|bar)/\w+$")
+    assert projection._sample_path_for_pattern(r"^/api/x/\d+$", canonicalize_path) == "/api/x/1"
+    assert projection._sample_path_for_pattern(r"/a/[^/]+", canonicalize_path) == "/a/a"
+    sample = projection._sample_path_for_pattern(r"^/(foo|bar)/\w+$", canonicalize_path)
     assert sample is not None
     assert re.compile(r"^/(foo|bar)/\w+$").fullmatch(sample)
     # A UUID-shaped class samples its range floor and validates.
-    uuid_sample = projection._sample_path_for_pattern(r"^/x/[0-9a-f]{8}$")
+    uuid_sample = projection._sample_path_for_pattern(r"^/x/[0-9a-f]{8}$", canonicalize_path)
     assert uuid_sample is not None
     assert re.compile(r"^/x/[0-9a-f]{8}$").fullmatch(uuid_sample)
 
 
+def test_a_sample_path_takes_the_form_its_pattern_is_matched_on():
+    assert projection._sample_path_for_pattern(r"^/x/[^/]+/$", routed_path) == "/x/a/"
+    assert projection._sample_path_for_pattern(r"^/x/[^/]+/$", canonicalize_path) is None
+
+
 def test_sample_path_for_pattern_unsupported_returns_none():
-    assert projection._sample_path_for_pattern(r"^(a)\1$") is None  # backreference
-    assert projection._sample_path_for_pattern(r"[") is None  # invalid regex
+    assert projection._sample_path_for_pattern(r"^(a)\1$", canonicalize_path) is None  # backreference
+    assert projection._sample_path_for_pattern(r"[", canonicalize_path) is None  # invalid regex
 
 
 def test_claims_digest_is_stable_and_order_independent():
@@ -209,6 +216,28 @@ async def test_owned_key_projects_intersection_and_respects_owner_condition(env:
     assert result.principal.display_name == "Owner One"
     # /api/other is scope-covered but the owner condition denies it.
     assert {r.path for r in result.routes} == {"/api/tools"}
+
+
+async def test_conditions_compose_in_the_holders_view_bound_once_per_build(env: _Env):
+    asked = serve_owner_views(owner1='def open: .request.path == "/api/tools";', key1="def open: false;")
+    env.pg.add_principal("owner1", kind="human", display_name="Owner One")
+    env.pg.add_policy("key1", scopes=["*"], policy_data={OWNER_USER_ID_CLAIM: "owner1"}, condition={"content": "open"})
+    env.pg.add_policy("owner1", scopes=["*"], condition={"content": "open"})
+    env.pg.add_route("/api/tools", "tools")
+    env.pg.add_route("/api/other", "other")
+    env.routes(("/api/tools", ["GET", "POST"]), ("/api/other", ["GET"]))
+    result = await build_projection("key1", ["*"], {OWNER_USER_ID_CLAIM: "owner1"})
+    assert {r.path: r.methods for r in result.routes} == {"/api/tools": ["GET", "POST"]}
+    assert asked == ["owner1"]
+
+
+async def test_a_library_that_does_not_build_is_a_fault_of_a_conditioned_projection(env: _Env):
+    serve_broken_library()
+    env.pg.add_policy("u1", scopes=["*"], condition={"content": "true"})
+    env.pg.add_policy("plain", scopes=["s"])
+    with pytest.raises(policy_module.PolicyEvaluationError, match="call each other in a cycle"):
+        await build_projection("u1", ["*"], {})
+    assert (await build_projection("plain", ["s"], {})).routes == []
 
 
 async def test_projection_principal_of_a_session_is_the_human(env: _Env):
@@ -389,6 +418,31 @@ async def test_a_role_holder_sees_the_templated_write_routes_its_grant_admits(en
     assert viewer.routes == []
 
 
+@pytest.mark.usefixtures("role_holders", "route_registry_restored")
+@pytest.mark.parametrize("parameter", ["{name}", "{name:int}", "{name:float}", "{name:uuid}", "{name:path}"])
+async def test_a_route_projects_by_its_level_whatever_its_parameter_declares(env: _Env, parameter: str):
+    path = f"/api/probe/{parameter}"
+    fenced = f"/api/probe-admin/{parameter}"
+    commit_generation(
+        route_registry, ProbeRoute(path, tags=("tools",)), ProbeRoute(fenced, tags=("tools",), action="fenced")
+    )
+    env.mp.setattr(projection, "_registry_routes", route_registry.live_routes)
+    assert (await build_projection("ed", ["*"], {})).routes == [RouteEntry(path=path, methods=["GET"])]
+    env.pg.add_policy("admin1", scopes=["*"])
+    with bound_caller_identity("admin1", is_admin=True):
+        admin = await build_projection("admin1", ["*"], {})
+    assert [route.path for route in admin.routes] == [fenced, path]
+
+
+@pytest.mark.usefixtures("route_registry_restored")
+async def test_a_typed_route_is_probed_on_a_path_its_parameter_admits(env: _Env):
+    env.pg.add_policy("u1", scopes=["*"], condition={"content": '.request.path == "/api/probe/0"'})
+    commit_generation(route_registry, ProbeRoute("/api/probe/{name:int}"))
+    env.mp.setattr(projection, "_registry_routes", route_registry.live_routes)
+    result = await build_projection("u1", ["*"], {})
+    assert result.routes == [RouteEntry(path="/api/probe/{name:int}", methods=["GET"])]
+
+
 @pytest.mark.usefixtures("role_holders")
 async def test_the_agents_entries_routes_project_for_an_administrator_alone(env: _Env):
     import tai42_skeleton.routers.manifest  # noqa: F401
@@ -416,18 +470,18 @@ async def test_the_agents_entries_routes_project_for_an_administrator_alone(env:
 
 
 @pytest.mark.usefixtures("role_holders")
-async def test_the_editor_sees_both_mcp_tool_pick_routes_and_the_viewer_only_the_read(env: _Env):
+async def test_the_mcp_tool_pick_write_projects_for_an_administrator_alone_and_its_read_for_everyone(env: _Env):
     env.routes(
         ("/api/mcp-status/{title}/advertised-tools", ["GET"]),
         ("/api/mcp-config/entries/{title}/tool-filter", ["PUT"]),
     )
-    editor = await build_projection("ed", ["*"], {})
-    assert editor.routes == [
-        RouteEntry(path="/api/mcp-config/entries/{title}/tool-filter", methods=["PUT"]),
-        RouteEntry(path="/api/mcp-status/{title}/advertised-tools", methods=["GET"]),
-    ]
-    viewer = await build_projection("vw", ["*"], {})
-    assert viewer.routes == [RouteEntry(path="/api/mcp-status/{title}/advertised-tools", methods=["GET"])]
+    read = RouteEntry(path="/api/mcp-status/{title}/advertised-tools", methods=["GET"])
+    for user, role in (("ed", "editor"), ("vw", "viewer")):
+        assert (await build_projection(user, ["*"], {})).routes == [read], role
+    env.pg.add_policy("admin1", scopes=["*"])
+    with bound_caller_identity("admin1", is_admin=True):
+        admin = await build_projection("admin1", ["*"], {})
+    assert admin.routes == [RouteEntry(path="/api/mcp-config/entries/{title}/tool-filter", methods=["PUT"]), read]
 
 
 async def test_a_templated_route_projects_only_the_methods_the_jq_admits(env: _Env):
@@ -443,6 +497,35 @@ async def test_non_sampleable_pattern_is_excluded_and_logged(env: _Env, caplog):
     with caplog.at_level("INFO", logger="tai42_skeleton.access_control.projection"):
         result = await build_projection("u1", ["s"], {})
     assert result.route_patterns == []
+    assert "non-sampleable" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("pattern", "parent"),
+    [
+        (r"^/api/dyn/[.a-z]+/end$", "/api/dyn/end"),  # the sample holds a lone dot, which the canonical form drops
+        (r"^/api/dyn/%41$", "/api/dyn/A"),  # the sample carries an escape, which the canonical form decodes
+    ],
+)
+async def test_a_pattern_whose_sample_is_canonically_another_path_is_excluded_and_logged(
+    env: _Env, caplog, pattern: str, parent: str
+):
+    env.pg.add_policy("u1", scopes=["s"])
+    env.pg.add_route(parent, "s")
+    env.pg.add_route("/api/dyn/{name}", "hidden", pattern=pattern)
+    with caplog.at_level("INFO", logger="tai42_skeleton.access_control.projection"):
+        result = await build_projection("u1", ["s"], {})
+    assert result.route_patterns == []
+    assert f"non-sampleable route pattern {pattern!r}" in caplog.text
+
+
+async def test_a_pattern_whose_sample_has_no_canonical_form_is_excluded_and_logged(env: _Env, caplog):
+    env.pg.add_policy("u1", scopes=["s"])
+    env.pg.add_route("/api/any/{name}", "s", pattern=r"^/api/any/[\x00-\x7f]+$")
+    env.pg.add_route("/api/dyn/{name}", "s", pattern=r"^/api/dyn/[a-z]+$")
+    with caplog.at_level("INFO", logger="tai42_skeleton.access_control.projection"):
+        result = await build_projection("u1", ["s"], {})
+    assert [p.pattern for p in result.route_patterns] == [r"^/api/dyn/[a-z]+$"]
     assert "non-sampleable" in caplog.text
 
 
@@ -464,6 +547,44 @@ async def test_projection_cache_is_version_keyed(env: _Env):
     env.pg.add_route("/api/z", "s")
     r3 = await build_projection("u1", ["s"], {})
     assert {r.path for r in r3.routes} == {"/api/x", "/api/y"}
+
+
+async def test_a_tool_made_after_a_warm_projection_shows_at_once(env: _Env):
+    env.pg.add_policy("u1", scopes=["s"])
+    env.pg.add_route("/api/tool-runs", "s")
+    env.routes(("/api/tool-runs", ["POST"]))
+    env.tools(["alpha"])
+    with bound_caller_identity("u1"):
+        assert (await build_projection("u1", ["s"], {})).tools == ["alpha"]
+        env.tools(["alpha", "beta"])
+        assert (await build_projection("u1", ["s"], {})).tools == ["alpha", "beta"]
+
+
+@pytest.mark.parametrize("through", ["door", "mount"])
+async def test_a_preset_shared_or_unshared_after_a_warm_projection_counts_at_once(env: _Env, through: str):
+    from tai42_skeleton.app import instance
+
+    usable: set[str] = set()
+
+    async def usable_preset_names() -> set[str]:
+        return set(usable)
+
+    env.mp.setattr("tai42_skeleton.operations.presets.ownership.usable_preset_names", usable_preset_names)
+    env.mp.setattr(instance.app.preset_manager, "preset_origin", lambda name: name if name == "saved" else None)
+    env.pg.add_policy("u1", scopes=["s"])
+    if through == "door":
+        env.pg.add_route("/api/tool-runs", "s")
+        env.routes(("/api/tool-runs", ["POST"]))
+        env.tools(["plain", "saved"])
+    else:
+        env.pg.add_route(sub_mcp_mount_url("relay"), "s")
+        env.sub_mcp({"relay": SimpleNamespace(tools=["plain", "saved"], transport="http")})
+    with bound_caller_identity("u1"):
+        assert (await build_projection("u1", ["s"], {})).tools == ["plain"]
+        usable.add("saved")
+        assert (await build_projection("u1", ["s"], {})).tools == ["plain", "saved"]
+        usable.clear()
+        assert (await build_projection("u1", ["s"], {})).tools == ["plain"]
 
 
 async def test_sub_mcp_restore_invalidates_a_warm_projection(env: _Env, bound_app):
@@ -559,34 +680,35 @@ async def _gate_oracle(
     route = resolve_route_meta(path, method)
     request = {"method": method, "path": path, "self_service": route is not None and route.self_service}
     try:
-        await enforcer.enforce(
-            JqAuthContext(
-                sub=user_id,
-                scopes=list(effective_scopes),
-                identity=claims,
-                policy=policy.policy_data,
-                context=live_ctx,
-                request=request,
-                system={"time": 0},
-            ).model_dump(),
-            RenderedCondition(
-                (policy.condition.content or "") if policy.condition is not None else "",
-                configured=policy.condition is not None,
-            ),
-        )
-        if owner_policy is not None and owner_policy.condition is not None:
+        async with bound_view(user_id if owner is None else owner):
             await enforcer.enforce(
                 JqAuthContext(
                     sub=user_id,
-                    scopes=list(owner_policy.scopes),
+                    scopes=list(effective_scopes),
                     identity=claims,
-                    policy=owner_policy.policy_data,
+                    policy=policy.policy_data,
                     context=live_ctx,
                     request=request,
                     system={"time": 0},
                 ).model_dump(),
-                RenderedCondition(owner_policy.condition.content or "", configured=True),
+                RenderedCondition(
+                    (policy.condition.content or "") if policy.condition is not None else "",
+                    configured=policy.condition is not None,
+                ),
             )
+            if owner_policy is not None and owner_policy.condition is not None:
+                await enforcer.enforce(
+                    JqAuthContext(
+                        sub=user_id,
+                        scopes=list(owner_policy.scopes),
+                        identity=claims,
+                        policy=owner_policy.policy_data,
+                        context=live_ctx,
+                        request=request,
+                        system={"time": 0},
+                    ).model_dump(),
+                    RenderedCondition(owner_policy.condition.content or "", configured=True),
+                )
     except AuthenticationError:
         return False
     return True
@@ -693,8 +815,9 @@ async def test_jq_infra_fault_during_build_propagates_and_gate_fails_closed(env:
         request={"method": "GET", "path": "/api/tools"},
         system={"time": 0},
     ).model_dump()
-    with pytest.raises(policy_module.PolicyEvaluationError):
-        await enforcer.enforce(ctx, RenderedCondition(".request.path | tonumber", configured=True))
+    async with bound_view("u1"):
+        with pytest.raises(policy_module.PolicyEvaluationError):
+            await enforcer.enforce(ctx, RenderedCondition(".request.path | tonumber", configured=True))
     assert issubclass(policy_module.PolicyEvaluationError, Exception)
 
 

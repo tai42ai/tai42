@@ -6,18 +6,19 @@ reader detects a blob written in a different format instead of misreading it.
 Encryption always uses the current ``CONNECTORS_KEK``; decryption trial-decrypts a
 key ring — the current key followed by any ``CONNECTORS_KEK_PREVIOUS`` keys — so a KEK
 rotation can serve blobs still under a superseded key until the re-encrypt sweep
-converges. Every blob is bound to the row that holds it through its associated data
-(``aad``): a connection's token blob to its connection id, a stored OAuth client's blob
-to ``oauth-client:<client_row_id>``, so a blob cannot be moved between rows or tables.
+converges. Every blob is bound through its associated data (``aad``) to the one record it
+was sealed for, a stored row or an in-flight flow, so it opens in no other's place.
 """
 
 from __future__ import annotations
 
 import os
+from typing import ClassVar
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from tai42_contract.connectors.errors import ConnectorError
+from tai42_contract.errors import ErrorKind
 
 from tai42_skeleton.connectors.settings import connector_crypto_secrets
 
@@ -26,8 +27,28 @@ _NONCE_LEN = 12
 _TAG_LEN = 16
 
 
-class ConnectorEncryptionConfigError(ConnectorError):
-    """Raised when CONNECTORS_KEK is missing or malformed at use time."""
+class ConnectorKeyConfigError(ConnectorError):
+    """A key the connectors need is missing or malformed at use time; the text names its setting, never its value.
+
+    ``code`` is the machine-readable word of the refusal.
+    """
+
+    # A capability this deployment cannot serve until configured.
+    __tai_error_kind__ = ErrorKind.UNAVAILABLE
+
+    code: ClassVar[str]
+
+
+class ConnectorEncryptionConfigError(ConnectorKeyConfigError):
+    """Raised when CONNECTORS_KEK, or a key of CONNECTORS_KEK_PREVIOUS, is missing or malformed at use time."""
+
+    code = "connectors-kek-misconfigured"
+
+
+class ConnectorStateKeyConfigError(ConnectorKeyConfigError):
+    """Raised when CONNECTORS_STATE_HMAC_KEY is missing or malformed at use time."""
+
+    code = "connectors-state-key-misconfigured"
 
 
 class ConnectorBlobUnreadableError(ConnectorError):
@@ -51,6 +72,14 @@ def ensure_decrypt_ring() -> list[bytes]:
         return connector_crypto_secrets().require_decrypt_ring_bytes()
     except (RuntimeError, ValueError) as exc:
         raise ConnectorEncryptionConfigError(str(exc)) from exc
+
+
+def ensure_state_hmac_key() -> bytes:
+    """Return the key that signs the OAuth state, or raise a config error."""
+    try:
+        return connector_crypto_secrets().require_state_hmac_key_bytes()
+    except (RuntimeError, ValueError) as exc:
+        raise ConnectorStateKeyConfigError(str(exc)) from exc
 
 
 def _aad(aad: str) -> bytes:

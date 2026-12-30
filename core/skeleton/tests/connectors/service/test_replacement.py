@@ -38,10 +38,12 @@ from .conftest import (
     install_in_place,
     recording_order,
     two_way_descriptor,
+    without_its_sign_in,
 )
 
 CID3 = "33333333-3333-4333-8333-333333333333"
 BOB = "user:bob"
+BESIDE_THE_PRIVATE_ONE = r"^you already have a connection for Acme: disconnect one of them$"
 NAMES = {OWNER: "Alice Doe", BOB: "Bob Roe"}
 
 
@@ -84,7 +86,7 @@ async def test_a_share_replaces_another_administrators_shared_connection(harness
     assert order == [("revoke", "refresh-tok"), ("put", CID2), ("put", CID)]
     _assert_replaced(records[CID2], _reasons(OWNER, before), "revoked")
     assert records[CID2].owner == BOB
-    assert CID2 not in store.expired
+    assert not store.lapsed(CID2)
     assert store.slots[("acme", BOB, "private")] == CID2
     assert (records[CID].visibility, records[CID].shared_with) == ("shared", "*")
     assert store.slots[("acme", None, "shared")] == CID
@@ -114,6 +116,19 @@ async def test_a_revoke_the_vendor_refuses_stops_nothing_and_is_read_on_the_repl
     assert order == [("revoke", "refresh-tok"), ("put", CID2), ("put", CID)]
     _assert_replaced(records[CID2], _reasons(OWNER, before), "failed")
     assert records[CID].shared
+
+
+async def test_a_holder_whose_sign_in_the_connector_no_longer_offers_is_replaced(harness, monkeypatch, caplog):
+    _, records, store, _, _, _ = harness
+    install_in_place(without_its_sign_in())
+    hold_the_shared_slot(store, records, make_oauth_record(connection_id=CID2, owner=BOB, visibility="shared"))
+    order = recording_order(monkeypatch, store)
+    before = datetime.now(UTC)
+    with caplog.at_level(logging.WARNING):
+        await _share(records, make_oauth_record(connection_id=CID))
+    assert order == [("put", CID2), ("put", CID)]
+    _assert_replaced(records[CID2], _reasons(OWNER, before), "failed")
+    assert f"not revoking the grant of connection {CID2}" in caplog.text
 
 
 async def test_the_owners_own_share_replaces_their_own_shared_connection(harness, monkeypatch):
@@ -151,12 +166,12 @@ async def test_a_share_that_loses_the_slot_to_another_share_replaces_that_one_to
     recording_put = store.put
     landed = False
 
-    async def a_rival_share_lands_first(connection_id, blob, **kwargs):
+    async def a_rival_share_lands_first(connection, **kwargs):
         nonlocal landed
-        if connection_id == CID and not landed:
+        if connection.facts.connection_id == CID and not landed:
             landed = True
             hold_the_shared_slot(store, records, rival)
-        return await recording_put(connection_id, blob, **kwargs)
+        return await recording_put(connection, **kwargs)
 
     monkeypatch.setattr(store, "put", a_rival_share_lands_first)
     await _share(records, make_oauth_record(connection_id=CID))
@@ -184,7 +199,7 @@ async def test_a_replaced_record_beside_its_owners_private_one_holds_no_slot_and
     assert records[CID2].state == "revoked"
     assert store.slots[("acme", BOB, "private")] == CID3
     assert CID2 not in store.slots.values()
-    with pytest.raises(ConnectionConflictError, match="you already have a connection for acme; reconnect or"):
+    with pytest.raises(ConnectionConflictError, match=BESIDE_THE_PRIVATE_ONE):
         await start_reconnect(connection_id=CID2, way=None, fields={}, return_url=None, origin=ORIGIN)
 
 
@@ -224,7 +239,7 @@ async def test_a_replaced_records_consent_toggle_beside_its_owners_private_one_i
     recording_order(monkeypatch, store)
     await _share(records, make_oauth_record(connection_id=CID))
     replaced = records[CID2]
-    with pytest.raises(ConnectionConflictError, match="you already have a connection for acme; reconnect or"):
+    with pytest.raises(ConnectionConflictError, match=BESIDE_THE_PRIVATE_ONE):
         await patch_sub_services(connection_id=CID2, desired=["mail", "cal"], return_url=None, origin=ORIGIN)
     assert flows == {}
     assert records[CID2] == replaced
@@ -241,7 +256,7 @@ async def test_a_replaced_records_completion_beside_its_owners_private_one_meets
     flow = _flow(operation=operation, reconnect_cid=CID2)
     flows[flow.flow_id] = flow
     # The owner connected a private one while the completion's sign-in was open.
-    del store.slots[("acme", BOB, "private")]
+    records[CID2] = records[CID2].rewritten({"single": False})
     hold_the_private_slot(store, records, make_oauth_record(connection_id=CID3, owner=BOB))
     order.clear()
 
@@ -251,7 +266,7 @@ async def test_a_replaced_records_completion_beside_its_owners_private_one_meets
     monkeypatch.setattr(oauth_client, "exchange_code", exchange)
     with (
         caplog.at_level(logging.WARNING),
-        pytest.raises(ConnectionConflictError, match="you already have a connection for acme; reconnect or"),
+        pytest.raises(ConnectionConflictError, match=BESIDE_THE_PRIVATE_ONE),
     ):
         await complete_connect(flow_id=flow.flow_id, code="auth")
     assert order == [("put", CID2), ("revoke", "rt")]
@@ -279,7 +294,7 @@ async def _replaced_beside_a_holder_that_lapsed(
     order = recording_order(monkeypatch, store, outcome=outcome)
     await _share(records, make_oauth_record(connection_id=CID))
     assert CID2 not in store.slots.values()
-    store.expired.add(CID3)
+    store.lapse(CID3)
     order.clear()
     return order
 
@@ -294,8 +309,8 @@ async def test_a_replaced_record_whose_owners_lapsed_private_record_holds_the_sl
     await _share(records, make_oauth_record(connection_id=CID))
     assert order == [
         ("revoke", "refresh-tok"),
-        ("revoke", "lapsed-tok"),
         ("delete", CID3),
+        ("revoke", "lapsed-tok"),
         ("put", CID2),
         ("put", CID),
     ]
@@ -335,7 +350,7 @@ async def test_a_replaced_records_reconnect_beside_a_holder_that_lapsed_purges_i
     monkeypatch.setattr(oauth_client, "exchange_code", exchange)
     with caplog.at_level(logging.WARNING, logger=PURGE_LOGGER):
         await complete_connect(flow_id=next(iter(flows)), code="auth")
-    assert order == [("revoke", "lapsed-tok"), ("delete", CID3), ("put", CID2)]
+    assert order == [("delete", CID3), ("revoke", "lapsed-tok"), ("put", CID2)]
     assert CID3 not in records
     assert store.slots[("acme", BOB, "private")] == CID2
     assert records[CID2].state == "connected"
@@ -354,7 +369,7 @@ async def test_a_replaced_records_reconnect_under_a_form_way_beside_a_holder_tha
             connection_id=CID2, way="token", fields={"token": "t"}, return_url=None, origin=ORIGIN
         )
     assert isinstance(remade, ConnectionRecord)
-    assert order == [("revoke", "lapsed-tok"), ("delete", CID3), ("put", CID2)]
+    assert order == [("delete", CID3), ("revoke", "lapsed-tok"), ("put", CID2)]
     assert CID3 not in records
     assert store.slots[("acme", BOB, "private")] == CID2
     assert records[CID2].way == "token"
@@ -377,7 +392,7 @@ async def test_a_replaced_records_consent_toggle_beside_a_holder_that_lapsed_pur
     monkeypatch.setattr(oauth_client, "exchange_code", exchange)
     with caplog.at_level(logging.WARNING, logger=PURGE_LOGGER):
         await complete_connect(flow_id=next(iter(flows)), code="auth")
-    assert order == [("revoke", "lapsed-tok"), ("delete", CID3), ("put", CID2)]
+    assert order == [("delete", CID3), ("revoke", "lapsed-tok"), ("put", CID2)]
     assert CID3 not in records
     assert store.slots[("acme", BOB, "private")] == CID2
     assert records[CID2].enabled_sub_services == ["cal", "mail"]
@@ -395,13 +410,16 @@ async def test_an_inline_toggle_of_a_record_holding_no_slot_claims_nothing(harne
     assert store.slots[("acme", BOB, "private")] == CID3
 
 
-async def test_the_owners_connect_beside_a_listed_replaced_record_is_refused_and_purges_nothing(harness, monkeypatch):
+async def test_the_owners_connect_beside_a_replaced_record_and_a_holder_that_lapsed_purges_the_holder(
+    harness, monkeypatch
+):
     _, records, store, _, _, _ = harness
     install_in_place(two_way_descriptor())
     order = await _replaced_beside_a_holder_that_lapsed(records, store, monkeypatch)
-    with pytest.raises(ConnectionConflictError, match="you already have a connection for acme; reconnect or"):
-        await start_connect(
-            owner=BOB, connector_id="acme", way="token", fields={"token": "t"}, return_url=None, origin=ORIGIN
-        )
-    assert order == []
-    assert CID3 in records
+    made = await start_connect(
+        owner=BOB, connector_id="acme", way="token", fields={"token": "t"}, return_url=None, origin=ORIGIN
+    )
+    assert isinstance(made, ConnectionRecord)
+    assert order == [("delete", CID3), ("revoke", "lapsed-tok"), ("put", made.connection_id)]
+    assert store.slots[("acme", BOB, "private")] == made.connection_id
+    assert records[CID2].state == "revoked"

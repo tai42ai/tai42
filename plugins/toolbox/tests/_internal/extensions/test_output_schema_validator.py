@@ -1,6 +1,7 @@
 """Tests for the ``output_schema`` extension's runtime validator."""
 
 import asyncio
+import threading
 
 import pytest
 from tai42_contract.secrets import SecretValue
@@ -33,16 +34,6 @@ def test_async_func_conforming_result_is_handed_on():
     assert result == {"n": 4}
 
 
-def test_an_awaitable_a_plain_function_returns_is_awaited():
-    async def result() -> dict:
-        return {"n": 4}
-
-    def tool():
-        return result()
-
-    assert asyncio.run(enforce_output_schema(tool, "tool", (), {}, _SCHEMA)) == {"n": 4}
-
-
 def test_the_result_is_checked_as_the_answer_of_the_named_tool(checking_tools):
     asyncio.run(enforce_output_schema(lambda: {"n": 4}, "counter", (), {}, _SCHEMA))
     assert checking_tools.checked == ["counter"]
@@ -73,3 +64,16 @@ def test_a_secret_whose_content_conforms_is_handed_on_wrapped():
     schema = {"type": "object", "properties": {"n": {"type": "string"}}}
     result = asyncio.run(enforce_output_schema(tool, "tool", (), {}, schema))
     assert isinstance(result["n"], SecretValue)
+
+
+def test_the_loop_goes_on_while_a_plain_tool_blocks():
+    released = threading.Event()
+
+    def tool() -> dict:
+        return {"n": 4 if released.wait(timeout=5) else "the loop was held"}
+
+    async def run():
+        asyncio.get_running_loop().call_soon(released.set)
+        return await enforce_output_schema(tool, "tool", (), {}, _SCHEMA)
+
+    assert asyncio.run(run()) == {"n": 4}

@@ -121,7 +121,7 @@ async def test_scope_crud_round_trip(store: _Fakes) -> None:
     # add scope url
     resp = await api_keys.add_scope_url(_req(body={"scope_id": "scope-a", "url": "/a"}))
     assert resp.status_code == 200
-    assert response_data(resp) == {"scope_id": "scope-a", "url": "/a"}
+    assert response_data(resp) == {"scope_id": "scope-a", "url": "/a", "emptied_scope": None, "rewritten_keys": 0}
 
     # a second url on the same scope
     await api_keys.add_scope_url(_req(body={"scope_id": "scope-a", "url": "/b"}))
@@ -132,14 +132,37 @@ async def test_scope_crud_round_trip(store: _Fakes) -> None:
 
     # remove one url (route-order pin exercised in its own test)
     resp = await api_keys.remove_scope_url(_req(body={"url": "/a"}))
-    assert response_data(resp) == {"url": "/a"}
+    assert response_data(resp) == {"url": "/a", "emptied_scope": None, "rewritten_keys": 0}
     assert (await management.get_all_existing_scopes()) == {"/b": "scope-a"}
 
     # delete the scope
     resp = await api_keys.delete_scope(_req(path_params={"scope_id": "scope-a"}))
     assert resp.status_code == 200
-    assert response_data(resp)["scope_id"] == "scope-a"
+    assert response_data(resp) == {"scope_id": "scope-a", "rewritten_keys": 0}
     assert (await management.get_all_existing_scopes()) == {}
+
+
+async def test_delete_scope_counts_the_keys_rewritten_and_not_its_routes(store: _Fakes) -> None:
+    store.pg.add_route("/a", "scope-a")
+    store.pg.add_route("/b", "scope-a")
+    store.pg.add_policy("k1", scopes=["scope-a", "keep"])
+    resp = await api_keys.delete_scope(_req(path_params={"scope_id": "scope-a"}))
+    assert response_data(resp) == {"scope_id": "scope-a", "rewritten_keys": 1}
+    assert store.pg.policy("k1")["scopes"] == ["keep"]
+
+
+@pytest.mark.parametrize("door", ["scopes", "public-routes"])
+async def test_a_pattern_that_does_not_compile_is_a_400_naming_its_field(store: _Fakes, door: str) -> None:
+    if door == "scopes":
+        resp = await api_keys.add_scope_url(_req(body={"scope_id": "scope-a", "url": "/a", "pattern": "("}))
+    else:
+        resp = await api_keys.pin_public_route(_req(body={"url": "/a", "pattern": "("}))
+    assert resp.status_code == 400
+    assert json.loads(bytes(resp.body)) == {
+        "error": "pattern '(' does not compile: missing ), unterminated subpattern at position 0",
+        "field": "pattern",
+    }
+    assert store.pg.routes == []
 
 
 async def test_delete_unknown_scope_is_404(store: _Fakes) -> None:
@@ -174,7 +197,7 @@ def test_route_order_urls_matches_before_scope_id(store: _Fakes) -> None:
     )
     resp = TestClient(app).request("DELETE", "/api/auth/scopes/urls", json={"url": "/a"})
     assert resp.status_code == 200
-    assert resp.json()["data"] == {"url": "/a"}
+    assert resp.json()["data"] == {"url": "/a", "emptied_scope": "scope-a", "rewritten_keys": 0}
 
 
 # -- key CRUD ----------------------------------------------------------------
@@ -330,7 +353,7 @@ async def test_create_claim_link_missing_api_key_is_400(store: _Fakes) -> None:
 async def test_create_claim_link_forwards_ttl_seconds(store: _Fakes) -> None:
     # The extractor forwards a body ``ttl_seconds`` end-to-end at the route: the returned
     # expiry must reflect the REQUESTED lifetime, not the settings default.
-    from datetime import UTC, datetime
+    from datetime import UTC, datetime, timedelta
 
     raw = await _mint_key(store)
     requested_ttl = 1234
@@ -339,9 +362,8 @@ async def test_create_claim_link_forwards_ttl_seconds(store: _Fakes) -> None:
     resp = await api_keys.create_claim_link(_req(body={"api_key": raw, "ttl_seconds": requested_ttl}))
     assert resp.status_code == 200
     expires_at = datetime.fromisoformat(response_data(resp)["expires_at"])
-    delta = (expires_at - before).total_seconds()
-    # Within a few seconds of now + requested_ttl (nowhere near the default lifetime).
-    assert requested_ttl - 5 <= delta <= requested_ttl + 5
+    lifetime = timedelta(seconds=requested_ttl)
+    assert before + lifetime <= expires_at <= datetime.now(UTC) + lifetime
 
 
 async def test_create_claim_link_over_ceiling_ttl_is_400(store: _Fakes) -> None:
@@ -1503,14 +1525,16 @@ async def test_the_access_decision_reads_the_encoded_address_as_the_door_it_is(
 
 @pytest.fixture
 def serve(monkeypatch: pytest.MonkeyPatch) -> Callable[[object], None]:
-    """Make an app the one the live generation serves its requests from."""
+    """Make an app the one the live generation serves its requests from: the booted one, or one of its own."""
     served: list[object] = []
 
     def _serve(surface: object) -> None:
         served.append(surface)
-        epoch = epoch_module.Epoch(number=0)
+        epoch = epoch_module.current_epoch_or_none()
+        if epoch is None:
+            epoch = epoch_module.Epoch(number=0)
+            monkeypatch.setattr(epoch_module, "_current", epoch)
         epoch.record_serving_surface(surface)
-        monkeypatch.setattr(epoch_module, "_current", epoch)
 
     return _serve
 
@@ -1740,7 +1764,7 @@ async def test_public_route_pin_lifecycle(store: _Fakes) -> None:
     # POST pins a url public.
     resp = await api_keys.pin_public_route(_req(body={"url": "/open"}))
     assert resp.status_code == 200
-    assert response_data(resp) == {"url": "/open"}
+    assert response_data(resp) == {"url": "/open", "emptied_scope": None, "rewritten_keys": 0}
     # GET lists it, and it is a marker-valued route row — not a scope.
     assert response_data(await api_keys.list_public_routes(_req())) == ["/open"]
     assert store.pg.route("/open")["scope_id"] == S.public_resource_id

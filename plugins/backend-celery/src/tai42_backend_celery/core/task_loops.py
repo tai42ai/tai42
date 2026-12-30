@@ -15,6 +15,13 @@ the job gives it back; the next job makes a loop anew. Each private loop release
 loop-bound resources (pooled clients, checkpoint savers) on itself as it closes
 (:meth:`PrivateLoops.close`, once the process that ran the jobs stops).
 
+A configuration reload retires the client epoch the loops' resources were made under. A loop a job is
+running closes them as the job gives it back
+(:meth:`~tai42_kit.backend.private_loop.PrivateLoop.close_retired_epochs`), before it serves the next
+job; a free loop, which no job may run for long, is closed whole at the reload, and the next job makes
+its own. That close runs on a thread of its own: the reload advances the epoch on the thread of the
+host's running loop, where no other loop can run.
+
 The host's loop is the host's to run: an exception its run raises, and a ``SystemExit`` or
 ``KeyboardInterrupt`` a job's task raises there, which asyncio throws out of the loop, end the
 host's run of it and with it the process, the host ending every task left on the loop, the jobs'
@@ -30,11 +37,15 @@ again; ``close`` still ends it.
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Coroutine
 from typing import Any
 
 from tai42_kit.backend import PrivateLoop
+from tai42_kit.clients.epoch_watch import watch_client_epoch
+
+logger = logging.getLogger(__name__)
 
 
 class PrivateLoops:
@@ -45,6 +56,8 @@ class PrivateLoops:
         self._lock = threading.Lock()
         self._free: list[PrivateLoop] = []
         self._open: list[PrivateLoop] = []
+        self._closers: list[threading.Thread] = []
+        watch_client_epoch(self)
 
     def run(self, coroutine: Coroutine[Any, Any, Any]) -> Any:
         """Run ``coroutine`` to completion as one job on a loop no other job is running, and return its result.
@@ -78,13 +91,39 @@ class PrivateLoops:
         return private
 
     def _give_back(self, private: PrivateLoop) -> None:
-        """Free ``private`` for the next job; a closed one leaves the open loops instead."""
-        with self._lock:
-            if private in self._open:
+        """Free ``private`` for the next job, rid of what retired client epochs left on it.
+
+        A closed one leaves the open loops instead. A failure to close what an epoch left is logged: the job
+        has ended with its own outcome, and the loop serves the next one.
+        """
+        while True:
+            # The epoch is read under the lock the loop is freed under: an advance after the read finds the
+            # loop among the free ones (:meth:`epoch_retired`).
+            with self._lock:
+                if private not in self._open:
+                    return
                 if private.closed:
                     self._open.remove(private)
-                else:
+                    return
+                if not private.holds_retired_epochs:
                     self._free.append(private)
+                    return
+            try:
+                private.close_retired_epochs()
+            except Exception:
+                logger.exception("closing what a retired configuration left on a job's event loop failed")
+
+    def epoch_retired(self) -> None:
+        """Close every free loop, on a thread of its own; a loop a job runs is left to the job's end."""
+        with self._lock:
+            self._closers = [closer for closer in self._closers if closer.is_alive()]
+            if not self._free:
+                return
+            closer = threading.Thread(target=_close_free, args=(self._free,), name="retired-job-loops")
+            closer.start()
+            self._closers.append(closer)
+            self._open = [private for private in self._open if private not in self._free]
+            self._free = []
 
     @property
     def count(self) -> int:
@@ -95,15 +134,27 @@ class PrivateLoops:
     def close(self) -> None:
         """Close every loop (:meth:`~tai42_kit.backend.private_loop.PrivateLoop.close`), each even when another's fails.
 
-        The failures are then raised together.
+        The failures are then raised together. The loops a reload is closing are waited for.
         """
         with self._lock:
             loops, self._open, self._free = self._open, [], []
+            closers, self._closers = self._closers, []
         failures: list[Exception] = []
         for private in loops:
             try:
                 private.close()
             except Exception as failure:
                 failures.append(failure)
+        for closer in closers:
+            closer.join()
         if failures:
             raise ExceptionGroup("closing the task's event loops failed", failures)
+
+
+def _close_free(loops: list[PrivateLoop]) -> None:
+    """Close each of ``loops``, which no job runs; a failure is logged, since nobody waits for the thread."""
+    for private in loops:
+        try:
+            private.close()
+        except Exception:
+            logger.exception("closing a free job loop after a configuration reload failed")

@@ -5,7 +5,8 @@ from __future__ import annotations
 import re
 from typing import Self
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from tai42_contract.manifest import MCPServerOwnSettings
 
 from tai42_skeleton.manifest import AgentsConfig, TaiMCPConfig, ToolsConfig
 
@@ -77,6 +78,12 @@ class McpToolFilterUpdate(BaseModel):
         if self.include and self.exclude:
             raise ValueError("set include or exclude, not both: a non-empty include ignores exclude")
         return self
+
+
+class McpServerSettingsUpdate(MCPServerOwnSettings):
+    """An MCP server's whole own settings: a value left out, or ``null``, is unset."""
+
+    model_config = ConfigDict(extra="forbid")
 
 
 class ApiToolsListsUpdate(BaseModel):

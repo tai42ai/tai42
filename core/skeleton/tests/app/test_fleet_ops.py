@@ -18,6 +18,7 @@ from tai42_skeleton.app.bus.ops import (
     FLEET_OP_ADAPTER,
     BindListedMcps,
     ClearTemplateCache,
+    ConnectorChanged,
     DeregisterMcp,
     EvictTemplate,
     FleetOp,
@@ -135,6 +136,12 @@ _PUBLISHERS: list[tuple[str, FleetOp, dict[str, Any], frozenset[FleetOpEffect]]]
         {"op": "bind_listed_mcps", "titles": ["acme_cal", "acme_mail"]},
         _REGISTRY,
     ),
+    (
+        "operations/manifest/mounted_settings.py",
+        ConnectorChanged(op="connector_changed", connector_id="acme"),
+        {"op": "connector_changed", "connector_id": "acme"},
+        _REGISTRY,
+    ),
 ]
 
 
@@ -156,6 +163,7 @@ def test_every_op_model_has_a_publisher_row() -> None:
         RemoveTool,
         ReloadFailedMcps,
         BindListedMcps,
+        ConnectorChanged,
         ListFailedMcps,
         EvictTemplate,
         ClearTemplateCache,
@@ -170,10 +178,11 @@ def test_every_op_model_has_a_publisher_row() -> None:
         ({}, "op"),
         ({"op": "reload_mcp"}, "title"),
         ({"op": "bind_listed_mcps"}, "titles"),
+        ({"op": "connector_changed"}, "connector_id"),
         ({"op": "evict_template", "path": 7}, "path"),
         ({"op": "reload_tool", "kind": "preset", "name": "acme", "extra": 1}, "extra"),
     ],
-    ids=["unknown-op", "no-op", "missing-field", "missing-titles", "wrong-type", "unknown-field"],
+    ids=["unknown-op", "no-op", "missing-field", "missing-titles", "missing-connector", "wrong-type", "unknown-field"],
 )
 def test_an_unknown_or_malformed_op_is_refused(raw: dict[str, Any], match: str) -> None:
     with pytest.raises(ValidationError, match=match):

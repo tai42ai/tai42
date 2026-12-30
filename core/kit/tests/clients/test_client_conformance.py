@@ -7,6 +7,7 @@ import pytest
 from tai42_contract.clients import BaseClient
 
 from tai42_kit.clients.impl import mcp as mcp_mod
+from tai42_kit.clients.impl import mcp_lost_request as lost_mod
 
 CASES = [
     ("tai42_kit.clients.impl.http", "HttpxClient"),
@@ -45,7 +46,7 @@ def test_fastmcp_dead_session_markers_present_in_installed_source():
     from fastmcp.client import client as fastmcp_client
 
     source = inspect.getsource(fastmcp_client)
-    for marker in mcp_mod._DEAD_SESSION_ERROR_MARKERS:
+    for marker in lost_mod.DEAD_SESSION_ERROR_MARKERS:
         assert marker in source, f"fastmcp no longer raises {marker!r}; update the eviction markers"
 
 
@@ -57,9 +58,9 @@ def test_mcp_session_terminated_shape_present_in_installed_source():
     from mcp.client import streamable_http
 
     source = inspect.getsource(streamable_http.StreamableHTTPTransport._send_session_terminated_error)
-    assert f"code={mcp_mod._SESSION_TERMINATED_CODE}" in source, (
-        f"mcp no longer raises code={mcp_mod._SESSION_TERMINATED_CODE}; update the session-terminated predicate"
+    assert f"code={lost_mod._SESSION_TERMINATED_CODE}" in source, (
+        f"mcp no longer raises code={lost_mod._SESSION_TERMINATED_CODE}; update the session-terminated predicate"
     )
-    assert f'message="{mcp_mod._SESSION_TERMINATED_MESSAGE}"' in source, (
-        f"mcp no longer raises message {mcp_mod._SESSION_TERMINATED_MESSAGE!r}; update the session-terminated predicate"
+    assert f'message="{lost_mod._SESSION_TERMINATED_MESSAGE}"' in source, (
+        f"mcp no longer raises message {lost_mod._SESSION_TERMINATED_MESSAGE!r}; update the terminated-session shape"
     )

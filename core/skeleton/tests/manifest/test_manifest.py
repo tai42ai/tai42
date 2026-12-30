@@ -2,6 +2,7 @@
 building, and the include/exclude filter predicates."""
 
 import pytest
+from pydantic import ValidationError
 
 from tai42_skeleton.manifest import Manifest, nearest_parent_package
 
@@ -89,8 +90,46 @@ def test_should_include_records_decisions_without_polluting_config():
     assert live_text.include == []
 
     # The decisions are recorded off to the side instead.
-    assert "upper" in m.resolved_includes["pkg.text_tools"]
-    assert "danger" in m.resolved_excludes["pkg.text_tools"]
+    assert "upper" in m.resolved_includes["tools", "pkg.text_tools"]
+    assert "danger" in m.resolved_excludes["tools", "pkg.text_tools"]
+
+
+def test_each_section_records_its_own_decisions_under_a_shared_name():
+    m = Manifest.model_validate(
+        {
+            "tools": [{"title": "Shared", "module": "shared"}],
+            "agents": [{"title": "Shared", "module": "shared"}],
+            "mcp": [{"title": "shared", "config": {"url": "http://localhost:9000/mcp"}}],
+        }
+    )
+    m.should_include_tool("local", "shared")
+    m.should_include_agent("planner", "shared")
+    m.should_include_mcp_tool("remote", "shared")
+    assert m.resolved_includes == {
+        ("tools", "shared"): {"local"},
+        ("agents", "shared"): {"planner"},
+        ("mcp", "shared"): {"remote"},
+    }
+
+    m.replace_mcp([])
+    assert set(m.resolved_includes) == {("tools", "shared"), ("agents", "shared")}
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("tool_extensions", {"add": [["chain"]]}),
+        ("tools_list", ["add"]),
+        ("mcp_map", None),
+        ("resolved_includes", {}),
+    ],
+)
+def test_a_derived_key_written_in_the_manifest_is_refused_by_name(key, value):
+    with pytest.raises(ValidationError) as caught:
+        Manifest.model_validate({"tools": [{"title": "Math", "module": "pkg.math_tools"}], key: value})
+    [refusal] = caught.value.errors()
+    assert refusal["loc"] == (key,)
+    assert refusal["msg"] == "Value error, derived from the manifest's own blocks, so it cannot be written"
 
 
 def test_nearest_parent_package_is_the_longest_candidate_prefix():
@@ -174,8 +213,8 @@ def test_replace_mcp_clears_stale_resolved_entries():
     # Resolve both an include and an exclude decision under the current title.
     assert m.should_include_mcp_tool("search", "remote") is True
     assert m.should_include_mcp_tool("delete", "remote") is False
-    assert "search" in m.resolved_includes["remote"]
-    assert "delete" in m.resolved_excludes["remote"]
+    assert "search" in m.resolved_includes["mcp", "remote"]
+    assert "delete" in m.resolved_excludes["mcp", "remote"]
 
     # A surgical reload narrows the same title to a different include set.
     narrowed = TaiMCPConfig.model_validate(
@@ -184,8 +223,8 @@ def test_replace_mcp_clears_stale_resolved_entries():
     m.replace_mcp([narrowed])
 
     # Both stale decision maps under the title are cleared — no old name lingers.
-    assert "remote" not in m.resolved_includes
-    assert "remote" not in m.resolved_excludes
+    assert ("mcp", "remote") not in m.resolved_includes
+    assert ("mcp", "remote") not in m.resolved_excludes
     assert m.should_include_mcp_tool("search", "remote") is False
     assert m.should_include_mcp_tool("lookup", "remote") is True
 
@@ -198,8 +237,8 @@ def test_replace_mcp_drops_resolved_for_vanished_title():
     # title so the old one disappears from the mcp list entirely.
     assert m.should_include_mcp_tool("search", "remote") is True
     assert m.should_include_mcp_tool("delete", "remote") is False
-    assert "remote" in m.resolved_includes
-    assert "remote" in m.resolved_excludes
+    assert ("mcp", "remote") in m.resolved_includes
+    assert ("mcp", "remote") in m.resolved_excludes
 
     other = TaiMCPConfig.model_validate(
         {"title": "other", "include": ["lookup"], "config": {"url": "http://localhost:9100/mcp"}}
@@ -207,8 +246,8 @@ def test_replace_mcp_drops_resolved_for_vanished_title():
     m.replace_mcp([other])
 
     # The vanished title's resolved entries are gone.
-    assert "remote" not in m.resolved_includes
-    assert "remote" not in m.resolved_excludes
+    assert ("mcp", "remote") not in m.resolved_includes
+    assert ("mcp", "remote") not in m.resolved_excludes
     assert set(m.mcp_map) == {"other"}
     # Derived-map keys remain plain strings after the rebuild.
     assert all(isinstance(k, str) for k in m.include_title_mcp_tools_map)

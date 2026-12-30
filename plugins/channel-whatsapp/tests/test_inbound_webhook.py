@@ -14,11 +14,16 @@ import tai42_channel_whatsapp.inbound  # noqa: F401  (route registration side-ef
 
 from .conftest import (
     _SEEN_KEY,
+    _WAMID,
+    ACCESS_TOKEN,
+    CONNECTION_ID,
+    PHONE_NUMBER_ID,
     WA_ID,
     FakeHttpx,
     FakeRedis,
     _pending_intact,
     _seed_pending,
+    make_connection,
     message_payload,
     signed_request,
     status_payload,
@@ -63,7 +68,7 @@ async def test_batched_message_lookuperror_continues_to_next(
 async def test_batched_failing_reply_does_not_starve_independent_bridge(
     handler, stub_app, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
-    # m1 is a correlated reply whose callback door persistently 5xx's; m2 is an
+    # m1 is a correlated reply whose claim persistently fails; m2 is an
     # independent bridge message for a different wa_id. m1's propagating failure
     # must NOT abandon m2: m2 bridges on the first attempt, the batch still 5xx's
     # so the un-acked m1 redelivers, and on redelivery m2 is wamid-skipped (never
@@ -74,9 +79,9 @@ async def test_batched_failing_reply_does_not_starve_independent_bridge(
     value["messages"].append({"id": "wamid.M2", "from": "15559990002", "type": "text", "text": {"body": "independent"}})
     # m1 correlates (a pending exists) so it reaches the ladder, which raises; m2 has no
     # pending so it never reaches the ladder — it bridges independently.
-    channels.inbound_error = AnswerForwardError("interactions callback rejected the answer: HTTP 500: down")
+    channels.inbound_error = AnswerForwardError("the question's submit check failed: boom")
 
-    with pytest.raises(AnswerForwardError, match="HTTP 500"):
+    with pytest.raises(AnswerForwardError, match="submit check failed"):
         await handler(signed_request(payload))
 
     assert [c["provider_message_id"] for c in stub_app.conversations.accept_calls] == ["wamid.M2"]  # m2 committed
@@ -85,7 +90,7 @@ async def test_batched_failing_reply_does_not_starve_independent_bridge(
     assert "channel:whatsapp:seen:wamid.M2" in fake_redis.store  # m2 acked
 
     # Redelivery: m1 fails again (ladder still raises), m2 is dedupe-skipped (no re-bridge).
-    with pytest.raises(AnswerForwardError, match="HTTP 500"):
+    with pytest.raises(AnswerForwardError, match="submit check failed"):
         await handler(signed_request(payload))
 
     assert [c["provider_message_id"] for c in stub_app.conversations.accept_calls] == ["wamid.M2"]  # still once
@@ -166,11 +171,11 @@ async def test_dict_payload_with_non_list_entry_is_acked(handler, stub_app):
 
 
 async def test_unknown_change_shape_is_acked(handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    # A change carrying neither messages nor statuses (e.g. an account update) is
-    # acked with no effect.
+    # A change carrying neither messages nor statuses (e.g. a phone number update)
+    # is acked with no effect.
     payload = {
         "object": "whatsapp_business_account",
-        "entry": [{"id": "X", "changes": [{"field": "account_update", "value": {"event": "PARTNER_ADDED"}}]}],
+        "entry": [{"id": "X", "changes": [{"field": "phone_number_name_update", "value": {"decision": "APPROVED"}}]}],
     }
     result = await handler(signed_request(payload))
 
@@ -192,6 +197,126 @@ async def test_non_object_json_payload_is_acked(handler, stub_app):
 
     assert result.status_code == 200
     assert stub_app.conversations.accept_calls == []
+
+
+# --- The number's connection ---------------------------------------------------
+
+
+def _change(payload: dict[str, Any]) -> dict[str, Any]:
+    return payload["entry"][0]["changes"][0]
+
+
+async def test_the_connection_is_read_once_for_a_values_messages_and_before_the_claim(
+    handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx, monkeypatch: pytest.MonkeyPatch
+):
+    seen_at_read: list[bool] = []
+    resolve = stub_app.connectors.resolve_by_account
+
+    async def resolve_by_account(connector_id: str, account_identity: str) -> Any:
+        seen_at_read.append(_SEEN_KEY in fake_redis.store)
+        return await resolve(connector_id, account_identity)
+
+    monkeypatch.setattr(stub_app.connectors, "resolve_by_account", resolve_by_account)
+    payload = message_payload(text="first")
+    _change(payload)["value"]["messages"].append(
+        {"id": "wamid.M2", "from": WA_ID, "type": "text", "text": {"body": "second"}}
+    )
+
+    await handler(signed_request(payload))
+
+    assert seen_at_read == [False]
+    assert stub_app.connectors.reads == [("account", PHONE_NUMBER_ID)]
+    assert [call["text"] for call in stub_app.conversations.accept_calls] == ["first", "second"]
+    # The read receipt goes out with the connection's own token.
+    assert [call["headers"]["Authorization"] for call in fake_httpx.typing_calls] == [f"Bearer {ACCESS_TOKEN}"] * 2
+
+
+async def test_each_value_of_a_batch_goes_under_its_own_numbers_connection(
+    handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
+    stub_app.connectors.hold(make_connection("00000000-0000-4000-8000-000000000002", "222", access_token="token-2"))
+    payload = message_payload(wamid="wamid.A", text="to A")
+    payload["entry"].append(message_payload(wamid="wamid.B", phone_number_id="222", text="to B")["entry"][0])
+
+    await handler(signed_request(payload))
+
+    assert [call["our_identity"] for call in stub_app.conversations.accept_calls] == [PHONE_NUMBER_ID, "222"]
+    assert [call["headers"]["Authorization"] for call in fake_httpx.typing_calls] == [
+        f"Bearer {ACCESS_TOKEN}",
+        "Bearer token-2",
+    ]
+
+
+@pytest.mark.parametrize("case", ["no connection", "a refused one", "no number named"])
+async def test_a_message_to_a_number_no_connection_serves_is_logged_and_dropped_before_the_claim(
+    case, handler, stub_app, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx, caplog: pytest.LogCaptureFixture
+):
+    await _seed_pending()
+    kept = dict(fake_redis.store)
+    payload = message_payload(text="hello")
+    if case == "no connection":
+        stub_app.connectors.drop(CONNECTION_ID)
+        reason = f"the number {PHONE_NUMBER_ID} has no connection"
+    elif case == "a refused one":
+        reason = "The connection is not served."
+        stub_app.connectors.refuse(CONNECTION_ID, reason)
+    else:
+        del _change(payload)["value"]["metadata"]
+        reason = "the webhook names no phone_number_id"
+
+    with caplog.at_level("WARNING"):
+        result = await handler(signed_request(payload))
+
+    assert result.status_code == 200
+    assert fake_redis.store == kept  # no claim, no contact, the open question untouched
+    assert channels.inbound_calls == []
+    assert stub_app.conversations.accept_calls == []
+    assert stub_app.conversations.rejected_calls == []
+    assert fake_httpx.typing_calls == []
+    assert f"whatsapp inbound {_WAMID} dropped: {reason}" in caplog.messages
+
+
+async def test_a_dropped_value_leaves_the_rest_of_the_batch(
+    handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
+    payload = message_payload(wamid="wamid.GONE", phone_number_id="999", text="to nobody")
+    payload["entry"].append(message_payload(wamid="wamid.OK", text="to us")["entry"][0])
+
+    result = await handler(signed_request(payload))
+
+    assert result.status_code == 200
+    assert [call["provider_message_id"] for call in stub_app.conversations.accept_calls] == ["wamid.OK"]
+
+
+async def test_a_failing_connection_read_fails_the_batch_after_its_other_values(
+    handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx, monkeypatch: pytest.MonkeyPatch
+):
+    resolve = stub_app.connectors.resolve_by_account
+
+    async def resolve_by_account(connector_id: str, account_identity: str) -> Any:
+        if account_identity == "999":
+            raise RuntimeError("connection store unavailable")
+        return await resolve(connector_id, account_identity)
+
+    monkeypatch.setattr(stub_app.connectors, "resolve_by_account", resolve_by_account)
+    payload = message_payload(wamid="wamid.FAILS", phone_number_id="999")
+    payload["entry"].append(message_payload(wamid="wamid.OK")["entry"][0])
+
+    with pytest.raises(RuntimeError, match="connection store unavailable"):
+        await handler(signed_request(payload))
+
+    assert [call["provider_message_id"] for call in stub_app.conversations.accept_calls] == ["wamid.OK"]
+    assert "channel:whatsapp:seen:wamid.FAILS" not in fake_redis.store
+
+
+async def test_a_delivery_status_reads_no_connection(handler, stub_app):
+    stub_app.connectors.drop(CONNECTION_ID)
+
+    result = await handler(signed_request(status_payload()))
+
+    assert result.status_code == 200
+    assert len(stub_app.conversations.status_calls) == 1
+    assert stub_app.connectors.reads == []
 
 
 # --- Overlapping deliveries of one wamid ------------------------------------------
@@ -259,9 +384,9 @@ async def test_a_real_failure_in_the_batch_outranks_a_message_in_flight(
     value = payload["entry"][0]["changes"][0]["value"]
     value["messages"].append({"id": "wamid.M2", "from": WA_ID, "type": "text", "text": {"body": "the answer"}})
     fake_redis.store["channel:whatsapp:seen:wamid.M1"] = "another-delivery-token"
-    channels.inbound_error = AnswerForwardError("interactions callback rejected the answer: HTTP 500: down")
+    channels.inbound_error = AnswerForwardError("the question's submit check failed: boom")
 
-    with pytest.raises(AnswerForwardError, match="HTTP 500"):
+    with pytest.raises(AnswerForwardError, match="submit check failed"):
         await handler(signed_request(payload))
 
     assert fake_redis.store["channel:whatsapp:seen:wamid.M1"] == "another-delivery-token"

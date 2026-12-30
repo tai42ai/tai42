@@ -6,8 +6,9 @@ lines, has the route hand the turn those lines as the last act before the kind r
 at the turn's end over its value where it ended clean, then settles what they held. A take-up hands the kind the stored
 input and applies the stored binding. A step of the opening that fails writes the turn's ``error`` and ends it before
 the kind runs; a failed update ends the turn failed. An input from no route, and one dropped before its turn, open
-none; a turn a take-over ends ``worker lost``, a ``waiting`` one and one lost before its kind ran — before or after its
-handing — among them, has what its binding held settled and its handing taken back. A turn that ends before its kind
+none, a dropped one's handing taken back; a turn a take-over ends ``worker lost``, a ``waiting`` one and one lost
+before its kind ran — before or after its handing — among them, has what its binding held settled and its handing taken
+back. A turn that ends before its kind
 runs, whichever way, leaves no handing of its message standing, and the address's next message runs as its own turn,
 handed; where the owner cannot be bound, the session fails and that next message runs in the address's next session,
 the owner bound there.
@@ -39,10 +40,11 @@ from tai42_kit.time_testing import park_until, poll_until, wait_reached
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.authz.execution import IdentityBindError
+from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.sessions import close_session, stop_session
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
-from tai42_skeleton.sessions.actor import route_turns, turns
+from tai42_skeleton.sessions.actor import asks, route_turns, turns
 from tai42_skeleton.sessions.actor.running_holders import _HOLDERS
 from tai42_skeleton.sessions.input_binding import BoundInput, InputBinding, InputBindingError
 from tai42_skeleton.sessions.input_shaping import ShapedInput, ShapedLine
@@ -50,6 +52,7 @@ from tai42_skeleton.sessions.inputs import input_of_turn
 from tai42_skeleton.sessions.log import LoggedEvent
 from tai42_skeleton.sessions.route_turn import RouteTurnOpening
 
+from .._fakes.settled_attaches import settled
 from .conftest import (
     SESSIONS_DOOR,
     RecordedRouteTurn,
@@ -58,6 +61,7 @@ from .conftest import (
     call_held_between,
     hold_ended,
     holder_lost,
+    notifications_on_the_real_redis,
     taken_by_the_next_holder,
     turn_row,
     until_commands_done,
@@ -76,8 +80,8 @@ _LINES = [
 
 # A binding holding one update for the reply's outcome, under the route's context of the address's thread.
 _HELD = InputBinding(
-    state_binding=StateBinding(
-        states=[StateAttach(state="status", updates=[StateUpdate(template_jq="mark", on="outcome")])]
+    attaches=settled(
+        StateBinding(states=[StateAttach(state="status", updates=[StateUpdate(template_jq="mark", on="outcome")])])
     ),
     state_context=StateContext(
         door="channel:line",
@@ -180,21 +184,21 @@ async def test_a_turn_s_structured_answer_is_its_value(world: SessionWorld, repl
 
 
 _UNHELD = InputBinding(
-    state_binding=StateBinding(states=[StateAttach(state="status", updates=[StateUpdate(template_jq="mark")])]),
+    attaches=settled(StateBinding(states=[StateAttach(state="status", updates=[StateUpdate(template_jq="mark")])])),
     state_context=_HELD.state_context,
 )
 
 
 @pytest.mark.parametrize(
-    ("binding", "applies", "settles"),
+    ("binding", "applies"),
     [
-        pytest.param(None, 0, 0, id="no binding"),
-        pytest.param(_UNHELD, 1, 0, id="no update held"),
-        pytest.param(_HELD, 1, 1, id="an update held"),
+        pytest.param(None, 0, id="no binding"),
+        pytest.param(_UNHELD, 1, id="no update held"),
+        pytest.param(_HELD, 1, id="an update held"),
     ],
 )
-async def test_a_turn_settles_on_its_replies_only_where_its_binding_holds_an_update(
-    world: SessionWorld, replies: SentReplies, binding: InputBinding | None, applies: int, settles: int
+async def test_every_turn_s_end_reaches_the_route_with_its_replies_whatever_its_binding_holds(
+    world: SessionWorld, replies: SentReplies, binding: InputBinding | None, applies: int
 ) -> None:
     world.route_turns.binding = binding
     session_id = await world.opened()
@@ -203,7 +207,8 @@ async def test_a_turn_settles_on_its_replies_only_where_its_binding_holds_an_upd
     await _turn_ended(world, session_id)
 
     assert len(world.route_turns.applied) == applies
-    assert [end for end, _, _ in world.route_turns.ends].count("settle") == settles
+    (final,) = await world.events_named(session_id, "message.final")
+    assert world.route_turns.ends == [("settle", _MESSAGE, [f"session-{session_id}-{final.seq}"])]
 
 
 async def test_the_opening_reads_the_route_s_messages_whose_inputs_wait_untaken_on_the_queue(
@@ -291,7 +296,7 @@ async def test_a_start_program_that_builds_no_input_drops_it_with_no_turn_and_se
     (started,) = await world.events_named(session_id, "turn.started")
     assert started.data["input_id"] != answer["input_id"]
     assert [(reply.text, reply.line) for reply in replies.sent] == [("echo: second", None)]
-    assert world.route_turns.taken_back == []
+    assert world.route_turns.taken_back == [_MESSAGE]
 
 
 async def test_a_handing_that_fails_is_taken_back_and_ends_the_turn_before_the_kind_runs(
@@ -381,7 +386,47 @@ async def test_an_input_dropped_before_its_turn_opens_no_route_turn(world: Sessi
     await until_commands_done(world, session_id, "input", count=2)
 
     assert world.route_turns.opened == []
+    assert world.route_turns.ends == [("take_back", _MESSAGE, [])]
     await world.released(session_id)
+
+
+async def test_an_input_from_no_route_dropped_before_its_turn_reaches_no_route(world: SessionWorld) -> None:
+    session_id = await world.opened()
+    await world.turn_held(session_id, "first")
+    await world.send(session_id, "second")
+    await close_session(session_id, force=True)
+    await world.until_event(session_id, "input.dropped")
+
+    assert world.route_turns.ends == []
+    await world.released(session_id)
+
+
+async def test_an_ask_of_a_route_s_turn_pauses_the_working_sign_of_its_message_until_the_ask_ends(
+    world: SessionWorld, replies: SentReplies, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The question's delivery fails, so the ask is withdrawn while its turn goes on."""
+    moved: list[tuple[str, str | None, str]] = []
+    for name in ("question_sent", "question_answered", "question_withdrawn"):
+        monkeypatch.setattr(working_signal, name, lambda run_id, asked, name=name: moved.append((name, run_id, asked)))
+
+    async def no_channel(held: Any, turn: int) -> None:
+        return None
+
+    async def refused(prepared: Any, session_id: str) -> None:
+        raise ConnectionError("the question was not delivered")
+
+    notifications_on_the_real_redis(monkeypatch)
+    monkeypatch.setattr(asks, "_answered_address", no_channel)
+    monkeypatch.setattr(asks, "deliver_session_ask", refused)
+    world.kind.ask_in_turn = {"question": "go on?", "answer_format": "confirm", "on_expiry": "resume"}
+    session_id = await world.opened()
+    replies.session_id = session_id
+    await _delivered(session_id, "hi")
+    await _turn_ended(world, session_id)
+
+    (asked,) = await world.events_named(session_id, "ask")
+    ask_id = asked.data["ask_id"]
+    assert moved == [("question_sent", _MESSAGE, ask_id), ("question_withdrawn", _MESSAGE, ask_id)]
 
 
 async def _attached_idle(rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
@@ -742,7 +787,10 @@ async def test_a_turn_whose_holder_is_lost_after_its_handing_and_before_its_kind
     assert first_end.data["cause"] == "worker lost"
     assert second_end.data.get("cause") is None
     assert [turn.handed for turn in world.route_turns.opened if turn.opening.message_id == _MESSAGE] == [True]
-    assert world.route_turns.ends == [("settle", _MESSAGE, []), ("take_back", _MESSAGE, [])]
+    assert [end for end in world.route_turns.ends if end[1] == _MESSAGE] == [
+        ("settle", _MESSAGE, []),
+        ("take_back", _MESSAGE, []),
+    ]
     assert [handed_input.text for handed_input in world.kind.inputs] == ["again"]
 
 
@@ -777,6 +825,9 @@ async def test_a_waiting_turn_a_take_over_ends_worker_lost_settles_then_takes_ba
     first_end, second_end = await world.events_named(session_id, "turn.ended")
     assert first_end.data["cause"] == "worker lost"
     assert second_end.data.get("cause") is None
-    assert world.route_turns.ends == [("settle", _MESSAGE, []), ("take_back", _MESSAGE, [])]
+    assert [end for end in world.route_turns.ends if end[1] == _MESSAGE] == [
+        ("settle", _MESSAGE, []),
+        ("take_back", _MESSAGE, []),
+    ]
     second = world.route_turns.opened[-1]
     assert (second.opening.message_id, second.handed) == ("m-2", True)

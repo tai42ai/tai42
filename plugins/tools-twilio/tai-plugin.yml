@@ -31,6 +31,7 @@ provides:
     tags:
       - twilio
       - provisioning
+    uses_connector: twilio
   - kind: tool
     name: get_twilio_number_webhook
     module: tai42_tools_twilio.tools.get_twilio_number_webhook
@@ -38,6 +39,7 @@ provides:
     tags:
       - twilio
       - provisioning
+    uses_connector: twilio
   - kind: tool
     name: set_twilio_number_webhook
     module: tai42_tools_twilio.tools.set_twilio_number_webhook
@@ -45,3 +47,4 @@ provides:
     tags:
       - twilio
       - provisioning
+    uses_connector: twilio

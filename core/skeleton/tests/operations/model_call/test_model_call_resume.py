@@ -22,6 +22,7 @@ from tai42_skeleton.operations.model_call import run
 from tai42_skeleton.operations.model_call.errors import ThreadDriveLostError
 from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
 from tai42_skeleton.operations.model_call.pause.index import pause_index
+from tai42_skeleton.operations.model_call.pause.middleware import park_error_answer
 from tai42_skeleton.operations.model_call.pause.resume import resume_model_call
 
 from ..._fakes.scripted_chat import answer, call
@@ -385,3 +386,25 @@ async def test_the_requests_made_are_counted_on_over_every_pause_of_a_call(rig: 
     assert isinstance(await resume_model_call("q2", "red"), RunFailed)
 
     assert model.sent == []
+
+
+async def test_a_paused_stop_tool_ends_the_run_with_no_answer_once_its_answer_lands(rig: Rig) -> None:
+    await _paused(rig, asking_tool("q1"), stop_after_tools=["ask"])
+    entry = await pause_index().read_entry("q1")
+    assert entry is not None
+    assert entry["call"]["stop_after_tools"] == ["ask"]
+    model = rig.script(answer("never asked"))
+
+    assert await resume_model_call("q1", "blue") is None
+
+    assert model.sent == []
+    assert rig.lines()[-1] == ("tool", "blue")
+
+
+async def test_a_paused_stop_tool_that_comes_back_failed_is_answered_by_the_model(rig: Rig) -> None:
+    await _paused(rig, asking_tool("q1"), stop_after_tools=["ask"])
+    model = rig.script(answer("nobody could be asked"))
+
+    assert await resume_model_call("q1", park_error_answer("the run failed")) == "nobody could be asked"
+
+    assert len(model.sent) == 1

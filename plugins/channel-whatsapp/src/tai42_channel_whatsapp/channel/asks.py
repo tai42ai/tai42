@@ -5,7 +5,9 @@ from __future__ import annotations
 from tai42_contract.channels import ChannelDelivery
 
 from tai42_channel_whatsapp.channel.interactive import choice_of, send_choice
-from tai42_channel_whatsapp.client import SentMessage, send_message
+from tai42_channel_whatsapp.channel.send_order import send_pieces
+from tai42_channel_whatsapp.client import SentMessage
+from tai42_channel_whatsapp.connection import SendingNumber
 
 # The DEFAULT line carrying the tappable answer link; the caller's own ``wording.lines.answer_link``
 # overrides it per send. Its ``{url}`` token is filled with the callback link by a plain substitution.
@@ -34,15 +36,18 @@ def _interaction_ids(delivery: ChannelDelivery) -> list[tuple[str, str]]:
     return [(f"{delivery.interaction_id}:{index}", option) for index, option in enumerate(delivery.options or [])]
 
 
-async def send_question(phone_number_id: str, target: str, delivery: ChannelDelivery) -> list[SentMessage]:
-    """Push a Tier-2 question to the target in its native shape; return the message sent."""
-    if delivery.answer_format != "select":
-        return [await send_message(phone_number_id=phone_number_id, to=target, body=delivery.question)]
+async def send_question(number: SendingNumber, target: str, delivery: ChannelDelivery) -> list[SentMessage]:
+    """Push a Tier-2 question to the target in its native shape; return its messages in send order.
+
+    A question that carries options, a ``select``'s or a ``text``'s suggested replies, shows them.
+    """
+    if not delivery.options:
+        return await send_pieces(number, target, delivery.question)
     return await send_choice(
-        phone_number_id,
+        number,
         target,
         delivery.question,
-        delivery.options or [],
+        delivery.options,
         _interaction_ids(delivery),
         choice_of(delivery),
     )

@@ -22,6 +22,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastmcp.tools import Tool
 from rq import Queue
 from rq.exceptions import NoSuchJobError
 from rq.job import Job, JobStatus
@@ -56,6 +57,24 @@ SCHEDULE_OWNERSHIP_ROW = {
 }
 
 
+class StubTools(RecordingWorkerTools):
+    """The worker's tools, with the held ones a job's record looks up by name."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.held: dict[str, Tool] = {}
+
+    def hold(self, *funcs: Callable[..., Any]) -> None:
+        """Hold each function as the tool of its name."""
+        self.held.update({func.__name__: Tool.from_function(func) for func in funcs})
+
+    async def has_tool(self, key: str) -> bool:
+        return key in self.held
+
+    async def get_tool(self, key: str) -> Tool:
+        return self.held[key]
+
+
 class StubStorage:
     def __init__(self) -> None:
         self.resource_manager = StoredTemplates()
@@ -64,7 +83,7 @@ class StubStorage:
 class StubApp:
     def __init__(self) -> None:
         self.ownership = AccessOffOwnership()
-        self.tools = RecordingWorkerTools()
+        self.tools = StubTools()
         self.extensions = RecordingExtensions()
         self.backends = RecordingBackends()
         self.storage = StubStorage()
@@ -86,6 +105,7 @@ def _reset_stub() -> AsyncIterator[None] | Any:
     stub_app.tools.detached_seen.clear()
     stub_app.tools.bounded_seen.clear()
     stub_app.tools.offloads.clear()
+    stub_app.tools.held.clear()
     stub_app.interactions.visit_calls.clear()
     stub_app.interactions.binds.clear()
     stub_app.interactions.parked_contexts.clear()
@@ -288,28 +308,43 @@ def backend_tools() -> SimpleNamespace:
 
 
 class _FakeSyncPipeline:
-    """Buffered reads over a :class:`FakeSyncRedis`, answered in order at ``execute``.
+    """Buffered commands over a :class:`FakeSyncRedis`, run and answered in order at ``execute``.
 
     A fake scheduler built over it writes its own store at once.
     """
 
     def __init__(self, redis: FakeSyncRedis) -> None:
         self._redis = redis
-        self._reads: list[tuple[str, str]] = []
+        self._commands: list[tuple[str, tuple[Any, ...]]] = []
 
     def __enter__(self) -> _FakeSyncPipeline:
         return self
 
     def __exit__(self, *exc: object) -> None:
-        self._reads.clear()
+        self._commands.clear()
 
-    def hget(self, key: str, field: str) -> _FakeSyncPipeline:
-        self._reads.append((key, field))
+    def multi(self) -> None:
+        """Start the transaction: every command is buffered already."""
+
+    def _queued(self, name: str, *args: Any) -> _FakeSyncPipeline:
+        self._commands.append((name, args))
         return self
 
+    def hget(self, key: str, field: str) -> _FakeSyncPipeline:
+        return self._queued("hget", key, field)
+
+    def zadd(self, key: str, mapping: dict[str, float]) -> _FakeSyncPipeline:
+        return self._queued("zadd", key, mapping)
+
+    def zrem(self, key: str, member: str) -> _FakeSyncPipeline:
+        return self._queued("zrem", key, member)
+
+    def delete(self, key: str) -> _FakeSyncPipeline:
+        return self._queued("delete", key)
+
     def execute(self) -> list[Any]:
-        reads, self._reads = self._reads, []
-        return [self._redis.hget(key, field) for key, field in reads]
+        commands, self._commands = self._commands, []
+        return [getattr(self._redis, name)(*args) for name, args in commands]
 
 
 class FakeSyncRedis:
@@ -329,8 +364,21 @@ class FakeSyncRedis:
     def pipeline(self, transaction: bool = True) -> _FakeSyncPipeline:
         return _FakeSyncPipeline(self)
 
+    def transaction(
+        self, func: Callable[[_FakeSyncPipeline], Any], *watches: str, value_from_callable: bool = False
+    ) -> Any:
+        """One attempt: no other writer's change is watched for."""
+        pipe = self.pipeline()
+        value = func(pipe)
+        replies = pipe.execute()
+        return value if value_from_callable else replies
+
     def delete(self, key: str) -> int:
         return int(self.kv.pop(key, None) is not None)
+
+    def zadd(self, key: str, mapping: dict[str, float]) -> int:
+        self.zsets.setdefault(key, {}).update(mapping)
+        return len(mapping)
 
     def zscore(self, key: str, member: str) -> float | None:
         return self.zsets.get(key, {}).get(member)
@@ -340,7 +388,7 @@ class FakeSyncRedis:
 
 
 class FakeScheduledJob:
-    """A job of the rq scheduler: the id, call arguments and meta the schedule store reads."""
+    """A job of the rq scheduler: the id, call arguments, description and meta the schedule store reads."""
 
     def __init__(
         self,
@@ -349,11 +397,13 @@ class FakeScheduledJob:
         args: list[Any] | None = None,
         kwargs: dict[str, Any] | None = None,
         meta: dict[str, Any] | None = None,
+        description: str = "",
     ) -> None:
         self.id = job_id
         self.args = [] if args is None else args
         self.kwargs = {} if kwargs is None else kwargs
         self.meta = {"interval": 60, "ownership": SCHEDULE_OWNERSHIP_JSON} if meta is None else meta
+        self.description = description
 
 
 def echo_schedule_job(

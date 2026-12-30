@@ -14,6 +14,7 @@ from tai42_e2e.manifests.feature_env import (
     _base_env,
     _memory_checkpoint_env,
 )
+from tai42_e2e.manifests.neutral_accounts import with_accounts_sign_in
 from tai42_e2e.manifests.tool_entries import (
     _EXTENSION_MODULES,
     _INTERACTIONS_ENTRY,
@@ -82,13 +83,14 @@ def build_access_controlled_doors_stack(res: StackResources, variants: Variants)
     a key and of the ownership rule with a key acting.
 
     Same every-router, backend + scheduler wiring as ``build_doors_stack`` with the identity
-    provider + Postgres policy store wired ON, so a key acts as its own principal on every door.
+    provider + Postgres policy store wired ON, so a key acts as its own principal on every door,
+    and the accounts provider beside it, so a person signs in.
     Booted with ``seed_auth=True`` (the fixture passes it to ``boot_stack``) so the stack token is
     the seeded root key."""
     base = build_doors_stack(res, variants)
     manifest = {**base.manifest, "lifecycle_modules": [variants.identity.lifecycle_module]}
     env = {**base.env, "ACCESS_CONTROL_ENABLE": "true", **variants.identity.auth_provider_env()}
-    return replace(base, name="gated-doors", manifest=manifest, env=env, auth=True)
+    return with_accounts_sign_in(replace(base, name="gated-doors", manifest=manifest, env=env, auth=True))
 
 
 def build_plugin_doors_users_stack(res: StackResources, variants: Variants) -> StackConfig:

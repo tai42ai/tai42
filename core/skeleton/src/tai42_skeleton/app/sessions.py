@@ -13,6 +13,8 @@ raises. Membership is thus self-healing and never depends on a disconnect
 callback that does not exist.
 """
 
+import asyncio
+import contextvars
 import logging
 import threading
 import weakref
@@ -22,6 +24,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import Middleware, MiddlewareContext
 
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE, ReloadGate
+from tai42_skeleton.app.root_task import spawn_root_task
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -51,10 +54,11 @@ class SessionRegistry:
         self._sessions: weakref.WeakSet[Any] = weakref.WeakSet()
         # ``WeakSet`` is not thread-safe, so a NON-REENTRANT lock guards every
         # ``_sessions`` read/write. It is held ONLY for quick synchronous work
-        # (snapshot the list; discard a session), NEVER across an ``await`` —
-        # wrapping the awaited per-session sends would hold a lock across an await.
+        # (snapshot the list; discard a session), NEVER across an ``await``.
         # Mirrors the discipline in ``SubMcpAppRouter``.
         self._lock = threading.Lock()
+        # Strong references to the sends still running: the loop's own is weak.
+        self._sends: set[asyncio.Task[None]] = set()
 
     def track(self, session: Any) -> None:
         """Record ``session`` as active.
@@ -79,7 +83,10 @@ class SessionRegistry:
             ) from None
 
     async def emit_list_changed(self, kind: str) -> None:
-        """Broadcast ``{kind}s/list_changed`` to every active session.
+        """Start sending ``{kind}s/list_changed`` to every active session, waiting for none of them.
+
+        A send ends once the session's transport has taken the message, which may be never for a
+        client that reads nothing. The notices of one session reach it in the order they were started.
 
         ``kind`` is SINGULAR (``tool`` / ``prompt`` / ``resource``) and is mapped
         to the plural MCP notification namespace internally. Per-session
@@ -90,12 +97,19 @@ class SessionRegistry:
         own loop (the in-process registration-mutation path).
         """
         method = self._send_method(kind)
-        # Snapshot under the lock (quick dict work), then await each send OFF the
-        # lock so a slow/awaiting send never holds it.
         with self._lock:
             sessions = list(self._sessions)
         for session in sessions:
-            await self._send_one(session, method)
+            send = spawn_root_task(self._send_one(session, method), name="tai-list-changed")
+            self._sends.add(send)
+            send.add_done_callback(self._sends.discard, context=contextvars.Context())
+
+    async def cancel_sends(self) -> None:
+        """Cancel every send still running and await its end."""
+        sends = list(self._sends)
+        for send in sends:
+            send.cancel()
+        await asyncio.gather(*sends, return_exceptions=True)
 
     async def _send_one(self, session: Any, method: str) -> None:
         try:

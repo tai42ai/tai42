@@ -46,9 +46,8 @@ async def test_a_create_is_owned_by_the_deployment(
     doors_stack: TaiStack, uniq: Callable[[str], str], kind: OwnedKindDoors
 ) -> None:
     api = doors_stack.api()
-    name = slug(uniq, "deployment-owned")
 
-    await kind.create(api, name, None, {}, 200)
+    name = await kind.make(api, slug(uniq, "deployment-owned"))
 
     listed = await kind.listed(api)
     assert name in listed, listed

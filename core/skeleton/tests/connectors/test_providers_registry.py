@@ -6,14 +6,21 @@ import re
 from collections.abc import Iterator
 
 import pytest
+from tai42_contract.connectors import ConnectorOutOfReachError
 from tai42_kit.db import discover_migrations
 
 from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.providers.registry import (
     SEED_CATEGORY_IDS,
+    ConnectorEntry,
+    MarketplaceSource,
+    connectors_in_reach,
+    connectors_usable,
     get_connector,
+    get_connector_staged,
     list_connectors,
     register_connector,
+    usable_connector,
 )
 from tai42_skeleton.db import skeleton_migrations_dir
 
@@ -35,10 +42,46 @@ def _isolate_registry() -> Iterator[None]:
 
 
 def test_register_and_get():
-    entry = installed(make_oauth_descriptor(), item="acme_item")
-    register_connector(entry)
-    assert get_connector("acme") is entry
-    assert entry in list_connectors()
+    descriptor = make_oauth_descriptor()
+    shipped = installed(descriptor, item="acme_item")
+    register_connector(shipped)
+    entry = get_connector("acme")
+    assert entry == ConnectorEntry(
+        descriptor=shipped.connector,
+        name="acme",
+        source=MarketplaceSource(kind="marketplace", item="acme_item", plugin="acme_item"),
+        display_name=shipped.display_name,
+        description=shipped.description,
+        icon_url=shipped.icon_url,
+    )
+    assert entry.cardinality == shipped.cardinality
+    assert get_connector_staged("acme") is entry
+    assert list_connectors() == [entry]
+
+
+@pytest.mark.parametrize("principal", ["alice", None])
+async def test_an_installed_connector_is_in_everyone_s_reach(principal: str | None):
+    register_connector(installed(make_oauth_descriptor()))
+    held = {"acme": get_connector("acme")}
+    assert await connectors_in_reach(principal) == held
+    assert await connectors_usable(principal) == held
+    assert await usable_connector("acme", principal) is held["acme"]
+
+
+async def test_the_reach_reads_answer_over_the_committed_connectors():
+    register_connector(installed(make_oauth_descriptor()))
+    registry.begin_staging()
+    try:
+        register_connector(installed(make_oauth_descriptor(connector_id="inside")))
+        assert set(await connectors_in_reach("alice")) == {"acme"}
+        assert set(await connectors_usable("alice")) == {"acme"}
+    finally:
+        registry.abort_staging()
+
+
+async def test_a_connector_out_of_reach_is_not_there():
+    with pytest.raises(ConnectorOutOfReachError, match="connector nope is not yours or does not exist"):
+        await usable_connector("nope", "alice")
 
 
 def test_register_duplicate_raises():
@@ -67,8 +110,8 @@ def test_reset_registry_clears():
 
 
 def test_registrations_fresh_runs_the_block_on_no_connector_and_gives_entry_back():
-    entry = installed(make_oauth_descriptor())
-    register_connector(entry)
+    register_connector(installed(make_oauth_descriptor()))
+    entry = get_connector("acme")
 
     with registry.registrations_fresh():
         assert list_connectors() == []

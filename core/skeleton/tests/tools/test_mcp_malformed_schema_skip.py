@@ -15,6 +15,7 @@ from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.tools.adapters.mcp_tool_to_func import mcp_tool_to_func
 
 
 class _GoodTool:
@@ -59,12 +60,12 @@ def test_malformed_tool_skipped_good_tools_still_bind(caplog, monkeypatch):
             ]
             with caplog.at_level(logging.ERROR):
                 # Raises NOTHING despite the malformed middle tool.
-                app._tool_binding.mcp_tools(_cfg(), tools, frozenset())
+                app._tool_binding.mcp_tools(_cfg(), tools)
 
             bound = {t.name for t in await app._fast_mcp.local_provider.list_tools()}
-            assert "svc_alpha" in bound
-            assert "svc_beta" in bound
-            assert "svc_broken" not in bound
+            assert "svc__alpha" in bound
+            assert "svc__beta" in bound
+            assert "svc__broken" not in bound
 
             # The skip is loud: an ERROR log naming the server title + tool name.
             skip_logs = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
@@ -88,7 +89,7 @@ def test_bind_tool_func_failure_still_raises(monkeypatch):
 
             monkeypatch.setattr(app._tool_binding, "bind_tool_func", _boom)
             with pytest.raises(RuntimeError, match="registration bug"):
-                app._tool_binding.mcp_tools(_cfg(), [cast(mcp.types.Tool, _GoodTool("alpha"))], frozenset())
+                app._tool_binding.mcp_tools(_cfg(), [cast(mcp.types.Tool, _GoodTool("alpha"))])
 
     asyncio.run(run())
 
@@ -113,9 +114,17 @@ def test_malformed_schema_max_depth_env_surfaces_as_config_error(monkeypatch):
                 # before the loop). Reverting the resolve back inside the per-tool
                 # guard would catch this and skip the tool instead — no raise.
                 with pytest.raises(ValidationError):
-                    app._tool_binding.mcp_tools(_cfg(), [cast(mcp.types.Tool, _GoodTool("alpha"))], frozenset())
+                    app._tool_binding.mcp_tools(_cfg(), [cast(mcp.types.Tool, _GoodTool("alpha"))])
             finally:
                 monkeypatch.delenv("TAI_MCP_SCHEMA_MAX_DEPTH", raising=False)
                 reset_all_settings()
 
     asyncio.run(run())
+
+
+def test_a_tool_adapted_with_no_depth_given_is_held_to_its_entrys_own():
+    inner = {"type": "object", "properties": {"inner": {"type": "object", "properties": {"x": {"type": "string"}}}}}
+    deep = mcp.types.Tool(name="deep", inputSchema={"type": "object", "properties": {"outer": inner}})
+    assert mcp_tool_to_func(_cfg(), deep, "svc__deep", "m")
+    with pytest.raises(ValueError, match="depth"):
+        mcp_tool_to_func(_cfg().model_copy(update={"schema_max_depth": 2}), deep, "svc__deep", "m")

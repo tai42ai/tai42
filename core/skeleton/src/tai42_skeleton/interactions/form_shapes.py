@@ -28,9 +28,10 @@ from typing import Any, NamedTuple, cast
 
 import jsonschema
 from tai42_contract.interactions import AnswerFormat, FormShapeError, FormShapeKind, QuestionFormat
-from tai42_kit.interactions import options_with_times_written, shown_values, with_times_written
+from tai42_kit.interactions import options_with_times_written, with_times_written
 from tai42_kit.interactions.form_fields import own_fields
-from tai42_kit.interactions.form_vocabulary import FORMAT_PATTERNS, hidden_fields
+from tai42_kit.interactions.form_shown import shown_form
+from tai42_kit.interactions.form_vocabulary import FORMAT_PATTERNS
 
 from tai42_skeleton.interactions.form_answer_rules import (
     date_refusals,
@@ -40,7 +41,7 @@ from tai42_skeleton.interactions.form_answer_rules import (
     required_names,
     send_options,
 )
-from tai42_skeleton.interactions.form_left_empty import asked_faults, fault_place, filled, told_fault
+from tai42_skeleton.interactions.form_left_empty import Told, asked_faults, filled, told_fault
 from tai42_skeleton.interactions.form_schema import check_form_schema_rules, form_schema_validator
 from tai42_skeleton.interactions.form_shape_words import shape_sentence
 from tai42_skeleton.interactions.moving_dates import with_dates_written
@@ -226,8 +227,9 @@ def _first_fault_per_field(
         if field is None or field not in declared:
             unowned.append(fault)
         elif field in in_scope and (field not in first or _in_earlier_row(tuple(path), first[field].place)):
-            told = fault if is_choice_list_fault(fault) else told_fault(fault, schema, prefill=prefill)
-            first[field] = _Placed(_keyword_error(field, told), fault_place(told))
+            in_list = is_choice_list_fault(fault)
+            told = Told(fault, tuple(path)) if in_list else told_fault(fault, schema, prefill=prefill)
+            first[field] = _Placed(_keyword_error(field, told.fault), told.place)
     return first, unowned
 
 
@@ -309,9 +311,8 @@ def scan_form_shapes(
     payload, schema = _form_schema(question)
     properties = own_fields(schema)
     written = with_times_written(schema, values, question.time_zone)
-    shown = shown_values(schema, written)
-    absent = {name: prop for name, prop in properties.items() if name not in written}
-    hidden = hidden_fields(absent, written) | (written.keys() - shown.keys())
+    shown, not_shown = shown_form(schema, written)
+    hidden = (not_shown - written.keys()) | (written.keys() - shown.keys())
     given, left, faults = _judge(payload, schema, {k: v for k, v in written.items() if k not in hidden}, written)
     # What a group hides is not judged, and leaves the answer once the rest of it was.
     visible = {name: shown[name] for name in given}

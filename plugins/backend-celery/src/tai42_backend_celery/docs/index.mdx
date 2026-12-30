@@ -335,7 +335,8 @@ recycle), and a change of what it was started with is a restart by its superviso
 ## Quirks
 
 - A job does not wait for another job: it chains the next one with
-  `callback_kwargs`, which runs only when the job succeeds. `sync_task` and `backend_task_result` (given a `timeout`)
+  `callback_kwargs`, which runs only when the job succeeds; for a job that pauses to ask, once the paused
+  run ends well, over that end. `sync_task` and `backend_task_result` (given a `timeout`)
   are for callers outside a job and raise `RuntimeError` inside one.
 - `CELERY_MANIFEST_KEY` and `CELERY_TOOL_NAME_ARG` pin wiring built at boot — a
   forked child reads the env key it was given and a queued job carries the kwarg
@@ -370,7 +371,16 @@ recycle), and a change of what it was started with is a restart by its superviso
   the revoke, whether or not the task has ended; the reply names what was done —
   `revoked`, `revoked and stopped`, `cannot be canceled (status: …)`, `cannot be
   stopped (status: …)`, `revoke requested but not confirmed (status: …)` or `stop
-  requested but not confirmed (status: …)`.
+  requested but not confirmed (status: …)`. A task canceled before it started
+  does not run on a later worker either, for as long as the result backend keeps
+  its state (Celery's `result_expires`, one day).
+- The entries of `backend_active_tasks` and `backend_reserved_tasks`, and the text of a job's
+  keyword arguments that its worker's log records and its task events carry, show each
+  argument the tool's schema marks a secret as `[secret]` and the others as given. Where the
+  server does not hold the job's tool as the text or the entry is made, every argument shows as
+  `[secret]`. The text a schedule's fires carry is written with the schedule and again with a
+  change of its ownership, so one restored before its tool is loaded shows no argument until
+  then; a new cadence keeps the text, and a run now makes its own.
 - A dispatched tool runs once: the backend never retries a tool body. A tool that
   wants retries declares a `ToolRetryPolicy`. `CELERY_TASK_TIMEOUT` is bound into
   Celery's `task_time_limit` when the worker starts, so a change converges through

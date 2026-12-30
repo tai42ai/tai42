@@ -31,7 +31,7 @@ from tai42_contract.jq_library import FunctionText
 
 from tai42_kit.compute import compute_pool
 from tai42_kit.compute.settings import compute_settings
-from tai42_kit.utils.data.jq_errors import JqBudgetExceededError, JqLibraryError, JqNoOutputError, LibraryNeeded
+from tai42_kit.utils.data.jq_errors import JqBudgetExceededError, JqLibraryFileError, JqNoOutputError, LibraryNeeded
 from tai42_kit.utils.data.jq_library import (
     JqLibrary,
     current_library,
@@ -43,6 +43,7 @@ from tai42_kit.utils.data.jq_library import (
 from tai42_kit.utils.data.jq_settings import JqSettings, jq_settings
 from tai42_kit.utils.data.jq_worker import (
     JqProgram,
+    callers_job,
     compile_and_evaluate_job,
     compile_job,
     def_groups_job,
@@ -51,6 +52,7 @@ from tai42_kit.utils.data.jq_worker import (
     library_job,
     refused_defs_job,
     undefined_calls_job,
+    view_job,
 )
 from tai42_kit.utils.json_bytes import json_bytes
 
@@ -61,6 +63,7 @@ __all__ = [
     "current_user",
     "current_user_of_record",
     "jq_settings",
+    "library_callers",
     "library_refusals",
     "run_jq_bounded",
     "run_jq_first",
@@ -140,15 +143,18 @@ def _bound_names(variables: Iterable[str]) -> tuple[str, ...]:
     return tuple(sorted({*names, CURRENT_USER_VARIABLE}))
 
 
-def _budget_exceeded(stage: str, timeout: float, expression: str) -> JqBudgetExceededError:
-    """The error of a jq ``stage`` killed past its ``timeout``, naming the budget and the program."""
-    return JqBudgetExceededError(
-        f"jq {stage} exceeded {timeout}s (JQ_TIMEOUT_SECONDS); its worker was killed: {expression!r}"
-    )
+def _budget_exceeded(stage: str, timeout: float) -> JqBudgetExceededError:
+    """The error of a jq ``stage`` killed past its ``timeout``, naming the budget."""
+    return JqBudgetExceededError(f"jq {stage} exceeded {timeout}s (JQ_TIMEOUT_SECONDS); its worker was killed")
 
 
 async def _run_over[T](library: JqLibrary, job: Callable[..., T], *args: Any, timeout: float) -> T:
-    """What ``job(library, *args)`` gives in a compute worker; one that holds another library is handed it."""
+    """What ``job(library, *args)`` gives in a compute worker; one that holds another library is handed it.
+
+    A view is made in the worker of the library it is a view of, so the views of one library are handed over once.
+    """
+    if library.whole is not None:
+        return await _run_over(library.whole, view_job, library.principal, job, *args, timeout=timeout)
     pool = compute_pool()
     try:
         return await pool.run(library_job, library.digest, job, *args, timeout=timeout)
@@ -189,37 +195,42 @@ async def undefined_calls(texts: Sequence[str], functions: Iterable[FunctionText
 _JOB_DEFS: Final = 1000
 
 
-async def library_refusals(library: JqLibrary, files: Set[str]) -> list[JqLibraryError]:
+async def library_refusals(library: JqLibrary, files: Set[str]) -> list[JqLibraryFileError]:
     """Why each of the ``files`` of ``library`` that does not compile is refused, one error a file.
 
     A file that is not a run of top-level defs comes first, then each other in library order of its first def that does
-    not compile, which the error names. A def compiles with every def it calls and reads only its arguments. The defs
-    are compiled many in one job, whatever their files; a job past ``JQ_TIMEOUT_SECONDS`` refuses the file of its first.
+    not compile, which the error names; a call that def writes to one not defined for it is named alone, with jq's
+    text. A def compiles with every def it calls and reads only its arguments. The defs are compiled many in one job,
+    whatever their files; a job past ``JQ_TIMEOUT_SECONDS`` refuses the file of its first.
     """
     # As many jobs at once as there are workers: a worker asks for the library with its first job alone.
     places = asyncio.Semaphore(compute_settings().workers)
 
     async def refused(group: Sequence[tuple[str, str, int]]) -> list[tuple[str, str]]:
-        """Each file refused for a def of ``group``, with the refusal."""
+        """Each file refused for a def of ``group``, with the reason."""
         try:
             async with places:
                 found = await run_with_library(refused_defs_job, group)
         except JqBudgetExceededError as exc:
-            return [(group[0][0], f"jq library file {group[0][0]!r} does not compile: {exc}")]
-        return [
-            (file, f"jq library file {file!r}, def {name}/{arity} {message}") for (file, name, arity), message in found
-        ]
+            return [(group[0][0], f" does not compile: {exc}")]
+        return [(file, message) for (file, _name, _arity), message in found]
 
     with pinned(library):
         groups = await run_with_library(def_groups_job, files, _JOB_DEFS)
         outcomes = await asyncio.gather(*map(refused, groups), return_exceptions=True)
-    refusals = {file: library.unread[file] for file in sorted(files & library.unread.keys())}
+    reasons = {file: library.unread[file] for file in sorted(files & library.unread.keys())}
     for outcome in outcomes:
         if isinstance(outcome, BaseException):
             raise outcome
-        for file, message in outcome:
-            refusals.setdefault(file, message)
-    return [JqLibraryError(message) for message in refusals.values()]
+        for file, reason in outcome:
+            reasons.setdefault(file, reason)
+    return [JqLibraryFileError(file, reason) for file, reason in reasons.items()]
+
+
+async def library_callers(library: JqLibrary, files: Set[str]) -> dict[str, list[tuple[str, str]]]:
+    """Who calls the defs of each of the ``files`` of ``library``, as its ``callers`` gives them, read in a worker."""
+    with pinned(library):
+        return await run_with_library(callers_job, files)
 
 
 async def compile_check(
@@ -252,7 +263,7 @@ async def compile_check(
         files = await _run_over(library, compile_job, key, program, timeout=timeout)
     except TimeoutError as exc:
         # The pool's timeout of a jq job is the author's program running past its budget.
-        raise _budget_exceeded("compile", timeout, expression) from exc
+        raise _budget_exceeded("compile", timeout) from exc
     note_library_reads(files)
 
 
@@ -281,7 +292,7 @@ async def _evaluate(
         if outcome is None:
             outcome = await _run_over(library, compile_and_evaluate_job, key, program, input_text, timeout=timeout)
     except TimeoutError as exc:
-        raise _budget_exceeded("evaluation", timeout, expression) from exc
+        raise _budget_exceeded("evaluation", timeout) from exc
     values, files = outcome
     note_library_reads(files)
     return values
@@ -324,7 +335,7 @@ async def run_jq_first(
     if values:
         return values[0]
     if default is _NO_DEFAULT:
-        raise JqNoOutputError(f"jq expression produced no output (empty pipeline): {expression!r}")
+        raise JqNoOutputError("jq expression produced no output (empty pipeline)")
     return default
 
 

@@ -19,7 +19,6 @@ from tai42_skeleton.app.sub_mcp_app import SSE_MESSAGES_SEGMENT, SSE_STREAM_SEGM
 # The record names the transport surfaces are recorded under (``serving_core.py``, ``http.py``).
 STREAMABLE_HTTP_RECORD = "mcp_streamable_http"
 SSE_STREAM_RECORD = "mcp_sse_stream"
-SSE_MESSAGES_PREFIX_RECORD = "mcp_sse_messages_prefix"
 SSE_MESSAGES_RECORD = "mcp_sse_messages"
 SUB_MCP_MOUNT_RECORD = "sub_mcp_mount"
 
@@ -65,8 +64,6 @@ def _build_table(routes: list[RouteMetadata]) -> _EndpointTable:
             streamable.add(canonicalize_path(meta.path))
         elif meta.name == SSE_STREAM_RECORD:
             sse_streams.add(canonicalize_path(meta.path))
-        elif meta.name == SSE_MESSAGES_PREFIX_RECORD:
-            message_prefixes.add(canonicalize_path(meta.path))
         elif meta.name == SSE_MESSAGES_RECORD:
             message_prefixes.add(_mount_prefix(meta.path))
         elif meta.name == SUB_MCP_MOUNT_RECORD:

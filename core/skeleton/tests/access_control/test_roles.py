@@ -93,6 +93,7 @@ async def _allows(jq: str, path: str, method: str, self_service: bool | None) ->
         ("/api/auth/roles", "GET", False),
     ],
 )
+@pytest.mark.usefixtures("empty_jq_library")
 async def test_editor_ceiling_matrix(path: str, method: str, undeclared: bool) -> None:
     assert await _allows(EDITOR_JQ, path, method, True) is True
     for declaration in _NOT_DECLARED:
@@ -111,6 +112,7 @@ async def test_editor_ceiling_matrix(path: str, method: str, undeclared: bool) -
         ("/api/auth/roles", "GET", False),  # admin area gated even for reads
     ],
 )
+@pytest.mark.usefixtures("empty_jq_library")
 async def test_viewer_ceiling_matrix(path: str, method: str, undeclared: bool) -> None:
     assert await _allows(VIEWER_JQ, path, method, True) is True
     for declaration in _NOT_DECLARED:
@@ -118,6 +120,7 @@ async def test_viewer_ceiling_matrix(path: str, method: str, undeclared: bool) -
 
 
 @pytest.mark.parametrize("jq", [EDITOR_JQ, VIEWER_JQ])
+@pytest.mark.usefixtures("empty_jq_library")
 async def test_only_a_true_declaration_opens_the_control_plane(jq: str) -> None:
     for value in ("true", 1, {}, []):
         request = {"path": "/api/auth/x", "method": "GET", "self_service": value}
@@ -152,7 +155,7 @@ def test_the_grantable_tags_follow_the_committed_generation(route_registry_resto
 # admin (allow_all) governing policy skips the pass and reaches them: the admin-only
 # mutation set (all four marketplace mutators, upgrade-all fenced no weaker than the
 # per-plugin install it batches/backup/run-tool/tool+config+fleet reload/
-# manifest-replace/failed-MCP re-probe/per-server deregister/env write).
+# manifest-replace/MCP section writes/MCP server reload, re-probe and deregister/env write).
 _PRIVILEGED_MUTATIONS = [
     ("/api/marketplace/install", "POST"),
     ("/api/marketplace/uninstall", "POST"),
@@ -168,6 +171,12 @@ _PRIVILEGED_MUTATIONS = [
     ("/api/manifest/replace", "POST"),
     ("/api/mcp-status/reload-failed", "POST"),
     ("/api/mcp-status/gh/deregister", "POST"),
+    ("/api/mcp-status/gh/reload", "POST"),
+    ("/api/mcp-config", "POST"),
+    ("/api/mcp-config/entries", "POST"),
+    ("/api/mcp-config/entries/acme", "DELETE"),
+    ("/api/mcp-config/entries/acme/tool-filter", "PUT"),
+    ("/api/mcp-config/entries/acme/settings", "PUT"),
     ("/api/config/env", "POST"),  # write_env — rewrites arbitrary env + fleet reload
 ]
 
@@ -300,12 +309,9 @@ async def test_config_env_read_and_write_both_admin_only(mem: MemoryVersionedSto
 # grantable tag) reaches them.
 _GRANTABLE_WRITE_DOORS = [
     ("/api/tool-runs", "POST"),
-    ("/api/mcp-config", "POST"),
     ("/api/sub-mcp", "POST"),
     ("/api/sub-mcp/weather", "DELETE"),
     ("/api/schedules", "POST"),
-    ("/api/mcp-status/gh/reload", "POST"),
-    ("/api/mcp-config/entries/acme/tool-filter", "PUT"),
     ("/api/tools/shout/extensions", "POST"),
     ("/api/tool-meta/tools/shout", "PATCH"),
     ("/api/hooks", "POST"),
@@ -556,7 +562,7 @@ async def test_services_remove_policy_revokes_owned_keys(mem, pg: FakeAccessCont
     await access_control_store().create_policy("bob", [])
     await api_key_lifecycle.add_user_api_key("bob-key", "machine", ["*"], owner_user_id="bob")
     services = SkeletonAccountsAdminServices()
-    await services.remove_policy("bob")
+    await services.remove_policy("bob", None)
     assert "bob-key" not in provider.identities  # owned key revoked
     assert pg.policy("bob") is None
     assert pg.principal("bob") is None
@@ -568,11 +574,11 @@ async def test_services_remove_policy_of_a_principal_owning_no_key_bumps_the_pol
     pg.add_principal("bob")
     await access_control_store().create_policy("bob", [])
     before = redis.policy_version()
-    await SkeletonAccountsAdminServices().remove_policy("bob")
+    await SkeletonAccountsAdminServices().remove_policy("bob", None)
     assert redis.policy_version() == before + 1
 
 
-async def test_services_remove_policy_whose_owned_keys_revocation_fails_raises_it_and_does_not_bump(
+async def test_services_remove_policy_whose_owned_keys_revocation_fails_bumps_and_raises_it(
     mem, pg: FakeAccessControlPg, provider, redis, monkeypatch
 ):
     import tai42_skeleton.access_control.principal_lifecycle as principal_lifecycle
@@ -586,12 +592,12 @@ async def test_services_remove_policy_whose_owned_keys_revocation_fails_raises_i
     monkeypatch.setattr(principal_lifecycle, "revoke_owned_keys", identity_provider_down)
     before = redis.policy_version()
     with pytest.raises(OwnedKeysNotRevokedError) as raised:
-        await SkeletonAccountsAdminServices().remove_policy("bob")
+        await SkeletonAccountsAdminServices().remove_policy("bob", None)
 
     assert raised.value.status == 503
     assert str(raised.value) == "principal bob was removed; its owned keys are not all revoked: identity provider down"
     assert isinstance(raised.value.__cause__, RuntimeError)
-    assert redis.policy_version() == before
+    assert redis.policy_version() == before + 1
     assert pg.principal("bob") is None
 
 
@@ -609,10 +615,17 @@ async def test_revoke_owned_keys_revokes_every_key_the_principal_owns_and_no_oth
     assert "carol-key" in provider.identities
 
 
+async def test_services_role_exists_answers_for_the_roles_a_create_takes(mem, pg: FakeAccessControlPg, redis):
+    await seed_default_roles()
+    services = SkeletonAccountsAdminServices()
+    assert await services.role_exists("viewer") is True
+    assert await services.role_exists("no-such-role") is False
+
+
 async def test_services_remove_policy_unknown_user_raises(mem, pg: FakeAccessControlPg, provider, redis):
     services = SkeletonAccountsAdminServices()
     with pytest.raises(KeyError, match="unknown principal"):
-        await services.remove_policy("ghost")
+        await services.remove_policy("ghost", None)
 
 
 async def test_services_remove_policy_validator_only_deployment(mem, pg: FakeAccessControlPg, redis, monkeypatch):
@@ -626,7 +639,7 @@ async def test_services_remove_policy_validator_only_deployment(mem, pg: FakeAcc
         pg.add_principal("bob")
         await access_control_store().create_policy("bob", [])
         services = SkeletonAccountsAdminServices()
-        await services.remove_policy("bob")
+        await services.remove_policy("bob", None)
         assert pg.policy("bob") is None
         assert pg.principal("bob") is None
     finally:
@@ -1263,7 +1276,9 @@ async def test_a_create_whose_hold_s_release_raises_after_its_commit_is_logged_a
     assert principal["user_id"] == "bob"
     assert FailingHolds.EXIT_ERROR in caplog.text
     assert pg.principal("bob") is not None
-    assert pg.policy_body("bob") == {"scopes": ["*"], "policy_data": {"role": "gated"}, "condition": {"id": "jq/acl"}}
+    body = pg.policy_body("bob")
+    assert (body["scopes"], body["condition"]) == (["*"], {"id": "jq/acl"})
+    assert body["policy_data"]["role"] == "gated"
     assert redis.policy_version() == before + 1
 
 

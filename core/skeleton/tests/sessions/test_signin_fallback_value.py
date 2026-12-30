@@ -24,8 +24,8 @@ _CONNECTOR = ConnectorDescriptor.model_validate(
                 "credential": {
                     "kind": "form",
                     "fields": [
-                        {"key": "token", "label": "Token", "target": "header", "secret": True},
-                        {"key": "region", "label": "Region", "target": "header", "required": False},
+                        {"key": "token", "label": "Token", "target": "env", "secret": True},
+                        {"key": "region", "label": "Region", "target": "env", "required": False},
                     ],
                 },
             },
@@ -34,7 +34,7 @@ _CONNECTOR = ConnectorDescriptor.model_validate(
                 "label": "Pair",
                 "credential": {
                     "kind": "form",
-                    "fields": [{"key": "pair_key", "label": "Pair key", "target": "header"}],
+                    "fields": [{"key": "pair_key", "label": "Pair key", "target": "env"}],
                 },
             },
             {"id": "bare", "label": "Bare", "credential": {"kind": "form"}},
@@ -81,6 +81,20 @@ def test_a_value_that_is_no_credential_of_the_connector_is_refused_with_its_text
     with pytest.raises(ValueError, match=_SETTING) as refused:
         signin_fallback_value(_SETTING, _CONNECTOR, raw)
     assert str(refused.value) == refusal
+
+
+def test_a_way_that_names_a_setting_holds_a_credential_only_while_the_deployment_sets_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ways = [way.model_copy(update={"setting": "NEUTRAL_KEYS"}) if way.id == "key" else way for way in _CONNECTOR.ways]
+    connector = _CONNECTOR.model_copy(update={"ways": ways})
+    raw = '{"way": "key", "fields": {"token": "t-1"}}'
+    monkeypatch.delenv("NEUTRAL_KEYS", raising=False)
+    with pytest.raises(ValueError, match=_SETTING) as refused:
+        signin_fallback_value(_SETTING, connector, raw)
+    assert str(refused.value) == f"{_SETTING}: no way key; the ways are pair, bare, signin"
+    monkeypatch.setenv("NEUTRAL_KEYS", "on")
+    assert signin_fallback_value(_SETTING, connector, raw).way == "key"
 
 
 @pytest.mark.parametrize(

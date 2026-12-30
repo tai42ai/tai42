@@ -7,10 +7,10 @@ from typing import Any
 import pytest
 from tai42_contract.interactions import AnswerFormat, AnswerMismatchError, FormShapeKind, QuestionFormat
 from tai42_kit.interactions.form_fields import FormFields
-from tai42_kit.interactions.form_vocabulary import hidden_fields
+from tai42_kit.interactions.form_vocabulary import hidden_in_group
 
 from tai42_skeleton.interactions import form_left_empty
-from tai42_skeleton.interactions.answer_check import check_answer
+from tai42_skeleton.interactions.answer_check import FormFieldRefusedError, check_answer
 from tai42_skeleton.interactions.form_left_empty import asked_faults
 from tai42_skeleton.interactions.form_schema import form_schema_validator
 from tai42_skeleton.interactions.form_shapes import form_shape_errors, prefilled_shape_errors
@@ -228,11 +228,11 @@ def test_only_the_hidden_field_of_a_group_is_not_asked_for() -> None:
 def test_the_condition_of_a_group_is_read_a_fixed_number_of_times_per_row(monkeypatch: pytest.MonkeyPatch) -> None:
     reads: list[int] = []
 
-    def counted(properties: Any, values: Any) -> set[str]:
+    def counted(nodes: Any, values: Any) -> set[str]:
         reads.append(1)
-        return hidden_fields(properties, values)
+        return hidden_in_group(nodes, values)
 
-    monkeypatch.setattr(form_left_empty, "hidden_fields", counted)
+    monkeypatch.setattr(form_left_empty, "hidden_in_group", counted)
     question = _question(_object({"rows": {"type": "array", "items": _hiding(_TEXT)}}))
 
     def reads_of(count: int) -> int:
@@ -458,18 +458,21 @@ def test_a_wrong_value_beside_a_hidden_field_is_refused() -> None:
 @pytest.mark.parametrize(
     "rule", [{"if": {"required": ["k"]}, "then": {"required": ["y"]}}, {"allOf": [{"required": ["y"]}]}]
 )
-def test_a_condition_reads_a_hidden_field_as_it_was_sent(rule: dict[str, Any], nested: bool) -> None:
+def test_a_field_hidden_with_its_controller_is_not_asked_for(rule: dict[str, Any], nested: bool) -> None:
     def shown_when(field: str) -> dict[str, Any]:
         return {**_TEXT, "visibleWhen": {"field": field, "equals": "o"}}
 
     form = _object({"k": _TEXT, "x": shown_when("k"), "y": shown_when("x")}, **rule)
     question = _question(_object({"home": form}) if nested else form)
-    for sent in ({"k": "x", "x": "o"}, {"k": "x", "x": "o", "y": ""}):
+
+    def answer(**values: str) -> dict[str, Any]:
+        return {"home": values} if nested else values
+
+    for empty in ({}, {"y": ""}):
         with pytest.raises(AnswerMismatchError):
-            check_answer(question, {"home": sent} if nested else sent)
-    hidden = {"k": "o", "x": "n"}
-    answer = {"home": hidden} if nested else hidden
-    assert check_answer(question, answer) == answer
+            check_answer(question, answer(k="o", x="o", **empty))
+        assert check_answer(question, answer(k="x", x="o", **empty)) == answer(k="x")
+    assert check_answer(question, answer(k="o", x="n")) == answer(k="o", x="n")
 
 
 def _shown_when(field: str, value: str, prop: dict[str, Any] = _TEXT) -> dict[str, Any]:
@@ -525,6 +528,60 @@ def test_what_is_left_in_a_part_its_group_hides_is_not_judged(place: int, part: 
     assert refused.value.field == "home"
 
 
+_CHAIN_PARTS = [_object({"m": _TEXT, "k": _shown_when("m", "a")}), _object({"d": _shown_when("k", "x")})]
+
+
+@pytest.mark.parametrize("place", range(6))
+@pytest.mark.parametrize(
+    "parts",
+    [
+        [_CHAIN_PARTS[0], {**_CHAIN_PARTS[1], "required": ["d"]}],
+        [{**_CHAIN_PARTS[1], "required": ["d"]}, _CHAIN_PARTS[0]],
+        [*_CHAIN_PARTS, {"required": ["d"]}],
+    ],
+)
+def test_a_joined_group_asks_for_no_field_whose_controller_another_part_hides(
+    place: int, parts: list[dict[str, Any]]
+) -> None:
+    joined = {"type": "object", "allOf": parts}
+    question = _question([*_groups(joined), joined][place])
+
+    def answer(**values: str) -> dict[str, Any]:
+        return values if place == 5 else {"home": [values] if place == 4 else values}
+
+    for left in ({}, {"d": ""}):
+        assert check_answer(question, answer(m="b", k="x", **left)) == answer(m="b")
+        with pytest.raises(AnswerMismatchError):
+            check_answer(question, answer(m="a", k="x", **left))
+    assert check_answer(question, answer(m="b", k="x", d="y")) == answer(m="b")
+    assert check_answer(question, answer(m="a", k="x", d="y")) == answer(m="a", k="x", d="y")
+
+
+def test_a_refusal_stands_at_the_first_field_the_joined_group_shows_and_lacks() -> None:
+    parts = [_CHAIN_PARTS[0], _object({"d": _shown_when("k", "x"), "e": _TEXT}, required=["d", "e"])]
+    joined = {"type": "object", "allOf": parts}
+    for group in (joined, {"anyOf": [joined, {"type": "null"}]}):
+        with pytest.raises(FormFieldRefusedError) as refused:
+            check_answer(_question(_object({"home": group})), {"home": {"m": "b", "k": "x"}})
+        assert refused.value.place == ("home", "e")
+
+
+def test_a_joined_group_with_only_hidden_fields_in_it_is_left_empty() -> None:
+    whole = _object({name: prop for part in _CHAIN_PARTS for name, prop in part["properties"].items()})
+    for group in (whole, {"type": "object", "allOf": _CHAIN_PARTS}):
+        question = _question(_object({"home": group}, required=["home"]))
+        with pytest.raises(AnswerMismatchError, match=r"^This field is required$"):
+            check_answer(question, {"home": {"k": "x", "d": "y"}})
+
+
+def test_what_a_joined_group_hides_is_not_judged() -> None:
+    parts = [_CHAIN_PARTS[0], _object({"d": _shown_when("k", "x", _object({"n": {"type": "integer"}}))})]
+    question = _question(_object({"home": {"anyOf": [{"type": "object", "allOf": parts}, {"type": "null"}]}}))
+    assert check_answer(question, {"home": {"m": "b", "k": "x", "d": {"n": "w"}}}) == {"home": {"m": "b"}}
+    with pytest.raises(AnswerMismatchError):
+        check_answer(question, {"home": {"m": "a", "k": "x", "d": {"n": "w"}}})
+
+
 def test_a_shape_that_refuses_nothing_goes_before_one_with_a_wrong_value_under_a_hidden_field() -> None:
     question = _question(_groups(_WITH_PART)[3])
     with pytest.raises(AnswerMismatchError):
@@ -567,9 +624,10 @@ def test_a_prefilled_value_of_a_hidden_field_is_judged() -> None:
 def test_a_shown_field_of_the_form_left_empty_is_refused_where_a_rule_demands_it() -> None:
     fields = {"k": _TEXT, "x": _shown_when("k", "o"), "y": _shown_when("x", "o")}
     question = _question(_object(fields, allOf=[{"required": ["y"]}]))
-    errors = form_shape_errors(question, {"k": "p", "x": "o", "y": ""})
+    errors = form_shape_errors(question, {"k": "o", "x": "o", "y": ""})
     assert [(error.field, error.kind) for error in errors] == [("y", FormShapeKind.REQUIRED)]
-    assert check_answer(question, {"k": "p", "x": "o", "y": "1"}) == {"k": "p", "y": "1"}
+    assert check_answer(question, {"k": "o", "x": "o", "y": "1"}) == {"k": "o", "x": "o", "y": "1"}
+    assert form_shape_errors(question, {"k": "p", "x": "o", "y": ""}) == []
 
 
 def test_an_answer_two_shapes_take_is_refused() -> None:

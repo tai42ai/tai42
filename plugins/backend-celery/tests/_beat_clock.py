@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import fakeredis
@@ -34,7 +35,7 @@ class Beat:
     """The beat's scheduler on a clock of its own, and every job sent, by it or by the store.
 
     ``sent`` holds each job's ``n`` argument and the seconds since the start it was sent at, and
-    ``queues`` the queue each was sent to.
+    ``queues`` the queue each was sent to. ``shown`` holds the text of its keyword arguments each was sent with.
     ``clock_step`` is what each reading of the clock takes.
     """
 
@@ -43,6 +44,7 @@ class Beat:
         self.sent: list[tuple[str, float]] = []
         self.jobs: list[tuple[list[Any], dict[str, Any]]] = []
         self.queues: list[str | None] = []
+        self.shown: list[str | None] = []
         self.clock_step = timedelta(0)
         self._on_load: dict[str, tuple[int, Callable[[], Awaitable[Any]]]] = {}
         self._on_send: dict[str, Callable[[], Awaitable[Any]]] = {}
@@ -64,11 +66,20 @@ class Beat:
         """The POSIX timestamp ``seconds`` after the start."""
         return START.timestamp() + seconds
 
-    def record(self, args: list[Any], kwargs: dict[str, Any], queue: str | None = None, **_: Any) -> None:
+    def record(
+        self,
+        args: list[Any],
+        kwargs: dict[str, Any],
+        queue: str | None = None,
+        kwargsrepr: str | None = None,
+        **_: Any,
+    ) -> SimpleNamespace:
         self.jobs.append((list(args), dict(kwargs)))
         self.queues.append(queue)
+        self.shown.append(kwargsrepr)
         self.sent.append((kwargs["n"], round(self.elapsed, 2)))
         self._land(self._on_send.pop(kwargs["n"], None))
+        return SimpleNamespace(id=f"task-{len(self.jobs)}")
 
     def place_after_load(self, name: str, load: int, act: Callable[[], Awaitable[Any]]) -> None:
         """Land ``act`` right after the beat's ``load``-th load of ``name`` from now on."""

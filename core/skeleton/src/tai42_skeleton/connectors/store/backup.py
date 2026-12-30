@@ -5,8 +5,8 @@ OAuth replay. Three independent section pairs cover connector state:
 
   * categories — the public, secret-free ``connector_category`` grouping rows, read
     and written at the SQL layer.
-  * connections — the per-connection token records, each carrying its AES-GCM
-    ciphertext verbatim (base64, NEVER decrypted), read and restored through the
+  * connections — each connection's facts in clear and the AES-GCM ciphertext of its
+    secrets verbatim (base64, NEVER decrypted), read and restored through the
     token store's own full-listing and restore methods.
   * OAuth clients — the stored manual and dynamic client rows, each carrying its sealed
     credentials verbatim (base64, NEVER decrypted) under its original ``client_row_id``
@@ -25,14 +25,15 @@ from datetime import datetime
 from typing import Any, Literal
 
 from tai42_contract.backup import BackupSectionReport
-from tai42_contract.connectors.store import ConnectionSlot
+from tai42_contract.connectors.models import ConnectionFacts
+from tai42_contract.connectors.store import StoredConnection
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient, read_connection
 from tai42_kit.db import component_store_settings
 
 from tai42_skeleton.connectors.store import client_store
 from tai42_skeleton.connectors.store.client_store import StoredClientRow
-from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore, StoredConnection
+from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
 from tai42_skeleton.db import SKELETON_COMPONENT
 
 
@@ -40,6 +41,14 @@ def _empty_report() -> BackupSectionReport:
     # ``skipped_existing`` (rows left untouched under ``skip``) is this section's own
     # count, so it rides ``details``.
     return BackupSectionReport(details={"skipped_existing": 0})
+
+
+def _iso(value: datetime | None) -> str | None:
+    return None if value is None else value.isoformat()
+
+
+def _when(value: str | None) -> datetime | None:
+    return None if value is None else datetime.fromisoformat(value)
 
 
 # -- connector_category (public, secret-free) --------------------------------
@@ -112,68 +121,56 @@ async def import_connector_categories(
     return report
 
 
-# -- connector_connections (encrypted token records, secret) -----------------
+# -- connector_connections (facts and sealed secrets, secret) ----------------
 
 
 async def export_connector_connections() -> list[dict[str, Any]]:
-    """Export every connection record, ``encrypted_blob`` base64-encoded AS-IS.
+    """Export every connection: its facts, its session's end, and its sealed secrets base64-encoded AS-IS.
 
-    Never decrypted, so the KEK boundary is never crossed. ``cache_version`` and timestamps
-    are store-regenerated on restore and omitted.
+    Never decrypted, so the KEK boundary is never crossed. The row's ``cache_version`` and
+    ``updated_at`` are the store's own, made anew on restore, and omitted.
     """
     rows = await RedisPgConnectorTokenStore().list_all_including_expired()
     return [
         {
-            "connection_id": row.connection_id,
-            "connector_id": row.slot.connector_id,
-            "owner": row.slot.owner,
-            "visibility": row.slot.visibility,
-            "single": row.slot.single,
-            "session_expires_at": None if row.session_expires_at is None else row.session_expires_at.isoformat(),
-            "encrypted_blob_b64": base64.b64encode(row.encrypted_blob).decode("ascii"),
+            **row.facts.model_dump(mode="json"),
+            "session_expires_at": _iso(row.session_expires_at),
+            "encrypted_blob_b64": base64.b64encode(row.blob).decode("ascii"),
         }
         for row in rows
     ]
 
 
+def _connection(entry: dict[str, Any]) -> StoredConnection:
+    facts = dict(entry)
+    blob, session_expires_at = facts.pop("encrypted_blob_b64"), facts.pop("session_expires_at")
+    return StoredConnection(
+        facts=ConnectionFacts.model_validate(facts),
+        blob=base64.b64decode(blob),
+        session_expires_at=_when(session_expires_at),
+    )
+
+
 async def import_connector_connections(
     payload: list[dict[str, Any]], mode: Literal["skip", "overwrite"] = "skip"
 ) -> BackupSectionReport:
-    """Re-insert each connection's ciphertext under its original connection id through the token store.
+    """Write each connection back whole under its original connection id through the token store.
 
     Keyed by ``connection_id``: ``skip`` leaves an already-present connection untouched,
-    ``overwrite`` rewrites it. A held slot (a ``one`` connector's second private or shared
-    connection) is a per-row reported error while the rest restore; any
+    ``overwrite`` rewrites it. A claim another connection holds (a ``one`` connector's slot, a
+    ``many`` connector's account) is a per-row reported error while the rest restore; any
     other database error aborts the section. The store moves each restored connection's cache
     entry to the restored version after the commit and raises when that write-back fails.
     """
-    records = [
-        StoredConnection(
-            connection_id=entry["connection_id"],
-            slot=ConnectionSlot(
-                connector_id=entry["connector_id"],
-                owner=entry["owner"],
-                visibility=entry["visibility"],
-                single=entry["single"],
-            ),
-            encrypted_blob=base64.b64decode(entry["encrypted_blob_b64"]),
-            session_expires_at=(
-                None if entry.get("session_expires_at") is None else datetime.fromisoformat(entry["session_expires_at"])
-            ),
-        )
-        for entry in payload
-    ]
-    results = await RedisPgConnectorTokenStore().restore(records, overwrite=mode == "overwrite")
+    connections = [_connection(entry) for entry in payload]
+    results = await RedisPgConnectorTokenStore().restore(connections, overwrite=mode == "overwrite")
 
     report = _empty_report()
-    for record, result in zip(records, results, strict=True):
+    for result in results:
         if result.outcome == "skipped_existing":
             report.details["skipped_existing"] += 1
-        elif result.outcome == "slot_taken":
-            report.errors.append(
-                f"connection {record.connection_id!r}: connector {record.slot.connector_id!r} already holds a "
-                f"{record.slot.visibility} connection of {record.slot.owner!r}"
-            )
+        elif result.outcome == "refused":
+            report.errors.append(f"connection {result.connection_id!r}: {result.refusal}")
             report.skipped += 1
         else:
             _count(report, result.outcome == "updated")
@@ -181,14 +178,6 @@ async def import_connector_connections(
 
 
 # -- connector_oauth_clients (sealed client credentials, secret) -------------
-
-
-def _iso(value: datetime | None) -> str | None:
-    return None if value is None else value.isoformat()
-
-
-def _when(value: str | None) -> datetime | None:
-    return None if value is None else datetime.fromisoformat(value)
 
 
 async def export_connector_oauth_clients() -> list[dict[str, Any]]:
@@ -224,7 +213,7 @@ async def import_connector_oauth_clients(
     A row is matched by its natural key (``connector_id``, ``issuer``, ``client_id``); an imported
     manual row also meets the provider's existing manual row. ``skip`` leaves a matched row
     untouched and reports the imported one as skipped; ``overwrite`` replaces the matched rows with
-    the imported one. Any database error aborts the section.
+    the imported one. Any database error aborts the section, which then wrote nothing.
     """
     rows = [
         StoredClientRow(

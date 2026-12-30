@@ -27,7 +27,7 @@ from arq.jobs import Job, JobStatus
 from croniter import croniter
 
 from tai42_backend_arq import pool
-from tai42_backend_arq.jobs import job_handle
+from tai42_backend_arq.jobs import assert_queued, job_handle
 from tai42_backend_arq.records import next_run_after, parse_cron_or_interval, read_stored_paused
 from tai42_backend_arq.schedule_hashes import read_schedule_hashes
 from tai42_backend_arq.settings import TaskFailedError, arq_settings
@@ -189,11 +189,7 @@ async def _enqueue_pending_job(
         _defer_by=max(defer_by, 0.0),
         _queue_name=arq_settings().queue_name,
     )
-    if next_job is None:
-        # arq answers a connection lost during its write as it answers an id already taken.
-        raise RuntimeError(
-            f"Schedule '{schedule_name}': arq did not confirm that its next run (job {next_job_id}) was queued"
-        )
+    assert_queued(next_job, f"the next run of schedule {schedule_name!r} (job {next_job_id})")
     await _clear_recovery_error(redis, schedule_name)
     return next_job
 
@@ -466,7 +462,6 @@ async def task_scheduler(ctx: dict[str, Any], schedule_name: str, held: bool = F
 
     try:
         run = await redis.enqueue_job(target, *args, _job_id=run_id, _queue_name=settings.queue_name, **kwargs)
-        if run is None:
-            raise RuntimeError(f"Schedule '{schedule_name}': arq did not confirm that its run {run_id} was queued")
+        assert_queued(run, f"the run of schedule {schedule_name!r} (job {run_id})")
     finally:
         await _move_on(ctx, schedule_name, _next_slot(cron_or_interval, slot).timestamp(), started_run=run_id)

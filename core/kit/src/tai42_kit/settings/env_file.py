@@ -3,10 +3,10 @@
 A settings construction reads its env file through :class:`TaiDotEnvSettingsSource`,
 which asks :func:`read_env_file` for the file's values. The parse is cached per
 absolute path and served while the file keeps its identity (device, inode, mtime,
-size) and the variables its values interpolate (``${NAME}``) keep their
-``os.environ`` values; any other case parses or resolves again, so a caller sees
-exactly what a fresh parse returns. A path that is not a regular file (a FIFO) is
-read on every call.
+size) and the variables its values interpolate (``${NAME}``) keep their values in
+the settings env (:func:`~tai42_kit.settings.judged_env.settings_env`); any other
+case parses or resolves again, so a caller sees exactly what a fresh parse returns.
+A path that is not a regular file (a FIFO) is read on every call.
 
 In the ``file`` config mode no settings construction ever reads the ``file`` provider's stored
 env (``.env`` in the config dir, see :func:`~tai42_contract.config.manager.file_stored_env_path`),
@@ -15,26 +15,28 @@ keeping those the deployment sets, so a settings class naming that file as its e
 none. Every other env file is read.
 
 Inside :func:`env_file_reads_suspended` no settings construction reads the env file at the
-given path, so a block that models an env in ``os.environ`` already carrying that file's
-post-change contents does not read the file's current contents over it.
+given path, so a block that judges an env already carrying that file's post-change contents
+does not read the file's current contents over it.
 """
 
 import os
 import stat
-from collections.abc import Iterator, Mapping
+from collections import ChainMap
+from collections.abc import Iterable, Iterator, Mapping, MutableMapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Final
+from typing import Final, cast
 
-from dotenv import dotenv_values
-from dotenv.main import DotEnv, resolve_variables
+from dotenv.main import DotEnv
 from dotenv.variables import Variable, parse_variables
 from pydantic_settings import DotEnvSettingsSource
 from pydantic_settings.sources.utils import parse_env_vars
 from tai42_contract.config.manager import CONFIG_MODE_ENV, FILE_CONFIG_MODE, file_stored_env_path
+
+from tai42_kit.settings.judged_env import settings_env
 
 __all__ = [
     "DEFAULT_ENV_FILE",
@@ -84,12 +86,12 @@ def env_file_reads_suspended(path: str | os.PathLike[str]) -> Iterator[None]:
 def _stored_env_file() -> str | None:
     """The resolved stored env of the ``file`` config mode, or ``None`` under any other mode.
 
-    The mode and the config dir are read from ``os.environ`` on every call, as the ``file``
-    provider reads its config dir.
+    The mode and the config dir are read from the settings env on every call.
     """
-    if os.environ.get(CONFIG_MODE_ENV, FILE_CONFIG_MODE) != FILE_CONFIG_MODE:
+    env = settings_env()
+    if env.get(CONFIG_MODE_ENV, FILE_CONFIG_MODE) != FILE_CONFIG_MODE:
         return None
-    return _resolved(file_stored_env_path(os.environ))
+    return _resolved(file_stored_env_path(env))
 
 
 def env_file_in_effect[F: str | os.PathLike[str]](declared: F | None) -> F | None:
@@ -111,8 +113,8 @@ class _EnvFileEntry:
     identity: EnvFileIdentity
     encoding: str
     raw_pairs: tuple[tuple[str, str | None], ...]
-    # Sorted names of every ``${NAME}`` a value reads, and their ``os.environ``
-    # values when ``values`` was resolved.
+    # Sorted names of every ``${NAME}`` a value reads, and their values in
+    # the settings env when ``values`` was resolved.
     referenced: tuple[str, ...]
     env_snapshot: tuple[str | None, ...]
     values: Mapping[str, str | None]
@@ -144,12 +146,21 @@ def env_file_identity(path: str | os.PathLike[str]) -> EnvFileIdentity | None:
 
 
 def _snapshot(referenced: tuple[str, ...]) -> tuple[str | None, ...]:
-    return tuple(os.environ.get(name) for name in referenced)
+    env = settings_env()
+    return tuple(env.get(name) for name in referenced)
 
 
-def _resolve(raw_pairs: tuple[tuple[str, str | None], ...]) -> Mapping[str, str | None]:
-    # The interpolation ``dotenv_values`` applies (``DotEnv.dict`` with override).
-    return MappingProxyType(dict(resolve_variables(raw_pairs, override=True)))
+def _resolve(raw_pairs: Iterable[tuple[str, str | None]]) -> Mapping[str, str | None]:
+    """The values of ``raw_pairs``, interpolated as ``dotenv_values`` does, over the settings env.
+
+    A ``${NAME}`` reads the pairs before it, then the env; python-dotenv's own interpolation
+    reads ``os.environ`` alone.
+    """
+    values: dict[str, str | None] = {}
+    known = ChainMap(values, cast(MutableMapping[str, str | None], settings_env()))
+    for name, value in raw_pairs:
+        values[name] = None if value is None else "".join(atom.resolve(known) for atom in parse_variables(value))
+    return MappingProxyType(values)
 
 
 def _referenced_names(raw_pairs: tuple[tuple[str, str | None], ...]) -> tuple[str, ...]:
@@ -180,7 +191,7 @@ def _parse(path: Path, encoding: str) -> _EnvFileEntry:
 
 
 def read_env_file(path: Path, *, encoding: str | None) -> Mapping[str, str | None]:
-    """The values of the env file at ``path``, as ``dotenv_values`` returns them.
+    """The values of the env file at ``path``, as ``dotenv_values`` returns them under the settings env.
 
     Served from the cache while the file's identity, the encoding, and the values
     of the variables the file interpolates are unchanged. A failed read or parse
@@ -193,7 +204,7 @@ def read_env_file(path: Path, *, encoding: str | None) -> Mapping[str, str | Non
         # ``dotenv_values`` reads an unreachable path as an empty file.
         return {}
     if not stat.S_ISREG(st.st_mode):
-        return dict(dotenv_values(path, encoding=resolved_encoding))
+        return _resolve(DotEnv(path, encoding=resolved_encoding, interpolate=False).parse())
 
     key = os.path.abspath(path)
     entry = _ENV_FILE_CACHE.get(key)

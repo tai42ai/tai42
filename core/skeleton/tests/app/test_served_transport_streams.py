@@ -14,15 +14,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from datetime import timedelta
 
-import httpx
 import pytest
-from mcp import ClientSession
-from mcp.client.sse import sse_client
-from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import McpError
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound, poll_until
 from tests.app import _reload_drive_state
@@ -33,14 +26,10 @@ from tai42_skeleton.app.epoch import current_epoch
 from ._deferred_retire_tail import deferred_tails_finished
 from ._drain_report import DRAIN_ERROR, drain_errors
 from ._served_app import (
-    ADMIN_KEY,
     IGNORE_UNCLOSED_SSE_READER,
-    MCP_CALL_TIMEOUT_S,
     RELOAD_SWAP_BOUND_S,
     REQUEST_TIMEOUT_S,
-    ResponseLog,
-    bearer,
-    logging_client_factory,
+    mcp_session,
     served_process,
 )
 from ._served_reload_drive import (
@@ -61,48 +50,6 @@ pytestmark = [
 # and the wait for the drain's report (WAIT_TIMEOUT_S).
 HELD_CALL_TIMEOUT_S = 2 + REQUEST_TIMEOUT_S + RELOAD_SWAP_BOUND_S + WAIT_TIMEOUT_S
 DOORS = ["streamable-main", "streamable-mount", "sse-main", "sse-mount"]
-
-
-@asynccontextmanager
-async def _session(url: str, *, call_timeout: float = MCP_CALL_TIMEOUT_S) -> AsyncIterator[ClientSession]:
-    """An initialised SDK client session at ``url`` whose server-to-client stream the server has opened.
-
-    ``call_timeout`` is the session's read timeout: a call unanswered by then fails with the
-    SDK's named timeout error. A streamable-HTTP POST's HTTP read bound stays above it.
-    """
-    log = ResponseLog()
-    factory = logging_client_factory(log)
-    read_timeout = timedelta(seconds=call_timeout)
-    if url.endswith("/sse"):
-        async with (
-            sse_client(url, headers=bearer(ADMIN_KEY), timeout=REQUEST_TIMEOUT_S, httpx_client_factory=factory) as (
-                read,
-                write,
-            ),
-            ClientSession(read, write, read_timeout_seconds=read_timeout) as session,
-        ):
-            await session.initialize()
-            await session.list_tools()
-            yield session
-        return
-    # The HTTP read bound stays above the session's: the SDK's streamable-HTTP client ends a
-    # POST whose HTTP read times out without telling the caller, so that call would wait unbounded.
-    client = factory(
-        headers=bearer(ADMIN_KEY), timeout=httpx.Timeout(REQUEST_TIMEOUT_S, read=call_timeout + REQUEST_TIMEOUT_S)
-    )
-    async with (
-        client,
-        streamable_http_client(url, http_client=client) as (read, write, _session_id),
-        ClientSession(read, write, read_timeout_seconds=read_timeout) as session,
-    ):
-        await session.initialize()
-        await session.list_tools()
-        # The SDK client opens its standalone GET stream after ``initialized``; wait until
-        # the server has answered it (the stream is then admitted and open).
-        async with asyncio.timeout(REQUEST_TIMEOUT_S):
-            while not log.get_streams():
-                await asyncio.sleep(0.01)
-        yield session
 
 
 @pytest.fixture
@@ -135,7 +82,7 @@ async def _until_set_while_running(event: asyncio.Event, call: asyncio.Task[obje
 async def test_an_idle_sessions_stream_is_not_in_flight_and_a_reload_does_not_wait_on_it(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, retires_ended: list[None], door: str
 ) -> None:
-    async with reload_drive_door_url(monkeypatch, door) as url, _session(url) as session:
+    async with reload_drive_door_url(monkeypatch, door) as url, mcp_session(url) as session:
         assert await in_flight_settled_at(0) == 0, "the idle session's stream is counted against the drain"
         with caplog.at_level(logging.ERROR):
             await reload_from_outside_any_session()
@@ -155,7 +102,7 @@ async def test_a_reload_driven_by_a_session_call_answers_at_once_and_reports_no_
     _reload_drive_state.reset()
     with caplog.at_level(logging.ERROR):
         async with reload_drive_door_url(monkeypatch, door) as url:
-            async with _session(url) as session:
+            async with mcp_session(url) as session:
                 result = await session.call_tool("drive_reload", {})
                 assert not result.isError, result
                 observed = result.structuredContent
@@ -177,13 +124,13 @@ async def test_a_held_call_stays_counted_beside_the_exempt_stream_and_answers_be
     with caplog.at_level(logging.ERROR):
         async with (
             reload_drive_door_url(monkeypatch, "streamable-main") as url,
-            _session(url, call_timeout=HELD_CALL_TIMEOUT_S) as held_session,
+            mcp_session(url, call_timeout=HELD_CALL_TIMEOUT_S) as held_session,
         ):
             boot = current_epoch()
             held = asyncio.create_task(held_session.call_tool("held_call", {}))
             await _until_set_while_running(state.held_started, held, "the held call started")
             assert await in_flight_settled_at(1) == 1, "only the held call's POST is in flight"
-            async with _session(url, call_timeout=HELD_CALL_TIMEOUT_S) as driving_session:
+            async with mcp_session(url, call_timeout=HELD_CALL_TIMEOUT_S) as driving_session:
                 driving = asyncio.create_task(driving_session.call_tool("drive_reload", {}))
                 await _until_set_while_running(state.driver_swapped, driving, "the driven reload swapped")
                 # The retire's tail drains the held call for the budget, then reports it.

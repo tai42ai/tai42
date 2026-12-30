@@ -70,7 +70,12 @@ describe('SchemaFormAnswer reactions', () => {
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe('/api/channels/web/questions/int-1/react');
     expect(init.method).toBe('POST');
-    const body = JSON.parse(init.body as string) as { event: unknown; values: unknown };
+    const body = JSON.parse(init.body as string) as {
+      identity: unknown;
+      event: unknown;
+      values: unknown;
+    };
+    expect(body.identity).toBe('site-alpha');
     expect(body.event).toEqual({ kind: 'field_changed', field: 'qty' });
     expect(body.values).toEqual({ qty: 'x' });
     // The returned display slot is filled — a computed total, shown without a reload.
@@ -494,6 +499,52 @@ describe('SchemaFormAnswer reactions', () => {
     expect(onAnswer).not.toHaveBeenCalled();
   });
 
+  /** Three one-field steps over the text fields `first`, `second` and `third`. */
+  const STEPS_SCHEMA: JsonSchema = {
+    type: 'object',
+    properties: {
+      first: { type: 'string', title: 'First' },
+      second: { type: 'string', title: 'Second' },
+      third: { type: 'string', title: 'Third' },
+    },
+  };
+  const STEPS: readonly FormPage[] = ['first', 'second', 'third'].map((name) => ({
+    title: name,
+    elements: [{ kind: 'field', name }],
+    kind: 'input',
+    buttonLabel: null,
+  }));
+
+  it('turns to the first page holding a field a submitted reaction refused', async () => {
+    const user = userEvent.setup();
+    stubFetch(okUpdate({ errors: { third: 'Too long', second: 'Already taken' } }));
+    const { onAnswer } = renderCard(
+      formQuestion(STEPS_SCHEMA, null, STEPS, reactions({ submitted: true })),
+    );
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByText('Step 3 of 3')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Submit' }));
+
+    expect(await screen.findByText('Step 2 of 3')).toBeInTheDocument();
+    expect(screen.getByText('Already taken')).toBeInTheDocument();
+    expect(onAnswer).not.toHaveBeenCalled();
+  });
+
+  it('turns to the first page holding a field a page_advanced reaction refused', async () => {
+    const user = userEvent.setup();
+    stubFetch(okUpdate({ errors: { first: 'Already taken' } }));
+    renderCard(formQuestion(STEPS_SCHEMA, null, STEPS, reactions({ pageAdvanced: ['second'] })));
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByText('Step 2 of 3')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+
+    expect(await screen.findByText('Step 1 of 3')).toBeInTheDocument();
+    expect(screen.getByText('Already taken')).toBeInTheDocument();
+  });
+
   it('answers with a value the submitted reaction set', async () => {
     const user = userEvent.setup();
     stubFetch(okUpdate({ values: { note: 'normalised' } }));
@@ -602,7 +653,7 @@ describe('SchemaFormAnswer reactions', () => {
 
   it('surfaces a failed reaction loudly and does not apply a stale value', async () => {
     const user = userEvent.setup();
-    stubFetch(doorError(502, 'the form helper timed out'));
+    stubFetch(doorError(400, 'the form helper timed out'));
     const schema: JsonSchema = {
       type: 'object',
       properties: { qty: { type: 'string', title: 'Qty' } },
@@ -829,6 +880,49 @@ describe('SchemaFormAnswer display + review', () => {
     await user.type(screen.getByRole('textbox', { name: 'Trigger' }), 'go');
     await waitFor(() => expect(screen.getByText('Dependent')).toBeInTheDocument());
   });
+
+  it('hides a field with its controller, on its page and in the review', async () => {
+    const user = userEvent.setup();
+    const schema: JsonSchema = {
+      type: 'object',
+      properties: {
+        trigger: { type: 'string', title: 'Trigger' },
+        middle: {
+          type: 'string',
+          title: 'Middle',
+          visibleWhen: { field: 'trigger', equals: 'go' },
+        },
+        last: { type: 'string', title: 'Last', visibleWhen: { field: 'middle', equals: 'on' } },
+      },
+    };
+    const pages: readonly FormPage[] = [
+      {
+        title: 'Fill',
+        elements: ['trigger', 'middle', 'last'].map((name) => ({ kind: 'field', name })),
+        kind: 'input',
+        buttonLabel: null,
+      },
+      { title: 'Review', elements: [], kind: 'review', buttonLabel: null },
+    ];
+    renderCard(
+      formQuestion(
+        schema,
+        { values: { trigger: 'go', middle: 'on', last: 'x' }, options: {} },
+        pages,
+        null,
+      ),
+    );
+    expect(screen.getByRole('textbox', { name: 'Last' })).toBeInTheDocument();
+
+    await user.type(screen.getByRole('textbox', { name: 'Trigger' }), 'ne');
+
+    expect(screen.queryByRole('textbox', { name: 'Middle' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Last' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    const review = await screen.findByTestId('form-review');
+    expect(review).toHaveTextContent('Trigger');
+    expect(review).not.toHaveTextContent('Last');
+  });
 });
 
 describe('SchemaFormAnswer text slots', () => {
@@ -917,6 +1011,26 @@ describe('SchemaFormAnswer image slots', () => {
       ),
     );
     expect(screen.getByTestId('form-slot-chart')).toBe(screen.getByRole('img', { name: 'Chart' }));
+  });
+
+  it("draws a served picture, the block's own and a reaction's, under the deployment's root", async () => {
+    document.getElementById('root')?.remove();
+    mountRoot('/platform');
+    const user = userEvent.setup();
+    const own = `/api/interactions/media/${'A'.repeat(43)}`;
+    const reacted = `/api/interactions/media/${'B'.repeat(43)}`;
+    stubUpdates({ display: { chart: reacted } });
+    renderCard(formQuestion(schema, null, chartPage(own), reactions({ fieldChanged: ['qty'] })));
+    expect(screen.getByRole('img', { name: 'Chart' })).toHaveAttribute('src', `/platform${own}`);
+
+    await user.type(screen.getByRole('textbox'), 'x');
+
+    await waitFor(() =>
+      expect(screen.getByRole('img', { name: 'Chart' })).toHaveAttribute(
+        'src',
+        `/platform${reacted}`,
+      ),
+    );
   });
 
   it('turns a source-less slot from its alt text into the picture, and back on null', async () => {

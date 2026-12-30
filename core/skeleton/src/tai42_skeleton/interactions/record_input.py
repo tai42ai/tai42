@@ -17,7 +17,7 @@ from tai42_skeleton.interactions.hand_over import AgentTarget, SessionHandOver, 
 from tai42_skeleton.operations.sessions.session_map import RecordKeyClaim
 from tai42_skeleton.operations.sessions.session_views import caller
 from tai42_skeleton.sessions.input_admission import admit_shaped_input
-from tai42_skeleton.sessions.input_binding import InputBinding, bind_input
+from tai42_skeleton.sessions.input_binding import bind_input
 from tai42_skeleton.sessions.input_shaping import ShapedInput, program_built_input
 from tai42_skeleton.sessions.input_step_refusal import refused_as_binding_failure, refused_as_start_program_failure
 
@@ -52,11 +52,10 @@ async def hand_over_record_input(fire: RecordInputFire) -> HandedInput:
         shaped = ShapedInput(text=fire.default_input.text, attachments=own)
     binding = None
     if fire.state_binding is not None and fire.state_context is not None:
-        bound = await bind_input(instance.app, fire.state_binding, fire.state_context, shaped)
+        bound = await bind_input(instance.app, fire.state_binding, fire.state_context, shaped, owner=fire.binding_owner)
         with refused_as_binding_failure():
-            await admit_shaped_input(bound, principal=principal, admitted=[*own, *shaped.attachments])
-        shaped = bound
-        binding = InputBinding(state_binding=fire.state_binding, state_context=fire.state_context)
+            await admit_shaped_input(bound.shaped, principal=principal, admitted=[*own, *shaped.attachments])
+        shaped, binding = bound.shaped, bound.binding
     stores_shaped = fire.built is not None or binding is not None
     return await hand_over(
         SessionHandOver(

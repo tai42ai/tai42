@@ -196,8 +196,8 @@ async def restore_trigger_link(*, name: str, token_hash: str, record: dict, scan
     skipped_tombstoned / skipped_expired.
 
     The write rule, key usability under the bound fingerprint and token-free evaluability are
-    asserted here; that the key is the owner's is not (a transferred link keeps its former
-    owner's key, which its fire's bind refuses), nor the pass-role half — this route is
+    asserted here; that the key is the owner's is not (its fire's bind asks
+    that), nor the pass-role half — this route is
     admin-only fenced. ``scan`` batches those reads so one key is read once across the whole
     restore.
     """

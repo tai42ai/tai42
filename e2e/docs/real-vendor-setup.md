@@ -82,13 +82,16 @@ public host. No API automates the registration.
 ### slack — `TAI_E2E_REAL=slack`
 
 - Dashboard: https://api.slack.com/apps → your app → **Event Subscriptions** →
-  enable, Request URL = `{E2E_PUBLIC_BASE_URL}/api/channels/slack/inbound`.
-- Template vars: `CHANNEL_SLACK_BOT_TOKEN` (xoxb-, `chat:write` scope,
-  installed), `CHANNEL_SLACK_SIGNING_SECRET`, `CHANNEL_SLACK_TEST_CHANNEL_ID`
-  (C…, a test channel the bot is invited to — becomes the recipient allowlist).
-- Bridge route only: `CHANNEL_SLACK_BOT_USER_ID` (U…, the bot's own member id
-  from App Home / `auth.test`) — the self-message filter and `our_identity`.
-  Notify / ask / signature verification run without it.
+  enable, Request URL = `{E2E_PUBLIC_BASE_URL}/api/channels/slack/inbound`, bot
+  events `message.channels`, `message.groups`, `message.im`, `message.mpim` and
+  `tokens_revoked`; **Interactivity & Shortcuts** → enable, Request URL =
+  `{E2E_PUBLIC_BASE_URL}/api/channels/slack/interactive`.
+- Bot token scopes: `chat:write`, `users:read`, `files:read`, `channels:history`,
+  `groups:history`, `im:history`, `mpim:history`.
+- Template vars: `CHANNEL_SLACK_BOT_TOKEN` (xoxb-, installed with those scopes;
+  the harness connects the bot with it), `CHANNEL_SLACK_SIGNING_SECRET`,
+  `CHANNEL_SLACK_TEST_CHANNEL_ID` (C…, a test channel the bot is invited to —
+  becomes the recipient allowlist).
 
 ### twilio — `TAI_E2E_REAL=twilio`
 
@@ -96,9 +99,11 @@ public host. No API automates the registration.
   `{E2E_PUBLIC_BASE_URL}/api/channels/twilio/inbound` (one-time; the
   IncomingPhoneNumbers API can also set it).
 - Template vars: `CHANNEL_TWILIO_ACCOUNT_SID`, `CHANNEL_TWILIO_AUTH_TOKEN`,
-  `CHANNEL_TWILIO_FROM`, `CHANNEL_TWILIO_TEST_TO`. To run over WhatsApp instead of
-  SMS there is no separate leg: set `CHANNEL_TWILIO_FROM` / `CHANNEL_TWILIO_TEST_TO`
-  to `whatsapp:`-prefixed values (the plugin passes them through unchanged).
+  `CHANNEL_TWILIO_FROM` (the harness connects the number with these three),
+  `CHANNEL_TWILIO_TEST_TO`. To run over WhatsApp instead of SMS there is no
+  separate leg: set `CHANNEL_TWILIO_FROM` to the sandbox sender
+  `whatsapp:+14155238886` and `CHANNEL_TWILIO_TEST_TO` to the `whatsapp:`-prefixed
+  phone that joined the sandbox.
 
 ### whatsapp — `TAI_E2E_REAL=whatsapp`
 
@@ -108,11 +113,15 @@ public host. No API automates the registration.
 - The SUT must be publicly reachable **during** the subscribe: Meta fires a GET
   verify handshake against that URL and the stack must answer it before the
   subscription saves.
-- Template vars: `CHANNEL_WHATSAPP_ACCESS_TOKEN`, `CHANNEL_WHATSAPP_APP_SECRET`,
+- Template vars the harness connects the number with: `CHANNEL_WHATSAPP_ACCESS_TOKEN`,
+  `CHANNEL_WHATSAPP_PHONE_NUMBER_ID`, `CHANNEL_WHATSAPP_WABA_ID` (the WhatsApp
+  Business Account the number belongs to), `CHANNEL_WHATSAPP_PIN` (its six-digit
+  two-step verification PIN). Meta allows a number 10 registrations in 72 hours,
+  and each run that connects it makes one per stack.
+- Other template vars: `CHANNEL_WHATSAPP_APP_SECRET`,
   `CHANNEL_WHATSAPP_VERIFY_TOKEN` (operator-chosen shared secret — the same value
   you register in Meta's subscription; read verbatim by the plugin, NOT
-  harness-generated), `CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID`,
-  `CHANNEL_WHATSAPP_TEST_TO`.
+  harness-generated), `CHANNEL_WHATSAPP_TEST_TO`.
 
 ### stripe (webhook leg) — `TAI_E2E_REAL=stripe`
 
@@ -164,7 +173,7 @@ from `E2E_PUBLIC_BASE_URL` at wiring time; register that origin at the vendor.
 - Template vars: `CONNECTORS_GITHUB_CLIENT_ID`, `CONNECTORS_GITHUB_CLIENT_SECRET`,
   `CONNECTORS_GITHUB_TEST_ACCOUNT_EMAIL`.
 
-### The vendor-connector leg — `tests/connectors/test_vendor_connectors_real.py`
+### The vendor-connector leg — `tests/connections/test_vendor_connectors_real.py`
 
 With `connector-atlassian`, `connector-slack` or `connector-github` selected, this
 leg moves that vendor from its shipped descriptor to its discovered form on one
@@ -172,8 +181,9 @@ stack: an account connected under the shipped descriptor, the discovered
 descriptor loaded into the manifest, a second account connected under it, the
 vendor's named read tool called (Atlassian `getAccessibleAtlassianResources`,
 whose site list must name `CONNECTORS_ATLASSIAN_SITE_URL`; GitHub `list_gists`;
-each looked up under the name the platform serves it as: lower-cased behind the
-connection's `<vendor>_<sub-service>_<alias>_` prefix),
+each looked up under the name the platform serves it as, lower-cased with `-` as `_`:
+`<vendor>__<tool>`, or `<vendor>_<sub-service>__<tool>` where the vendor's connector has
+several sub-services),
 a refresh of each account forced by moving its stored expiry into the past, and
 both disconnected.
 
@@ -215,8 +225,8 @@ push drives the registry.
 
 ## telegram — `TAI_E2E_REAL=telegram` — NO manual step
 
-The plugin self-registers its webhook with `setWebhook` at boot from
-`TAI_PUBLIC_BASE_URL` (auto-derived). Nothing to register in any
+The plugin points the bot's webhook at `TAI_PUBLIC_BASE_URL` (auto-derived) with
+`setWebhook` as the harness connects the bot. Nothing to register in any
 dashboard. Template vars: `CHANNEL_TELEGRAM_BOT_TOKEN`,
 `CHANNEL_TELEGRAM_WEBHOOK_SECRET` (AUTO), `CHANNEL_TELEGRAM_TEST_CHAT_ID`.
 

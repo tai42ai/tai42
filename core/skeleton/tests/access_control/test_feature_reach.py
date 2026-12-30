@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 import pytest
+from tai42_contract.access_control import DISABLED_CLAIM, OWNER_USER_ID_CLAIM
 from tai42_contract.versioning.errors import DocumentNotFoundError
 
 import tai42_skeleton.access_control.feature_reach as feature_reach
@@ -132,9 +133,17 @@ async def test_a_named_admin_account_reads_every_asked_tag(policies: FakeAccessC
         assert await principal_readable_feature_tags("root", _ASKED) == _ASKED
 
 
-async def test_a_named_account_with_no_policy_is_refused_with_the_standing_reason() -> None:
-    with pytest.raises(PermissionDeniedError, match=r"^access denied: principal has no policy$"):
-        await principal_readable_feature_tags("stranger", _ASKED)
+async def test_a_named_account_that_cannot_carry_authority_reads_no_tag(policies: FakeAccessControlPg) -> None:
+    policies.add_policy("disabled-admin", scopes=["*"], policy_data={DISABLED_CLAIM: True})
+    policies.add_policy("its-key", scopes=["*"], policy_data={OWNER_USER_ID_CLAIM: "disabled-admin"})
+    for principal in ("disabled-admin", "its-key", "stranger"):
+        assert await principal_readable_feature_tags(principal, _ASKED) == frozenset()
+
+
+async def test_a_disabled_caller_is_refused_with_the_standing_reason(policies: FakeAccessControlPg) -> None:
+    policies.add_policy("off", scopes=["presets"], policy_data={DISABLED_CLAIM: True})
+    with _acting("off"), pytest.raises(PermissionDeniedError, match=r"^access denied: principal is disabled$"):
+        await readable_feature_tags(_ASKED)
 
 
 async def test_a_named_account_reads_every_asked_tag_with_access_control_off(monkeypatch: pytest.MonkeyPatch) -> None:

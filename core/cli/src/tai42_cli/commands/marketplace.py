@@ -1,9 +1,8 @@
 """``tai marketplace`` — browse and install marketplace plugins.
 
 Thin wrappers over the ``/api/marketplace/*`` routes: the six reads
-(``search``, ``info``, ``categories``, ``kinds``, ``installed``, ``advisories``),
-the look-up of an MCP server's address (``discover``) and the four
-environment-mutating flows (``install``, ``uninstall``, ``update``,
+(``search``, ``info``, ``categories``, ``kinds``, ``installed``, ``advisories``)
+and the four environment-mutating flows (``install``, ``uninstall``, ``update``,
 ``upgrade --all``). Each command declares the exact registered route it invokes
 via ``@covers`` so the CLI↔route parity gate proves every marketplace route is
 reachable from the terminal.
@@ -18,7 +17,7 @@ deployment host with no server, through the handler the server package registers
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from importlib import resources
 from importlib.resources.abc import Traversable
 from pathlib import Path
@@ -27,9 +26,9 @@ from typing import Annotated, Any, Protocol
 import typer
 from tai42_contract.plugins import LISTING_SLUG_RE, PluginSpec
 
-from tai42_cli.commands import marketplace_vendor_app
 from tai42_cli.commands._common import (
     app_context,
+    ask,
     compact,
     covers,
     echo_stderr,
@@ -38,6 +37,7 @@ from tai42_cli.commands._common import (
     parse_assignment_arg,
     seg,
 )
+from tai42_cli.commands._connector_revokes import print_revoked, warn_connectors_revoked, warn_revokes
 from tai42_cli.context import AppContext
 from tai42_cli.render import one_line, print_json, write_text
 
@@ -45,13 +45,6 @@ app = typer.Typer(
     name="marketplace",
     help="Browse and install marketplace plugins.",
     no_args_is_help=True,
-)
-app.add_typer(marketplace_vendor_app.app, name="connector")
-
-_DISCOVER_HELP = (
-    "Look up an MCP server by its address before installing it: where it signs in and what an install from it "
-    "takes.\n\n"
-    "Example: ``tai marketplace discover https://mcp.example.com/mcp``"
 )
 
 
@@ -168,16 +161,6 @@ def installed(ctx: typer.Context) -> None:
     emit_records(ctx_obj, data, route=("GET", "/api/marketplace/installed"))
 
 
-@app.command("discover", help=_DISCOVER_HELP)
-@covers(("POST", "/api/marketplace/discover"))
-def discover(ctx: typer.Context, url: Annotated[str, typer.Argument(help="The MCP server's address.")]) -> None:
-    """Look up an MCP server by its address before installing it."""
-    ctx_obj = app_context(ctx)
-    with ctx_obj.client() as client:
-        data = client.post("/api/marketplace/discover", json={"address": url})
-    emit_result(ctx_obj, data)
-
-
 def _mount_overrides(mount: list[str] | None) -> dict[str, str]:
     """Parse repeated ``--mount item=base`` pairs into a ``{item: base}`` map.
 
@@ -207,17 +190,16 @@ def _env_map(env: list[str] | None) -> dict[str, str]:
     return values
 
 
-def _refuse_missing_env(preview: Any, supplied: set[str]) -> None:
-    """Exit non-zero, naming the vars, when required env is still missing.
+def _still_missing(preview: dict[str, Any], supplied: set[str]) -> list[str]:
+    """The required env neither the server holds, as its ``missing_env`` says, nor ``--env`` supplied."""
+    return [name for name in preview.get("missing_env") or [] if name not in supplied]
 
-    The server's ``missing_env`` (required env not already in the store or process
-    env) may still hold names the caller did not supply via ``--env``. The CLI is
-    not the env authority — it consumes the server's ``missing_env`` and never
-    re-derives from ``GET /api/config/env``.
-    """
+
+def _refuse_missing_env(preview: Any, supplied: set[str]) -> None:
+    """Exit non-zero, naming the vars, when required env is still missing."""
     if not isinstance(preview, dict):
         return
-    missing = [name for name in preview.get("missing_env") or [] if name not in supplied]
+    missing = _still_missing(preview, supplied)
     if missing:
         echo_stderr(one_line(f"missing required env (supply with --env): {', '.join(missing)}"))
         raise typer.Exit(code=1)
@@ -253,20 +235,23 @@ def _preview_lines(preview: dict[str, Any]) -> Iterator[str]:
             f"{collision.get('conflict_owner')} {collision.get('conflict_path')} — remap the item base"
         )
     if preview.get("requires_public_acceptance"):
-        yield "public routes answer WITHOUT authentication; pass --accept-public-routes to install:"
+        yield "public routes answer WITHOUT authentication; pass --accept-public-routes to accept them:"
         for row in preview.get("new_public_routes", []):
             methods = ",".join(row.get("methods", []))
             yield "  " + one_line(f"{methods} {row.get('full_path')}")
 
 
-def _run_dry_run(ctx_obj: AppContext, preview_body: dict[str, Any]) -> None:
+def _run_dry_run(ctx_obj: AppContext, preview_body: dict[str, Any], supplied: set[str]) -> None:
     """POST the preview and render it (``print_json`` under ``--json``, else the human table).
 
+    Its ``missing_env`` is what the env ``supplied`` with the command leaves missing.
     Raises ``typer.Exit(1)`` on any route collision so a scripted dry-run gates on
     it. Shared by ``install`` and ``update``.
     """
     with ctx_obj.client() as client:
         preview = client.post("/api/marketplace/install/preview", json=preview_body)
+    if isinstance(preview, dict) and "missing_env" in preview:
+        preview = {**preview, "missing_env": _still_missing(preview, supplied)}
     if ctx_obj.json_output:
         print_json(preview)
     else:
@@ -281,10 +266,13 @@ def _update_body(
     version: str | None,
     env_values: dict[str, str],
     secret: list[str] | None,
+    *,
+    accept_public_routes: bool,
 ) -> dict[str, Any]:
     """The ``update`` request body.
 
-    Carries the ref, optional target version, and any supplied env values / secret keys.
+    Carries the ref, optional target version, any supplied env values / secret keys, and the
+    acceptance of new public routes.
     """
     body: dict[str, Any] = {"ref": ref}
     if version is not None:
@@ -293,6 +281,8 @@ def _update_body(
         body["env"] = env_values
     if secret:
         body["secret_keys"] = list(secret)
+    if accept_public_routes:
+        body["accept_public_routes"] = True
     return body
 
 
@@ -300,19 +290,15 @@ def _update_body(
 @covers(("POST", "/api/marketplace/install"), ("POST", "/api/marketplace/install/preview"))
 def install(
     ctx: typer.Context,
-    ref_or_address: Annotated[
-        str, typer.Argument(help="Plugin ref 'namespace/name', or an MCP server's address (an https URL).")
-    ],
-    version: Annotated[
-        str | None, typer.Option("--version", help="Ref only: pin a specific version; omit for latest.")
-    ] = None,
+    ref: Annotated[str, typer.Argument(help="Plugin ref 'namespace/name'.")],
+    version: Annotated[str | None, typer.Option("--version", help="Pin a specific version; omit for latest.")] = None,
     mount: Annotated[
         list[str] | None,
-        typer.Option("--mount", help="Ref only: remap a route-carrying item's mount base as item=base (repeatable)."),
+        typer.Option("--mount", help="Remap a route-carrying item's mount base as item=base (repeatable)."),
     ] = None,
     accept_public_routes: Annotated[
         bool,
-        typer.Option("--accept-public-routes", help="Ref only: acknowledge routes that answer without authentication."),
+        typer.Option("--accept-public-routes", help="Acknowledge routes that answer without authentication."),
     ] = False,
     dry_run: Annotated[
         bool,
@@ -320,38 +306,19 @@ def install(
     ] = False,
     env: Annotated[
         list[str] | None,
-        typer.Option("--env", help="Ref only: store an env value with the plugin as KEY=VALUE (repeatable)."),
+        typer.Option("--env", help="Store an env value with the plugin as KEY=VALUE (repeatable)."),
     ] = None,
     secret: Annotated[
         list[str] | None,
         typer.Option(
             "--secret",
-            help="Ref only: mark an env KEY secret for display masking (repeatable); only the keys given here are "
-            "marked.",
+            help="Mark an env KEY secret for display masking (repeatable); only the keys given here are marked.",
         ),
     ] = None,
-    name: Annotated[
-        str | None,
-        typer.Option("--name", help="Address only: the connector's id (default: the one ``discover`` suggests)."),
-    ] = None,
-    display_name: Annotated[
-        str | None, typer.Option("--display-name", help="Address only: the name people see.")
-    ] = None,
-    description: Annotated[
-        str | None, typer.Option("--description", help="Address only: what the server is for.")
-    ] = None,
-    icon_url: Annotated[str | None, typer.Option("--icon-url", help="Address only: the address of its icon.")] = None,
-    category: Annotated[
-        str | None, typer.Option("--category", help="Address only: the category it is listed under.")
-    ] = None,
-    scope: Annotated[
-        list[str] | None,
-        typer.Option("--scope", help="Address only: a scope its sign-in requests (repeatable)."),
-    ] = None,
 ) -> None:
-    """Install a marketplace plugin by ref, or an MCP server by its address.
+    """Install a marketplace plugin by ref.
 
-    By ref, ``--mount`` remaps a route-carrying item's base prefix; ``--env KEY=VALUE``
+    ``--mount`` remaps a route-carrying item's base prefix; ``--env KEY=VALUE``
     and ``--secret KEY`` store env values together with the plugin: the settings it reads
     or an mcp entry's ``!ENV`` markers (a ``--secret`` one marked secret); and
     ``--accept-public-routes`` is required when the plugin declares routes that
@@ -359,50 +326,31 @@ def install(
     required env is still missing; an unresolved var not passed via ``--env`` fails the
     command before any install is posted.
 
-    By address, the server is looked up and installed as an item with a connector;
-    ``tai marketplace discover`` shows beforehand what the install takes.
-
     ``--dry-run`` previews the resolved routes, delivery, and required env (exiting
     non-zero on any collision) without installing.
 
     Example: ``tai marketplace install tai42/toolbox``
-
-    Example: ``tai marketplace install https://mcp.example.com/mcp --name team_tools``
     """
     ctx_obj = app_context(ctx)
-    from_address = "://" in ref_or_address
     env_values = _env_map(env)
-    # An option of the other form is sent too: the server refuses it in its own words.
-    body = compact(
+    preview_body = compact({"ref": ref, "version": version, "route_mounts": _mount_overrides(mount) or None})
+    if dry_run:
+        _run_dry_run(ctx_obj, preview_body, set(env_values))
+        return
+    body = preview_body | compact(
         {
-            "address" if from_address else "ref": ref_or_address,
-            "version": version,
-            "route_mounts": _mount_overrides(mount) or None,
             "accept_public_routes": accept_public_routes or None,
             "env": env_values or None,
             "secret_keys": secret or None,
-            "name": name,
-            "display_name": display_name,
-            "description": description,
-            "icon_url": icon_url,
-            "category": category,
-            "scopes": scope or None,
         }
     )
-    if dry_run:
-        _run_dry_run(ctx_obj, body)
-        return
     with ctx_obj.client() as client:
-        if not from_address:
-            # The preview reports the server-computed ``missing_env`` (required minus the
-            # store and process env); refuse before posting when a name is still unsupplied.
-            preview = client.post("/api/marketplace/install/preview", json=body)
-            _refuse_missing_env(preview, set(env_values))
+        # The preview reports the server-computed ``missing_env`` (required minus the store and
+        # process env); refuse before posting when a name is still unsupplied.
+        preview = client.post("/api/marketplace/install/preview", json=preview_body)
+        _refuse_missing_env(preview, set(env_values))
         data = client.post("/api/marketplace/install", json=body)
     emit_result(ctx_obj, data)
-    if from_address and not ctx_obj.json_output:
-        # An item installed from an address and the connector it ships share one name, the answer's ``ref``.
-        write_text(one_line(f"Next: tai connections connect {data['ref']}"))
 
 
 class OfflineUninstallHandler(Protocol):
@@ -413,8 +361,13 @@ class OfflineUninstallHandler(Protocol):
     :func:`register_offline_uninstall`.
     """
 
-    def __call__(self, ref: str) -> dict[str, Any]:
-        """Uninstall ``ref`` on the deployment host and return the receipt payload."""
+    def __call__(self, ref: str, *, confirm: Callable[[Sequence[Mapping[str, Any]]], None]) -> dict[str, Any]:
+        """Uninstall ``ref`` on the deployment host and return the receipt payload.
+
+        ``confirm`` is called before anything is removed, with ``connector_id``, ``noun`` and
+        ``connections``, how many the uninstall revokes, of each connector the plugin ships; what
+        it raises ends the uninstall.
+        """
         ...
 
 
@@ -428,13 +381,10 @@ def register_offline_uninstall(handler: OfflineUninstallHandler) -> None:
 
 
 @app.command("uninstall")
-@covers(("POST", "/api/marketplace/uninstall"))
+@covers(("POST", "/api/marketplace/uninstall"), ("GET", "/api/connectors"), ("GET", "/api/connections"))
 def uninstall(
     ctx: typer.Context,
-    ref: Annotated[
-        str,
-        typer.Argument(help="Plugin ref 'namespace/name', or the name of an MCP server added by its address."),
-    ],
+    ref: Annotated[str, typer.Argument(help="Plugin ref 'namespace/name'.")],
     offline: Annotated[
         bool,
         typer.Option(
@@ -445,8 +395,11 @@ def uninstall(
             "server. Needs the server package (tai42-skeleton) installed with the CLI.",
         ),
     ] = False,
+    yes: Annotated[bool, typer.Option("--yes", help="Do not ask before connections are revoked.")] = False,
 ) -> None:
-    """Uninstall an installed plugin, or an MCP server added by its address.
+    """Uninstall an installed plugin and revoke the connections of the connectors it ships.
+
+    Where there is a connection to revoke, it says how many and asks first.
 
     Against the running server by default; with ``--offline``, on the deployment host with no
     server (the way out when the server cannot start because of the plugin).
@@ -455,14 +408,36 @@ def uninstall(
     """
     ctx_obj = app_context(ctx)
     if offline:
-        _run_offline_uninstall(ctx_obj, ref)
+        _run_offline_uninstall(ctx_obj, ref, yes=yes)
         return
+    _namespace, plugin = _split_ref(ref)
     with ctx_obj.client() as client:
+        shipped = [
+            each
+            for each in client.get("/api/connectors")["connectors"]
+            if each["source"]["kind"] == "marketplace" and each["source"]["plugin"] == plugin
+        ]
+        if warn_connectors_revoked(client, shipped) and not yes:
+            _ask_uninstall(ref)
         data = client.post("/api/marketplace/uninstall", json={"ref": ref})
-    emit_result(ctx_obj, data)
+    _emit_uninstalled(ctx_obj, data)
 
 
-def _run_offline_uninstall(ctx_obj: AppContext, ref: str) -> None:
+def _ask_uninstall(ref: str) -> None:
+    ask(f"Uninstall {ref}?")
+
+
+def _emit_uninstalled(ctx_obj: AppContext, data: dict[str, Any]) -> None:
+    """Print an uninstall's receipt, its ended connectors a line each; as it is under ``--json``."""
+    if ctx_obj.json_output:
+        print_json(data)
+        return
+    emit_result(ctx_obj, {key: value for key, value in data.items() if key != "connectors_ended"})
+    for ended in data["connectors_ended"]:
+        print_revoked(ended["noun"], ended["revoked_connections"], ended["connector_id"])
+
+
+def _run_offline_uninstall(ctx_obj: AppContext, ref: str, *, yes: bool) -> None:
     """Uninstall ``ref`` through the host-side handler and render its receipt.
 
     The handler is filled by the server package's ``tai.commands`` entry point at CLI load;
@@ -473,7 +448,13 @@ def _run_offline_uninstall(ctx_obj: AppContext, ref: str) -> None:
         raise typer.BadParameter(
             "--offline runs on the deployment host and needs the server package (tai42-skeleton) installed with the CLI"
         )
-    emit_result(ctx_obj, _offline_uninstall(ref))
+
+    def confirm(connectors: Sequence[Mapping[str, Any]]) -> None:
+        warned = [warn_revokes(each["noun"], each["connections"]) for each in connectors]
+        if any(warned) and not yes:
+            _ask_uninstall(ref)
+
+    _emit_uninstalled(ctx_obj, _offline_uninstall(ref, confirm=confirm))
 
 
 @app.command("update")
@@ -481,7 +462,14 @@ def _run_offline_uninstall(ctx_obj: AppContext, ref: str) -> None:
 def update(
     ctx: typer.Context,
     ref: Annotated[str, typer.Argument(help="Plugin ref 'namespace/name'.")],
-    version: Annotated[str | None, typer.Option("--version", help="Target version; omit for latest.")] = None,
+    version: Annotated[
+        str | None,
+        typer.Option("--version", help="Target version; omit for a newer one, refused where there is none."),
+    ] = None,
+    accept_public_routes: Annotated[
+        bool,
+        typer.Option("--accept-public-routes", help="Acknowledge new routes that answer without authentication."),
+    ] = False,
     env: Annotated[
         list[str] | None,
         typer.Option("--env", help="Store an env value with the plugin as KEY=VALUE (repeatable)."),
@@ -503,7 +491,8 @@ def update(
     ``--env KEY=VALUE`` and ``--secret KEY`` store env with the update, for any plugin
     (what a new version newly requires included); ``--dry-run`` previews the
     target's delivery and required env. A required var still missing and not passed
-    via ``--env`` fails the command before any update is posted.
+    via ``--env`` fails the command before any update is posted. ``--accept-public-routes`` is
+    required when the target adds routes that answer without authentication.
 
     Example: ``tai marketplace update tai42/toolbox``
     """
@@ -511,9 +500,9 @@ def update(
     env_values = _env_map(env)
     preview_body = compact({"ref": ref, "version": version})
     if dry_run:
-        _run_dry_run(ctx_obj, preview_body)
+        _run_dry_run(ctx_obj, preview_body, set(env_values))
         return
-    body = _update_body(ref, version, env_values, secret)
+    body = _update_body(ref, version, env_values, secret, accept_public_routes=accept_public_routes)
     with ctx_obj.client() as client:
         preview = client.post("/api/marketplace/install/preview", json=preview_body)
         _refuse_missing_env(preview, set(env_values))
@@ -589,7 +578,8 @@ _PLAIN_ITEM = "plain"
 def _write_template(source: Traversable, dest: Path, name: str) -> list[Path]:
     """Copy the ``source`` template tree to ``dest``, substituting the name token.
 
-    Every template file is UTF-8 text; the name token is replaced in each. Both the
+    Every template file is UTF-8 text; the name token is replaced in each. The bytecode an
+    installer compiles beside a template's modules is not the template's and stays out. Both the
     target dir and every subdir are created with ``exist_ok=False`` so a pre-existing
     path raises loudly rather than merging into an author's tree.
     """
@@ -597,6 +587,8 @@ def _write_template(source: Traversable, dest: Path, name: str) -> list[Path]:
 
     def recurse(node: Traversable, target: Path) -> None:
         for child in node.iterdir():
+            if child.name == "__pycache__":
+                continue
             child_target = target / child.name
             if child.is_dir():
                 child_target.mkdir(exist_ok=False)
@@ -627,7 +619,7 @@ def init(
         typer.Option("--dir", help="Target directory; defaults to ./NAME."),
     ] = None,
 ) -> None:
-    """Scaffold a plugin directory (yml, docs, licence, changelog) with one item of ``--kind``.
+    r"""Scaffold a plugin directory (yml, docs, licence, changelog) with one item of ``--kind``.
 
     ``--kind tool`` is a module item: the tree names a package and ships the module that
     registers the tool. ``--kind mcp-server`` is descriptor-only: nothing is installed but the
@@ -636,7 +628,8 @@ def init(
     serves the connector's sub-services. The written tree parses as a plugin spec and its docs
     validate as-is; edit the placeholders (``acme``, ``example.invalid``, the icon) before publishing.
 
-    Example: ``tai marketplace init acme-tools --kind tool --with-connector oauth``
+    Example: ``tai marketplace init acme-tools --kind tool \
+    --with-connector oauth``
     """
     if kind not in _KINDS:
         raise typer.BadParameter(f"--kind must be one of: {', '.join(_KINDS)}", param_hint="--kind")

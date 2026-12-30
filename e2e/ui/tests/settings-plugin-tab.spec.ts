@@ -40,6 +40,7 @@ test.describe('', { tag: needs('kind:identity', 'kind:studio_plugins:reference_p
       'Environment',
       'Profiles',
       'API keys',
+      'Sandbox profiles',
       'Service principals',
       'Backup',
       'Roles',

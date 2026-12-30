@@ -27,7 +27,6 @@ _CONFIG_DOORS = frozenset(
         "apply_change",
         "persist_change",
         "converge",
-        "reapply_manifest",
         "apply_replace",
         "apply_env_change",
         "apply_derived_env_change",

@@ -7,7 +7,12 @@ import logging
 from starlette.requests import Request
 
 from tai42_channel_web.routes.session_access import _client_bucket
-from tai42_channel_web.store.entry_gate import check_entry_code, entry_attempt_allowed, is_gate_enabled
+from tai42_channel_web.store.entry_gate import (
+    check_entry_code,
+    count_wrong_entry,
+    entry_attempts_spent,
+    is_gate_enabled,
+)
 from tai42_channel_web.words import ENTRY_REFUSED_MESSAGE
 
 logger = logging.getLogger(__name__)
@@ -27,8 +32,9 @@ async def _entry_gate_outcome(request: Request, identity: str, entry_code: str |
     The refusal reason (``missing``/``throttled``/``unknown``) or ``None`` when the route
     is ungated or the code is live.
 
-    The throttle is checked BEFORE the code lookup; missing/throttled/unknown all
-    resolve to a refusal, so no response ever differs by code validity (no oracle).
+    Only a wrong code counts toward the client's cap. A client at the cap is refused BEFORE
+    the code lookup; missing/throttled/unknown all resolve to a refusal, so no response ever
+    differs by code validity (no oracle).
     The presented value is never returned or logged. Both the page door and the rotate
     door call this one ladder and map a non-``None`` outcome to their own refusal
     shape — an HTML page or a JSON envelope.
@@ -38,9 +44,10 @@ async def _entry_gate_outcome(request: Request, identity: str, entry_code: str |
     bucket = _client_bucket(request)
     if entry_code is None:
         outcome = "missing"
-    elif not await entry_attempt_allowed(bucket):
+    elif await entry_attempts_spent(bucket):
         outcome = "throttled"
     elif not await check_entry_code(identity, entry_code):
+        await count_wrong_entry(bucket)
         outcome = "unknown"
     else:
         return None

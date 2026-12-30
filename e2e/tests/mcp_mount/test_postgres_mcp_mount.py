@@ -11,7 +11,7 @@ The child is a DYNAMIC/codegen MCP: at startup it introspects the connected sche
 generates one tool per relation per verb (``<verb>_<schema>_<table>``) — there is no raw
 ``execute_sql`` tool. The ``postgres_mcp_stack`` fixture seeds a known probe table into the
 stack's service database BEFORE boot, so the child generates its CRUD tool set and the
-mount binds it as ``postgres_<verb>_<schema>_<table>``.
+mount binds it as ``postgres__<verb>_<schema>_<table>``.
 
 Asserts (1) tool listing — the mounted server contributed the probe table's generated CRUD
 tools under the title prefix — and (2) one query round trip: the seeded row comes back through
@@ -23,6 +23,7 @@ from __future__ import annotations
 import pytest
 
 from tai42_e2e.manifests import POSTGRES_MCP_PROBE_ROW_NAME, POSTGRES_MCP_TITLE, postgres_mcp_tool_name
+from tai42_e2e.manifests.manifest_mcp import served_tool_name
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs("store:postgres", "setting:manifest-mcp-postgres")
@@ -31,10 +32,10 @@ pytestmark = pytest.mark.needs("store:postgres", "setting:manifest-mcp-postgres"
 async def test_postgres_mcp_tools_are_mounted(postgres_mcp_stack: TaiStack) -> None:
     async with postgres_mcp_stack.mcp(port=postgres_mcp_stack.port_a) as mcp:
         names = await mcp.tool_names()
-    prefixed = sorted(n for n in names if n.startswith(f"{POSTGRES_MCP_TITLE}_"))
+    prefixed = sorted(n for n in names if n.startswith(served_tool_name(POSTGRES_MCP_TITLE, "")))
     assert prefixed, f"no {POSTGRES_MCP_TITLE!r}-prefixed tools mounted from the external MCP: {sorted(names)}"
     # The dynamic MCP generated the full CRUD set for the seeded probe relation; each is bound
-    # under the title prefix as postgres_<verb>_<schema>_<table>. Asserting all four (write verbs
+    # under the title prefix as postgres__<verb>_<schema>_<table>. Asserting all four (write verbs
     # included) proves the mounted surface is the codegen surface, not a fixed tool list.
     for verb in ("select", "insert", "update", "delete"):
         expected = postgres_mcp_tool_name(verb)

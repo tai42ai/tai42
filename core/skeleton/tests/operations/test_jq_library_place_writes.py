@@ -28,7 +28,7 @@ from .._fakes.bus import FakeBus
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
 from .._fakes.stored_use import EveryStoredIdUsable
-from ..template._manager_fixtures import _InMemoryStorage, _no_holders
+from ..template._manager_fixtures import _InMemoryStorage, _no_holders, _none_held_alone
 
 _LIBRARY_FILE = "jq-library/files/base.jq"
 _PLACE_KEYS = ["jq-library", "jq-library/files", _LIBRARY_FILE]
@@ -68,6 +68,7 @@ def store(monkeypatch: pytest.MonkeyPatch, records: MemoryStoredFileOwnership) -
         store,
         on_evicted=instance.app._fire_template_evicted,
         held_templates=_no_holders,
+        held_alone=_none_held_alone,
         stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(instance.app._storage_registry, "_provider", store)

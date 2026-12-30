@@ -11,6 +11,7 @@ import logging
 from collections.abc import Awaitable, Callable
 
 from tai42_contract.conversations import AnswerPart, ConversationRoute
+from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.turn.message_media import claimed_message_media, named_media_ids, parts_media
@@ -18,7 +19,6 @@ from tai42_skeleton.conversations.turn.outcome import _FailedOutcome
 from tai42_skeleton.conversations.turn.record import _outcome_record
 from tai42_skeleton.conversations.turn.standing_locales import record_locales
 from tai42_skeleton.interactions.media_claims import MediaRefusedError
-from tai42_skeleton.runs.recorded_values import error_text
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
 

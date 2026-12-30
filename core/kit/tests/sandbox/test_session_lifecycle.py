@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import timedelta
 from typing import Any, cast
@@ -121,6 +122,7 @@ async def test_a_touch_moves_a_running_session_s_expiry(durability: SandboxDurab
 
     info = await session.info()
     assert (info.state, info.expires_at) == ("running", sandbox.clock + timedelta(seconds=300))
+    assert info.ttl_seconds == 300
 
 
 async def test_a_touch_of_an_asleep_session_moves_its_expiry_and_leaves_it_asleep() -> None:
@@ -189,6 +191,8 @@ async def test_a_touch_goes_by_the_ttl_of_the_session_woken_before_its_write(
 
     ledger = sandbox.session_ledger
     replace_method(monkeypatch, ledger, "touch", preceded_by(_sleep_and_wake))
+    # Past the wake's clock, so the touch moves the end the wake wrote.
+    sandbox.clock += timedelta(seconds=5)
 
     if ttl_seconds is None:
         with pytest.raises(SandboxSessionHasNoTtlError):
@@ -1070,6 +1074,92 @@ async def test_a_removal_a_create_overtakes_names_the_session_that_holds_the_wor
         await sandbox.remove_workspace(KEY)
 
     assert refused.value.session_id == row.id
+
+
+# -- the end of a session that is given a command --------------------------------------------------
+
+
+_COMMANDS: dict[str, Callable[[KitSandboxSession, float], Awaitable[object]]] = {
+    "exec": lambda session, seconds: session.exec(["true"], timeout_seconds=seconds),
+    "exec_start": lambda session, seconds: session.exec_start(["cat"], timeout_seconds=seconds),
+}
+
+
+@pytest.mark.parametrize("command", list(_COMMANDS.values()), ids=list(_COMMANDS))
+@pytest.mark.parametrize("durability", ["persistent", "ephemeral"])
+async def test_a_session_is_ended_as_idle_only_its_ttl_after_the_latest_moment_its_command_may_run_to(
+    durability: SandboxDurability, command: Callable[[KitSandboxSession, float], Awaitable[object]]
+) -> None:
+    sandbox, session = await _up(durability, ttl_seconds=10)
+    await command(session, 1800)
+    sandbox.clock += timedelta(seconds=1809)
+
+    assert await sandbox.reap() == []
+
+    sandbox.clock += timedelta(seconds=1)
+    assert await sandbox.reap() == [session.id]
+
+
+async def test_neither_a_touch_nor_a_shorter_command_brings_a_later_end_nearer() -> None:
+    sandbox, session = await _up(ttl_seconds=10)
+    end = sandbox.clock + timedelta(seconds=1810)
+    await session.exec(["true"], timeout_seconds=1800)
+
+    await session.touch()
+    await session.exec(["true"], timeout_seconds=5)
+
+    assert (await session.info()).expires_at == pytest.approx(end, abs=timedelta(seconds=1))
+
+
+async def test_an_exec_with_no_deadline_leaves_the_session_s_end_and_a_touch_moves_it() -> None:
+    sandbox, session = await _up(ttl_seconds=10)
+    before = (await session.info()).expires_at
+    sandbox.clock += timedelta(seconds=5)
+
+    handle = await session.exec_start(["cat"], timeout_seconds=None)
+
+    assert (await session.info()).expires_at == before
+    await session.touch()
+    assert (await session.info()).expires_at == sandbox.clock + timedelta(seconds=10)
+    await handle.kill()
+
+
+async def test_a_command_in_a_session_with_no_ttl_gives_it_no_end() -> None:
+    _, session = await _up(ttl_seconds=None)
+    await session.exec(["true"], timeout_seconds=5)
+    assert (await session.info()).expires_at is None
+
+
+@pytest.mark.parametrize("durability", ["persistent", "ephemeral"])
+async def test_a_reap_begun_before_a_command_moved_the_end_does_not_go_on(
+    durability: SandboxDurability, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox, session = await _up(durability, ttl_seconds=10)
+    sandbox.clock += timedelta(seconds=10)
+    theirs = await _peer(sandbox).get_session(session.id)
+    ledger = sandbox.session_ledger
+
+    async def command() -> None:
+        await theirs.exec(["true"], timeout_seconds=60)
+
+    replace_method(monkeypatch, ledger, "begin_end", preceded_by(command))
+
+    assert await sandbox.reap() == []
+
+    assert _acts(sandbox, "destroy compute") == []
+    assert (await session.info()).state == "running"
+
+
+async def test_a_sleep_asked_for_ends_a_session_a_command_reached_since_its_row_was_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sandbox, session = await _up(ttl_seconds=10)
+    replace_method(monkeypatch, sandbox.session_ledger, "begin_end", preceded_by(session.touch))
+    sandbox.clock += timedelta(seconds=5)
+
+    await sandbox.sleep_session(session.id)
+
+    assert (await session.info()).state == "asleep"
 
 
 # -- the reap ---------------------------------------------------------------------------------------

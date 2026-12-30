@@ -20,11 +20,12 @@ from langchain_core.messages.utils import count_tokens_approximately
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.runtime import Runtime
 
-from tai42_kit.llm.settings import trimming_middleware_settings
+from tai42_kit.llm.settings import TrimmingMiddlewareSettings
 
 logger = logging.getLogger(__name__)
 
-_MAX_TOKENS_ENV = "TRIMMING_MIDDLEWARE_MAX_TOKENS"
+# Where the budget is set, for the person who has to raise it.
+_BUDGET_SOURCE = "the trimming's max_tokens (TRIMMING_MIDDLEWARE_MAX_TOKENS, or the model call's own)"
 
 
 def _with_calls_answered(messages: Sequence[BaseMessage]) -> Sequence[BaseMessage]:
@@ -73,8 +74,7 @@ class TrimmingBudgetTooSmallError(Exception):
 
     Trimming would drop the very turn being answered, leaving the model to reply
     from the system prompt alone — an unservable overflow. Carries the budget and
-    measured token totals plus the env key that sets the budget, never the
-    message text.
+    measured token totals plus where the budget is set, never the message text.
     """
 
 
@@ -100,19 +100,14 @@ class TrimmingMiddleware(AgentMiddleware):
         self,
         system_prompt: SystemMessage | None = None,
         token_counter: Callable[[Sequence[BaseMessage]], int] = count_history_tokens,
-        **trim_kwargs,
+        *,
+        settings: TrimmingMiddlewareSettings,
     ) -> None:
-        """Configure trimming with an optional per-run ``system_prompt`` and token counter.
-
-        ``trim_kwargs`` override the configured trimming settings (``max_tokens``,
-        ``include_system``, and the rest passed through to ``trim_messages``).
-        """
+        """Trim as ``settings`` says, with an optional per-run ``system_prompt`` and token counter."""
         super().__init__()
         self.system_prompt = system_prompt
         self.token_counter = token_counter
-        settings = trimming_middleware_settings()
         self.trim_kwargs = settings.model_dump(exclude_none=True)
-        self.trim_kwargs.update(trim_kwargs)
 
     def before_model(self, state: AgentState, runtime: Runtime) -> dict[str, Any] | None:
         """Trim the history to the budget before the model call, or return ``None`` to leave it.
@@ -149,16 +144,16 @@ class TrimmingMiddleware(AgentMiddleware):
             raise TrimmingBudgetTooSmallError(
                 f"Trimming budget of {budget} tokens cannot fit {counted} "
                 f"({required} tokens needed) out of {total} input tokens; "
-                f"raise {_MAX_TOKENS_ENV}."
+                f"raise {_BUDGET_SOURCE}."
             )
 
         if trimmed == messages:
             return None
 
         logger.warning(
-            "Trimming shortened the history to fit the %d-token budget (%s): %d of %d message(s) are left",
+            "Trimming shortened the history to fit the %d-token budget, %s: %d of %d message(s) are left",
             budget,
-            _MAX_TOKENS_ENV,
+            _BUDGET_SOURCE,
             len(trimmed),
             len(messages),
         )

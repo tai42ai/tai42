@@ -17,6 +17,6 @@
             fields:
               - key: api_token
                 label: API token
-                target: header
+                target: env
                 required: true
                 secret: true

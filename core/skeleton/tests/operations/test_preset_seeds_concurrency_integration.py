@@ -26,11 +26,12 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Collection, Iterator
 from typing import NamedTuple
 
 import pytest
 from tai42_contract.presets import PresetSeed, PresetSeedToolMeta
+from tai42_contract.presets.errors import PresetNotFoundError
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import pinned_connection
 from tai42_kit.settings import reset_all_settings
@@ -44,9 +45,11 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations import presets as preset_ops
+from tai42_skeleton.presets.quarantine import displaced_key
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 
 from .._env_gated_tiers import require_real_pg
+from .._fakes.preset_ownership import store_preset_body
 from .._platform_chains import apply_platform_chains
 
 # Presets seeded over a real Postgres; access control is not these tests' to exercise.
@@ -93,8 +96,9 @@ async def real_seed(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[PresetSeed
         mgr = instance.app.preset_manager
         if mgr.is_registered(name):
             await mgr.remove(name)
-        await execute_store_sql("DELETE FROM tool_meta WHERE tool_name = %s", (name,))
-        await execute_store_sql("DELETE FROM versioned_documents WHERE kind = 'preset' AND name = %s", (name,))
+        for stored in (name, displaced_key(name, 1), displaced_key(name, 2)):
+            await execute_store_sql("DELETE FROM tool_meta WHERE tool_name = %s", (stored,))
+            await execute_store_sql("DELETE FROM versioned_documents WHERE kind = 'preset' AND name = %s", (stored,))
         await execute_store_sql("DELETE FROM tool_folders WHERE name = %s", (name,))
 
 
@@ -116,27 +120,27 @@ def race_gates(monkeypatch: pytest.MonkeyPatch) -> Iterator[_RaceGates]:
     parked = asyncio.Event()
     released = asyncio.Event()
     real_delete_meta = PostgresToolMetaStore.delete_meta
-    real_lock = preset_ops.advisory_name_lock
+    real_lock = preset_ops.advisory_names_lock
 
     def _is(task_name: str) -> bool:
         task = asyncio.current_task()
         return task is not None and task.get_name() == task_name
 
-    async def parking_delete_meta(self, tool_name: str) -> None:
+    async def parking_delete_meta(self, tool_name: str, *, tx=None) -> None:
         if _is("applier-second"):
             parked.set()
             await park_until(released)
-        await real_delete_meta(self, tool_name)
+        await real_delete_meta(self, tool_name, tx=tx)
 
-    def signalling_lock(component: str, namespace: int, name: str):
+    def signalling_lock(component: str, namespace: int, names: Collection[str]):
         # The first applier is about to WAIT for the lock the second holds: releasing the
         # second here is what lets the serialized world make progress.
         if _is("applier-first"):
             released.set()
-        return real_lock(component, namespace, name)
+        return real_lock(component, namespace, names)
 
     monkeypatch.setattr(PostgresToolMetaStore, "delete_meta", parking_delete_meta)
-    monkeypatch.setattr(preset_ops, "advisory_name_lock", signalling_lock)
+    monkeypatch.setattr(preset_ops, "advisory_names_lock", signalling_lock)
     yield _RaceGates(parked, released)
     released.set()
 
@@ -190,7 +194,7 @@ async def test_create_door_on_a_present_name_keeps_its_overlay_on_real_postgres(
         # registration (what the door's local pre-checks read) does not.
         await instance.app.preset_manager.remove(real_seed.name)
 
-        with pytest.raises(ConflictError, match="already exists"):
+        with pytest.raises(ConflictError, match="is taken by preset"):
             await preset_ops.create_preset(
                 name=real_seed.name,
                 base_tool="echo",
@@ -206,3 +210,31 @@ async def test_create_door_on_a_present_name_keeps_its_overlay_on_real_postgres(
         assert meta.tags == ["featured"]
         assert meta.folder_id is not None
         assert len(await instance.app.presets.store.list_versions(real_seed.name)) == 1
+
+
+async def test_concurrent_appliers_displace_another_record_once_on_real_postgres(
+    real_seed: PresetSeed, race_gates: _RaceGates
+) -> None:
+    """Two appliers meet a preset stored under the seed's name: it is moved to one displaced key with its
+    overlay, and the seed's own preset is written once."""
+    key = displaced_key(real_seed.name, 1)
+    async with instance.app.app_context(_manifest()):
+        await store_preset_body(real_seed.name, "weather")
+        await instance.app.tool_meta.store.merge_meta(real_seed.name, patch={"display_name": "Mine"})
+
+        second = asyncio.create_task(preset_ops._apply_one_seed(real_seed), name="applier-second")
+        await wait_reached(race_gates.parked, "the second applier's park")
+        first = asyncio.create_task(preset_ops._apply_one_seed(real_seed), name="applier-first")
+        await asyncio.gather(first, second)
+
+        store = instance.app.presets.store
+        assert (await store.preset_ownership(real_seed.name)).seeded_as == real_seed.name
+        assert (await store.get_active_body(key)).base_tool == "weather"
+        with pytest.raises(PresetNotFoundError):
+            await store.get_preset(displaced_key(real_seed.name, 2))
+        labels = {name: await instance.app.tool_meta.store.get_meta(name) for name in (real_seed.name, key)}
+        assert {name: meta and meta.display_name for name, meta in labels.items()} == {
+            real_seed.name: "Echo Bot",
+            key: "Mine",
+        }
+        assert instance.app.preset_manager.is_registered(real_seed.name)

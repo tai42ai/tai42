@@ -18,10 +18,9 @@ from tai42_contract.interactions import FormReactionClosedError, FormReactionHan
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
+from tai42_skeleton.interactions.callback_claim import resolve_claim
 from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR
 from tai42_skeleton.interactions.reaction import react
-from tai42_skeleton.interactions.settings import InteractionsSettings
-from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.middleware.rate_limit import SKELETON_ROUTE_BUDGET
 from tai42_skeleton.operations.adapter import parse_json_object
 from tai42_skeleton.operations.errors import BadRequestError
@@ -39,7 +38,7 @@ _pkg = sys.modules["tai42_skeleton.routers.interactions"]
 def _parse_react_body(raw: bytes) -> Response | tuple[Any, Any]:
     """Parse a mid-form reaction body into ``(event, values)``, or a 400 ``Response``.
 
-    The reacting channel forwards ``{"event": {...}, "values": {...}}`` — the triggering
+    The body is ``{"event": {...}, "values": {...}}`` — the triggering
     event and the values filled so far. A malformed or incomplete body is a 400.
     """
     if not raw:
@@ -53,9 +52,7 @@ def _parse_react_body(raw: bytes) -> Response | tuple[Any, Any]:
     return parsed["event"], parsed["values"]
 
 
-async def _callback_react(
-    request: Request, r: Any, store: InteractionStore, settings: InteractionsSettings, raw: bytes
-) -> Response:
+async def _callback_react(request: Request, raw: bytes) -> Response:
     """The mid-form reaction claim for a ticketed channel-delivered reacting form.
 
     A SIBLING of the answer callback door under the SAME ticket (the ticket is the
@@ -64,10 +61,10 @@ async def _callback_react(
     answer is recorded and the durable record is untouched. A handler failure/deadline is a
     loud 502 (never a stale/silent value). ``raw`` is the body the caller's size guard read.
     """
-    ticket = request.path_params["ticket"]
-    interaction_id = await store.resolve_ticket(r, ticket)
-    if interaction_id is None:
+    resolved = await resolve_claim(request.path_params["ticket"])
+    if resolved is None:
         return callback_json({"error": "not found"}, 404)
+    interaction_id, _state = resolved
     parsed = _parse_react_body(raw)
     if isinstance(parsed, Response):
         return parsed

@@ -25,20 +25,20 @@ import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from fastmcp.exceptions import ValidationError as ArgumentsRefused
-from pydantic import ValidationError
 from pydantic_settings import SettingsConfigDict
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import CallbackSchema
 from tai42_contract.backend.schedule_store import ScheduleStore
 from tai42_contract.extensions import ExtensionKind
 from tai42_contract.monitoring import MonitoringLevel, SpanKind
+from tai42_contract.secrets import mask_secrets
 from tai42_contract.tools import ClientToolError
 from tai42_kit.backend import ASYNC_TASK_EXTENSION, BackendDispatchSettings, register_task_branches
 from tai42_kit.backend.testing import RecordingFireInteractions
 from tai42_kit.utils.unset import UNSET
 
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.exceptions.exceptions import TaiValidationError
+from tai42_skeleton.exceptions.exceptions import TaiValidationError, ToolInputRefusedError
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.monitoring import init_monitoring, reset_monitoring
 from tai42_skeleton.tools.adapters.mcp_tool_to_func import mcp_tool_to_func
@@ -84,9 +84,8 @@ def test_an_object_without_additional_properties_reaches_the_wire_whole(object_s
 def test_an_undeclared_key_under_additional_properties_false_is_refused_before_sending() -> None:
     tool = remote_tool({"type": "object", "properties": {"options": _STRICT}, "required": ["options"]})
     client = WireClient(tool_result())
-    with pytest.raises(ValidationError) as excinfo:
+    with pytest.raises(ToolInputRefusedError, match=r"^unknown field options\.k$"):
         _call(tool, client, options={"a": "x", "k": 1})
-    assert excinfo.value.errors()[0]["type"] == "extra_forbidden"
     assert client.sent == []
 
 
@@ -241,6 +240,18 @@ def test_the_bound_tool_advertises_each_arguments_value_constraints() -> None:
     }
 
 
+def test_the_bound_tool_advertises_what_the_server_said_of_each_argument() -> None:
+    query = {"type": "string", "description": "Lucene syntax, not free text"}
+    since = {"type": "string", "format": "date-time", "description": "The earliest entry", "default": "now"}
+    input_schema = {"type": "object", "properties": {"query": query, "since": since}, "required": ["query"]}
+
+    async def advertised() -> dict[str, Any]:
+        async with served(input_schema, WireClient(tool_result())) as name:
+            return (await app.tools.get_tool(name)).parameters
+
+    assert asyncio.run(advertised())["properties"] == {"query": query, "since": since}
+
+
 def test_a_root_that_is_not_an_object_is_refused_at_bind() -> None:
     with pytest.raises(TaiValidationError, match="probe"):
         mcp_tool_to_func(
@@ -286,6 +297,27 @@ def test_the_call_span_records_the_arguments_as_sent(backend: RecordingMonitorin
     assert span["input"] == sent
     assert span["span"].updates[-1]["output"] == {"done": True}
     assert span["span"].updates[-1]["level"] is None
+
+
+def test_the_call_span_wraps_each_argument_the_server_marks_a_secret_and_the_server_gets_it(
+    backend: RecordingMonitoring,
+) -> None:
+    backend.writer.active_trace_id = "trace-1"
+    client = WireClient(tool_result())
+    marking = {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "key": {"type": "string", "writeOnly": True},
+            "keys": {"type": "object", "additionalProperties": {"type": "string", "format": "password"}},
+        },
+    }
+    given = {"name": "a", "key": "s3cr3t", "keys": {"A": "t0k3n"}}
+    _call(remote_tool(marking), client, **given)
+
+    assert client.sent == [given]
+    (span,) = backend.writer.spans
+    assert mask_secrets(span["input"]) == {"name": "a", "key": "[secret]", "keys": {"A": "[secret]"}}
 
 
 def test_the_call_span_through_run_tool_records_every_key_sent(backend: RecordingMonitoring) -> None:
@@ -443,7 +475,9 @@ class _Extensions:
     def __init__(self) -> None:
         self.factories: dict[str, Callable[..., Any]] = {}
 
-    def extension(self, f: Callable[..., Any], *, kind: ExtensionKind, name: str) -> Callable[..., Any]:
+    def extension(
+        self, f: Callable[..., Any], *, kind: ExtensionKind, name: str, tool_refs: Any = None
+    ) -> Callable[..., Any]:
         self.factories[name] = f
         return f
 

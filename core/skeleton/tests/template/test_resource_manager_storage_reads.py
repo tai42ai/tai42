@@ -32,7 +32,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> InMemoryBytesStorage:
         recording.stage_stored_file(path, data, "text/plain")
     registry = StorageRegistry()
     registry.register_storage(lambda: recording)  # type: ignore[arg-type]
-    monkeypatch.setattr(app, "_storage_registry", registry)
+    monkeypatch.setattr(app._serving_core, "_storage_registry", registry)
     monkeypatch.setattr(app, "_resource_manager_cache", None)
     set_ownership_gate(monkeypatch, enable=False)
     return recording

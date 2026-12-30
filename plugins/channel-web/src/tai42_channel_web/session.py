@@ -1,4 +1,4 @@
-"""The visitor session: the ``tai_web_session`` cookie, and the two ids behind it.
+"""The visitor session: the ``tai_web_session.<id>`` cookie of one chat, and the two ids behind it.
 
 A visitor is anonymous — this plugin has no login and no authenticated caller. The
 chat page mints a SECRET token into an httpOnly cookie and registers it server-side
@@ -31,6 +31,7 @@ door checks ``Content-Type``.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import secrets
 
@@ -48,15 +49,21 @@ SESSION_COOKIE_BASE = "tai_web_session"
 # name scoped to this plugin's own mount prefix, where the page, its assets and the
 # chat doors all live.
 _HOST_PREFIX = "__Host-"
+_CHAT_ID_CHARS = 16
 
 
-def session_cookie_name(secure: bool) -> str:
-    """The cookie name this deployment mints and reads back.
+def session_cookie_name(secure: bool, identity: str) -> str:
+    """The cookie name this deployment mints and reads back for the chat named ``identity``.
 
-    The two names are never accepted interchangeably: the mode decides one name, and a
-    cookie under the other is not this deployment's.
+    One name per chat, so a browser in two chats of one site holds two sessions; the name
+    carries a digest because a chat's name may hold characters a cookie name may not.
+    The two modes' names are never accepted interchangeably: a cookie under the other is
+    not this deployment's.
     """
-    return f"{_HOST_PREFIX}{SESSION_COOKIE_BASE}" if secure else SESSION_COOKIE_BASE
+    # A JSON body can carry a lone surrogate, which strict UTF-8 refuses.
+    chat_id = hashlib.sha256(identity.encode("utf-8", "surrogatepass")).hexdigest()[:_CHAT_ID_CHARS]
+    name = f"{SESSION_COOKIE_BASE}.{chat_id}"
+    return f"{_HOST_PREFIX}{name}" if secure else name
 
 
 def session_cookie_path(secure: bool, mount_base: str) -> str:
@@ -98,20 +105,20 @@ def mint_visitor_id() -> str:
     return secrets.token_urlsafe(_VISITOR_ID_BYTES)
 
 
-def session_token(request: Request, settings: WebSettings) -> str | None:
-    """The caller's cookie token, or ``None`` when there is no session.
+def session_token(request: Request, settings: WebSettings, identity: str) -> str | None:
+    """The caller's cookie token for the chat ``identity``, or ``None`` when there is no session.
 
-    ``None`` when there is no cookie under this deployment's name or its value is not a
+    ``None`` when there is no cookie under this deployment's name for that chat or its value is not a
     minted token — both mean "no session" before the store is even asked.
     """
-    value = request.cookies.get(session_cookie_name(settings.session_cookie_secure))
+    value = request.cookies.get(session_cookie_name(settings.session_cookie_secure, identity))
     if value is None or _SESSION_TOKEN.match(value) is None:
         return None
     return value
 
 
-def set_session_cookie(response: Response, token: str, settings: WebSettings, mount_base: str) -> None:
-    """Set (or refresh the ``Max-Age`` of) the visitor's session cookie.
+def set_session_cookie(response: Response, token: str, settings: WebSettings, mount_base: str, identity: str) -> None:
+    """Set (or refresh the ``Max-Age`` of) the visitor's session cookie of the chat ``identity``.
 
     ``mount_base`` is this deployment's absolute mount prefix for the web channel; a
     plain-http deployment scopes the cookie ``Path`` to it. ``httponly`` keeps the
@@ -120,7 +127,7 @@ def set_session_cookie(response: Response, token: str, settings: WebSettings, mo
     """
     secure = settings.session_cookie_secure
     response.set_cookie(
-        session_cookie_name(secure),
+        session_cookie_name(secure, identity),
         token,
         max_age=settings.session_ttl_seconds,
         path=session_cookie_path(secure, mount_base),

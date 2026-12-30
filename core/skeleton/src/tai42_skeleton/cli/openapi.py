@@ -202,6 +202,7 @@ def _route_model_modes(
     for meta in metas:
         if meta.response_model is not None:
             pairs.add((meta.response_model, _SERIALIZATION))
+        pairs.update((model, _SERIALIZATION) for model in meta.error_models.values())
         if meta.request_model is not None:
             pairs.add((meta.request_model, _VALIDATION))
         if meta.query_model is not None:
@@ -303,20 +304,16 @@ def _check_unique_parameters(parameters: list[dict[str, Any]], *, path: str, met
         seen.add(key)
 
 
-def _json_envelope_schema(meta: RouteMetadata, schemas: _ComponentSchemas) -> dict[str, Any]:
-    if meta.response_model is None:
-        data_schema: dict[str, Any] = {}
-    else:
-        data_schema = schemas.ref(meta.response_model, _SERIALIZATION)
+def _json_envelope_schema(model: type[BaseModel] | None, schemas: _ComponentSchemas) -> dict[str, Any]:
     return {
         "type": "object",
-        "properties": {"data": data_schema},
+        "properties": {"data": {} if model is None else schemas.ref(model, _SERIALIZATION)},
         "required": ["data"],
     }
 
 
-def _json_body_schema(meta: RouteMetadata, schemas: _ComponentSchemas) -> dict[str, Any]:
-    """The ``application/json`` success body schema.
+def _json_body_schema(meta: RouteMetadata, model: type[BaseModel] | None, schemas: _ComponentSchemas) -> dict[str, Any]:
+    """The ``application/json`` schema of a body of the route that is ``model``'s, a success or a typed refusal.
 
     An enveloped route (the default) wraps its model in ``{"data": <model>}``. A route
     declared ``enveloped=False`` answers a RAW top-level body, so its model is the body
@@ -325,10 +322,10 @@ def _json_body_schema(meta: RouteMetadata, schemas: _ComponentSchemas) -> dict[s
     here is a broken registration, raised LOUDLY rather than emitting an empty body.
     """
     if meta.enveloped:
-        return _json_envelope_schema(meta, schemas)
-    if meta.response_model is None:
+        return _json_envelope_schema(model, schemas)
+    if model is None:
         raise ValueError(f"route {meta.path} declares enveloped=False without a response_model")
-    return schemas.ref(meta.response_model, _SERIALIZATION)
+    return schemas.ref(model, _SERIALIZATION)
 
 
 def _success_response(meta: RouteMetadata, method: str, schemas: _ComponentSchemas) -> dict[str, Any]:
@@ -350,7 +347,7 @@ def _success_response(meta: RouteMetadata, method: str, schemas: _ComponentSchem
     content: dict[str, Any] = {}
     for media_type in media_types:
         if media_type == "application/json":
-            content[media_type] = {"schema": _json_body_schema(meta, schemas)}
+            content[media_type] = {"schema": _json_body_schema(meta, meta.response_model, schemas)}
         else:
             content[media_type] = {"schema": {"type": "string"}}
     no_body_reason = meta.response_model is None and meta.no_body_reason
@@ -430,12 +427,18 @@ def _unavailable_response(meta: RouteMetadata) -> dict[str, Any] | None:
 def _operation_responses(meta: RouteMetadata, method: str, schemas: _ComponentSchemas) -> dict[str, Any]:
     """The operation's ``responses`` map.
 
-    Covers the success status, any additional success statuses, the plain-envelope error statuses
-    other than ``503``, and the one ``503`` slot admitting every ``503`` body the route answers.
+    Covers the success status, any additional success statuses, the refusals answered with a model
+    of their own, the plain-envelope error statuses other than ``503``, and the one ``503`` slot
+    admitting every ``503`` body the route answers.
     """
     responses: dict[str, Any] = {str(meta.success_status): _success_response(meta, method, schemas)}
     for status in meta.additional_success_statuses:
         responses[str(status)] = _success_response(meta, method, schemas)
+    for status, model in meta.error_models.items():
+        responses[str(status)] = {
+            "description": _STATUS_DESCRIPTIONS.get(status, "Error."),
+            "content": {"application/json": {"schema": _json_body_schema(meta, model, schemas)}},
+        }
     for status in meta.error_statuses:
         if status != 503:
             responses[str(status)] = _error_response(status)

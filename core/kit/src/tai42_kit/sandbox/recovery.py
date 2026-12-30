@@ -1,7 +1,8 @@
 """The recovery: the ledger's rows reconciled with the objects the provider lists, rows first.
 
-The listing names every compute that still stands and every environment object, and nothing else, so
-a ``running`` row no compute names is a row whose compute is gone. Each case is one act:
+The listing names every compute that still stands and every environment object, and beside them only
+a fallen compute it could not remove, which counts as none; so a ``running`` row no standing compute
+names is a row whose compute is gone. Each case is one act:
 
 * a ``creating`` row whose claim is live is left alone, its computes with it; one whose claim lapsed
   is taken, each compute naming it ended, and the row removed, whether or not an end raised;
@@ -11,7 +12,8 @@ a ``running`` row no compute names is a row whose compute is gone. Each case is 
   is left alone;
 * a compute naming no row, or an ``asleep`` one, is ended;
 * an object that carries no row id, made beside a compute, is ended unless a create holds its key;
-* an environment no live prepare holds and no ``ready`` row names is removed under its key's claim.
+* an environment no live prepare holds and no ``ready`` row names is removed under its key's claim;
+* a fallen compute the listing could not remove is a failed act, left to the next recovery.
 
 Durable disks are kept by every act. The rows are read before the objects, and an act holds only
 where its case still stands: a row's is a script conditional on the row as read or on its lapsed
@@ -31,9 +33,11 @@ from tai42_kit.sandbox.claims import Claim
 from tai42_kit.sandbox.interval_acts import act_on_each
 from tai42_kit.sandbox.lapsed_create import compute_text, end_lapsed_create, ended_compute_text
 from tai42_kit.sandbox.ledger import ActOutcome, LapsedTakeOutcome, SessionRow
-from tai42_kit.sandbox.provider_seam import ListedCompute, ListedEnvironment
+from tai42_kit.sandbox.provider_seam import ListedCompute, ListedEnvironment, ProviderObject
 
 if TYPE_CHECKING:
+    from tai42_contract.sandbox import SandboxError
+
     from tai42_kit.sandbox.base import ManagedSandbox
 
 logger = logging.getLogger(__name__)
@@ -52,8 +56,9 @@ async def recover_orphans(sandbox: ManagedSandbox) -> list[str]:
     rows = await sandbox.session_ledger.list_rows()
     environments = await sandbox.environment_ledger.list_rows()
     objects = await sandbox._list_objects()
-    computes = [obj for obj in objects if isinstance(obj, ListedCompute)]
-    listed_keys = [obj.cache_key for obj in objects if isinstance(obj, ListedEnvironment)]
+    standing = [obj for obj in objects if obj.removal_failure is None]
+    computes = [obj for obj in standing if isinstance(obj, ListedCompute)]
+    listed_keys = [obj.cache_key for obj in standing if isinstance(obj, ListedEnvironment)]
     return await act_on_each(
         [
             *_row_cases(sandbox, rows, computes),
@@ -63,6 +68,7 @@ async def recover_orphans(sandbox: ManagedSandbox) -> list[str]:
                 ready={row.cache_key for row in environments if row.state == "ready"},
                 found=[*(row.cache_key for row in environments if row.state == "preparing"), *listed_keys],
             ),
+            *_unremoved_cases(objects),
         ],
         _make,
         label=lambda case: case.label,
@@ -174,3 +180,24 @@ async def _remove_unheld_environment(sandbox: ManagedSandbox, cache_key: str) ->
     if not await sandbox.prepared_environments.remove_unheld(sandbox, cache_key):
         return None
     return f"removed the prepared environment {cache_key}, which no prepare holds and no ready row names"
+
+
+# -- the fallen computes the listing could not remove -------------------------
+
+
+def _unremoved_cases(objects: list[ProviderObject]) -> list[_Case]:
+    return [
+        _Case(f"the removal of {_fallen_text(obj)}", lambda failure=failure: _raise(failure))
+        for obj in objects
+        if (failure := obj.removal_failure) is not None
+    ]
+
+
+def _fallen_text(obj: ProviderObject) -> str:
+    if isinstance(obj, ListedEnvironment):
+        return f"a compute of the prepared environment {obj.cache_key}"
+    return compute_text(obj)
+
+
+async def _raise(failure: SandboxError) -> None:
+    raise failure

@@ -50,11 +50,7 @@ from .fake_pipeline import FakeConfigStore, FakeReloadAdmin, _service
 pytestmark = pytest.mark.usefixtures("admin_caller")
 
 _URL = "https://example.com/mcp"
-_TAIL = "remove those references first, or keep those tools picked"
-_NOTIFY_MESSAGE = (
-    "tool selection of 'acme' cannot unpick 'acme_send' — held by:\n"
-    "- preset 'notify' has base tool 'acme_send'\n" + _TAIL
-)
+_NOTIFY_MESSAGE = "acme: acme__send is used by:\n- preset 'notify' has base tool 'acme__send'"
 
 
 def _entry(title: str = "acme", *, include: list[str] | None = None, exclude: list[str] | None = None) -> dict:
@@ -100,7 +96,7 @@ class _World:
         self.store = FakeConfigStore(manifest={"mcp": [_entry()]})
         self.bodies: dict[str, PresetBody] = {}
         self.schedules: dict[str, FixtureRecord] = {}
-        self.served: dict[str, list[str]] = {"acme": ["acme_send", "acme_read"]}
+        self.served: dict[str, list[str]] = {"acme": ["acme__send", "acme__read"]}
         self.listing_error: Exception | None = None
         self.admin = FakeReloadAdmin(served=self.served)
         self.bus = FakeBus(origin="serve-test")
@@ -170,7 +166,7 @@ def _hold_listing(monkeypatch: pytest.MonkeyPatch) -> None:
     ]
     monkeypatch.setitem(instance.app._mcp_listed_tools, "acme", tools)
     # The bind holds only the selected tools; the check reads the whole listing.
-    monkeypatch.setitem(instance.app._mcp_bound_tools, "acme", {"acme_read"})
+    monkeypatch.setitem(instance.app._mcp_bound_tools, "acme", {"acme__read"})
 
 
 # -- the write doors -------------------------------------------------------------------------
@@ -236,9 +232,9 @@ def door(request: pytest.FixtureRequest) -> Door:
 # -- the refusal, on every door -------------------------------------------------------------
 
 
-@pytest.mark.parametrize("change", [{"include": ["acme_read"]}, {"exclude": ["acme_send"]}])
+@pytest.mark.parametrize("change", [{"include": ["acme__read"]}, {"exclude": ["acme__send"]}])
 async def test_every_door_refuses_an_unpick_a_preset_holds(world: _World, door: Door, change: dict) -> None:
-    world.bodies = {"notify": _body("acme_send")}
+    world.bodies = {"notify": _body("acme__send")}
     before = copy.deepcopy(world.store.manifest)
 
     with pytest.raises(ConflictError) as caught:
@@ -256,7 +252,7 @@ async def test_every_door_refuses_502_when_the_server_cannot_be_listed(world: _W
     before = copy.deepcopy(world.store.manifest)
 
     with pytest.raises(UpstreamError) as caught:
-        await door(world, _entry(include=["acme_read"]))
+        await door(world, _entry(include=["acme__read"]))
 
     message = caught.value.message
     assert message.startswith("tool selection of 'acme' cannot be checked: the server did not list its tools: ")
@@ -270,12 +266,12 @@ async def test_every_door_checks_against_the_listing_this_worker_bound_from_and_
     listing_world: _World, door: Door, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _hold_listing(monkeypatch)
-    listing_world.bodies = {"notify": _body("acme_send")}
-    listing_world.referee("acme_blob", "schedule", "nightly")
+    listing_world.bodies = {"notify": _body("acme__send")}
+    listing_world.referee("acme__blob", "schedule", "nightly")
     before = copy.deepcopy(listing_world.store.manifest)
 
     with pytest.raises(ConflictError) as caught:
-        await door(listing_world, _entry(include=["acme_read"]))
+        await door(listing_world, _entry(include=["acme__read"]))
 
     assert caught.value.message == _NOTIFY_MESSAGE
     assert listing_world.store.manifest == before
@@ -334,7 +330,7 @@ async def test_every_door_with_no_listing_held_refuses_by_the_servers_record(
     before = copy.deepcopy(listing_world.store.manifest)
 
     with pytest.raises(error) as caught:
-        await door(listing_world, _entry(include=["acme_read"]))
+        await door(listing_world, _entry(include=["acme__read"]))
 
     raised = cast("Any", caught.value)
     assert raised.message == f"tool selection of 'acme' cannot be checked: the server did not list its tools: {cause}"
@@ -348,53 +344,50 @@ async def test_every_door_refuses_an_invalid_write_400_before_listing_the_server
     # server whose listing fails: the invalid document is refused first, with no listing.
     # The doors that call the config service directly see its ``ValueError``, which an
     # operation answers as a 400.
-    world.bodies = {"notify": _body("acme_send")}
+    world.bodies = {"notify": _body("acme__send")}
     world.listing_error = ConnectionError("refused")
     before = copy.deepcopy(world.store.manifest)
     refusal = ValueError if door in _SERVICE_DOORS else BadRequestError
 
     with pytest.raises(refusal, match="ACME_UNSET_PICK"):
-        await door(world, _entry(include=["acme_read", "!ENV ${ACME_UNSET_PICK}"]))
+        await door(world, _entry(include=["acme__read", "!ENV ${ACME_UNSET_PICK}"]))
 
     assert world.admin.listed == []
     assert world.store.manifest == before
 
 
 async def test_every_door_writes_an_unpick_nothing_holds(world: _World, door: Door) -> None:
-    world.store.manifest = {"mcp": [_entry(include=["acme_send", "acme_read"])]}
+    world.store.manifest = {"mcp": [_entry(include=["acme__send", "acme__read"])]}
 
-    await door(world, _entry(include=["acme_send"]))
+    await door(world, _entry(include=["acme__send"]))
 
-    assert world.stored()["include"] == ["acme_send"]
+    assert world.stored()["include"] == ["acme__send"]
     assert world.admin.listed == []
 
 
 async def test_a_registered_rename_referee_refuses_the_unpick(world: _World) -> None:
-    world.referee("acme_send", "schedule", "nightly")
+    world.referee("acme__send", "schedule", "nightly")
 
     with pytest.raises(ConflictError) as caught:
-        await _tool_filter(world, _entry(include=["acme_read"]))
+        await _tool_filter(world, _entry(include=["acme__read"]))
 
-    assert caught.value.message == (
-        "tool selection of 'acme' cannot unpick 'acme_send' — held by:\n- schedule 'nightly' uses 'acme_send'\n" + _TAIL
-    )
+    assert caught.value.message == "acme: acme__send is used by:\n- schedule 'nightly' uses 'acme__send'"
     assert world.stored()["include"] == []
 
 
 async def test_a_role_member_reads_the_holders_its_role_reads_and_a_count_of_the_others(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    world.bodies = {"notify": _body("acme_send")}
-    world.referee("acme_send", "schedule", "nightly")
+    world.bodies = {"notify": _body("acme__send")}
+    world.referee("acme__send", "schedule", "nightly")
 
     with bound_caller(monkeypatch, {"presets": "read"}), pytest.raises(ConflictError) as caught:
-        await _tool_filter(world, _entry(include=["acme_read"]))
+        await _tool_filter(world, _entry(include=["acme__read"]))
 
     assert caught.value.message == (
-        "tool selection of 'acme' cannot unpick 'acme_send' — held by:\n"
-        "- preset 'notify' has base tool 'acme_send'\n"
-        "- schedule: 1 not readable with your role\n"
-        f"{_TAIL}; the others need someone with access to 'schedules'"
+        "acme: acme__send is used by:\n"
+        "- preset 'notify' has base tool 'acme__send'\n"
+        "- schedule: 1 not readable with your role"
     )
     assert "nightly" not in caught.value.message + repr(caught.value.extra)
     assert world.store.persisted == []
@@ -407,7 +400,7 @@ async def test_a_raising_referee_propagates_and_nothing_is_written(world: _World
     instance.app.tools.register_rename_referee(boom)
 
     with pytest.raises(RuntimeError, match="referee store unreadable"):
-        await _tool_filter(world, _entry(include=["acme_read"]))
+        await _tool_filter(world, _entry(include=["acme__read"]))
     assert world.store.persisted == []
 
 
@@ -419,7 +412,7 @@ async def test_the_states_referee_refuses_a_tool_held_only_by_state_records(
     from tai42_skeleton.states.store import PostgresStatesStore
 
     async def count(_store: Any, kind: str, names: list[str]) -> dict[str, int]:
-        return {"acme_send": 3} if kind == "tool" and "acme_send" in names else {}
+        return {"acme__send": 3} if kind == "tool" and "acme__send" in names else {}
 
     async def outstanding(_store: Any, _keys: list[str]) -> list:
         return []
@@ -428,15 +421,13 @@ async def test_the_states_referee_refuses_a_tool_held_only_by_state_records(
     monkeypatch.setattr(PostgresStatesStore, "__init__", lambda self: None)
     monkeypatch.setattr(PostgresStatesStore, "count_records_for_targets", count)
     monkeypatch.setattr(PostgresStatesStore, "outbox_outstanding_on_targets", outstanding)
+    monkeypatch.setattr(PostgresStatesStore, "outbox_calls_waiting_on", outstanding)
     instance.app.tools.register_rename_referee(tool_referees._states_referee)
 
     with pytest.raises(ConflictError) as caught:
-        await _tool_filter(world, _entry(include=["acme_read"]))
+        await _tool_filter(world, _entry(include=["acme__read"]))
 
-    assert caught.value.message == (
-        "tool selection of 'acme' cannot unpick 'acme_send' — held by:\n"
-        "- 3 state records under target tool/acme_send\n" + _TAIL
-    )
+    assert caught.value.message == "acme: acme__send is used by:\n- 3 state records under target tool/acme__send"
     assert world.stored()["include"] == []
 
 
@@ -445,16 +436,16 @@ async def test_the_tool_extensions_map_refuses_an_unpick_of_an_extended_tool(
 ) -> None:
     from tai42_skeleton.manifest import Manifest
 
-    extended = {**_entry(), "extensions": {"acme_send": [["ext"]]}}
+    extended = {**_entry(), "extensions": {"acme__send": [["ext"]]}}
     world.store.manifest = {"mcp": [extended]}
-    world.bodies = {"notify_ext": _body("acme_send_ext")}
+    world.bodies = {"notify_ext": _body("acme__send_ext")}
     live = Manifest.model_validate({"mcp": [extended]})
     monkeypatch.setattr(instance.app, "_require_live_manifest", lambda: live)
 
     with pytest.raises(ConflictError) as caught:
-        await _tool_filter(world, {**extended, "include": ["acme_read"]})
+        await _tool_filter(world, {**extended, "include": ["acme__read"]})
 
-    assert ("tool extensions", "acme_send") in {(h["kind"], h["name"]) for h in _holders(caught.value)}
+    assert ("tool extensions", "acme__send") in {(h["kind"], h["name"]) for h in _holders(caught.value)}
     assert world.stored()["include"] == []
 
 
@@ -463,14 +454,14 @@ async def test_a_write_that_drops_the_extension_entry_of_the_tool_it_unpicks_is_
 ) -> None:
     from tai42_skeleton.manifest import Manifest
 
-    extended = {**_entry(), "extensions": {"acme_send": [["ext"]]}}
+    extended = {**_entry(), "extensions": {"acme__send": [["ext"]]}}
     world.store.manifest = {"mcp": [extended]}
     live = Manifest.model_validate({"mcp": [extended]})
     monkeypatch.setattr(instance.app, "_require_live_manifest", lambda: live)
 
-    await _update_manifest(world, _entry(include=["acme_read"]))
+    await _update_manifest(world, _entry(include=["acme__read"]))
 
-    assert world.stored() == _entry(include=["acme_read"])
+    assert world.stored() == _entry(include=["acme__read"])
 
 
 # -- a setting naming a tool, judged on the env the write leaves ------------------------------
@@ -481,7 +472,7 @@ def setting_world(marker_world: _World, monkeypatch: pytest.MonkeyPatch) -> Iter
     """The marker world with no preset, the handler setting registered and both of ``acme``'s tools served."""
 
     async def has_tool(_self: Any, name: str) -> bool:
-        return name in {"acme_send", "acme_read"}
+        return name in {"acme__send", "acme__read"}
 
     marker_world.bodies = {}
     monkeypatch.setattr(type(instance.app.tools), "has_tool", has_tool)
@@ -491,26 +482,25 @@ def setting_world(marker_world: _World, monkeypatch: pytest.MonkeyPatch) -> Iter
 
 async def test_an_env_write_that_points_a_setting_at_the_tool_it_unpicks_is_refused(setting_world: _World) -> None:
     with pytest.raises(ConflictError) as caught:
-        await config_ops.write_env({"ACME_PICK": "acme_read", HANDLER_ENV: json.dumps({"tool": "acme_send"})})
+        await config_ops.write_env({"ACME_PICK": "acme__read", HANDLER_ENV: json.dumps({"tool": "acme__send"})})
 
     assert caught.value.message == (
-        "tool selection of 'acme' cannot unpick 'acme_send' — held by:\n"
-        f"- setting {HANDLER_ENV!r} names 'acme_send' at handler\n" + _TAIL
+        f"acme: acme__send is used by:\n- setting {HANDLER_ENV!r} names 'acme__send' at handler"
     )
     assert setting_world.store.env_writes == []
 
 
 async def test_an_env_write_that_moves_a_setting_off_the_tool_it_unpicks_is_written(setting_world: _World) -> None:
-    setting_world.store.env[HANDLER_ENV] = json.dumps({"tool": "acme_send"})
+    setting_world.store.env[HANDLER_ENV] = json.dumps({"tool": "acme__send"})
 
-    await config_ops.write_env({"ACME_PICK": "acme_read", HANDLER_ENV: json.dumps({"tool": "acme_read"})})
+    await config_ops.write_env({"ACME_PICK": "acme__read", HANDLER_ENV: json.dumps({"tool": "acme__read"})})
 
-    assert setting_world.store.env["ACME_PICK"] == "acme_read"
-    assert json.loads(setting_world.store.env[HANDLER_ENV]) == {"tool": "acme_read"}
+    assert setting_world.store.env["ACME_PICK"] == "acme__read"
+    assert json.loads(setting_world.store.env[HANDLER_ENV]) == {"tool": "acme__read"}
 
 
 async def test_removing_the_whole_entry_is_not_an_unpick(world: _World) -> None:
-    world.bodies = {"notify": _body("acme_send")}
+    world.bodies = {"notify": _body("acme__send")}
     world.listing_error = TimeoutError("down")
 
     await manifest_ops.remove_mcp_entry("acme")
@@ -522,15 +512,15 @@ async def test_removing_the_whole_entry_is_not_an_unpick(world: _World) -> None:
 async def test_a_backup_restore_reports_the_refused_manifest_section_and_applies_the_others(world: _World) -> None:
     from tai42_skeleton.operations import backup as backup_ops
 
-    world.bodies = {"notify": _body("acme_send")}
+    world.bodies = {"notify": _body("acme__send")}
     document = {
         "version": 1,
-        "sections": {"manifest": {"mcp": [_entry(include=["acme_read"])]}, "env": {"OTHER_KEY": "1"}},
+        "sections": {"manifest": {"mcp": [_entry(include=["acme__read"])]}, "env": {"OTHER_KEY": "1"}},
     }
 
     result = await backup_ops.import_backup(document, ["manifest", "env"])
     assert result.ok is False
-    assert any("cannot unpick 'acme_send'" in str(error) for error in result.sections["manifest"].errors)
+    assert any("acme: acme__send is used by" in str(error) for error in result.sections["manifest"].errors)
     assert result.sections["env"].errors == []
     assert world.stored()["include"] == []
     assert world.store.env["OTHER_KEY"] == "1"
@@ -540,59 +530,61 @@ async def test_a_backup_restore_reports_the_refused_manifest_section_and_applies
 
 
 async def test_from_every_tool_to_an_include_list_finds_a_served_tool_no_list_names(world: _World) -> None:
-    world.served["acme"] = ["acme_send", "acme_read", "acme_write"]
-    world.bodies = {"notify": _body("acme_send")}
-    world.referee("acme_write", "schedule", "nightly")
+    world.served["acme"] = ["acme__send", "acme__read", "acme__write"]
+    world.bodies = {"notify": _body("acme__send")}
+    world.referee("acme__write", "schedule", "nightly")
 
     with pytest.raises(ConflictError) as caught:
-        await _tool_filter(world, _entry(include=["acme_read"]))
+        await _tool_filter(world, _entry(include=["acme__read"]))
 
     assert caught.value.message == (
-        "tool selection of 'acme' cannot unpick 'acme_send', 'acme_write' — held by:\n"
-        "- preset 'notify' has base tool 'acme_send'\n"
-        "- schedule 'nightly' uses 'acme_write'\n" + _TAIL
+        "acme: acme__send is used by:\n"
+        "- preset 'notify' has base tool 'acme__send'\n"
+        "acme: acme__write is used by:\n"
+        "- schedule 'nightly' uses 'acme__write'"
     )
     assert world.admin.listed == ["acme"]
 
 
 async def test_from_an_exclude_list_to_an_include_list_finds_every_served_leaving_name(world: _World) -> None:
-    world.served["acme"] = ["acme_send", "acme_read", "acme_write"]
-    world.store.manifest = {"mcp": [_entry(exclude=["acme_read"])]}
-    world.bodies = {"notify": _body("acme_send")}
-    world.referee("acme_write", "schedule", "nightly")
+    world.served["acme"] = ["acme__send", "acme__read", "acme__write"]
+    world.store.manifest = {"mcp": [_entry(exclude=["acme__read"])]}
+    world.bodies = {"notify": _body("acme__send")}
+    world.referee("acme__write", "schedule", "nightly")
 
     with pytest.raises(ConflictError) as caught:
-        await _tool_filter(world, _entry(include=["acme_read"]))
+        await _tool_filter(world, _entry(include=["acme__read"]))
 
-    assert "cannot unpick 'acme_send', 'acme_write'" in caught.value.message
+    assert "acme: acme__send is used by" in caught.value.message
+    assert "acme: acme__write is used by" in caught.value.message
     assert {h["name"] for h in _holders(caught.value)} == {"notify", "nightly"}
 
     world.listing_error = TimeoutError("down")
     with pytest.raises(UpstreamError):
-        await _tool_filter(world, _entry(include=["acme_read"]))
-    assert world.stored()["exclude"] == ["acme_read"]
+        await _tool_filter(world, _entry(include=["acme__read"]))
+    assert world.stored()["exclude"] == ["acme__read"]
 
 
 async def test_from_every_tool_with_nothing_held_still_needs_the_listing(world: _World) -> None:
     world.listing_error = TimeoutError("down")
 
     with pytest.raises(UpstreamError, match="tool selection of 'acme' cannot be checked"):
-        await _tool_filter(world, _entry(include=["acme_send", "acme_read"]))
+        await _tool_filter(world, _entry(include=["acme__send", "acme__read"]))
     assert world.stored()["include"] == []
 
 
 @pytest.mark.parametrize(
     ("before", "after"),
     [
-        pytest.param({"include": ["acme_read"]}, {}, id="all"),
-        pytest.param({"include": ["acme_read"]}, {"include": ["acme_read", "acme_send"]}, id="widened"),
-        pytest.param({"include": ["acme_send", "acme_read"]}, {"include": ["acme_send"]}, id="unheld-narrowing"),
+        pytest.param({"include": ["acme__read"]}, {}, id="all"),
+        pytest.param({"include": ["acme__read"]}, {"include": ["acme__read", "acme__send"]}, id="widened"),
+        pytest.param({"include": ["acme__send", "acme__read"]}, {"include": ["acme__send"]}, id="unheld-narrowing"),
     ],
 )
 async def test_a_change_with_no_held_leaving_name_passes_without_a_listing(
     world: _World, before: dict, after: dict
 ) -> None:
-    world.bodies = {"notify": _body("acme_send")}
+    world.bodies = {"notify": _body("acme__send")}
     world.store.manifest = {"mcp": [_entry(**before)]}
     world.listing_error = TimeoutError("down")
 
@@ -602,93 +594,67 @@ async def test_a_change_with_no_held_leaving_name_passes_without_a_listing(
 
 
 async def test_unpicking_an_exclude_named_tool_needs_the_listing(world: _World) -> None:
-    world.bodies = {"notify": _body("acme_send")}
+    world.bodies = {"notify": _body("acme__send")}
     world.listing_error = TimeoutError("down")
 
     with pytest.raises(UpstreamError):
-        await _tool_filter(world, _entry(exclude=["acme_send"]))
+        await _tool_filter(world, _entry(exclude=["acme__send"]))
 
 
 # -- held names the listing does not serve -----------------------------------------------
 
 
 async def test_a_stale_name_the_server_no_longer_serves_passes(world: _World) -> None:
-    world.store.manifest = {"mcp": [_entry(include=["acme_send", "acme_old"])]}
-    world.bodies = {"notify2": _body("acme_old")}
+    world.store.manifest = {"mcp": [_entry(include=["acme__send", "acme__old"])]}
+    world.bodies = {"notify2": _body("acme__old")}
 
-    await _tool_filter(world, _entry(include=["acme_send"]))
+    await _tool_filter(world, _entry(include=["acme__send"]))
 
-    assert world.stored()["include"] == ["acme_send"]
-
-
-async def test_another_titles_name_passes_unless_this_server_also_serves_it(world: _World) -> None:
-    world.store.manifest = {
-        "mcp": [_entry(include=["acme_send", "acme_mail_send"]), _entry("acme_mail")],
-    }
-    world.served["acme_mail"] = ["acme_mail_send"]
-    world.bodies = {"p": _body("acme_mail_send")}
-
-    await _tool_filter(world, _entry(include=["acme_send"]))
-    assert world.stored()["include"] == ["acme_send"]
-
-    world.store.manifest["mcp"][0]["include"] = ["acme_send", "acme_mail_send"]
-    world.served["acme"] = ["acme_send", "acme_mail_send"]
-    with pytest.raises(ConflictError, match="cannot unpick 'acme_mail_send'") as caught:
-        await _tool_filter(world, _entry(include=["acme_send"]))
-    assert [h["name"] for h in _holders(caught.value)] == ["p"]
+    assert world.stored()["include"] == ["acme__send"]
 
 
 async def test_a_branch_name_the_server_does_not_serve_passes(world: _World) -> None:
-    world.store.manifest = {"mcp": [{**_entry(include=["acme_send", "acme_send_ext"]), "extensions": {}}]}
-    world.bodies = {"b": _body("acme_send_ext")}
+    world.store.manifest = {"mcp": [{**_entry(include=["acme__send", "acme__send_ext"]), "extensions": {}}]}
+    world.bodies = {"b": _body("acme__send_ext")}
 
-    await _tool_filter(world, _entry(include=["acme_send"]))
+    await _tool_filter(world, _entry(include=["acme__send"]))
 
-    assert world.stored()["include"] == ["acme_send"]
+    assert world.stored()["include"] == ["acme__send"]
 
 
 async def test_a_prefixed_tool_outside_mcp_passes(world: _World) -> None:
-    world.store.manifest = {"mcp": [_entry(include=["acme_send", "acme_report"])]}
-    world.bodies = {"r": _body("acme_report")}
+    world.store.manifest = {"mcp": [_entry(include=["acme__send", "acme__report"])]}
+    world.bodies = {"r": _body("acme__report")}
 
-    await _tool_filter(world, _entry(include=["acme_send"]))
+    await _tool_filter(world, _entry(include=["acme__send"]))
 
-    assert world.stored()["include"] == ["acme_send"]
+    assert world.stored()["include"] == ["acme__send"]
 
 
-async def test_a_held_name_without_the_titles_prefix_is_never_a_leaving_name(world: _World) -> None:
-    world.store.manifest = {"mcp": [_entry(include=["acme_send", "other_send"])]}
-    world.bodies = {"o": _body("other_send")}
+@pytest.mark.parametrize("held", ["other__send", "acme_mail__send", "acme_send"])
+async def test_a_held_name_without_the_titles_prefix_is_never_a_leaving_name(world: _World, held: str) -> None:
+    world.store.manifest = {"mcp": [_entry(include=["acme__send", held])]}
+    world.bodies = {"o": _body(held)}
     world.listing_error = TimeoutError("down")
 
-    await _tool_filter(world, _entry(include=["acme_send"]))
+    await _tool_filter(world, _entry(include=["acme__send"]))
 
-    assert world.stored()["include"] == ["acme_send"]
+    assert world.stored()["include"] == ["acme__send"]
     assert world.admin.listed == []
 
 
 async def test_an_unusable_schema_tool_the_binder_never_binds_passes(world: _World) -> None:
-    # The listing serves only the names the binder can adapt: ``acme_blob`` is not one.
-    world.store.manifest = {"mcp": [_entry(include=["acme_send", "acme_blob"])]}
-    world.referee("acme_blob", "schedule", "nightly")
+    # The listing serves only the names the binder can adapt: ``acme__blob`` is not one.
+    world.store.manifest = {"mcp": [_entry(include=["acme__send", "acme__blob"])]}
+    world.referee("acme__blob", "schedule", "nightly")
 
-    await _tool_filter(world, _entry(include=["acme_send"]))
-    assert world.stored()["include"] == ["acme_send"]
+    await _tool_filter(world, _entry(include=["acme__send"]))
+    assert world.stored()["include"] == ["acme__send"]
 
-    world.store.manifest = {"mcp": [_entry(include=["acme_send", "acme_blob"])]}
+    world.store.manifest = {"mcp": [_entry(include=["acme__send", "acme__blob"])]}
     world.listing_error = TimeoutError("down")
     with pytest.raises(UpstreamError):
-        await _tool_filter(world, _entry(include=["acme_send"]))
-
-
-async def test_a_served_name_a_stored_preset_owns_passes(world: _World) -> None:
-    world.served["acme"] = ["acme_send", "acme_read", "acme_ping"]
-    world.bodies = {"acme_ping": _body("echo")}
-    world.referee("acme_ping", "schedule", "nightly")
-
-    await _tool_filter(world, _entry(include=["acme_send", "acme_read"]))
-
-    assert world.stored()["include"] == ["acme_send", "acme_read"]
+        await _tool_filter(world, _entry(include=["acme__send"]))
 
 
 # -- doors that change the env under an ``!ENV`` selection marker ----------------------------
@@ -696,43 +662,43 @@ async def test_a_served_name_a_stored_preset_owns_passes(world: _World) -> None:
 
 @pytest.fixture
 def marker_world(world: _World, monkeypatch: pytest.MonkeyPatch) -> _World:
-    monkeypatch.setenv("ACME_PICK", "acme_send")
+    monkeypatch.setenv("ACME_PICK", "acme__send")
     world.store.manifest = {"mcp": [_entry(include=["!ENV ${ACME_PICK}"])]}
-    world.store.env = {"ACME_PICK": "acme_send"}
-    world.bodies = {"notify": _body("acme_send")}
+    world.store.env = {"ACME_PICK": "acme__send"}
+    world.bodies = {"notify": _body("acme__send")}
     return world
 
 
 async def test_an_env_write_that_repoints_a_selection_marker_is_refused(marker_world: _World) -> None:
     with pytest.raises(ConflictError) as caught:
-        await config_ops.write_env({"ACME_PICK": "acme_read"})
+        await config_ops.write_env({"ACME_PICK": "acme__read"})
 
     assert caught.value.message == _NOTIFY_MESSAGE
     assert marker_world.store.env_writes == []
 
 
 async def test_a_backup_env_restore_that_repoints_a_selection_marker_is_refused(marker_world: _World) -> None:
-    with pytest.raises(ConflictError, match="cannot unpick 'acme_send'"):
-        await _import_env({"ACME_PICK": "acme_read"})
+    with pytest.raises(ConflictError, match="acme: acme__send is used by"):
+        await _import_env({"ACME_PICK": "acme__read"})
     assert marker_world.store.env_writes == []
 
 
 async def test_a_secret_marker_written_into_a_selection_list_is_refused(world: _World) -> None:
-    world.store.manifest = {"mcp": [_entry(include=["acme_send"])]}
-    world.bodies = {"notify": _body("acme_send")}
+    world.store.manifest = {"mcp": [_entry(include=["acme__send"])]}
+    world.bodies = {"notify": _body("acme__send")}
 
-    with pytest.raises(ConflictError, match="cannot unpick 'acme_send'"):
-        await manifest_ops.set_mcp_secret_env(value="acme_read", manifest_pointer="mcp/0/include/0", key="ACME_PICK")
+    with pytest.raises(ConflictError, match="acme: acme__send is used by"):
+        await manifest_ops.set_mcp_secret_env(value="acme__read", manifest_pointer="mcp/0/include/0", key="ACME_PICK")
     assert world.store.env_writes == []
-    assert world.stored()["include"] == ["acme_send"]
+    assert world.stored()["include"] == ["acme__send"]
 
 
 async def test_a_profile_replace_that_repoints_a_selection_marker_is_refused(marker_world: _World) -> None:
     async def save_previous(_env: dict[str, str]) -> None:
         raise AssertionError("snapshotted before the held-tool check")
 
-    with pytest.raises(ConflictError, match="cannot unpick 'acme_send'"):
-        await marker_world.service().apply_replace_env({"ACME_PICK": "acme_read"}, save_previous=save_previous)
+    with pytest.raises(ConflictError, match="acme: acme__send is used by"):
+        await marker_world.service().apply_replace_env({"ACME_PICK": "acme__read"}, save_previous=save_previous)
     assert marker_world.store.env_writes == []
 
 
@@ -771,15 +737,17 @@ def test_each_selection_write_door_declares_409_502_and_503(op: Any) -> None:
 
 
 async def test_unpick_holders_lists_a_preset_once_when_both_legs_name_it(world: _World) -> None:
-    world.referee("acme_send", "preset", "notify")
+    world.referee("acme__send", "preset", "notify")
 
     holders = await unpick_holders(
-        ["acme_send"],
-        JudgedConfig(presets=StoredPresets({"notify": _body("acme_send")}), settings_references=(), tool_extensions={}),
+        ["acme__send"],
+        JudgedConfig(
+            presets=StoredPresets({"notify": _body("acme__send")}), settings_references=(), tool_extensions={}
+        ),
     )
 
-    assert [(h.kind, h.name, h.summary) for h in holders["acme_send"]] == [
-        ("preset", "notify", "preset 'notify' has base tool 'acme_send'")
+    assert [(h.kind, h.name, h.summary) for h in holders["acme__send"]] == [
+        ("preset", "notify", "preset 'notify' has base tool 'acme__send'")
     ]
 
 
@@ -789,8 +757,8 @@ async def test_a_check_over_many_leaving_names_reads_and_walks_each_stored_body_
     from tai42_skeleton.manifest import Manifest
     from tai42_skeleton.operations import reference_graph
 
-    world.served["acme"] = ["acme_send", "acme_read", "acme_a", "acme_b", "acme_c"]
-    world.bodies = {"notify": _body("acme_send"), "n2": _body("echo"), "n3": _body("echo")}
+    world.served["acme"] = ["acme__send", "acme__read", "acme__a", "acme__b", "acme__c"]
+    world.bodies = {"notify": _body("acme__send"), "n2": _body("echo"), "n3": _body("echo")}
     reads: list[None] = []
     walks: list[str] = []
     list_active_bodies = type(instance.app.presets).list_active_bodies
@@ -807,10 +775,10 @@ async def test_a_check_over_many_leaving_names_reads_and_walks_each_stored_body_
     monkeypatch.setattr(type(instance.app.presets), "list_active_bodies", counted_read)
     monkeypatch.setattr(reference_graph, "_preset_references", counted_walk)
     before = Manifest.model_validate({"mcp": [_entry()]})
-    after = Manifest.model_validate({"mcp": [_entry(include=["acme_read"])]})
+    after = Manifest.model_validate({"mcp": [_entry(include=["acme__read"])]})
 
     with pytest.raises(ConflictError) as caught:
-        await refuse_held_unpicks(before, after, world.admin.served_mcp_names, {})
+        await refuse_held_unpicks(before.mcp, after, world.admin.served_mcp_names, {})
 
     assert caught.value.message == _NOTIFY_MESSAGE
     assert len(reads) == 1
@@ -820,45 +788,44 @@ async def test_a_check_over_many_leaving_names_reads_and_walks_each_stored_body_
 async def test_a_check_over_many_leaving_names_asks_each_referee_once(world: _World) -> None:
     from tai42_skeleton.manifest import Manifest
 
-    world.served["acme"] = ["acme_send", "acme_read", "acme_a", "acme_b", "acme_c"]
+    world.served["acme"] = ["acme__send", "acme__read", "acme__a", "acme__b", "acme__c"]
     asked: list[frozenset[str]] = []
 
     async def referee(names: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
         asked.append(names)
         return {
-            "acme_b": [
+            "acme__b": [
                 ReferenceHolder(
-                    kind="schedule", tag="schedules", name="nightly", summary="schedule 'nightly' uses 'acme_b'"
+                    kind="schedule", tag="schedules", name="nightly", summary="schedule 'nightly' uses 'acme__b'"
                 )
             ]
         }
 
     instance.app.tools.register_rename_referee(referee)
     before = Manifest.model_validate({"mcp": [_entry()]})
-    after = Manifest.model_validate({"mcp": [_entry(include=["acme_read"])]})
+    after = Manifest.model_validate({"mcp": [_entry(include=["acme__read"])]})
 
     with pytest.raises(ConflictError) as caught:
-        await refuse_held_unpicks(before, after, world.admin.served_mcp_names, {})
+        await refuse_held_unpicks(before.mcp, after, world.admin.served_mcp_names, {})
 
-    assert caught.value.message == (
-        "tool selection of 'acme' cannot unpick 'acme_b' — held by:\n- schedule 'nightly' uses 'acme_b'\n" + _TAIL
-    )
-    assert asked == [frozenset({"acme_send", "acme_a", "acme_b", "acme_c"})]
+    assert caught.value.message == "acme: acme__b is used by:\n- schedule 'nightly' uses 'acme__b'"
+    assert asked == [frozenset({"acme__send", "acme__a", "acme__b", "acme__c"})]
 
 
 async def test_refuse_held_unpicks_joins_every_refusing_title(world: _World) -> None:
     from tai42_skeleton.manifest import Manifest
 
-    world.served["beta"] = ["beta_send"]
-    world.bodies = {"notify": _body("acme_send"), "n2": _body("beta_send")}
-    before = Manifest.model_validate({"mcp": [_entry(include=["acme_send"]), _entry("beta", include=["beta_send"])]})
-    after = Manifest.model_validate({"mcp": [_entry(include=["acme_x"]), _entry("beta", include=["beta_x"])]})
+    world.served["beta"] = ["beta__send"]
+    world.bodies = {"notify": _body("acme__send"), "n2": _body("beta__send")}
+    before = Manifest.model_validate({"mcp": [_entry(include=["acme__send"]), _entry("beta", include=["beta__send"])]})
+    after = Manifest.model_validate({"mcp": [_entry(include=["acme__x"]), _entry("beta", include=["beta__x"])]})
 
     with pytest.raises(ConflictError) as caught:
-        await refuse_held_unpicks(before, after, world.admin.served_mcp_names, {})
+        await refuse_held_unpicks(before.mcp, after, world.admin.served_mcp_names, {})
 
-    assert caught.value.message.startswith(
-        "tool selection of 'acme' cannot unpick 'acme_send'; tool selection of 'beta' cannot unpick 'beta_send' — "
+    assert caught.value.message == (
+        "acme: acme__send is used by:\n- preset 'notify' has base tool 'acme__send'\n"
+        "beta: beta__send is used by:\n- preset 'n2' has base tool 'beta__send'"
     )
 
 
@@ -884,7 +851,7 @@ def test_each_http_door_answers_409_with_the_holders(world: _World, door_index: 
     from tai42_skeleton.middleware.writer_exit import WriterExitMiddleware
     from tai42_skeleton.routers import manifest as router
 
-    world.bodies = {"notify": _body("acme_send")}
+    world.bodies = {"notify": _body("acme__send")}
     app = Starlette(
         routes=[
             Route("/api/mcp-config/entries/{title}/tool-filter", router.set_mcp_tool_filter, methods=["PUT"]),
@@ -894,7 +861,7 @@ def test_each_http_door_answers_409_with_the_holders(world: _World, door_index: 
         ],
         middleware=[Middleware(WriterExitMiddleware)],
     )
-    method, path, body = _http_requests(_entry(include=["acme_read"]), world.store.manifest)[door_index]
+    method, path, body = _http_requests(_entry(include=["acme__read"]), world.store.manifest)[door_index]
     before = copy.deepcopy(world.store.manifest)
 
     response = TestClient(app).request(method, path, json=body)
@@ -921,22 +888,22 @@ def store_less_world(monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
     monkeypatch.setattr(store_module, "client_ctx", forbid_client_ctx)
     instance.app._rename_referee_registry.reset()
     world = _World(monkeypatch, stored_bodies=False)
-    world.store.manifest = {"mcp": [_entry(include=["acme_send", "acme_read"])]}
+    world.store.manifest = {"mcp": [_entry(include=["acme__send", "acme__read"])]}
     yield world
     instance.app._rename_referee_registry.reset()
 
 
 async def test_with_no_skeleton_database_an_unheld_unpick_is_written(store_less_world: _World) -> None:
-    await _tool_filter(store_less_world, _entry(include=["acme_read"]))
+    await _tool_filter(store_less_world, _entry(include=["acme__read"]))
 
-    assert store_less_world.stored()["include"] == ["acme_read"]
+    assert store_less_world.stored()["include"] == ["acme__read"]
 
 
 async def test_with_no_skeleton_database_a_referee_still_refuses(store_less_world: _World) -> None:
-    store_less_world.referee("acme_send", "schedule", "nightly")
+    store_less_world.referee("acme__send", "schedule", "nightly")
 
     with pytest.raises(ConflictError) as caught:
-        await _tool_filter(store_less_world, _entry(include=["acme_read"]))
+        await _tool_filter(store_less_world, _entry(include=["acme__read"]))
 
     assert [h["name"] for h in _holders(caught.value)] == ["nightly"]
-    assert store_less_world.stored()["include"] == ["acme_send", "acme_read"]
+    assert store_less_world.stored()["include"] == ["acme__send", "acme__read"]

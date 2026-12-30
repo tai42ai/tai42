@@ -1,27 +1,39 @@
-"""The answer a submitted form modal carries, read from its ``view_submission`` state.
+"""The entries a form view's payload carries, read from its ``view.state.values``.
 
-Each field's submitted element value is read back by the element type the modal drew for it
-(:mod:`tai42_channel_slack.form_blocks`) and lifted to the JSON type its schema property
-declares; the answer door validates the result against the schema.
+Each entry is read back by the element type the modal drew for its field and lifted to the JSON type its
+schema property declares; the answer door validates the result against the schema. A field's block id names
+the field and the write count it was drawn under, so an entry made in a block since replaced is told apart.
 """
 
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from tai42_channel_slack.form_blocks import FIELD_ACTION_ID
-from tai42_channel_slack.forms import form_properties
+from tai42_channel_slack.correlation import QuestionRecord, ViewRecord
+from tai42_channel_slack.form_blocks import FIELD_ACTION_ID, form_properties
 
-__all__ = ["extract_answer"]
+__all__ = ["field_block_id", "split_block_id", "taken_entries"]
+
+
+def field_block_id(name: str, count: int) -> str:
+    """The block id a field is drawn under at its write count ``count``."""
+    return f"{name}/{count}"
+
+
+def split_block_id(block_id: str) -> tuple[str, int]:
+    """The field and the write count a :func:`field_block_id` names; the field's name may itself hold a ``/``."""
+    name, _, count = block_id.rpartition("/")
+    return name, int(count)
 
 
 def _raw_value(entry: Any, time_zone: str | None) -> str | None:
     """The submitted string of one scalar field, or ``None`` when it was left empty.
 
-    A picked instant is written in ``time_zone``, UTC when the question names none.
+    A picked instant is written in ``time_zone``, UTC when it is ``None``.
     """
     if not isinstance(entry, dict):
         return None
@@ -106,33 +118,25 @@ def _coerce(spec: dict[str, Any], raw: str) -> Any:
     return raw
 
 
-def extract_answer(
-    schema: dict[str, Any], state_values: dict[str, Any], time_zone: str | None = None
-) -> dict[str, Any]:
-    """The answer dict from a ``view_submission`` state.
+def _entered(spec: dict[str, Any], entry: Any, time_zone: str | None) -> Any:
+    # One field's entry lifted to its schema type, ``None`` where the person left it empty.
+    if spec.get("type") == "array":
+        return _array_value(entry) or None
+    raw = _raw_value(entry, time_zone)
+    return None if raw is None else _coerce(spec, raw)
 
-    Each present, non-empty field lifted to its schema type when its string denotes one, else
-    forwarded as submitted (an array field returns a list, an unfilled optional field is
-    omitted). A field whose block is absent from the state — a
-    field hidden by its conditional predicate before submit — is omitted; the answer facet
-    drops any hidden field left in the answer besides. ``time_zone`` is the zone a picked instant is
-    written in.
+
+def taken_entries(question: QuestionRecord, view: ViewRecord, state_values: Mapping[str, Any]) -> dict[str, Any]:
+    """The entries of a payload's ``view.state.values`` the view record takes, an emptied field's as ``None``.
+
+    An entry whose block carries another write count than the record's was made in a block since replaced, and
+    is left out. A string that does not denote its field's type is returned as submitted, for the answer door
+    to refuse.
     """
-    answer: dict[str, Any] = {}
-    for name, spec in form_properties(schema).items():
-        field_name = str(name)
-        block = state_values.get(field_name)
-        if not isinstance(block, dict):
-            continue
-        entry = block.get(FIELD_ACTION_ID)
-        spec_dict = spec if isinstance(spec, dict) else {}
-        if spec_dict.get("type") == "array":
-            values = _array_value(entry)
-            if values:
-                answer[field_name] = values
-            continue
-        raw = _raw_value(entry, time_zone)
-        if raw is None:
-            continue
-        answer[field_name] = _coerce(spec_dict, raw)
-    return answer
+    properties = form_properties(question.schema)
+    taken: dict[str, Any] = {}
+    for block_id, block in state_values.items():
+        name, count = split_block_id(block_id)
+        if count == view.counts[name]:
+            taken[name] = _entered(properties[name], block.get(FIELD_ACTION_ID), view.time_zone)
+    return taken

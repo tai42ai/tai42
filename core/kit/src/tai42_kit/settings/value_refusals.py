@@ -2,9 +2,9 @@
 
 Three kinds of settings class are read: the registered groups, the declared env readers
 (:func:`~tai42_kit.settings.declare_env_reader`) and the classes the caller hands over, which are
-in neither store. Every one whose code is loaded is built from the env as it is at the call, past
-the cached accessors, so a caller that models an env in ``os.environ`` learns what a process
-started on it could not read.
+in neither store. Every one whose code is loaded is built, past the cached accessors, from the settings
+env at the call (:func:`~tai42_kit.settings.judged_env.settings_env`), so a caller that judges an
+env learns what a process started on it could not read.
 
 A required setting the env leaves unset is no refusal: its feature is not configured, and says so
 at use. A feature is so switched on and off one setting at a time.
@@ -20,14 +20,15 @@ from functools import cache
 from json import JSONDecodeError
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import ValidationError, create_model
 from pydantic_core import ErrorDetails
-from pydantic_settings import BaseSettings, SettingsError
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsError
 
 from tai42_kit.model_refusals import _declared_path, _refusal
-from tai42_kit.settings.base import fold_env_name, present_env_value
+from tai42_kit.settings.base import TaiBaseSettings, fold_env_name, present_env_value
 from tai42_kit.settings.default_namespace import default_wins_unlogged
-from tai42_kit.settings.env_file import env_file_in_effect
+from tai42_kit.settings.env_file import TaiDotEnvSettingsSource, env_file_in_effect
+from tai42_kit.settings.judged_env import reading_settings_env, settings_env
 from tai42_kit.settings.reader_descriptions import _declared_infos
 from tai42_kit.settings.registry import (
     SettingsClassInfo,
@@ -52,7 +53,7 @@ class SettingValueRefusal:
 
 
 def settings_value_refusals(unregistered: Iterable[type[BaseSettings]] = ()) -> frozenset[SettingValueRefusal]:
-    """What the settings this process reads refuse of the env as it is now; empty when every group reads it.
+    """What the settings this process reads refuse of the settings env as it is now; empty when every group reads it.
 
     The groups are the registered ones, the declared env readers and ``unregistered``, the settings
     classes the caller knows to be read and to be in neither store.
@@ -95,17 +96,47 @@ def _described(cls: type[BaseSettings]) -> SettingsClassInfo:
 
 
 def _read(cls: type[BaseSettings]) -> None:
-    """Build ``cls`` from the env as it is now.
+    """Build ``cls`` from the settings env as it is now."""
+    reader = cls if issubclass(cls, TaiBaseSettings) else _settings_env_reader(cls)
+    reader()
 
-    An env file declared in ``model_config`` is read by the framework's own source, which knows no
-    file whose reads are suspended: each one not in effect is left out here.
+
+class _SettingsEnvSources(BaseSettings):
+    """Gives a settings class that is no :class:`TaiBaseSettings` the kit's env and dotenv sources.
+
+    The framework's own sources read ``os.environ`` alone, and know no env file whose reads are suspended.
     """
-    declared = cls.model_config.get("env_file")
-    if declared is None:
-        cls()
-        return
-    files = [declared] if isinstance(declared, str | os.PathLike) else declared
-    cls(_env_file=[file for file in files if env_file_in_effect(file) is not None])
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """The class's own sources, its env source and its env files read under the settings env."""
+        declared = settings_cls.model_config.get("env_file") or ()
+        files = [declared] if isinstance(declared, str | os.PathLike) else declared
+        dotenv = TaiDotEnvSettingsSource(
+            settings_cls,
+            env_file=[file for file in files if env_file_in_effect(file) is not None],
+            _init_state=dotenv_settings._init_state,
+        )
+        return super().settings_customise_sources(
+            settings_cls,
+            init_settings,
+            reading_settings_env(env_settings),
+            dotenv,
+            file_secret_settings,
+        )
+
+
+@cache
+def _settings_env_reader(cls: type[BaseSettings]) -> type[BaseSettings]:
+    """``cls`` under its own name with :class:`_SettingsEnvSources`, made once for the class."""
+    return create_model(cls.__name__, __base__=(_SettingsEnvSources, cls), __module__=cls.__module__)
 
 
 def _model_refusals(
@@ -141,7 +172,7 @@ def _variable_at(info: SettingsClassInfo, own: SettingsFieldInfo, error: ErrorDe
     place = error["loc"][1:]
     set_names = [*_delimited_names(info, own, place), (_variable(own), 0)]
     for variable, named in set_names:
-        if _holds(present_env_value(os.environ, variable), place[named:], error["input"]):
+        if _holds(present_env_value(settings_env(), variable), place[named:], error["input"]):
             return variable, named
     return set_names[0]
 
@@ -157,7 +188,7 @@ def _delimited_names(
         steps = delimiter.join(map(str, place[:named]))
         for name in own.accepted_env_vars:
             variable = fold_env_name(f"{name}{delimiter}{steps}")
-            if present_env_value(os.environ, variable) is not None:
+            if present_env_value(settings_env(), variable) is not None:
                 yield variable, named
 
 
@@ -199,7 +230,7 @@ def _undecoded_refusal(
     undecoded = exc.__cause__.doc if isinstance(exc.__cause__, JSONDecodeError) else None
     for own in _own_and_nested_fields(info, groups) if undecoded is not None else ():
         variable = _variable(own)
-        if f'"{own.name}"' in str(exc) and present_env_value(os.environ, variable) == undecoded:
+        if f'"{own.name}"' in str(exc) and present_env_value(settings_env(), variable) == undecoded:
             return SettingValueRefusal(_settings_class_of(info), variable, f"{variable}: not valid JSON")
     return SettingValueRefusal(_settings_class_of(info), None, f"{info.name}: {exc}")
 
@@ -235,4 +266,4 @@ def _is_loaded(info: SettingsClassInfo) -> bool:
 def _variable(own: SettingsFieldInfo) -> str:
     """The env var the value of ``own`` is read from now; its first accepted name when the env sets none."""
     names = [*own.accepted_env_vars, *([own.default_namespace_var] if own.default_namespace_var else [])]
-    return next((name for name in names if present_env_value(os.environ, name) is not None), names[0])
+    return next((name for name in names if present_env_value(settings_env(), name) is not None), names[0])

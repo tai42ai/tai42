@@ -12,9 +12,11 @@ from tai42_kit.clients.impl.redis import RedisClient
 
 import tai42_skeleton.operations.tool_runs as _pkg
 from tai42_skeleton.access_control.user import acting_key
+from tai42_skeleton.app import instance
 from tai42_skeleton.operations import BadRequestError, ForbiddenError, NotFoundError, NotSupportedError, operation
 from tai42_skeleton.operations.response_models.tool_runs import RunSubmitted, ToolRunListResponse, ToolRunView
 from tai42_skeleton.routers.tool_runs_settings import tool_runs_store_configured
+from tai42_skeleton.tools.dispatch_gate import own_view
 from tai42_skeleton.utils.finite_json import NonFiniteNumberError
 
 from . import reconcile, supervisor, views
@@ -67,7 +69,9 @@ async def submit_run(tool_name: str, arguments: dict[str, object], subject: Stat
     # unknown tool is a loud 404 up front, so a typo'd name never earns a
     # ``running`` record that the supervisor would only later fail — keeping a
     # real runtime failure distinguishable from a bad request and the store clean.
-    if not await tai42_app.tools.has_tool(tool_name):
+    # The detached run carries no record in flight, so its dispatch asks the caller's
+    # own view: a name out of it is answered as an unknown one.
+    if not await tai42_app.tools.has_tool(tool_name) or tool_name not in await own_view(instance.app, [tool_name]):
         raise NotFoundError(f"unknown tool: {tool_name}")
 
     # The run detaches from this request, so this is the ONLY edge the inner tool reaches:

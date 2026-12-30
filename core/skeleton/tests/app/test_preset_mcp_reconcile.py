@@ -9,11 +9,10 @@ interactions the reconciliation seam covers:
   pre-reload one);
 * ``deregister_mcp`` removes the base — a dependent preset is quarantined
   (``conflicted``);
-* a returning MCP server whose tool name a stored preset owns is REFUSED (the preset
-  is never clobbered), and the reload result surfaces the conflict.
+* a server's tools bind whatever the stored presets are called, with no read of the preset store.
 
-It also drives the binder's stored-preset rule at boot, the failed-server record of a
-preset store that cannot be read, and the schema gate at the head of an epoch build.
+It also drives a boot whose preset store cannot be read and the schema gate at the head of an
+epoch build.
 
 The store is the stateful in-memory fake (the ``versioning_pg`` fixture); the probe is mocked,
 so no network or live database is touched.
@@ -23,7 +22,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar
 from unittest.mock import AsyncMock
 
 import pytest
@@ -34,17 +33,15 @@ from tai42_kit.db import ComponentStatus, MigrationScript
 
 import tai42_skeleton.versioning.store as store_module
 from tai42_skeleton.app import instance
+from tai42_skeleton.app.lifecycle.errors import LifecycleHandlersError
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.db import boot_gate
 from tai42_skeleton.db.boot_gate import SchemaOutOfDateError
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.presets.errors import PresetStoreReadError
-from tai42_skeleton.presets.manager import PresetManager
 
 from .._fakes.client_ctx import client_ctx_raising
 from .._fakes.mcp_surface import presets_and_tools_removed_after
 from .._fakes.preset_ownership import DEPLOYMENT_PRESET, store_preset_body
-from .._textless_errors import textless_errors
 from ._fixtures.reload import reload_with
 
 pytestmark = [
@@ -103,9 +100,9 @@ def test_reload_mcp_reregisters_dependent_preset_over_new_base(versioning_pg, mo
     async def run():
         monkeypatch.setattr(instance.app, "_probe_mcp", AsyncMock(return_value=[_FakeMcpTool()]))
         async with instance.app.app_context(_manifest()):
-            assert "svc_ping" in await instance.app.tools.get_tools()
+            assert "svc__ping" in await instance.app.tools.get_tools()
             # A preset over the MCP base tool.
-            await instance.app.preset_manager.register("myp", "svc_ping", {}, [], "d")
+            await instance.app.preset_manager.register("myp", "svc__ping", {}, [], "d")
             old_parent = (await instance.app.tools.get_tool("myp")).parent_tool  # type: ignore[attr-defined]
 
             await _reload_mcp("svc")
@@ -113,7 +110,7 @@ def test_reload_mcp_reregisters_dependent_preset_over_new_base(versioning_pg, mo
             # The preset survives AND its transform now tracks the freshly-bound base
             # (the reconciliation re-registered it from spec, not the stale closure).
             assert instance.app.preset_manager.is_registered("myp")
-            new_base = await instance.app.tools.get_tool("svc_ping")
+            new_base = await instance.app.tools.get_tool("svc__ping")
             new_parent = (await instance.app.tools.get_tool("myp")).parent_tool  # type: ignore[attr-defined]
             assert new_parent is new_base
             assert new_parent is not old_parent
@@ -125,7 +122,7 @@ def test_deregister_mcp_quarantines_dependent_presets(versioning_pg, monkeypatch
     async def run():
         monkeypatch.setattr(instance.app, "_probe_mcp", AsyncMock(return_value=[_FakeMcpTool()]))
         async with instance.app.app_context(_manifest()):
-            await _register_versioned("verp", "svc_ping")
+            await _register_versioned("verp", "svc__ping")
 
             await _deregister_mcp("svc")
 
@@ -153,7 +150,7 @@ def test_deregister_store_less_reconcile_opens_no_store(monkeypatch):
         monkeypatch.setattr(instance.app, "_probe_mcp", AsyncMock(return_value=[_FakeMcpTool()]))
         async with instance.app.app_context(_manifest()):
             # A preset over the MCP base tool, bound directly.
-            await instance.app.preset_manager.register("depp", "svc_ping", {}, [], "d")
+            await instance.app.preset_manager.register("depp", "svc__ping", {}, [], "d")
 
             await _deregister_mcp("svc")
 
@@ -167,39 +164,6 @@ def test_deregister_store_less_reconcile_opens_no_store(monkeypatch):
     asyncio.run(run())
 
 
-@pytest.mark.usefixtures("as_the_platform")
-def test_reload_mcp_refuses_name_owned_by_registered_preset(versioning_pg, monkeypatch):
-    async def run():
-        # The MCP is DOWN at boot, so ``svc_ping`` is unbound; a preset then takes
-        # that name. When the server returns, the (re)bind must REFUSE the name (the
-        # preset is never clobbered) and surface the conflict in the result.
-        monkeypatch.setattr(instance.app, "_probe_mcp", AsyncMock(side_effect=TimeoutError("down")))
-        async with instance.app.app_context(_manifest()):
-            assert "svc_ping" not in await instance.app.tools.get_tools()
-            await store_preset_body("svc_ping", "echo")
-            await instance.app.preset_manager.rehydrate()
-
-            instance.app._probe_mcp = AsyncMock(return_value=[_FakeMcpTool()])  # type: ignore[method-assign]
-            result = await _reload_mcp("svc")
-
-            assert result["preset_conflicts"] == ["svc_ping"]
-            assert "svc_ping" not in result["tools"]
-            # The preset still owns the name and still binds ``echo``.
-            assert instance.app.preset_manager.is_registered("svc_ping")
-            assert await instance.app.tools.run_tool("svc_ping", {"text": "hi"}) == "hi"
-
-    asyncio.run(run())
-
-
-def _manifest_without_echo() -> Manifest:
-    return Manifest.model_validate(
-        {
-            "tools": [{"title": "fx", "module": "tests.presets._fixtures", "include": ["weather"]}],
-            "mcp": [_cfg("svc").model_dump()],
-        }
-    )
-
-
 def _raise_on_population_read(monkeypatch) -> None:
     async def broken(self):
         raise RuntimeError("connection refused")
@@ -207,113 +171,35 @@ def _raise_on_population_read(monkeypatch) -> None:
     monkeypatch.setattr(type(instance.app.presets), "list_active_versioned_bodies", broken)
 
 
-@pytest.mark.usefixtures("as_the_platform")
-def test_boot_never_binds_an_mcp_tool_under_a_stored_preset_name(versioning_pg, monkeypatch):
-    # A stored preset owns ``svc_ping`` before the server serving ``ping`` boots: the
-    # binder skips the name, so the preset registers over ``echo`` on every worker
-    # whatever the order of boots and binds.
+def test_a_servers_tool_binds_under_its_served_name_whatever_the_stored_presets_are_called(versioning_pg, monkeypatch):
     async def run():
-        await store_preset_body("svc_ping", "echo")
+        await store_preset_body("svc__ping", "echo")
         monkeypatch.setattr(instance.app, "_probe_mcp", AsyncMock(return_value=[_FakeMcpTool()]))
         async with instance.app.app_context(_manifest()):
-            mgr = instance.app.preset_manager
-            assert mgr.is_registered("svc_ping")
-            assert not mgr.is_quarantined("svc_ping")
-            assert await instance.app.tools.run_tool("svc_ping", {"text": "hi"}) == "hi"
-            assert instance.app._mcp_preset_conflicts["svc"] == {"svc_ping"}
-            assert "svc_ping" not in instance.app._mcp_bound_tools["svc"]
+            assert instance.app._mcp_bound_tools["svc"] == {"svc__ping"}
+            assert instance.app.preset_manager.is_quarantined("svc__ping")
+            assert not instance.app.preset_manager.is_registered("svc__ping")
 
     asyncio.run(run())
 
 
-def test_boot_quarantines_a_stored_preset_on_its_missing_base_not_on_the_mcp_name(versioning_pg, monkeypatch):
-    async def run():
-        await store_preset_body("svc_ping", "echo")
-        monkeypatch.setattr(instance.app, "_probe_mcp", AsyncMock(return_value=[_FakeMcpTool()]))
-        async with instance.app.app_context(_manifest_without_echo()):
-            mgr = instance.app.preset_manager
-            assert mgr.is_quarantined("svc_ping")
-            assert mgr.quarantine_reason("svc_ping") == "its base tool 'echo' is not a registered tool"
-            assert "svc_ping" not in await instance.app.tools.get_tools()
-
-    asyncio.run(run())
-
-
-def test_reload_mcp_raises_on_an_unreadable_preset_store_and_touches_nothing(versioning_pg, monkeypatch):
+def test_a_reload_binds_a_servers_tools_with_no_read_of_the_preset_store(versioning_pg, monkeypatch):
     async def run():
         monkeypatch.setattr(instance.app, "_probe_mcp", AsyncMock(return_value=[_FakeMcpTool()]))
         async with instance.app.app_context(_manifest()):
-            bound = set(instance.app._mcp_bound_tools["svc"])
-            assert bound == {"svc_ping"}
             _raise_on_population_read(monkeypatch)
-
-            with pytest.raises(PresetStoreReadError, match="the preset store could not be read: connection refused"):
-                await _reload_mcp("svc")
-
-            assert instance.app._mcp_bound_tools["svc"] == bound
-            assert "svc_ping" in await instance.app.tools.get_tools()
-            assert "svc" not in instance.app._failed_mcps
+            assert await _reload_mcp("svc") == {"title": "svc", "status": "ok", "tools": ["svc__ping"]}
 
     asyncio.run(run())
-
-
-@textless_errors
-async def test_a_preset_store_whose_failure_gives_no_text_is_told_by_its_type(error: Exception) -> None:
-    async def broken() -> Any:
-        raise error
-
-    manager = cast(Any, SimpleNamespace(_app=SimpleNamespace(presets=SimpleNamespace(list_active_bodies=broken))))
-    with pytest.raises(PresetStoreReadError) as unread:
-        await PresetManager.stored_preset_names(manager)
-    assert str(unread.value) == f"the preset store could not be read: {type(error).__name__}"
 
 
 def test_boot_fails_on_an_unreadable_preset_store(versioning_pg, monkeypatch):
     async def run():
         monkeypatch.setattr(instance.app, "_probe_mcp", AsyncMock(return_value=[_FakeMcpTool()]))
         _raise_on_population_read(monkeypatch)
-        with pytest.raises(PresetStoreReadError, match="the preset store could not be read"):
+        with pytest.raises(LifecycleHandlersError, match="connection refused"):
             async with instance.app.app_context(_manifest()):
                 pass
-
-    asyncio.run(run())
-
-
-async def _reload_failed() -> list[dict[str, Any]]:
-    return await reload_gate.run(lambda: instance.app.admin.reload_failed_mcps(), reimports=False)
-
-
-def _assert_failed_on_the_preset_store() -> None:
-    [record] = [row for row in instance.app.admin.list_failed_mcps() if row["title"] == "svc"]
-    assert record["category"] == "preset_store"
-    assert record["message"].startswith("the preset store could not be read:")
-
-
-def test_failed_server_batch_records_an_unreadable_preset_store(versioning_pg, monkeypatch):
-    async def run():
-        monkeypatch.setattr(instance.app, "_probe_mcp", AsyncMock(side_effect=TimeoutError("down")))
-        async with instance.app.app_context(_manifest()):
-            assert "svc" in instance.app._failed_mcps
-            instance.app._probe_mcp = AsyncMock(return_value=[_FakeMcpTool()])  # type: ignore[method-assign]
-            _raise_on_population_read(monkeypatch)
-
-            assert await _reload_failed() == [{"title": "svc", "status": "error"}]
-            _assert_failed_on_the_preset_store()
-            assert "svc_ping" not in await instance.app.tools.get_tools()
-
-    asyncio.run(run())
-
-
-def test_the_bind_of_listed_titles_records_an_unreadable_preset_store(versioning_pg, monkeypatch):
-    async def run():
-        monkeypatch.setattr(instance.app, "_probe_mcp", AsyncMock(side_effect=TimeoutError("down")))
-        async with instance.app.app_context(_manifest()):
-            instance.app._probe_mcp = AsyncMock(return_value=[_FakeMcpTool()])  # type: ignore[method-assign]
-            _raise_on_population_read(monkeypatch)
-
-            bound = await reload_gate.run(lambda: instance.app.admin.bind_listed_mcps(["svc"]), reimports=False)
-            assert bound == [{"title": "svc", "status": "error"}]
-            _assert_failed_on_the_preset_store()
 
     asyncio.run(run())
 
@@ -328,10 +214,9 @@ def test_no_skeleton_database_opens_no_store_and_binds_every_served_name(monkeyp
     async def run():
         monkeypatch.setattr(instance.app, "_probe_mcp", AsyncMock(return_value=[_FakeMcpTool()]))
         async with instance.app.app_context(_manifest()):
-            assert instance.app._mcp_bound_tools["svc"] == {"svc_ping"}
+            assert instance.app._mcp_bound_tools["svc"] == {"svc__ping"}
             result = await _reload_mcp("svc")
-            assert result["tools"] == ["svc_ping"]
-            assert "preset_conflicts" not in result
+            assert result["tools"] == ["svc__ping"]
 
     asyncio.run(run())
 
@@ -393,6 +278,6 @@ def test_full_reload_refuses_a_pending_migration_and_the_live_epoch_keeps_servin
             probe.assert_not_called()
             assert opened == []
             assert await instance.app.tools.run_tool("echo", {"text": "hi"}) == "hi"
-            assert "svc_ping" in await instance.app.tools.get_tools()
+            assert "svc__ping" in await instance.app.tools.get_tools()
 
     asyncio.run(run())

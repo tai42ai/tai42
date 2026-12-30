@@ -5,14 +5,17 @@ reservation, schema sidecar)."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 
 import pytest
+from pydantic import SecretStr
 from tai42_contract.channels import ChannelDeliveryError, ChannelInputError, ChannelNotification
 from tai42_contract.interactions.models import (
     AnswerMismatchPolicy,
     AnswerWording,
     FormWording,
+    LocationElement,
     MediaItem,
     MediaKind,
     Wording,
@@ -20,6 +23,8 @@ from tai42_contract.interactions.models import (
 from tai42_kit.clients.testing import queued_response
 
 from tai42_channel_whatsapp.channel import WhatsAppChannel
+from tai42_channel_whatsapp.channel.forms import deliver_form, send_form_notification
+from tai42_channel_whatsapp.connection import SendingNumber
 from tai42_channel_whatsapp.flows import build_form_flow
 from tai42_channel_whatsapp.flows_components import payload_labels
 from tai42_channel_whatsapp.flows_endpoint import echoed_screen_data_max_bytes
@@ -62,7 +67,7 @@ def _http_order(fake_httpx: FakeHttpx) -> list[tuple[str, str]]:
     return [(kind.removeprefix("http_"), url) for kind, url in fake_httpx.events if kind.startswith("http_")]
 
 
-async def test_form_cache_miss_creates_publishes_then_sends(waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_form_cache_miss_creates_publishes_then_sends(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     flow_json, schema_hash = build_form_flow(_TWO_FIELD_FORM_SCHEMA)
     fake_httpx.get_responses.append(flow_list_page())
     fake_httpx.responses.append(_flow_created("flow-1"))
@@ -123,7 +128,7 @@ async def test_form_cache_miss_creates_publishes_then_sends(waba_env, fake_redis
 
 
 async def test_form_with_pages_and_data_publishes_once_and_carries_data_per_send(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     from tai42_contract.interactions.models import FieldElement, FormData, FormOption, FormPage
 
@@ -190,7 +195,7 @@ def _slot_start_pages():
     ]
 
 
-async def test_form_send_starts_a_slot_as_its_blocks_own_text(waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_form_send_starts_a_slot_as_its_blocks_own_text(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # A form ask's entry screen data starts a slotted block's slot as the block's own text.
     fake_httpx.get_responses.append(flow_list_page())
     fake_httpx.responses.append(_flow_created("flow-slot"))
@@ -204,7 +209,7 @@ async def test_form_send_starts_a_slot_as_its_blocks_own_text(waba_env, fake_red
 
 
 async def test_form_send_carries_a_per_send_option_second_line_in_the_data_source(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     from tai42_contract.interactions.models import FormData, FormOption
 
@@ -229,9 +234,7 @@ async def test_form_send_carries_a_per_send_option_second_line_in_the_data_sourc
     ]
 
 
-async def test_form_send_folds_a_chip_option_second_line_onto_the_title(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
-):
+async def test_form_send_folds_a_chip_option_second_line_onto_the_title(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     from tai42_contract.interactions.models import FormData, FormOption
 
     # On a chip grid the option's second line is folded onto the chip title (a ChipsSelector item has
@@ -256,7 +259,7 @@ async def test_form_send_folds_a_chip_option_second_line_onto_the_title(
 
 
 async def test_form_send_with_a_chips_option_list_past_meta_max_is_refused_before_any_flow_work(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     from tai42_contract.interactions.models import FormData, FormOption
 
@@ -270,7 +273,7 @@ async def test_form_send_with_a_chips_option_list_past_meta_max_is_refused_befor
 
 
 async def test_form_per_send_option_on_non_string_field_raises_before_any_send(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     from tai42_contract.interactions.models import FormData, FormOption
 
@@ -285,7 +288,7 @@ async def test_form_per_send_option_on_non_string_field_raises_before_any_send(
 
 
 async def test_form_open_label_draws_the_flow_cta_and_round_trips_on_the_pending_record(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     import json
 
@@ -306,7 +309,7 @@ async def test_form_open_label_draws_the_flow_cta_and_round_trips_on_the_pending
 
 
 async def test_form_open_label_over_cap_refused_before_any_reserve_or_send(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     with pytest.raises(ChannelInputError, match="flow_cta"):
         await WhatsAppChannel().deliver(
@@ -318,7 +321,7 @@ async def test_form_open_label_over_cap_refused_before_any_reserve_or_send(
 
 
 async def test_form_title_is_the_page_less_screen_title_and_rekeys_the_flow(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     import json
 
@@ -342,9 +345,7 @@ async def test_form_title_is_the_page_less_screen_title_and_rekeys_the_flow(
     assert stored["wording"]["form"]["title"] == "Your details"
 
 
-async def test_form_submit_draws_the_page_less_footer_and_rekeys_the_flow(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
-):
+async def test_form_submit_draws_the_page_less_footer_and_rekeys_the_flow(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     import json
 
     # A page-less form's terminal button reads ``wording.form.submit``: it is the one resolved
@@ -373,7 +374,7 @@ async def test_form_submit_draws_the_page_less_footer_and_rekeys_the_flow(
     assert stored["wording"]["form"]["submit"] == "Send it"
 
 
-async def test_form_submit_over_cap_refused_before_any_send(waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_form_submit_over_cap_refused_before_any_send(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # The page-less submit label rides Meta's Footer.label, capped at 35; 36 is refused loudly at
     # build, before any reservation or send.
     with pytest.raises(ChannelInputError, match="footer label"):
@@ -386,7 +387,7 @@ async def test_form_submit_over_cap_refused_before_any_send(waba_env, fake_redis
 
 
 async def test_form_rejected_template_over_cap_refused_before_any_reserve_or_send(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # The caller's refusal sentence, with its one ``{reason}`` token filled by the door reason (up to
     # 500 chars), must fit the 1024-char Flow body: a one-token template whose fixed text exceeds
@@ -402,7 +403,7 @@ async def test_form_rejected_template_over_cap_refused_before_any_reserve_or_sen
 
 
 async def test_form_rejected_template_with_repeated_reason_token_bounded_by_worst_case(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # Each ``{reason}`` token is filled, so the cap bounds the WORST-CASE expansion, not a single
     # stripping: a template whose fixed text fits alone but whose two filled tokens push the body past
@@ -417,9 +418,7 @@ async def test_form_rejected_template_with_repeated_reason_token_bounded_by_wors
     assert f"channel:whatsapp:pending:{PHONE_NUMBER_ID}:{ALLOWED_A}" not in fake_redis.store
 
 
-async def test_form_rejected_template_at_cap_boundary_is_accepted(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
-):
+async def test_form_rejected_template_at_cap_boundary_is_accepted(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     import json
 
     # Exactly the worst-case boundary passes: 524 fixed chars + one filled {reason} (500) = 1024.
@@ -435,7 +434,7 @@ async def test_form_rejected_template_at_cap_boundary_is_accepted(
     assert stored["wording"]["answer"]["rejected"] == template
 
 
-async def test_form_reservation_carries_on_mismatch_and_wording(waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_form_reservation_carries_on_mismatch_and_wording(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     import json
 
     # A form ask reserves its digression policy and the whole wording catalogue, so a door-rejection
@@ -457,7 +456,7 @@ async def test_form_reservation_carries_on_mismatch_and_wording(waba_env, fake_r
     assert stored["wording"]["answer"]["rejected"] == "Nope: {reason}"
 
 
-async def test_notify_form_open_label_draws_the_flow_cta(waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_notify_form_open_label_draws_the_flow_cta(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     _seed_flow_cache(fake_redis, _TWO_FIELD_FORM_SCHEMA)
     fake_httpx.responses.append(_accepted("wamid.FLOW"))
 
@@ -467,7 +466,7 @@ async def test_notify_form_open_label_draws_the_flow_cta(waba_env, fake_redis: F
     assert params["flow_cta"] == "Open form"
 
 
-async def test_notify_form_submit_draws_the_page_less_footer(waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_notify_form_submit_draws_the_page_less_footer(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     import json
 
     # An ask-less form's page-less submit label draws the Footer exactly as a form ask's does: it
@@ -488,16 +487,14 @@ async def test_notify_form_submit_draws_the_page_less_footer(waba_env, fake_redi
     assert fake_redis.store[_flow_cache_key(schema_hash)] == "flow-nf-submit"
 
 
-async def test_notify_form_open_label_over_cap_refused_before_send(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
-):
+async def test_notify_form_open_label_over_cap_refused_before_send(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     with pytest.raises(ChannelInputError, match="flow_cta"):
         await WhatsAppChannel().notify(_form_notification(wording=Wording(form=FormWording(open="y" * 21))))
 
     assert fake_httpx.calls == []
 
 
-async def test_form_cache_hit_sends_only(waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_form_cache_hit_sends_only(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     _seed_flow_cache(fake_redis, _TWO_FIELD_FORM_SCHEMA)
     fake_httpx.responses.append(_accepted("wamid.FORM"))
 
@@ -509,7 +506,7 @@ async def test_form_cache_hit_sends_only(waba_env, fake_redis: FakeRedis, fake_h
     assert fake_httpx.calls[0]["json"]["interactive"]["action"]["parameters"]["flow_id"] == "flow-cached"
 
 
-async def test_form_reserves_before_any_send(waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_form_reserves_before_any_send(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     _seed_flow_cache(fake_redis, _TWO_FIELD_FORM_SCHEMA)
     fake_httpx.responses.append(_accepted("wamid.FORM"))
 
@@ -519,7 +516,7 @@ async def test_form_reserves_before_any_send(waba_env, fake_redis: FakeRedis, fa
     assert kinds.index("redis_set") < kinds.index("http_post")
 
 
-async def test_form_send_failure_releases_reservation(waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_form_send_failure_releases_reservation(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     _seed_flow_cache(fake_redis, _TWO_FIELD_FORM_SCHEMA)
     fake_httpx.responses.append(queued_response(400, json={"error": {"code": 131009, "message": "Invalid recipient"}}))
 
@@ -532,7 +529,7 @@ async def test_form_send_failure_releases_reservation(waba_env, fake_redis: Fake
     await WhatsAppChannel().deliver(form_delivery(_TWO_FIELD_FORM_SCHEMA))
 
 
-async def test_form_create_failure_releases_reservation(waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_form_create_failure_releases_reservation(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # A create/publish failure after the reservation frees the pair and raises.
     fake_httpx.get_responses.append(flow_list_page())
     fake_httpx.responses.append(queued_response(500, text="graph down"))
@@ -543,9 +540,7 @@ async def test_form_create_failure_releases_reservation(waba_env, fake_redis: Fa
     assert f"channel:whatsapp:pending:{PHONE_NUMBER_ID}:{ALLOWED_A}" not in fake_redis.store
 
 
-async def test_form_publish_failure_deletes_orphan_draft_and_raises(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
-):
+async def test_form_publish_failure_deletes_orphan_draft_and_raises(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # Create succeeds, publish fails — the stranded draft is deleted by its id and
     # the original publish error surfaces; nothing is cached, the pair is freed.
     _, schema_hash = build_form_flow(_TWO_FIELD_FORM_SCHEMA)
@@ -564,7 +559,7 @@ async def test_form_publish_failure_deletes_orphan_draft_and_raises(
 
 
 async def test_form_orphan_delete_failure_is_logged_and_original_error_raised(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx, caplog: pytest.LogCaptureFixture
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx, caplog: pytest.LogCaptureFixture
 ):
     # Publish fails AND the cleanup delete fails: the delete failure is logged
     # without masking, and the ORIGINAL publish error is the one that surfaces.
@@ -585,7 +580,7 @@ async def test_form_orphan_delete_failure_is_logged_and_original_error_raised(
 
 
 async def test_form_create_with_validation_errors_refuses_and_deletes_draft(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # Meta returns HTTP 200 for a create even when the Flow JSON is invalid: the draft
     # is created but carries validation_errors and can never publish. resolve_flow_id
@@ -615,7 +610,7 @@ async def test_form_create_with_validation_errors_refuses_and_deletes_draft(
     assert f"channel:whatsapp:pending:{PHONE_NUMBER_ID}:{ALLOWED_A}" not in fake_redis.store  # pair freed
 
 
-async def test_form_clean_create_still_publishes_and_caches(waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_form_clean_create_still_publishes_and_caches(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # A create whose validation_errors is an empty array is clean: the Flow is published, cached
     # and sent. Only a non-empty list refuses the form.
     _, schema_hash = build_form_flow(_TWO_FIELD_FORM_SCHEMA)
@@ -635,18 +630,81 @@ async def test_form_clean_create_still_publishes_and_caches(waba_env, fake_redis
     assert fake_redis.store[_flow_cache_key(schema_hash)] == "flow-ok"
 
 
-async def test_form_missing_waba_id_raises_loudly(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    # whatsapp_env sets no WABA id — the form path refuses loudly, naming the env var.
-    with pytest.raises(ChannelDeliveryError, match="set CHANNEL_WHATSAPP_WABA_ID"):
-        await WhatsAppChannel().deliver(form_delivery(_TWO_FIELD_FORM_SCHEMA))
+def _other_number() -> SendingNumber:
+    """A number of another messaging account, with a token of its own."""
+    return SendingNumber(
+        connection_id="00000000-0000-4000-8000-000000000002",
+        phone_number_id="10000000000002",
+        waba_id="WABA-200",
+        access_token=SecretStr("other-token"),
+    )
 
-    assert not fake_httpx.calls
-    assert not fake_redis.store  # nothing reserved
 
-
-async def test_form_unsupported_schema_raises_before_any_network(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+async def test_a_form_is_published_and_sent_under_its_numbers_account_and_token(
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
+    # The default number's account already published this form; another account needs its own Flow.
+    schema_hash = _seed_flow_cache(fake_redis, _TWO_FIELD_FORM_SCHEMA)
+    fake_httpx.get_responses.append(flow_list_page())
+    fake_httpx.responses.append(_flow_created("flow-other"))
+    fake_httpx.responses.append(_published())
+    fake_httpx.responses.append(_accepted("wamid.FORM"))
+
+    await deliver_form(_other_number(), ALLOWED_A, ALLOWED_A, form_delivery(_TWO_FIELD_FORM_SCHEMA))
+
+    assert _http_order(fake_httpx) == [
+        ("get", f"{_GRAPH}/WABA-200/flows"),
+        ("post", f"{_GRAPH}/WABA-200/flows"),
+        ("post", f"{_GRAPH}/flow-other/publish"),
+        ("post", f"{_GRAPH}/10000000000002/messages"),
+    ]
+    assert {call["headers"]["Authorization"] for call in [*fake_httpx.get_calls, *fake_httpx.calls]} == {
+        "Bearer other-token"
+    }
+    assert fake_redis.store[_flow_cache_key(schema_hash)] == "flow-cached"
+    assert fake_redis.store[_flow_cache_key(schema_hash).replace(WABA_ID, "WABA-200")] == "flow-other"
+
+
+async def test_two_numbers_of_one_account_share_its_published_flow(
+    number: SendingNumber, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
+    _seed_flow_cache(fake_redis, _TWO_FIELD_FORM_SCHEMA)
+    fake_httpx.responses.append(_accepted("wamid.FORM"))
+
+    sibling = dataclasses.replace(number, phone_number_id="10000000000003")
+    await deliver_form(sibling, ALLOWED_A, ALLOWED_A, form_delivery(_TWO_FIELD_FORM_SCHEMA))
+
+    assert _http_order(fake_httpx) == [("post", f"{_GRAPH}/10000000000003/messages")]
+    assert fake_httpx.calls[0]["json"]["interactive"]["action"]["parameters"]["flow_id"] == "flow-cached"
+
+
+async def test_a_form_is_kept_under_the_address_and_sent_to_the_recipient_as_typed(
+    number: SendingNumber, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
+    typed = "+1 555-123-0001"
+    _seed_flow_cache(fake_redis, _TWO_FIELD_FORM_SCHEMA)
+    fake_httpx.responses.append(_accepted("wamid.FORM"))
+
+    await deliver_form(number, ALLOWED_A, typed, form_delivery(_TWO_FIELD_FORM_SCHEMA))
+
+    assert fake_httpx.calls[0]["json"]["to"] == typed
+    assert [key for key in fake_redis.store if key.startswith("channel:whatsapp:pending:")] == [_pending_key()]
+
+
+async def test_a_failed_form_send_frees_the_address_it_was_kept_under(
+    number: SendingNumber, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
+    _seed_flow_cache(fake_redis, _TWO_FIELD_FORM_SCHEMA)
+    fake_httpx.responses.append(queued_response(400, json={"error": {"code": 131009, "message": "Invalid"}}))
+
+    with pytest.raises(ChannelDeliveryError, match="131009"):
+        await deliver_form(number, ALLOWED_A, "+1 555-123-0001", form_delivery(_TWO_FIELD_FORM_SCHEMA))
+
+    assert ("redis_set", _pending_key()) in fake_redis.events
+    assert _pending_key() not in fake_redis.store
+
+
+async def test_form_unsupported_schema_raises_before_any_network(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     bad_schema = {"type": "object", "properties": {"widget": {"type": "object"}}, "required": []}
 
     with pytest.raises(ChannelInputError, match="'widget'"):
@@ -657,9 +715,7 @@ async def test_form_unsupported_schema_raises_before_any_network(
     assert not fake_redis.events  # not a single Redis write either
 
 
-async def test_validate_form_schema_hook_mirrors_delivery_refusal(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
-):
+async def test_validate_form_schema_hook_mirrors_delivery_refusal(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # The ask-time hook refuses the reserved ``flow_token`` property (ValueError)
     # for the same schema the delivery path refuses (ChannelInputError): one rule,
     # two doors, so a schema the Flow could never carry is rejected before any
@@ -668,7 +724,7 @@ async def test_validate_form_schema_hook_mirrors_delivery_refusal(
     channel = WhatsAppChannel()
 
     with pytest.raises(ValueError, match=r"'flow_token'.*reserved"):
-        channel.validate_form_schema(schema, "q")
+        channel.validate_form_schema(schema, "q", ())
 
     with pytest.raises(ChannelInputError, match=r"'flow_token'.*reserved"):
         await channel.deliver(form_delivery(schema=schema))
@@ -677,9 +733,7 @@ async def test_validate_form_schema_hook_mirrors_delivery_refusal(
     assert not fake_redis.store  # no reservation, no flow cache
 
 
-async def test_validate_form_schema_hook_refuses_over_long_question(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
-):
+async def test_validate_form_schema_hook_refuses_over_long_question(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # The Flow body is ``interactive.body.text``, capped by Meta at 1024 chars, so an
     # over-long question is knowable at ask-time: the hook refuses it (ValueError) up
     # front — nothing sent, nothing persisted — rather than the delivery path pruning
@@ -687,15 +741,15 @@ async def test_validate_form_schema_hook_refuses_over_long_question(
     channel = WhatsAppChannel()
 
     with pytest.raises(ValueError, match="question exceeds"):
-        channel.validate_form_schema(_TWO_FIELD_FORM_SCHEMA, "x" * 1025)
+        channel.validate_form_schema(_TWO_FIELD_FORM_SCHEMA, "x" * 1025, ())
 
     assert not fake_httpx.calls  # no create/publish/send
     assert not fake_redis.store  # no reservation, no flow cache
 
-    channel.validate_form_schema(_TWO_FIELD_FORM_SCHEMA, "x" * 1024)  # at the cap: passes the hook
+    channel.validate_form_schema(_TWO_FIELD_FORM_SCHEMA, "x" * 1024, ())  # at the cap: passes the hook
 
 
-async def test_form_create_without_id_raises_and_releases(waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_form_create_without_id_raises_and_releases(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # A 2xx flow-create that carries no id is a loud failure (mirrors no-message-id).
     fake_httpx.get_responses.append(flow_list_page())
     fake_httpx.responses.append(queued_response(200, json={}))
@@ -725,7 +779,7 @@ def _form_notification(**overrides):
 
 
 async def test_notify_form_sends_media_prelude_then_flow_last_no_reservation(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     import json
 
@@ -784,9 +838,34 @@ async def test_notify_form_sends_media_prelude_then_flow_last_no_reservation(
     assert _flow_schema_cache_key(schema_hash) not in fake_redis.ttls
 
 
-async def test_notify_form_cache_miss_creates_publishes_then_sends(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+async def test_notify_form_sends_its_pin_after_the_media_and_before_the_flow(
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
+    _seed_flow_cache(fake_redis, _TWO_FIELD_FORM_SCHEMA)
+    for wamid in ("wamid.IMG", "wamid.PIN", "wamid.FLOW"):
+        fake_httpx.responses.append(_accepted(wamid))
+
+    outcome = await WhatsAppChannel().notify(
+        _form_notification(
+            media=[MediaItem(kind=MediaKind.IMAGE, url="https://cdn.example/a.jpg")],
+            location=LocationElement(latitude=1.5, longitude=2.5, name="Main entrance"),
+        )
+    )
+
+    assert outcome.message_ids == ["wamid.IMG", "wamid.PIN", "wamid.FLOW"]
+    assert [call["json"]["type"] for call in fake_httpx.calls] == ["image", "location", "interactive"]
+    assert fake_httpx.calls[1]["json"]["location"] == {"latitude": 1.5, "longitude": 2.5, "name": "Main entrance"}
+    # The pin and the Flow each wait until the message before them is reported delivered.
+    assert [event for event in fake_httpx.events if event[0] in {"http_post", "await_delivery"}] == [
+        ("http_post", _MESSAGES_URL),
+        ("await_delivery", "wamid.IMG"),
+        ("http_post", _MESSAGES_URL),
+        ("await_delivery", "wamid.PIN"),
+        ("http_post", _MESSAGES_URL),
+    ]
+
+
+async def test_notify_form_cache_miss_creates_publishes_then_sends(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # The one-published-Flow-per-schema resolve is the SAME machinery the form ask uses.
     _, schema_hash = build_form_flow(_TWO_FIELD_FORM_SCHEMA)
     fake_httpx.get_responses.append(flow_list_page())
@@ -806,9 +885,7 @@ async def test_notify_form_cache_miss_creates_publishes_then_sends(
     assert fake_redis.store[_flow_cache_key(schema_hash)] == "flow-new"
 
 
-async def test_notify_form_tag_rides_the_token_as_the_fourth_segment(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
-):
+async def test_notify_form_tag_rides_the_token_as_the_fourth_segment(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # A caller-set form_tag is appended as the token's 4th ``:``-delimited segment
     # (prefix:hash:nonce:tag); it rides the token only, never the Flow or the cache key.
     schema_hash = _seed_flow_cache(fake_redis, _TWO_FIELD_FORM_SCHEMA)
@@ -825,9 +902,7 @@ async def test_notify_form_tag_rides_the_token_as_the_fourth_segment(
     assert segments[3] == "ref-42"
 
 
-async def test_notify_form_without_a_tag_mints_a_three_segment_token(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
-):
+async def test_notify_form_without_a_tag_mints_a_three_segment_token(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # A tag-less notify-form token stays prefix:hash:nonce — no empty 4th segment.
     _seed_flow_cache(fake_redis, _TWO_FIELD_FORM_SCHEMA)
     fake_httpx.responses.append(_accepted("wamid.FLOW"))
@@ -838,7 +913,7 @@ async def test_notify_form_without_a_tag_mints_a_three_segment_token(
     assert len(token.split(":")) == 3
 
 
-async def test_notify_form_token_disjoint_from_ask_flow_tokens(waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_notify_form_token_disjoint_from_ask_flow_tokens(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # Both directions of the namespace fence: an ask's flow token is its interaction id
     # verbatim (no prefix), a notification's is always prefixed — and two notifications
     # for the SAME schema still mint distinct tokens (the random suffix).
@@ -864,14 +939,32 @@ async def test_notify_form_token_disjoint_from_ask_flow_tokens(waba_env, fake_re
     assert ask_token not in (notify_one, notify_two)
 
 
-async def test_notify_form_missing_waba_id_raises_loudly(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    with pytest.raises(ChannelDeliveryError, match="CHANNEL_WHATSAPP_WABA_ID"):
-        await WhatsAppChannel().notify(_form_notification())
+async def test_a_notify_form_goes_out_under_its_numbers_account_and_token_to_the_recipient_as_typed(
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
+    fake_httpx.get_responses.append(flow_list_page())
+    fake_httpx.responses.append(_accepted("wamid.IMG"))
+    fake_httpx.responses.append(_flow_created("flow-other"))
+    fake_httpx.responses.append(_published())
+    fake_httpx.responses.append(_accepted("wamid.FLOW"))
 
-    assert not fake_httpx.calls
+    media = [MediaItem(kind=MediaKind.IMAGE, url="https://cdn.example/a.jpg")]
+    await send_form_notification(_other_number(), "+1 555-123-0001", _form_notification(media=media))
+
+    assert _http_order(fake_httpx) == [
+        ("post", f"{_GRAPH}/10000000000002/messages"),
+        ("get", f"{_GRAPH}/WABA-200/flows"),
+        ("post", f"{_GRAPH}/WABA-200/flows"),
+        ("post", f"{_GRAPH}/flow-other/publish"),
+        ("post", f"{_GRAPH}/10000000000002/messages"),
+    ]
+    assert {call["headers"]["Authorization"] for call in [*fake_httpx.get_calls, *fake_httpx.calls]} == {
+        "Bearer other-token"
+    }
+    assert [call["json"]["to"] for call in fake_httpx.calls if "to" in call["json"]] == ["+1 555-123-0001"] * 2
 
 
-async def test_notify_form_prefill_and_pages_reach_send_flow(waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_notify_form_prefill_and_pages_reach_send_flow(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # An ask-less form's per-send prefill/options and step layout ride the send exactly as a
     # form ask's do: the notify Flow is the dynamic per-send Flow (keyed on the
     # (schema, pages, option_fields) triple), and the send navigates to the entry screen
@@ -912,9 +1005,7 @@ async def test_notify_form_prefill_and_pages_reach_send_flow(waba_env, fake_redi
     assert action_payload["data"]["tier__ds"] == [{"id": "g", "title": "Gold"}]
 
 
-async def test_notify_form_send_starts_a_slot_as_its_blocks_own_text(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
-):
+async def test_notify_form_send_starts_a_slot_as_its_blocks_own_text(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # An ask-less form's entry screen data starts a slotted block's slot as the block's own text.
     block = {"kind": "body", "slot": "total", "text": "Total: 0"}
     _seed_flow_cache(
@@ -939,7 +1030,7 @@ async def test_notify_form_send_starts_a_slot_as_its_blocks_own_text(
 
 
 async def test_notify_forms_differing_only_in_a_slots_start_text_share_one_flow_and_sidecar(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # The start text is send data: both sends resolve the one cached Flow (no publish) and write one
     # sidecar value, while each send's data carries its own start text.
@@ -995,7 +1086,7 @@ def _bounded_schema(first_day: str) -> dict:
 
 
 async def test_asks_differing_only_in_a_date_bound_publish_one_flow_and_each_send_carries_its_own(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     fake_httpx.get_responses.append(flow_list_page())
     fake_httpx.responses.append(_flow_created("flow-dated"))
@@ -1021,7 +1112,7 @@ async def test_asks_differing_only_in_a_date_bound_publish_one_flow_and_each_sen
 
 
 async def test_notifies_differing_only_in_a_date_bound_share_one_flow_and_a_sidecar_without_the_bound(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     import json
 
@@ -1049,7 +1140,7 @@ def _range_schema(start: dict, end: dict) -> dict:
 
 
 async def test_notifies_of_one_range_pair_bounded_on_either_end_write_one_sidecar(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     import json
 
@@ -1130,11 +1221,10 @@ def _private_pem() -> str:
 
 
 @pytest.fixture
-def reacting_env(waba_env, monkeypatch: pytest.MonkeyPatch) -> None:
+def reacting_env(monkeypatch: pytest.MonkeyPatch) -> None:
     from tai42_kit.settings import reset_all_settings
 
     monkeypatch.setenv("CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY", _private_pem())
-    monkeypatch.setenv("CHANNEL_WHATSAPP_FLOW_ENDPOINT_URI", "https://app.example/api/channels/whatsapp/flow-data")
     reset_all_settings()
 
 
@@ -1168,7 +1258,7 @@ async def test_reacting_form_publishes_endpoint_driven_and_caches_its_sidecar(
 
     await WhatsAppChannel().deliver(_reacting_delivery())
 
-    # The Flow is created endpoint-driven: the create carries the configured endpoint URI.
+    # The Flow is created endpoint-driven: the create carries the channel's own data-endpoint address.
     create = fake_httpx.calls[0]["json"]
     assert create["endpoint_uri"] == "https://app.example/api/channels/whatsapp/flow-data"
     assert json.loads(create["flow_json"])["data_api_version"] == "3.0"
@@ -1183,11 +1273,10 @@ async def test_reacting_form_publishes_endpoint_driven_and_caches_its_sidecar(
 
 
 async def test_reacting_form_without_private_key_refuses_loudly(
-    waba_env, monkeypatch: pytest.MonkeyPatch, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    monkeypatch: pytest.MonkeyPatch, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     from tai42_kit.settings import reset_all_settings
 
-    monkeypatch.setenv("CHANNEL_WHATSAPP_FLOW_ENDPOINT_URI", "https://app.example/api/channels/whatsapp/flow-data")
     monkeypatch.delenv("CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY", raising=False)
     reset_all_settings()
 
@@ -1198,18 +1287,15 @@ async def test_reacting_form_without_private_key_refuses_loudly(
     assert f"channel:whatsapp:pending:{PHONE_NUMBER_ID}:{ALLOWED_A}" not in fake_redis.store
 
 
-async def test_reacting_form_without_endpoint_uri_refuses_loudly(
-    waba_env, monkeypatch: pytest.MonkeyPatch, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+async def test_reacting_form_without_a_public_address_refuses_loudly(
+    reacting_env, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
-    from tai42_kit.settings import reset_all_settings
+    stub_app.http.public_url = None
 
-    monkeypatch.setenv("CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY", _private_pem())
-    monkeypatch.delenv("CHANNEL_WHATSAPP_FLOW_ENDPOINT_URI", raising=False)
-    reset_all_settings()
-
-    with pytest.raises(ChannelDeliveryError, match="CHANNEL_WHATSAPP_FLOW_ENDPOINT_URI"):
+    with pytest.raises(ChannelDeliveryError, match="TAI_PUBLIC_BASE_URL"):
         await WhatsAppChannel().deliver(_reacting_delivery())
     assert fake_httpx.calls == []
+    assert _pending_key() not in fake_redis.store
 
 
 # --- shape-checked forms: endpoint-driven by their shape alone ---------------------------
@@ -1352,7 +1438,7 @@ async def test_an_ask_error_line_at_the_resent_body_bound_is_accepted(
 
 
 async def test_a_rejected_final_template_too_long_for_a_text_message_is_refused_at_deliver(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # The closing sentence rides a text message (Meta caps a text body at 4096) with the door's line
     # (up to 500 characters) in each ``{reason}``: 1597 + 5 * 500 = 4097 is one over.
@@ -1365,9 +1451,7 @@ async def test_a_rejected_final_template_too_long_for_a_text_message_is_refused_
     assert f"channel:whatsapp:pending:{PHONE_NUMBER_ID}:{ALLOWED_A}" not in fake_redis.store
 
 
-async def test_a_rejected_final_template_at_the_text_cap_is_accepted(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
-):
+async def test_a_rejected_final_template_at_the_text_cap_is_accepted(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     _seed_flow_cache(fake_redis, _TWO_FIELD_FORM_SCHEMA)
     fake_httpx.responses.append(_accepted("wamid.FORM"))
     at_cap = "x" * 1596 + "{reason}" * 5
@@ -1464,7 +1548,7 @@ def _boolean_wording(true_label: str, false_label: str) -> Wording:
 
 
 async def test_two_asks_that_differ_only_in_the_boolean_words_publish_two_flows(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     import json
 
@@ -1493,9 +1577,7 @@ async def test_two_asks_that_differ_only_in_the_boolean_words_publish_two_flows(
     assert json.loads(creates[1]["flow_json"])["version"] == "7.1"
 
 
-async def test_two_asks_with_the_same_boolean_words_reuse_one_flow(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
-):
+async def test_two_asks_with_the_same_boolean_words_reuse_one_flow(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     fake_httpx.get_responses.append(flow_list_page())
     fake_httpx.responses.append(_flow_created("flow-si"))
     fake_httpx.responses.append(_published())
@@ -1520,7 +1602,7 @@ async def test_two_asks_with_the_same_boolean_words_reuse_one_flow(
 @pytest.mark.parametrize("send", ["ask", "notify"])
 @pytest.mark.parametrize(("label", "listed"), [(None, False), ("Gold", True)])
 async def test_a_sent_list_stays_on_the_review_page_only_when_it_names_its_choices(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx, send: str, label: str | None, listed: bool
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx, send: str, label: str | None, listed: bool
 ):
     import json
 
@@ -1602,12 +1684,11 @@ async def test_a_failed_send_after_the_sidecar_write_drops_the_sidecar_and_frees
 
 
 async def test_a_shape_checked_ask_without_key_material_refuses_before_any_reservation(
-    waba_env, monkeypatch: pytest.MonkeyPatch, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    monkeypatch: pytest.MonkeyPatch, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     from tai42_kit.settings import reset_all_settings
 
     monkeypatch.delenv("CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY", raising=False)
-    monkeypatch.setenv("CHANNEL_WHATSAPP_FLOW_ENDPOINT_URI", "https://app.example/api/channels/whatsapp/flow-data")
     reset_all_settings()
 
     with pytest.raises(ChannelDeliveryError, match="CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY"):
@@ -1616,9 +1697,7 @@ async def test_a_shape_checked_ask_without_key_material_refuses_before_any_reser
     assert f"channel:whatsapp:pending:{PHONE_NUMBER_ID}:{ALLOWED_A}" not in fake_redis.store
 
 
-async def test_a_native_shapes_only_ask_stays_static_without_key_material(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
-):
+async def test_a_native_shapes_only_ask_stays_static_without_key_material(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     import json
 
     schema = {
@@ -1671,7 +1750,7 @@ def _pending_key(recipient: str = ALLOWED_A) -> str:
     return f"channel:whatsapp:pending:{PHONE_NUMBER_ID}:{recipient}"
 
 
-async def test_form_cache_miss_lists_flows_before_creating(waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_form_cache_miss_lists_flows_before_creating(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     _, schema_hash = build_form_flow(_TWO_FIELD_FORM_SCHEMA)
     fake_httpx.get_responses.append(flow_list_page())
     fake_httpx.responses.append(_flow_created("flow-1"))
@@ -1692,7 +1771,7 @@ async def test_form_cache_miss_lists_flows_before_creating(waba_env, fake_redis:
     assert fake_redis.store[_flow_cache_key(schema_hash)] == "flow-1"
 
 
-async def test_form_reuses_published_flow_found_by_name(waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_form_reuses_published_flow_found_by_name(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # The cache is empty (the store was recreated) while the WABA already holds the Flow under
     # its name: the plugin adopts that Flow instead of creating a second one Meta would refuse.
     _, schema_hash = build_form_flow(_TWO_FIELD_FORM_SCHEMA)
@@ -1713,9 +1792,7 @@ async def test_form_reuses_published_flow_found_by_name(waba_env, fake_redis: Fa
 
 
 @pytest.mark.parametrize("status", ["THROTTLED", "BLOCKED"])
-async def test_form_adopts_throttled_and_blocked_flow(
-    status: str, waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
-):
+async def test_form_adopts_throttled_and_blocked_flow(status: str, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # An unhealthy-endpoint state is still the plugin's published Flow; Meta lifts it by itself.
     _, schema_hash = build_form_flow(_TWO_FIELD_FORM_SCHEMA)
     fake_httpx.get_responses.append(flow_list_page(listed_flow("flow-held", expected_flow_name(schema_hash), status)))
@@ -1728,7 +1805,7 @@ async def test_form_adopts_throttled_and_blocked_flow(
     assert fake_redis.store[_flow_cache_key(schema_hash)] == "flow-held"
 
 
-async def test_form_found_draft_is_deleted_then_recreated(waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_form_found_draft_is_deleted_then_recreated(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # A draft under the name is an orphan whose content its name does not vouch for: it is
     # deleted, then a fresh Flow is created and published.
     _, schema_hash = build_form_flow(_TWO_FIELD_FORM_SCHEMA)
@@ -1751,9 +1828,7 @@ async def test_form_found_draft_is_deleted_then_recreated(waba_env, fake_redis: 
     assert fake_redis.store[_flow_cache_key(schema_hash)] == "flow-new"
 
 
-async def test_form_found_draft_delete_failure_raises_without_create(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
-):
+async def test_form_found_draft_delete_failure_raises_without_create(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     _, schema_hash = build_form_flow(_TWO_FIELD_FORM_SCHEMA)
     fake_httpx.get_responses.append(flow_list_page(listed_flow("flow-draft", expected_flow_name(schema_hash), "DRAFT")))
     fake_httpx.responses.append(queued_response(500, text="delete down"))
@@ -1767,7 +1842,7 @@ async def test_form_found_draft_delete_failure_raises_without_create(
 
 
 async def test_form_deprecated_match_is_logged_and_create_proceeds(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx, caplog: pytest.LogCaptureFixture
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx, caplog: pytest.LogCaptureFixture
 ):
     _, schema_hash = build_form_flow(_TWO_FIELD_FORM_SCHEMA)
     fake_httpx.get_responses.append(
@@ -1792,9 +1867,7 @@ async def test_form_deprecated_match_is_logged_and_create_proceeds(
     assert fake_redis.store[_flow_cache_key(schema_hash)] == "flow-new"
 
 
-async def test_form_create_clash_after_lookup_propagates_meta_error(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
-):
+async def test_form_create_clash_after_lookup_propagates_meta_error(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # The listing found nothing, yet the create clashes (a race, or a name Meta still reserves):
     # Meta's own refusal surfaces unchanged and is never interpreted into another path.
     _, schema_hash = build_form_flow(_TWO_FIELD_FORM_SCHEMA)
@@ -1825,7 +1898,7 @@ async def test_form_create_clash_after_lookup_propagates_meta_error(
     assert _pending_key() not in fake_redis.store
 
 
-async def test_form_two_live_matches_raise_ambiguous(waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_form_two_live_matches_raise_ambiguous(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     _, schema_hash = build_form_flow(_TWO_FIELD_FORM_SCHEMA)
     name = expected_flow_name(schema_hash)
     fake_httpx.get_responses.append(
@@ -1840,7 +1913,7 @@ async def test_form_two_live_matches_raise_ambiguous(waba_env, fake_redis: FakeR
     assert _pending_key() not in fake_redis.store
 
 
-async def test_form_unknown_flow_status_raises(waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_form_unknown_flow_status_raises(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     _, schema_hash = build_form_flow(_TWO_FIELD_FORM_SCHEMA)
     fake_httpx.get_responses.append(
         flow_list_page(listed_flow("flow-odd", expected_flow_name(schema_hash), "ARCHIVED"))
@@ -1853,7 +1926,7 @@ async def test_form_unknown_flow_status_raises(waba_env, fake_redis: FakeRedis, 
     assert _flow_cache_key(schema_hash) not in fake_redis.store
 
 
-async def test_form_list_pagination_follows_after_cursor(waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_form_list_pagination_follows_after_cursor(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # Pages are walked by the ``after`` cursor on the plugin's own URL (never the vendor's
     # ``next`` URL, which would carry the Bearer token wherever it points) until ``next`` is gone.
     _, schema_hash = build_form_flow(_TWO_FIELD_FORM_SCHEMA)
@@ -1874,7 +1947,7 @@ async def test_form_list_pagination_follows_after_cursor(waba_env, fake_redis: F
     assert fake_redis.store[_flow_cache_key(schema_hash)] == "flow-live"
 
 
-async def test_form_list_next_without_after_cursor_raises(waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_form_list_next_without_after_cursor_raises(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     fake_httpx.get_responses.append(flow_list_page(more=True))
 
     with pytest.raises(ChannelDeliveryError, match="cursor"):
@@ -1893,7 +1966,7 @@ async def test_form_list_next_without_after_cursor_raises(waba_env, fake_redis: 
         pytest.param({"data": [], "paging": ["next"]}, id="paging-not-an-object"),
     ],
 )
-async def test_form_unreadable_flow_list_raises(body, waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_form_unreadable_flow_list_raises(body, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     fake_httpx.get_responses.append(queued_response(200, json=body))
 
     with pytest.raises(ChannelDeliveryError, match="flow list"):
@@ -1904,12 +1977,10 @@ async def test_form_unreadable_flow_list_raises(body, waba_env, fake_redis: Fake
 
 
 async def test_reacting_form_identity_covers_endpoint_uri(
-    reacting_env, monkeypatch: pytest.MonkeyPatch, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    reacting_env, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # A published Flow's endpoint cannot be changed, so the endpoint is part of its identity:
-    # the same reacting form under another data-endpoint URI is another Flow, by name and by key.
-    from tai42_kit.settings import reset_all_settings
-
+    # the same reacting form under another public address is another Flow, by name and by key.
     reactions = {"field_changed": ["tier"], "page_advanced": [], "submitted": True, "choices": ["tier"]}
     _, react_hash = build_form_flow(_REACT_SCHEMA, None, set(), reactions)  # the delivery carries no per-send options
     other_uri = "https://other.example/api/channels/whatsapp/flow-data"
@@ -1920,8 +1991,7 @@ async def test_reacting_form_identity_covers_endpoint_uri(
         fake_httpx.responses.append(_accepted(f"wamid.{flow_id}"))
 
     await WhatsAppChannel().deliver(_reacting_delivery())
-    monkeypatch.setenv("CHANNEL_WHATSAPP_FLOW_ENDPOINT_URI", other_uri)
-    reset_all_settings()
+    stub_app.http.public_url = "https://other.example"
     await WhatsAppChannel().deliver(_reacting_delivery(interaction_id="int-2", recipient=ALLOWED_B))
 
     creates = [call["json"] for call in fake_httpx.calls if call["url"] == _FLOWS_URL]
@@ -1936,7 +2006,7 @@ async def test_reacting_form_identity_covers_endpoint_uri(
     assert expected_flow_name(react_hash) not in {create["name"] for create in creates}
 
 
-async def test_concurrent_first_sends_publish_one_flow(waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_concurrent_first_sends_publish_one_flow(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # Two first sends of one form race on a cold cache: the resolve lock lets exactly one list,
     # create and publish; the other re-reads the cache under the lock and reuses that Flow.
     _, schema_hash = build_form_flow(_TWO_FIELD_FORM_SCHEMA)
@@ -1971,7 +2041,7 @@ async def test_concurrent_first_sends_publish_one_flow(waba_env, fake_redis: Fak
 
 
 async def test_resolve_lock_timeout_raises_retryable(
-    waba_env, monkeypatch: pytest.MonkeyPatch, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    monkeypatch: pytest.MonkeyPatch, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # Another send holds the resolve lock past the wait: a retryable delivery error, no Graph call.
     from tai42_kit.settings import reset_all_settings
@@ -1993,7 +2063,7 @@ async def test_resolve_lock_timeout_raises_retryable(
 
 
 async def test_resolve_lock_expired_before_release_logs_and_result_stands(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx, caplog: pytest.LogCaptureFixture
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx, caplog: pytest.LogCaptureFixture
 ):
     _, schema_hash = build_form_flow(_TWO_FIELD_FORM_SCHEMA)
     fake_redis.lock_expired = True
@@ -2013,7 +2083,7 @@ async def test_resolve_lock_expired_before_release_logs_and_result_stands(
 
 
 async def test_form_list_walk_past_the_page_bound_raises(
-    waba_env, monkeypatch: pytest.MonkeyPatch, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    monkeypatch: pytest.MonkeyPatch, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # The walk's end is the vendor's ``paging.next``; a list that never ends is a loud bound, not a hang.
     monkeypatch.setattr("tai42_channel_whatsapp.flow_assets._MAX_FLOW_LIST_PAGES", 2)
@@ -2028,9 +2098,7 @@ async def test_form_list_walk_past_the_page_bound_raises(
 
 
 @pytest.mark.parametrize("step", ["acquire", "release"])
-async def test_resolve_lock_failure_raises_delivery_error(
-    step: str, waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
-):
+async def test_resolve_lock_failure_raises_delivery_error(step: str, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # A lock failure other than an expired release surfaces as the channel's own delivery error.
     from redis.exceptions import LockError
 
@@ -2075,7 +2143,7 @@ async def test_a_shape_checked_notify_form_publishes_endpoint_driven_and_carries
 
 
 async def test_a_shape_checked_notify_form_without_key_material_sends_nothing(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     with pytest.raises(ChannelDeliveryError, match="CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY"):
         await WhatsAppChannel().notify(
@@ -2152,7 +2220,7 @@ async def test_a_form_ask_stores_embedded_pictures_on_the_pending_ask_and_none_o
 
 
 async def test_a_notify_form_with_a_picture_link_writes_one_sidecar_without_pictures(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx, picture_fetch: FakePictureFetch
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx, picture_fetch: FakePictureFetch
 ):
     import base64
 
@@ -2192,7 +2260,7 @@ async def test_a_notify_form_with_a_picture_link_writes_one_sidecar_without_pict
 
 
 async def test_a_notify_form_with_a_dead_picture_link_sends_nothing_not_even_its_media(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx, picture_fetch: FakePictureFetch
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx, picture_fetch: FakePictureFetch
 ):
     from tai42_contract.interactions.models import DisplayBlock, FieldElement, FormPage
     from tai42_kit.net import MediaFetchError
@@ -2281,7 +2349,7 @@ async def test_a_form_ask_stores_an_embedded_stored_picture_on_the_pending_ask_a
 
 
 async def test_a_notify_form_with_an_unknown_stored_picture_sends_nothing_not_even_its_media(
-    waba_env, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     from tai42_contract.interactions import MediaNotFoundError
     from tai42_contract.interactions.models import DisplayBlock, FieldElement, FormPage
@@ -2334,7 +2402,7 @@ async def test_a_form_ask_with_a_picture_link_that_cannot_be_parsed_reserves_and
 
 
 async def test_a_notify_form_with_a_picture_link_that_cannot_be_parsed_sends_nothing(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx, picture_fetch: FakePictureFetch
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx, picture_fetch: FakePictureFetch
 ):
     from tai42_contract.interactions.models import DisplayBlock, FieldElement, FormPage
 
@@ -2375,7 +2443,6 @@ async def test_a_form_ask_whose_picture_misses_the_time_limit_reserves_and_sends
 
 
 async def test_a_notify_form_whose_picture_misses_the_time_limit_sends_nothing(
-    waba_env,
     fake_redis: FakeRedis,
     fake_httpx: FakeHttpx,
     picture_fetch: FakePictureFetch,
@@ -2421,7 +2488,6 @@ async def test_a_form_ask_the_channel_cannot_render_is_refused_before_its_pictur
 
 
 async def test_a_notify_form_the_channel_cannot_render_is_refused_before_its_picture_is_fetched(
-    waba_env,
     fake_redis: FakeRedis,
     fake_httpx: FakeHttpx,
     picture_fetch: FakePictureFetch,
@@ -2485,7 +2551,7 @@ async def test_a_reacting_form_ask_whose_slotted_pictures_overflow_the_echo_budg
 
 
 async def test_a_static_form_ask_with_two_large_slotted_pictures_is_sent(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx, picture_fetch: FakePictureFetch
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx, picture_fetch: FakePictureFetch
 ):
     links, pages = _slotted_picture_pages(2)
     for link in links:
@@ -2500,7 +2566,7 @@ async def test_a_static_form_ask_with_two_large_slotted_pictures_is_sent(
 
 
 async def test_a_static_form_ask_with_three_large_slotted_pictures_is_refused(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx, picture_fetch: FakePictureFetch
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx, picture_fetch: FakePictureFetch
 ):
     links, pages = _slotted_picture_pages(3)
     for link in links:
@@ -2527,7 +2593,7 @@ def _sent_data(fake_httpx: FakeHttpx) -> dict:
 
 
 async def test_a_static_form_ask_without_picture_slots_is_sent_whatever_its_data_size(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     import json
 
@@ -2542,7 +2608,7 @@ async def test_a_static_form_ask_without_picture_slots_is_sent_whatever_its_data
 
 
 async def test_a_static_notify_form_without_picture_slots_is_sent_whatever_its_data_size(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     import json
 

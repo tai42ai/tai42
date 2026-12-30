@@ -33,6 +33,7 @@ from starlette.responses import JSONResponse, Response
 from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
+from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
@@ -41,7 +42,6 @@ from tai42_skeleton.operations.adapter import read_json_object
 from tai42_skeleton.operations.backup import _DOCUMENT_VERSION, _maybe_await, _registered_section_names
 from tai42_skeleton.operations.backup import import_backup as _import_backup_op
 from tai42_skeleton.operations.backup import list_sections as _list_sections_op
-from tai42_skeleton.runs.recorded_values import error_text
 
 #: The backup family's door.
 API_BACKUP_DOOR = DoorDeclaration(

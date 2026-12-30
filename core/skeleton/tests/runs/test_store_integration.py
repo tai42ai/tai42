@@ -32,6 +32,7 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import component_store_settings
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.utils.error_text import error_text
 from tests._store_sql import execute_store_sql, fetch_store_value
 
 from tai42_skeleton.db import SKELETON_COMPONENT
@@ -39,7 +40,7 @@ from tai42_skeleton.operations import runs as run_operations
 from tai42_skeleton.operations.adapter import _render_envelope
 from tai42_skeleton.runs.models import RunIndexCursor, RunIndexFilter, RunScope
 from tai42_skeleton.runs.nested_calls import recorded_result
-from tai42_skeleton.runs.recorded_values import RowJson, error_text
+from tai42_skeleton.runs.recorded_values import RowJson
 from tai42_skeleton.runs.store import PostgresRunIndexStore
 from tai42_skeleton.sessions.actor.bridge import BridgeCallMade, end_bridge_call
 
@@ -237,10 +238,10 @@ async def test_prune_keeps_the_rows_of_a_session_that_exists(store: tuple[Postgr
     s, token = store
     living, removed = f"{token}-living", f"{token}-removed"
     await execute_store_sql(
-        "INSERT INTO sessions (id, owner, agent, agent_version, kind, state, keep_running, network,"
-        " expires_at, expiry_cause, idle_shutdown_seconds)"
-        " VALUES (%s, 'alice', 'assistant', 1, 'chat', 'idle', false, 'none',"
-        " now() + interval '1 day', 'lifetime', 60)",
+        "INSERT INTO sessions (id, owner, agent, agent_version, kind, state, keep_running, sandbox_profile,"
+        " network, idle_seconds, expires_at, expiry_cause)"
+        " VALUES (%s, 'alice', 'assistant', 1, 'chat', 'idle', false, 'default',"
+        " 'none', 60, now() + interval '1 day', 'lifetime')",
         (living,),
     )
     try:

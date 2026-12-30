@@ -12,6 +12,7 @@ from tai42_contract.template import TemplateBodyError, TemplatedText, TemplateNo
 
 from tai42_skeleton.template import ResourceManager
 from tai42_skeleton.template.dependency_preload import DependencyPreload
+from tai42_skeleton.template.include_checks import IncludeChecks
 from tai42_skeleton.template.render_locale import with_locale
 
 from .._fakes.stored_use import EveryStoredIdUsable
@@ -77,7 +78,7 @@ async def _reference_render(manager: ResourceManager, text: TemplatedText, local
 
     def _render() -> str:
         preload = DependencyPreload(manager._render_cache, manager._load_by_id)
-        with manager._render_scope(loop, preload, EveryStoredIdUsable()):
+        with manager._render_scope(loop, preload, IncludeChecks(EveryStoredIdUsable(), None, frozenset())):
             return manager._render_cache.inline(content).template.render(**context)
 
     return await asyncio.to_thread(_render)

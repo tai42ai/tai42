@@ -1,65 +1,70 @@
-"""Revoke a connection in place — the vendor's grant first, then the record ``revoked`` — and remove a revoked one."""
+"""Revoke a connection in place — let go of its credential, then the record ``revoked`` — and remove a revoked one."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from tai42_contract.connectors.models import ConnectionRecord, VendorRevocation
+from tai42_contract.connectors.models import ConnectionFacts, ConnectionRecord, VendorRevocation
+from tai42_contract.connectors.store import StoredConnection
 
 from tai42_skeleton.connectors.service import connection_service as _svc
 from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError
 
-from .disconnect import remove_connection, revoke_held_grant_returning_vendor_revocation
+from .letting_go import let_go, vendor_revocation_of
 from .persist import _persist
 
 
 def revoked_record(
-    record: ConnectionRecord, vendor_revocation: VendorRevocation | None, **fields: Any
+    facts: ConnectionFacts, vendor_revocation: VendorRevocation | None, **fields: Any
 ) -> ConnectionRecord:
-    """``record`` written ``revoked`` with ``fields`` besides: tokens and values gone, ``vendor_revocation`` kept."""
-    return record.rewritten(
+    """The connection of ``facts`` as ``revoked``, holding no secret, with ``fields`` besides."""
+    revoked = facts.rewritten(
         {
             "state": "revoked",
             "state_text": None,
-            "access_token": None,
-            "refresh_token": None,
             "access_token_expires_at": None,
-            "config_values": {},
             "vendor_revocation": vendor_revocation,
             **fields,
         }
     )
+    return ConnectionRecord.opened(revoked, None)
+
+
+async def let_go_for_the_record(connection: StoredConnection) -> VendorRevocation | None:
+    """Let go of ``connection`` and answer the ``vendor_revocation`` it keeps; the one it has where nothing was sent."""
+    outcome = await let_go(connection)
+    return connection.facts.vendor_revocation if outcome is None else vendor_revocation_of(outcome)
 
 
 async def revoke_connection(connection_id: str) -> VendorRevocation | None:
     """Revoke the connection ``connection_id`` under its lock and answer its ``vendor_revocation``.
 
-    The record is read lapsed or live. Its grant is revoked at the vendor (a record holding none
-    sends nothing and keeps the ``vendor_revocation`` it holds); then the record is written
-    ``revoked`` in place, its tokens and values gone and the vendor's answer kept, holding the
-    slot it held. A vendor that did not revoke the grant stops nothing: its answer is the record's.
+    The connection is read lapsed or live. Its credential is let go of
+    (:func:`~tai42_skeleton.connectors.service.connection_service.letting_go.let_go`); then the
+    record is written ``revoked`` in place, its secrets gone and the vendor's answer kept, holding
+    the slot it held. A vendor that did not revoke stops nothing: its answer is the record's.
     A record already ``revoked`` is revoked no further and answers the ``vendor_revocation`` it holds.
     """
     async with _svc.connection_lock(connection_id):
-        record, started_blob = await _svc.load_record_with_blob(connection_id, include_expired=True)
-        if record.state == "revoked":
-            return record.vendor_revocation
-        vendor_revocation = await revoke_held_grant_returning_vendor_revocation(record)
-        await _persist(revoked_record(record, vendor_revocation), expected_blob=started_blob)
+        connection = await _svc.load_connection(connection_id, include_expired=True, durable=True)
+        if connection.facts.state == "revoked":
+            return connection.facts.vendor_revocation
+        vendor_revocation = await let_go_for_the_record(connection)
+        await _persist(revoked_record(connection.facts, vendor_revocation), expected_blob=connection.blob)
     return vendor_revocation
 
 
 async def remove_revoked_connection(connection_id: str) -> bool:
     """Remove the ``revoked`` connection ``connection_id`` under its lock; ``False`` where it is already gone.
 
-    A connection not ``revoked`` is refused with ``ValueError``: its grant is revoked first.
+    A connection not ``revoked`` is refused with ``ValueError``: its credential is let go of first.
     """
     async with _svc.connection_lock(connection_id):
         try:
-            record = await _svc.load_record(connection_id, include_expired=True)
+            connection = await _svc.load_connection(connection_id, include_expired=True, durable=True)
         except ConnectionNotFoundError:
             return False
-        if record.state != "revoked":
+        if connection.facts.state != "revoked":
             raise ValueError(f"connection {connection_id} is not revoked; its grant is revoked before its removal")
-        await remove_connection(record)
+        await _svc.token_store().delete(connection_id)
     return True

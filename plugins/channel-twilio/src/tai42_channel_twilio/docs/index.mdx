@@ -1,9 +1,11 @@
 ---
 title: Twilio channel
-description: Configure the Twilio WhatsApp channel — the CHANNEL_TWILIO_ env group, the two webhooks, and the whatsapp-prefixed route identity.
+description: Configure the Twilio channel — the CHANNEL_TWILIO_ env group, connecting a number on the Connectors screen, and a route that answers from it.
 ---
 
-Bridge a WhatsApp number carried by Twilio to an agent.
+Bridge an SMS number or a WhatsApp sender carried by Twilio to an agent. Each number is
+a **connection** of the `twilio` connector, so one deployment serves as many numbers as
+its people connect.
 
 ## Enable it
 
@@ -14,28 +16,85 @@ channel_modules:
 
 ## Configuration
 
-The `CHANNEL_TWILIO_` env group. `CHANNEL_TWILIO_REDIS_URL` (and the inherited
-connection-tuning fields) point the plugin-owned correlation store.
+The `CHANNEL_TWILIO_` env group describes the deployment, never a number: a number's
+account SID and auth token are its connection's. `CHANNEL_TWILIO_REDIS_URL` (and the
+inherited connection-tuning fields) point at the plugin's own store.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `CHANNEL_TWILIO_ACCOUNT_SID` | unset | Twilio account SID. |
-| `CHANNEL_TWILIO_AUTH_TOKEN` | unset | Authenticates the outbound send and keys the inbound signature check (a mis-signed webhook is rejected). Secret. |
-| `CHANNEL_TWILIO_FROM` | unset | The WhatsApp sender, `whatsapp:`-prefixed (Twilio's `From`). |
+| `CHANNEL_TWILIO_DEFAULT_CONNECTION` | unset | Connection id, as `tai connections list` prints it, of the number that sends what goes out on no conversation route. Such a send is refused when unset. |
 | `CHANNEL_TWILIO_ALLOWED_RECIPIENTS` | empty | Whitelist of `To` numbers a caller-requested recipient must be on. Comma-separated or JSON list. |
 | `CHANNEL_TWILIO_DEFAULT_RECIPIENT` | unset | `To` number used when the caller requests none; not allowlist-checked. |
 | `CHANNEL_TWILIO_API_BASE_URL` | `https://api.twilio.com/2010-04-01` | Twilio REST API origin (carries the API version prefix). Overridable so a test stub can stand in; production leaves the default. |
-| `CHANNEL_TWILIO_HTTP_TIMEOUT_SECONDS` | `30` | Timeout for the outbound send and the loopback answer forward. |
+| `CHANNEL_TWILIO_HTTP_TIMEOUT_SECONDS` | `30` | Longest one call to Twilio may take, in seconds. |
 | `CHANNEL_TWILIO_DEDUPE_TTL` | `172800` | Seconds a handled `MessageSid` stays remembered (replay guard). |
 | `CHANNEL_TWILIO_REDIS_URL` | unset | Connection for the correlation store. |
 
-## Point the webhooks at the deployment
+`TAI_PUBLIC_BASE_URL` is required for every send: each message names its delivery-status
+address under it, and without it the send is refused before anything goes out.
 
-Twilio calls two webhooks (configured in the Twilio console or REST — the plugin
-never mutates your Twilio account):
+## Connect a number
+
+Open the Connectors screen, connect **twilio** and fill:
+
+- **Account SID** and **Auth Token** — the Twilio account's, from its console;
+- **From number** — the number people text, as `+15550001111`; a WhatsApp sender as
+  `whatsapp:+15550001111`. Spaces, hyphens, dots and parentheses are dropped; a
+  number without its `+` and country code is refused, a short code is taken as it is.
+
+From the CLI, the token read from a file:
+
+```bash
+tai connections connect twilio --way paste \
+  --field account_sid=AC... --field-file auth_token=token.txt \
+  --field from_number=whatsapp:+15550001111
+```
+
+A number connects once per deployment. Twilio is not asked at the connect: a wrong SID
+or token shows at the first send, or at the next check below.
+
+### A number's own media limits
+
+A number's connection may hold media limits of its own: the largest image, audio file, video and
+document it receives, and the file types it takes of each. Set them under **Settings** on the
+connection's card in Studio, or from the CLI:
+
+```bash
+tai connections settings <connection id> --settings '{"media": {"max_image_bytes": 2097152}}'
+```
+
+The members of `media` are the [`MEDIA_INGEST_*` settings](/reference/settings#mediaingestsettings)
+without the prefix, in lower case. One the connection leaves out is the installation's; a list
+replaces the installation's whole list. A connection that sets its `document_mime_allowlist` and leaves
+`document_none_sniff_mime_allowlist` unset has the installation's types of the second that are on
+its own list. A write replaces everything the connection held, so `{}`
+gives it back to the installation's values.
+
+### When Twilio refuses the credential
+
+A credential Twilio refuses (its error `20003`: a wrong or rotated token, a suspended or
+closed account) puts the connection in the `error` state with Twilio's own words, and its
+owner gets a notice. It is found at a send, or by the deployment's own check: every
+`CHANNELS_PROBE_INTERVAL_SECONDS` (default `300`) it reads each connected number's account
+at Twilio. A rate limit, an outage or a refused recipient changes nothing. **Reconnect**
+on the connection's row, with the current token, is the way back.
+
+### Disconnect
+
+A disconnect revokes nothing at Twilio: the auth token is the whole account's and stays
+live until its holder rotates it there. The number's inbound webhook also stays set at
+Twilio until it is removed there; a message to a number with no connection is answered `401`.
+
+## Point the inbound webhook at the deployment
+
+Set one webhook per number, in the Twilio console or over REST — the plugin never changes
+your Twilio account:
 
 - **Inbound message** (HTTP POST) → `{public base URL}/api/channels/twilio/inbound`
-- **Delivery status callback** (HTTP POST) → `{public base URL}/api/channels/twilio/status`
+
+Twilio signs each request with the account's auth token. The door finds the connection by
+the number the message was sent to and checks the signature with that connection's token; a
+bad signature, and a number with no served connection, are answered `401`.
 
 Configure the inbound webhook URL with `#rp=5xx` (and `#rc=` of at least 1) so a message
 refused while the server reloads is delivered again: Twilio retries only on the failures its
@@ -43,6 +102,12 @@ retry policy names, and a reload answers a retriable `503`. The same override co
 redelivery that arrives while the first delivery of its `MessageSid` is still being handled:
 it is answered `503`, and Twilio retries it once that delivery has finished or failed; a
 redelivery of a `MessageSid` already handled is acknowledged.
+
+## Delivery status
+
+There is no status webhook to set: every message names its own address as its
+`StatusCallback`, `{public base URL}/api/channels/twilio/status/<number>` with the number
+URL-encoded, and the status is checked with that number's connection as a message is.
 
 The status callback surfaces a **late** delivery outcome. For a **bridge**
 message Twilio accepts the send, then posts a `failed`/`undelivered` status,
@@ -59,11 +124,23 @@ delivery by receipt: the platform holds the next send to the same participant un
 previous one is reported `delivered` or `read`, at most
 `CONVERSATIONS_DELIVERY_RECEIPT_WAIT_SECONDS`, so a participant reads the messages in send order.
 
+## Long text and media
+
+Twilio takes at most 1600 characters in one message. A longer notice or question goes out
+in several, in order, broken at a line end or a space, the channel waiting for each one's
+receipt before the next, as above; a failed receipt stops the rest and fails the send.
+
+- To an SMS number, images, videos and audio ride the first message, beside its words.
+- To a `whatsapp:` number, each image, video and audio is a message of its own with no
+  words, sent first and in order, then the words: WhatsApp carries one media object per
+  message and drops the words sent beside a video or an audio.
+- A document or a link is a line of the text on both.
+
 ## Inbound media
 
 A message that carries media (`NumMedia > 0`) bridges as a turn per media item.
-Each item's bytes are fetched from Twilio (`MediaUrl{N}`, HTTP Basic auth,
-following the vendor's redirect to its CDN) and ingested into the platform's
+Each item's bytes are fetched from Twilio (`MediaUrl{N}`, HTTP Basic auth with the
+connection's account SID and auth token, following the vendor's redirect to its CDN) and ingested into the platform's
 served media store: the turn gets a typed attachment whose url is
 `/api/interactions/media/<id>`, plus the parity `media_*` entry-params
 (`media_kind`, `media_id`, `media_mime_type`, `media_sha256`, `media_size`, and
@@ -85,8 +162,9 @@ dropped whole, and the participant's message still bridges. Every drop is logged
 
 When an item cannot be received, the participant is notified once and the message
 is acknowledged, never silently dropped: a gone media, an unfetchable byte source,
-or no configured store reads as *could not receive*; a file over the platform cap as
-*too large*; a disallowed content type as *unsupported*. A caption on a rejected
+or no configured store reads as *could not receive*; a file over the cap of its kind as
+*too large*; a disallowed content type as *unsupported*. The caps and types are
+[the connection's own](#a-numbers-own-media-limits), else the installation's. A caption on a rejected
 first item is still bridged as its own text turn. A transient fault (a `5xx` or
 timeout from Twilio or its CDN, a torn read) instead returns a non-2xx webhook so
 Twilio redelivers; the `MessageSid` claim keeps the redelivery from
@@ -98,19 +176,21 @@ pending for the user stays open, so their next message still answers it.
 
 ## Create a bridge route
 
-`our_identity` is the number the client texts — the Twilio WhatsApp sender,
-`whatsapp:`-prefixed:
+A Twilio route names the connection it answers from. The connection's number is written on
+the route as its `our_identity`, and `client_address` is the number the person writes from,
+each with its `whatsapp:` prefix where it has one:
 
 ```bash
 tai conversations create chat-line \
-  --door channel:twilio --target-name chat --runs-as chat-bot \
-  --identity whatsapp:+14155238886
+  --door channel:twilio --connection <connection id> \
+  --target-name chat --runs-as chat-bot
 ```
 
-In Studio, pick twilio as the route's Channel; the Our identity field then shows this hint.
-
-A `(channel, identity)` pair may be claimed by only one route; more senders are
-more rows.
+`tai connections list` prints the id. In Studio, pick twilio as the route's Channel, then
+the number under **Connection**. The connection is the route owner's own or a shared one,
+and a number answers through one route: a second route for it is refused. Everything the
+route sends goes out with its connection as it stands at the send; once the connection is
+gone, or no longer the owner's to use, the send fails.
 
 ## Reply window
 
@@ -140,9 +220,10 @@ the ids and addresses it records:
 - An inbound message passes its `MessageSid` as the medium message id. A message with several
   media items is bridged as one record per item, and every record carries the same
   `MessageSid`.
-- `resolve_address` returns the "From" number (the route's identity, else `CHANNEL_TWILIO_FROM`)
-  and the "To" number, both as the inbound webhook passes them, a `whatsapp:` prefix included.
-  A completed send reports the same pair and the message's `sid`.
+- `resolve_address` returns the "From" number (the route's identity, else the number of
+  `CHANNEL_TWILIO_DEFAULT_CONNECTION`) and the "To" number, both as the inbound webhook passes
+  them, a `whatsapp:` prefix included. A completed send reports the same pair and the `sid` of
+  every message it sent, in order.
 
 ## Replies
 
@@ -164,5 +245,6 @@ working-on-it signal while a turn runs. The answer is delivered when it is ready
 
 ## See also
 
+- [Connectors](/concepts/connectors) — connections, who may use one, and sharing.
 - [Client conversations](/concepts/client-conversations) — the bridge model and delivery outcomes.
 - [Conversation bridge](/reference/conversation-bridge) — every setting and the authorization model.

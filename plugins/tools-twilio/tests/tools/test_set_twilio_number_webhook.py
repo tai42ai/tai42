@@ -1,18 +1,24 @@
 """Tests for the ``set_twilio_number_webhook`` tool: the form-encoded POST, the
-projected fields, the empty/non-https ``sms_url`` guards, the empty
-``phone_number_sid`` guard, and registration."""
+projected fields, the README's example, the empty/non-https ``sms_url`` guards, the
+empty ``phone_number_sid`` guard, and registration."""
 
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from tai42_tools_twilio.tools.set_twilio_number_webhook import set_twilio_number_webhook
 
+from .conftest import basic_auth
+
 _JSON = {"Content-Type": "application/json"}
+_README = Path(__file__).resolve().parents[2] / "README.md"
 
 
 @pytest.mark.usefixtures("curl_app")
@@ -31,7 +37,20 @@ def test_happy_path_posts_sms_url_and_projects(twilio_env: Callable[..., None], 
     request = stub_server.requests[0]
     assert request["method"] == "POST"
     assert request["path"] == "/Accounts/AC_test/IncomingPhoneNumbers/PN1.json"
+    assert request["headers"]["authorization"] == basic_auth()
     assert request["body"] == "SmsUrl=https%3A%2F%2Fapp.example%2Fin"
+
+
+@pytest.mark.usefixtures("curl_app")
+def test_readme_example_is_the_call_and_its_answer(twilio_env: Callable[..., None], stub_server: Any) -> None:
+    twilio_env(api_base_url=stub_server.base_url)
+    section = _README.read_text(encoding="utf-8").split("## Provisioning a number's inbound webhook\n")[1]
+    call, answer = [
+        json.loads(block) for block in re.findall(r"```json\n(.*?)```", section.split("\n## ")[0], re.DOTALL)
+    ]
+    stub_server.set_responder(lambda _r: (200, _JSON, json.dumps(answer)))
+
+    assert asyncio.run(set_twilio_number_webhook(**call)) == answer
 
 
 def test_empty_sid_raises() -> None:

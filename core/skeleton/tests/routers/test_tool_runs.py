@@ -730,6 +730,7 @@ def _real_binding_for(fn) -> ToolBinding:
     app_mock._tool_retry_registry = ToolRetryRegistry()
     app_mock.preset_manager.is_registered.return_value = False  # a plain tool key, never a registered preset
     binding = ToolBinding(app_mock)
+    app_mock._tool_binding = binding
 
     async def _get_tool(_key: str):
         return function_tool_running(fn)

@@ -14,10 +14,11 @@ import pytest
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from tai42_e2e.asks import ask_over
+from tai42_e2e.channel_doors import post_inbound
 from tai42_e2e.pending_asks import find_pending, is_pending
 from tai42_e2e.recorded_sends import wait_one_send
 
-from ._support import STUB_DELIVERY_CASES, ChannelCase, post_inbound, tool_content_text
+from ._support import STUB_DELIVERY_CASES, ChannelCase, tool_content_text
 
 pytestmark = [
     pytest.mark.backendless,

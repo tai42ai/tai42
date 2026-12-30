@@ -9,6 +9,7 @@ from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 from tai42_kit.settings.env_file import DEFAULT_ENV_FILE, TaiDotEnvSettingsSource, env_file_in_effect
+from tai42_kit.settings.judged_env import reading_settings_env
 
 # Reload disposition of a settings group (or a single field) across a settings
 # epoch flip: ``hot`` re-reads live, ``recycle`` needs its pooled resource torn
@@ -96,19 +97,20 @@ class TaiBaseSettings(BaseSettings):
         dotenv_settings: PydanticBaseSettingsSource,
         file_secret_settings: PydanticBaseSettingsSource,
     ) -> tuple[PydanticBaseSettingsSource, ...]:
-        """Put the kit's cached dotenv source in the dotenv slot.
+        """Have the env source read the settings env, and put the kit's cached dotenv source in the dotenv slot.
 
-        The source reads ``tai_env_file``, or no file when that file is the stored env or
-        its reads are suspended (:func:`~tai42_kit.settings.env_file.env_file_in_effect`). Every other option of
-        the source is read from ``settings_cls.model_config``, as the framework's own source
-        reads it.
+        The env source reads the env judged in the current context, else the process's
+        (:func:`~tai42_kit.settings.judged_env.settings_env`). The dotenv source reads
+        ``tai_env_file``, or no file when that file is the stored env or its reads are suspended
+        (:func:`~tai42_kit.settings.env_file.env_file_in_effect`). Every other option of the dotenv
+        source is read from ``settings_cls.model_config``, as the framework's own source reads it.
         """
         dotenv = TaiDotEnvSettingsSource(
             settings_cls,
             env_file=env_file_in_effect(cls.tai_env_file),
             _init_state=dotenv_settings._init_state,
         )
-        return (init_settings, env_settings, dotenv, file_secret_settings)
+        return (init_settings, reading_settings_env(env_settings), dotenv, file_secret_settings)
 
     @classmethod
     def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:

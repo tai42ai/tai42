@@ -74,12 +74,16 @@ _PHOTO = MediaItem(kind=MediaKind.IMAGE, url=f"{MEDIA_ROUTE_PREFIX}{_PHOTO_ID}")
 _DOC_ID = "d" * 43
 _DOC = MediaItem(kind=MediaKind.DOCUMENT, url=f"{MEDIA_ROUTE_PREFIX}{_DOC_ID}", filename="notes.pdf")
 
-Step = Callable[[], Awaitable[str]]
+Step = Callable[[], Awaitable[str | None]]
 
 
 async def _answers() -> str:
     _mark()
     return "answered"
+
+
+async def _ends_on_a_stop_tool() -> None:
+    _mark()
 
 
 async def _fails_before_its_write() -> str:
@@ -121,7 +125,7 @@ class _ModelCall(DeclaresNoRunKind):
     async def get_tool(self, key: str) -> SimpleNamespace:
         return SimpleNamespace(parameters={"type": "object", "properties": self._properties})
 
-    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None) -> str:
+    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None) -> str | None:
         turn = current_conversation_turn()
         assert turn is not None
         record = await _store().get_record(turn.message_id)
@@ -538,6 +542,18 @@ async def test_a_target_with_an_input_map_is_handed_what_the_start_program_build
     assert tools.calls == [{"question": "hi"}]
     assert tools.owned == [{}]
     assert record.target_action == "started"
+
+
+async def test_a_model_call_that_ended_on_a_stop_tool_delivers_nothing(conversations_env, monkeypatch):
+    conversations_env.seed_route("model-line")
+    tools = _ModelCall(_ends_on_a_stop_tool)
+    _serve(monkeypatch, tools, _route())
+
+    record = await _turn("hi", "P1")
+
+    assert len(tools.calls) == 1
+    assert record.answer_status != "error"
+    assert record.delivery_status is DeliveryStatus.SILENT
 
 
 async def test_a_start_program_building_nothing_dispatches_and_stamps_nothing(conversations_env, monkeypatch):

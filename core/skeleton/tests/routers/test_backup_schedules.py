@@ -216,7 +216,7 @@ def _bound_row(name: str, state: str) -> dict:
     from tai42_kit.utils.schedule_subject import SCHEDULE_STATE_BINDING_ARG
 
     binding = {"states": [{"state": state, "subject_expr": {"content": ".x"}, "templates": ["t1"]}]}
-    return {"name": name, "kwargs": {"tool": "cleanup", SCHEDULE_STATE_BINDING_ARG: binding}}
+    return _record(name, "cleanup", {SCHEDULE_STATE_BINDING_ARG: binding})
 
 
 def _patch_binding_validation(monkeypatch, error_for=None) -> list:

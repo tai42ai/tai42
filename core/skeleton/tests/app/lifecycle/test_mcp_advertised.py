@@ -1,8 +1,7 @@
 """The advertised-tools read: every tool an MCP server listed at its bind on this worker, before the
 selection, with its bind state; with no listing held, the server's failed record or its absence answers.
 
-Drives the REAL app (``instance.app``) with a faked MCP listing, so the bind lists the faked tools;
-the ``versioning_pg`` fixture is the stateful in-memory store.
+Drives the REAL app (``instance.app``) with a faked MCP listing, so the bind lists the faked tools.
 """
 
 from __future__ import annotations
@@ -16,7 +15,7 @@ import pytest
 from tai42_contract.errors import UnavailableError
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 
-import tai42_skeleton.settings.mcp_settings as mcp_settings_module
+import tai42_skeleton.connectors.entry_settings as entry_settings_module
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.epoch import Epoch, building
 from tai42_skeleton.app.reload_gate import reload_gate
@@ -27,7 +26,6 @@ from tai42_skeleton.operations.manifest import list_mcp_advertised_tools
 from tai42_skeleton.tools.mcp_start import McpStartPending, StartId
 
 from ..._fakes.mcp_surface import presets_and_tools_removed_after
-from ..._fakes.preset_ownership import store_preset_body
 
 pytestmark = [
     pytest.mark.usefixtures(presets_and_tools_removed_after.__name__),
@@ -89,22 +87,38 @@ def _reasons(rows: list[dict[str, Any]]) -> dict[str, str | None]:
 def test_every_advertised_tool_is_listed_with_its_selection_and_binding(monkeypatch):
     async def run():
         _listing(monkeypatch, _tools("send", "read", "delete"))
-        async with instance.app.app_context(_manifest(_cfg(include=["acme_send"]))):
+        async with instance.app.app_context(_manifest(_cfg(include=["acme__send"]))):
             rows = await instance.app.admin.advertised_mcp_tools("acme")
 
-            assert [row["name"] for row in rows] == ["acme_delete", "acme_read", "acme_send"]
+            assert [row["name"] for row in rows] == ["acme__delete", "acme__read", "acme__send"]
             assert {name: row["selected"] for name, row in _by_name(rows).items()} == {
-                "acme_delete": False,
-                "acme_read": False,
-                "acme_send": True,
+                "acme__delete": False,
+                "acme__read": False,
+                "acme__send": True,
             }
             bound = instance.app.tools.mcp_bound_names("acme")
             assert {name: row["bound"] for name, row in _by_name(rows).items()} == {
-                name: name in bound for name in ("acme_delete", "acme_read", "acme_send")
+                name: name in bound for name in ("acme__delete", "acme__read", "acme__send")
             }
-            assert bound == {"acme_send"}
-            assert _by_name(rows)["acme_send"]["description"] == "send things"
-            assert _reasons(rows) == {"acme_delete": None, "acme_read": None, "acme_send": None}
+            assert bound == {"acme__send"}
+            assert _by_name(rows)["acme__send"]["description"] == "send things"
+            assert _reasons(rows) == {"acme__delete": None, "acme__read": None, "acme__send": None}
+
+    asyncio.run(run())
+
+
+def test_a_tool_deeper_than_its_servers_own_depth_is_neither_bound_nor_served(monkeypatch):
+    deep: dict[str, Any] = {"type": "string"}
+    for _ in range(4):
+        deep = {"type": "object", "properties": {"inner": deep}}
+
+    async def run():
+        _listing(monkeypatch, [_tool("deep", deep), _tool("flat")])
+        for own, names in ((None, {"acme__deep", "acme__flat"}), (2, {"acme__flat"})):
+            entry = _cfg().model_copy(update={"schema_max_depth": own})
+            async with instance.app.app_context(_manifest(entry)):
+                assert instance.app.tools.mcp_bound_names("acme") == names
+                assert set(await instance.app._served_mcp_names(entry)) == names
 
     asyncio.run(run())
 
@@ -112,15 +126,15 @@ def test_every_advertised_tool_is_listed_with_its_selection_and_binding(monkeypa
 def test_a_read_during_a_rebuild_answers_the_live_generations_rows(monkeypatch):
     async def run():
         _listing(monkeypatch, _tools("send", "read"))
-        async with instance.app.app_context(_manifest(_cfg(include=["acme_send"]))):
+        async with instance.app.app_context(_manifest(_cfg(include=["acme__send"]))):
             # A rebuild's generation under construction: its own build has not listed yet. Even the
             # build's own work reads the live generation's advertised rows.
             with building(Epoch(number=0, core=instance.app._build_serving_core())):
                 rows = await instance.app.admin.advertised_mcp_tools("acme")
-                served = await instance.app.admin.served_mcp_names(_cfg(include=["acme_send"]))
+                served = await instance.app.admin.served_mcp_names(_cfg(include=["acme__send"]))
 
-            assert [row["name"] for row in rows] == ["acme_read", "acme_send"]
-            assert served == ["acme_send", "acme_read"]
+            assert [row["name"] for row in rows] == ["acme__read", "acme__send"]
+            assert served == ["acme__send", "acme__read"]
 
     asyncio.run(run())
 
@@ -159,8 +173,8 @@ def test_a_server_failing_at_boot_answers_502_with_its_recorded_cause_and_launch
 @pytest.mark.parametrize(
     ("entry", "unadvertised"),
     [
-        (_cfg(include=["acme_send", "acme_gone"]), ["acme_gone"]),
-        (_cfg(exclude=["acme_old"]), ["acme_old"]),
+        (_cfg(include=["acme__send", "acme__gone"]), ["acme__gone"]),
+        (_cfg(exclude=["acme__old"]), ["acme__old"]),
         (_cfg(), []),
     ],
 )
@@ -176,7 +190,7 @@ def test_the_op_names_the_set_list_names_the_server_no_longer_advertises(monkeyp
         assert answer["title"] == "acme"
         assert answer["include"] == entry.include
         assert answer["exclude"] == entry.exclude
-        assert [row["name"] for row in answer["tools"]] == ["acme_delete", "acme_read", "acme_send"]
+        assert [row["name"] for row in answer["tools"]] == ["acme__delete", "acme__read", "acme__send"]
         assert answer["unadvertised"] == unadvertised
 
     asyncio.run(run())
@@ -185,13 +199,13 @@ def test_the_op_names_the_set_list_names_the_server_no_longer_advertises(monkeyp
 def test_an_include_name_the_server_does_not_list_binds_the_rest_and_reads_unadvertised(monkeypatch):
     async def run():
         _listing(monkeypatch, _tools("send", "read", "delete"))
-        async with instance.app.app_context(_manifest(_cfg(include=["acme_send", "acme_gone"]))):
-            assert instance.app.tools.mcp_bound_names("acme") == {"acme_send"}
-            assert (await list_mcp_advertised_tools("acme"))["unadvertised"] == ["acme_gone"]
+        async with instance.app.app_context(_manifest(_cfg(include=["acme__send", "acme__gone"]))):
+            assert instance.app.tools.mcp_bound_names("acme") == {"acme__send"}
+            assert (await list_mcp_advertised_tools("acme"))["unadvertised"] == ["acme__gone"]
 
             reloaded = await _reload("acme")
-            assert (reloaded["status"], reloaded["tools"]) == ("ok", ["acme_send"])
-            assert (await list_mcp_advertised_tools("acme"))["unadvertised"] == ["acme_gone"]
+            assert (reloaded["status"], reloaded["tools"]) == ("ok", ["acme__send"])
+            assert (await list_mcp_advertised_tools("acme"))["unadvertised"] == ["acme__gone"]
 
     asyncio.run(run())
 
@@ -202,28 +216,12 @@ def test_a_module_include_name_no_module_produces_still_fails_the_boot(monkeypat
         manifest = Manifest.model_validate(
             {
                 "tools": [{"title": "fx", "module": "tests.presets._fixtures", "include": ["echo", "fx_gone"]}],
-                "mcp": [_cfg(include=["acme_send"]).model_dump()],
+                "mcp": [_cfg(include=["acme__send"]).model_dump()],
             }
         )
         with pytest.raises(TaiValidationError, match="Tools 'fx_gone' not found in server"):
             async with instance.app.app_context(manifest):
                 pass
-
-    asyncio.run(run())
-
-
-def test_a_stored_preset_owning_a_selected_name_reads_preset_conflict(versioning_pg, monkeypatch):
-    async def run():
-        _listing(monkeypatch, _tools("send", "read", "delete"))
-        await store_preset_body("acme_send", "echo")
-        async with instance.app.app_context(_manifest(_cfg(include=["acme_send", "acme_read"]))):
-            rows = _by_name(await instance.app.admin.advertised_mcp_tools("acme"))
-            assert rows["acme_delete"]["selected"] is False
-            assert rows["acme_delete"]["unbound_reason"] is None
-            assert rows["acme_send"]["selected"] is True
-            assert rows["acme_send"]["bound"] is False
-            assert rows["acme_send"]["unbound_reason"] == "preset_conflict"
-            assert rows["acme_read"]["unbound_reason"] is None
 
     asyncio.run(run())
 
@@ -234,33 +232,44 @@ def test_an_unusable_schema_reads_unusable_schema_and_is_not_served(monkeypatch)
         _listing(monkeypatch, tools)
         async with instance.app.app_context(_manifest(_cfg())):
             rows = await instance.app.admin.advertised_mcp_tools("acme")
-            assert [row["name"] for row in rows] == ["acme_delete", "acme_read", "acme_send"]
-            assert _reasons(rows) == {"acme_delete": None, "acme_read": "unusable_schema", "acme_send": None}
+            assert [row["name"] for row in rows] == ["acme__delete", "acme__read", "acme__send"]
+            assert _reasons(rows) == {"acme__delete": None, "acme__read": "unusable_schema", "acme__send": None}
             served = await instance.app.admin.served_mcp_names(_cfg())
-            assert sorted(served) == ["acme_delete", "acme_send"]
+            assert sorted(served) == ["acme__delete", "acme__send"]
 
     asyncio.run(run())
 
 
-def test_a_bound_server_whose_reload_failed_reads_the_rows_of_its_last_bind_and_launches_no_start(
-    versioning_pg, monkeypatch
-):
+def test_a_tool_whose_name_is_too_long_is_not_bound_and_not_served(monkeypatch):
+    async def run():
+        fits, too_long = "a" * 58, "b" * 59
+        _listing(monkeypatch, _tools("send", fits, too_long))
+        async with instance.app.app_context(_manifest(_cfg())):
+            assert instance.app.tools.mcp_bound_names("acme") == {"acme__send", f"acme__{fits}"}
+            assert instance.app._mcp_skipped_tools["acme"] == {
+                f"acme__{too_long}": f"acme__{too_long} is longer than 64 characters"
+            }
+            assert sorted(await instance.app.admin.served_mcp_names(_cfg())) == [f"acme__{fits}", "acme__send"]
+
+    asyncio.run(run())
+
+
+def test_a_bound_server_whose_reload_failed_reads_the_rows_of_its_last_bind_and_launches_no_start(monkeypatch):
     async def run():
         tools = [_tool("send"), _tool("read", {"type": "object", "properties": {"q": {"anyOf": []}}}), _tool("delete")]
         _listing(monkeypatch, tools)
-        await store_preset_body("acme_send", "echo")
         async with instance.app.app_context(_manifest(_cfg())):
             failing = AsyncMock(side_effect=TimeoutError("down"))
             instance.app._probe_mcp = failing  # type: ignore[method-assign]
             assert (await _reload("acme"))["status"] == "unavailable"
             assert "acme" in instance.app._failed_mcps
-            assert instance.app.tools.mcp_bound_names("acme") == {"acme_delete"}
+            assert instance.app.tools.mcp_bound_names("acme") == {"acme__delete", "acme__send"}
             starts = failing.await_count
 
             assert _reasons(await instance.app.admin.advertised_mcp_tools("acme")) == {
-                "acme_delete": None,
-                "acme_read": "unusable_schema",
-                "acme_send": "preset_conflict",
+                "acme__delete": None,
+                "acme__read": "unusable_schema",
+                "acme__send": None,
             }
             assert failing.await_count == starts
 
@@ -301,12 +310,10 @@ async def _not_loaded(title: str) -> UnavailableError:
     return caught.value
 
 
-def test_a_deregistered_server_answers_503_not_loaded_until_a_reload_binds_it_again(versioning_pg, monkeypatch):
+def test_a_deregistered_server_answers_503_not_loaded_until_a_reload_binds_it_again(monkeypatch):
     async def run():
         _listing(monkeypatch, _tools("send", "read"))
-        await store_preset_body("acme_send", "echo")
         async with instance.app.app_context(_manifest(_cfg())):
-            assert _reasons(await instance.app.admin.advertised_mcp_tools("acme"))["acme_send"] == "preset_conflict"
             await _deregister("acme")
             assert "acme" in {entry.title for entry in instance.app._require_live_manifest().mcp}
 
@@ -314,8 +321,8 @@ def test_a_deregistered_server_answers_503_not_loaded_until_a_reload_binds_it_ag
 
             await _reload("acme")
             assert _reasons(await instance.app.admin.advertised_mcp_tools("acme")) == {
-                "acme_read": None,
-                "acme_send": "preset_conflict",
+                "acme__read": None,
+                "acme__send": None,
             }
 
     asyncio.run(run())
@@ -333,7 +340,7 @@ def test_an_entry_this_worker_has_not_bound_answers_503_not_loaded_until_a_reloa
             assert probe.await_count == starts
 
             await _reload("beta")
-            assert _reasons(await instance.app.admin.advertised_mcp_tools("beta")) == {"beta_send": None}
+            assert _reasons(await instance.app.admin.advertised_mcp_tools("beta")) == {"beta__send": None}
 
     asyncio.run(run())
 
@@ -341,39 +348,38 @@ def test_an_entry_this_worker_has_not_bound_answers_503_not_loaded_until_a_reloa
 def test_a_selection_grafted_after_the_bind_reads_pending_bind_until_a_reload_binds_it(monkeypatch):
     async def run():
         _listing(monkeypatch, _tools("send", "read"))
-        async with instance.app.app_context(_manifest(_cfg(include=["acme_send"]), _cfg("beta"))):
-            # The stored rows now select ``acme_read`` too; the reload of another title grafts
+        async with instance.app.app_context(_manifest(_cfg(include=["acme__send"]), _cfg("beta"))):
+            # The stored rows now select ``acme__read`` too; the reload of another title grafts
             # them into the live manifest without rebinding ``acme``.
-            stored = _manifest(_cfg(include=["acme_send", "acme_read"]), _cfg("beta"))
+            stored = _manifest(_cfg(include=["acme__send", "acme__read"]), _cfg("beta"))
             monkeypatch.setattr(instance.app.config.config_manager, "read_manifest", lambda: stored.model_dump())
             await _reload("beta")
 
             rows = _by_name(await instance.app.admin.advertised_mcp_tools("acme"))
             assert {name: (row["selected"], row["bound"]) for name, row in rows.items()} == {
-                "acme_read": (True, False),
-                "acme_send": (True, True),
+                "acme__read": (True, False),
+                "acme__send": (True, True),
             }
-            assert _reasons(list(rows.values())) == {"acme_read": "pending_bind", "acme_send": None}
+            assert _reasons(list(rows.values())) == {"acme__read": "pending_bind", "acme__send": None}
 
             await _reload("acme")
             rows = _by_name(await instance.app.admin.advertised_mcp_tools("acme"))
-            assert {name: row["bound"] for name, row in rows.items()} == {"acme_read": True, "acme_send": True}
-            assert _reasons(list(rows.values())) == {"acme_read": None, "acme_send": None}
+            assert {name: row["bound"] for name, row in rows.items()} == {"acme__read": True, "acme__send": True}
+            assert _reasons(list(rows.values())) == {"acme__read": None, "acme__send": None}
 
     asyncio.run(run())
 
 
-def test_a_re_fired_start_whose_probe_fails_drops_every_bind_record_of_the_last_start(versioning_pg, monkeypatch):
+def test_a_re_fired_start_whose_probe_fails_drops_every_bind_record_of_the_last_start(monkeypatch):
     async def run():
         tools = [_tool("send"), _tool("read", {"type": "object", "properties": {"q": {"anyOf": []}}}), _tool("delete")]
         probe = _listing(monkeypatch, tools)
-        await store_preset_body("acme_send", "echo")
         manifest = _manifest(_cfg())
         async with instance.app.app_context(manifest):
             assert _reasons(await instance.app.admin.advertised_mcp_tools("acme")) == {
-                "acme_delete": None,
-                "acme_read": "unusable_schema",
-                "acme_send": "preset_conflict",
+                "acme__delete": None,
+                "acme__read": "unusable_schema",
+                "acme__send": None,
             }
 
             probe.side_effect = TimeoutError("no answer")
@@ -381,8 +387,7 @@ def test_a_re_fired_start_whose_probe_fails_drops_every_bind_record_of_the_last_
 
             core = instance.app._live_serving_core
             assert "acme" not in core._mcp_listed_tools
-            assert "acme" not in core._mcp_preset_conflicts
-            assert "acme" not in core._mcp_unusable_tools
+            assert "acme" not in core._mcp_skipped_tools
             with pytest.raises(UpstreamError) as caught:
                 await list_mcp_advertised_tools("acme")
             assert caught.value.status == 502
@@ -401,7 +406,7 @@ def test_a_rebind_that_fails_after_its_probe_holds_no_listing_and_reads_502_with
             def malformed_settings():
                 raise ValueError("malformed TAI_MCP_SCHEMA_MAX_DEPTH")
 
-            monkeypatch.setattr(mcp_settings_module, "mcp_dispatch_settings", malformed_settings)
+            monkeypatch.setattr(entry_settings_module, "mcp_dispatch_settings", malformed_settings)
             results = await reload_gate.run(instance.app.admin.reload_failed_mcps, reimports=False)
             assert results == [{"title": "acme", "status": "error"}]
             record = instance.app._failed_mcps["acme"]
@@ -420,12 +425,12 @@ def test_a_single_reload_whose_bind_fails_after_its_probe_records_the_failure_an
     async def run():
         _listing(monkeypatch, _tools("send", "read"))
         async with instance.app.app_context(_manifest(_cfg())):
-            assert instance.app.tools.mcp_bound_names("acme") == {"acme_send", "acme_read"}
+            assert instance.app.tools.mcp_bound_names("acme") == {"acme__send", "acme__read"}
 
             def malformed_settings():
                 raise ValueError("malformed TAI_MCP_SCHEMA_MAX_DEPTH")
 
-            monkeypatch.setattr(mcp_settings_module, "mcp_dispatch_settings", malformed_settings)
+            monkeypatch.setattr(entry_settings_module, "mcp_dispatch_settings", malformed_settings)
             with pytest.raises(ValueError, match="malformed TAI_MCP_SCHEMA_MAX_DEPTH"):
                 await _reload("acme")
             record = instance.app._failed_mcps["acme"]

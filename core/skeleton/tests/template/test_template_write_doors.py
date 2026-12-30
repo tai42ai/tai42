@@ -28,9 +28,11 @@ import tai42_skeleton.operations.storage as storage_ops
 import tai42_skeleton.operations.templates as templates_ops
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import LocalApplyResult, OpOutcome
+from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.backup.registry import BackupRegistry
 from tai42_skeleton.backup.sections import register_core_sections
 from tai42_skeleton.operations.backup import import_backup
+from tai42_skeleton.storage.ownership import stored_ids_starting_with
 from tai42_skeleton.template import ResourceManager
 
 from .._fakes.bus import FakeBus
@@ -50,7 +52,9 @@ def _install(
         store,
         on_evicted=instance.app._fire_template_evicted,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        stored_ids_starting_with=stored_ids_starting_with,
     )
     monkeypatch.setattr(instance.app._storage_registry, "_provider", store)
     monkeypatch.setattr(instance.app, "_resource_manager_cache", manager)

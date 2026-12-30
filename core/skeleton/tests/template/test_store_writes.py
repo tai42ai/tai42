@@ -31,6 +31,7 @@ from .._fakes.stored_use import EveryStoredIdUsable
 from ._manager_fixtures import (
     _manager,
     _no_holders,
+    _none_held_alone,
     compiled_cache_size,
 )
 
@@ -260,13 +261,20 @@ async def test_a_held_object_of_a_set_raises_the_held_error_naming_it_and_delete
 
 
 async def test_a_set_no_holder_holds_is_held_checked_once_as_one_set(monkeypatch: pytest.MonkeyPatch) -> None:
-    manager, store = _manager({"dir/a.j2": "A", "dir/b.j2": "B"})
+    asked: list[frozenset[str]] = []
+
+    async def held_alone(ids: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
+        asked.append(ids)
+        return {}
+
+    manager, store = _manager({"dir/a.j2": "A", "dir/b.j2": "B"}, held_alone=held_alone)
     events: list[str] = []
     record_held_checks(monkeypatch, manager, events)
 
     await manager.delete_objects(["dir/b.j2", "dir/a.j2", "dir/gone.j2"], standing=nullcontext())
 
     assert events == ["holders"]
+    assert asked == [frozenset({"dir/a.j2", "dir/b.j2", "dir/gone.j2"})]
     assert store.set_deletes == [["dir/b.j2", "dir/a.j2", "dir/gone.j2"]]
 
 
@@ -520,6 +528,7 @@ async def test_a_delete_with_no_provider_registered_fails_inside_the_standing_wi
         None,
         on_evicted=lambda _eviction: None,
         held_templates=_no_holders,
+        held_alone=_none_held_alone,
         stored_uses=EveryStoredIdUsable,
     )
     _, unused = _manager()
@@ -590,3 +599,62 @@ async def test_a_standing_refused_at_entry_deletes_and_evicts_nothing(
 
     assert compiled_cache_size(manager) == 1
     assert store.items == {"dir/a.j2": "{{ x }}"}
+
+
+# --- a holder that holds an object alone refuses its delete, and no other --------
+
+_AGENT_HOLDER = ReferenceHolder(kind="agent", tag="agents", name="a", summary="agent 'a' names 'dir/a.j2' at skill s")
+
+
+async def _agent_holds_dir_a(ids: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
+    return {"dir/a.j2": [_AGENT_HOLDER]} if "dir/a.j2" in ids else {}
+
+
+async def _unreadable_alone(_ids: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
+    raise ValueError("bad value 'x'")
+
+
+_HELD_DELETES = [
+    pytest.param(lambda m: m.delete_object("dir/a.j2", standing=nullcontext()), id="object"),
+    pytest.param(lambda m: m.delete_template("dir/a.j2", standing=nullcontext()), id="template"),
+    pytest.param(lambda m: m.delete_template_dir("dir", ["dir/a.j2", "dir/b.j2"], standing=nullcontext()), id="dir"),
+    pytest.param(lambda m: m.delete_objects(["dir/b.j2", "dir/a.j2"], standing=nullcontext()), id="objects"),
+]
+
+
+@pytest.mark.parametrize("delete", _HELD_DELETES)
+async def test_a_delete_of_an_object_held_alone_is_refused_naming_its_holder_after_the_others(delete: Any) -> None:
+    manager, store = _manager(
+        {"dir/a.j2": "A", "dir/b.j2": "B"}, held_templates=_holds_dir_a, held_alone=_agent_holds_dir_a
+    )
+    with pytest.raises(StoredObjectHeldError) as caught:
+        await delete(manager)
+    assert caught.value.holders == [_HOLDER, _AGENT_HOLDER]
+    assert store.deleted == []
+    assert store.set_deletes == []
+
+
+async def test_a_holder_that_holds_an_object_alone_holds_nothing_its_text_includes() -> None:
+    manager, store = _manager(_INCLUDING_A, held_alone=_agent_holds_dir_a)
+    await manager.delete_object("dir/b.j2", standing=nullcontext())
+    assert store.deleted == ["dir/b.j2"]
+    with pytest.raises(StoredObjectHeldError):
+        await manager.delete_object("dir/a.j2", standing=nullcontext())
+    assert store.deleted == ["dir/b.j2"]
+
+
+@pytest.mark.parametrize("delete", _HELD_DELETES)
+async def test_an_unreadable_record_of_a_holder_alone_is_the_unreadable_refusal(delete: Any) -> None:
+    manager, store = _manager({"dir/a.j2": "A", "dir/b.j2": "B"}, held_alone=_unreadable_alone)
+    with pytest.raises(HolderUnreadableError, match=r"cannot be deleted: a holder could not be read \(ValueError\)$"):
+        await delete(manager)
+    assert store.deleted == []
+    assert store.set_deletes == []
+
+
+async def test_a_removal_that_asks_no_holder_deletes_a_held_object_and_an_absent_one_and_evicts_each() -> None:
+    evictions: list[TemplateEviction] = []
+    manager, store = _manager({"dir/a.j2": "A"}, held_templates=_holds_dir_a, on_evicted=evictions.append)
+    await manager.remove_objects_unasked(["dir/a.j2", "dir/gone.j2"])
+    assert store.items == {}
+    assert evictions == [TemplateEviction(path="dir/a.j2"), TemplateEviction(path="dir/gone.j2")]

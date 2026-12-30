@@ -12,7 +12,7 @@ own template and form checks, run by ``notify_user`` and by the conversation sen
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any, Final
 
 from tai42_contract.channels import Channel, ChannelTemplate
@@ -49,6 +49,7 @@ def check_channel_part(
     message: str,
     template: ChannelTemplate | None,
     schema: dict[str, Any] | None,
+    option_fields: Collection[str],
     time_zone: str | None = None,
 ) -> None:
     """Refuse a part the channel ``channel_obj`` cannot draw, before any of it is sent.
@@ -57,12 +58,13 @@ def check_channel_part(
     the opaque parameters against the channel's own template-parameter schema; a channel without
     the hook passes every template here (its ``notify`` still refuses an unmappable one). For a
     ``schema``, :func:`~tai42_skeleton.interactions.form_schema.check_channel_form` with
-    ``message`` as the question, the exact message the form is drawn with, and the ``time_zone`` its
-    dates and times are read in. Whatever is set is checked. Raises the hook's or the walk's ``ValueError`` unchanged.
+    ``message`` as the question, the exact message the form is drawn with, the ``option_fields``
+    whose choice list comes with the send, and the ``time_zone`` its dates and times are read in. Whatever
+    is set is checked. Raises the hook's or the walk's ``ValueError`` unchanged.
     """
     if template is not None:
         validate_template = getattr(channel_obj, "validate_template", None)
         if validate_template is not None:
             validate_template(template)
     if schema is not None:
-        check_channel_form(channel_obj, schema, message, time_zone)
+        check_channel_form(channel_obj, schema, message, option_fields, time_zone)

@@ -205,7 +205,9 @@ need a worker without a label.
   `async_task` branch.
 - A job does not wait for another job: it chains the next one with
   `callback_kwargs`, which runs only when the job succeeds (a callback job that
-  finds its predecessor failed or unfinished raises). `sync_task` and
+  finds its predecessor failed or unfinished raises). The job's result is kept until
+  its callback has read it, and from then on for the worker's result TTL. For a job that pauses to ask it runs once the
+  paused run ends well, over that end. `sync_task` and
   `backend_task_result` (given a `timeout`)
   are for callers outside a job and raise `RuntimeError` inside one.
 - RQ has no paused-schedule state, so `backend_list_schedules` always reports a
@@ -214,6 +216,12 @@ need a worker without a label.
   schedule as it is.
 - `backend_registered_tasks` and `backend_list_failed_tasks` raise
   `UnsupportedBackendTool`.
+- A job's `description` is its call with its arguments, each argument the tool's schema marks
+  a secret shown as `[secret]` and the others as given. `backend_active_tasks` lists it, and
+  at `INFO` the worker logs it as the job starts and as it succeeds. Where the server does not
+  hold the tool as the description is written, every argument shows as `[secret]`: a schedule's
+  is written with the schedule and its fires carry it, so one restored before its tool is loaded
+  shows no argument until it is created or restored again; a new cadence keeps the description.
 - RQ's stop-job command stops a running job: `backend_cancel_task(terminate=True)` does
   so; `backend_cancel_task` without `terminate` keeps a job that has not started from
   running and leaves a job a worker has claimed or is running to finish, its record

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager
+from typing import Literal
 
 from tai42_contract.ownership import (
     OwnedKind,
@@ -22,7 +23,8 @@ class AccessOffOwnership:
     """The ``ownership`` facet as access control off has it: the one principal owns every record.
 
     A use of a disabled record is refused; every kind registered is recorded in ``registered`` and
-    every check asked in ``checks`` as its act and the record's name.
+    every check asked in ``checks`` as its act and the record's name; whom each share asked names
+    is recorded in ``shares``, none refused.
     """
 
     def __init__(self, acting: PrincipalId = "deployment") -> None:
@@ -30,6 +32,7 @@ class AccessOffOwnership:
         self.acting = acting
         self.registered: list[OwnedKindRegistration] = []
         self.checks: list[tuple[OwnershipAct, str]] = []
+        self.shares: list[Sequence[PrincipalId] | Literal["*"] | None] = []
 
     def register(self, registration: OwnedKindRegistration) -> None:
         """Record the registration."""
@@ -41,9 +44,18 @@ class AccessOffOwnership:
         if act is OwnershipAct.USE and not record.enabled:
             raise RecordDisabledError(record.ownership_kind, name)
 
+    async def check_share_with(self, share_with: Sequence[PrincipalId] | Literal["*"] | None) -> None:
+        """Record whom the share names; every sharing is the one principal's to give."""
+        self.shares.append(share_with)
+
     async def in_reach[K, R: OwnedRecord](self, keyed: Iterable[tuple[K, R]]) -> list[tuple[K, R]]:
         """Every record is in reach."""
         return list(keyed)
+
+    @asynccontextmanager
+    async def record_held(self, kind: OwnedKind, name: str) -> AsyncIterator[None]:
+        """Run the body; nothing is locked."""
+        yield
 
     @asynccontextmanager
     async def owners_write[R: OwnedRecord](

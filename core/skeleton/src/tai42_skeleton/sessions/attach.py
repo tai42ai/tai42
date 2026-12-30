@@ -22,6 +22,7 @@ from starlette.requests import Request
 from tai42_contract.sessions import SessionRecord
 
 from tai42_skeleton.access_control.user import restricted_identity
+from tai42_skeleton.app.admission import mark_current_request_drain_exempt
 from tai42_skeleton.runs.store import get_run_index_store
 from tai42_skeleton.sessions.log import LoggedEvent, log_holds, read_events_after
 from tai42_skeleton.sessions.settings import sessions_settings
@@ -218,7 +219,11 @@ class _Attach:
 
 
 async def attach_frames(request: Request, record: SessionRecord, after: int) -> AsyncIterator[str]:
-    """The attach's frames: the replay, then the live stream, until the reader leaves or the session is closed."""
+    """The attach's frames: the replay, then the live stream, until the reader leaves or the session is closed.
+
+    A reload's retire does not wait for them.
+    """
+    mark_current_request_drain_exempt()
     attach = _Attach(record, after)
     attach.position = await stream_position(attach.stream)
     async for frame in attach.replay():

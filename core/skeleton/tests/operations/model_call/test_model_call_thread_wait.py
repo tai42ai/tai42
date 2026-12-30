@@ -256,11 +256,11 @@ async def test_a_give_up_that_failed_once_is_waited_for_and_its_cause_stands_in_
 ) -> None:
     write_member_ends, gave_up = driver.write_member_ends, []
 
-    async def _fails_once(thread_key: str, barrier: Any, cause: str) -> Any:
+    async def _fails_once(thread_key: str, barrier: Any, cause: str, retention: Any) -> Any:
         gave_up.append(cause)
         if len(gave_up) == 1:
             raise ConnectionError("the thread's store is out of reach")
-        return await write_member_ends(thread_key, barrier, cause)
+        return await write_member_ends(thread_key, barrier, cause, retention)
 
     async def _never_driven(_interaction_id: str, _value: Any) -> Any:
         raise ConnectionError("the pause index is out of reach")
@@ -390,7 +390,7 @@ async def test_a_step_that_ends_between_the_waits_reads_is_a_step_that_ended(
     async def _taken_down() -> None:
         [standing] = await pause_index().live_steps(_THREAD_KEY)
         async with pause_index().claim(_THREAD_KEY, standing) as lease:
-            await takedown.abort_step(lease, thread_wait.LATER_CALL_CAUSE, entry=None)
+            await takedown.abort_step(lease, thread_wait.LATER_CALL_CAUSE)
 
     ends: dict[str, Callable[[], Awaitable[None]]] = {
         "answered": _answered,
@@ -431,3 +431,26 @@ async def test_a_holder_that_uses_the_nested_calls_thread_again_after_its_end_go
 
     assert platform.tool_lines("t") == ["inner one", "inner two"]
     assert await platform.waiting_outcomes() == [("finished", "outer done")]
+
+
+async def test_a_call_from_a_checkpoint_that_stands_when_its_turn_comes_runs_from_it(platform: AskingPlatform) -> None:
+    platform.stores.script(answer("one"))
+    await platform.run(input={"text": "first"}, thread="t", checkpoint_provider=DURABLE)
+    kept = platform.stores.savers[DURABLE].get_tuple({"configurable": {"thread_id": stored_thread_name("alice", "t")}})
+    assert kept is not None
+    held = HeldTool()
+    platform.app.tools.tool(force=True, name="slow")(held.tool.run)
+    platform.stores.script(step(tool_call("slow")), answer("two"))
+    running = asyncio.create_task(
+        platform.run(input={"text": "second"}, thread="t", checkpoint_provider=DURABLE, tools=["slow"])
+    )
+    await wait_reached(held.running, "the running call's tool")
+    model = platform.stores.script(answer("three"))
+    later = asyncio.create_task(
+        platform.run(input={"text": "third"}, thread="t", checkpoint_provider=DURABLE, checkpoint=kept.checkpoint["id"])
+    )
+    held.released.set()
+
+    assert await running == "two"
+    assert await later == "three"
+    assert [message.text for message in model.sent[0]] == ["first", "one", "third"]

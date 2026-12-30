@@ -249,7 +249,7 @@ def test_a_reload_whose_api_tools_exclude_names_no_face_is_refused_and_the_live_
         async with app.app_context(_skeleton_manifest()):
             live = epoch_module.current_epoch()
 
-            with pytest.raises(ValueError, match=r"^api_tools\.exclude names no operation face: \['ghost'\]"):
+            with pytest.raises(ValueError, match=r"^api_tools\.exclude\.0: no operation face has this name"):
                 await reload_with(app, _skeleton_manifest(exclude=["ghost"]))
 
             assert epoch_module.current_epoch() is live

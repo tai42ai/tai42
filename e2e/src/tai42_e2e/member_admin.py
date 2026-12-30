@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import httpx
+    from tai42_contract.accounts import OwnedChoice
 
     from tai42_e2e.httpapi import ApiClient
 
@@ -184,7 +185,9 @@ async def update_member(
         raise AssertionError(f"member update must succeed: {response.status_code} {response.text}")
 
 
-async def remove_member_raw(admin: ApiClient, handle: str) -> httpx.Response:
-    """Invoke the destructive member-row action ``handle`` offers (remove the member)."""
+async def remove_member_raw(admin: ApiClient, handle: str, *, owned: OwnedChoice | None = None) -> httpx.Response:
+    """Invoke the destructive member-row action ``handle`` offers (remove the member), ``owned`` the choice over
+    what the member owns; ``None`` names none."""
     key = await resolve_row_action_key(admin, handle, scope="member_row", destructive=True)
-    return await invoke_raw(admin, action_key=key, target_handle=handle)
+    action_input = None if owned is None else {"owned": owned}
+    return await invoke_raw(admin, action_key=key, target_handle=handle, action_input=action_input)

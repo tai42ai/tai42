@@ -69,14 +69,19 @@ def _stored_object_entry(data: bytes, content_type: str | None, ownership: Store
 
 
 async def _export_storage() -> dict[str, dict[str, Any]]:
-    """Every stored file, by its record, with its object read from the provider: the platform's dump, no reach asked."""
+    """Every stored file, by its record, with its object read from the provider: the platform's dump, no reach asked.
+
+    A record with no object holds nothing to restore: it is left out, logged. An upload that broke off
+    leaves such a record, and nothing in it tells it from one whose object the store lost.
+    """
     provider = tai42_app.storage.resource_manager.provider
     payload: dict[str, dict[str, Any]] = {}
     for path, ownership in await stored_file_ownership().read_all():
         try:
             stored = await provider.load_object(path)
-        except FileNotFoundError as exc:
-            raise RuntimeError(f"stored file {path!r} has an ownership record but no object in the store") from exc
+        except FileNotFoundError:
+            logger.warning("backup export left out stored file %r: its record has no object in the store", path)
+            continue
         payload[path] = _stored_object_entry(stored.data, stored.content_type, ownership)
     return payload
 
@@ -152,7 +157,7 @@ async def _restore_storage_row(
         await resource_manager.upload_bytes(path, data, entry.content_type)
 
     async def _remove_object() -> None:
-        await resource_manager.delete_object(path, standing=nullcontext())
+        await resource_manager.remove_objects_unasked([path])
 
     try:
         if mode == "skip":

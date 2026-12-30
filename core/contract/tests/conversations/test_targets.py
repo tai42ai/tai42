@@ -5,6 +5,8 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
+from tai42_contract.errors import ErrorKind
+
 
 def test_pairing_errors_are_distinct_named_types():
     from tai42_contract.conversations import (
@@ -12,12 +14,21 @@ def test_pairing_errors_are_distinct_named_types():
         MultichannelDisabledError,
         NotLinkedError,
         PairCodeInvalidError,
+        PairCodeOwnConversationError,
     )
 
-    for exc in (CrossTargetMergeError, MultichannelDisabledError, NotLinkedError, PairCodeInvalidError):
+    errors = (
+        CrossTargetMergeError,
+        MultichannelDisabledError,
+        NotLinkedError,
+        PairCodeInvalidError,
+        PairCodeOwnConversationError,
+    )
+    for exc in errors:
+        # Each is its own type — a pairing turn scopes them apart from one another and from infra.
         assert issubclass(exc, Exception)
-    # Each is its own type — a pairing turn scopes them apart from one another and from infra.
-    assert len({CrossTargetMergeError, MultichannelDisabledError, NotLinkedError, PairCodeInvalidError}) == 4
+        assert not any(issubclass(exc, other) for other in errors if other is not exc)
+    assert PairCodeOwnConversationError.__tai_error_kind__ is ErrorKind.BAD_INPUT
 
 
 def test_target_config_defaults_and_frozen():

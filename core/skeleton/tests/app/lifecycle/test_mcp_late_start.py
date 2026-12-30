@@ -91,7 +91,7 @@ def test_a_start_that_completes_after_the_reload_wait_binds_through_the_apply_se
         assert m._failed_mcps["svc"]["category"] == "starting"
         poll_until_blocking(lambda: "svc" not in m._failed_mcps)
     assert applied == ["svc"]
-    assert m._mcp_bound_tools["svc"] == {"svc_t"}
+    assert m._mcp_bound_tools["svc"] == {"svc__t"}
 
 
 def test_a_late_start_outcome_is_applied_as_a_reload_body(short_reload_wait, monkeypatch):
@@ -104,7 +104,7 @@ def test_a_late_start_outcome_is_applied_as_a_reload_body(short_reload_wait, mon
         assert m._failed_mcps["svc"]["category"] == "starting"
         poll_until_blocking(lambda: "svc" not in m._failed_mcps)
     assert reloading == [True]
-    assert m._mcp_bound_tools["svc"] == {"svc_t"}
+    assert m._mcp_bound_tools["svc"] == {"svc__t"}
 
 
 def test_a_late_failure_is_recorded_through_the_failed_record(short_reload_wait, monkeypatch):
@@ -124,7 +124,7 @@ def test_a_late_failure_is_recorded_through_the_failed_record(short_reload_wait,
     [
         pytest.param(
             {},
-            "MCP server 'svc': probe outcome not applied — removed from the manifest while probed",
+            "MCP server 'svc': probe outcome not applied — removed while probed",
             id="title removed",
         ),
         pytest.param(
@@ -239,7 +239,7 @@ def test_a_rebuild_driven_from_a_job_loop_binds_its_late_start_with_the_job_loop
         assert job.run(reload_gate.run(functools.partial(_listing_of_rebuild, m), reimports=False)) == []
         assert m._failed_mcps["svc"]["category"] == "starting"
         poll_until_blocking(lambda: "svc" not in m._failed_mcps)
-        assert m._mcp_bound_tools["svc"] == {"svc_t"}
+        assert m._mcp_bound_tools["svc"] == {"svc__t"}
 
 
 def test_a_reload_from_the_serving_loop_after_a_job_driven_rebuild_binds_and_joins_no_frozen_start(
@@ -252,7 +252,7 @@ def test_a_reload_from_the_serving_loop_after_a_job_driven_rebuild_binds_and_joi
         job.run(reload_gate.run(functools.partial(_listing_of_rebuild, m), reimports=False))
         result = on_loop(loop, reload_gate.run(functools.partial(m._reload_mcp, "svc"), reimports=False))
         assert result["status"] == "ok"
-        assert m._mcp_bound_tools["svc"] == {"svc_t"}
+        assert m._mcp_bound_tools["svc"] == {"svc__t"}
 
 
 def test_a_probe_driven_from_a_job_loop_lists_on_the_serving_loop(monkeypatch):
@@ -285,7 +285,7 @@ def test_a_bound_servers_read_answers_its_retained_listing_and_launches_no_start
         _reload_title(m, loop)
         assert server.started == 1
         rows = on_loop(loop, m._advertised_mcp_tools("svc"))
-    assert [row["name"] for row in rows] == ["svc_t"]
+    assert [row["name"] for row in rows] == ["svc__t"]
     assert server.started == 1
 
 
@@ -298,7 +298,7 @@ def test_a_late_start_that_binds_retains_its_listing_for_the_read(short_reload_w
         assert m._failed_mcps["svc"]["category"] == "starting"
         poll_until_blocking(lambda: "svc" not in m._failed_mcps)
         rows = on_loop(loop, m._advertised_mcp_tools("svc"))
-    assert [row["name"] for row in rows] == ["svc_t"]
+    assert [row["name"] for row in rows] == ["svc__t"]
     assert server.started == 1
 
 
@@ -315,7 +315,7 @@ def test_a_new_generation_holds_no_listing_until_its_own_build_lists(short_reloa
         _rebuild_listing(m, loop)
         poll_until_blocking(lambda: "svc" not in m._failed_mcps)
         rows = on_loop(loop, m._advertised_mcp_tools("svc"))
-    assert [row["name"] for row in rows] == ["svc_t"]
+    assert [row["name"] for row in rows] == ["svc__t"]
     assert server.started == 2
 
 
@@ -335,7 +335,7 @@ def test_an_older_generations_late_outcome_leaves_the_record_of_the_newer_genera
         [skipped] = [r.getMessage() for r in caplog.records if "not applied" in r.getMessage()]
         assert skipped == "MCP server 'svc': probe outcome not applied — its failed record waits on another start"
         poll_until_blocking(lambda: "svc" not in m._failed_mcps)
-    assert m._mcp_bound_tools["svc"] == {"svc_t"}
+    assert m._mcp_bound_tools["svc"] == {"svc__t"}
 
 
 def test_a_late_start_whose_bind_fails_records_the_bind_failure(short_reload_wait, monkeypatch):
@@ -373,7 +373,7 @@ def test_an_older_reprobe_failure_leaves_the_newer_starts_record_and_that_start_
         reprobe.result(WAIT_TIMEOUT_S)
         assert m._failed_mcps["svc"]["category"] == "starting"
         poll_until_blocking(lambda: "svc" not in m._failed_mcps)
-    assert m._mcp_bound_tools["svc"] == {"svc_t"}
+    assert m._mcp_bound_tools["svc"] == {"svc__t"}
     assert [r.getMessage() for r in caplog.records if "not applied" in r.getMessage()] == [
         "MCP server 'svc': probe outcome not applied — its failed record waits on another start"
     ]

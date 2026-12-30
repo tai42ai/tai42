@@ -15,6 +15,7 @@ from tai42_kit.clients.base import (
     drain_epoch,
 )
 from tai42_kit.clients.facade import client_ctx
+from tai42_kit.clients.scope import connection_scope
 from tai42_kit.clients.settings import (
     ClientSettings,
     PostgresConnectionOptions,
@@ -35,6 +36,7 @@ __all__ = [
     "RedisConnectionSettingsBase",
     "advance_client_epoch",
     "client_ctx",
+    "connection_scope",
     "current_client_epoch",
     "drain_epoch",
 ]

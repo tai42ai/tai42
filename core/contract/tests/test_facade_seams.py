@@ -118,7 +118,7 @@ def test_attribute_run_stamps_even_before_a_trace_is_open():
     assert writer.exited == 1
 
 
-# -- Connectors: ResolvedConnection + the three resolvers ----------------------
+# -- Connectors: ResolvedConnection + the resolvers ----------------------------
 
 
 def test_the_resolved_connection_masks_its_credential():
@@ -130,9 +130,15 @@ def test_the_resolved_connection_masks_its_credential():
         {
             "id": "0b6f6d0e-2f6a-4f4c-9a3c-5d1e2f3a4b5c",
             "connector_id": "acme",
-            "shared": True,
+            "connector_display_name": "Acme",
             "way": "signin",
+            "kind": "oauth",
+            "owner": "alice",
+            "shared": True,
             "enabled_sub_services": ["mail"],
+            "single": True,
+            "created_at": "2026-01-01T00:00:00Z",
+            "credential_written_at": "2026-01-01T00:00:00Z",
             "credential": {"access_token": "tok-AAAA", "fields": {"api_key": "form-BBBB"}},
         }
     )
@@ -158,6 +164,22 @@ def test_the_resolvers_answer_a_resolved_connection_over_async_io(name: str, par
 
     method = getattr(AppConnectors, name)
     assert get_type_hints(method)["return"] is ResolvedConnection
+    assert list(inspect.signature(method).parameters)[1:] == parameters
+    assert inspect.iscoroutinefunction(method)
+
+
+@pytest.mark.parametrize(
+    ("name", "parameters"),
+    [("resolve_by_account", ["connector_id", "account_identity"]), ("resolve_by_id", ["connection_id"])],
+)
+def test_the_resolvers_with_no_principal_answer_a_refusal_or_none(name: str, parameters: list[str]):
+    import inspect
+
+    from tai42_contract.app import AppConnectors
+    from tai42_contract.connectors import ConnectionRefusal, ResolvedConnection
+
+    method = getattr(AppConnectors, name)
+    assert get_type_hints(method)["return"] == ResolvedConnection | ConnectionRefusal | None
     assert list(inspect.signature(method).parameters)[1:] == parameters
     assert inspect.iscoroutinefunction(method)
 

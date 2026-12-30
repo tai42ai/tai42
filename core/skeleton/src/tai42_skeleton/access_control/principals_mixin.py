@@ -88,7 +88,7 @@ def _principal_row(row: tuple[Any, ...]) -> dict[str, Any]:
     }
 
 
-async def _enabled_admins_on_cursor(cur: Any, excluding: str | None) -> list[tuple[str, PrincipalKind]]:
+async def _enabled_admins_on_cursor(cur: Any, excluding: Collection[str]) -> list[tuple[str, PrincipalKind]]:
     """Each enabled admin principal's id and kind, ``excluding`` left out, read on ``cur``.
 
     An admin is a principal whose row is not ``disabled`` and whose OWN policy row holds admin
@@ -100,19 +100,14 @@ async def _enabled_admins_on_cursor(cur: Any, excluding: str | None) -> list[tup
         "SELECT pr.user_id, pr.kind, p.scopes, p.policy_data, p.condition "
         "FROM access_control_principals pr "
         "JOIN access_control_policies p ON p.user_id = pr.user_id "
-        "WHERE pr.disabled = FALSE AND pr.user_id IS DISTINCT FROM %s "
+        "WHERE pr.disabled = FALSE AND pr.user_id <> ALL(%s) "
         "ORDER BY pr.user_id",
-        (excluding,),
+        (sorted(excluding),),
     )
     rows = await cur.fetchall()
     return [
         (row[0], cast("PrincipalKind", row[1])) for row in rows if _holds_admin_standing(policy_body_from_row(row[2:]))
     ]
-
-
-async def _count_other_enabled_admins_on_cursor(cur: Any, user_id: str) -> int:
-    """Enabled admin principals OTHER than ``user_id``, counted on ``cur``."""
-    return len(await _enabled_admins_on_cursor(cur, user_id))
 
 
 async def _target_is_enabled_admin_on_cursor(cur: Any, user_id: str) -> bool:
@@ -221,7 +216,7 @@ class SharedPrincipalGuard:
     async def enabled_admins(self) -> list[tuple[str, PrincipalKind]]:
         """Each enabled admin principal's id and kind as they stand under the share, in id order."""
         async with self.connection.cursor() as cur:
-            return await _enabled_admins_on_cursor(cur, None)
+            return await _enabled_admins_on_cursor(cur, ())
 
 
 class PrincipalGuard:
@@ -283,11 +278,13 @@ class PrincipalGuard:
         """Whether the target's own policy row holds admin standing, read under the lock."""
         return await _target_is_enabled_admin_on_cursor(self._cur, user_id)
 
-    async def count_other_enabled_admins(self, user_id: str) -> int:
-        """Enabled admin principals OTHER than the target, counted under the lock."""
-        return await _count_other_enabled_admins_on_cursor(self._cur, user_id)
+    async def count_other_enabled_admins(self, user_ids: Collection[str]) -> int:
+        """Enabled admin principals OTHER than ``user_ids``, counted under the lock."""
+        return len(await _enabled_admins_on_cursor(self._cur, user_ids))
 
-    async def refuse_if_last_admin(self, user_id: str, resulting_body: dict[str, Any] | None = None) -> None:
+    async def refuse_if_last_admin(
+        self, user_id: str, resulting_body: dict[str, Any] | None = None, *, leaving: Collection[str] = ()
+    ) -> None:
         """Raise :class:`~tai42_contract.accounts.errors.LastAdminError` when the change leaves no enabled admin.
 
         ``resulting_body`` is the target's own policy after the change, or ``None`` when the
@@ -297,14 +294,18 @@ class PrincipalGuard:
         BEFORE the write: the target's current standing is read on this cursor. Nothing to
         refuse when the result still holds admin standing, when the target has no principal
         row or its row is disabled, or when its current policy does not hold admin standing;
-        otherwise the OTHER enabled admins are counted, and zero refuses.
+        otherwise the OTHER enabled admins are counted, those of ``leaving``, who leave the count with
+        the target, left out, and zero refuses.
         """
         if resulting_body is not None and _holds_admin_standing(resulting_body):
             return
         principal = await self.read(user_id)
         if principal is None or principal["disabled"]:
             return
-        if await self.target_is_enabled_admin(user_id) and await self.count_other_enabled_admins(user_id) == 0:
+        if (
+            await self.target_is_enabled_admin(user_id)
+            and await self.count_other_enabled_admins({user_id, *leaving}) == 0
+        ):
             raise LastAdminError(LAST_ADMIN_MESSAGE)
 
     async def policy_body(self, user_id: str) -> dict[str, Any] | None:

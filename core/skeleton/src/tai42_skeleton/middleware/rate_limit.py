@@ -253,7 +253,7 @@ _route_matchers_obj: RouteMatcherTable[_RouteLimitSpec] = RouteMatcherTable(_pro
 
 
 def _matcher_for(scope: Scope) -> RouteMatcher[_RouteLimitSpec] | None:
-    """The most specific registered route covering this request, or ``None`` when none matches.
+    """The registered route that answers this request, or ``None`` when none matches.
 
     ``None`` when the registered surface holds none (an unrouted path, or one served by a
     mounted app the registry does not describe — neither is a declared public route).

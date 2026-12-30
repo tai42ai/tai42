@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+from importlib.resources import files
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -19,10 +20,10 @@ from tai42_contract.connectors.providers import (
     WayCredential,
 )
 from tai42_contract.plugins import PluginItem, PluginSpec, connector_cardinality
-from tai42_kit.plugins import load_plugin_spec
-from tai42_skeleton.connectors.service.managed_entries import managed_entries
+from tai42_kit.plugins import PLUGIN_SPEC_FILENAME, load_plugin_spec, parse_plugin_spec
 
 from tai42_e2e.manifests.feature_env import _base_env, _switch
+from tai42_e2e.manifests.neutral_accounts import with_accounts_sign_in
 from tai42_e2e.manifests.tool_entries import (
     _CORE_ROUTERS,
     _EXTENSION_MODULES,
@@ -32,6 +33,12 @@ from tai42_e2e.manifests.tool_entries import (
 )
 from tai42_e2e.topology import StackConfig, StackResources, Topology
 from tai42_e2e_fixtures.oauth_mcp_server import DEFAULT_SCOPE, WITHHELD_SCOPE
+from tai42_e2e_kinds.names import (
+    EXTERNAL_CHANNEL,
+    EXTERNAL_CHANNEL_MODULE,
+    EXTERNAL_CONNECTOR,
+    EXTERNAL_WAY_SETTING,
+)
 
 if TYPE_CHECKING:
     from tai42_e2e.variants import Variants
@@ -60,6 +67,12 @@ _FIXTURE_MANAGED_SERVER = McpServerDescriptor(
 MANAGED_SERVER_RELOAD_PROBE_ENV = {"TAI_MCP_MCP_RELOAD_PROBE_TIMEOUT": "15"}
 
 
+def connector_keys_env(res: StackResources) -> dict[str, str]:
+    """The settings that hand a stack its own connector keys, of those its resources carry."""
+    keys = {"CONNECTORS_KEK": res.connectors_kek, "CONNECTORS_STATE_HMAC_KEY": res.connectors_state_hmac_key}
+    return {name: key for name, key in keys.items() if key is not None}
+
+
 # The fixture items and the connectors they ship or use, as the install writes them.
 IDP_CONNECTOR = "e2e_idp"
 NOAUTH_ALPHA_CONNECTOR = "e2e_noauth_alpha"
@@ -69,11 +82,18 @@ WIDGETS_CONNECTOR = "e2e_widgets"
 TWO_WAY_CONNECTOR = "e2e_twoway"
 TOOL_CONNECTOR = "e2e_tool"
 CHANNEL_CONNECTOR = "e2e_chan"
+OPEN_CONNECTOR = "e2e_open"
 # The tool items: one ships ``e2e_tool``; the other uses the fake channel item's ``many`` connector.
 TOOL_CONNECTOR_MODULE = "tai42_e2e_fixtures.tools.connector"
 CHANNEL_USER_MODULE = "tai42_e2e_fixtures.tools.channel_connection"
-# The vendor app the stub sign-in service knows: set on each OAuth fixture connector by a scenario
-# through the marketplace's vendor-app route (the connector store is the one home of a client).
+# The tool item that uses the connector of the fake channel item connected on its own page.
+EXTERNAL_USER_MODULE = "tai42_e2e_fixtures.tools.external_connection"
+# The module that registers a third custom connector type, beside the platform's two.
+CONNECTOR_TYPE_MODULE = "tai42_e2e_fixtures.connector_type"
+# The module that registers that type once more, without its variables.
+CONNECTORS_TYPE_MODULE = "tai42_e2e_fixtures.connector_type_of_connectors"
+# The vendor app the stub sign-in service knows: a scenario sets it on each OAuth fixture connector
+# through the connector's vendor-app route.
 FIXTURE_VENDOR_CLIENT_ID = "e2e-client"
 FIXTURE_VENDOR_CLIENT_SECRET = "e2e-secret"
 
@@ -121,12 +141,8 @@ def _managed(sub_id: str, display_name: str, description: str, scopes: list[str]
     )
 
 
-def _installed(
-    item: str, display_name: str, connector: ConnectorDescriptor, *, many: bool = False
-) -> InstalledConnector:
-    return InstalledConnector(
-        item=item, cardinality="many" if many else "one", display_name=display_name, connector=connector
-    )
+def _installed(item: str, display_name: str, connector: ConnectorDescriptor) -> InstalledConnector:
+    return InstalledConnector(item=item, plugin=item, display_name=display_name, connector=connector)
 
 
 def fixture_installed_connectors(idp_base: str) -> list[InstalledConnector]:
@@ -138,7 +154,7 @@ def fixture_installed_connectors(idp_base: str) -> list[InstalledConnector]:
       need no sign-in (a ``form`` way of no required field); ``beta``'s way carries one optional env
       value (``e2e_beta_tag``), which ``reflect_env`` reads back.
     * ``e2e_noauth_multi`` — the same with two sub-services (``alpha`` / ``beta``), each its own
-      managed entry, for the sub-services act.
+      mounted server, for the sub-services act.
     * ``e2e_widgets`` — an ``mcp-server`` item with a ``form`` connector of one secret field over the
       stdio server, placed in its env.
     * ``e2e_twoway`` — an ``mcp-server`` item whose connector declares two ways: ``key`` (a ``form``
@@ -225,7 +241,7 @@ def fixture_installed_connectors(idp_base: str) -> list[InstalledConnector]:
                         label="Token",
                         credential=WayCredential(
                             kind="form",
-                            fields=[ConfigFieldSpec(key="token", label="Token", target="header", secret=True)],
+                            fields=[ConfigFieldSpec(key="token", label="Token", target="env", secret=True)],
                         ),
                     )
                 ],
@@ -243,19 +259,57 @@ def channel_installed_connector() -> InstalledConnector:
         ConnectorDescriptor(
             id=CHANNEL_CONNECTOR,
             category="communication",
+            cardinality="many",
             ways=[
                 ConnectorWay(
                     id="account",
                     label="Account",
                     credential=WayCredential(
                         kind="form",
-                        fields=[ConfigFieldSpec(key="account_token", label="Token", target="header", secret=True)],
+                        fields=[ConfigFieldSpec(key="account_token", label="Token", target="env", secret=True)],
                     ),
                 )
             ],
         ),
-        many=True,
     )
+
+
+def open_installed_connector() -> InstalledConnector:
+    """A connector of no server whose one way asks for nothing: connecting makes it the person's to use."""
+    return _installed(
+        OPEN_CONNECTOR,
+        "E2E Open Service",
+        ConnectorDescriptor(
+            id=OPEN_CONNECTOR,
+            category="data",
+            ways=[ConnectorWay(id="connect", label="Connect", credential=WayCredential(kind="none"))],
+        ),
+    )
+
+
+def _installed_item(spec: PluginSpec, item: PluginItem) -> InstalledConnector:
+    """The installed-connector entry of ``spec``'s item ``item``, as its install writes it."""
+    if item.connector is None:
+        raise RuntimeError(f"item {item.name} of plugin {spec.name} ships no connector")
+    return InstalledConnector(
+        item=item.name,
+        plugin=spec.name,
+        display_name=spec.display_name or item.name,
+        description=item.description,
+        connector=item.connector.model_copy(update={"cardinality": connector_cardinality(item.kind)}),
+    )
+
+
+def _packaged_spec(package: str) -> PluginSpec:
+    """The plugin spec the installed import package ``package`` carries."""
+    return parse_plugin_spec(files(package).joinpath(PLUGIN_SPEC_FILENAME).read_text(encoding="utf-8"))
+
+
+def fake_item_connector(item_name: str) -> InstalledConnector:
+    """The installed-connector entry of the fake plugin's item ``item_name``, read off its plugin spec."""
+    spec = _packaged_spec("tai42_e2e_kinds")
+    (item,) = [item for item in spec.provides if item.name == item_name]
+    return _installed_item(spec, item)
 
 
 # The tool row of the fake tool item using the fake channel item's connector.
@@ -267,18 +321,9 @@ CHANNEL_USER_TOOLS_ROW: dict[str, object] = {
 
 
 def fixture_connector_manifest(idp_base: str) -> dict[str, list[dict[str, object]]]:
-    """The manifest fields the fixture items' installs write: their connectors, their managed entries and tool rows.
-
-    The managed entries are the platform's own (:func:`managed_entries`), one per item and sub-service.
-    """
-    installed = fixture_installed_connectors(idp_base)
+    """The manifest fields the fixture items' installs write: their connectors and their tool rows."""
     return {
-        "connectors": [entry.model_dump(mode="json", exclude_none=True) for entry in installed],
-        "mcp": [
-            config.model_dump(mode="json", exclude_none=True)
-            for entry in installed
-            for config in managed_entries(entry.item, entry.connector)
-        ],
+        "connectors": _connector_rows(fixture_installed_connectors(idp_base)),
         "tools": [
             {"title": TOOL_CONNECTOR_MODULE, "module": TOOL_CONNECTOR_MODULE, "connector": TOOL_CONNECTOR},
             CHANNEL_USER_TOOLS_ROW,
@@ -289,19 +334,23 @@ def fixture_connector_manifest(idp_base: str) -> dict[str, list[dict[str, object
 def build_connections_stack(res: StackResources, variants: Variants) -> StackConfig:
     """REPLICAS, auth off — the fixture items' connections against the stub sign-in service.
 
-    Encryption keys are random per stack; the fixture items' connectors, managed entries and tool
-    rows are written into the manifest as their installs write them (:func:`fixture_connector_manifest`).
-    The marketplace router serves the vendor-app routes a scenario sets each OAuth connector's client
-    through."""
+    Encryption keys are random per stack; the fixture items' connectors and tool rows
+    are written into the manifest as their installs write them (:func:`fixture_connector_manifest`),
+    and beside them the fake channel item connected on its own page or by a form, its page's setting set,
+    with the fake tool item using its connector. The notifications router serves what a connection's owner is told.
+    The connectors router serves the directory and the vendor-app routes a scenario sets each OAuth
+    connector's client through."""
     fixtures = fixture_connector_manifest(res.idp_base_url or FIXTURE_IDP_BASE_PLACEHOLDER)
+    external = fake_item_connector(EXTERNAL_CHANNEL).model_dump(mode="json", exclude_none=True)
     manifest = {
         "default_routers": "none",
-        "connectors": fixtures["connectors"],
-        "mcp": fixtures["mcp"],
+        "connectors": [*fixtures["connectors"], external],
+        "channel_modules": [EXTERNAL_CHANNEL_MODULE],
         "routers_modules": [
             *_CORE_ROUTERS,
             "tai42_skeleton.routers.connections",
-            "tai42_skeleton.routers.marketplace",
+            "tai42_skeleton.routers.connectors",
+            "tai42_skeleton.routers.notifications",
         ],
         "extensions_modules": _EXTENSION_MODULES,
         "backend_module": variants.backend.module,
@@ -309,19 +358,21 @@ def build_connections_stack(res: StackResources, variants: Variants) -> StackCon
         "tools": [
             _probe_tools_entry(with_backend_branches=True),
             *fixtures["tools"],
+            {"title": EXTERNAL_USER_MODULE, "module": EXTERNAL_USER_MODULE, "connector": EXTERNAL_CONNECTOR},
             *_builtin_entries(),
         ],
         "api_tools": _PROJECTED_API_TOOLS,
         "user_tools": ["ask", "reload_config"],
     }
-    env = {**_base_env(res, variants), **MANAGED_SERVER_RELOAD_PROBE_ENV}
+    env = {
+        **_base_env(res, variants),
+        **MANAGED_SERVER_RELOAD_PROBE_ENV,
+        EXTERNAL_WAY_SETTING: "e2e-external-service",
+    }
     # The connector store binds to the ``default`` database (skeleton component) _base_env
     # already declares, so it is live (store-configured); its Redis cache rides the shared
     # ``_redis_feature_env``.
-    if res.connectors_kek is not None:
-        env["CONNECTORS_KEK"] = res.connectors_kek
-    if res.connectors_state_hmac_key is not None:
-        env["CONNECTORS_STATE_HMAC_KEY"] = res.connectors_state_hmac_key
+    env.update(connector_keys_env(res))
     return StackConfig(
         name="connections",
         topology=Topology.REPLICAS,
@@ -427,35 +478,35 @@ def discovered_fixture_connectors(oauth_mcp_base_url: str) -> list[InstalledConn
 
 
 def build_discovered_connectors_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """REPLICAS, access control ON — servers installed from their address against the OAuth MCP fixture.
+    """REPLICAS, access control ON — connectors over the OAuth MCP fixture, installed and made by people.
 
-    The connections and marketplace routers over a live store (the look-up, the install from an
-    address, the vendor app), the principals door (a connection's owner ended and enabled again), the
-    probe tools and the core routers, and the fake channel item's ``many`` connector with the fake tool
-    item using it, so two principals' connections meet. The
-    redirect allow-list carries both replicas' origins and :data:`DOCUMENT_ORIGIN`; the failed-MCP
-    re-probe runs at the fixed cadence :data:`DISCOVERED_REPROBE_INTERVAL_SECONDS`.
+    People sign in here (:func:`with_accounts_sign_in`), so a connector and a connection have an owner,
+    are shared with one person or with everyone, and end with their owner's account. The connections,
+    connectors and marketplace routers stand over a live store, beside the principals door, the probe
+    tools and the core routers; the type :data:`CONNECTOR_TYPE_MODULE` registers is listed beside the
+    platform's; and the fake channel item's ``many`` connector is installed with the fake tool item
+    using it, so two principals' connections meet. The redirect allow-list carries both replicas'
+    origins and :data:`DOCUMENT_ORIGIN`; the failed-MCP re-probe runs at the fixed cadence
+    :data:`DISCOVERED_REPROBE_INTERVAL_SECONDS`.
     ``res.oauth_mcp_base_url`` is the profile's own OAuth MCP fixture, which the fixture items
-    (:func:`discovered_fixture_connectors`) are installed over; a scenario installs its own fixture
-    server from its address.
+    (:func:`discovered_fixture_connectors`) are installed over.
     """
     if res.oauth_mcp_base_url is None:
         raise RuntimeError("the discovered-servers profile needs the OAuth MCP fixture's base URL")
-    installed = _installed_manifest(
-        [*discovered_fixture_connectors(res.oauth_mcp_base_url), channel_installed_connector()]
-    )
     manifest = {
         "default_routers": "none",
-        "connectors": installed["connectors"],
-        "mcp": installed["mcp"],
+        "connectors": _connector_rows(
+            [*discovered_fixture_connectors(res.oauth_mcp_base_url), channel_installed_connector()]
+        ),
         "routers_modules": [
             *_CORE_ROUTERS,
             "tai42_skeleton.routers.connections",
+            "tai42_skeleton.routers.connectors",
             "tai42_skeleton.routers.marketplace",
             "tai42_skeleton.routers.api_keys",
             "tai42_skeleton.routers.principals",
         ],
-        "lifecycle_modules": [variants.identity.lifecycle_module],
+        "lifecycle_modules": [variants.identity.lifecycle_module, CONNECTOR_TYPE_MODULE],
         "extensions_modules": _EXTENSION_MODULES,
         "backend_module": variants.backend.module,
         "storage_module": variants.storage.module,
@@ -466,13 +517,10 @@ def build_discovered_connectors_stack(res: StackResources, variants: Variants) -
     env = _base_env(res, variants)
     env["ACCESS_CONTROL_ENABLE"] = "true"
     env.update(variants.identity.auth_provider_env())
-    if res.connectors_kek is not None:
-        env["CONNECTORS_KEK"] = res.connectors_kek
-    if res.connectors_state_hmac_key is not None:
-        env["CONNECTORS_STATE_HMAC_KEY"] = res.connectors_state_hmac_key
+    env.update(connector_keys_env(res))
     env["TAI_MCP_MCP_REPROBE_INITIAL_SECONDS"] = str(DISCOVERED_REPROBE_INTERVAL_SECONDS)
     env["TAI_MCP_MCP_REPROBE_MAX_SECONDS"] = str(DISCOVERED_REPROBE_INTERVAL_SECONDS)
-    return StackConfig(
+    config = StackConfig(
         name="discovered-connectors",
         topology=Topology.REPLICAS,
         manifest=manifest,
@@ -483,6 +531,7 @@ def build_discovered_connectors_stack(res: StackResources, variants: Variants) -
         origin_allowlist_env_keys=["CONNECTORS_REDIRECT_URI_ALLOWLIST"],
         extra_allowlist_origins=[DOCUMENT_ORIGIN],
     )
+    return with_accounts_sign_in(config)
 
 
 # The shipped connector plugin dirs whose ``tai-plugin.yml`` item each stack installs.
@@ -528,25 +577,24 @@ SHIPPED_CONNECTOR_ISSUERS: dict[str, str] = {
 }
 
 
-def _connector_item(plugin: str) -> tuple[PluginSpec, PluginItem]:
-    spec = load_plugin_spec(_PLUGINS_DIR / plugin / "tai-plugin.yml")
+def _connector_item(spec: PluginSpec) -> PluginItem:
+    """The first item of ``spec`` that ships a connector."""
     item = next((candidate for candidate in spec.provides if candidate.connector is not None), None)
     if item is None:
-        raise RuntimeError(f"plugin {plugin} ships no connector")
-    return spec, item
+        raise RuntimeError(f"plugin {spec.name} ships no connector")
+    return item
 
 
 def plugin_installed_connector(plugin: str) -> InstalledConnector:
     """The installed-connector entry of plugin directory ``plugin``'s connector item, as its install writes it."""
-    spec, item = _connector_item(plugin)
-    assert item.connector is not None
-    return InstalledConnector(
-        item=item.name,
-        cardinality=connector_cardinality(item.kind),
-        display_name=spec.display_name or item.name,
-        description=item.description,
-        connector=item.connector,
-    )
+    spec = load_plugin_spec(_PLUGINS_DIR / plugin / PLUGIN_SPEC_FILENAME)
+    return _installed_item(spec, _connector_item(spec))
+
+
+def packaged_installed_connector(package: str) -> InstalledConnector:
+    """The installed-connector entry of the connector item the installed import package ``package`` ships."""
+    spec = _packaged_spec(package)
+    return _installed_item(spec, _connector_item(spec))
 
 
 def shipped_installed_connector(name: str) -> InstalledConnector:
@@ -578,38 +626,30 @@ def discovered_candidate_connector(name: str) -> InstalledConnector:
     return InstalledConnector.model_validate(candidate.model_dump(mode="json", exclude_none=True))
 
 
-def _installed_manifest(entries: list[InstalledConnector]) -> dict[str, list[dict[str, object]]]:
-    return {
-        "connectors": [entry.model_dump(mode="json", exclude_none=True) for entry in entries],
-        "mcp": [
-            config.model_dump(mode="json", exclude_none=True)
-            for entry in entries
-            for config in managed_entries(entry.item, entry.connector)
-        ],
-    }
+def _connector_rows(entries: list[InstalledConnector]) -> list[dict[str, object]]:
+    """The manifest's ``connectors`` rows of ``entries``, as their items' installs write them."""
+    return [entry.model_dump(mode="json", exclude_none=True) for entry in entries]
 
 
 def build_shipped_connectors_stack(res: StackResources, variants: Variants) -> StackConfig:
     """MULTIWORKER(1), no backend/metrics, auth off — the four SHIPPED connector items (google,
     atlassian, slack, github) installed in the manifest and their launch (authorize) URLs asserted.
 
-    Mounts the connections and marketplace routers over a live connector store (bound to the
+    Mounts the connections and connectors routers over a live connector store (bound to the
     ``default`` database, so it is store-configured) with random per-stack crypto keys; a scenario
-    sets each connector's vendor app (:func:`shipped_vendor_app`) through the marketplace. The
+    sets each connector's vendor app (:func:`shipped_vendor_app`). The
     connect flow builds the authorize URL PURELY LOCALLY from the connector's declared authorize
     endpoint, the vendor app's client_id and this stack's own redirect origin (no network to the
     vendor), so the leg is hermetic. ``CONNECTORS_REDIRECT_URI_ALLOWLIST`` is filled at boot with
     this stack's own origin; a real connector routes it to the PUBLIC origin its OAuth redirect is
     registered at instead (``public_allowlist_env_keys``)."""
-    installed = _installed_manifest([shipped_installed_connector(name) for name in _SHIPPED_CONNECTOR_NAMES])
     manifest = {
         "default_routers": "none",
-        "connectors": installed["connectors"],
-        "mcp": installed["mcp"],
+        "connectors": _connector_rows([shipped_installed_connector(name) for name in _SHIPPED_CONNECTOR_NAMES]),
         "routers_modules": [
             *_CORE_ROUTERS,
             "tai42_skeleton.routers.connections",
-            "tai42_skeleton.routers.marketplace",
+            "tai42_skeleton.routers.connectors",
         ],
         "extensions_modules": _EXTENSION_MODULES,
         "storage_module": variants.storage.module,
@@ -621,10 +661,7 @@ def build_shipped_connectors_stack(res: StackResources, variants: Variants) -> S
         "user_tools": ["ask", "reload_config"],
     }
     env = _base_env(res, variants)
-    if res.connectors_kek is not None:
-        env["CONNECTORS_KEK"] = res.connectors_kek
-    if res.connectors_state_hmac_key is not None:
-        env["CONNECTORS_STATE_HMAC_KEY"] = res.connectors_state_hmac_key
+    env.update(connector_keys_env(res))
     switch = _switch()
     connectors_real = any(switch.is_real(f"connector-{name}") for name in _SHIPPED_CONNECTOR_NAMES)
     return StackConfig(

@@ -1,11 +1,12 @@
 """The open: a new session from a template the opener may use, counted against their open-sessions limit.
 
 The route reads the template through the one check, the kind's registration, the kind's state lifetime
-and engine hosts, the tier the opener's network reach and the deployment ceiling give, and the
-environment the opener's environment reach and the deployment's images allow; then, under the person's
-lock, counts the open sessions and writes the record, the opener's disk class on it, with its ``open``
-command in one transaction, and tries the hold. A record's fire key opens one the same way, its entry of
-the session map written in that transaction. A fork's record is opened through the same door.
+and engine hosts, the template's sandbox profile in its owner's reach, the tier the profile's network,
+the opener's network reach and the deployment ceiling give, and the environment the opener's environment
+reach and the deployment's images allow; then, under the opener's standing and the person's lock, counts
+the open sessions and writes the record, the profile's name and values on it, with its ``open`` command
+in one transaction, and tries the hold. A record's fire key opens one the same way, its entry of the
+session map written in that transaction. A fork's record is opened through the same door.
 
 A version move meets the environment's refusal here too.
 """
@@ -18,9 +19,11 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 from tai42_contract.errors import UnavailableError
-from tai42_contract.ownership import OwnershipAct
+from tai42_contract.ownership import HeldNameGoneError, OwnerEndedError, OwnershipAct
 from tai42_contract.sandbox.models import SandboxNetwork
-from tai42_contract.sessions import AgentTemplate, ExpiryCause, ForkedFrom
+from tai42_contract.sandbox_profiles import SandboxProfile
+from tai42_contract.sessions import SESSION_KIND, AgentTemplate, ExpiryCause, ForkedFrom
+from tai42_contract.versioning.errors import DocumentVersionNotFoundError
 from tai42_kit.clients.impl.postgres import Json
 
 from tai42_skeleton.access_control.user import acting_key
@@ -36,6 +39,8 @@ from tai42_skeleton.operations.ownership_acts import USE_ERRORS
 from tai42_skeleton.operations.response_models.sessions import SessionView
 from tai42_skeleton.operations.sessions.session_map import RecordKeyClaim, claim_entry, serving_session
 from tai42_skeleton.operations.sessions.session_views import caller, not_yours, session_view
+from tai42_skeleton.ownership import owned_create
+from tai42_skeleton.sandbox_profiles.resolve import resolve_sandbox_profile
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.agent_sessions_lock import agent_sessions_lock
 from tai42_skeleton.sessions.calling_session_reach import template_refusal
@@ -53,10 +58,11 @@ register_usage_count("max_open_sessions", count_open_sessions)
 
 _INSERT_SQL = (
     "INSERT INTO sessions (id, owner, key, origin, forked_from, agent, agent_version, kind, state, keep_running, "
-    "network, disk_class, opened_at, expires_at, expiry_cause, kind_state_until, idle_shutdown_seconds) "
+    "sandbox_profile, network, cpu, memory_mb, disk_class, idle_seconds, opened_at, expires_at, expiry_cause, "
+    "kind_state_until) "
     "VALUES (%(id)s, %(owner)s, %(key)s, %(origin)s, %(forked_from)s, %(agent)s, %(agent_version)s, %(kind)s, "
-    "'opening', %(keep_running)s, %(network)s, %(disk_class)s, %(now)s, %(expires_at)s, %(expiry_cause)s, "
-    "%(kind_state_until)s, %(idle)s)"
+    "'opening', %(keep_running)s, %(sandbox_profile)s, %(network)s, %(cpu)s, %(memory_mb)s, %(disk_class)s, "
+    "%(idle_seconds)s, %(now)s, %(expires_at)s, %(expiry_cause)s, %(kind_state_until)s)"
 )
 
 
@@ -70,10 +76,18 @@ class SessionOpen(BaseModel):
     keep_running: bool | None = None
 
 
-def network_tier(template: AgentTemplate, reach: str) -> SandboxNetwork:
-    """The tier a session of ``template`` opens on under the opener's ``reach``; a tier neither allows is refused."""
-    network = opened_network(template, reach)
-    refusal = network_refusal(template.name, network, reach)
+async def _opened_profile(template: AgentTemplate, owner: str) -> SandboxProfile:
+    """The profile a session of ``template`` is made from, read in the reach of the template's ``owner``."""
+    try:
+        return await resolve_sandbox_profile(template.sandbox_profile, owner=owner)
+    except HeldNameGoneError as exc:
+        raise NotFoundError(str(exc)) from exc
+
+
+def network_tier(agent: str, profile: SandboxProfile, reach: str) -> SandboxNetwork:
+    """The tier a session of ``agent`` opens on: ``profile``'s network under the opener's ``reach``, or a refusal."""
+    network = opened_network(profile.network, reach)
+    refusal = network_refusal(network, reach, asker=f"agent {agent}", person="your")
     if refusal is not None:
         raise BadRequestError(refusal)
     return network
@@ -96,21 +110,26 @@ async def refuse_beyond_calling_session(template: AgentTemplate) -> None:
         raise BadRequestError(refusal)
 
 
+async def _template_and_owner(name: str, version: int | None) -> tuple[AgentTemplate, str]:
+    ownership = await reached_template(name, OwnershipAct.USE)
+    if version is None:
+        version, _ = await agent_template_store().active(name)
+    try:
+        template = await template_at(name, version)
+    except DocumentVersionNotFoundError as exc:
+        raise NotFoundError(f"agent {name} has no version {version}") from exc
+    await reached_build_sources(template)
+    await refuse_beyond_calling_session(template)
+    return template, ownership.owner
+
+
 async def opened_template(name: str, version: int | None) -> AgentTemplate:
     """The template ``name`` at ``version`` (its active one without one), once the one check lets the caller use it.
 
     Each file its stored folders pin is read through the one check too, and from a session's turn its tools within
     that session's.
     """
-    await reached_template(name, OwnershipAct.USE)
-    if version is None:
-        version, _ = await agent_template_store().active(name)
-    try:
-        template = await template_at(name, version)
-    except LookupError as exc:
-        raise NotFoundError(f"agent {name} has no version {version}") from exc
-    await reached_build_sources(template)
-    await refuse_beyond_calling_session(template)
+    template, _owner = await _template_and_owner(name, version)
     return template
 
 
@@ -132,6 +151,7 @@ async def insert_counted(
     limits: EffectiveLimits,
     template: AgentTemplate,
     keep_running: bool,
+    profile: SandboxProfile,
     network: SandboxNetwork,
     state_lifetime: int | None,
     forked_from: ForkedFrom | None = None,
@@ -139,16 +159,17 @@ async def insert_counted(
 ) -> str:
     """Count the opener's open sessions and insert the record with the command that opens it, under the person's lock.
 
-    ``limits`` is the open seam's one read of the opener's per-person settings; the record keeps its disk class
-    for the session's life. The command is the new session's ``open``, or, for a fork, the source's ``fork``
-    naming the new session: the fork's start is that one write. An open for a record's fire key (``claim``) first
-    reads the key's entry under the lock and answers the session it names where that session serves the key —
-    another first fire of the key opened it —; else the record carries the claim's ``origin`` and the entry names
-    it, in the insert's write.
+    ``limits`` is the open seam's one read of the opener's per-person settings. The record keeps ``profile``'s name
+    and values for the session's life, ``network`` the tier it opens on. The command is the new session's
+    ``open``, or, for a fork, the source's ``fork`` naming the new session: the fork's start is that one write.
+    An open for a record's fire key (``claim``) first reads the key's entry under the lock and answers the session it
+    names where that session serves the key — another first fire of the key opened it —; else the record carries the
+    claim's ``origin`` and the entry names it, in the insert's write. The opener's standing is held around it all, so
+    an end of the opener either lists the session or has the open refused
+    (:class:`~tai42_contract.ownership.OwnerEndedError`).
     """
-    owner = caller()
     session_id = str(uuid.uuid4())
-    async with person_count_lock(limits.person):
+    async with owned_create(SESSION_KIND) as owner, person_count_lock(limits.person):
         if claim is not None:
             serving = await serving_session(claim, owner=owner, agent=template.name)
             if serving is not None:
@@ -176,13 +197,16 @@ async def insert_counted(
                     "agent_version": template.version,
                     "kind": template.kind,
                     "keep_running": keep_running,
+                    "sandbox_profile": profile.name,
                     "network": network,
-                    "disk_class": limits.values.disk_class,
+                    "cpu": profile.cpu,
+                    "memory_mb": profile.memory_mb,
+                    "disk_class": profile.disk_class,
+                    "idle_seconds": profile.idle_seconds,
                     "now": now,
                     "expires_at": deadline,
                     "expiry_cause": cause,
                     "kind_state_until": kind_state_until,
-                    "idle": limits.values.idle_shutdown_seconds,
                 },
             )
             if claim is not None:
@@ -206,20 +230,22 @@ async def opened_record(
 ) -> str:
     """Write the record of a session of the template ``agent`` the acting principal opens now; the session's id.
 
-    Under their settings as they are: the template through the one check, the kind's declarations, the tier, the
-    environment, then the counted insert with the lifetime, the idle bound and the disk class. Every new record, an
-    open's and a fork's, is written through here.
+    Under their settings as they are: the template through the one check, the kind's declarations, the template's
+    profile, the tier, the environment, then the counted insert. Every new record, an open's and a fork's, is
+    written through here.
     """
     async with agent_sessions_lock(agent):
-        template = await opened_template(agent, agent_version)
+        template, owner = await _template_and_owner(agent, agent_version)
         lifetime = kind_declarations(template)
         limits = await effective_limits(caller())
-        network = network_tier(template, limits.values.network_reach)
+        profile = await _opened_profile(template, owner)
+        network = network_tier(agent, profile, limits.values.network_reach)
         refuse_environment_beyond_reach(template, limits.values.environment_reach)
         return await insert_counted(
             limits=limits,
             template=template,
             keep_running=template.keep_running if keep_running is None else keep_running,
+            profile=profile,
             network=network,
             state_lifetime=lifetime,
             forked_from=forked_from,
@@ -242,7 +268,15 @@ async def _opened(
 @operation(
     summary="Open a session",
     tags=["sessions"],
-    errors=[BadRequestError, NotFoundError, ConflictError, LimitReachedError, UnavailableError, *USE_ERRORS],
+    errors=[
+        BadRequestError,
+        NotFoundError,
+        ConflictError,
+        LimitReachedError,
+        OwnerEndedError,
+        UnavailableError,
+        *USE_ERRORS,
+    ],
     request_model=SessionOpen,
     response_model=SessionView,
 )

@@ -26,6 +26,15 @@ def test_plugin_spec_validates_and_names_this_listing():
             assert importlib.util.find_spec(item.module) is not None, f"declared module does not resolve: {item.module}"
 
 
+def test_every_tool_uses_the_channels_connector():
+    assert {item.name: item.uses_connector for item in _spec().provides} == {
+        "register_whatsapp_template": "whatsapp",
+        "list_whatsapp_templates": "whatsapp",
+        "delete_whatsapp_template": "whatsapp",
+        "subscribe_whatsapp_app": "whatsapp",
+    }
+
+
 def test_plugin_spec_matches_the_project_metadata():
     project = tomllib.loads((_REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     spec = _spec()

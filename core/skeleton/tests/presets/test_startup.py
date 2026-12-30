@@ -14,12 +14,17 @@ in-memory fake — so the boot path runs the true store + engine offline.
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import AsyncMock
 
+import mcp.types
 import pytest
+from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app.instance import app
+from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.tools.naming import normalized_name
 
 from .._fakes.preset_ownership import store_preset_body
 from ..versioning.conftest import FakeVersioningPg
@@ -114,5 +119,27 @@ def test_startup_hook_preset_owned_base_quarantined_either_order(versioning_pg: 
             assert mgr.is_registered("legit")  # the legitimate preset rebuilt
             assert mgr.is_quarantined("chained")  # the preset-on-preset rejected
             assert not mgr.is_registered("chained")
+
+    asyncio.run(run())
+
+
+def test_a_preset_over_a_server_that_was_down_at_startup_runs_once_the_server_is_reloaded(
+    versioning_pg: FakeVersioningPg, store_configured, monkeypatch: pytest.MonkeyPatch
+):
+    listed = mcp.types.Tool(name="ping", description="ping", inputSchema={"type": "object", "properties": {}})
+    entry = TaiMCPConfig(title="svc", include=[], config=MCPConfig(type="http", url="http://x/mcp"))
+
+    async def run():
+        await store_preset_body("late", normalized_name("svc", "ping"))
+        monkeypatch.setattr(app, "_probe_mcp", AsyncMock(side_effect=TimeoutError("down")))
+        async with app.app_context(Manifest.model_validate({**_MANIFEST, "mcp": [entry.model_dump()]})):
+            mgr = app.preset_manager
+            assert mgr.is_quarantined("late")
+
+            monkeypatch.setattr(app, "_probe_mcp", AsyncMock(return_value=[listed]))
+            await reload_gate.run(lambda: app.admin.reload_mcp("svc"), reimports=False)
+            assert mgr.is_registered("late")
+            assert not mgr.is_quarantined("late")
+            assert "late" in await app.tools.get_tools()
 
     asyncio.run(run())

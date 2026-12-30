@@ -10,15 +10,10 @@ class TestParseCrontabExpr:
             minute="*/5", hour="1", day_of_month="2", month_of_year="3", day_of_week="4"
         )
 
-    def test_six_field_drops_seconds(self):
-        out = parse_crontab_expr("30 0 12 1 2 3")
-        assert out.minute == "0"
-        assert out.hour == "12"
-        assert out.day_of_week == "3"
-
-    def test_wrong_field_count_raises(self):
+    @pytest.mark.parametrize("expression", ["1 2 3", "30 0 12 1 2 3"])
+    def test_wrong_field_count_raises(self, expression: str):
         with pytest.raises(ValueError, match="has 5 fields"):
-            parse_crontab_expr("1 2 3")
+            parse_crontab_expr(expression)
 
 
 class TestNormalizeSchedule:

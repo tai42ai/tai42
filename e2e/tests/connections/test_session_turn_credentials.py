@@ -10,6 +10,8 @@
   A shared connection in a refusing state where the owner holds none refuses the turn naming it, the
   fall-back setting not reached.
 
+A shared connection is a signed-in administrator's, who makes it, shares it with everyone and ends it.
+
 A kind's settings are read from the deployment's environment, so a case sets them by restarting the stack
 and unsets them after.
 """
@@ -21,8 +23,9 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.connections import connect_oauth, set_vendor_app, start_connect, vendor_app_path
+from tai42_e2e.connections import connect_oauth, connect_shared, set_vendor_app, start_connect, vendor_app_path
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.keys import signed_in_member
 from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.session_log import event, event_names
 from tai42_e2e.session_rows import state, turn_row_connections
@@ -46,18 +49,17 @@ pytestmark = pytest.mark.needs(
 )
 
 
+_FORM_FIELDS = {"token": "e2e-sign-in-token"}
+
+
 def _entries(*connection_ids: str) -> str:
     """The fake kind's connections setting's value listing ``connection_ids``."""
     return json.dumps([{"connection_id": connection_id} for connection_id in connection_ids])
 
 
-async def _connected(api: ApiClient, *, shared: bool = False) -> str:
-    """A ``form`` connection of the sign-in connector made by ``api``'s principal, shared with everyone where asked."""
-    record = await start_connect(api, SIGNIN_CONNECTOR, way="form", fields={"token": "e2e-sign-in-token"})
-    connection_id = str(record["connection_id"])
-    if shared:
-        await api.post(f"/api/connections/{connection_id}/share", json={"with": "*"})
-    return connection_id
+async def _connected(api: ApiClient) -> str:
+    """A ``form`` connection of the sign-in connector made by ``api``'s principal."""
+    return str((await start_connect(api, SIGNIN_CONNECTOR, way="form", fields=_FORM_FIELDS))["connection_id"])
 
 
 async def _refused(api: ApiClient, agent: str) -> tuple[str, str]:
@@ -75,11 +77,12 @@ async def _refused(api: ApiClient, agent: str) -> tuple[str, str]:
     return session_id, str(refusal["data"]["message"])
 
 
+@pytest.mark.needs("kind:accounts")
 async def test_a_listed_shared_connection_is_handed_under_its_id_and_named_on_the_turn_s_row(
     sessions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
-    root = sessions_stack.api()
-    shared = await _connected(root, shared=True)
+    _, sharer = await signed_in_member(sessions_stack, sessions_stack.api(), uniq, role="admin")
+    shared = await connect_shared(sharer, SIGNIN_CONNECTOR, "form", _FORM_FIELDS)
     api = person(sessions_stack, uniq)
     agent = await template(api, uniq, kind_settings=REPORT_CREDENTIALS)
     values = {FAKE_KIND_SETTING: "e2e-fake-kind-key", FAKE_KIND_CONNECTIONS_SETTING: _entries(shared)}
@@ -90,7 +93,7 @@ async def test_a_listed_shared_connection_is_handed_under_its_id_and_named_on_th
             assert await turn_row_connections(api, session_id) == [{"connection_id": shared, "shared": True}]
             await close(api, session_id)
     finally:
-        await root.delete(f"/api/connections/{shared}")
+        await sharer.delete(f"/api/connections/{shared}")
 
 
 async def test_a_listed_connection_that_is_not_shared_refuses_the_turn_with_the_resolver_s_text(
@@ -101,7 +104,7 @@ async def test_a_listed_connection_that_is_not_shared_refuses_the_turn_with_the_
     agent = await template(api, uniq, kind_settings=REPORT_CREDENTIALS)
     with deployment_settings(sessions_stack, {FAKE_KIND_CONNECTIONS_SETTING: _entries(private)}):
         session_id, refusal = await _refused(api, agent)
-        assert refusal == f"setting {FAKE_KIND_CONNECTIONS_SETTING} names connection {private}, which is not shared"
+        assert refusal == f"connection {private} is not shared"
         await close(api, session_id)
 
 
@@ -113,11 +116,11 @@ async def test_a_listed_id_naming_no_connection_refuses_the_turn_with_the_resolv
     absent = uniq("absent-connection")
     with deployment_settings(sessions_stack, {FAKE_KIND_CONNECTIONS_SETTING: _entries(absent)}):
         session_id, refusal = await _refused(api, agent)
-        owner = (await api.get(f"/api/sessions/{session_id}"))["owner"]
-        assert refusal == f"no connection for {absent}: {owner} has none and the deployment shares none"
+        assert refusal == f"connection {absent} does not exist (deleted)"
         await close(api, session_id)
 
 
+@pytest.mark.needs("kind:accounts")
 async def test_the_sign_in_credential_is_the_owner_s_connection_then_the_shared_one(
     sessions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
@@ -130,15 +133,15 @@ async def test_the_sign_in_credential_is_the_owner_s_connection_then_the_shared_
     await close(api, session_id)
 
     await api.delete(f"/api/connections/{own}")
-    root = sessions_stack.api()
-    shared = await _connected(root, shared=True)
+    _, sharer = await signed_in_member(sessions_stack, sessions_stack.api(), uniq, role="admin")
+    shared = await connect_shared(sharer, SIGNIN_CONNECTOR, "form", _FORM_FIELDS)
     try:
         session_id, handed = await credentials_handed(api, agent)
         assert handed == {SIGNIN_CONNECTOR: "form"}, handed
         assert await turn_row_connections(api, session_id) == [{"connection_id": shared, "shared": True}]
         await close(api, session_id)
     finally:
-        await root.delete(f"/api/connections/{shared}")
+        await sharer.delete(f"/api/connections/{shared}")
 
 
 async def test_the_sign_in_credential_falls_back_to_the_setting_else_refuses_the_turn(
@@ -155,24 +158,28 @@ async def test_the_sign_in_credential_falls_back_to_the_setting_else_refuses_the
         await close(api, session_id)
 
     session_id, refusal = await _refused(api, agent)
-    owner = (await api.get(f"/api/sessions/{session_id}"))["owner"]
-    assert refusal == f"no connection for {SIGNIN_CONNECTOR}: {owner} has none and the deployment shares none"
+    assert refusal == f"you have no connection for {SIGNIN_KIND}: connect it"
     await close(api, session_id)
 
 
 @pytest.mark.needs(
-    "kind:connectors", "helper:idp", "probe-tools", "setting:CONNECTORS_REDIRECT_URI_ALLOWLIST=stack-origins"
+    "kind:accounts",
+    "kind:connectors",
+    "helper:idp",
+    "probe-tools",
+    "setting:CONNECTORS_REDIRECT_URI_ALLOWLIST=stack-origins",
 )
 async def test_a_shared_sign_in_connection_in_a_refusing_state_refuses_the_turn_naming_it(
     sessions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     root = sessions_stack.api()
-    await set_vendor_app(root, SIGNIN_KIND, SIGNIN_CONNECTOR)
-    shared = await connect_oauth(root, root, SIGNIN_CONNECTOR, way="signin")
+    await set_vendor_app(root, SIGNIN_CONNECTOR)
+    _, sharer = await signed_in_member(sessions_stack, root, uniq, role="admin")
+    shared = await connect_oauth(sharer, sharer, SIGNIN_CONNECTOR, way="signin")
     try:
-        await root.post(f"/api/connections/{shared}/share", json={"with": "*"})
+        await sharer.post(f"/api/connections/{shared}/share", json={"with": "*"})
         # No vendor app is left to refresh the grant with: its next use writes the record ``error``.
-        await root.delete(vendor_app_path(SIGNIN_KIND, SIGNIN_CONNECTOR))
+        await root.delete(vendor_app_path(SIGNIN_CONNECTOR))
         async with sessions_stack.mcp(auth=sessions_stack.auth_token) as mcp:
             await mcp.call_tool("e2e_age_connection_token", {"connection_id": shared})
         api = person(sessions_stack, uniq)
@@ -181,9 +188,9 @@ async def test_a_shared_sign_in_connection_in_a_refusing_state_refuses_the_turn_
             sessions_stack, {SIGNIN_FALLBACK_SETTING: fallback_credential("form", {"token": "e2e-sign-in-fallback"})}
         ):
             session_id, refusal = await _refused(api, agent)
-            whose = f"the deployment's shared connection for {SIGNIN_CONNECTOR}"
-            assert refusal == f"{whose} is error: an administrator must reconnect it"
-            assert (await root.get(f"/api/connections/{shared}"))["state"] == "error"
+            view = await sharer.get(f"/api/connections/{shared}")
+            assert (view["state"], bool(view["state_text"])) == ("error", True), view
+            assert refusal == f"the shared connection for {SIGNIN_KIND}: {view['state_text']}"
             await close(api, session_id)
     finally:
-        await root.delete(f"/api/connections/{shared}")
+        await sharer.delete(f"/api/connections/{shared}")

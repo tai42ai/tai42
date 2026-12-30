@@ -25,6 +25,7 @@ from tai42_contract.interactions import (
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.media_claiming_kinds import register_platform_claiming_kinds
+from tai42_skeleton.channels import notify
 from tai42_skeleton.conversations.media_meta import InboundMediaMeta, InboundMediaMetaStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn.message_media import ROUTE_RECORD_MEDIA_KIND
@@ -191,11 +192,16 @@ def media_door(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     return SimpleNamespace(durable=True, media_meta=InboundMediaMetaStore(ConversationsSettings()))
 
 
+def configured_media_store(monkeypatch: pytest.MonkeyPatch, fake_client_ctx: Any) -> None:
+    """The interactions store configured, a send's media prepared and read on the fake connection."""
+    configure_interactions_store(monkeypatch)
+    for module in (served_media, parked_runs, notify):
+        monkeypatch.setattr(module, "client_ctx", fake_client_ctx)
+
+
 async def stored_ask_image(monkeypatch: pytest.MonkeyPatch, fake_redis: Any, fake_client_ctx: Any) -> str:
     """The id of the picture an ask attached by value, held by the interactions store on ``fake_redis``."""
-    configure_interactions_store(monkeypatch)
-    for module in (served_media, parked_runs):
-        monkeypatch.setattr(module, "client_ctx", fake_client_ctx)
+    configured_media_store(monkeypatch, fake_client_ctx)
     store = InteractionStore(interactions_settings().key_prefix)
     data_url = f"data:image/png;base64,{base64.b64encode(PICTURE).decode('ascii')}"
     return await store_data_image(store, fake_redis, data_url, ttl_seconds=120)
@@ -206,6 +212,7 @@ __all__ = [
     "PICTURE",
     "FetchingChannel",
     "Uploads",
+    "configured_media_store",
     "image",
     "media_door",
     "media_id",

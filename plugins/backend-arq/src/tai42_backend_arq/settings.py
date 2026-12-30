@@ -12,7 +12,8 @@ may carry values JSON cannot encode (above all the exception arq stores as a
 failed job's result), so the serializer describes such a value in place as a
 tagged mapping and the deserializer revives a failed result's tag into an
 exception (``asyncio.CancelledError`` for a stored abort, :class:`TaskFailedError`
-otherwise). Job payloads stay strict: an unserializable argument raises.
+otherwise). A result that is a park signal, which the platform tells by its type, is stored
+beside that type's name and revived as it. Job payloads stay strict: an unserializable argument raises.
 
 The key helpers cover only this backend's own Redis namespace (schedule hashes
 and locks); arq's own keys use its public constants and ``Job`` API.
@@ -23,13 +24,14 @@ from __future__ import annotations
 import asyncio
 import traceback
 from collections.abc import Callable
-from typing import Any
+from typing import Any, get_args
 
 import meteorjson
 from arq.constants import default_queue_name
-from pydantic import Field
+from pydantic import BaseModel, Field
 from pydantic_core import to_jsonable_python
 from pydantic_settings import SettingsConfigDict
+from tai42_contract.interactions import ParkSignal
 from tai42_contract.secrets import SecretValue
 from tai42_kit.backend import BackendDispatchSettings
 from tai42_kit.clients import RedisConnectionSettingsBase
@@ -45,6 +47,12 @@ _TAG_FIELDS = frozenset({"type", "repr", "cancelled", "traceback"})
 # The full key set of arq's ``serialize_result`` payload dict; a job payload
 # carries only a subset, so the full set identifies the result-store path.
 _RESULT_PAYLOAD_KEYS = frozenset({"t", "f", "a", "k", "et", "s", "r", "st", "ft", "q", "id"})
+
+# The key of a stored result payload naming the park signal its result is. It lies beside the result,
+# never in it, so no value a tool returns can pose as one.
+_PARK_SIGNAL_KEY = "park_signal"
+
+_PARK_SIGNALS: dict[str, type[BaseModel]] = {signal.__name__: signal for signal in get_args(ParkSignal)}
 
 
 class TaskFailedError(Exception):
@@ -109,10 +117,13 @@ def job_serializer(payload: Any) -> bytes:
     """Serialize a job payload to JSON bytes (pydantic-aware).
 
     In a result payload, a value JSON cannot encode serializes to its tagged
-    description instead of failing the whole payload. Job payloads stay strict:
-    an unserializable argument raises (arq's ``SerializationError`` at enqueue).
+    description instead of failing the whole payload, and a park signal is named
+    beside it. Job payloads stay strict: an unserializable argument raises (arq's
+    ``SerializationError`` at enqueue).
     """
     if _is_result_payload(payload):
+        if isinstance(payload["r"], ParkSignal):
+            payload = {**payload, _PARK_SIGNAL_KEY: type(payload["r"]).__name__}
         return stored_json(payload, fallback=_describe_unserializable)
     return stored_json(payload)
 
@@ -123,11 +134,16 @@ def job_deserializer(data: bytes) -> Any:
     A failed result whose stored result is a tagged description is revived into
     an exception (``asyncio.CancelledError`` for a stored abort,
     :class:`TaskFailedError` otherwise); a malformed tag raises. A tagged
-    description inside a successful result is left as the mapping itself.
+    description inside a successful result is left as the mapping itself. A result
+    stored as a park signal is revived as that signal.
     """
     payload = meteorjson.loads(data)
-    if _is_result_payload(payload) and not payload["s"] and _is_tagged(payload["r"]):
+    if not _is_result_payload(payload):
+        return payload
+    if not payload["s"] and _is_tagged(payload["r"]):
         payload["r"] = _revive_failure(payload["r"])
+    elif _PARK_SIGNAL_KEY in payload:
+        payload["r"] = _PARK_SIGNALS[payload[_PARK_SIGNAL_KEY]].model_validate(payload["r"])
     return payload
 
 

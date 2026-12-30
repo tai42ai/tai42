@@ -12,13 +12,15 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from tai42_contract.presets import PresetSpec
+from tai42_contract.presets import PresetBody, PresetSpec
 from tai42_contract.presets.errors import (
+    PresetActiveVersionMovedError,
     PresetExistsError,
     PresetNameConflictError,
     PresetNotFoundError,
     PresetVersionNotFoundError,
 )
+from tai42_contract.versioning import ActiveVersion
 
 from tai42_skeleton.presets.store import PresetStoreView, stored_preset_body
 
@@ -170,6 +172,19 @@ async def test_rename_name_conflict_raises_before_store_write(store):
     assert ("preset", "src") in store.docs
 
 
+async def _rename_before_a_failure(view, store):
+    async with store.transaction() as tx:
+        await view.rename_preset("old", "new", tx=tx)
+        raise RuntimeError("later write failed")
+
+
+async def test_rename_preset_rolls_back_with_the_caller_s_transaction(view, store):
+    await view.create_preset(_spec("old"), extensions=[], ownership=DEPLOYMENT_PRESET)
+    with pytest.raises(RuntimeError, match="later write failed"):
+        await _rename_before_a_failure(view, store)
+    assert [record.name for record in await view.list_presets()] == ["old"]
+
+
 # -- extensions --------------------------------------------------------------
 
 
@@ -243,6 +258,80 @@ async def test_save_version_empty_dict_clears_fixed_kwargs(view):
     body = await view.get_active_body("p")
     assert body.fixed_kwargs == {}  # explicit empty dict is a value, not "not provided"
     assert body.description == "orig"  # never dropped
+
+
+# -- a save held to the version it was filled from ---------------------------
+
+
+async def _checked(view: PresetStoreView, name: str) -> ActiveVersion[PresetBody]:
+    record = await view.get_preset(name)
+    return ActiveVersion(record_id=record.id, version=record.active_version, body=await view.get_active_body(name))
+
+
+async def test_save_version_fills_the_left_out_fields_from_the_checked_version(view):
+    await _seed(view)
+    checked = await _checked(view, "p")
+    await view.save_version("p", description="new", checked=checked)
+    body = await view.get_active_body("p")
+    assert (body.description, body.fixed_kwargs, body.extensions) == ("new", {"a": 1}, [["chain"]])
+
+
+async def test_save_version_is_refused_once_another_save_replaced_the_checked_version(view):
+    await _seed(view)
+    checked = await _checked(view, "p")
+    await view.save_version("p", fixed_kwargs={"b": 2})
+    with pytest.raises(PresetActiveVersionMovedError) as exc:
+        await view.save_version("p", description="new", checked=checked)
+    assert (exc.value.name, exc.value.version) == ("p", 1)
+    body = await view.get_active_body("p")
+    assert (body.description, body.fixed_kwargs) == ("orig", {"b": 2})
+    assert [version.version for version in await view.list_versions("p")] == [1, 2]
+
+
+async def test_rollback_is_refused_once_another_save_replaced_the_checked_version(view):
+    await _seed(view)
+    checked = await _checked(view, "p")
+    await view.save_version("p", fixed_kwargs={"b": 2})
+    with pytest.raises(PresetActiveVersionMovedError) as exc:
+        await view.rollback("p", 1, checked=checked)
+    assert (exc.value.name, exc.value.version) == ("p", 1)
+    assert (await view.get_preset("p")).active_version == 2
+
+
+async def test_rename_is_refused_once_another_save_replaced_the_checked_version(view):
+    await _seed(view)
+    checked = await _checked(view, "p")
+    await view.save_version("p", fixed_kwargs={"b": 2})
+    with pytest.raises(PresetActiveVersionMovedError) as exc:
+        await view.rename_preset("p", "q", checked=checked)
+    assert (exc.value.name, exc.value.version) == ("p", 1)
+    assert (await view.get_preset("p")).active_version == 2
+    with pytest.raises(PresetNotFoundError):
+        await view.get_preset("q")
+
+
+async def test_a_save_landing_between_the_fill_and_the_write_is_never_undone(view, store, monkeypatch):
+    await _seed(view)
+    write = store.save_version
+
+    async def write_after_another_save(*args, **kwargs):
+        monkeypatch.setattr(store, "save_version", write)
+        await view.save_version("p", fixed_kwargs={"b": 2})
+        return await write(*args, **kwargs)
+
+    monkeypatch.setattr(store, "save_version", write_after_another_save)
+    with pytest.raises(PresetActiveVersionMovedError):
+        await view.save_version("p", description="new")
+    body = await view.get_active_body("p")
+    assert (body.description, body.fixed_kwargs) == ("orig", {"b": 2})
+
+
+async def test_save_version_of_a_preset_deleted_since_the_check_is_not_found(view):
+    await _seed(view)
+    checked = await _checked(view, "p")
+    await view.soft_delete("p")
+    with pytest.raises(PresetNotFoundError):
+        await view.save_version("p", description="new", checked=checked)
 
 
 # -- description carry-forward + non-empty validation ------------------------

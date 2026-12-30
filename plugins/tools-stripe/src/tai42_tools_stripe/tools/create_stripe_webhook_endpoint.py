@@ -25,12 +25,19 @@ async def create_stripe_webhook_endpoint(url: str, enabled_events: list[str]) ->
     """Create a Stripe webhook endpoint and return its id and one-time signing secret.
 
     Security:
-        The signing ``secret`` is revealed by Stripe ONLY on this create call and never again. This
-        tool RETURNS it wrapped in a :class:`SecretValue` envelope -- repr-safe and not
-        JSON-serializable, so it cannot leak through a log line, a recorder, or an LLM turn -- and
-        writes it nowhere (no config, no env, no file). Reveal it with ``.reveal()`` to persist it
-        through the platform's config API; a lost secret cannot be re-fetched and forces a
-        create-new / delete-old rotation.
+        The signing ``secret`` is revealed by Stripe ONLY on this create call and never again. A model
+        the platform runs never sees it: the model, like every log line and recorder, is handed
+        ``[secret]``. A caller over MCP, a model calling over MCP included, receives it in plain text,
+        once, in the result; so does the caller of a direct run-tool request.
+
+        Only a call answered while the caller waits hands the secret over: a background run creates
+        the endpoint, but its result is kept with every secret masked, so that endpoint's secret can
+        never be had.
+
+        This tool writes the secret nowhere (no config, no env, no file). In process it is returned
+        wrapped in a :class:`SecretValue` envelope; reveal it with ``.reveal()`` to persist it through
+        the platform's config API. A lost secret cannot be re-fetched and forces a create-new /
+        delete-old rotation.
 
     Stripe has no rotate-secret endpoint: rotation is create a new endpoint, swap the stored secret
     to the new one, then delete the old endpoint -- the three webhook tools together enable it.

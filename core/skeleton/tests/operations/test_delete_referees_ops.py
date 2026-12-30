@@ -5,8 +5,9 @@ with a 409 that NAMES the holder (nothing is torn down, no cascade runs); an emp
 the delete proceed; a referee that RAISES fails the delete loudly and the preset survives. A
 delete removes the preset and every extension branch tool bound off it, so every veto, every
 cascade and the overlay cleanup cover each of those names. The platform's own holders — a
-hook, a schedule, a parked interaction, state records, a tool-extensions entry, a conversation
-route, a setting, another stored preset composing a removed name — refuse the delete and show in
+hook, a schedule, the arguments either calls its tool with, an agent, a sub-MCP app, a conversation
+route, a conversation config, a parked interaction, state records, a deferred call, a
+tool-extensions entry, a setting, another stored preset composing a removed name — refuse the delete and show in
 its preview. Generic fixtures only (echo).
 """
 
@@ -28,6 +29,7 @@ from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.conversations as conversations_pkg
 from tai42_skeleton.app import instance
+from tai42_skeleton.conversations import cache as conversations_cache
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations import presets as preset_ops
@@ -108,6 +110,9 @@ class _Route:
 
 
 class _RoutesManager:
+    durable = False
+    target_configs: Any = None
+
     def __init__(self, *routes: _Route) -> None:
         self._routes = {route.route_name: route for route in routes}
 
@@ -435,18 +440,34 @@ def test_a_delete_of_a_record_whose_name_a_live_tool_holds_removes_nothing(versi
 # -- the platform's own holders of a deleted name -------------------------------------------
 
 
-def _hook_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
+_NAMES_P = {"plan": {"steps": [{"id": "s1", "tool": "p"}]}}
+
+
+def _serve_hook(monkeypatch: pytest.MonkeyPatch, target: str, tool_kwargs: dict[str, Any]) -> None:
     import tai42_skeleton.hooks.cache as hooks_cache
 
     async def list_hooks() -> dict[str, Any]:
-        return {"relay-hook": SimpleNamespace(name="relay-hook", target_kind="tool", target_name="p")}
+        return {
+            "relay-hook": SimpleNamespace(
+                name="relay-hook", target_kind="tool", target_name=target, tool_kwargs=tool_kwargs
+            )
+        }
 
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: SimpleNamespace(list_hooks=list_hooks))
     registered_records(monkeypatch, {"hooks": {"relay-hook": FixtureRecord(owner="deployment")}})
+
+
+def _hook_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
+    _serve_hook(monkeypatch, "p", {})
     return "hook 'relay-hook' targets 'p'"
 
 
-def _schedule_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
+def _hook_arguments_hold_p(monkeypatch: pytest.MonkeyPatch) -> str:
+    _serve_hook(monkeypatch, "plan_tool", _NAMES_P)
+    return "hook 'relay-hook' names 'p' at tool_kwargs > step 's1'"
+
+
+def _serve_schedule(monkeypatch: pytest.MonkeyPatch, target: str, kwargs: dict[str, Any]) -> None:
     import tai42_skeleton.operations.schedules as schedules_mod
 
     async def export() -> list[ScheduleRecord]:
@@ -454,8 +475,8 @@ def _schedule_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
             ScheduleRecord(
                 name="nightly",
                 target_kind="tool",
-                target_name="p",
-                kwargs={},
+                target_name=target,
+                kwargs=kwargs,
                 cadence=IntervalCadence(every=30.0),
                 paused=False,
                 ownership=ScheduleOwnership(owner="deployment", visibility="private", enabled=True, shared_with=None),
@@ -464,7 +485,51 @@ def _schedule_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
 
     monkeypatch.setattr(schedules_mod, "export_schedules_raw", export)
     registered_records(monkeypatch, {"schedules": {"nightly": FixtureRecord(owner="deployment")}})
+
+
+def _schedule_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
+    _serve_schedule(monkeypatch, "p", {})
     return "schedule 'nightly' fires 'p'"
+
+
+def _schedule_arguments_hold_p(monkeypatch: pytest.MonkeyPatch) -> str:
+    _serve_schedule(monkeypatch, "plan_tool", _NAMES_P)
+    return "schedule 'nightly' names 'p' at tool_kwargs > step 's1'"
+
+
+def _agent_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
+    from tai42_contract.sessions import AgentTemplateBody
+
+    from tai42_skeleton.sessions.template_store import AgentTemplateStore
+
+    async def list_active(_self: Any) -> dict[str, tuple[int, AgentTemplateBody]]:
+        return {"assistant": (1, AgentTemplateBody(kind="probe", instructions="i", tools=["p"]))}
+
+    monkeypatch.setattr(AgentTemplateStore, "list_active", list_active)
+    registered_records(monkeypatch, {"agents": {"assistant": FixtureRecord(owner="deployment")}})
+    return "agent 'assistant' lists 'p' among its tools"
+
+
+def _sub_mcp_app_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
+    from tai42_contract.sub_mcp import RouteConfig
+
+    import tai42_skeleton.sub_mcp.store as sub_mcp_store
+
+    store = sub_mcp_store.InMemorySubMcpStore()
+    store._routes["utilities"] = RouteConfig(tools=["echo", "p"], transport="http")
+    monkeypatch.setattr(sub_mcp_store, "get_sub_mcp_store", lambda: store)
+    return "sub-MCP app 'utilities' serves 'p'"
+
+
+def _conversation_config_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
+    async def configs() -> tuple[dict[tuple[str, str], Any], int]:
+        return {("tool", "p"): object()}, 0
+
+    manager = _RoutesManager()
+    manager.durable = True
+    manager.target_configs = SimpleNamespace(list=configs)
+    monkeypatch.setattr(conversations_cache, "get_conversations_manager", lambda: manager)
+    return "conversation config of tool 'p'"
 
 
 def _park_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
@@ -486,7 +551,7 @@ def _park_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
     return "1 parked interaction park resuming into 'p'"
 
 
-def _state_records_hold_p(monkeypatch: pytest.MonkeyPatch) -> str:
+def _serve_states(monkeypatch: pytest.MonkeyPatch, *, records: int, waiting: list[tuple[int, str, str]]) -> None:
     import tai42_skeleton.states.db as states_db
     import tai42_skeleton.states.store as states_store
 
@@ -494,12 +559,25 @@ def _state_records_hold_p(monkeypatch: pytest.MonkeyPatch) -> str:
         return []
 
     async def counts(_self: Any, _kind: str, names: list[str]) -> dict[str, int]:
-        return {name: 2 for name in names if name == "p"}
+        return {name: records for name in names if name == "p" and records}
+
+    async def calls(_self: Any, _tools: list[str]) -> list[tuple[int, str, str]]:
+        return waiting
 
     monkeypatch.setattr(states_db, "states_store_configured", lambda: True)
     monkeypatch.setattr(states_store.PostgresStatesStore, "outbox_outstanding_on_targets", outstanding)
     monkeypatch.setattr(states_store.PostgresStatesStore, "count_records_for_targets", counts)
+    monkeypatch.setattr(states_store.PostgresStatesStore, "outbox_calls_waiting_on", calls)
+
+
+def _state_records_hold_p(monkeypatch: pytest.MonkeyPatch) -> str:
+    _serve_states(monkeypatch, records=2, waiting=[])
     return "2 state records under target tool/p"
+
+
+def _deferred_call_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
+    _serve_states(monkeypatch, records=0, waiting=[(7, "calls", "p")])
+    return "pending state save 7 (calls) has yet to run its deferred call of 'p'"
 
 
 def _tool_extensions_entry_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
@@ -517,14 +595,19 @@ def _route_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
 @pytest.mark.parametrize(
     "hold",
     [
-        _hook_holds_p,
-        _schedule_holds_p,
-        _park_holds_p,
-        _state_records_hold_p,
-        _tool_extensions_entry_holds_p,
-        _route_holds_p,
+        pytest.param(_hook_holds_p, id="hook"),
+        pytest.param(_hook_arguments_hold_p, id="hook-arguments"),
+        pytest.param(_schedule_holds_p, id="schedule"),
+        pytest.param(_schedule_arguments_hold_p, id="schedule-arguments"),
+        pytest.param(_agent_holds_p, id="agent"),
+        pytest.param(_sub_mcp_app_holds_p, id="sub-mcp-app"),
+        pytest.param(_conversation_config_holds_p, id="conversation-config"),
+        pytest.param(_park_holds_p, id="parked-interaction"),
+        pytest.param(_state_records_hold_p, id="state-records"),
+        pytest.param(_deferred_call_holds_p, id="deferred-call"),
+        pytest.param(_tool_extensions_entry_holds_p, id="tool-extensions"),
+        pytest.param(_route_holds_p, id="conversation-route"),
     ],
-    ids=["hook", "schedule", "parked-interaction", "state-records", "tool-extensions", "conversation-route"],
 )
 def test_a_platform_holder_of_the_preset_refuses_the_delete_and_the_preview_lists_it(
     versioning_pg, monkeypatch: pytest.MonkeyPatch, hold: Callable[[pytest.MonkeyPatch], str]
@@ -598,7 +681,9 @@ def test_a_quarantined_delete_takes_no_holder_of_the_live_tool_of_its_name(
     import tai42_skeleton.hooks.cache as hooks_cache
 
     async def list_hooks() -> dict[str, Any]:
-        return {"relay-hook": SimpleNamespace(name="relay-hook", target_kind="tool", target_name="weather")}
+        return {
+            "relay-hook": SimpleNamespace(name="relay-hook", target_kind="tool", target_name="weather", tool_kwargs={})
+        }
 
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
@@ -664,7 +749,9 @@ def test_a_base_missing_record_named_by_a_hook_is_refused(versioning_pg, monkeyp
     import tai42_skeleton.hooks.cache as hooks_cache
 
     async def list_hooks() -> dict[str, Any]:
-        return {"relay-hook": SimpleNamespace(name="relay-hook", target_kind="tool", target_name="relay")}
+        return {
+            "relay-hook": SimpleNamespace(name="relay-hook", target_kind="tool", target_name="relay", tool_kwargs={})
+        }
 
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
@@ -725,19 +812,12 @@ def test_the_delete_preview_of_a_conflicted_record_reads_the_names_its_delete_re
 
 
 @pytest.mark.usefixtures("admin_caller")
-@pytest.mark.parametrize(
-    ("name", "base_tool"),
-    [("weather", "echo"), ("relay", "absent_base")],
-    ids=["live-tool-holds-the-name", "base-missing"],
-)
-def test_the_rename_preview_of_a_conflicted_record_is_refused_as_its_rename_is(
-    versioning_pg, name: str, base_tool: str
-) -> None:
+def test_the_rename_preview_of_a_conflicted_record_is_refused_as_its_rename_is(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            await _store_and_rehydrate(name, base_tool)
+            await _store_and_rehydrate("relay", "absent_base")
             with pytest.raises(ConflictError) as caught:
-                await preset_ops.preset_referees(name=name, action="rename")
-            assert caught.value.message == f"preset {name!r} is conflicted and is delete-only"
+                await preset_ops.preset_referees(name="relay", action="rename")
+            assert caught.value.message == ("preset 'relay' is conflicted: tool absent_base does not exist (deleted)")
 
     asyncio.run(run())

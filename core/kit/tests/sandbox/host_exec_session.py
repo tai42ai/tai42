@@ -44,6 +44,6 @@ class HostExecSession(FakeSandboxSession):
             process, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=max_output_bytes
         )
 
-    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float) -> SandboxExecHandle:
-        deadline = ExecDeadline.from_now(timeout_seconds)
+    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float | None) -> SandboxExecHandle:
+        deadline = None if timeout_seconds is None else ExecDeadline.from_now(timeout_seconds)
         return HostExecHandle(await self._spawn(argv, stdin=True), deadline=deadline)

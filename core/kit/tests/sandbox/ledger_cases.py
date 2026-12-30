@@ -452,6 +452,21 @@ async def a_touch_writes_the_expiry_alone(store: LedgerStore) -> None:
     assert await _read(ledger, running.id) == replace(running, expires_at="2030-01-01T00:00:00+00:00")
 
 
+async def a_touch_moves_the_expiry_later_alone(store: LedgerStore) -> None:
+    ledger = _ledger(store)
+    running = await _running(ledger, "later")
+    for asked, stands in (
+        ("2030-01-01T00:00:01+00:00", "2030-01-01T00:00:01+00:00"),
+        ("2030-01-01T00:00:00.999999+00:00", "2030-01-01T00:00:01+00:00"),
+        ("2030-01-01T00:00:01.000001+00:00", "2030-01-01T00:00:01.000001+00:00"),
+        ("2030-01-01T00:00:01+00:00", "2030-01-01T00:00:01.000001+00:00"),
+        ("2029-12-31T23:59:59+00:00", "2030-01-01T00:00:01.000001+00:00"),
+        ("2030-01-01T00:00:02+00:00", "2030-01-01T00:00:02+00:00"),
+    ):
+        assert await ledger.touch(running, expires_at=asked) is ActOutcome.WRITTEN
+        assert await _read(ledger, running.id) == replace(running, expires_at=stands)
+
+
 async def a_touch_of_a_gone_row_writes_no_row_back(store: LedgerStore) -> None:
     ledger = _ledger(store)
     gone = a_creating_row("gone")
@@ -676,6 +691,18 @@ async def an_end_of_a_row_that_is_not_running_is_not_begun_and_names_what_it_fou
     assert await ledger.read_row(gone.id) is None
 
 
+async def an_end_that_goes_by_the_expiry_is_not_begun_once_it_moved(store: LedgerStore) -> None:
+    ledger = _ledger(store)
+    read = await _running(ledger, "moved")
+    assert await ledger.touch(read, expires_at="2030-01-01T00:00:00+00:00") is ActOutcome.WRITTEN
+    begun = await ledger.begin_end(read, token=_token(), timeout_seconds=60, unless_moved=True)
+    assert begun is ActOutcome.CHANGED
+    assert await stored_entries(store, read.id) == {}
+    assert await ledger.begin_end(read, token=_token(), timeout_seconds=60) is ActOutcome.WRITTEN
+    again = await _read(ledger, read.id)
+    assert await ledger.begin_end(again, token=_token(), timeout_seconds=60, unless_moved=True) is ActOutcome.WRITTEN
+
+
 async def the_end_of_an_entry_on_a_gone_row_writes_nothing(store: LedgerStore) -> None:
     ledger = _ledger(store)
     row = await _running(ledger, "gone-entry")
@@ -734,6 +761,7 @@ LEDGER_CASES: tuple[Callable[[LedgerStore], Awaitable[None]], ...] = (
     a_claim_its_holder_lapses_is_taken_at_once_and_a_stranger_s_lapse_changes_nothing,
     a_row_that_is_gone_or_no_longer_creating_has_no_claim_to_take,
     a_touch_writes_the_expiry_alone,
+    a_touch_moves_the_expiry_later_alone,
     a_touch_of_a_gone_row_writes_no_row_back,
     a_touch_by_a_ttl_the_row_no_longer_has_writes_nothing,
     a_sleep_of_a_running_row_writes_its_cause_and_leaves_its_provider_ref,
@@ -749,6 +777,7 @@ LEDGER_CASES: tuple[Callable[[LedgerStore], Awaitable[None]], ...] = (
     a_write_that_takes_the_row_out_of_running_drops_every_entry,
     a_session_brought_up_again_carries_no_entry_of_its_last_end,
     an_end_of_a_row_that_is_not_running_is_not_begun_and_names_what_it_found,
+    an_end_that_goes_by_the_expiry_is_not_begun_once_it_moved,
     the_end_of_an_entry_on_a_gone_row_writes_nothing,
     the_kept_entry_is_cleared_where_no_row_holds_the_key,
     the_kept_entry_stays_where_a_row_holds_the_key_and_the_holder_is_named,

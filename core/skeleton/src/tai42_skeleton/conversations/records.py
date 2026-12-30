@@ -12,10 +12,11 @@ All transient runtime state (NOT a backup section) and all Redis-backed:
    is taken only once a durable record already stands behind it.
 2. Answer record: ``conversations:record:{message_id}`` — intake, produced answer and
    delivery state, split into a content blob plus the delivery-control fields the atomic
-   transitions mutate. The retention TTL is applied ONLY on reaching a terminal state. A
-   send record (``origin`` ``"send"``) is a record of the same keyspace: one message the
-   deployment sent outside a reply. The row names every key outside it that names the
-   record (``owned_keys``), so the one delete script removes them with the row.
+   transitions mutate. The retention TTL, its route's own where the route sets one, is
+   applied ONLY on reaching a terminal state. A send record (``origin`` ``"send"``) is a
+   record of the same keyspace: one message the deployment sent outside a reply. The row
+   names every key outside it that names the record (``owned_keys``), so the one delete
+   script removes them with the row.
 3. Outbound-id reverse index: ``conversations:outbound:{channel}:{outbound_id}`` →
    ``message_id``, so an out-of-band receipt resolves back to its record (a reply's or a
    send's).

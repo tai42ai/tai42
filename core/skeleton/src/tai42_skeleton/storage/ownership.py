@@ -41,7 +41,7 @@ from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
 from tai42_skeleton.db.dedicated_pools import dedicated_pool
 from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.operations.storage_provider import require_storage_provider, storage_provider
-from tai42_skeleton.ownership import check_act, check_acts
+from tai42_skeleton.ownership import check_act, check_principal_acts
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +104,13 @@ class StoredFileOwnershipStore(Protocol):
 
         ``prefix`` is ``""`` or :func:`tai42_contract.storage.directory_prefix` of a directory of
         store keys. A record under another key is never read.
+        """
+        ...
+
+    async def ids_starting_with(self, prefixes: Collection[str]) -> list[str]:
+        """The ``resource_id`` of every stored file whose key starts with one of ``prefixes``, in order, in one read.
+
+        ``prefixes`` holds at least one text, each any text.
         """
         ...
 
@@ -213,17 +220,34 @@ class PostgresStoredFileOwnership:
             (_like_prefix(prefix),),
         )
 
+    async def ids_starting_with(self, prefixes: Collection[str]) -> list[str]:
+        """The ``resource_id`` of every stored file whose key starts with one of ``prefixes``, in order, in one query.
+
+        One ``LIKE`` per prefix, so the primary key's index serves each as it serves :meth:`read_under`.
+        """
+        starts_with: LiteralString = "resource_id LIKE %s ESCAPE '\\'"
+        starts_with_one: LiteralString = " OR ".join(starts_with for _ in prefixes)
+        rows = await self._rows(
+            f"SELECT resource_id FROM stored_file_ownership WHERE {starts_with_one} "  # noqa: S608 -- constant fragment
+            "ORDER BY resource_id",
+            tuple(_like_prefix(prefix) for prefix in prefixes),
+        )
+        return [resource_id for (resource_id,) in rows]
+
     async def _listed(
         self, query: LiteralString, params: tuple[str, ...] = ()
     ) -> list[tuple[str, StoredFileOwnership]]:
+        rows = await self._rows(query, params)
+        return [(resource_id, StoredFileOwnership.model_validate(raw)) for resource_id, raw in rows]
+
+    async def _rows(self, query: LiteralString, params: tuple[str, ...]) -> list[TupleRow]:
         async with (
             client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
             read_connection(pool) as conn,
             conn.cursor() as cur,
         ):
             await cur.execute(query, params)
-            rows = await cur.fetchall()
-        return [(resource_id, StoredFileOwnership.model_validate(raw)) for resource_id, raw in rows]
+            return await cur.fetchall()
 
     @asynccontextmanager
     async def held(self, resource_ids: Collection[str]) -> AsyncIterator[HeldStoredFileRecords]:
@@ -295,6 +319,9 @@ class _RecordedLockWaits:
 
     async def read_under(self, prefix: str) -> list[tuple[str, StoredFileOwnership]]:
         return await self._store.read_under(prefix)
+
+    async def ids_starting_with(self, prefixes: Collection[str]) -> list[str]:
+        return await self._store.ids_starting_with(prefixes)
 
     @asynccontextmanager
     async def held(self, resource_ids: Collection[str]) -> AsyncIterator[HeldStoredFileRecords]:
@@ -377,6 +404,16 @@ def stored_file_ownership() -> StoredFileOwnershipStore:
     return _RecordedLockWaits(store)
 
 
+async def stored_ids_starting_with(prefixes: Collection[str]) -> list[str]:
+    """The ``resource_id`` of every stored file whose key starts with one of ``prefixes``, at least one, in order.
+
+    None where the process chose no store: it holds no stored file.
+    """
+    if _chosen().store is None:
+        return []
+    return await stored_file_ownership().ids_starting_with(prefixes)
+
+
 async def prove_stored_file_records_home() -> None:
     """Prove, as the process starts, that the chosen store's home holds a record at its root; raise where not.
 
@@ -402,8 +439,8 @@ async def reached_file(resource_id: str, act: OwnershipAct) -> StoredFileOwnersh
     return await file_in_reach(resource_id, await stored_file_ownership().get(resource_id), act)
 
 
-async def reached_files(resource_ids: Sequence[str], act: OwnershipAct) -> None:
-    """Assert the one check lets the acting principal do ``act`` on each of ``resource_ids``, read in one store read.
+async def reached_files_of(principal: str, resource_ids: Sequence[str], act: OwnershipAct) -> None:
+    """Assert the one check lets ``principal`` do ``act`` on each of ``resource_ids``, read in one store read.
 
     An id that is no stored file is out of reach; an empty ``resource_ids`` reads no record.
     """
@@ -411,7 +448,7 @@ async def reached_files(resource_ids: Sequence[str], act: OwnershipAct) -> None:
         return
     records = await stored_file_ownership().get_many(resource_ids)
     keyed = [(resource_id, _recorded(resource_id, records.get(resource_id))) for resource_id in resource_ids]
-    await check_acts(keyed, act)
+    await check_principal_acts(principal, keyed, act)
 
 
 async def file_in_reach(
@@ -433,10 +470,16 @@ def _recorded(resource_id: str, ownership: StoredFileOwnership | None) -> Stored
 
 
 async def _rewrite(resource_id: str, as_read: StoredFileOwnership, ownership: StoredFileOwnership) -> None:
-    async with stored_file_ownership().held([resource_id]) as held:
-        if held.records.get(resource_id) != as_read:
-            raise RecordOutOfReachError(FILE_KIND, resource_id)
-        await held.put(resource_id, ownership)
+    # The app that module reads imports this module.
+    from tai42_skeleton.storage.file_renders import write_file_readers
+
+    async def write() -> None:
+        async with stored_file_ownership().held([resource_id]) as held:
+            if held.records.get(resource_id) != as_read:
+                raise RecordOutOfReachError(FILE_KIND, resource_id)
+            await held.put(resource_id, ownership)
+
+    await write_file_readers(resource_id, write)
 
 
 async def _read_all() -> list[tuple[str, StoredFileOwnership]]:
@@ -445,13 +488,28 @@ async def _read_all() -> list[tuple[str, StoredFileOwnership]]:
     return await stored_file_ownership().read_all()
 
 
+async def _remove_with_owner(owner: str, names: Sequence[str]) -> list[str]:
+    if storage_provider() is None:
+        return list(names)
+    # The door's module reads this module's record types.
+    from tai42_skeleton.operations.storage import remove_files_with_owner
+
+    return await remove_files_with_owner(owner, names)
+
+
 def stored_file_registration() -> OwnedKindRegistration:
     """The stored file kind's ownership registration, over the ownership store.
 
     With no storage provider registered the kind holds no stored file: it lists none, and an act
     naming one finds it out of reach.
     """
-    return whole_store_registration(FILE_KIND, read_all=_read_all, rewrite=_rewrite)
+    return whole_store_registration(
+        FILE_KIND,
+        read_all=_read_all,
+        rewrite=_rewrite,
+        remove_with_owner=_remove_with_owner,
+        share_route="/api/storage/resources/{resource_id:path}/share",
+    )
 
 
 __all__ = [
@@ -466,7 +524,8 @@ __all__ = [
     "file_in_reach",
     "prove_stored_file_records_home",
     "reached_file",
-    "reached_files",
+    "reached_files_of",
     "stored_file_ownership",
     "stored_file_registration",
+    "stored_ids_starting_with",
 ]

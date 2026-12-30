@@ -11,10 +11,11 @@ through that resolver, not declared on this config.
 Budgets resolve field by field, most specific first: a ``families`` override for the
 door family, else the budget the family's routes declare
 (``DeclaredRouteMetadata.rate_limit_budget``), else the ``default_*`` budget. A
-family is the door's own path stem (``trigger``, ``universal_webhook``,
-``interactions_callback``, ``channels_web``, …) as
-:func:`tai42_skeleton.middleware.rate_limit.family_of` derives it, so families keep
-disjoint counters and a flood on one public route cannot exhaust another's budget.
+family is the leading fixed segments (up to two) of a route's path after /api, joined
+by an underscore (``trigger``, ``universal_webhook``, ``interactions_callback``, …) —
+unless the route declares its own family, which is then the name to use, named in the
+docs of the plugin whose door it is. Families keep disjoint counters, so a flood on one
+public route cannot exhaust another's budget.
 
 Settings are read at call time.
 """
@@ -143,8 +144,9 @@ class RateLimitSettings(TaiBaseSettings):
         description=(
             'Per route family overrides as JSON, for example {"trigger": {"limit": 10}}, or one field at a time as '
             "TAI_RATE_LIMIT_FAMILIES__TRIGGER__LIMIT=10; an unset field keeps the family's budget. A family is "
-            "the leading fixed segments (up to two) of a route's path after /api, joined by an underscore, such as "
-            "channels_web."
+            "the leading fixed segments (up to two) of a route's path after /api, joined by an underscore — unless the "
+            "route declares its own family, which is then the name to use, named in the docs of the plugin whose door "
+            "it is."
         ),
     )
 

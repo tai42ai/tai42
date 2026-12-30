@@ -46,6 +46,11 @@ def _by_id_template(name: str, text_id: str) -> dict[str, Any]:
     return {"name": name, "schema": _SCHEMA, "template_jq": {"uses": {"purpose": "input", "jq": {"id": text_id}}}}
 
 
+@pytest.fixture(autouse=True)
+def _one_principal_and_no_library(ownership_gate_off: None) -> None:
+    """The deployment's own principal owns every record; the library is the stored files'."""
+
+
 @pytest.fixture
 async def installed(monkeypatch: pytest.MonkeyPatch) -> InstalledPrograms:
     """``r`` (sibling ``pending``, its ``report`` text calls ``tjq_pending``); ``t``'s file.

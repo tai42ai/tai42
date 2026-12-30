@@ -10,25 +10,25 @@ from jsonschema import ValidationError
 from jsonschema.protocols import Validator
 from jsonschema.validators import extend
 
-from tai42_kit.interactions.form_fields import FormShapes, Shape, fields_of, holds
-from tai42_kit.interactions.form_vocabulary import hidden_fields
+from tai42_kit.interactions.form_fields import FormShapes, Shape, holds
+from tai42_kit.interactions.form_vocabulary import hidden_in_group, is_conditional
 from tai42_kit.utils.data.json_schema_util import schema_validator
 
 
 class _Group(dict[str, Any]):
-    # A group's values, those that ``came`` for it, and the fields that what surely describes it hides.
-    def __init__(self, values: Mapping[str, Any], came: Mapping[str, Any], hidden: set[str]) -> None:
+    # A group's values, those that ``came`` for it, and the ``nodes`` that surely describe it.
+    def __init__(self, values: Mapping[str, Any], came: Mapping[str, Any], nodes: list[dict[str, Any]]) -> None:
         super().__init__(values)
         self.came = came
-        self.hidden = hidden
+        self.nodes = nodes
 
 
-def _shown_only(dialect: type[Validator]) -> type[Validator]:
-    # The ``dialect`` asking nothing of the fields a group's own conditions hide.
+def _shown_only(dialect: type[Validator], joined: Callable[[Any], list[dict[str, Any]]]) -> type[Validator]:
+    # The ``dialect`` asking nothing of the fields a group hides; ``joined`` gives the nodes a schema joins.
     def hidden(schema: Any, instance: Any) -> set[str]:
-        if isinstance(instance, _Group):
-            return instance.hidden | hidden_fields(fields_of(schema), instance.came)
-        return hidden_fields(fields_of(schema), instance) if isinstance(instance, Mapping) else set()
+        if not isinstance(instance, _Group):
+            return set()
+        return hidden_in_group([*instance.nodes, *joined(schema)], instance.came)
 
     def properties(validator: Validator, declared: Any, instance: Any, schema: Any) -> Iterator[ValidationError]:
         left_out = hidden(schema, instance)
@@ -40,7 +40,13 @@ def _shown_only(dialect: type[Validator]) -> type[Validator]:
         shown = [name for name in names if name not in left_out]
         yield from dialect.VALIDATORS["required"](validator, shown, instance, schema)
 
-    read = {"properties": properties, "required": required}
+    def all_of(validator: Validator, members: Any, instance: Any, schema: Any) -> Iterator[ValidationError]:
+        # Each member is judged in the group they join.
+        if isinstance(instance, _Group):
+            instance = _Group(instance, instance.came, [*instance.nodes, *joined(schema)])
+        yield from dialect.VALIDATORS["allOf"](validator, members, instance, schema)
+
+    read = {"properties": properties, "required": required, "allOf": all_of}
     return extend(dialect, {keyword: read[keyword] for keyword in read if keyword in dialect.VALIDATORS})
 
 
@@ -63,11 +69,10 @@ class Reading(NamedTuple):
     shape: Shape
     choices: list[list[Reading]]
 
-
-def _shapes_of(reading: Reading) -> list[Shape]:
-    # Every shape a value may have by its ``reading``.
-    shapes = [shape for choice in reading.choices for inner in choice for shape in _shapes_of(inner)]
-    return shapes or [reading.shape]
+    @property
+    def shapes(self) -> list[Shape]:
+        """Every shape the value may have."""
+        return [shape for choice in self.choices for inner in choice for shape in inner.shapes] or [self.shape]
 
 
 def _first_title(nodes: list[dict[str, Any]]) -> str | None:
@@ -85,11 +90,13 @@ class FormValues(FormShapes):
 
     @cached_property
     def _hides(self) -> bool:
-        return holds(self._root, lambda node: "visibleWhen" in node)
+        return holds(self._root, is_conditional)
 
     @cached_property
     def _validator(self) -> Validator:
-        return schema_validator(self.checked_root, _shown_only(self.dialect))
+        return schema_validator(
+            self.checked_root, _shown_only(self.dialect, lambda schema: self.parts([schema], chosen=False))
+        )
 
     def reading(
         self,
@@ -163,7 +170,7 @@ class FormValues(FormShapes):
         described: list[list[Any]] = [[self._root]]
         titles: set[str] = set()
         for step in place:
-            shapes = [shape for schemas in described for shape in _shapes_of(self.reading(value, schemas, []))]
+            shapes = [shape for schemas in described for shape in self.reading(value, schemas, []).shapes]
             described = [self.within(shape.nodes, step) for shape in shapes]
             if not isinstance(step, str):
                 value = value[step]
@@ -181,7 +188,7 @@ class FormValues(FormShapes):
         if not is_given:
             shapes = [self.parts(schemas, chosen=False)]
         else:
-            shapes = [shape.nodes for shape in _shapes_of(self.reading(value, schemas, []))]
+            shapes = [shape.nodes for shape in self.reading(value, schemas, []).shapes]
         return {title for title in map(_first_title, shapes) if title is not None}
 
     def judged(self, value: Any, member: Any, taken: frozenset[int]) -> Any:
@@ -222,8 +229,7 @@ class FormValues(FormShapes):
             return self._grouped(judged[step], came[step], self.parts(self.within(nodes, step), chosen=False))
 
         if isinstance(came, Mapping):
-            hidden = {name for node in nodes for name in hidden_fields(fields_of(node), came)}
-            return _Group({name: inside(name) for name in judged}, came, hidden)
+            return _Group({name: inside(name) for name in judged}, came, nodes)
         return [inside(place) for place in range(len(came))] if isinstance(came, list) else judged
 
 

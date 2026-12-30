@@ -18,10 +18,10 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from tai42_contract.sandbox import SandboxPutFileBoundError
+from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.operations.limits import PersonNotFoundError, effective_limits
-from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.sessions.actor.build_sources import check_build_sources
 from tai42_skeleton.sessions.actor.compute import StepFailedError, bring_compute_up, running_handle, wake_compute
 from tai42_skeleton.sessions.actor.engine import engine_wanted_between_turns, start_engine
@@ -116,7 +116,9 @@ async def _refuse_network(held: HeldSession) -> None:
         limits = await effective_limits(held.record.owner)
     except PersonNotFoundError as exc:
         raise StepFailedError("fork_refused", error_text(exc)) from exc
-    refusal = network_refusal(held.record.agent, held.record.network, limits.values.network_reach)
+    refusal = network_refusal(
+        held.record.network, limits.values.network_reach, asker=f"agent {held.record.agent}", person="your"
+    )
     if refusal is not None:
         raise StepFailedError("fork_refused", refusal)
 

@@ -103,7 +103,7 @@ class TestTheWorkersLibrary:
         with pinned(library):
             for _ in range(2):
                 source, files = await run_with_library(composed_source, JqProgram("a", "", ()))
-                assert (source.prelude, files) == ("def a : 1 ;\n", {"a"})
+                assert (source.prelude, files) == ("def a: 1;\n", {"a"})
         assert sent == [library.digest, library, library.digest]
 
     async def test_the_defs_of_the_files_are_compiled_many_in_one_job(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -133,7 +133,8 @@ class TestTheWorkersLibrary:
         assert asked == [100, 100, 50, *[1] * 21]
 
     async def test_a_job_past_its_timeout_raises_the_budgets_error(self) -> None:
-        with one_compute_worker(), pytest.raises(JqBudgetExceededError, match=r"undefined_calls_job exceeded 0\.001s"):
+        refusal = r"undefined_calls_job exceeded 0\.001s"
+        with one_compute_worker(), pinned(NO_LIBRARY), pytest.raises(JqBudgetExceededError, match=refusal):
             await run_with_library(undefined_calls_job, ["."] * 200_000, timeout=0.001)
 
     async def test_the_undefined_calls_of_many_texts_come_from_a_worker(self) -> None:
@@ -173,6 +174,15 @@ class TestTheFilesOfALibraryThatDoNotCompile:
             "jq library file 'env', def sealed/0 does not compile",
         ]
         assert "nowhere/0 is not defined at jq library file 'broken', def broken/0" in refusals[2]
+
+    async def test_a_call_a_def_writes_that_is_not_defined_is_named_alone(self) -> None:
+        library = build_library(
+            {"inner": "def takes(f): def own: f; own | nowhere(1);", "outer": "def outer: fine | gone; def fine: 1;"}
+        )
+        assert [str(one) for one in await library_refusals(library, set(library.files))] == [
+            "jq library file 'inner': nowhere/1 is not defined",
+            "jq library file 'outer': gone/0 is not defined",
+        ]
 
     async def test_a_def_that_cannot_be_read_is_named_apart_from_one_that_calls_it(self) -> None:
         library = build_library({"odd": "def odd: other::f;", "calls": "def calls: odd;"})

@@ -76,6 +76,19 @@ def _interactions_behind(relay: TcpRelay) -> Callable[[StackResources, Variants]
     return build
 
 
+def _stack_behind_a_relay(infra: Infra, fresh_stack: Callable[..., TaiStack]) -> tuple[TaiStack, TcpRelay]:
+    """A quick-retry stack whose interactions store a test cuts off through the relay it returns beside it."""
+    redis_host, redis_port = infra.settings.redis_host_port
+    relay = TcpRelay(redis_host, redis_port)
+    try:
+        relay.start()
+        wait_relay_ready(relay)
+    except BaseException:
+        relay.stop()
+        raise
+    return fresh_stack(_interactions_behind(relay), relays=[relay]), relay
+
+
 # -- helpers ----------------------------------------------------------------------------
 
 
@@ -88,6 +101,29 @@ async def _register(api: ApiClient, uniq: Callable[[str], str], *, topic: str, t
             "target_kind": "tool",
             "target_name": tool,
             "tool_kwargs": tool_kwargs,
+        },
+    )
+
+
+async def _register_reading_parked(
+    api: ApiClient, uniq: Callable[[str], str], *, topic: str, key: str, run_max_attempts: int | None = None
+) -> None:
+    """Register a hook whose subject makes each attempt read the run's parked interactions before it acts."""
+    await api.post(
+        "/api/hooks",
+        json={
+            "name": uniq("hook"),
+            "topic": topic,
+            "target_kind": "tool",
+            "target_name": "e2e_record",
+            "tool_kwargs": {"key": key, "value": "fired"},
+            "subject": {
+                "target_kind": "agent",
+                "target_name": "a-42",
+                "kind": "watch",
+                "key_expr": {"content": ".any"},
+            },
+            "run_max_attempts": run_max_attempts,
         },
     )
 
@@ -139,34 +175,10 @@ def _session_of(pid: int) -> int:
 async def test_a_failure_before_the_hook_acted_is_retried_until_it_clears(
     infra: Infra, fresh_stack: Callable[..., TaiStack], uniq: Callable[[str], str]
 ) -> None:
-    redis_host, redis_port = infra.settings.redis_host_port
-    relay = TcpRelay(redis_host, redis_port)
-    try:
-        relay.start()
-        wait_relay_ready(relay)
-    except BaseException:
-        relay.stop()
-        raise
-    stack = fresh_stack(_interactions_behind(relay), relays=[relay])
+    stack, relay = _stack_behind_a_relay(infra, fresh_stack)
     api = stack.api()
     topic, key = uniq("topic").replace("_", "-"), uniq("rec")
-    # The hook's subject makes each attempt read the run's parked interactions before it acts.
-    await api.post(
-        "/api/hooks",
-        json={
-            "name": uniq("hook"),
-            "topic": topic,
-            "target_kind": "tool",
-            "target_name": "e2e_record",
-            "tool_kwargs": {"key": key, "value": "fired"},
-            "subject": {
-                "target_kind": "agent",
-                "target_name": "a-42",
-                "kind": "watch",
-                "key_expr": {"content": ".any"},
-            },
-        },
-    )
+    await _register_reading_parked(api, uniq, topic=topic, key=key)
 
     relay.sever()
     await _fire(api, topic)
@@ -345,6 +357,26 @@ async def test_a_condition_that_cannot_evaluate_is_held_failed_and_an_operator_r
     _cli(stack, tmp_path, "hooks", "runs", "discard", "--yes", "--", second["id"])
     assert await listed(api, topic) == []
     assert len(decoded_records(stack, key)) == 1
+
+
+# -- a hook's own attempts --------------------------------------------------------------
+
+
+@pytest.mark.needs("process")
+async def test_a_hook_with_its_own_attempts_is_held_failed_once_they_are_used(
+    infra: Infra, fresh_stack: Callable[..., TaiStack], uniq: Callable[[str], str]
+) -> None:
+    stack, relay = _stack_behind_a_relay(infra, fresh_stack)
+    api = stack.api()
+    topic, key = uniq("topic").replace("_", "-"), uniq("rec")
+    # Fewer than the deployment's five.
+    await _register_reading_parked(api, uniq, topic=topic, key=key, run_max_attempts=2)
+
+    relay.sever()
+    await _fire(api, topic)
+    run = await failed_run(api, topic)
+    assert (run["attempts"], run["acted"], run["last_error_kind"]) == (2, "", "unavailable")
+    assert decoded_records(stack, key) == []
 
 
 # -- 7. a tool failure after the hook acted ---------------------------------------------

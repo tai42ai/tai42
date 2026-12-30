@@ -34,8 +34,12 @@ from rq.job import Job
 from tai42_kit.backend import PrivateLoop, SharedLoop
 
 
-class _LoopJob(Job, abc.ABC):
+class LoopJob(Job, abc.ABC):
     """A job whose function's coroutine runs on the loop its class runs coroutines on."""
+
+    #: How long the worker running the job keeps a job's result, in rq's result TTL seconds. Set on the
+    #: job in hand as the worker prepares it, never stored with it.
+    worker_result_ttl: int
 
     def _execute(self) -> Any:
         """Run the job's function; a coroutine it returns runs on the class's loop (:meth:`_run_coroutine`).
@@ -56,7 +60,7 @@ class _LoopJob(Job, abc.ABC):
         """Run ``coroutine``, the job function's, to completion and return its result, or raise its exception."""
 
 
-class PrivateLoopJob(_LoopJob):
+class PrivateLoopJob(LoopJob):
     """A job that runs its coroutine on a fresh loop of its own, the ``prefork`` and ``solo`` pools' job.
 
     The loop runs the coroutine as :meth:`~tai42_kit.backend.private_loop.PrivateLoop.run` states:
@@ -104,7 +108,7 @@ def _nothing() -> None:
     """The callback that wakes a loop: it does nothing, the loop's run after its wait is the point."""
 
 
-class HostLoopJob(_LoopJob):
+class HostLoopJob(LoopJob):
     """A job that hands its coroutine to the host's running loop, the ``gevent`` pool's job.
 
     The worker's runtime hands the loop in once per process (:meth:`share_loop`) before the work loop

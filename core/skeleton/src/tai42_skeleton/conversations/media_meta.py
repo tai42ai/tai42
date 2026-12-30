@@ -10,6 +10,8 @@ A media is pending, or owned by the record ``bound_record_id`` names. A pending 
 mutation is a SINGLE Lua script, so its checks, the hash write and the expiry-index write are
 ATOMIC: never a hash without its member (a permanent orphan), never a member without its hash (a
 premature reap). A media the reaper is removing is ``retiring``: no script claims, settles or binds it.
+A media whose owning record is being written without it, or deleted, is ``let_go``, scored at a horizon:
+once due, that record is asked whether it still names the media.
 """
 
 from __future__ import annotations
@@ -164,6 +166,35 @@ redis.call('HSET', KEYS[1], 'retiring', '1')
 return 1
 """
 
+# Atomic mark of the media a record owns as let go, its horizon ARGV[3]; another record's, a pending or a
+# removed one is left. ARGV = record kind, record id, horizon, media_id.
+_MEDIA_LET_GO_LUA = """
+-- conversations:media-meta:let-go
+local horizon = tonumber(ARGV[3])
+if horizon == nil then return redis.error_reply('media-meta let-go: horizon is not a number') end
+if redis.call('HGET', KEYS[1], 'pending') ~= '0' then return 0 end
+if redis.call('HGET', KEYS[1], 'bound_record_kind') ~= ARGV[1]
+   or redis.call('HGET', KEYS[1], 'bound_record_id') ~= ARGV[2] then
+  return 0
+end
+redis.call('HSET', KEYS[1], 'let_go', '1')
+redis.call('ZADD', KEYS[2], horizon, ARGV[4])
+return 1
+"""
+
+# Atomic return of a let-go media to its record's own life, its horizon still the score read: a write
+# that marked it again meanwhile keeps its mark. ARGV = media_id, the score read.
+_MEDIA_KEEP_LUA = """
+-- conversations:media-meta:keep
+local read = tonumber(ARGV[2])
+if read == nil then return redis.error_reply('media-meta keep: read score is not a number') end
+local exp = redis.call('ZSCORE', KEYS[2], ARGV[1])
+if (not exp) or tonumber(exp) ~= read then return 0 end
+redis.call('HDEL', KEYS[1], 'let_go')
+redis.call('ZREM', KEYS[2], ARGV[1])
+return 1
+"""
+
 # Atomic bind of a media to the record its owner names. Codes: -1 unknown / retiring / expired / not-owned (one
 # uniform code, no ownership oracle); -3 pending and claimed by records, not yet resolved (the caller asks
 # their readers, then runs it again resolved); 0 already bound to the SAME record (re-scored, idempotent);
@@ -221,7 +252,8 @@ class InboundMediaMeta(BaseModel):
     ``None``), or the record of a settled claim (``bound_record_kind`` its kind); ``bound_record_id`` is that
     record's id, ``None`` while pending. ``claims`` are the records claiming a pending media, first claim
     first. The pending owner is a channel's visitor (``owner_channel_id``, ``owner_participant_identity``),
-    or a principal (``owner_principal``, the two channel fields empty). NOT a contract model.
+    or a principal (``owner_principal``, the two channel fields empty). ``let_go`` marks an owned media its
+    record's write or delete lets go. NOT a contract model.
     """
 
     media_id: str
@@ -239,6 +271,7 @@ class InboundMediaMeta(BaseModel):
     bound_record_id: str | None = None
     claims: tuple[MediaClaim, ...] = ()
     retiring: bool = False
+    let_go: bool = False
 
 
 class InboundMediaMetaStore:
@@ -337,6 +370,14 @@ class InboundMediaMetaStore:
         """Mark the pending media retiring where its horizon is still ``read_score``; whether the reaper removes it."""
         return await self._run(_MEDIA_RETIRE_LUA, media_id, media_id, str(read_score)) == 1
 
+    async def let_go(self, media_id: str, *, kind: str, record_id: str, horizon: float) -> None:
+        """Mark the media the record owns let go, due at ``horizon``; a media it does not own is left."""
+        await self._run(_MEDIA_LET_GO_LUA, media_id, kind, record_id, str(horizon), media_id)
+
+    async def keep(self, media_id: str, *, read_score: float) -> None:
+        """Clear the media's let-go mark and its horizon where that is still ``read_score``."""
+        await self._run(_MEDIA_KEEP_LUA, media_id, media_id, str(read_score))
+
     async def make_due(self, media_id: str, *, now: float) -> None:
         """Score ``media_id`` due at ``now``, so the retention reaper — its one deleter — removes it next."""
         async with client_ctx(RedisClient, self.settings.redis) as r:
@@ -393,6 +434,7 @@ class InboundMediaMetaStore:
             bound_record_id=hashed["bound_record_id"] or None,
             claims=_claims_of(hashed),
             retiring=hashed["retiring"] == "1",
+            let_go=hashed.get("let_go") == "1",
         )
 
     async def pending_states(self, media_ids: Sequence[str]) -> dict[str, bool]:

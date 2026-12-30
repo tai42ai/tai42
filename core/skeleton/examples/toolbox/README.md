@@ -48,9 +48,8 @@ INFO:     Application startup complete.
 ## What you get
 
 The two `extensions_modules` register the `batch` and `chain` extensions, and
-the `tools:` entries branch `generate_uuid` into extension variants. Beside its own
-management operations, which it serves as tools unless the manifest sets
-`api_tools: {enabled: false}`, the server ends up exposing:
+the `tools:` entries branch `generate_uuid` into extension variants. The manifest
+adds four tools:
 
 - `generate_uuid` — the plain tool.
 - `generate_uuid_batch` — runs many `generate_uuid` calls at once (from `batch`).
@@ -58,6 +57,15 @@ management operations, which it serves as tools unless the manifest sets
   expression, then calls a second registered tool with the result (from `chain`).
 - `current_time_info` — a second plain tool; a `chain` call can name it as its
   `next_tool_name`.
+
+The server lists its own tools beside these four. Most of them are its management
+operations, the ones that delete things included, and with access control off
+anyone who reaches the port can call them. To turn the management tools off, add
+this to the manifest:
+
+```yaml
+api_tools: {enabled: false}
+```
 
 The MCP endpoint is `http://127.0.0.1:8765/mcp`. From a second terminal in
 `core/skeleton`:
@@ -77,7 +85,7 @@ asyncio.run(main())
 EOF
 ```
 
-Expected output (tool order aside):
+Expected output, the four tools among the server's own:
 
 ```
 tools: [..., 'current_time_info', ..., 'generate_uuid', 'generate_uuid_batch', 'generate_uuid_chain', ...]

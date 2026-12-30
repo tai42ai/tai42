@@ -1,4 +1,7 @@
-"""A REAL Postgres concurrency test for the tool_meta overlay ``merge_meta`` primitive.
+"""REAL Postgres concurrency tests for the tool_meta overlay: ``merge_meta``, and the folder tree's writers.
+
+Two crossing folder moves must leave one refused and no loop, and a folder deleted while
+another writer places something in it must leave each act done or refused by its own error.
 
 Reproduces the concurrent-boot seed crash: two serve workers apply the same preset seed
 against one shared Postgres, so ``merge_meta`` (the seed's placement write) can run
@@ -26,12 +29,15 @@ import uuid
 from collections.abc import AsyncIterator
 
 import pytest
+from tai42_contract.tool_meta import FolderCycleError, FolderNotEmptyError, FolderNotFoundError
 from tai42_kit.clients import client_ctx
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
 import tai42_skeleton.tool_meta.store as tool_meta_store
+import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
+from tai42_skeleton.versioning.store import PostgresVersionedStore
 
 from .._env_gated_tiers import require_real_pg
 from .._platform_chains import apply_platform_chains
@@ -54,7 +60,8 @@ async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Pos
     try:
         yield PostgresToolMetaStore(), tool_name
     finally:
-        await execute_store_sql("DELETE FROM tool_meta WHERE tool_name = %s", (tool_name,))
+        await execute_store_sql("DELETE FROM tool_meta WHERE tool_name LIKE %s", (f"{tool_name}%",))
+        await execute_store_sql("DELETE FROM tool_folders WHERE name LIKE %s", (f"{tool_name}%",))
 
 
 async def test_merge_meta_survives_concurrent_delete_no_returning_none(real_store):
@@ -88,3 +95,73 @@ async def test_merge_meta_survives_concurrent_delete_no_returning_none(real_stor
     assert record.tool_name == tool_name
     assert record.display_name == "Send message"
     assert record.tags == ["palette"]
+
+
+async def test_of_two_crossing_moves_one_is_refused(real_store):
+    store, token = real_store
+    for turn in range(25):
+        a = await store.create_folder(f"{token}_a{turn}")
+        b = await store.create_folder(f"{token}_b{turn}")
+        outcomes = await asyncio.gather(
+            store.move_folder(a.id, b.id), store.move_folder(b.id, a.id), return_exceptions=True
+        )
+        assert [type(outcome) for outcome in outcomes if isinstance(outcome, BaseException)] == [FolderCycleError]
+        parents = {folder.id: folder.parent_id for folder in await store.list_folders()}
+        assert sorted([parents[a.id] is None, parents[b.id] is None]) == [False, True]
+
+
+async def test_of_three_moves_closing_a_ring_one_is_refused(real_store):
+    store, token = real_store
+    for turn in range(10):
+        ring = [(await store.create_folder(f"{token}_r{turn}_{place}")).id for place in range(3)]
+        outcomes = await asyncio.gather(
+            *(store.move_folder(ring[place], ring[(place + 1) % 3]) for place in range(3)), return_exceptions=True
+        )
+        assert [type(outcome) for outcome in outcomes if isinstance(outcome, BaseException)] == [FolderCycleError]
+
+
+async def test_a_folder_deleted_while_something_is_placed_in_it_is_kept_or_unknown(real_store):
+    store, token = real_store
+    for turn in range(25):
+        folder = await store.create_folder(f"{token}_d{turn}")
+        deleted, child, row = await asyncio.gather(
+            store.delete_folder(folder.id),
+            store.create_folder(f"{token}_c{turn}", folder.id),
+            store.merge_meta(f"{token}_{turn}", patch={"folder_id": folder.id}),
+            return_exceptions=True,
+        )
+        if deleted is None:
+            assert isinstance(child, FolderNotFoundError)
+            assert isinstance(row, FolderNotFoundError)
+        else:
+            assert isinstance(deleted, FolderNotEmptyError)
+            for placed, holder in ((child, "parent_id"), (row, "folder_id")):
+                assert isinstance(placed, FolderNotFoundError) or getattr(placed, holder) == folder.id
+
+
+async def test_an_id_that_is_no_uuid_names_no_folder(real_store):
+    store, token = real_store
+    with pytest.raises(FolderNotFoundError):
+        await store.delete_folder(token)
+    folder = await store.create_folder(f"{token}_self")
+    with pytest.raises(FolderCycleError):
+        await store.move_folder(folder.id, folder.id.upper())
+
+
+async def test_a_rekey_and_a_delete_are_undone_with_the_callers_transaction(real_store, monkeypatch):
+    store, token = real_store
+    monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)
+    await store.merge_meta(f"{token}_old", patch={"display_name": "Old"})
+    await store.merge_meta(f"{token}_kept", patch={"display_name": "Kept"})
+
+    async def failing_act() -> None:
+        async with PostgresVersionedStore().transaction() as tx:
+            await store.rename_tool(f"{token}_old", f"{token}_new", tx=tx)
+            await store.delete_meta(f"{token}_kept", tx=tx)
+            raise RuntimeError("the act failed")
+
+    with pytest.raises(RuntimeError, match="the act failed"):
+        await failing_act()
+    assert await store.get_meta(f"{token}_new") is None
+    assert (await store.get_meta(f"{token}_old")).display_name == "Old"
+    assert (await store.get_meta(f"{token}_kept")).display_name == "Kept"

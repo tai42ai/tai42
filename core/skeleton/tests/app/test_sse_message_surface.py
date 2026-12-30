@@ -1,11 +1,11 @@
-"""The SSE transport's message endpoint is a credential-gated served surface at its bare prefix.
+"""The SSE transport's message endpoint is a credential-gated served surface, its bare prefix too.
 
-An SSE client posts to ``<message_path>?session_id=...``; the canonical form of that path
-drops the trailing slash, so the bare prefix must resolve as the transport's served,
-authenticated surface: an unauthenticated caller is refused 401 (never "route not
-configured"), and an authenticated non-admin holder passes the access-control gate (the
-transport itself then answers for the unknown session). Driven over the real ASGI apps the
-server builds, with the real access-control middleware chain in front.
+An SSE client posts to ``<message_path>/?session_id=...``; the router redirects a post to the
+bare prefix there, so both must resolve as the transport's served, authenticated surface: an
+unauthenticated caller is refused 401 (never "route not configured"), and an authenticated non-
+admin holder passes the access-control gate (the transport itself then answers for the unknown
+session). Driven over the real ASGI apps the server builds, with the real access-control
+middleware chain in front.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ _EDITOR_KEY = "editor-raw-key"
 
 @pytest.fixture
 def _access_control(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """An editor-owned key (a non-admin holder) and no route rows: the bare message prefix
+    """An editor-owned key (a non-admin holder) and no route rows: the message endpoint
     resolves only through the transport's own record. Access control is on, and the app's
     serving core is built under it, so the transport carries the gate's auth."""
     set_access_control(monkeypatch, enable=True)

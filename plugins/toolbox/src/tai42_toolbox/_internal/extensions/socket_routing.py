@@ -1,286 +1,180 @@
 """Task-scoped socket routing for the ``proxy`` tool extension.
 
-The active route lives in a :class:`~contextvars.ContextVar`, so a proxied call routes only
-its own connections and concurrent routed/unrouted tasks each carry their own. :func:`install_dispatcher`
-swaps :class:`RoutingSocket` onto ``socket.socket`` once; each socket then reads ``active_route``
-at creation and configures itself, or stays ordinary. The HTTP/HTTPS path tunnels via a
-stdlib-only ``CONNECT``; a SOCKS route dispatches to a lazily-built PySocks subclass, keeping
-the HTTP path stdlib-only per the ``proxy`` extra.
+The active route lives in the kit's :data:`~tai42_kit.clients.connection_scope`, a context variable,
+so a proxied call routes only its own connections, concurrent routed/unrouted tasks each carry their
+own, and a pooled client of the kit is shared only by calls of one route. :func:`install_dispatcher`
+puts a routed form over the stdlib socket's ``connect`` and ``connect_ex`` and over
+``socket.getaddrinfo``, once per process; each reads the route as it is called and, with
+none, is the call it stands on. A subclass of ``socket.socket``, a TLS socket among them, connects
+through the same two methods.
 
-Propagation follows the asyncio task tree (``asyncio.to_thread`` inherits; ``run_in_executor``
-and raw threads do NOT), and the route is captured at socket CREATION — a tool reusing a pooled
-keep-alive connection opened outside the routed window is not re-routed.
+Propagation follows the asyncio task tree (``asyncio.to_thread`` inherits; ``run_in_executor`` and
+raw threads do NOT). A connection opened outside the routed window and used again inside it is not
+re-routed.
 """
 
 from __future__ import annotations
 
-import base64
+import functools
+import os
 import socket
 import ssl
-import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from contextvars import ContextVar
-from dataclasses import dataclass
+from ipaddress import ip_address
+from typing import Any, cast
 
-# Cap on buffered CONNECT response headers; a proxy that never terminates them is refused, not buffered unbounded.
-_MAX_PROXY_HEADER_BYTES = 64 * 1024
+from tai42_kit.clients import connection_scope
 
-
-@dataclass(frozen=True)
-class RouteConfig:
-    """One parsed proxy route: where to connect and how to negotiate.
-
-    ``connect_address`` is what the socket connects to (an SSRF-validated IP for a
-    caller-supplied proxy, else the proxy hostname); ``proxy_host`` keeps the hostname for
-    an HTTPS proxy's TLS SNI and certificate verification.
-    """
-
-    is_socks: bool
-    is_https: bool
-    proxy_host: str
-    proxy_port: int
-    connect_address: str
-    username: str | None
-    password: str | None
-    rdns: bool
-    connect_timeout: int
-    # PySocks proxy-type constant for a SOCKS route; ``None`` for the HTTP/HTTPS path.
-    socks_type: int | None
+from tai42_toolbox._internal.extensions.proxy_tunnel import RouteConfig, open_tunnel
 
 
-active_route: ContextVar[RouteConfig | None] = ContextVar("active_route", default=None)
-
-
-def load_socks():
-    """Import PySocks, surfacing the ``proxy`` extra hint when it is absent."""
-    try:
-        import socks
-    except ImportError as exc:
-        raise ImportError(
-            "SOCKS proxy support needs the PySocks library. Install it with: pip install 'tai42-toolbox[proxy]'"
-        ) from exc
-    return socks
-
-
-# Built on first SOCKS route so the HTTP/HTTPS path never imports PySocks.
-_routing_socks_socket_cls: type[RoutingSocket] | None = None
-
-
-class RoutingSocket(socket.socket):
-    """The socket class installed on ``socket.socket``.
-
-    At creation each instance reads ``active_route``: an HTTP/HTTPS route tunnels
-    through the proxy in :meth:`connect`; a SOCKS route is dispatched by
-    :meth:`__new__` to :class:`RoutingSocksSocket`; no route leaves an ordinary
-    socket. ``isinstance(sock, socket.socket)`` holds either way.
-    """
-
-    def __new__(cls, family: int = -1, type: int = -1, proto: int = -1, fileno: int | None = None):
-        route = active_route.get()
-        if cls is RoutingSocket and route is not None and route.is_socks:
-            cls = _routing_socks_socket()
-        # __new__ only allocates; __init__ opens the descriptor from the arguments.
-        return super().__new__(cls)  # type: ignore[arg-type]
-
-    def __init__(self, family: int = -1, type: int = -1, proto: int = -1, fileno: int | None = None):
-        super().__init__(family, type, proto, fileno)
-        self._route = active_route.get()
-
-    def connect(self, address):
-        route = self._route
-        if route is None:
-            super().connect(address)
-            return
-        self._connect_via_http_proxy(route, address)
-
-    def _connect_via_http_proxy(self, route: RouteConfig, address) -> None:
-        """Tunnel to ``address`` through an HTTP/HTTPS proxy with a ``CONNECT`` handshake.
-
-        The TCP connection targets ``route.connect_address``; an HTTPS proxy is TLS-wrapped
-        using ``route.proxy_host`` for SNI and cert verification. The whole negotiation runs
-        under a single ``route.connect_timeout`` deadline and the buffered header is capped at
-        ``_MAX_PROXY_HEADER_BYTES``. On failure the descriptor-owning socket is closed before
-        the error propagates; the caller's timeout is restored on an established socket.
-        """
-        dest_host, dest_port = address
-        if not route.rdns:
-            dest_host = socket.gethostbyname(dest_host)
-
-        original_timeout = self.gettimeout()
-        deadline = time.monotonic() + route.connect_timeout
-        sock: socket.socket = self
-        try:
-            # Each blocking phase runs under the time left until this deadline, bounding the whole negotiation.
-            self.settimeout(max(0.0, deadline - time.monotonic()))
-            super().connect((route.connect_address, route.proxy_port))
-            if route.is_https:
-                # Verify the proxy cert using the original hostname (SNI), not the validated IP.
-                self.settimeout(max(0.0, deadline - time.monotonic()))
-                context = ssl.create_default_context()
-                sock = context.wrap_socket(self, server_hostname=route.proxy_host)
-            sock.sendall(_build_connect_request(dest_host, dest_port, route))
-            _parse_connect_status(_read_connect_response(sock, deadline))
-            if sock is not self:
-                # A TLS wrap replaced ``sock`` and took this instance's fd.
-                self._adopt_wrapped_socket(sock)
-        except BaseException:
-            # Close the descriptor-owning socket on failure so a half-open tunnel never leaks its fd.
-            # A failed TLS wrap detaches this instance's fd (``fileno() == -1``); skip closing that.
-            if sock.fileno() != -1:
-                sock.close()
-            raise
-        finally:
-            # Restore the caller's timeout on the fd-owning socket; a detached instance has none.
-            if sock.fileno() != -1:
-                sock.settimeout(original_timeout)
-
-    def _adopt_wrapped_socket(self, sock: socket.socket) -> None:
-        """Forward the wrapped socket's I/O onto this instance so callers keep using the same object.
-
-        Used after a TLS wrap replaced ``sock`` and took this fd.
-        """
-        self.send = sock.send
-        self.sendto = sock.sendto
-        self.sendall = sock.sendall
-        self.recv = sock.recv
-        self.recvfrom = sock.recvfrom
-        self.recv_into = sock.recv_into if hasattr(sock, "recv_into") else self.recv_into
-        self.close = sock.close
-        self.makefile = sock.makefile
-
-        def dummy(*args, **kwargs):
-            raise NotImplementedError("Method not supported in proxied socket")
-
-        self.connect = dummy
-
-
-def _build_connect_request(dest_host: str, dest_port: int, route: RouteConfig) -> bytes:
-    """The encoded ``CONNECT`` request line + headers.
-
-    Adds Basic proxy auth when the route carries credentials.
-    """
-    connect_str = f"CONNECT {dest_host}:{dest_port} HTTP/1.1\r\nHost: {dest_host}:{dest_port}\r\n"
-    if route.username and route.password:
-        auth = f"{route.username}:{route.password}"
-        auth_b64 = base64.b64encode(auth.encode()).decode()
-        connect_str += f"Proxy-Authorization: Basic {auth_b64}\r\n"
-    connect_str += "\r\n"
-    return connect_str.encode()
-
-
-def _read_connect_response(sock: socket.socket, deadline: float) -> bytes:
-    """Read the proxy's ``CONNECT`` response up to the header terminator.
-
-    Each recv is bounded by the time left to ``deadline`` and the buffer capped at
-    ``_MAX_PROXY_HEADER_BYTES``.
-    """
-    response = b""
-    while True:
-        # Bound each recv by the time left; a non-positive remaining makes recv raise promptly.
-        sock.settimeout(max(0.0, deadline - time.monotonic()))
-        data = sock.recv(4096)
-        if not data:
-            raise OSError("Connection closed by proxy")
-        response += data
-        if b"\r\n\r\n" in response:
-            break
-        if len(response) > _MAX_PROXY_HEADER_BYTES:
-            raise OSError(f"Proxy response headers exceeded {_MAX_PROXY_HEADER_BYTES} bytes")
-    return response
-
-
-def _parse_connect_status(response: bytes) -> None:
-    """Raise ``OSError`` unless the proxy's ``CONNECT`` response status line is a well-formed ``200``."""
-    header = response.split(b"\r\n\r\n")[0]
-    status = header.split(b"\r\n")[0]
-    parts = status.split()
-    if len(parts) < 2:
-        raise OSError(f"Malformed proxy CONNECT response: {status!r}")
-    try:
-        code = int(parts[1])
-    except ValueError as exc:
-        raise OSError(f"Malformed proxy CONNECT response: {status!r}") from exc
-    if code != 200:
-        raise OSError(f"Proxy rejected connection: {status!r}")
-
-
-def _routing_socks_socket() -> type[RoutingSocket]:
-    """Return the lazily-defined SOCKS routing socket class, building it on first use.
-
-    Only reachable once a SOCKS route has selected this path, so PySocks is present.
-    """
-    global _routing_socks_socket_cls
-    if _routing_socks_socket_cls is None:
-        socks = load_socks()
-
-        class RoutingSocksSocket(socks.socksocket, RoutingSocket):
-            """A ``socks.socksocket`` configured per instance from ``active_route``.
-
-            Per-instance ``set_proxy`` leaves PySocks' class-global ``default_proxy`` untouched,
-            so concurrent SOCKS routes never collide. The negotiation runs under
-            ``route.connect_timeout`` only when the caller left the timeout unset, restoring it
-            afterward so a pooled socket keeps no permanent read timeout.
-            """
-
-            def __init__(self, family: int = -1, type: int = -1, proto: int = -1, fileno: int | None = None):
-                # socksocket validates ``type``, so normalize the ``-1`` sentinels socket.socket accepts first.
-                if family == -1:
-                    family = socket.AF_INET
-                if type == -1:
-                    type = socket.SOCK_STREAM
-                if proto == -1:
-                    proto = 0
-                super().__init__(family, type, proto, fileno)  # type: ignore[arg-type]
-                route = active_route.get()
-                self._route = route
-                if route is not None and route.is_socks:
-                    self.set_proxy(
-                        route.socks_type,
-                        route.connect_address,
-                        route.proxy_port,
-                        rdns=route.rdns,
-                        username=route.username,
-                        password=route.password,
-                    )
-
-            def connect(self, dest_pair, *args, **kwargs):
-                route = self._route
-                original_timeout = self.gettimeout()
-                # PySocks hangs unbounded with no timeout; inject one only when the caller left it unset.
-                inject = route is not None and original_timeout in (None, 0.0)
-                if inject and route is not None:
-                    self.settimeout(route.connect_timeout)
-                try:
-                    return super().connect(dest_pair, *args, **kwargs)
-                finally:
-                    if inject:
-                        self.settimeout(original_timeout)
-
-        _routing_socks_socket_cls = RoutingSocksSocket
-    return _routing_socks_socket_cls
-
-
-def install_dispatcher() -> None:
-    """Install the routing dispatcher on ``socket.socket`` (idempotent).
-
-    One atomic assignment swaps in :class:`RoutingSocket`; with no active route it produces
-    ordinary sockets, so installing it is harmless when nothing is routed.
-    """
-    if socket.socket is not RoutingSocket:
-        socket.socket = RoutingSocket  # type: ignore[misc]
+def current_route() -> RouteConfig | None:
+    """The active route: the connection scope where it is a route, ``None`` under any other."""
+    scope = connection_scope.get()
+    kind = type(scope)
+    # By name: a call already running when the package is imported again holds a route of the earlier class.
+    if (kind.__module__, kind.__qualname__) != (RouteConfig.__module__, RouteConfig.__qualname__):
+        return None
+    return cast("RouteConfig", scope)
 
 
 @contextmanager
-def route(cfg: RouteConfig) -> Iterator[RouteConfig]:
-    """Make ``cfg`` the active route for the duration of the block.
+def route(cfg: RouteConfig | None) -> Iterator[RouteConfig | None]:
+    """Make ``cfg`` the active route for the duration of the block, ``None`` for no route.
 
-    Every socket created inside the block (in this task and tasks that inherit its
-    context) routes through ``cfg``; the route is reset on exit, on success and on
+    Every connection opened inside the block (in this task and tasks that inherit its
+    context) goes through ``cfg``; the route is reset on exit, on success and on
     exception alike.
     """
-    token = active_route.set(cfg)
+    token = connection_scope.set(cfg)
     try:
         yield cfg
     finally:
-        active_route.reset(token)
+        connection_scope.reset(token)
+
+
+def install_over(owner: Any, name: str, make_routed: Callable[[Callable[..., Any]], Callable[..., Any]]) -> None:
+    """Put ``make_routed``'s function over ``owner``'s ``name``, handing it the function it stands on.
+
+    Idempotent; a routed function an earlier import of the maker's module left is replaced, not stood on.
+    """
+    installed = getattr(owner, name)
+    if getattr(installed, "make_routed", None) is make_routed:
+        return
+    unrouted = getattr(installed, "unrouted", installed)
+    routed: Any = functools.wraps(unrouted)(make_routed(unrouted))
+    routed.make_routed = make_routed
+    routed.unrouted = unrouted
+    setattr(owner, name, routed)
+
+
+def install_dispatcher() -> None:
+    """Install the routed socket calls (idempotent); with no active route they change nothing."""
+    install_over(socket.socket, "connect", _routed_connect)
+    install_over(socket.socket, "connect_ex", _routed_connect_ex)
+    install_over(socket, "getaddrinfo", _routed_getaddrinfo)
+
+
+def route_for(sock: socket.socket) -> RouteConfig | None:
+    """Return the active route where it applies to ``sock``: a TCP socket, never a Unix or a datagram one."""
+    if sock.family not in (socket.AF_INET, socket.AF_INET6) or sock.type != socket.SOCK_STREAM:
+        return None
+    return current_route()
+
+
+def link_of(sock: socket.socket) -> socket.socket:
+    """Return a second socket on ``sock``'s own connection, which outlives a close of ``sock``."""
+    return socket.socket(sock.family, sock.type, sock.proto, fileno=os.dup(sock.fileno()))
+
+
+def tunnel(cfg: RouteConfig, link: socket.socket, address, timeout: float | None) -> socket.socket | None:
+    """Open the tunnel (:func:`open_tunnel`) with no route active: the way to the proxy is itself direct."""
+    with route(None):
+        return open_tunnel(cfg, link, address, timeout)
+
+
+def settle(sock: socket.socket, replacement: socket.socket | None, timeout: float | None) -> None:
+    """Leave ``sock`` connected to the target: on ``replacement`` where there is one, its own ``timeout`` restored."""
+    if replacement is not None:
+        with replacement:
+            os.dup2(replacement.fileno(), sock.fileno(), inheritable=False)
+    sock.settimeout(timeout)
+
+
+def named_target(host, port, *, family: int = 0, type: int = 0, proto: int = 0, flags: int = 0) -> list[Any] | None:
+    """Answer a lookup made to connect with the name itself, for the proxy to resolve.
+
+    ``None`` leaves the lookup to be made here: no route is active or its proxy takes addresses,
+    ``host`` is an address already, or the answer is not one to open a TCP connection with. A lookup
+    that names no port is of that last kind: it asks for the host's addresses alone, as a check of
+    where a name leads does.
+    """
+    cfg = current_route()
+    if cfg is None or not cfg.rdns or not host or not port:
+        return None
+    if type not in (0, socket.SOCK_STREAM) or proto not in (0, socket.IPPROTO_TCP):
+        return None
+    if flags & (socket.AI_NUMERICHOST | socket.AI_PASSIVE):
+        return None
+    name = host.decode("ascii") if isinstance(host, bytes) else host.encode("idna").decode("ascii")
+    if _is_address(name):
+        return None
+    # The socket opened on the answer goes to the proxy, so a proxy's IPv6 address asks for one of that family.
+    family = family or (socket.AF_INET6 if ":" in cfg.connect_address else socket.AF_INET)
+    # The lookup of an address, which asks no server, gives the entry its form and the port its number.
+    loopback = "::1" if family == socket.AF_INET6 else "127.0.0.1"
+    entries = socket.getaddrinfo(loopback, port, family, socket.SOCK_STREAM, proto)
+    return [(*entry[:4], (name, *entry[4][1:])) for entry in entries]
+
+
+def _is_address(host: str) -> bool:
+    try:
+        ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
+def _routed_getaddrinfo(unrouted: Callable[..., Any]) -> Callable[..., Any]:
+    def getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+        named = named_target(host, port, family=family, type=type, proto=proto, flags=flags)
+        return unrouted(host, port, family, type, proto, flags) if named is None else named
+
+    return getaddrinfo
+
+
+def _routed_connect(unrouted: Callable[..., Any]) -> Callable[..., Any]:
+    def connect(self, address):
+        cfg = route_for(self)
+        if cfg is None:
+            return unrouted(self, address)
+        timeout = self.gettimeout()
+        try:
+            settle(self, tunnel(cfg, link_of(self), address, timeout), timeout)
+        except BaseException:
+            # The connection may stand at the proxy already; it is never left to be used as the target's.
+            self.close()
+            raise
+        return None
+
+    return connect
+
+
+def _routed_connect_ex(unrouted: Callable[..., Any]) -> Callable[..., Any]:
+    def connect_ex(self, address):
+        if route_for(self) is None:
+            return unrouted(self, address)
+        try:
+            # Through the class: a subclass's own ``connect`` may be what called this.
+            socket.socket.connect(self, address)
+        except (ssl.SSLError, socket.gaierror):
+            # Their numbers are not the operating system's error codes.
+            raise
+        except OSError as exc:
+            if exc.errno is None:
+                raise
+            return exc.errno
+        return 0
+
+    return connect_ex

@@ -54,6 +54,7 @@ from tai42_agents.claude_code.engine.protocol import (
     ShutdownResultFrame,
     StartFrame,
     TakenFrame,
+    ToolPermission,
     TurnDoneFrame,
     TurnFrame,
     TurnInput,
@@ -271,6 +272,32 @@ UP: list[tuple[UpFrame, dict[str, Any]]] = [
         },
     ),
     (
+        AskFrame(
+            seq=2,
+            turn=3,
+            question=ToolPermission(
+                tool_name="mcp__tai42__db_read",
+                platform_tool="db.read",
+                tool_input={"id": "a"},
+                reason="a rule",
+                blocked_path=None,
+            ),
+            answer_format="form",
+        ),
+        {
+            "seq": 2,
+            "turn": 3,
+            "question": {
+                "tool_name": "mcp__tai42__db_read",
+                "platform_tool": "db.read",
+                "tool_input": {"id": "a"},
+                "reason": "a rule",
+                "blocked_path": None,
+            },
+            "answer_format": "form",
+        },
+    ),
+    (
         CallFrame(seq=3, turn=3, work_id="w", call_id="c", name="status", arguments={"a": 1}),
         {"seq": 3, "turn": 3, "work_id": "w", "call_id": "c", "name": "status", "arguments": {"a": 1}},
     ),
@@ -477,8 +504,23 @@ def test_a_body_over_the_bound_spills_its_payload_and_is_read_whole() -> None:
             AskFrame(seq=9, turn=3, question="x" * BOUND, answer_format="form", schema={"type": "object"}),
             "question",
         ),
+        (
+            AskFrame(
+                seq=9,
+                turn=3,
+                question=ToolPermission(
+                    tool_name="Write",
+                    platform_tool=None,
+                    tool_input={"content": "x" * BOUND},
+                    reason=None,
+                    blocked_path=None,
+                ),
+                answer_format="form",
+            ),
+            "question",
+        ),
     ],
-    ids=["two-members-over-half", "an-engine-tool-call", "a-call", "an-ask"],
+    ids=["two-members-over-half", "an-engine-tool-call", "a-call", "an-ask", "a-permission-ask"],
 )
 def test_each_payload_is_spilled_whole(frame: UpFrame, member: str) -> None:
     workspace = _Workspace()

@@ -31,11 +31,11 @@ def protocol_members(proto: type) -> set[str]:
 
 
 # The frozen facade surface: the distinct flat names of every sub-protocol's members. This is the
-# contract's own source of truth — no external lookup needed. Three leaf names
+# contract's own source of truth — no external lookup needed. Four leaf names
 # are shared: ``store`` (versioning + presets + tool_meta), ``register``
-# (webhook_verifiers + channels + ownership + agent_kinds) and ``get``
-# (webhook_verifiers + channels + agent_kinds), so the distinct-name union is seven
-# fewer than the pair count.
+# (webhook_verifiers + channels + ownership + agent_kinds), ``get``
+# (webhook_verifiers + channels + agent_kinds) and ``react`` (channels + interactions), so
+# the distinct-name union is eight fewer than the pair count.
 EXPECTED_FACADE = {
     # tools (31)
     "tool",
@@ -77,34 +77,43 @@ EXPECTED_FACADE = {
     "sandbox",
     "require_sandbox",
     "sandbox_policy",
-    # storage (6)
+    # storage (7)
     "register_storage",
     "resource_manager",
     "resolve_image",
     "on_template_evicted",
     "template_reads",
+    "template_ownership",
     "register_template_delete_referee",
-    # connectors (6)
+    # connectors (11)
     "register_connector",
     "register_connect_ask_step",
+    "register_connection_steps",
     "token_store",
     "resolve_connection",
     "resolve_shared_connection",
     "resolve_named_connection",
+    "resolve_by_account",
+    "resolve_by_id",
+    "list_connections",
+    "write_error",
     # accounts (2)
     "active_provider",
     "authenticated_credential",
     # webhook_verifiers (2)
     "register",
     "get",
-    # channels (6) — ``register`` and ``get`` share their leaf names with
-    # webhook_verifiers above; ``names``, ``declare_door`` (a channel route module's door
-    # declaration), ``handle_inbound_answer`` (the shared
-    # inbound-answer ladder) and ``record_send_receipt`` (the tier-2 send
+    # channels (9) — ``register`` and ``get`` share their leaf names with
+    # webhook_verifiers above, ``react`` with interactions below; ``names``,
+    # ``declare_door`` (a channel route module's door declaration), ``handle_inbound_answer`` (the shared
+    # inbound-answer ladder), ``claim_answer`` (the claim of one answer),
+    # ``probe_interval_seconds`` and ``record_send_receipt`` (the tier-2 send
     # delivery-receipt seam) channel plugins reach through the contract are distinct
     "names",
     "declare_door",
     "handle_inbound_answer",
+    "claim_answer",
+    "probe_interval_seconds",
     "record_send_receipt",
     # conversations (7)
     "accept",
@@ -114,10 +123,11 @@ EXPECTED_FACADE = {
     "send_recorded",
     "register_target_validator",
     "notify_inbound_rejected",
-    # media (3)
+    # media (4)
     "ingest_media",
     "bind_media",
     "read_media",
+    "record_media_let_go",
     # monitoring (2)
     "register_monitoring",
     "active",
@@ -142,10 +152,14 @@ EXPECTED_FACADE = {
     "resume_parked",
     "cancel_parked",
     "current_fire_identity",
+    "current_record_frames",
+    "record_frames_bound",
+    "run_record_frames",
     "bound_execution_identity_for_fire",
     "continuation_job_frame",
     "assert_resume_authorized",
     "assert_delivery_authorized",
+    "claim_follow_up",
     "redelivery_horizon_seconds",
     "callback_url_prefix",
     "chain_keys_admitted",
@@ -163,6 +177,7 @@ EXPECTED_FACADE = {
     "kill_park",
     "kill_run_if_pending",
     "abort_parked_step",
+    "withdraw_question",
     # extensions (2)
     "extension",
     "available_extensions",
@@ -175,15 +190,17 @@ EXPECTED_FACADE = {
     "hosted_ui",
     # clients (1)
     "client_ctx",
-    # lifecycle (8)
+    # lifecycle (10)
     "on_startup",
     "on_shutdown",
     "on_reload",
     "on_post_swap",
     "on_fleet_op_applied",
+    "register_periodic_loop",
     "wait_until_ready",
     "waiting_on_fleet_work",
     "admitted_job",
+    "exempt_current_request_from_drain",
     # admin (12)
     "reload_mcp",
     "deregister_mcp",
@@ -224,10 +241,12 @@ EXPECTED_FACADE = {
     "reached",
     # tool_meta (2) — `store` shared with versioning and presets above
     "patch",
-    # states (46)
+    # states (48)
     "list_declarations",
     "get_declaration",
     "put_declaration",
+    "assert_usable",
+    "assert_templates_usable",
     "delete_declaration",
     "stats",
     "list_templates",
@@ -273,12 +292,23 @@ EXPECTED_FACADE = {
     "register_attach_reconciler",
     # compute (1)
     "run",
-    # ownership (6) — ``register`` shares its leaf name with webhook_verifiers above
+    # ownership (8) — ``register`` shares its leaf name with webhook_verifiers above
     "check",
+    "check_share_with",
     "in_reach",
     "owned_create",
     "owners_upsert",
     "owners_write",
+    "record_held",
+}
+
+
+# The names more than one facet exposes, each with the facets that do.
+EXPECTED_SHARED = {
+    "store": {"AppVersioning", "AppPresets", "AppToolMeta"},
+    "register": {"AppWebhookVerifiers", "AppChannels", "AppOwnership", "AppAgentKinds"},
+    "get": {"AppWebhookVerifiers", "AppChannels", "AppAgentKinds"},
+    "react": {"AppChannels", "AppInteractions"},
 }
 
 
@@ -408,20 +438,17 @@ def test_facade_partition_against_frozen_surface():
         AppOwnership,
     ]
     union: set[str] = set()
-    total = 0
     for sub in subs:
-        members = protocol_members(sub)
-        union |= members
-        total += len(members)
+        union |= protocol_members(sub)
     assert union == EXPECTED_FACADE, (
         f"only-facade={sorted(union - EXPECTED_FACADE)} only-frozen={sorted(EXPECTED_FACADE - union)}"
     )
-    # 215 (sub-protocol, member) pairs over 208 distinct names — ``store`` is exposed
-    # by AppVersioning, AppPresets and AppToolMeta (two duplicate pairs), ``register``
-    # by AppWebhookVerifiers, AppChannels, AppOwnership and AppAgentKinds (three), and
-    # ``get`` by AppWebhookVerifiers, AppChannels and AppAgentKinds (two).
-    assert len(union) == 208, f"union={len(union)}"
-    assert total == 215 == len(union) + 7, f"partition broken: sum={total} union={len(union)}"
+    shared = {
+        name: {sub.__name__ for sub in subs if name in protocol_members(sub)}
+        for name in union
+        if sum(name in protocol_members(sub) for sub in subs) > 1
+    }
+    assert shared == EXPECTED_SHARED
 
 
 def test_taiapp_exposes_twenty_seven_namespaces():
@@ -584,6 +611,9 @@ def test_app_lifecycle_fleet_op_handler_takes_the_applied_op():
         def on_fleet_op_applied(self, func: object) -> object:
             return func
 
+        def register_periodic_loop(self, cancel: object) -> None:
+            return None
+
         async def wait_until_ready(self) -> None:
             return None
 
@@ -592,6 +622,9 @@ def test_app_lifecycle_fleet_op_handler_takes_the_applied_op():
 
         def admitted_job(self) -> object:
             return nullcontext()
+
+        def exempt_current_request_from_drain(self) -> None:
+            return None
 
     registrar = Registrar()
     assert isinstance(registrar, AppLifecycle)
@@ -623,6 +656,21 @@ def test_app_lifecycle_fleet_op_handler_takes_the_applied_op():
             return func
 
     assert not isinstance(MissingHook(), AppLifecycle)
+
+
+@pytest.mark.parametrize("hook", ["on_startup", "on_reload"])
+def test_app_lifecycle_start_hooks_say_their_handlers_run_at_every_build(hook: str):
+    from tai42_contract.app import AppLifecycle
+
+    assert "every reload" in (getattr(AppLifecycle, hook).__doc__ or "")
+
+
+def test_app_lifecycle_register_periodic_loop_takes_the_loops_cancel():
+    from tai42_contract.app import AppLifecycle
+
+    sig = inspect.signature(AppLifecycle.register_periodic_loop)
+    assert sig.parameters["cancel"].annotation == "Callable[[], Awaitable[None]]"
+    assert sig.return_annotation == "None"
 
 
 def test_app_lifecycle_waiting_on_fleet_work_is_an_argless_async_span():
@@ -770,6 +818,16 @@ def test_extension_registration_carries_config_schema():
     assert param.default is None
 
 
+def test_extension_registration_carries_tool_refs():
+    # An extension that calls a tool one of its parameters names declares how to read that name:
+    # keyword-only, defaulting to None.
+    from tai42_contract.app import AppExtensions
+
+    param = inspect.signature(AppExtensions.extension).parameters["tool_refs"]
+    assert param.kind is inspect.Parameter.KEYWORD_ONLY
+    assert param.default is None
+
+
 def test_get_client_tools_returns_framework_neutral_handles():
     from tai42_contract.tools import AppTools
 
@@ -891,7 +949,7 @@ def test_facet_methods_are_coroutines_with_the_expected_parameters():
     assert rejected_sig.parameters["sender_identity"].annotation == "str"
 
 
-def test_app_media_facet_methods_are_coroutines_with_the_expected_parameters():
+def test_app_media_facet_methods_have_the_expected_parameters():
     from tai42_contract.app import AppMedia
 
     assert inspect.iscoroutinefunction(AppMedia.ingest_media)
@@ -904,9 +962,11 @@ def test_app_media_facet_methods_are_coroutines_with_the_expected_parameters():
         "filename",
         "declared_size",
         "origin",
+        "own",
     ]
-    for name in ("source", "kind_hint", "declared_mime", "filename", "declared_size", "origin"):
+    for name in ("source", "kind_hint", "declared_mime", "filename", "declared_size", "origin", "own"):
         assert ingest_sig.parameters[name].kind is inspect.Parameter.KEYWORD_ONLY
+    assert ingest_sig.parameters["own"].default is None
     assert inspect.iscoroutinefunction(AppMedia.bind_media)
     bind_sig = inspect.signature(AppMedia.bind_media)
     assert list(bind_sig.parameters) == ["self", "media_id", "origin"]
@@ -918,7 +978,9 @@ def test_app_media_facet_methods_are_coroutines_with_the_expected_parameters():
     assert read_sig.parameters["media_id"].kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
     assert read_sig.parameters["max_bytes"].kind is inspect.Parameter.KEYWORD_ONLY
     assert read_sig.parameters["max_bytes"].default is inspect.Parameter.empty
-    assert protocol_members(AppMedia) == {"ingest_media", "bind_media", "read_media"}
+    let_go = AppMedia.record_media_let_go
+    assert list(inspect.signature(let_go).parameters) == ["self", "record_kind", "record_name", "held", "named"]
+    assert protocol_members(AppMedia) == {"ingest_media", "bind_media", "read_media", "record_media_let_go"}
 
 
 def test_stored_media_is_a_frozen_value_of_mime_and_bytes():

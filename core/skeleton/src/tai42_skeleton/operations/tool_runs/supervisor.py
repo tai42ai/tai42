@@ -30,6 +30,7 @@ from tai42_contract.interactions import RunTerminalFailed
 from tai42_contract.secrets import mask_secrets
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.utils.detached_util import mark_detached_run, reset_detached_run
+from tai42_kit.utils.error_text import error_text
 from tai42_kit.utils.uncancellable_wait import finish_through_cancellation
 
 import tai42_skeleton.operations.tool_runs as _pkg
@@ -41,7 +42,6 @@ from tai42_skeleton.interactions.origin import reset_interaction_origin, set_int
 from tai42_skeleton.interactions.terminal_failure import FAILED_TERMINAL_MESSAGE, failed_outcome_detail
 from tai42_skeleton.routers.tool_runs_settings import tool_runs_store_configured
 from tai42_skeleton.runs.chokepoint import collect_resumed_interactions
-from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.states.context import current_state_context, state_context
 from tai42_skeleton.tools.attribution import get_run_attribution, reset_run_attribution, set_run_attribution
 from tai42_skeleton.tools.run_admission import detached_submit_run

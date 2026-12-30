@@ -19,6 +19,7 @@ import pytest
 from tai42_kit.fork_gate import ForkGate
 from tai42_kit.liveness.testing import liveness_file_at
 from tai42_kit.unix_socket_testing import unix_socket_dir_at
+from tai42_kit.utils.data.jq_library import NO_LIBRARY, pinned
 
 # Env-var prefixes every kit settings group reads. ``LLM_`` also covers
 # ``LLM_PROVIDER_``; ``CONTEXT_`` covers ``CONTEXT_OVERFLOW_`` and
@@ -68,6 +69,13 @@ _SETTINGS_ENV_NAMES = (
     "TASK_TIMEOUT",
     "TOOL_NAME_ARG",
 )
+
+
+@pytest.fixture
+def empty_jq_library() -> Iterator[None]:
+    """The empty jq library bound around the test, for jq programs that call no library function."""
+    with pinned(NO_LIBRARY):
+        yield
 
 
 @pytest.fixture

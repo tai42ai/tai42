@@ -20,130 +20,28 @@ import inspect
 import pathlib
 
 import pytest
-from tai42_contract.connectors.store import ConnectionSlot, ConnectorTokenStore
+from tai42_contract.connectors.store import ConnectorTokenStore
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.clients.testing import client_ctx_by_class
 
 import tai42_skeleton.connectors.store.redis_pg as redis_pg
 from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
 
-_SLOT = ConnectionSlot(connector_id="acme", owner="user:alice", visibility="private", single=True)
+from ._connections_pg import FakePg, FlakyRedis, stored, wire_store
+from .conftest import CID
 
-_CID = "11111111-1111-4111-8111-111111111111"
 _CONNECTORS_DIR = pathlib.Path(redis_pg.__file__).resolve().parents[1]
 
 
-# -- Fakes -------------------------------------------------------------------
-
-
-class _FakeRedis:
-    """Minimal hash-backed redis for the cache hot path."""
-
-    def __init__(self) -> None:
-        self.store: dict[str, dict[bytes, bytes]] = {}
-        self.expireat_calls: list[tuple[str, int]] = []
-
-    async def hget(self, key, field):
-        return self.store.get(key, {}).get(field)
-
-    async def eval(self, script, numkeys, *args):
-        # Model both version-fenced Lua scripts: the set-if-newer cache write and
-        # the delete tombstone (a version-only marker, no blob).
-        if "DEL" in script:
-            key, ver_field, version, expireat = args
-            curver = self.store.get(key, {}).get(ver_field)
-            if curver is not None and int(curver) > int(version):
-                return 0
-            self.store[key] = {ver_field: str(int(version)).encode()}
-            self.expireat_calls.append((key, int(expireat)))
-            return 1
-        key, ver_field, blob_field, blob, version, expireat = args
-        rec = self.store.get(key, {})
-        curver = rec.get(ver_field)
-        if curver is None or int(curver) < int(version):
-            rec = self.store.setdefault(key, {})
-            rec[blob_field] = bytes(blob)
-            rec[ver_field] = str(int(version)).encode()
-            if expireat != "":
-                self.expireat_calls.append((key, int(expireat)))
-        return 1
-
-    async def delete(self, key):
-        self.store.pop(key, None)
-
-
-class _FakeCursor:
-    def __init__(self, recorder: _FakePg) -> None:
-        self._rec = recorder
-        self.rowcount = 1
-        self._last_select_row = None
-        self._last_select_rows: list = []
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *exc):
-        return False
-
-    async def execute(self, sql, params=()):
-        self._rec.executed.append((" ".join(sql.split()), params))
-        if sql.lstrip().upper().startswith("SELECT"):
-            # The fakes serve the cache hot path; a Postgres SELECT is only hit
-            # on a cache miss, which the round-trip drives only after a delete —
-            # so the durable source is empty.
-            self._last_select_row = None
-            self._last_select_rows = []
-        elif "RETURNING cache_version" in sql:
-            # A write returns the new monotonic cache_version the store fences on.
-            self._last_select_row = (1,)
-
-    async def fetchone(self):
-        return self._last_select_row
-
-    async def fetchall(self):
-        return self._last_select_rows
-
-
-class _FakeConn:
-    def __init__(self, recorder: _FakePg) -> None:
-        self._rec = recorder
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *exc):
-        return False
-
-    autocommit = False
-
-    async def set_autocommit(self, value: bool) -> None:
-        self.autocommit = value
-
-    def cursor(self):
-        return _FakeCursor(self._rec)
-
-
-class _FakePg:
-    def __init__(self) -> None:
-        self.executed: list[tuple[str, tuple]] = []
-
-    def connection(self):
-        return _FakeConn(self)
+@pytest.fixture
+def client_classes() -> list[type]:
+    """The pooled-client class each access to a backend asked for."""
+    return []
 
 
 @pytest.fixture
-def fakes(monkeypatch):
-    """Inject in-memory fakes for the pooled Redis + Postgres clients and record
-    which pooled-client class each ``client_ctx`` call asked for."""
-    redis = _FakeRedis()
-    pg = _FakePg()
-    client_classes: list[type] = []
-
-    monkeypatch.setattr(
-        redis_pg, "client_ctx", client_ctx_by_class({RedisClient: redis, PostgresClient: pg}, client_classes)
-    )
-    return redis, pg, client_classes
+def fakes(monkeypatch, client_classes: list[type]) -> tuple[FlakyRedis, FakePg]:
+    return wire_store(monkeypatch, client_classes)
 
 
 # -- De-tenant ---------------------------------------------------------------
@@ -151,74 +49,61 @@ def fakes(monkeypatch):
 
 def test_token_store_get_keyed_on_connection_id():
     assert issubclass(RedisPgConnectorTokenStore, ConnectorTokenStore)
-    # ``get`` keys on connection_id alone (self + one positional); its only other
-    # parameter is the keyword-only ``include_expired`` cleanup flag — never a
-    # tenant discriminator.
+    # ``get`` keys on connection_id alone (self + one positional); its other
+    # parameters are keyword-only flags of the read — never a tenant discriminator.
     sig = inspect.signature(RedisPgConnectorTokenStore.get)
     positional = [n for n, p in sig.parameters.items() if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
     assert positional == ["self", "connection_id"]
-    assert sig.parameters["include_expired"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert {n for n, p in sig.parameters.items() if p.kind is p.KEYWORD_ONLY} == {"include_expired", "durable"}
 
 
 def test_redis_key_has_no_tenant_segment():
-    store = RedisPgConnectorTokenStore()
-    assert store._rec_key(_CID) == f"connectors:rec:{_CID}"
-    # exactly one ':cid' tail after the 'rec' marker — no tenant in between.
-    assert store._rec_key(_CID).count(":") == 2
+    assert RedisPgConnectorTokenStore()._cache.key(CID) == f"connectors:rec:{CID}"
 
 
 async def test_put_sql_keys_by_connection_id_only(fakes):
-    _redis, pg, _ = fakes
-    store = RedisPgConnectorTokenStore()
+    _, pg = fakes
 
-    await store.put(_CID, b"cipher", create_only=True, slot=_SLOT)
+    await RedisPgConnectorTokenStore().put(stored(CID), create_only=True)
 
     insert_sql, params = pg.executed[-1]
-    assert "connection_id" in insert_sql
+    assert params[0] == CID
     assert "client_name" not in insert_sql
     assert "ON CONFLICT (connection_id)" in insert_sql
-    # (connection_id, connector_id, owner, visibility, single, blob, session_expires_at) — no tenant.
-    assert len(params) == 7
 
 
 # -- Round-trip --------------------------------------------------------------
 
 
 async def test_round_trip_by_connection_id(fakes):
-    redis, pg, _ = fakes
+    redis, pg = fakes
     store = RedisPgConnectorTokenStore()
-    blob = b"\x00\x01encrypted-blob"
+    connection = stored(CID, b"\x00\x01encrypted-blob")
 
-    # save
-    await store.put(_CID, blob, create_only=True, slot=_SLOT)
-    assert f"connectors:rec:{_CID}" in redis.store
+    await store.put(connection, create_only=True)
+    assert (await redis.entry(CID))[b"blob"] == connection.blob
+    assert await store.get(CID) == connection
 
-    # load (Redis hot path)
-    loaded = await store.get(_CID)
-    assert loaded == blob
-
-    # delete — drops the durable row and replaces the cache entry with a
-    # version-only tombstone (no blob) so a racing read cannot resurrect it
-    await store.delete(_CID)
-    assert b"blob" not in redis.store.get(f"connectors:rec:{_CID}", {})
+    # A delete drops the durable row and leaves a version-only tombstone over the cache entry, so a
+    # racing read cannot resurrect it.
+    await store.delete(CID)
+    assert b"blob" not in await redis.entry(CID)
     delete_sql, delete_params = pg.executed[-1]
     assert delete_sql.startswith("DELETE FROM connector_connections")
     assert "client_name" not in delete_sql
     assert len(delete_params) == 1
-
-    # load after delete — cache miss falls through to the (empty) durable store
-    assert await store.get(_CID) is None
+    assert await store.get(CID) is None
 
 
 # -- Pooling -----------------------------------------------------------------
 
 
-async def test_store_uses_kit_pooled_clients(fakes):
-    _redis, _pg, client_classes = fakes
+@pytest.mark.usefixtures("fakes")
+async def test_store_uses_kit_pooled_clients(client_classes: list[type]):
     store = RedisPgConnectorTokenStore()
 
-    await store.put(_CID, b"cipher", create_only=True, slot=_SLOT)
-    await store.get(_CID)
+    await store.put(stored(CID), create_only=True)
+    await store.get(CID)
     await store.live_connections()
 
     # Every backend touch went through a kit pooled client class.
@@ -234,7 +119,8 @@ def test_connector_tree_opens_no_raw_clients():
         "psycopg_pool",
         "AsyncConnectionPool",
         "httpx.AsyncClient(",
-        "from fastmcp import Client",
+        " Client(",
+        "(Client(",
     )
     offenders: list[str] = []
     for path in _CONNECTORS_DIR.rglob("*.py"):

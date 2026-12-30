@@ -69,8 +69,19 @@ async def test_used_up_attempts_fail_even_a_rerun_or_a_replay(acted, start, memo
     world.tools.flagged = {"probe"}
     job = _job(acted, start=start)
     assert await interrupted_disposition(job, attempts_used=4) == "fail"
-    verdict = await attempt_module._disposition(job.acted, start, attempts_used=4)
+    verdict = await attempt_module._disposition(job, job.acted, start, attempts_used=4)
     assert verdict.error == f"interrupted on attempt 3 of 3 and no attempts remain (acted={acted})"
+
+
+@pytest.mark.parametrize("own", [1, 5])
+async def test_the_hooks_own_attempts_stand_over_the_installations(own, memory_backend, world, hook_runs) -> None:
+    manager = hook_runs.use(memory_backend.manager(run_max_attempts=3))
+    await manager.register(hook("a", run_max_attempts=own))
+    job = _job("")
+    assert await interrupted_disposition(job, attempts_used=own) == "rerun"
+    verdict = await attempt_module._disposition(job, "", None, attempts_used=own + 1)
+    assert verdict.disposition == "fail"
+    assert verdict.error == f"interrupted on attempt {own} of {own} and no attempts remain (acted=)"
 
 
 # -- every path decides by the same rule ------------------------------------------------
@@ -81,9 +92,9 @@ def rule_calls(monkeypatch) -> list[tuple[str, int]]:
     seen: list[tuple[str, int]] = []
     real = attempt_module._disposition
 
-    async def _spy(acted, start, *, attempts_used):
+    async def _spy(job, acted, start, *, attempts_used):
         seen.append((acted, attempts_used))
-        return await real(acted, start, attempts_used=attempts_used)
+        return await real(job, acted, start, attempts_used=attempts_used)
 
     monkeypatch.setattr(attempt_module, "_disposition", _spy)
     return seen

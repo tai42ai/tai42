@@ -39,6 +39,7 @@ from tai42_skeleton.interactions import hand_over as hand_over_module
 from tai42_skeleton.operations.sessions.session_map import RecordKeyClaim
 
 from .conftest import FakeChannel, FakeManager, _channel_route, _connected, _settle, _store, _wire, record_is
+from .session_delivery import every_target_stands
 
 _OUR = "+15550001111"
 _ADDR = "+15550002222"
@@ -94,6 +95,7 @@ def session(conversations_env, monkeypatch) -> _Session:
     conversations_env.seed_route("line")
     monkeypatch.setenv("CONVERSATIONS_OVERLAP_CANCEL_POLL_SECONDS", "0.02")
     caps_module._CAPS_CACHE.clear()
+    every_target_stands(monkeypatch)
     fake = _Session()
     for name in ("deliver_input", "record_key_session_opened", "find_input"):
         monkeypatch.setattr(hand_over_module, name, getattr(fake, name))

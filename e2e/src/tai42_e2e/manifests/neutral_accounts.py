@@ -1,5 +1,5 @@
-"""A stack's accounts providers: the neutral ones added, members fixed by the env, beside the stack's own providers;
-or every one dropped."""
+"""A stack's accounts providers: the Postgres one added, so people sign in; the neutral ones added, members fixed by
+the env, beside the stack's own providers; or every one dropped."""
 
 from __future__ import annotations
 
@@ -23,6 +23,30 @@ _ACCOUNTS_PROVIDERS = {
     _RIVAL_ACCOUNTS_MODULE: "neutral-accounts-rival",
     _POSTGRES_ACCOUNTS_MODULE: "accounts-postgres",
 }
+
+#: The routers a person is invited, signed in and administered through.
+_SIGN_IN_ROUTERS = [
+    "tai42_skeleton.routers.login",
+    "tai42_skeleton.routers.principals",
+    "tai42_skeleton.routers.members",
+    "tai42_skeleton.routers.member_actions",
+    f"{_POSTGRES_ACCOUNTS_MODULE}.routes_login",
+    f"{_POSTGRES_ACCOUNTS_MODULE}.routes_users",
+]
+
+
+def with_accounts_sign_in(base: StackConfig) -> StackConfig:
+    """``base``, access control on, with the Postgres accounts provider and the routers its people sign in through.
+
+    The provider resolves ahead of the stack's own: it claims its own session tokens and leaves every other
+    credential to the next."""
+    manifest = {
+        **base.manifest,
+        "lifecycle_modules": [*base.manifest["lifecycle_modules"], _POSTGRES_ACCOUNTS_MODULE],
+        "routers_modules": list(dict.fromkeys([*base.manifest.get("routers_modules", []), *_SIGN_IN_ROUTERS])),
+    }
+    providers = [_ACCOUNTS_PROVIDERS[_POSTGRES_ACCOUNTS_MODULE], *json.loads(base.env["ACCESS_CONTROL_AUTH_PROVIDERS"])]
+    return replace(base, manifest=manifest, env={**base.env, "ACCESS_CONTROL_AUTH_PROVIDERS": json.dumps(providers)})
 
 
 def with_neutral_accounts(

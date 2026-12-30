@@ -6,7 +6,7 @@ pointer, and rollback. The store knows NOTHING about presets/policies/agents —
 those are typed VIEWS layered on top. Identity is ``(kind, name)`` throughout; every write is one transaction.
 
 This package holds the :class:`VersionedStore` Protocol plus its record models
-(:class:`DocumentRecord`, :class:`DocumentVersion`) and typed errors. It is
+(:class:`DocumentRecord`, :class:`DocumentVersion`, :class:`ActiveVersion`) and typed errors. It is
 reached from the assembled facade as ``app.versioning.store`` (see
 :class:`~tai42_contract.app.facets.AppVersioning`).
 """
@@ -17,12 +17,13 @@ from contextlib import AbstractAsyncContextManager
 from typing import Any, Protocol, runtime_checkable
 
 from tai42_contract.versioning.errors import (
+    DocumentActiveVersionMovedError,
     DocumentExistsError,
     DocumentNotFoundError,
     DocumentStoreError,
     DocumentVersionNotFoundError,
 )
-from tai42_contract.versioning.models import DocumentRecord, DocumentVersion
+from tai42_contract.versioning.models import ActiveVersion, DocumentRecord, DocumentVersion
 
 
 @runtime_checkable
@@ -48,7 +49,7 @@ class VersionedStore(Protocol):
     categorization a ``kind``'s body may carry.
 
     A write method (:meth:`create`, :meth:`save_version`, :meth:`delete`,
-    :meth:`rollback`) accepts an optional ``tx`` — the handle from an open
+    :meth:`rollback`, :meth:`rename`) accepts an optional ``tx`` — the handle from an open
     :meth:`transaction`. Passed, the write runs WITHIN that unit of work and commits
     or rolls back with it; omitted, the write is self-contained and atomic on its own.
     """
@@ -92,12 +93,15 @@ class VersionedStore(Protocol):
         tags: list[str] | None = None,
         *,
         tx: VersionedStoreTransaction | None = None,
+        checked: ActiveVersion[Any] | None = None,
     ) -> DocumentVersion:
         """Append a new version and bump the active pointer to it, one transaction.
 
         ``new_version = max(version) + 1``, NOT ``active_version + 1``. A partial failure rolls
-        the whole save back — no orphan version, no half-bumped pointer. Raise
-        :class:`DocumentNotFoundError` if absent. Runs within ``tx`` when one is supplied.
+        the whole save back — no orphan version, no half-bumped pointer. ``checked`` holds the
+        save to the active version the caller read and checked: where that record's version is no
+        longer the active one, raise :class:`DocumentActiveVersionMovedError` and write nothing.
+        Raise :class:`DocumentNotFoundError` if absent. Runs within ``tx`` when one is supplied.
         """
         ...
 
@@ -153,12 +157,20 @@ class VersionedStore(Protocol):
         ...
 
     async def rollback(
-        self, kind: str, name: str, version: int, *, tx: VersionedStoreTransaction | None = None
+        self,
+        kind: str,
+        name: str,
+        version: int,
+        *,
+        tx: VersionedStoreTransaction | None = None,
+        checked: ActiveVersion[Any] | None = None,
     ) -> DocumentRecord:
         """Re-point ``active_version`` to ``version`` (NO data copy).
 
-        Raise :class:`DocumentVersionNotFoundError` if that version does not exist. Runs
-        within ``tx`` when one is supplied.
+        ``checked`` holds the re-point to the active version the caller read: where that record's
+        version is no longer the active one, raise :class:`DocumentActiveVersionMovedError` and
+        write nothing. Raise :class:`DocumentVersionNotFoundError` if ``version`` does not exist.
+        Runs within ``tx`` when one is supplied.
         """
         ...
 
@@ -170,10 +182,10 @@ class VersionedStore(Protocol):
         """
         ...
 
-    async def soft_delete(self, kind: str, name: str) -> None:
+    async def soft_delete(self, kind: str, name: str, *, tx: VersionedStoreTransaction | None = None) -> None:
         """Set ``is_active = False``, keeping the version history (audit).
 
-        The document drops out of ``list``/``get`` but its rows survive.
+        The document drops out of ``list``/``get`` but its rows survive. Runs within ``tx`` when one is supplied.
         """
         ...
 
@@ -190,23 +202,36 @@ class VersionedStore(Protocol):
         """
         ...
 
-    async def rename(self, kind: str, name: str, new_name: str) -> DocumentRecord:
+    async def rename(
+        self,
+        kind: str,
+        name: str,
+        new_name: str,
+        *,
+        tx: VersionedStoreTransaction | None = None,
+        checked: ActiveVersion[Any] | None = None,
+    ) -> DocumentRecord:
         """Re-key the ACTIVE document ``(kind, name)`` to ``(kind, new_name)`` in one atomic write.
 
-        The whole version history, every per-version ``tags`` label, and
+        The record keeps its :attr:`DocumentRecord.id`. The whole version history, every per-version ``tags`` label, and
         the ``active_version`` pointer move untouched — versions key on the document,
         not the name, so nothing is copied. The ``body`` is never inspected (the store
         stays body-opaque). A soft-deleted ghost named ``new_name`` does NOT block (the
         same partial-unique identity rule :meth:`create` follows), and a soft-deleted
-        ghost of ``name`` is left untouched as audit history. Raise
+        ghost of ``name`` is left untouched as audit history. ``checked`` holds the move to the
+        active version the caller read: where that record's version is no longer the active one,
+        raise :class:`DocumentActiveVersionMovedError` and write nothing. Raise
         :class:`DocumentNotFoundError` if ``(kind, name)`` has no active row; raise
         :class:`DocumentExistsError` (carrying ``new_name``) if ``(kind, new_name)`` is
-        already a live document.
+        already a live document. Runs within ``tx`` when one is supplied; the duplicate raise
+        aborts that ``tx``, which then writes nothing.
         """
         ...
 
 
 __all__ = [
+    "ActiveVersion",
+    "DocumentActiveVersionMovedError",
     "DocumentExistsError",
     "DocumentNotFoundError",
     "DocumentRecord",

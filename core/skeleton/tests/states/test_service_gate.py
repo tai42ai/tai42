@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
+from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.states.errors import (
     DeclarationInUseError,
     SchemaNarrowsError,
@@ -19,20 +20,22 @@ from tai42_contract.states.errors import (
 )
 from tai42_contract.states.models import (
     AttachBody,
-    ConsumerRow,
     StateContext,
     StateDeclaration,
     StateTemplateDocument,
     SubjectCandidates,
     WriteOrigin,
 )
+from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations.managers.redis_conversations_manager import RedisConversationsManager
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService, state_context
+from tai42_skeleton.tools import holder_kinds
 
+from .._fakes.access_control_gate import set_access_control
 from .fake_service_store import _STATE, FakeStatesStore, _subject, serve_only_the_known_person
 
 
@@ -158,29 +161,25 @@ async def test_kind_removal_refused_with_records(unbound_svc: StatesService) -> 
         await unbound_svc.put_declaration(_STATE)  # drops the 'person' kind still holding a record
 
 
-async def test_delete_refused_while_a_hook_binds_the_state(unbound_svc: StatesService) -> None:
+async def test_delete_refused_while_a_record_binds_the_state(
+    monkeypatch: pytest.MonkeyPatch, unbound_svc: StatesService
+) -> None:
+    set_access_control(monkeypatch, enable=False)
     await unbound_svc.put_declaration(_STATE)
+    summary = "conversation config tool/echo binds state 'alerts'"
+    held = {"alerts": [holder_kinds.CONVERSATION_CONFIG.holder(name="echo", summary=summary)]}
 
-    async def hook_lister(_state: str):
-        return [ConsumerRow(kind="hook", name="on-alert", detail="supplies kind thread")]
+    async def lister(_states: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
+        return held
 
-    unbound_svc.register_consumer_lister("hook", hook_lister)
-    # A state referenced only by a hook (no record, no attach) is still in use — the
-    # DeclarationInUseError guard reads the consumer union, so the hook blocks the delete.
-    with pytest.raises(DeclarationInUseError, match="hook:on-alert"):
+    unbound_svc.register_consumer_lister("conversation config", lister)
+    # A state no record and no attach uses is still in use while a binding names it.
+    with pytest.raises(DeclarationInUseError, match=summary):
         await unbound_svc.delete_declaration("alerts")
-
-
-async def test_delete_allowed_when_only_an_unavailable_family_is_listed(unbound_svc: StatesService) -> None:
-    await unbound_svc.put_declaration(_STATE)
-
-    async def unavailable_lister(_state: str):
-        return [ConsumerRow(kind="schedule", unavailable="no scheduling backend")]
-
-    unbound_svc.register_consumer_lister("schedule", unavailable_lister)
-    # A muted, cannot-list family is not a binder — it never blocks a delete.
+    held.clear()
     await unbound_svc.delete_declaration("alerts")
-    assert await unbound_svc.get_declaration("alerts") is None
+    with pytest.raises(RecordOutOfReachError):
+        await unbound_svc.get_declaration("alerts")
 
 
 async def test_attach_validator_runs_before_write(svc: StatesService) -> None:

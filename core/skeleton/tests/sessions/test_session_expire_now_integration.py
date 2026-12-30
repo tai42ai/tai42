@@ -43,9 +43,10 @@ async def _session(*, ended: bool = False, state: str = "idle") -> str:
     session_id = f"s-{uuid.uuid4().hex[:12]}"
     expires = datetime.now(UTC) + (timedelta(hours=-1) if ended else timedelta(hours=1))
     await execute_store_sql(
-        "INSERT INTO sessions (id, owner, agent, agent_version, kind, state, keep_running, network, expires_at, "
-        "expiry_cause, idle_shutdown_seconds) VALUES (%s, %s, 'assistant', 1, 'scripted', %s, false, 'none', %s, "
-        "'lifetime', 600)",
+        "INSERT INTO sessions (id, owner, agent, agent_version, kind, state, keep_running, "
+        "sandbox_profile, network, idle_seconds, expires_at, expiry_cause) "
+        "VALUES (%s, %s, 'assistant', 1, 'scripted', %s, false, 'default', "
+        "'none', 600, %s, 'lifetime')",
         (session_id, _OWNER, state, expires),
     )
     return session_id

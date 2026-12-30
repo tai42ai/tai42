@@ -7,12 +7,13 @@ from typing import Any, cast
 
 from tai42_contract.app.responses import ApplyResponse
 from tai42_contract.errors import UnavailableError
+from tai42_contract.secrets import SecretText
 from tai42_kit.settings import fold_env_name, unknown_owned_env_keys
 from tai42_kit.utils.data.env_markers import format_env_marker
 
 from tai42_skeleton.app.boot_rules import translate_config_invariants
-from tai42_skeleton.config.boundary import EnvKeyClasses
-from tai42_skeleton.config.file_manager import ENV_KEY_RE
+from tai42_skeleton.config.boundary import ENV_KEY_RE, EnvKeyClasses
+from tai42_skeleton.config.deployment_env import DeploymentOwnership, known_fleet_env
 from tai42_skeleton.config.service import ConfigService
 from tai42_skeleton.operations import BadRequestError, ConflictError, UpstreamError, operation
 from tai42_skeleton.operations._broadcast import apply_response
@@ -52,13 +53,13 @@ def _derive_secret_env_key(key_hint: str, taken: Callable[[str], bool]) -> str:
 
     The hint is uppercased and reduced to the shell-identifier charset; an empty or
     non-identifier result falls back to ``SECRET``. The name is then made unique against
-    ``taken`` (it holds a stored env key, an X-band key and every name that sets a registered
-    settings field, all compared folded, as the settings layer matches names) by appending
-    ``_2``, ``_3``, … — so a generated key never clobbers an existing key nor collides with a
-    deployment X-band name. A name the owned-prefix audit would refuse (under an owned settings
-    prefix, accepted by no group) is minted under ``SECRET_`` instead; when that is refused too,
-    no generated key can be written and a ``ValueError`` asks for an explicit key. The value is
-    NEVER derived from the secret and is never returned to the caller.
+    ``taken`` (it holds a stored env key, a key the deployment sets, an X-band key and every name
+    that sets a registered settings field, all compared folded, as the settings layer matches
+    names) by appending ``_2``, ``_3``, … — so a generated key never clobbers an existing key nor
+    collides with a name no env write may set. A name the owned-prefix audit would refuse (under
+    an owned settings prefix, accepted by no group) is minted under ``SECRET_`` instead; when that
+    is refused too, no generated key can be written and a ``ValueError`` asks for an explicit key.
+    The value is NEVER derived from the secret and is never returned to the caller.
     """
     base = _NON_ENV_KEY_CHAR.sub("_", key_hint).strip("_").upper()
     if not base or not _ENV_KEY_START.match(base):
@@ -85,7 +86,9 @@ def _unique_env_key(base: str, taken: Callable[[str], bool]) -> str:
     return candidate
 
 
-def _resolve_secret_env_key(explicit: str | None, hint: str | None, value: str, stored: dict[str, str]) -> str:
+def _resolve_secret_env_key(
+    explicit: str | None, hint: str | None, value: str, stored: dict[str, str], ownership: DeploymentOwnership
+) -> str:
     """Resolve the env KEY a secret is stored under: exactly one of an EXPLICIT ``explicit`` key or a ``hint``.
 
     ``hint`` is a base to generate from (``key | key_hint``).
@@ -93,9 +96,10 @@ def _resolve_secret_env_key(explicit: str | None, hint: str | None, value: str, 
     ``ValueError`` → 400) and REFUSED if it collides with an existing stored key holding a
     DIFFERENT value (never a silent overwrite of a live secret; an identical value is an
     idempotent re-send, no collision). A generated key is made unique against the stored keys,
-    the X band, AND every name that sets a registered settings field, so it never clobbers a stored key
-    nor SHADOWS a registered var, and lies outside every owned settings prefix so the env write
-    accepts it. Raises ``ValueError`` (the op maps it to a 400).
+    the keys the deployment sets by ``ownership``, the X band, AND every name that sets a
+    registered settings field, so it never clobbers a stored key nor SHADOWS a registered var, and
+    lies outside every owned settings prefix so the env write accepts it. Raises
+    ``ValueError`` (the op maps it to a 400).
     """
     if (explicit is None) == (hint is None):
         raise ValueError("provide exactly one of 'key' (explicit) or 'key_hint' (to generate from)")
@@ -112,7 +116,12 @@ def _resolve_secret_env_key(explicit: str | None, hint: str | None, value: str, 
     classes = EnvKeyClasses()
 
     def taken(key: str) -> bool:
-        return fold_env_name(key) in stored_names or classes.x_band(key) or classes.sets_a_field(key)
+        return (
+            fold_env_name(key) in stored_names
+            or ownership.owns(key)
+            or classes.x_band(key)
+            or classes.sets_a_field(key)
+        )
 
     return _derive_secret_env_key(cast("str", hint), taken)
 
@@ -171,7 +180,7 @@ def _pointer_index(node: list[Any], segment: str, segments: list[str]) -> int:
     response_model=ApplyResponse,
 )
 async def set_mcp_secret_env(
-    value: str, manifest_pointer: str, key: str | None = None, key_hint: str | None = None
+    value: SecretText, manifest_pointer: str, key: str | None = None, key_hint: str | None = None
 ) -> Any:
     """Store a pasted secret as an env value and reference it from the manifest by a marker.
 
@@ -184,8 +193,9 @@ async def set_mcp_secret_env(
     NO rollback — the env write stands as an inert, re-runnable orphan and the op raises
     loudly. An explicit ``key`` colliding with an existing stored key holding a DIFFERENT value
     is a loud 400 naming the key; a generated key never shadows a registered settings
-    ``env_var``. The pointer's HEAD segment MUST be ``mcp`` (loud 400 otherwise). The response
-    is the ``reloadConfigResult`` shape; the resolved key is NEVER returned. A dangling
+    ``env_var`` nor takes a name the deployment sets. The pointer's HEAD segment MUST be ``mcp``
+    (loud 400 otherwise). The response is the ``reloadConfigResult`` shape; the resolved key is
+    NEVER returned. A dangling
     ``!ENV`` / X-band refusal (the shared boundary validator, same as ``POST /api/mcp-config``)
     and a value its settings group refuses surface as a loud 400 naming the key, or the group
     where it refuses its settings as a whole. An explicit ``key`` that is a recycle-class
@@ -207,9 +217,12 @@ async def set_mcp_secret_env(
         # write against a snapshot no concurrent combined op can clobber.
         #
         # Resolve the key: an explicit key (collision-refused) or generated from the hint
-        # (unique against stored keys, the X band, and every registered env_var). A bad key is
-        # a ValueError the op maps to a 400 below (raised before any write).
-        key_resolved = _resolve_secret_env_key(key, key_hint, value, stored)
+        # (unique against stored keys, the deployment's keys, the X band, and every registered
+        # env_var). A bad key is a ValueError the op maps to a 400 below (raised before any write).
+        # The pipeline resolved the fleet's ownership just before this call and nothing was
+        # awaited since, so the fleet as last read is the one it judges the write by.
+        ownership = DeploymentOwnership(*known_fleet_env())
+        key_resolved = _resolve_secret_env_key(key, key_hint, value, stored, ownership)
 
         # Mark the new key secret: APPEND to the current marks read from the STORED env —
         # never the settings cache, which is stale until a reload and would clobber a mark a

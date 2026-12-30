@@ -26,7 +26,7 @@ from .._fakes.mcp_surface import clean_server
 from .conftest import client_tool_handle
 
 pytestmark = [
-    pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform"),
+    pytest.mark.usefixtures("preset_use_admitted", "every_preset_has_an_owner", "door_context", "as_the_platform"),
     pytest.mark.usefixtures(clean_server.__name__),
 ]
 
@@ -70,6 +70,21 @@ def test_client_tool_strips_injected_ctx_and_runs_via_bridge(monkeypatch, caplog
                 out = await client_tool.invoke({"q": "How many apples?"})
             assert out == "How many apples?:42 apples"
             assert any("falling back to the platform LLM" in r.message for r in caplog.records)
+
+    asyncio.run(run())
+
+
+def test_an_empty_list_of_names_binds_no_tool():
+    async def run() -> None:
+        async with app.app_context(Manifest.model_validate({})):
+
+            @app.tools.tool(force=True)
+            async def served() -> str:
+                """Answer."""
+                return "x"
+
+            assert await app.tools.get_client_tools([]) == []
+            assert "served" in {handle.name for handle in await app.tools.get_client_tools()}
 
     asyncio.run(run())
 

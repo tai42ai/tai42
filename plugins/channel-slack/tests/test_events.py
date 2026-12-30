@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
+import httpx
 import pytest
 from tai42_contract.channels import AnswerForwardError, InboundAnswerOutcome
 from tai42_contract.conversations import InboundRejectionReason
@@ -20,20 +21,24 @@ from tai42_contract.interactions import (
     MediaTypeNotAllowedError,
 )
 from tai42_contract.interactions.models import MediaKind
+from tai42_kit.interactions import MediaIngestOwn
 from tai42_kit.net import MediaFetchError
 from tai42_kit.settings import reset_all_settings
 
+from tai42_channel_slack.client import SlackCallError
 from tai42_channel_slack.inbound.events import slack_inbound
 
 from .conftest import (
-    TEST_ALLOWED_RECIPIENT,
     TEST_BOT_TOKEN,
     TEST_BOT_USER_ID,
+    TEST_CONNECTION_ID,
     TEST_DEFAULT_RECIPIENT,
     TEST_SIGNING_SECRET,
+    TEST_WORKSPACE_ID,
     FakeStream,
     body_json,
     fake_open_media_stream,
+    make_connection,
     make_ingested,
     make_request,
     seed_correlation,
@@ -44,7 +49,8 @@ pytestmark = pytest.mark.usefixtures("slack_env")
 
 _CALLBACK = "http://gateway/api/interactions/callback/ticket-7"
 _THREAD_TS = "1712345678.000100"
-_CORR_KEY = f"channel:slack:corr:{_THREAD_TS}"
+_THREAD_KEY = f"{TEST_WORKSPACE_ID}:{TEST_DEFAULT_RECIPIENT}:{_THREAD_TS}"
+_CORR_KEY = f"channel:slack:corr:{_THREAD_KEY}"
 _DEDUPE_KEY = "channel:slack:event:Ev001"
 
 
@@ -53,7 +59,13 @@ def _signed(body: bytes):
 
 
 def _event_body(event: dict[str, Any] | None = None, event_id: str | None = "Ev001", **envelope: Any) -> bytes:
-    payload: dict[str, Any] = {"type": "event_callback", **envelope}
+    # In a shared channel the envelope's own team is the author's, the authorization's the bot's.
+    payload: dict[str, Any] = {
+        "type": "event_callback",
+        "team_id": "T0ELSEWHERE",
+        "authorizations": [{"team_id": TEST_WORKSPACE_ID}],
+        **envelope,
+    }
     if event_id is not None:
         payload["event_id"] = event_id
     if event is not None:
@@ -125,6 +137,66 @@ async def test_non_event_callback_envelope_is_ignored():
     assert body_json(response) == {"status": "ignored"}
 
 
+@pytest.mark.parametrize(
+    "envelope",
+    [
+        pytest.param({"authorizations": [{"team_id": "T0UNKNOWN"}]}, id="no-connection"),
+        pytest.param({"authorizations": [{"team_id": None}]}, id="organisation-wide"),
+        pytest.param({"authorizations": []}, id="no-authorization"),
+    ],
+)
+async def test_an_event_no_connection_serves_is_logged_and_acked_unclaimed(
+    envelope, fake_redis, stub_conversations, caplog
+):
+    with caplog.at_level("WARNING"):
+        response = await slack_inbound(_signed(_event_body(event=_reply_event(), **envelope)))
+
+    assert response.status_code == 200
+    assert body_json(response) == {"status": "ignored"}
+    assert stub_conversations.accept_calls == []
+    assert stub_conversations.rejected_calls == []
+    assert _DEDUPE_KEY not in fake_redis.store
+    assert any(record.name.startswith("tai42_channel_slack") for record in caplog.records)
+
+
+async def test_an_event_of_a_refused_connection_is_logged_and_acked(fake_redis, connectors, stub_conversations, caplog):
+    connectors.refuse("the connection's owner is gone")
+
+    with caplog.at_level("WARNING"):
+        response = await slack_inbound(_signed(_event_body(event=_reply_event())))
+
+    assert body_json(response) == {"status": "ignored"}
+    assert stub_conversations.accept_calls == []
+    assert any("owner is gone" in record.getMessage() for record in caplog.records)
+
+
+def _tokens_revoked_body(bot_users: list[str]) -> bytes:
+    return json.dumps(
+        {
+            "type": "event_callback",
+            "event_id": "Ev009",
+            "team_id": TEST_WORKSPACE_ID,
+            "event": {"type": "tokens_revoked", "tokens": {"oauth": ["U012345"], "bot": bot_users}},
+        }
+    ).encode()
+
+
+async def test_tokens_revoked_naming_the_bot_is_written_on_its_connection(connectors):
+    response = await slack_inbound(_signed(_tokens_revoked_body(["U0OTHERBOT", TEST_BOT_USER_ID])))
+
+    assert response.status_code == 200
+    ((connection_id, text),) = connectors.errors
+    assert connection_id == TEST_CONNECTION_ID
+    assert "tokens_revoked" in text
+
+
+async def test_tokens_revoked_naming_other_bots_writes_nothing(connectors):
+    response = await slack_inbound(_signed(_tokens_revoked_body(["U0OTHERBOT"])))
+
+    assert response.status_code == 200
+    assert connectors.errors == []
+
+
 async def test_happy_path_forwards_answer_and_drops_correlation(fake_redis, channels):
     seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
@@ -134,41 +206,42 @@ async def test_happy_path_forwards_answer_and_drops_correlation(fake_redis, chan
     assert response.status_code == 200
     assert body_json(response) == {"status": "forwarded"}
     (call,) = channels.inbound_calls
-    assert call.correlation_key == _THREAD_TS
+    assert call.correlation_key == _THREAD_KEY
     assert call.answer == "yes, deploy it"
     assert call.bridge.owns_retry_notice is False  # a threaded reply is re-answerable in place
     assert _CORR_KEY not in fake_redis.store  # released by the ladder (mirrored)
     assert _DEDUPE_KEY in fake_redis.store  # claim kept: retries ack as duplicates
 
 
-async def test_reply_from_allowlisted_conversation_forwards(fake_redis, channels):
-    # A question can be delivered to any allowlisted recipient, so a
-    # correlated reply from that conversation — not only the default one — is
-    # a real answer that reaches the ladder.
-    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
+@pytest.mark.parametrize("listed", [True, False], ids=["a list without it", "no list"])
+async def test_a_reply_in_the_asked_conversation_answers_whatever_the_recipient_list_says(
+    listed, fake_redis, channels, stub_conversations, monkeypatch
+):
+    if not listed:
+        monkeypatch.delenv("CHANNEL_SLACK_DEFAULT_RECIPIENT")
+        monkeypatch.delenv("CHANNEL_SLACK_ALLOWED_RECIPIENTS")
+        reset_all_settings()
+    key = f"{TEST_WORKSPACE_ID}:D0DIRECT:{_THREAD_TS}"
+    seed_correlation(fake_redis, f"channel:slack:corr:{key}", _CALLBACK)
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
 
-    event = _reply_event(channel=TEST_ALLOWED_RECIPIENT)
-    response = await slack_inbound(_signed(_event_body(event=event)))
+    response = await slack_inbound(_signed(_event_body(event=_reply_event(channel="D0DIRECT"))))
 
     assert body_json(response) == {"status": "forwarded"}
     (call,) = channels.inbound_calls
+    assert call.correlation_key == key
     assert call.answer == "yes, deploy it"
+    assert stub_conversations.accept_calls == []
 
 
-async def test_bridge_only_deployment_needs_no_ask_recipients(fake_redis, stub_conversations, monkeypatch):
-    # No default recipient and an empty allowlist: ask correlation can never
-    # match, but a bridge-only deployment must still forward messages to the bridge.
-    monkeypatch.delenv("CHANNEL_SLACK_DEFAULT_RECIPIENT")
-    monkeypatch.delenv("CHANNEL_SLACK_ALLOWED_RECIPIENTS")
-    reset_all_settings()
+async def test_a_reply_in_another_conversation_with_the_same_ts_is_no_answer(fake_redis, channels, stub_conversations):
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
 
-    response = await slack_inbound(_signed(_event_body(event=_reply_event())))
+    response = await slack_inbound(_signed(_event_body(event=_reply_event(channel="C0OTHER"))))
 
     assert body_json(response) == {"status": "accepted"}
-    (call,) = stub_conversations.accept_calls
-    assert call["client_address"] == TEST_DEFAULT_RECIPIENT
-    assert _DEDUPE_KEY in fake_redis.store  # processed: retries ack as duplicate
+    assert channels.inbound_calls == []
+    assert _CORR_KEY in fake_redis.store
 
 
 async def test_duplicate_event_id_acks_without_second_forward(fake_redis, channels):
@@ -434,18 +507,18 @@ async def test_me_message_bridges_like_a_plain_message(fake_redis, stub_conversa
     assert call["params"] is None
 
 
-async def test_thread_broadcast_in_allowlisted_channel_resolves_answer(fake_redis, channels):
+async def test_thread_broadcast_resolves_answer(fake_redis, channels):
     # A thread reply also sent to the channel (subtype thread_broadcast) carries thread_ts:
-    # inside an allowlisted recipient with a pending question it resolves the answer.
+    # in a pending question's thread it is the answer.
     seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
 
-    event = _reply_event(subtype="thread_broadcast", channel=TEST_ALLOWED_RECIPIENT)
+    event = _reply_event(subtype="thread_broadcast")
     response = await slack_inbound(_signed(_event_body(event=event)))
 
     assert body_json(response) == {"status": "forwarded"}
     (call,) = channels.inbound_calls
-    assert call.correlation_key == _THREAD_TS
+    assert call.correlation_key == _THREAD_KEY
     assert call.answer == "yes, deploy it"
 
 
@@ -461,7 +534,7 @@ async def test_thread_broadcast_without_pending_question_bridges(fake_redis, stu
     assert call["client_address"] == TEST_DEFAULT_RECIPIENT
 
 
-_OPEN_ATTR = "tai42_channel_slack.inbound.events.open_media_stream"
+_OPEN_ATTR = "tai42_channel_slack.inbound.files.open_media_stream"
 
 
 def _file_share_event(files: list[Any], *, text: str | None = None, **overrides: Any) -> dict[str, Any]:
@@ -566,6 +639,26 @@ async def test_file_share_two_files_bridge_two_served_turns_with_per_item_ids(
     assert second["attachments"][0].url == video.item.url
 
 
+@pytest.mark.parametrize("settings", [{}, {"media": {"max_image_bytes": 5}}])
+async def test_every_shared_file_is_ingested_under_what_its_connection_sets_for_itself(
+    fake_redis, stub_conversations, stub_media, connectors, monkeypatch, settings
+):
+    connectors.connections[TEST_CONNECTION_ID] = make_connection(settings=settings)
+    monkeypatch.setattr(_OPEN_ATTR, fake_open_media_stream())
+    stub_media.ingest_default = make_ingested(kind=MediaKind.IMAGE, mime="image/png")
+    event = _file_share_event(
+        [
+            {"id": "F1", "url_private": "https://files.slack.com/f1", "name": "a.png", "mimetype": "image/png"},
+            {"id": "F2", "url_private": "https://files.slack.com/f2", "name": "b.png", "mimetype": "image/png"},
+        ]
+    )
+
+    await slack_inbound(_signed(_event_body(event=event)))
+
+    own = MediaIngestOwn.model_validate(settings.get("media", {}))
+    assert [ingest.own for ingest in stub_media.ingest_calls] == [own, own]
+
+
 async def test_file_share_blank_text_uses_placeholder(fake_redis, stub_conversations, stub_media, monkeypatch):
     monkeypatch.setattr(_OPEN_ATTR, fake_open_media_stream(FakeStream(content_type="application/pdf")))
     stub_media.ingest_default = make_ingested(kind=MediaKind.DOCUMENT, mime="application/pdf", filename="notes.pdf")
@@ -582,20 +675,6 @@ async def test_file_share_blank_text_uses_placeholder(fake_redis, stub_conversat
     assert stub_conversations.rejected_calls == []  # the files are the content: no unreadable notice
 
 
-async def test_file_share_without_a_bot_user_id_raises_before_any_notice(fake_redis, stub_conversations, monkeypatch):
-    # The rejection notice is drawn from the route of the receiving identity (the bot user id);
-    # with it unset the file door is misconfigured, raised loudly as the bridge door does.
-    monkeypatch.delenv("CHANNEL_SLACK_BOT_USER_ID")
-    reset_all_settings()
-    event = _file_share_event([{"id": "F1", "filetype": "binary"}])
-
-    with pytest.raises(ValueError, match="CHANNEL_SLACK_BOT_USER_ID"):
-        await slack_inbound(_signed(_event_body(event=event)))
-
-    assert stub_conversations.rejected_calls == []
-    assert stub_conversations.accept_calls == []
-
-
 async def test_file_share_unfetchable_file_notifies_rejected_and_acks(fake_redis, stub_conversations):
     # A file with neither a fetchable url_private nor a name cannot be represented as a
     # turn: with no caption to bridge, the shared rejection reply + event fires and the
@@ -610,7 +689,7 @@ async def test_file_share_unfetchable_file_notifies_rejected_and_acks(fake_redis
     (rejected,) = stub_conversations.rejected_calls
     assert rejected["channel_id"] == "slack"
     assert rejected["recipient"] == TEST_DEFAULT_RECIPIENT
-    assert rejected["sender_identity"] == TEST_BOT_USER_ID
+    assert rejected["sender_identity"] == TEST_WORKSPACE_ID
     assert rejected["kind"] == "file"
     assert rejected["reason"] is InboundRejectionReason.UNSUPPORTED_TYPE
 
@@ -898,3 +977,306 @@ async def test_file_share_rejection_not_repeated_when_a_later_file_faults_and_sl
     assert len(stub_conversations.rejected_calls) == 1  # still exactly one across both passes
     # The good file is (idempotently) bridged on both passes; the rejection is not repeated.
     assert [c["provider_message_id"] for c in stub_conversations.accept_calls] == ["Ev001-1", "Ev001-1"]
+
+
+_IMAGE_FILE = {"id": "F1", "url_private": "https://files.slack.com/f1", "name": "a.png", "mimetype": "image/png"}
+
+
+async def test_an_external_file_is_fetched_with_no_credential(fake_redis, stub_conversations, stub_media, monkeypatch):
+    calls: list[Any] = []
+    monkeypatch.setattr(_OPEN_ATTR, fake_open_media_stream(calls=calls))
+    stub_media.ingest_default = make_ingested()
+    event = _file_share_event(
+        [
+            {
+                **_IMAGE_FILE,
+                "mode": "external",
+                "is_external": True,
+                "url_private": "https://drive.example.com/f1",
+                "url_private_download": "https://files.slack.com/f1?dl=1",
+            }
+        ]
+    )
+
+    response = await slack_inbound(_signed(_event_body(event=event)))
+
+    assert body_json(response) == {"status": "accepted"}
+    (fetched,) = calls
+    assert fetched.url == "https://drive.example.com/f1"
+    assert fetched.headers is None
+    assert fetched.auth is None
+
+
+async def test_a_file_sent_without_its_details_is_asked_for_by_its_id(
+    fake_redis, http_script, stub_conversations, stub_media, monkeypatch
+):
+    calls: list[Any] = []
+    monkeypatch.setattr(_OPEN_ATTR, fake_open_media_stream(calls=calls))
+    stub_media.ingest_default = make_ingested()
+    http_script.results = [httpx.Response(200, json={"ok": True, "file": _IMAGE_FILE})]
+    event = _file_share_event([{"id": "F1", "file_access": "check_file_info"}], text="look")
+
+    response = await slack_inbound(_signed(_event_body(event=event)))
+
+    assert body_json(response) == {"status": "accepted"}
+    (asked,) = http_script.requests
+    assert asked.url.path.endswith("/files.info")
+    assert asked.url.params["file"] == "F1"
+    assert asked.headers["Authorization"] == f"Bearer {TEST_BOT_TOKEN}"
+    assert [fetched.url for fetched in calls] == ["https://files.slack.com/f1"]
+    (call,) = stub_conversations.accept_calls
+    assert call["text"] == "look"
+    assert stub_conversations.rejected_calls == []
+
+
+async def test_a_file_slack_will_not_tell_gets_the_could_not_receive_notice(
+    fake_redis, http_script, stub_conversations
+):
+    http_script.results = [httpx.Response(200, json={"ok": False, "error": "access_denied"})]
+    event = _file_share_event([{"id": "F1", "file_access": "check_file_info"}])
+
+    response = await slack_inbound(_signed(_event_body(event=event)))
+
+    assert body_json(response) == {"status": "ignored"}
+    (rejected,) = stub_conversations.rejected_calls
+    assert rejected["kind"] == "file"
+    assert rejected["reason"] is InboundRejectionReason.COULD_NOT_RECEIVE
+
+
+async def test_a_file_whose_details_slack_could_not_answer_is_redelivered(fake_redis, http_script, stub_conversations):
+    http_script.results = [httpx.ConnectError("down")]
+    event = _file_share_event([{"id": "F1", "file_access": "check_file_info"}])
+
+    with pytest.raises(SlackCallError):
+        await slack_inbound(_signed(_event_body(event=event)))
+
+    assert _DEDUPE_KEY not in fake_redis.store
+    assert stub_conversations.rejected_calls == []
+
+
+async def test_a_file_reply_to_a_question_bridges_its_files_then_answers_with_its_words(
+    fake_redis, channels, stub_conversations, stub_media, monkeypatch
+):
+    monkeypatch.setattr(_OPEN_ATTR, fake_open_media_stream())
+    stub_media.ingest_default = make_ingested()
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
+    channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
+    event = _file_share_event([_IMAGE_FILE], text="R&amp;D", thread_ts=_THREAD_TS)
+
+    response = await slack_inbound(_signed(_event_body(event=event)))
+
+    assert body_json(response) == {"status": "forwarded"}
+    (turn,) = stub_conversations.accept_calls
+    assert turn["text"] == "[image]"
+    assert turn["provider_message_id"] == "Ev001-0"
+    (answered,) = channels.inbound_calls
+    assert answered.answer == "R&D"
+    assert answered.correlation_key == _THREAD_KEY
+    assert answered.bridge.provider_message_id == "Ev001"
+
+
+@pytest.mark.parametrize("text", [None, "  "])
+async def test_a_file_with_no_words_leaves_the_question_open(
+    text, fake_redis, channels, stub_conversations, stub_media, monkeypatch
+):
+    monkeypatch.setattr(_OPEN_ATTR, fake_open_media_stream())
+    stub_media.ingest_default = make_ingested()
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
+
+    response = await slack_inbound(
+        _signed(_event_body(event=_file_share_event([_IMAGE_FILE], text=text, thread_ts=_THREAD_TS)))
+    )
+
+    assert body_json(response) == {"status": "accepted"}
+    assert len(stub_conversations.accept_calls) == 1
+    assert channels.inbound_calls == []
+    assert _CORR_KEY in fake_redis.store
+
+
+async def test_a_file_reply_whose_fetch_fails_once_answers_once_on_the_redelivery(
+    fake_redis, channels, stub_conversations, stub_media, monkeypatch
+):
+    monkeypatch.setattr(
+        _OPEN_ATTR, fake_open_media_stream(error=MediaFetchError(host="files.slack.com", status_code=503))
+    )
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
+    channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
+    body = _event_body(event=_file_share_event([_IMAGE_FILE], text="yes", thread_ts=_THREAD_TS))
+
+    with pytest.raises(MediaFetchError):
+        await slack_inbound(_signed(body))
+    assert channels.inbound_calls == []
+    assert _CORR_KEY in fake_redis.store
+
+    monkeypatch.setattr(_OPEN_ATTR, fake_open_media_stream())
+    stub_media.ingest_default = make_ingested()
+    response = await slack_inbound(_signed(body))
+
+    assert body_json(response) == {"status": "forwarded"}
+    assert [call.answer for call in channels.inbound_calls] == ["yes"]
+    assert len(stub_conversations.accept_calls) == 1
+
+
+async def test_a_file_reply_whose_files_are_refused_still_answers(fake_redis, channels, stub_conversations):
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
+    channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
+    event = _file_share_event([{"id": "F1", "filetype": "binary"}], text="yes", thread_ts=_THREAD_TS)
+
+    response = await slack_inbound(_signed(_event_body(event=event)))
+
+    assert body_json(response) == {"status": "forwarded"}
+    assert len(stub_conversations.rejected_calls) == 1
+    assert stub_conversations.accept_calls == []
+
+
+_FORWARD = [{"is_share": True, "text": "the shared message"}]
+
+
+async def test_a_forward_with_a_comment_is_told_and_its_comment_bridged(fake_redis, stub_conversations):
+    event = {**_reply_event(text="see this", attachments=_FORWARD)}
+    del event["thread_ts"]
+
+    response = await slack_inbound(_signed(_event_body(event=event)))
+
+    assert body_json(response) == {"status": "accepted"}
+    (rejected,) = stub_conversations.rejected_calls
+    assert rejected["kind"] == "attachments"
+    assert rejected["reason"] is InboundRejectionReason.UNSUPPORTED_TYPE
+    (call,) = stub_conversations.accept_calls
+    assert call["text"] == "see this"
+
+
+async def test_a_forward_answering_a_question_is_told_and_its_comment_the_answer(
+    fake_redis, channels, stub_conversations
+):
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
+    channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
+
+    response = await slack_inbound(_signed(_event_body(event=_reply_event(attachments=_FORWARD))))
+
+    assert body_json(response) == {"status": "forwarded"}
+    assert [call["kind"] for call in stub_conversations.rejected_calls] == ["attachments"]
+    assert [call.answer for call in channels.inbound_calls] == ["yes, deploy it"]
+
+
+async def test_the_attachments_notice_is_not_repeated_when_the_comment_is_redelivered(fake_redis, stub_conversations):
+    body = _event_body(event=_reply_event(attachments=_FORWARD))
+    stub_conversations.accept_error = RuntimeError("bus down")
+    with pytest.raises(RuntimeError, match="bus down"):
+        await slack_inbound(_signed(body))
+
+    stub_conversations.accept_error = None
+    response = await slack_inbound(_signed(body))
+
+    assert body_json(response) == {"status": "accepted"}
+    assert len(stub_conversations.rejected_calls) == 1
+
+
+async def test_files_beside_attachments_are_bridged_and_the_attachments_told(
+    fake_redis, stub_conversations, stub_media, monkeypatch
+):
+    monkeypatch.setattr(_OPEN_ATTR, fake_open_media_stream())
+    stub_media.ingest_default = make_ingested()
+
+    response = await slack_inbound(
+        _signed(_event_body(event=_file_share_event([_IMAGE_FILE], text="both", attachments=_FORWARD)))
+    )
+
+    assert body_json(response) == {"status": "accepted"}
+    assert [call["kind"] for call in stub_conversations.rejected_calls] == ["attachments"]
+    assert [call["text"] for call in stub_conversations.accept_calls] == ["both"]
+
+
+def _rich_text(*elements: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": list(elements)}]}]
+
+
+_THUMB = {"type": "emoji", "name": "+1", "unicode": "1f44d"}
+_LIGHT_THUMB = {"type": "emoji", "name": "+1", "unicode": "1f44d-1f3fb", "skin_tone": 2}
+_DARK_THUMB = {"type": "emoji", "name": "+1", "unicode": "1f44d-1f3ff", "skin_tone": 6}
+
+
+@pytest.mark.parametrize(
+    ("sent", "blocks", "read"),
+    [
+        ("R&amp;D", None, "R&D"),
+        ("a &lt;b&gt; c", None, "a <b> c"),
+        ("&amp;lt;", None, "&lt;"),
+        ("post it in <#C08|general>", None, "post it in #general"),
+        ("<@U1|alice> and <@W2|bob>", None, "@alice and @bob"),
+        ("<@U012AB3CD> hi", None, "@U012AB3CD hi"),
+        ("<!subteam^S1|@crew> ping", None, "@crew ping"),
+        ("<!here> can you look", None, "@here can you look"),
+        ("<!channel> <!everyone>", None, "@channel @everyone"),
+        ("<!date^1392734382^{date}|Feb 18, 2014>", None, "Feb 18, 2014"),
+        ("<mailto:alice@acme.com|alice@acme.com>", None, "alice@acme.com"),
+        ("<https://x.y/t/7>", None, "https://x.y/t/7"),
+        ("<https://x.y/t/7|https://x.y/t/7>", None, "https://x.y/t/7"),
+        ("<http://acme.com|acme.com>", None, "acme.com"),
+        ("<https://acme.com|acme.com>", None, "acme.com"),
+        ("<https://x.y/?a=1&amp;b=2>", None, "https://x.y/?a=1&b=2"),
+        ("see <https://x.y/t/7|this ticket>", None, "see this ticket (https://x.y/t/7)"),
+        (":+1: Yes", _rich_text(_THUMB), "👍 Yes"),
+        ("at 10:30:+1:", _rich_text(_THUMB), "at 10:30👍"),
+        (":+1::skin-tone-2: yes", _rich_text(_LIGHT_THUMB), "👍🏻 yes"),
+        (
+            ":+1: :+1::skin-tone-2: :+1::skin-tone-6:",
+            _rich_text(_THUMB, _LIGHT_THUMB, _DARK_THUMB),
+            "👍 👍🏻 👍🏿",
+        ),
+        (":+1: yes", _rich_text({"type": "emoji", "name": "thumbsup", "unicode": "1f44d"}), "👍 yes"),
+        (
+            ":+1::skin-tone-2: yes",
+            _rich_text({"type": "emoji", "name": "thumbsup", "unicode": "1f44d-1f3fb", "skin_tone": 2}),
+            "👍🏻 yes",
+        ),
+        (
+            ":face_with_bags_under_eyes:",
+            _rich_text({"type": "emoji", "name": "face_with_bags_under_eyes", "unicode": "1fae9"}),
+            "\U0001fae9",
+        ),
+        (":sunny:", _rich_text({"type": "emoji", "name": "sunny", "unicode": "2600-fe0f"}), "☀️"),
+        (":acme: hi", _rich_text({"type": "emoji", "name": "acme"}), ":acme: hi"),
+        (":+1: typed", None, ":+1: typed"),
+        (
+            "• :+1:",
+            [
+                {
+                    "type": "rich_text",
+                    "elements": [{"type": "rich_text_list", "elements": _rich_text(_THUMB)[0]["elements"]}],
+                }
+            ],
+            "• 👍",
+        ),
+    ],
+)
+async def test_a_message_is_read_as_the_person_typed_it(sent, blocks, read, fake_redis, stub_conversations):
+    event = _reply_event(text=sent)
+    if blocks is not None:
+        event["blocks"] = blocks
+
+    await slack_inbound(_signed(_event_body(event=event)))
+
+    (call,) = stub_conversations.accept_calls
+    assert call["text"] == read
+
+
+async def test_an_answer_is_read_as_the_person_typed_it(fake_redis, channels):
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
+    channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
+
+    await slack_inbound(_signed(_event_body(event=_reply_event(text="<mailto:alice@acme.com|alice@acme.com>"))))
+
+    (call,) = channels.inbound_calls
+    assert call.answer == "alice@acme.com"
+    assert call.bridge.bridge_text == "alice@acme.com"
+
+
+async def test_a_caption_is_read_as_the_person_typed_it(fake_redis, stub_conversations, stub_media, monkeypatch):
+    monkeypatch.setattr(_OPEN_ATTR, fake_open_media_stream())
+    stub_media.ingest_default = make_ingested()
+
+    await slack_inbound(_signed(_event_body(event=_file_share_event([_IMAGE_FILE], text="R&amp;D"))))
+
+    (call,) = stub_conversations.accept_calls
+    assert call["text"] == "R&D"

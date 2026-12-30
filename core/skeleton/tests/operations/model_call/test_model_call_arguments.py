@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -14,8 +15,9 @@ from tai42_skeleton.operations.model_call.input import ModelCallRequest
 from tai42_skeleton.routers.model_call import call_model
 from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
+from ..._fakes.scripted_chat import answer
 from ..._http_requests import http_request
-from ._rig import on_the_platform
+from ._rig import Rig, RigTool, on_the_platform, rig_bound
 
 _SUBJECT = {"target_kind": "tool", "target_name": "t", "kind": "person", "key": "k"}
 
@@ -70,6 +72,18 @@ _AT_BOTH_FACES = [
         id="an unknown key beside a broken rule",
     ),
     pytest.param({"max_steps": 0}, _ROUTE_PREFIX, "max_steps: Input should be greater than 0", id="a broken rule"),
+    pytest.param(
+        {"context_overflow": {"summarization": {"trigger_tokens": 0}}},
+        _ROUTE_PREFIX,
+        "context_overflow.summarization.trigger_tokens: Input should be greater than 0",
+        id="a summary trigger of 0",
+    ),
+    pytest.param(
+        {"context_overflow": {"summarization": {"keep_messages": 0}}},
+        _ROUTE_PREFIX,
+        "context_overflow.summarization.keep_messages: Input should be greater than 0",
+        id="a summary that keeps 0 messages",
+    ),
     pytest.param(
         {"input": {"text": {"id": "t", "colour": 1}}},
         "",
@@ -130,3 +144,44 @@ async def test_both_faces_name_every_refusal_of_the_arguments_in_the_same_words(
 ) -> None:
     assert await _route_refusal(arguments) == route_prefix + refusals
     assert await _tool_refusal(monkeypatch, arguments) == _TOOL_PREFIX + refusals
+
+
+@pytest.fixture
+def rig(monkeypatch: pytest.MonkeyPatch) -> Iterator[Rig]:
+    with rig_bound(monkeypatch) as bound:
+        bound.tools.add(RigTool(name="send", run=lambda: "sent"))
+        yield bound
+
+
+_PRESET = {"name": "send_card", "base_tool": "send", "description": "Send a card."}
+
+
+async def test_a_stop_after_a_tool_and_after_a_preset_of_the_call_is_taken(rig: Rig) -> None:
+    rig.script(answer("done"))
+    stops = ["send", "send_card"]
+    assert await rig.call(input={"text": "hi"}, tools=["send"], presets=[_PRESET], stop_after_tools=stops) == "done"
+
+
+@pytest.mark.parametrize(
+    ("arguments", "refusal"),
+    [
+        pytest.param(
+            {"tools": ["send"], "stop_after_tools": ["send", "gone"]},
+            "stop_after_tools names 'gone', which is no tool or preset of this call",
+            id="a name the call does not bind",
+        ),
+        pytest.param(
+            {"tools": ["send"], "stop_after_tools": ["send"], "response_format": {"title": "T", "type": "object"}},
+            "stop_after_tools cannot stand beside response_format: a turn that ends on a tool has no answer to shape",
+            id="beside a response format",
+        ),
+    ],
+)
+async def test_a_stop_that_cannot_be_served_is_refused_before_any_model_request(
+    rig: Rig, arguments: dict[str, Any], refusal: str
+) -> None:
+    model = rig.script(answer("never"))
+    with pytest.raises(BadRequestError) as raised:
+        await rig.call(input={"text": "hi"}, thread="t", **arguments)
+    assert raised.value.message == refusal
+    assert (model.sent, rig.active) == ([], [])

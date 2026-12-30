@@ -11,6 +11,7 @@ import tai42_kit.utils.data.yaml_util as yaml_util
 from tai42_kit.time_testing import poll_until_blocking
 from tai42_kit.utils.data.yaml_util import (
     ManifestParseCache,
+    ManifestShapeError,
     ManifestTagError,
     dump_manifest,
     load_manifest,
@@ -33,7 +34,7 @@ def test_load_manifest_empty_is_empty_mapping():
 
 
 def test_load_manifest_non_mapping_raises():
-    with pytest.raises(TypeError):
+    with pytest.raises(ManifestShapeError):
         load_manifest("- a\n- b\n")
 
 
@@ -222,7 +223,7 @@ def test_the_parse_cache_raises_a_bad_text_and_keeps_the_last_good_one(monkeypat
     cache = ManifestParseCache()
     good = cache.load("a: 1\n")
 
-    with pytest.raises(TypeError):
+    with pytest.raises(ManifestShapeError):
         cache.load("- a\n")
 
     assert cache.load("a: 1\n") is good
@@ -290,6 +291,22 @@ def test_a_manifest_of_only_comments_keeps_them_through_the_first_write(source: 
 def test_parse_manifest_expanded_gives_a_markers_value(monkeypatch):
     monkeypatch.setenv("KEPT_VALUE", "kept")
     assert parse_manifest_expanded("token: !ENV ${KEPT_VALUE}\nname: app\n") == {"token": "kept", "name": "app"}
+
+
+def test_parse_manifest_expanded_gives_a_variable_with_an_empty_default_its_value(monkeypatch):
+    monkeypatch.setenv("KEPT_VALUE", "kept")
+    monkeypatch.delenv("ABSENT_VALUE", raising=False)
+    text = "set: !ENV ${KEPT_VALUE:}\nunset: !ENV ${ABSENT_VALUE:}\n"
+    assert parse_manifest_expanded(text) == {"set": "kept", "unset": ""}
+
+
+@pytest.mark.parametrize("written", ['"!ENV ${KEPT_VALUE}"', "'!ENV ${KEPT_VALUE}'", "|-\n  !ENV ${KEPT_VALUE}"])
+def test_parse_manifest_expanded_gives_a_marker_written_as_text_its_value(monkeypatch, written):
+    """Every reader of the document as written takes such a text for a reference, so its value is the variable's."""
+    monkeypatch.setenv("KEPT_VALUE", "kept")
+    text = f"token: {written}\n"
+    assert load_manifest(text)["token"] == "!ENV ${KEPT_VALUE}"
+    assert parse_manifest_expanded(text) == {"token": "kept"}
 
 
 @pytest.mark.parametrize("text", ["", "# only a comment\n"])

@@ -8,16 +8,17 @@ from __future__ import annotations
 
 from tai42_contract.connectors.models import ConnectionRecord
 from tai42_contract.connectors.providers import ConnectorDescriptor
-from tai42_contract.connectors.service import PatchResult
+from tai42_contract.connectors.service import FlowOperation, PatchResult
 
-from tai42_skeleton.connectors.oauth import redirect, state
+from tai42_skeleton.connectors.oauth import redirect
+from tai42_skeleton.connectors.providers.registry import usable_connector
 from tai42_skeleton.connectors.service import connection_service as _svc
 
-from .flow import _start_flow
+from .flow import Flow, start_oauth_flow
 from .listing import list_the_acts_entries
 from .persist import _persist
-from .start import _refuse_a_regrant_beside_the_private_one
-from .validation import _validate_return_url, _validate_sub_services, installed_connector, resolve_way
+from .start import refuse_a_regrant_beside_the_private_one
+from .validation import _validate_return_url, _validate_sub_services, resolve_way
 
 
 def _split_toggled_on(
@@ -25,14 +26,14 @@ def _split_toggled_on(
 ) -> tuple[list[str], list[str]]:
     """Split the sub-services toggled ON into those enabled inline and those that need consent.
 
-    A form connection has no sign-in, so there is no consent flow to fork — every toggle is inline
-    regardless of any scopes the connector declares.
+    Only an ``oauth`` connection has a sign-in to consent at: every toggle of another is inline,
+    whatever scopes the connector declares.
     """
     granted = set(record.granted_scopes)
     can_inline: list[str] = []
     needs_consent: list[str] = []
     for sub_id in sorted(to_add):
-        if record.kind == "form" or set(descriptor.sub_services[sub_id].scopes).issubset(granted):
+        if record.kind != "oauth" or set(descriptor.sub_services[sub_id].scopes).issubset(granted):
             can_inline.append(sub_id)
         else:
             needs_consent.append(sub_id)
@@ -53,15 +54,16 @@ async def patch_sub_services(
     (:func:`list_the_acts_entries`); otherwise a ``TOGGLE_SUBSERVICE_ON`` flow is started and the
     authorize URL returned for a consent popup that
     :func:`~tai42_skeleton.connectors.service.connection_service.complete.complete_connect`
-    finalises; a consent on a record whose slot another live record of its owner holds is refused
-    before anything is written. An inline write claims no slot. An unchanged set is refused.
+    finalises. A consent whose way the connector offers no more, or on a record whose slot another
+    connection holds, is refused before anything is written. An inline write claims no slot. An
+    unchanged set is refused.
     """
     landing = _validate_return_url(return_url)
 
     async with _svc.connection_lock(connection_id):
-        record, started_blob = await _svc.load_record_with_blob(connection_id)
-        entry = installed_connector(record.connector_id)
-        descriptor = entry.connector
+        record, started_blob = await _svc.load_record_with_blob(connection_id, durable=True)
+        entry = await usable_connector(record.connector_id, record.owner)
+        descriptor = entry.descriptor
         if not desired:
             raise ValueError("enabled_sub_services must be non-empty")
         _validate_sub_services(descriptor, desired)
@@ -78,23 +80,25 @@ async def patch_sub_services(
         # fail closed on an off-list Origin here — before the inline persist below — so a spoofed
         # Origin never commits a partial sub-service change. An inline-only toggle has no redirect
         # flow and is not gated. The consent's completion claims the connector's slot, so a record
-        # whose slot another live record of its owner holds is refused here, before any consent.
+        # whose slot another connection holds is refused here, before any consent.
+        way = None
         if needs_consent_subs:
             redirect.validate_origin_allowed(origin)
-            await _refuse_a_regrant_beside_the_private_one(record)
+            way = resolve_way(descriptor, record.way)
+            await refuse_a_regrant_beside_the_private_one(entry, record)
 
         new_enabled = sorted((current - to_remove) | set(can_inline_subs))
         written = new_enabled != sorted(current)
         if written:
-            record.enabled_sub_services = new_enabled
+            record = record.rewritten({"enabled_sub_services": new_enabled})
             # Compare-and-set against the ciphertext this operation loaded: the lock is best-effort,
             # so a peer (e.g. a token refresh that rotated the refresh token) may have written
             # meanwhile — losing the CAS raises rather than clobbering the peer's record.
             await _persist(record, expected_blob=started_blob)
 
     if written:
-        await list_the_acts_entries(record, entry.item)
-    if not needs_consent_subs:
+        await list_the_acts_entries(record, entry)
+    if way is None:
         return PatchResult(
             connection_id=connection_id,
             enabled_sub_services=new_enabled,
@@ -103,19 +107,17 @@ async def patch_sub_services(
             authorize_url=None,
         )
 
-    way = resolve_way(descriptor, record.way)
-    # Consent fork: carry both already-enabled and newly-requested sub-services so the callback
-    # produces a complete record.
-    result = await _start_flow(
-        descriptor=descriptor,
-        way=way,
-        owner=record.owner,
-        enabled_sub_services=sorted(set(new_enabled) | set(needs_consent_subs)),
-        return_url=landing,
-        origin=origin,
-        operation=state.FlowOperation.TOGGLE_SUBSERVICE_ON,
-        reconnect_connection_id=connection_id,
-        record=record,
+    result = await start_oauth_flow(
+        Flow(
+            entry=entry,
+            way=way,
+            owner=record.owner,
+            turned_on=needs_consent_subs,
+            return_url=landing,
+            origin=origin,
+            operation=FlowOperation.TOGGLE_SUBSERVICE_ON,
+            record=record,
+        )
     )
     return PatchResult(
         connection_id=connection_id,

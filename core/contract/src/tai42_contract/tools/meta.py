@@ -25,6 +25,10 @@ TOOL_META_PAUSES: Final = "tai42/pauses"
 ``ResumeBuffered`` or ``ResumeHandedOff``) because it parks, asks, or waits on a participant out of band. A tool
 without it never pauses."""
 
+TOOL_META_TURN_TIMEOUT_SECONDS: Final = "tai42/turn_timeout_seconds"
+"""A number above 0: the wall-clock seconds one synchronous turn of this tool may take, in place of the
+installation's own turn timeout. A call that reads a value the turn timeout setting would refuse raises."""
+
 TOOL_META_RUN_KIND: Final = "tai42/run_kind"
 """The run kind a dispatch of this tool starts, its one declarable value ``"model-call"``. A tool that declares
 none starts a ``tool`` run; a registration declaring any other value is refused
@@ -87,6 +91,7 @@ __all__ = [
     "TOOL_META_HIDDEN",
     "TOOL_META_PAUSES",
     "TOOL_META_RUN_KIND",
+    "TOOL_META_TURN_TIMEOUT_SECONDS",
     "ToolRunKind",
     "UndeclarableRunKindError",
     "UndeclaredPauseError",

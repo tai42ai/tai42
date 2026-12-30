@@ -3,9 +3,9 @@
 A schedule is the hash ``arq:schedule:{name}``: the fired target, its args and kwargs (JSON),
 the cadence dump (``schedule``), its compact ``cron_or_interval`` form, the ``paused`` flag,
 the pending job (``job_id``, its due time ``last_scheduled_ts``), its ownership fields
-(``ownership``, a ``ScheduleOwnership`` dump), and the refusal of its last fire
-(``fire_error``, a ``ScheduleRowError`` dump) beside the startup watchdog's recovery failure. A paused schedule keeps
-its hash and its pending job, which fires without effect. Every state change runs under the
+(``ownership``, a ``ScheduleOwnership`` dump), and the words of its failed fire or of its removed
+target (``fire_error``, a ``ScheduleRowError`` dump) beside the startup watchdog's recovery failure. A paused
+schedule keeps its hash and its pending job, which fires without effect. Every state change runs under the
 per-schedule lock (:func:`~tai42_backend_arq.scheduler.schedule_lock`), so an existence check
 made under it stays true for the write that follows.
 """
@@ -19,14 +19,15 @@ import meteorjson
 from tai42_contract.backend import (
     CrontabCadence,
     IntervalCadence,
-    ScheduleOwnership,
+    OwnedSchedule,
     ScheduleRecord,
     ScheduleRowError,
     StoredSchedule,
 )
-from tai42_kit.backend import fired_kwargs, read_stored_ownership
+from tai42_kit.backend import error_written_since_read, fired_kwargs, read_stored_ownership, rekeyed_kwargs
 
 from tai42_backend_arq import pool
+from tai42_backend_arq.jobs import assert_queued
 from tai42_backend_arq.records import (
     derive_cron_or_interval,
     next_run_after,
@@ -43,7 +44,7 @@ def _decode_optional(value: bytes | None) -> str | None:
     return value.decode() if value else None
 
 
-#: The hash field holding the refusal of the schedule's last fire.
+#: The hash field holding the words of the schedule's failed fire, or of its removed target.
 _FIRE_ERROR_FIELD = "fire_error"
 
 #: The hash field holding the schedule's ownership fields.
@@ -51,7 +52,7 @@ _OWNERSHIP_FIELD = "ownership"
 
 
 def _row_error(data: dict[bytes, bytes]) -> ScheduleRowError | None:
-    """The later of the two failures a schedule hash records: the watchdog's recovery and the last fire's refusal."""
+    """The later of the two failures a schedule hash records: the watchdog's recovery and its ``fire_error``."""
     errors: list[ScheduleRowError] = []
     message = _decode_optional(data.get(b"recovery_error"))
     if message is not None:
@@ -76,6 +77,14 @@ def _stored(name: str, data: dict[bytes, bytes]) -> StoredSchedule:
         next_run_at_ts=float(next_run_raw) if next_run_raw else None,
         error=_row_error(data),
     )
+
+
+async def _write_fire_error(arq_redis: Any, key: str, error: ScheduleRowError | None) -> None:
+    """Write the hash's ``fire_error``, or remove the field."""
+    if error is None:
+        await arq_redis.hdel(key, _FIRE_ERROR_FIELD)
+    else:
+        await arq_redis.hset(key, _FIRE_ERROR_FIELD, error.model_dump_json())
 
 
 class ArqScheduleStore:
@@ -168,35 +177,66 @@ class ArqScheduleStore:
                 await arq_redis.hset(key, "paused", "true")
         return True
 
-    async def set_ownership(self, name: str, ownership: ScheduleOwnership) -> bool:
-        """Write the hash's ``ownership`` under the schedule's lock, so a deleted hash stays deleted."""
+    async def set_ownership(self, name: str, record: OwnedSchedule) -> bool:
+        """Write the hash's ``ownership`` and the ``runs_as`` pair in its ``kwargs``, under the schedule's lock.
+
+        The kwargs are read under the lock too, and a deleted hash stays deleted.
+        """
         key = arq_settings().arq_schedule_key(name)
         async with pool.arq_connection() as arq_redis, schedule_lock(arq_redis, name):
-            if not await arq_redis.exists(key):
+            kwargs = await arq_redis.hget(key, "kwargs")
+            if kwargs is None:
                 return False
-            await arq_redis.hset(key, _OWNERSHIP_FIELD, ownership.model_dump_json())
+            await arq_redis.hset(
+                key,
+                mapping={
+                    "kwargs": stored_json(rekeyed_kwargs(meteorjson.loads(kwargs), record)),
+                    _OWNERSHIP_FIELD: record.stored_ownership().model_dump_json(),
+                },
+            )
         return True
 
     async def set_fire_error(self, name: str, error: ScheduleRowError | None) -> bool:
         """Write the hash's ``fire_error`` under the schedule's lock, so a deleted hash stays deleted, or remove it.
 
-        A removal creates nothing, so it takes no lock: every fire that binds removes the field.
+        A removal creates nothing, so it takes no lock.
         """
         key = arq_settings().arq_schedule_key(name)
         async with pool.arq_connection() as arq_redis:
             if error is None:
                 if not await arq_redis.exists(key):
                     return False
-                await arq_redis.hdel(key, _FIRE_ERROR_FIELD)
+                await _write_fire_error(arq_redis, key, None)
                 return True
             async with schedule_lock(arq_redis, name):
                 if not await arq_redis.exists(key):
                     return False
-                await arq_redis.hset(key, _FIRE_ERROR_FIELD, error.model_dump_json())
+                await _write_fire_error(arq_redis, key, error)
+        return True
+
+    async def set_fire_outcome(
+        self, name: str, outcome: ScheduleRowError | None, *, read: ScheduleRowError | None
+    ) -> bool:
+        """Write ``outcome`` to the hash's ``fire_error`` unless an error was written there since ``read``.
+
+        The field is read and written under the schedule's lock. It alone decides: the watchdog's failure
+        beside it is not what this write replaces, and stays.
+        """
+        key = arq_settings().arq_schedule_key(name)
+        async with pool.arq_connection() as arq_redis, schedule_lock(arq_redis, name):
+            if not await arq_redis.exists(key):
+                return False
+            stored = await arq_redis.hget(key, _FIRE_ERROR_FIELD)
+            found = None if stored is None else ScheduleRowError.model_validate_json(stored)
+            if not error_written_since_read(found, read):
+                await _write_fire_error(arq_redis, key, outcome)
         return True
 
     async def run_now(self, name: str) -> bool:
-        """Enqueue the schedule's target once, now; its pending job and cadence are kept."""
+        """Enqueue the schedule's target once, now; its pending job and cadence are kept.
+
+        A run arq did not confirm as queued raises ``RuntimeError``.
+        """
         settings = arq_settings()
         async with pool.arq_connection() as arq_redis:
             data = await arq_redis.hgetall(settings.arq_schedule_key(name))
@@ -204,9 +244,10 @@ class ArqScheduleStore:
                 return False
             args = meteorjson.loads(data.get(b"args", b"[]"))
             kwargs = meteorjson.loads(data.get(b"kwargs", b"{}"))
-            await arq_redis.enqueue_job(
+            job = await arq_redis.enqueue_job(
                 data.get(b"target", b"").decode(), *args, _queue_name=settings.queue_name, **kwargs
             )
+            assert_queued(job, f"a run of schedule {name!r}")
         return True
 
     async def update(

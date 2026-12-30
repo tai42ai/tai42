@@ -1,8 +1,8 @@
 """The tool-metadata overlay doors over the REAL Postgres overlay store on a
 running stack: the folder tree (create / nest / rename / move / delete with the
 not-empty and cycle failures), the per-tool merge-patch overlay
-(display_name / tags / folder / hidden), and the preset-lifecycle cascade
-(delete drops the row, rename re-keys it, a dangling row survives).
+(display_name / tags / folder / hidden), a name no tool holds, and the
+preset-lifecycle cascade (delete drops the row, rename re-keys it).
 
 The overlay is UNVERSIONED organizational metadata that never rebinds a live tool
 and never fans out on the worker bus, so a single-worker read-back off the store
@@ -203,18 +203,11 @@ async def test_preset_rename_rekeys_overlay_row(core_stack: TaiStack, uniq: Call
     await api.delete(f"/api/presets/{new_name}")
 
 
-async def test_dangling_overlay_row_survives(core_stack: TaiStack, uniq: Callable[[str], str]) -> None:
+async def test_the_overlay_of_a_name_no_tool_holds_is_unknown(core_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     api = core_stack.api()
-    # A row keyed by a tool name that is NOT a live tool (the plugin-uninstall shape:
-    # the row is kept so it returns on reinstall; the UI hides the dangling tool).
-    ghost = uniq("uninstalled_tool")
-    await _upsert(api, ghost, {"tags": ["orphan"], "display_name": "Orphan"})
-
-    meta = {row["tool_name"]: row for row in (await api.get("/api/tool-meta"))["meta"]}
-    assert ghost in meta, "a dangling overlay row must be kept, not swept"
-    assert meta[ghost]["tags"] == ["orphan"]
-
-    # It is only removed by an explicit delete.
-    await api.delete(f"/api/tool-meta/tools/{ghost}")
-    meta_after = {row["tool_name"] for row in (await api.get("/api/tool-meta"))["meta"]}
-    assert ghost not in meta_after
+    absent = uniq("absent_tool")
+    for method, body in (("PATCH", {"tags": ["orphan"]}), ("DELETE", None)):
+        refused = await api.request_raw(method, f"/api/tool-meta/tools/{absent}", json=body)
+        assert refused.status_code == 404, refused.text
+        assert refused.json()["error"] == f"unknown tool: {absent}"
+    assert absent not in {row["tool_name"] for row in (await api.get("/api/tool-meta"))["meta"]}

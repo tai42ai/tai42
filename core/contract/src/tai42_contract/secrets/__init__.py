@@ -3,15 +3,24 @@
 ``SecretValue`` wraps a real value so it never leaks through a repr, a log
 line, or a JSON dump; ``reveal`` is the sole way out. ``mask_secrets`` and
 ``unwrap_secrets`` walk a JSON-shaped structure to replace wrapped values with
-a placeholder or their revealed contents.
+a placeholder or their revealed contents. ``SecretText`` types a text a caller gives
+as a secret: a plain ``str`` whose JSON schema says so.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Any, cast
+from collections.abc import Callable, Mapping
+from typing import Annotated, Any, Final, cast
+
+from pydantic import Field
 
 SECRET_PLACEHOLDER = "[secret]"  # noqa: S105 constant identifier, not a secret value
+
+SECRET_MARK: Final[Mapping[str, Any]] = {"format": "password", "writeOnly": True}
+"""The JSON-schema keywords that mark a value a secret, those a pydantic ``SecretStr`` renders. None pins a type."""
+
+SecretText = Annotated[str, Field(json_schema_extra=dict(SECRET_MARK))]
+"""A ``str`` its JSON schema marks a secret, as it marks a ``SecretStr``; the value itself is a plain ``str``."""
 
 
 class SecretValue:
@@ -103,4 +112,12 @@ def _walk(obj: Any, on_secret: Callable[[SecretValue], Any]) -> Any:
     return obj
 
 
-__all__ = ["SECRET_PLACEHOLDER", "SecretValue", "contains_secrets", "mask_secrets", "unwrap_secrets"]
+__all__ = [
+    "SECRET_MARK",
+    "SECRET_PLACEHOLDER",
+    "SecretText",
+    "SecretValue",
+    "contains_secrets",
+    "mask_secrets",
+    "unwrap_secrets",
+]

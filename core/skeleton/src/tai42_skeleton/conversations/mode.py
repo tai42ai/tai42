@@ -8,35 +8,32 @@ reads the override and falls back to the route default. Only ``agent`` and ``man
 storable values; anything else raises loudly, at the write and at the read, rather than being
 coerced or silently ignored.
 
-LIFETIME: the override never outlives the conversation. It is written with the same
-``answer_retention_ttl_seconds`` clock the answer records carry (:meth:`set_mode`), and every
+LIFETIME: the override never outlives the conversation. It is written with the thread's retention
+(:func:`~tai42_skeleton.conversations.route_settings.thread_retention_ttl_seconds`: its route's, or for a linked
+person's thread the longest among the routes the person spans), and every
 new activity on the thread — each record create of an accept intake, an event, an operator
 send or a completion — extends that window in the create's own atomic step
 (:meth:`ConversationRecordStore.create_record`, an ``EXPIRE`` that NEVER recreates a missing
 key, so absence stays the route default). A thread that goes quiet past the retention window loses
 its override with its records, and a returning address starts at the route default again. An
-explicit operator thread delete (:meth:`ConversationRecordStore.drop_thread`) or route delete
-(:meth:`ConversationRecordStore.drop_route_threads`) reclaims the key at once.
+explicit operator thread delete (:meth:`ConversationRecordStore.drop_thread`), or the delete of the last standing
+route the thread is written in on (:meth:`ConversationRecordStore.drop_route_threads`), reclaims the key at once.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 from tai42_contract.conversations import CONVERSATION_MODES, ConversationMode, ConversationRoute
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.conversations.person_thread import person_routes
+from tai42_skeleton.conversations.route_settings import thread_retention_ttl_seconds
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_ids import person_id_of
 from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.utils.redis_typing import awaited
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable
-
-    from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
 
 _NO_BACKEND = "conversation thread mode requires the redis conversations backend"
 
@@ -81,16 +78,13 @@ class ConversationModeStore:
     async def set_mode(self, thread_id: str, mode: str) -> ConversationMode:
         """Set ``thread_id``'s override to ``mode`` (validated), returning the stored value.
 
-        The override carries the record retention TTL, so it never outlives the
+        The override carries the thread's retention, so it never outlives the
         conversation; each record create on the thread extends it.
         """
         checked = _validate_mode(mode)
+        retention = await thread_retention_ttl_seconds(thread_id, self.settings)
         async with client_ctx(RedisClient, self.settings.redis) as r:
-            await awaited(
-                r.set(
-                    self.settings.keyspace.mode_key(thread_id), checked, ex=self.settings.answer_retention_ttl_seconds
-                )
-            )
+            await awaited(r.set(self.settings.keyspace.mode_key(thread_id), checked, ex=retention))
         return checked
 
     async def delete_mode(self, thread_id: str) -> bool:
@@ -119,8 +113,9 @@ async def default_mode(route: ConversationRoute, thread_id: str) -> Conversation
     decision covers them all: it defaults to ``manual`` when ANY route the person's
     addresses span defaults to ``manual``, so a linked person is never silently
     agent-served on a channel an operator meant to hold by hand, else ``agent``. A person
-    a link absorbed folds its survivor's routes. A person row that has vanished, or whose erase
-    has begun, falls back to the named route's default.
+    a link absorbed folds its survivor's routes, and a route that is gone imposes nothing. A
+    person row that has vanished, or whose erase has begun, falls back to the named route's
+    default.
     """
     person_id = person_id_of(thread_id)
     if person_id is None:
@@ -131,16 +126,7 @@ async def default_mode(route: ConversationRoute, thread_id: str) -> Conversation
     person = await manager.persons.get_by_id_or_survivor(person_id)
     if person is None:
         return route.initial_mode
-    return await default_mode_for_routes(manager, person_routes(person))
-
-
-async def default_mode_for_routes(manager: BaseConversationsManager, route_names: Iterable[str]) -> ConversationMode:
-    """``manual`` when ANY of ``route_names`` resolves to a route defaulting to ``manual``, else ``agent``.
-
-    The one place the several-routes fold lives. A name that no longer resolves imposes
-    nothing, so a deleted route never forces manual.
-    """
-    for name in route_names:
+    for name in person_routes(person):
         spanned = await manager.get_route(name)
         if spanned is not None and spanned.initial_mode == "manual":
             return "manual"
@@ -150,6 +136,5 @@ async def default_mode_for_routes(manager: BaseConversationsManager, route_names
 __all__ = [
     "ConversationModeStore",
     "default_mode",
-    "default_mode_for_routes",
     "effective_mode",
 ]

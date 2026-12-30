@@ -39,7 +39,7 @@ from .._fakes.bus import FakeBus
 from .._fakes.session_advisory_keys import SessionAdvisoryKeys
 from .._worker_bus import enable_bus
 from ..config.fake_pipeline import FakeConfigStore, FakeReloadAdmin, _service
-from ._installer_fakes import FakePip, FakeRegistry, FakeStore
+from ._installer_fakes import FakePip, FakeRegistry, FakeStore, no_name_held
 from ._specs import make_resolved, make_spec, mcp_server_item
 
 RECYCLE_KEY = "BACKEND_MANIFEST_KEY"
@@ -151,6 +151,7 @@ class World:
             plugins_dir=lambda: root,
             owned_routes=list,
             reserved_prefixes=tuple,
+            name_holders=no_name_held,
         )
 
     def _verification_at_boot(self, root: Path) -> None:

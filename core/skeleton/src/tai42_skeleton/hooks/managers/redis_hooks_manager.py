@@ -2,6 +2,7 @@
 
 import json
 import logging
+from collections.abc import Collection, Sequence
 from typing import Any, Literal
 
 from tai42_contract.hooks.models import HookParams, TopicVerifierBinding
@@ -26,6 +27,7 @@ from tai42_skeleton.hooks.managers.redis_hook_runs import (
 from tai42_skeleton.hooks.managers.stored_json import hook_json, topic_verifier_json
 from tai42_skeleton.hooks.runs.listing import section_descends, walk_hook_runs
 from tai42_skeleton.hooks.runs.models import (
+    COMMITTED_CLAIMS,
     ClaimIntent,
     HookRun,
     HookRunActed,
@@ -42,6 +44,9 @@ from tai42_skeleton.utils.redis_typing import awaited, eval_script
 from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition, members_after
 
 logger = logging.getLogger(__name__)
+
+# How many runs' hooks one pipelined read asks.
+_RUNS_READ_AT_ONCE = 1000
 
 # The name->topic map read and the per-topic hash writes must be ONE atomic unit,
 # or two concurrent moves of the same name (or a register racing an unregister)
@@ -383,7 +388,12 @@ class RedisHooksManager(BaseHooksManager):
         )
 
     async def list_hook_runs(
-        self, status: HookRunsSection | None, limit: int, after: HookRunsCursor | None
+        self,
+        status: HookRunsSection | None,
+        limit: int,
+        after: HookRunsCursor | None,
+        *,
+        hidden: Collection[tuple[str, str]] = (),
     ) -> HookRunsPage:
         """One page of hook runs: outstanding ones soonest due first, then failed ones most recent first."""
         async with client_ctx(RedisClient, self.settings.redis) as r:
@@ -395,7 +405,10 @@ class RedisHooksManager(BaseHooksManager):
                 key = settings.hook_runs_due_key if section == "outstanding" else settings.hook_runs_failed_key
                 return await members_after(r, key, place, count, descending=section_descends(section))
 
-            ids, following = await walk_hook_runs(section_after, status, limit, after)
+            async def hidden_among(ids: Sequence[str]) -> set[str]:
+                return await self._runs_of(r, hidden, ids)
+
+            ids, following = await walk_hook_runs(section_after, hidden_among, status, limit, after)
             pipe = r.pipeline()
             for run_id in ids:
                 pipe.hgetall(self.settings.hook_run_key(run_id))
@@ -403,14 +416,46 @@ class RedisHooksManager(BaseHooksManager):
         items = tuple(HookRun.from_fields(row) for row in rows if row)
         return HookRunsPage(items=items, next_cursor=following.to_token() if following is not None else None)
 
-    async def count_hook_runs(self) -> HookRunCounts:
-        """How many hook runs are outstanding and how many are failed."""
+    async def _runs_of(self, r: Any, hooks: Collection[tuple[str, str]], ids: Sequence[str]) -> set[str]:
+        """The ids among ``ids`` whose run is one of ``hooks``' runs; no read where there is no hook."""
+        found: set[str] = set()
+        if not hooks:
+            return found
+        for start in range(0, len(ids), _RUNS_READ_AT_ONCE):
+            batch = ids[start : start + _RUNS_READ_AT_ONCE]
+            pipe = r.pipeline(transaction=False)
+            for run_id in batch:
+                pipe.hmget(self.settings.hook_run_key(run_id), "topic", "hook")
+            rows = await pipe.execute()
+            found.update(run_id for run_id, (topic, hook) in zip(batch, rows, strict=True) if (topic, hook) in hooks)
+        return found
+
+    async def count_hook_runs(self, *, hidden: Collection[tuple[str, str]] = ()) -> HookRunCounts:
+        """How many hook runs are outstanding and how many are failed, those of the ``hidden`` hooks left out.
+
+        With a hidden hook the hook of every kept run is read, its job's hash being the one place that names it.
+        """
         async with client_ctx(RedisClient, self.settings.redis) as r:
+            if hidden:
+                pipe = r.pipeline()
+                pipe.zrange(self.settings.hook_runs_due_key, 0, -1)
+                pipe.zrange(self.settings.hook_runs_failed_key, 0, -1)
+                due_ids, failed_ids = await pipe.execute()
+                return HookRunCounts(
+                    outstanding=len(due_ids) - len(await self._runs_of(r, hidden, due_ids)),
+                    failed=len(failed_ids) - len(await self._runs_of(r, hidden, failed_ids)),
+                )
             pipe = r.pipeline()
             pipe.zcard(self.settings.hook_runs_due_key)
             pipe.zcard(self.settings.hook_runs_failed_key)
             outstanding, failed = await pipe.execute()
         return HookRunCounts(outstanding=int(outstanding), failed=int(failed))
+
+    async def get_hook_run(self, run_id: str) -> HookRun | None:
+        """The kept job ``run_id``, ``None`` when there is none."""
+        async with client_ctx(RedisClient, self.settings.redis) as r:
+            fields = await awaited(r.hgetall(self.settings.hook_run_key(run_id)))
+        return HookRun.from_fields(fields) if fields else None
 
     async def retry_hook_run(
         self, run_id: str, now: float, *, claimed_by: str | None = None, lease_until: float | None = None
@@ -428,6 +473,7 @@ class RedisHooksManager(BaseHooksManager):
                 repr(now),
                 claimed_by or "",
                 "" if lease_until is None else repr(lease_until),
+                *COMMITTED_CLAIMS,
             )
         outcome = raw[0]
         run = HookRun.from_fields(_pairs(raw[1])) if len(raw) > 1 else None

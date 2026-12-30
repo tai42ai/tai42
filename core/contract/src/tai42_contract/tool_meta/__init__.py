@@ -20,6 +20,7 @@ from tai42_contract.tool_meta.errors import (
     ToolMetaError,
 )
 from tai42_contract.tool_meta.models import FolderRecord, ToolMetaRecord
+from tai42_contract.versioning import VersionedStoreTransaction
 
 
 @runtime_checkable
@@ -35,6 +36,10 @@ class ToolMetaStore(Protocol):
     ``delete_meta`` and ``rename_tool`` are NO-OPS when the tool has no overlay row
     — they run on every preset delete/rename and most tools never own a row. Every
     other failure raises loudly.
+
+    :meth:`delete_meta` and :meth:`rename_tool` accept an optional ``tx`` — the handle of an open
+    :meth:`~tai42_contract.versioning.VersionedStore.transaction`. Passed, the write runs WITHIN that
+    unit of work and commits or rolls back with it; omitted, it is self-contained and atomic on its own.
     """
 
     async def create_folder(self, name: str, parent_id: str | None = None) -> FolderRecord:
@@ -83,12 +88,14 @@ class ToolMetaStore(Protocol):
         tags: list[str],
         hidden: bool | None,
         badges: list[str] | None = None,
+        tx: VersionedStoreTransaction | None = None,
     ) -> ToolMetaRecord:
         """Write the FULL overlay row for ``tool_name`` (insert or replace).
 
         The caller passes the already-resolved state — merge-patch against the current row is
         resolved a layer up. ``badges`` defaults to ``None``, written as the empty set. Raise
-        :class:`FolderNotFoundError` when ``folder_id`` names no folder.
+        :class:`FolderNotFoundError` when ``folder_id`` names no folder. Runs within ``tx`` when one
+        is supplied.
         """
         ...
 
@@ -118,12 +125,12 @@ class ToolMetaStore(Protocol):
         """List every overlay row."""
         ...
 
-    async def delete_meta(self, tool_name: str) -> None:
-        """Delete the overlay row for ``tool_name``. NO-OP when no row exists."""
+    async def delete_meta(self, tool_name: str, *, tx: VersionedStoreTransaction | None = None) -> None:
+        """Delete the overlay row for ``tool_name``, within ``tx`` when one is supplied. NO-OP when no row exists."""
         ...
 
-    async def rename_tool(self, old_name: str, new_name: str) -> None:
-        """Re-key the overlay row from ``old_name`` to ``new_name``.
+    async def rename_tool(self, old_name: str, new_name: str, *, tx: VersionedStoreTransaction | None = None) -> None:
+        """Re-key the overlay row from ``old_name`` to ``new_name``, within ``tx`` when one is supplied.
 
         Atomically delete any pre-existing ``new_name`` row first (clean slate — a freed name never
         inherits a ghost's overlay). When ``old_name`` owns no row the MOVE is a no-op, but a

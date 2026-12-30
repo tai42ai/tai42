@@ -522,6 +522,7 @@ async def test_any_authenticated_reach_is_the_declared_route_not_a_prefix():
     assert _status(sent) == 403
 
 
+@pytest.mark.usefixtures("empty_jq_library")
 async def test_any_authenticated_reach_matches_the_jq_fence_on_the_canonical_path():
     # The declaration lookup and the backend's jq fence read ONE path — the canonical one —
     # so both spellings of the route are decided alike on both sides: the trailing-slash

@@ -248,27 +248,12 @@ async def test_a_failed_call_is_killed_and_its_error_raised_as_it_came() -> None
     assert kills.runs == 1
 
 
-async def test_a_failed_call_is_killed_and_raises_its_mapped_error_caused_by_the_original() -> None:
-    kills = _Kills()
-    timeout = TimeoutError()
-
-    def failure_of(exc: BaseException) -> BaseException:
-        return SandboxError("the exec timed out") if isinstance(exc, TimeoutError) else exc
-
-    with pytest.raises(SandboxError, match=r"^the exec timed out$") as raised:
-        async with kill_on_failure(kills.kill, "e1", failure_of=failure_of):
-            raise timeout
-    assert raised.value.__cause__ is timeout
-    assert kills.runs == 1
-
-
 async def test_a_call_that_failed_before_its_exec_started_raises_with_no_kill() -> None:
     kills = _Kills()
-    with pytest.raises(SandboxError, match=r"^refused$"):
+    with pytest.raises(ConnectionRefusedError):
         async with kill_on_failure(
             kills.kill,
             "e1",
-            failure_of=lambda exc: SandboxError("refused"),
             exec_started=lambda exc: not isinstance(exc, ConnectionRefusedError),
         ):
             raise ConnectionRefusedError

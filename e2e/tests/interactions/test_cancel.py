@@ -1,14 +1,7 @@
-"""Cancel — the operator withdraws one pending ask through the REST cancel door, and
-the composed consumer seam behaves exactly like an expiry: the parked caller never
-resumes, and a later reply forwarded to the callback door (the channel's bridge
-target) gets a 404 — the precise signal the inbound ladder maps to a fresh bridged
-turn (``channels.inbound.handle_inbound_answer``: door 404 -> release + BRIDGED).
+"""Cancel: the operator withdraws one pending ask through the REST cancel door, and it ends as an expiry does.
 
-There is no real inbound-channel ladder in the core e2e stack (the stub channel is
-deliver-only and the HITL legs bridge replies by POSTing the ticket to the callback
-door themselves), so the reachable composed proof is the callback-door 404 that the
-ladder consumes; the ladder's 404 -> fresh-turn mapping itself is pinned by the
-skeleton unit suite (``tests/channels/test_inbound_answer.py``) and per channel plugin.
+The parked caller never resumes, the ask leaves the pending inbox of both replicas, and a later answer is refused with
+a 404 at the callback door by its ticket, at the answer door by its id, as is a second cancel.
 """
 
 from __future__ import annotations
@@ -26,13 +19,13 @@ from tai42_e2e.stack import TaiStack
 pytestmark = pytest.mark.needs("kind:interactions", "topology:replicas", "store:redis", "setting:TAI_PUBLIC_BASE_URL")
 
 
-async def test_cancel_withdraws_a_pending_ask_and_a_later_reply_bridges_fresh(
+async def test_cancel_withdraws_a_pending_ask_and_a_later_answer_is_refused(
     replicas_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     question = uniq("question")
 
-    # An EXTERNAL ask mints the callback ticket the participant-reply forward targets; the
-    # caller blocks on the callback exactly as a text ask blocks on POST /answer.
+    # An EXTERNAL ask is answered at the callback door by its ticket; the caller blocks on the
+    # callback exactly as a text ask blocks on POST /answer.
     ask_task = asyncio.create_task(
         ask_over(
             replicas_stack.mcp(port=replicas_stack.port_a),
@@ -61,9 +54,7 @@ async def test_cancel_withdraws_a_pending_ask_and_a_later_reply_bridges_fresh(
         # answer, so the blocking ask is still waiting (it will only ever time out).
         assert not ask_task.done()
 
-        # A later reply forwarded to the callback door (the channel's bridge target) finds
-        # the state gone and gets a 404 — the exact signal the inbound ladder maps to a
-        # fresh bridged turn, identical to an expiry removal.
+        # The ticket still stands, the ask it names gone: a later answer at the callback door is a 404.
         late_callback = await api_b.request_raw("POST", f"/api/interactions/callback/{ticket}", json={"answer": "late"})
         assert late_callback.status_code == 404
 

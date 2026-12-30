@@ -27,7 +27,7 @@ from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
-from .conftest import RoutingRowsManager
+from .conftest import ROUTE_OWN_SETTINGS, RoutingRowsManager
 
 
 class _NoopScan:
@@ -66,7 +66,7 @@ class _ConditionRefusingScan(_RefusingScan):
 
 
 @pytest.fixture
-def wired(monkeypatch):
+def wired(monkeypatch, process_app_bound):
     manager = RoutingRowsManager()
     monkeypatch.setattr(backup, "get_conversations_manager", lambda: manager)
     monkeypatch.setattr(backup, "RunsAsScan", _NoopScan)
@@ -139,7 +139,7 @@ async def test_import_channel_row_carries_no_secret(wired):
 
 async def test_round_trip_preserves_every_field_but_the_secret(monkeypatch):
     source = RoutingRowsManager()
-    await source.put_route(_api_route("chat", "live-secret"))
+    await source.put_route(_api_route("chat", "live-secret").model_copy(update=ROUTE_OWN_SETTINGS))
     monkeypatch.setattr(backup, "RunsAsScan", _NoopScan)
     monkeypatch.setattr(backup, "get_conversations_manager", lambda: source)
     payload = await backup.export_conversation_routes()
@@ -154,6 +154,7 @@ async def test_round_trip_preserves_every_field_but_the_secret(monkeypatch):
     assert row.target_name == "relay"
     assert row.runs_as == "svc"
     assert row.callback_url == "https://example.com/cb"
+    assert row.model_dump(include=set(ROUTE_OWN_SETTINGS)) == ROUTE_OWN_SETTINGS
     # The secret is a fresh mint, not the pre-export one.
     assert row.callback_secret
     assert row.callback_secret != "live-secret"
@@ -312,15 +313,15 @@ async def test_import_propagates_a_scan_failure_that_is_not_the_rows_own_defect(
 async def test_import_skips_a_row_claiming_a_live_channel_identity(wired):
     # A backup taken before a rename restores the OLD name alongside the live row; two
     # rows on one identity make every inbound message to it unresolvable.
-    await wired.put_route(_channel_route("sms-support"))
+    await wired.put_route(_channel_route("sms-first"))
     renamed = _channel_route("sms-line").model_dump(mode="json")
 
     report = await backup.import_conversation_routes({"routes": [renamed]})
 
     assert report.created == 0
     assert report.skipped == 1
-    assert "already routed by 'sms-support'" in report.errors[0]
-    assert set(wired.rows) == {"sms-support"}
+    assert "is routed by sms-first" in report.errors[0]
+    assert set(wired.rows) == {"sms-first"}
 
 
 async def test_import_skips_the_second_of_two_colliding_rows_in_one_payload(wired):
@@ -332,7 +333,7 @@ async def test_import_skips_the_second_of_two_colliding_rows_in_one_payload(wire
 
     assert report.created == 1
     assert report.skipped == 1
-    assert "already routed by 'line-a'" in report.errors[0]
+    assert "is routed by line-a" in report.errors[0]
     assert set(wired.rows) == {"line-a"}
 
 
@@ -459,6 +460,7 @@ class _FlipRefusingManager(RoutingRowsManager):
         return await super().put_route(route)
 
 
+@pytest.mark.usefixtures("process_app_bound")
 async def test_a_door_flip_refused_by_the_store_is_a_per_row_skip_and_the_next_row_restores(monkeypatch):
     manager = _FlipRefusingManager()
     monkeypatch.setattr(backup, "get_conversations_manager", lambda: manager)

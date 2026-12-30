@@ -1,4 +1,4 @@
-"""A recording stub of the Twilio REST Messages API."""
+"""A recording stub of the Twilio REST API."""
 
 from __future__ import annotations
 
@@ -16,25 +16,42 @@ from fastapi.responses import JSONResponse
 from starlette.background import BackgroundTask
 
 from tai42_e2e._threaded import ThreadedServer
+from tai42_e2e.channel_stubs.calls import VendorCalls
 from tai42_e2e.channel_stubs.media import MediaBlob, serve_blob
 from tai42_e2e.channel_stubs.receipts import AutoReceipts
 from tai42_e2e.ports import allocate_port
 from tai42_e2e.provider_stub import SignedInbound, _install_catch_all
 
 
-class FakeTwilio:
-    """A recording stub of the Twilio REST Messages API.
+def _basic_auth_token(request: Request) -> str:
+    """The auth token of the HTTP Basic pair ``request`` carries, empty where it carries none."""
+    scheme, _, pair = request.headers.get("authorization", "").partition(" ")
+    return base64.b64decode(pair).decode().partition(":")[2] if scheme == "Basic" else ""
 
-    Serves ``/Accounts/{sid}/Messages.json`` (minting a ``MessageSid``) and, once
-    ``receipts.door`` is set, posts a signed ``delivered`` status for each accepted message
-    (:class:`AutoReceipts`). Any other path answers a loud 500. Twilio has no boot-time API call (the number's
-    inbound webhook is configured out-of-band), so nothing is served for
-    startup."""
+
+#: How many numbers one page of an account's listing holds.
+NUMBERS_PER_PAGE = 2
+
+
+class FakeTwilio:
+    """A recording stub of the Twilio REST API.
+
+    Serves ``/Accounts/{sid}/Messages.json`` (minting a ``MessageSid``), the account read
+    ``/Accounts/{sid}.json`` and the ``numbers`` a test gives an account, listed by page, read and
+    pointed at another webhook; ``calls`` holds each, as ``Messages``, ``Account`` and
+    ``IncomingPhoneNumbers``, under the auth token it carried, with the answers a test sets.
+
+    An accepted message is reported ``delivered`` at the ``StatusCallback`` its send named, signed
+    with the auth token that send came with, unless ``receipts`` withholds it; a send naming none is
+    never reported. Any other path answers a loud 500."""
 
     def __init__(self, host: str = "127.0.0.1") -> None:
         self.host = host
         self.port = allocate_port()
+        self.calls = VendorCalls()
         self.messages: list[dict[str, Any]] = []
+        # The numbers of each account, keyed by the account SID.
+        self.numbers: dict[str, list[dict[str, str]]] = {}
         # An optional async hook awaited inside the send handler after a message is recorded and
         # before its response returns. A test that must interleave with a send in flight (the
         # receipt-race reproduction: hold one chunk in ``pending_delivery`` while the receipt for
@@ -74,7 +91,9 @@ class FakeTwilio:
         self._server.stop()
 
     def reset(self) -> None:
+        self.calls.reset()
         self.messages.clear()
+        self.numbers.clear()
         self.send_barrier = None
         self.receipts.reset()
         self.media.clear()
@@ -83,6 +102,17 @@ class FakeTwilio:
 
     def sends_matching(self, text: str) -> list[dict[str, Any]]:
         return [record for record in self.messages if text in record["body"]]
+
+    def add_number(self, account_sid: str, phone_number: str) -> dict[str, str]:
+        """Give the account a number pointed at no webhook; what the listing and the read say of it."""
+        number = {
+            "sid": f"PN{uuid.uuid4().hex}",
+            "phone_number": phone_number,
+            "sms_url": "",
+            "sms_method": "POST",
+        }
+        self.numbers.setdefault(account_sid, []).append(number)
+        return number
 
     def build_inbound(
         self,
@@ -182,16 +212,25 @@ class FakeTwilio:
         @app.post("/Accounts/{account_sid}/Messages.json")
         async def create_message(account_sid: str, request: Request) -> JSONResponse:
             form = await request.form()
+            auth_token = _basic_auth_token(request)
+            asked = {"account_sid": account_sid, **{name: form.getlist(name) for name in form}}
+            if (answer := self.calls.take("Messages", auth_token, asked)) is not None:
+                return answer
             sid = f"SM{uuid.uuid4().hex}"
+            text = str(form.get("Body", ""))
+            callback = form.get("StatusCallback")
+            status_callback = None if callback is None else str(callback)
             self.messages.append(
                 {
                     "account_sid": account_sid,
+                    "auth_token": auth_token,
                     "to": form.get("To"),
                     "from": form.get("From"),
-                    "body": str(form.get("Body", "")),
+                    "body": text,
                     # MMS media rides as repeated ``MediaUrl`` form fields (one per image
                     # item); ``getlist`` keeps every attachment, not just the last.
                     "media_urls": [str(url) for url in form.getlist("MediaUrl")],
+                    "status_callback": status_callback,
                     "sid": sid,
                     # Wall-clock arrival, so a test can measure the gap between two sends.
                     "received_at": time.time(),
@@ -199,12 +238,43 @@ class FakeTwilio:
             )
             if self.send_barrier is not None:
                 await self.send_barrier()
-            door = self.receipts.due(str(form.get("Body", "")))
-            if door is None:
-                return JSONResponse({"sid": sid, "status": "queued"}, status_code=201)
-            status = self.build_status(auth_token=door.secret, public_url=door.url, message_sid=sid, status="delivered")
-            receipt = BackgroundTask(self.receipts.post, door.url, status, sid)
-            return JSONResponse({"sid": sid, "status": "queued"}, status_code=201, background=receipt)
+            accepted = {"sid": sid, "status": "queued"}
+            if status_callback is None or self.receipts.is_withheld(text):
+                return JSONResponse(accepted, status_code=201)
+            status = self.build_status(
+                auth_token=auth_token, public_url=status_callback, message_sid=sid, status="delivered"
+            )
+            receipt = BackgroundTask(self.receipts.post, status_callback, status, sid)
+            return JSONResponse(accepted, status_code=201, background=receipt)
+
+        @app.get("/Accounts/{account_sid}.json")
+        async def read_account(account_sid: str, request: Request) -> JSONResponse:
+            answer = self.calls.take("Account", _basic_auth_token(request), {"account_sid": account_sid})
+            return answer or JSONResponse({"sid": account_sid, "friendly_name": account_sid, "status": "active"})
+
+        @app.get("/Accounts/{account_sid}/IncomingPhoneNumbers.json")
+        async def list_numbers(account_sid: str, request: Request) -> JSONResponse:
+            page = int(request.query_params.get("Page", "0"))
+            asked = {"account_sid": account_sid, "page": page}
+            if (answer := self.calls.take("IncomingPhoneNumbers", _basic_auth_token(request), asked)) is not None:
+                return answer
+            numbers, end = self.numbers.get(account_sid, []), (page + 1) * NUMBERS_PER_PAGE
+            following = f"{request.url.path}?Page={page + 1}" if end < len(numbers) else None
+            listed = {"incoming_phone_numbers": numbers[end - NUMBERS_PER_PAGE : end], "next_page_uri": following}
+            return JSONResponse(listed)
+
+        @app.api_route("/Accounts/{account_sid}/IncomingPhoneNumbers/{number_sid}.json", methods=["GET", "POST"])
+        async def one_number(account_sid: str, number_sid: str, request: Request) -> JSONResponse:
+            form = {name: str(value) for name, value in (await request.form()).items()}
+            asked = {"account_sid": account_sid, "sid": number_sid, **form}
+            if (answer := self.calls.take("IncomingPhoneNumbers", _basic_auth_token(request), asked)) is not None:
+                return answer
+            for number in self.numbers.get(account_sid, []):
+                if number["sid"] == number_sid:
+                    number["sms_url"] = form.get("SmsUrl", number["sms_url"])
+                    return JSONResponse(number)
+            missing = f"The requested resource {request.url.path} was not found"
+            return JSONResponse({"code": 20404, "message": missing, "status": 404}, status_code=404)
 
         @app.get("/media/{ref:path}")
         async def media_redirect(ref: str) -> Response:

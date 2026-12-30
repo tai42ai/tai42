@@ -187,6 +187,19 @@ def test_a_start_writes_the_code_runs_the_daemon_and_joins_it(scrubs: bool, term
     run(FakeSessionRuntime(sandbox, template=template, event_result_max_bytes=123), scenario)
 
 
+@pytest.mark.parametrize("own", [30, 7200])
+def test_a_start_carries_the_template_s_own_turn_timeout_below_or_above_the_deployment_s(own: int) -> None:
+    async def scenario(hold: Hold) -> None:
+        starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery, hold.session_home))
+        await hold.refuse()
+        await hold.relay(HELLO)
+        await starting
+        (start,) = [call for call in hold.sandbox.execs if is_start(call)]
+        assert json.loads((start.stdin or b"").split(b"\n", 1)[1])["turn_timeout_seconds"] == own
+
+    run(FakeSessionRuntime(template=agent_template(kind_settings={"turn_timeout_seconds": own})), scenario)
+
+
 def test_an_engine_whose_hello_cannot_be_read_is_started_anew(caplog: pytest.LogCaptureFixture) -> None:
     async def scenario(hold: Hold) -> None:
         starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery, hold.session_home))

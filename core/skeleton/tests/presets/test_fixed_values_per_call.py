@@ -19,6 +19,8 @@ from tai42_skeleton.tools.binding.transformed_run import transformed_tool_runner
 from .._fakes.edge_run import edge_run
 from ._bind_app_fakes import OneToolTools
 
+pytestmark = pytest.mark.usefixtures("stored_presets")
+
 _CALLER_SCHEMA = {
     "type": "object",
     "properties": {"tags": {"type": "array"}},

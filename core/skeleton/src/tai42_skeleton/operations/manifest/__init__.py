@@ -23,7 +23,9 @@ the shared :func:`~tai42_skeleton.operations._broadcast.broadcast` primitive. Ea
 report as a ``fanout`` summary:
 
 * ``set_mcp_config`` — replace the manifest's MCP section, persist, and reload the fleet.
-* ``set_mcp_tool_filter`` — set one MCP entry's ``include``/``exclude``, persist, and reload the fleet.
+* ``set_mcp_tool_filter`` — set the ``include``/``exclude`` of one MCP entry, or of one installed connector's
+  mounted server, persist, and reload the fleet.
+* ``set_mcp_server_settings`` — set one MCP server's own timeouts and schema depth, persist, and reload the fleet.
 * ``set_mcp_secret_env`` — write a secret env value AND its ``!ENV ${KEY}`` manifest marker
   together (the combined ``apply_env_and_change`` pipeline), persist, and reload the fleet.
 * ``reload_mcp`` — re-probe a single MCP server by title (all workers, or only
@@ -73,6 +75,7 @@ from .sections import (
     remove_mcp_entry,
     remove_tools_entry,
     set_mcp_config,
+    set_mcp_server_settings,
     set_mcp_tool_filter,
 )
 
@@ -100,6 +103,7 @@ __all__ = [
     "remove_tools_entry",
     "set_mcp_config",
     "set_mcp_secret_env",
+    "set_mcp_server_settings",
     "set_mcp_tool_filter",
     "update_api_tools",
     "update_manifest",

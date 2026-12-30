@@ -22,10 +22,10 @@ from tai42_contract.interactions import MalformedParkMarkerError, NestedParkOwne
 from tai42_kit.interactions.park_adoption import assert_park_adoptable
 from tai42_kit.interactions.park_marker import read_suspended_interaction_marker
 from tai42_kit.llm.platform_tools import plain_result_content
+from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.operations.model_call.names import MODEL_CALL_RESUME_TOOL
 from tai42_skeleton.operations.model_call.pause.errors import PauseMarkerError
-from tai42_skeleton.runs.recorded_values import error_text
 
 logger = logging.getLogger(__name__)
 

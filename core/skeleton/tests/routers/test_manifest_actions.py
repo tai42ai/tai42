@@ -3,8 +3,9 @@
 These routes pin their action class rather than inherit the method-derived read/write:
 ``GET /api/manifest/preserved`` is a plain ``read`` (markers intact, no resolved secret);
 ``POST /api/mcp-config/secret-env`` mutates deployment config (writes a secret env value + a
-manifest marker), and the agents-entries add and remove switch an agent kind on or off, so
-each is the admin-only ``fenced`` mutation. This test catches an accidental class flip that
+manifest marker), the agents-entries add and remove switch an agent kind on or off, and the
+MCP section's writes and one server's reload decide the servers and tools everyone is served,
+so each is the admin-only ``fenced`` mutation. This test catches an accidental class flip that
 opened one of them onto the grantable surface or fenced the preserved read shut.
 """
 
@@ -16,6 +17,12 @@ from tai42_skeleton.app.route_registry import load_all_routes
 
 _EXPECTED_ACTIONS: dict[tuple[str, str], str] = {
     ("GET", "/api/manifest/preserved"): "read",
+    ("POST", "/api/mcp-config"): "fenced",
+    ("POST", "/api/mcp-config/entries"): "fenced",
+    ("DELETE", "/api/mcp-config/entries/{title}"): "fenced",
+    ("PUT", "/api/mcp-config/entries/{title}/tool-filter"): "fenced",
+    ("PUT", "/api/mcp-config/entries/{title}/settings"): "fenced",
+    ("POST", "/api/mcp-status/{title}/reload"): "fenced",
     ("POST", "/api/mcp-config/secret-env"): "fenced",
     ("POST", "/api/agents-config/entries"): "fenced",
     ("DELETE", "/api/agents-config/entries/{title}"): "fenced",

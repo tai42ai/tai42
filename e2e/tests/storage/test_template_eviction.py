@@ -138,8 +138,8 @@ async def test_a_template_program_by_id_runs_as_saved_until_the_template_s_next_
 async def test_a_template_created_through_the_storage_door_is_rendered_next_on_a_sibling(
     replicas_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
-    """Replica B renders a missing id and a page whose include target is missing (both
-    remembered missing there); replica A stores both through the raw storage door; B's
+    """Replica B renders a missing id and a page whose computed include target is missing
+    (both remembered missing there); replica A stores both through the raw storage door; B's
     next renders use them."""
     base = uniq("created")
     path, part = f"{base}.txt", f"{base}-part.txt"
@@ -147,7 +147,7 @@ async def test_a_template_created_through_the_storage_door_is_rendered_next_on_a
     api_a = replicas_stack.api(port=replicas_stack.port_a)
     api_b = replicas_stack.api(port=replicas_stack.port_b)
 
-    _assert_fleet_fanout(await _upload(api_a, page, f"[{{% include '{part}' ignore missing %}}]"))
+    _assert_fleet_fanout(await _upload(api_a, page, f"[{{% include '{base}' ~ '-part.txt' ignore missing %}}]"))
     await _render(api_b, path, expect=404)
     assert (await _render(api_b, page))["rendered"] == "[]"
 

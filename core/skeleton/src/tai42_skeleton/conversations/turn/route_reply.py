@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Any
 from tai42_contract.app import tai42_app
 from tai42_contract.conversations import AnswerPart, ConversationRoute, door_channel
 from tai42_kit.utils.data import run_jq_bounded
+from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.turn.context import _turn_block
@@ -24,7 +26,6 @@ from tai42_skeleton.conversations.turn.outcome import (
 from tai42_skeleton.conversations.turn.reply_window import read_turn_reply_window
 from tai42_skeleton.conversations.turn.tool_result import _result_shape
 from tai42_skeleton.interactions.moving_dates import part_with_times_written
-from tai42_skeleton.runs.recorded_values import error_text
 
 if TYPE_CHECKING:
     from tai42_skeleton.conversations.turn.unseen import ThreadUnseen
@@ -100,8 +101,8 @@ async def _tool_reply(
     Otherwise the jq program over the run's result as ``.`` (null for a caller-asks outcome),
     with ``$turn`` (this turn's ids/subject, null on a late delivery whose record aged out),
     ``$asks`` (the caller ask entries, empty on a plain result) and ``$parked`` (the run's parked
-    interactions) bound beside it; it MUST emit exactly one value and it MUST be null, a string,
-    or an array.
+    interactions) bound beside it, composed in the route owner's view of the jq library; it MUST emit
+    exactly one value and it MUST be null, a string, or an array.
 
     A reply ARRAY is the multi-message authoring surface: each element is EITHER a plain
     string (shorthand for a text-only part) or a part OBJECT (``{message, media?, options?,
@@ -126,7 +127,8 @@ async def _tool_reply(
     # Bounded at one, so an over-emitting program is capped rather than materialized whole. The
     # result is the ``.`` (null when the run asked its caller); ``$turn`` / ``$asks`` / ``$parked``
     # ride beside it (``$turn`` null on a late delivery whose originating record has aged out).
-    values = await run_jq_bounded(program, result, 1, variables={"turn": turn, "asks": asks, "parked": parked})
+    async with bound_view(route.owner):
+        values = await run_jq_bounded(program, result, 1, variables={"turn": turn, "asks": asks, "parked": parked})
     if len(values) != 1:
         raise ValueError(f"reply_expr must emit exactly one value, emitted {'more than one' if values else 'none'}")
     reply = values[0]

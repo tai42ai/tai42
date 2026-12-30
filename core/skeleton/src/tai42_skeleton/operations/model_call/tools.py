@@ -30,13 +30,14 @@ from tai42_kit.llm.platform_tools import (
     preset_tool_handle,
 )
 
-from tai42_skeleton.operations.errors import BadRequestError
+from tai42_skeleton.app import instance
 from tai42_skeleton.operations.model_call.composed_tools import literal_tool_names
 from tai42_skeleton.operations.model_call.input import ToolsReach
 from tai42_skeleton.operations.model_call.pause.drive import DriveQuestions
 from tai42_skeleton.operations.model_call.pause.nested_dispatch import chained_tool_call
 from tai42_skeleton.runs.nested_calls import engine_call
 from tai42_skeleton.sessions.tool_reach import bound_tool_reach
+from tai42_skeleton.tools.dispatch_gate import refuse_unreached
 
 logger = logging.getLogger(__name__)
 
@@ -85,18 +86,15 @@ def _client_call(clients: dict[str, ClientTool], questions: DriveQuestions) -> T
     return call
 
 
-async def _literal_names_known(tools: ToolsReach | None, presets: Sequence[PresetSpec]) -> None:
-    """Refuse a literal name of ``tools`` or a preset's base tool that names no tool."""
-    registered = await tai42_app.tools.get_tools()
-    for name in [*(name for _, name in literal_tool_names(tools)), *(preset.base_tool for preset in presets)]:
-        if name not in registered:
-            raise BadRequestError(f"unknown tool {name}")
-
-
 async def model_tools(tools: ToolsReach | None, presets: Sequence[PresetSpec]) -> ModelTools:
-    """The handles of a call's ``tools`` and ``presets`` for the identity bound now."""
-    await _literal_names_known(tools, presets)
+    """The handles of a call's ``tools`` and ``presets`` for the identity bound now.
+
+    A name the call gives that it may not use is refused as its dispatch is; a tool only an administrator runs is
+    left out of the reach of any other.
+    """
     reach = await bound_tool_reach(tools if tools is not None else [])
+    named = [*(name for _, name in literal_tool_names(tools)), *(preset.base_tool for preset in presets)]
+    await refuse_unreached(instance.app, [name for name in named if name not in reach])
     bases = sorted({preset.base_tool for preset in presets} - set(reach))
     wanted = [*reach, *bases]
     clients = {handle.name: handle for handle in await tai42_app.tools.get_client_tools(wanted)} if wanted else {}

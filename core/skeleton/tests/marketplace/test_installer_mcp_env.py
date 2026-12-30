@@ -18,6 +18,7 @@ An mcp-server install routes through the COMBINED env+manifest pipeline: the req
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
 import pytest
@@ -27,6 +28,7 @@ from tai42_skeleton.config.service import OrphanEnvWriteError
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.errors import InstallEnvError, InstallStateError, InstallUnwindError
 from tai42_skeleton.marketplace.manifest_patch import apply_provides
+from tai42_skeleton.operations._broadcast import FleetBroadcastError
 from tai42_skeleton.settings.env_secret_marks import SECRET_MARKS_ENV_VAR, merge_secret_marks
 
 from ._installer_env_fakes import Harness
@@ -166,24 +168,29 @@ async def test_persist_failure_restores_prior_store_value_not_this_installs(monk
     assert h.store.rows == {}
 
 
-def _another_door_writes_a_secret_during_the_row_record(h: Harness) -> None:
-    # Another door writes its own secret and appends its mark (read-merged from the store)
-    # while the row write is in flight; then the row write fails and the install unwinds.
-    async def _record(*_args: Any, **_kwargs: Any) -> None:
-        stored = h.cm.read_env()
-        marks = merge_secret_marks(stored.get(SECRET_MARKS_ENV_VAR), ["NEW_SECRET"])
-        await h.svc.apply_env_change({"NEW_SECRET": "v", SECRET_MARKS_ENV_VAR: marks})
-        raise RuntimeError("pg down")
+def _the_reload_fails_after(h: Harness, another_door: Callable[[], Awaitable[object]]) -> None:
+    """The install's change lands, ``another_door`` writes, then the change's reload fails."""
+    apply = h.svc.apply_env_and_change
 
-    h.store.record = _record  # type: ignore[method-assign]
+    async def _apply(*args: Any, **kwargs: Any) -> Any:
+        result = await apply(*args, **kwargs)
+        await another_door()
+        raise FleetBroadcastError("reload_config", result.fleet, RuntimeError("reload failed"))
+
+    h.svc.apply_env_and_change = _apply  # type: ignore[method-assign]
 
 
 async def test_an_install_env_revert_keeps_a_secret_mark_another_door_appended(monkeypatch: pytest.MonkeyPatch) -> None:
     spec = _mcp_spec(env={"PGPASSWORD": "!ENV ${GUARD_PG_PW}"})
     h = Harness(env={"TAI_ENV_SECRET_KEYS": "OTHER_KEY"})
     h.registry.resolved = make_resolved(spec)
-    _another_door_writes_a_secret_during_the_row_record(h)
-    with pytest.raises(RuntimeError, match="pg down"):
+
+    async def _append_a_secret() -> None:
+        marks = merge_secret_marks(h.cm.read_env().get(SECRET_MARKS_ENV_VAR), ["NEW_SECRET"])
+        await h.svc.apply_env_change({"NEW_SECRET": "v", SECRET_MARKS_ENV_VAR: marks})
+
+    _the_reload_fails_after(h, _append_a_secret)
+    with pytest.raises(FleetBroadcastError, match="reload failed"):
         await h.installer().install(spec.ref, env={"GUARD_PG_PW": "s3cret"}, secret_keys=["GUARD_PG_PW"])
     assert h.cm._env == {"TAI_ENV_SECRET_KEYS": "OTHER_KEY,NEW_SECRET", "NEW_SECRET": "v"}
 
@@ -194,15 +201,10 @@ async def test_an_install_env_revert_refuses_a_value_another_door_rewrote(monkey
     spec = _mcp_spec(env={"PGPASSWORD": "!ENV ${GUARD_PG_PW}"})
     h = Harness()
     h.registry.resolved = make_resolved(spec)
-
-    async def _record(*_args: Any, **_kwargs: Any) -> None:
-        await h.svc.apply_env_change({"GUARD_PG_PW": "rotated"})
-        raise RuntimeError("pg down")
-
-    h.store.record = _record  # type: ignore[method-assign]
+    _the_reload_fails_after(h, lambda: h.svc.apply_env_change({"GUARD_PG_PW": "rotated"}))
     with pytest.raises(InstallUnwindError, match="GUARD_PG_PW") as raised:
         await h.installer().install(spec.ref, env={"GUARD_PG_PW": "s3cret"})
-    assert str(raised.value.step_error) == "pg down"
+    assert isinstance(raised.value.step_error, FleetBroadcastError)
     assert h.cm._env == {"GUARD_PG_PW": "rotated"}
 
 
@@ -335,12 +337,11 @@ def test_sanity_apply_provides_entry_validates() -> None:
     # resolves without an env), so the manifest schema accepts it.
     import os
 
-    from pyaml_env import parse_config
-    from tai42_kit.utils.data import dump_manifest
+    from tai42_kit.utils.data import dump_manifest, parse_manifest_expanded
 
     spec = _mcp_spec(env={"PGPASSWORD": "!ENV ${GUARD_PG_PW:x}"})
     manifest: dict = {}
     apply_provides(manifest, spec)
-    resolved = parse_config(data=dump_manifest(cast("Any", manifest))) or {}
+    resolved = parse_manifest_expanded(dump_manifest(cast("Any", manifest)))
     Manifest.model_validate(resolved)
     assert os.environ

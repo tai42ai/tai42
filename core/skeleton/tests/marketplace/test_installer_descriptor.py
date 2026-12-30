@@ -4,31 +4,35 @@ A descriptor-only plugin (``spec.package is None`` — an all-``mcp-server`` lis
 NOTHING but its manifest entries: no pip runs, no migrations, no package removal. This pins:
 
 * the pip runner is NEVER called for a descriptor spec on install / uninstall / update;
-* an item shipping a connector lands its installed-connector entry and its managed entries, and asks no env;
+* an item shipping a connector lands its installed-connector entry alone, and asks no env;
 * the attribution row carries ``source='spec'`` + artifact_ref + sha256;
 * a ``spec`` source is accepted only with the full github-style pointer;
 * a delivery-form change between versions (descriptor <-> package) is refused;
 * an attribution failure unwinds the manifest entries this install wrote;
-* the uninstall is refused while a connection of the shipped connector is in use, and forgets its vendor app and
-  kept listings after every step that can refuse and before it drops the item, so a refused uninstall forgets
-  nothing and a failed forget leaves the item for a re-run to finish.
+* the uninstall ends the shipped connector once the manifest is written and before it drops the item, so a refused
+  uninstall ends nothing and a failed end leaves the item for a re-run to finish: its connections are revoked, and
+  its clients, settings, kept listings and overlay rows deleted.
 """
 
 from __future__ import annotations
 
-from types import SimpleNamespace
+import asyncio
 from typing import Any
 
 import pytest
 from tai42_contract.plugins import PluginSpec
+from tai42_kit.clients.background_end import wait_for_background_ends
+from tai42_kit.time_testing import park_until
 
-from tai42_skeleton.connectors.store.persistence import ServedRecord
-from tai42_skeleton.marketplace import connector_rules
-from tai42_skeleton.marketplace.errors import ConnectorInUseError, InstallStateError, RegistryResponseError
+from tai42_skeleton.connectors.service.connection_service import letting_go
+from tai42_skeleton.marketplace.errors import InstallStateError, RegistryResponseError
 from tai42_skeleton.marketplace.installer import Installer
 from tai42_skeleton.marketplace.manifest_patch import apply_provides
 
+from ..connectors.conftest import CID, CID2
+from ._connector_stores import ConnectorStores
 from ._installer_env_fakes import FakeFleetLock, Harness
+from ._installer_fakes import no_name_held
 from ._specs import connector_item, make_resolved, make_spec
 
 
@@ -74,21 +78,10 @@ def _descriptor_harness() -> tuple[Harness, _NeverPip]:
 
 
 def _installed_manifest(spec: PluginSpec) -> dict[str, Any]:
-    """The manifest an earlier install of ``spec`` left: its installed-connector entry and its managed entries."""
+    """The manifest an earlier install of ``spec`` left: its installed-connector entry."""
     manifest: dict[str, Any] = {}
     apply_provides(manifest, spec)
     return manifest
-
-
-class _VendorApps:
-    """The stored-client store as the uninstall reaches it: records the connectors whose vendor app it forgot."""
-
-    def __init__(self) -> None:
-        self.forgotten: list[str] = []
-
-    async def delete_for_connector(self, connector_id: str) -> int:
-        self.forgotten.append(connector_id)
-        return 1
 
 
 def _installer(h: Harness) -> Installer:
@@ -99,49 +92,38 @@ def _installer(h: Harness) -> Installer:
         config_service=h.svc,  # type: ignore[arg-type]
         fleet_lock=FakeFleetLock(),
         config_manager=h.cm,  # type: ignore[arg-type]
+        name_holders=no_name_held,
     )
 
 
 @pytest.fixture
-def connections(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
-    """The connection records the uninstall's in-use check reads; empty unless a test adds one."""
-    records: list[Any] = []
-
-    async def _load_all_records() -> list[ServedRecord]:
-        return [ServedRecord(record=record, single=True) for record in records]
-
-    monkeypatch.setattr(connector_rules, "load_all_records", _load_all_records)
-    return records
+def stores(monkeypatch: pytest.MonkeyPatch) -> ConnectorStores:
+    return ConnectorStores(monkeypatch)
 
 
-@pytest.fixture
-def vendor_apps(monkeypatch: pytest.MonkeyPatch) -> _VendorApps:
-    store = _VendorApps()
-    monkeypatch.setattr(connector_rules.client_store, "active_client_store", lambda: store)
-    return store
+def _installed(spec: PluginSpec) -> Harness:
+    """A deployment ``spec`` is installed in."""
+    h, _pip = _descriptor_harness()
+    h.cm._manifest = _installed_manifest(spec)
+    h.store.preload(spec)
+    return h
 
 
-@pytest.fixture
-def forgotten_listings(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The managed entries whose kept listing the uninstall deleted, in order."""
-    titles: list[str] = []
-
-    async def _forget(forgotten: list[str]) -> int:
-        titles.extend(forgotten)
-        return len(forgotten)
-
-    monkeypatch.setattr(connector_rules, "forget_kept_listings", _forget)
-    return titles
+def _ended(count: int) -> list[dict[str, Any]]:
+    """The receipt's row of the connector ``acme``."""
+    noun = {"one": "connection", "many": "connections"}
+    return [{"connector_id": "acme", "display_name": "acme", "noun": noun, "revoked_connections": count}]
 
 
-async def test_descriptor_install_never_pips_and_lands_the_connector_and_its_managed_entry() -> None:
+async def test_descriptor_install_never_pips_and_lands_the_connector_alone() -> None:
     spec = _connector_spec()
     h, pip = _descriptor_harness()
     h.registry.resolved = _spec_resolved(spec)
     result = await _installer(h).install(spec.ref)
     assert pip.calls == []  # no pip for a descriptor spec
     assert [c["connector"]["id"] for c in h.cm._manifest["connectors"]] == ["acme"]
-    assert [e["title"] for e in h.cm._manifest["mcp"]] == ["acme_main"]
+    assert "mcp" not in h.cm._manifest  # its servers are mounted from the connector
+    assert result["notes"] == []
     assert h.cm._env == {}  # a connector asks no install-time env
     # The receipt reports a descriptor delivery and no pip output.
     assert result["pip_output"] is None
@@ -153,32 +135,108 @@ async def test_descriptor_install_never_pips_and_lands_the_connector_and_its_man
     assert row.sha256 == "a" * 64
 
 
-async def test_descriptor_uninstall_never_pips_drops_the_entries_and_forgets_the_vendor_app(
-    connections: list[Any], vendor_apps: _VendorApps, forgotten_listings: list[str]
-) -> None:
+async def test_descriptor_uninstall_never_pips_and_ends_the_connector(stores: ConnectorStores) -> None:
     spec = _connector_spec()
     h, pip = _descriptor_harness()
     h.cm._manifest = _installed_manifest(spec)
     h.store.preload(spec)
-    connections.append(SimpleNamespace(connector_id="acme", state="revoked"))
+    stores.connect(CID)
+    stores.connect(CID2, owner="user:bob", state="expired")
+    stores.add_client("acme")
+    stores.add_client("other")
     result = await _installer(h).uninstall(spec.ref)
     assert pip.calls == []
     assert result["uninstalled"] is True
-    assert h.cm._manifest["connectors"] == []
-    assert h.cm._manifest["mcp"] == []
+    assert result["notes"] == []
+    assert result["connectors_ended"] == _ended(2)
+    assert h.cm._manifest == {"connectors": []}
     assert spec.ref not in h.store.rows
-    assert vendor_apps.forgotten == ["acme"]
-    # The kept listing of each managed entry the item wrote goes with the entries.
-    assert forgotten_listings == [entry["title"] for entry in _installed_manifest(spec)["mcp"]]
+    for connection_id in (CID, CID2):
+        ended = stores.connection(connection_id)
+        assert (ended.state, ended.state_text) == ("revoked", "acme does not exist (deleted)")
+    assert [client.connector_id for client in stores.clients.rows] == ["other"]
 
 
-async def test_a_failed_forget_leaves_the_item_installed_and_a_re_run_finishes_the_uninstall(
-    connections: list[Any], vendor_apps: _VendorApps, forgotten_listings: list[str], monkeypatch: pytest.MonkeyPatch
+async def test_an_ended_connector_is_named_as_its_plugin_is_shown(stores: ConnectorStores) -> None:
+    spec = _connector_spec().model_copy(update={"display_name": "Acme"})
+    stores.connect(CID)
+    result = await _installer(_installed(spec)).uninstall(spec.ref)
+    assert [row["display_name"] for row in result["connectors_ended"]] == ["Acme"]
+    assert stores.connection(CID).state_text == "Acme does not exist (deleted)"
+
+
+async def test_a_plugin_that_ships_no_connector_ends_none() -> None:
+    h = Harness()
+    spec = make_spec(provides=[{"kind": "tool", "name": "gen-uuid", "module": "pkg.tools.uuid", "description": "d"}])
+    h.store.preload(spec)
+    assert (await h.installer().uninstall(spec.ref))["connectors_ended"] == []
+
+
+async def test_an_uninstall_answers_before_the_vendor_does_and_lets_go_by_what_it_removed(
+    stores: ConnectorStores, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     spec = _connector_spec()
-    h, _pip = _descriptor_harness()
-    h.cm._manifest = _installed_manifest(spec)
-    h.store.preload(spec)
+    stores.connect(CID)
+    stores.add_client("acme")
+    answering = asyncio.Event()
+
+    async def slow_revoke(*args: Any) -> Any:
+        await park_until(answering)
+        return await stores.vendor_revokes(*args)
+
+    monkeypatch.setattr(letting_go, "revoke_grant", slow_revoke)
+    await _installer(_installed(spec)).uninstall(spec.ref)
+    assert stores.connection(CID).vendor_revocation is None
+    assert stores.clients.rows == []
+
+    answering.set()
+    await wait_for_background_ends()
+    assert stores.connection(CID).vendor_revocation == "revoked"
+    ((connection_id, means),) = stores.let_go
+    assert connection_id == CID
+    assert means is not None
+    assert means.descriptor == spec.provides[0].connector
+    assert [client.client_id for client in means.clients or []] == ["client"]
+
+
+async def test_an_uninstall_that_waits_for_the_vendors_returns_with_their_answers(stores: ConnectorStores) -> None:
+    spec = _connector_spec()
+    stores.connect(CID)
+    await _installer(_installed(spec)).uninstall(spec.ref, wait_for_vendors=True)
+    assert stores.connection(CID).vendor_revocation == "revoked"
+
+
+async def test_an_uninstall_removes_what_each_of_a_connectors_servers_left(stores: ConnectorStores) -> None:
+    item = connector_item("acme")
+    sub_services = item["connector"]["sub_services"]
+    sub_services["files"] = {**sub_services["main"], "id": "files", "display_name": "Files"}
+    spec = make_spec(namespace="tai42", name="acme-connector", package=None, contract=None, provides=[item])
+    stores.list_tools("acme_main", "send")
+    stores.list_tools("acme_files", "read")
+    stores.list_tools("other", "send")
+    stores.extend("acme", "main", {"send": [["retry", "trace"]]})
+    stores.extend("other", "main", {})
+    stores.overlays = {
+        "acme_main__send",
+        "acme_main__send_retry",
+        "acme_main__send_retry_trace",
+        "acme_files__read",
+        "other__send",
+    }
+    await _installer(_installed(spec)).uninstall(spec.ref)
+    assert list(stores.kept) == ["other"]
+    assert [row.connector_id for row in stores.settings] == ["other"]
+    assert stores.overlays == {"other__send"}
+
+
+async def test_a_failed_end_leaves_the_item_installed_and_a_re_run_finishes_the_uninstall(
+    stores: ConnectorStores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = _connector_spec()
+    h = _installed(spec)
+    stores.connect(CID)
+    stores.add_client("acme")
+    stores.list_tools("acme", "send")
 
     class _StoreDownError(RuntimeError):
         pass
@@ -187,20 +245,22 @@ async def test_a_failed_forget_leaves_the_item_installed_and_a_re_run_finishes_t
         raise _StoreDownError("the client store is down")
 
     with monkeypatch.context() as down:
-        down.setattr(vendor_apps, "delete_for_connector", _failing)
+        down.setattr(stores.clients, "delete_for_connector", _failing)
         with pytest.raises(_StoreDownError):
             await _installer(h).uninstall(spec.ref)
-    # The item is still installed, so the uninstall can run again and reach its vendor app.
+    # The item is still installed, so the uninstall can run again and reach what is left of its connector.
     assert spec.ref in h.store.rows
+    assert stores.connection(CID).state == "revoked"
     result = await _installer(h).uninstall(spec.ref)
     assert result["uninstalled"] is True
+    assert result["connectors_ended"] == _ended(0)
     assert spec.ref not in h.store.rows
-    assert vendor_apps.forgotten == ["acme"]
-    assert forgotten_listings == [entry["title"] for entry in _installed_manifest(spec)["mcp"]]
+    assert stores.clients.rows == []
+    assert stores.kept == {}
 
 
-async def test_an_uninstall_refused_while_its_environment_is_built_forgets_nothing(
-    connections: list[Any], vendor_apps: _VendorApps, forgotten_listings: list[str], monkeypatch: pytest.MonkeyPatch
+async def test_an_uninstall_refused_while_its_environment_is_built_ends_nothing(
+    stores: ConnectorStores, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     spec = make_spec(
         namespace="tai42",
@@ -209,9 +269,9 @@ async def test_an_uninstall_refused_while_its_environment_is_built_forgets_nothi
         contract=None,
         provides=[connector_item("acme")],
     )
-    h, _pip = _descriptor_harness()
-    h.cm._manifest = _installed_manifest(spec)
-    h.store.preload(spec)
+    h = _installed(spec)
+    stores.connect(CID)
+    stores.add_client("acme")
 
     async def _refusing(self: Installer, ref: str, *_args: Any, subject: str) -> Any:
         raise InstallStateError(subject)
@@ -219,29 +279,26 @@ async def test_an_uninstall_refused_while_its_environment_is_built_forgets_nothi
     monkeypatch.setattr(Installer, "_prepare_environment", _refusing)
     with pytest.raises(InstallStateError, match="cannot uninstall"):
         await _installer(h).uninstall(spec.ref)
-    # The item stays installed with its connector's vendor app and its kept listings.
     assert spec.ref in h.store.rows
-    assert vendor_apps.forgotten == []
-    assert forgotten_listings == []
+    assert stores.connection(CID).state == "connected"
+    assert len(stores.clients.rows) == 1
 
 
-@pytest.mark.parametrize("state", ["connected", "expired"])
-async def test_descriptor_uninstall_is_refused_while_a_connection_is_in_use(
-    connections: list[Any], vendor_apps: _VendorApps, forgotten_listings: list[str], state: str
+async def test_an_uninstall_whose_manifest_write_fails_ends_nothing(
+    stores: ConnectorStores, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     spec = _connector_spec()
-    h, pip = _descriptor_harness()
-    h.cm._manifest = _installed_manifest(spec)
-    h.store.preload(spec)
-    connections.append(SimpleNamespace(connector_id="acme", state=state))
-    with pytest.raises(ConnectorInUseError, match="connector acme has 1 connection"):
+    h = _installed(spec)
+    stores.connect(CID)
+
+    async def _failing(_mutator: Any) -> Any:
+        raise RuntimeError("manifest persist failed")
+
+    monkeypatch.setattr(h.svc, "persist_change", _failing)
+    with pytest.raises(RuntimeError, match="manifest persist failed"):
         await _installer(h).uninstall(spec.ref)
-    # Nothing changed: the entries, the row and the vendor app stay.
-    assert [c["connector"]["id"] for c in h.cm._manifest["connectors"]] == ["acme"]
     assert spec.ref in h.store.rows
-    assert vendor_apps.forgotten == []
-    assert forgotten_listings == []
-    assert pip.calls == []
+    assert stores.connection(CID).state == "connected"
 
 
 async def test_descriptor_update_never_pips() -> None:
@@ -287,32 +344,38 @@ async def test_delivery_form_change_between_versions_is_refused() -> None:
 
 
 async def test_descriptor_install_attribution_failure_reverses_the_manifest_patch() -> None:
-    # Attribution-FAILURE path: the manifest persist SUCCEEDS (the connector is added), then a
-    # LATER step — the store.record attribution write — fails. The installer unwind must REVERSE
-    # the provides patch, so the connector is genuinely added-THEN-removed (not never-added).
+    # Reload-FAILURE path: the attribution row is written and the manifest persist SUCCEEDS (the
+    # connector is added), then the reload fails. The installer unwind must REVERSE both, so the
+    # connector is genuinely added-THEN-removed (not never-added).
+    from tai42_skeleton.operations._broadcast import FleetBroadcastError
+
     spec = _connector_spec()
     h, pip = _descriptor_harness()
     h.registry.resolved = _spec_resolved(spec)
 
     captured: dict = {}
 
-    async def _failing_record(*args: object, **kwargs: object) -> None:
-        # Runs AFTER the manifest persist committed: snapshot the just-added connector, then
-        # fail the attribution write to drive the manifest reversal.
+    converge = h.svc.converge
+
+    async def _failing_reload(persisted: Any) -> Any:
+        # Runs AFTER the manifest persist committed: snapshot the just-added connector and the
+        # row, then fail this one reload to drive the reversal.
+        h.svc.converge = converge  # type: ignore[method-assign]
         captured["connectors"] = [c["connector"]["id"] for c in h.cm._manifest.get("connectors", [])]
-        raise RuntimeError("attribution store down")
+        captured["rows"] = list(h.store.rows)
+        result = await converge(persisted)
+        raise FleetBroadcastError("reload_config", result.fleet, RuntimeError("reload failed"))
 
-    h.store.record = _failing_record  # type: ignore[assignment]
+    h.svc.converge = _failing_reload  # type: ignore[method-assign]
 
-    with pytest.raises(RuntimeError, match="attribution store down"):
+    with pytest.raises(FleetBroadcastError, match="reload failed"):
         await _installer(h).install(spec.ref)
 
-    # The connector WAS added before the attribution step ran...
-    assert captured["connectors"] == ["acme"]
-    # ...and the unwind reversed the provides patch, dropping the just-added entries; no row remains.
+    # The connector and its row WERE written before the reload ran...
+    assert captured == {"connectors": ["acme"], "rows": [spec.ref]}
+    # ...and the unwind reversed the provides patch, dropping the just-added entry; no row remains.
     assert pip.calls == []
     assert h.cm._manifest.get("connectors", []) == []
-    assert h.cm._manifest.get("mcp", []) == []
     assert h.store.rows == {}
 
 

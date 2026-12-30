@@ -23,9 +23,11 @@ from tai42_e2e.connections import connect_oauth, set_vendor_app, vendor_app_path
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import OWNERSHIP_COMPLETE_INTERVAL_SECONDS
 from tai42_e2e.oauth_idp import OAuthIdp
+from tai42_e2e.session_deadline import SESSION_DEADLINE
+from tai42_e2e.session_store import stored_events
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.stack_postgres import connect_stack_postgres, connect_stack_postgres_async
-from tai42_e2e_kinds.names import SIGNIN_CONNECTOR, SIGNIN_KIND
+from tai42_e2e_kinds.names import SIGNIN_CONNECTOR
 
 #: The completer takes an owed step or tell within one interval; the wait allows two and the reads around them.
 COMPLETER_DEADLINE = 2 * OWNERSHIP_COMPLETE_INTERVAL_SECONDS + 10.0
@@ -68,6 +70,15 @@ def end_rows(stack: TaiStack, principal: str) -> list[tuple[str, bool]]:
     return [(record.kind, record.done) for record in end_records(stack, principal)]
 
 
+async def session_removed(stack: TaiStack, session_id: str) -> None:
+    """Return once the session, which logged events of record, is gone from the stack's Postgres, its log with it."""
+
+    async def gone() -> bool:
+        return not stored_events(stack, session_id)
+
+    await wait_for_async(gone, deadline=SESSION_DEADLINE, message=f"session {session_id} was never removed")
+
+
 async def tells_of(reader: ApiClient, opening: str, closing: str) -> list[dict[str, Any]]:
     """The records of ``reader``'s feed reading ``opening … closing``."""
     listing = (await reader.get("/api/notifications"))["notifications"]
@@ -104,11 +115,11 @@ async def told_nothing_between(reader: ApiClient, opening: str, closing: str) ->
 async def signin_vendor_app(root: ApiClient) -> AsyncIterator[None]:
     """The sign-in connector's vendor app set for the block, so a connection of it signs in and revokes at the
     stub sign-in service."""
-    await set_vendor_app(root, SIGNIN_KIND, SIGNIN_CONNECTOR)
+    await set_vendor_app(root, SIGNIN_CONNECTOR)
     try:
         yield
     finally:
-        await root.delete(vendor_app_path(SIGNIN_KIND, SIGNIN_CONNECTOR))
+        await root.delete(vendor_app_path(SIGNIN_CONNECTOR))
 
 
 async def signed_in_connection(api: ApiClient) -> str:
@@ -173,6 +184,7 @@ __all__ = [
     "end_records",
     "end_rows",
     "queued",
+    "session_removed",
     "signed_in_connection",
     "signin_vendor_app",
     "tells_of",

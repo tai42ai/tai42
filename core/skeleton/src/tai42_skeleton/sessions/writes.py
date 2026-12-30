@@ -3,7 +3,8 @@
 A fenced write's first statement renews the holder's lease on each session it writes; a renewal
 that changes no row raises :class:`LeaseLostError` before anything is written, so a holder whose
 lease another took writes nothing. The events a write logged reach the live stream, and the
-commands it wrote their wake entries, only after it commits.
+commands it wrote their wake entries, only after it commits; an event appended with ``publish``
+off reaches the stream when its writer publishes it.
 """
 
 from __future__ import annotations
@@ -76,6 +77,7 @@ class SessionWrite:
     def __init__(self, conn: Any) -> None:
         """Bind the write to its transaction's connection."""
         self._conn = conn
+        #: The events the write's commit publishes.
         self.logged: list[LoggedEvent] = []
         self.commands: list[tuple[str, int]] = []
 
@@ -110,10 +112,16 @@ class SessionWrite:
         frame_id: str | None = None,
         *,
         work_id: str | None = None,
+        publish: bool = True,
     ) -> LoggedEvent:
-        """Log one event of the session, stamped with the open work ``work_id`` where it is one's."""
+        """Log one event of the session, stamped with the open work ``work_id`` where it is one's.
+
+        ``publish`` off leaves the event out of ``logged``: the caller publishes it, by :func:`publish_committed`, once
+        what it names can be read.
+        """
         logged = await insert_event(self._conn, session_id, turn, event, data, frame_id=frame_id, work_id=work_id)
-        self.logged.append(logged)
+        if publish:
+            self.logged.append(logged)
         return logged
 
     async def set(self, session_id: str, **fields: Any) -> None:
@@ -171,21 +179,29 @@ class SessionWrite:
         return await self._conn.execute(sql, params)
 
 
+async def publish_committed(session_id: str, events: Sequence[LoggedEvent]) -> None:
+    """Publish the session's committed ``events`` to its live stream.
+
+    A publish that fails is logged and raises nothing: every reader of the stream reads the log after the last ``seq``
+    it read, so a missed entry delays a reader and loses nothing.
+    """
+    try:
+        await publish_events(session_id, events)
+    except Exception:
+        logger.exception("session %s: the live stream missed %d committed events", session_id, len(events))
+
+
 async def _after_commit(write: SessionWrite) -> None:
     """Fan the committed write out: its events to the live stream, its commands' wake entries.
 
-    A publish that fails is logged and the write stands as committed: every reader of the facts reads
-    Postgres — the attach reads the log after the last ``seq`` it sent, and a holder's drain and the walk
-    read the queue — so a missed entry delays a reader and loses nothing.
+    A wake entry that fails is logged and the write stands as committed: a holder's drain and the walk read the queue,
+    so a missed entry delays a command and loses nothing.
     """
     by_session: dict[str, list[LoggedEvent]] = {}
     for event in write.logged:
         by_session.setdefault(event.session_id, []).append(event)
     for session_id, events in by_session.items():
-        try:
-            await publish_events(session_id, events)
-        except Exception:
-            logger.exception("session %s: the live stream missed %d committed events", session_id, len(events))
+        await publish_committed(session_id, events)
     for session_id, command_id in write.commands:
         try:
             await wake_holder(session_id, command_id)
@@ -218,4 +234,4 @@ async def fenced_write(token: str, session_ids: Sequence[str]) -> AsyncIterator[
     await _after_commit(write)
 
 
-__all__ = ["LeaseLostError", "SessionWrite", "fenced_write", "session_write"]
+__all__ = ["LeaseLostError", "SessionWrite", "fenced_write", "publish_committed", "session_write"]

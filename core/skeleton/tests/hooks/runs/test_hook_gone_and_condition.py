@@ -8,6 +8,7 @@ from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.hooks.runs.sweep import sweep_tick
 
+from ..._fakes.jq_owner_views import serve_owner_views
 from .conftest import all_runs, get_run, held_run, hook, operator
 
 
@@ -90,6 +91,26 @@ async def test_a_hook_re_registered_between_attempts_is_used_by_the_next(backend
 
     assert await all_runs(manager) == []
     assert [call.name for call in world.tools.calls] == ["other"]
+
+
+async def test_a_retried_attempt_composes_in_the_view_of_the_owner_the_hook_has_then(
+    backend, world, hook_runs, clock
+) -> None:
+    serve_owner_views(alice='def whose: "alice";', bob='def whose: "bob";')
+    manager = hook_runs.use(backend.manager())
+    owned = hook("a", start_expr=TemplatedText(content="{owner: whose}")).model_copy(update={"owner": "alice"})
+    await manager.register(owned)
+    world.interactions.parked_faults = [ConnectionError("store down")]
+    await manager.on_event("t", {"n": 1})
+    await hook_runs.drain()
+
+    assert await manager.rewrite(owned.model_copy(update={"owner": "bob"}))
+    clock.advance(manager.settings.run_retry_base_seconds)
+    await sweep_tick()
+    await hook_runs.drain()
+
+    assert await all_runs(manager) == []
+    assert [call.input for call in world.tools.calls] == [{"owner": "bob"}]
 
 
 async def test_a_condition_made_false_between_attempts_ends_the_run(backend, world, hook_runs, clock) -> None:

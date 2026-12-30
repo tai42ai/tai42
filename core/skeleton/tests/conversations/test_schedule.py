@@ -25,6 +25,7 @@ from tai42_skeleton.conversations.turn import redrive as redrive_module
 from tai42_skeleton.conversations.turn import schedule as schedule_module
 
 from .conftest import (
+    RETENTION,
     BlockingTool,
     EchoTool,
     FakeChannel,
@@ -46,6 +47,7 @@ from .conftest import (
 )
 from .delivery_harness import pass_delivery_lease
 from .fake_record_redis import FakeRecordRedis
+from .thread_records import client_record
 
 _PROBE: contextvars.ContextVar[str] = contextvars.ContextVar("turn_probe", default="default")
 
@@ -161,6 +163,25 @@ async def test_record_delivery_status_confirms_provisional(conversations_env, mo
         await delivery_module.record_delivery_status("twilio", "nope", DeliveryReceipt.DELIVERED)
 
 
+async def test_a_receipt_with_no_conversations_store_names_no_record(monkeypatch):
+    monkeypatch.delenv("CONVERSATIONS_REDIS_URL", raising=False)
+
+    with pytest.raises(LookupError, match="no conversations store"):
+        await delivery_module.record_delivery_status("twilio", "out-1", DeliveryReceipt.DELIVERED)
+
+
+async def test_a_receipt_the_conversations_store_fails_on_raises_that_failure(conversations_env, monkeypatch):
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), FakeChannel())
+
+    async def _down(*_args) -> None:
+        raise ConnectionError("conversations redis down")
+
+    monkeypatch.setattr(records_module.ConversationRecordStore, "signal_receipt", _down)
+
+    with pytest.raises(ConnectionError, match="conversations redis down"):
+        await delivery_module.record_delivery_status("twilio", "out-1", DeliveryReceipt.DELIVERED)
+
+
 async def test_redrive_resumes_a_stranded_pending_record(conversations_env, monkeypatch):
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
@@ -225,7 +246,7 @@ async def test_redrive_confirms_a_provisional_record_whose_grace_elapsed(convers
     _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
     store = _store()
     await create_record(store, _answered_channel_record("prov-elapsed"))
-    await store.mark_provisional("prov-elapsed", sent("out-1"), 1, time.time(), "tok")
+    await store.mark_provisional("prov-elapsed", sent("out-1"), 1, time.time(), "tok", retention_ttl_seconds=RETENTION)
     _set_grace_deadline(conversations_env, "prov-elapsed", time.time() - 1)
 
     await delivery_module.redrive_pending()
@@ -250,7 +271,7 @@ async def test_redrive_reschedules_only_the_remaining_grace_of_a_provisional_rec
     now = time.time()
     monkeypatch.setattr(delivery_module, "time", types.SimpleNamespace(time=lambda: now))
     await create_record(store, _answered_channel_record("prov-young"))
-    await store.mark_provisional("prov-young", sent("out-1"), 1, now, "tok")
+    await store.mark_provisional("prov-young", sent("out-1"), 1, now, "tok", retention_ttl_seconds=RETENTION)
     _set_grace_deadline(conversations_env, "prov-young", now + 0.05)
 
     await delivery_module.redrive_pending()
@@ -344,14 +365,16 @@ async def test_the_wait_paths_claim_locks_out_a_racing_callback_delivery(convers
     finish = asyncio.Event()
     mark_delivered = records_module.ConversationRecordStore.mark_delivered
 
-    async def _hold_after_the_claim(self, message_id, outbound_ids, attempts, now_, token):
+    async def _hold_after_the_claim(self, message_id, outbound_ids, attempts, now_, token, *, retention_ttl_seconds):
         claimed.set()
         await park_until(finish)
-        return await mark_delivered(self, message_id, outbound_ids, attempts, now_, token)
+        return await mark_delivered(
+            self, message_id, outbound_ids, attempts, now_, token, retention_ttl_seconds=retention_ttl_seconds
+        )
 
     monkeypatch.setattr(records_module.ConversationRecordStore, "mark_delivered", _hold_after_the_claim)
 
-    waiter = asyncio.create_task(delivery_module.mark_wait_delivered("wait-race"))
+    waiter = asyncio.create_task(delivery_module.mark_wait_delivered("wait-race", "chat"))
     await asyncio.wait_for(claimed.wait(), WAIT_TIMEOUT_S)
     held = await _store().get_record("wait-race")
     assert held is not None
@@ -515,3 +538,19 @@ async def test_a_turn_queued_behind_the_caps_keeps_its_intake_lease_live(convers
 
     assert agent.calls == ["one", "two"]
     assert sorted(n.message for n in channel.sends) == ["echo: one", "echo: two"]
+
+
+@pytest.mark.parametrize("taken", [True, False])
+async def test_the_turn_s_end_stops_the_working_sign_but_of_a_message_a_session_took(
+    conversations_env, monkeypatch, taken
+):
+    stopped: list[str] = []
+    monkeypatch.setattr(schedule_module.working_signal, "stop", stopped.append)
+    target = ("session", "s-1") if taken else ("tool", "echo")
+    record = client_record("m-1", 1.0, status="silent", target=target, target_action="none", reply_pending=True)
+    completed: asyncio.Future[ConversationRecord] = asyncio.get_running_loop().create_future()
+    completed.set_result(record)
+
+    schedule_module._spawn_delivery_on_success(completed, "m-1")
+
+    assert stopped == ([] if taken else ["m-1"])

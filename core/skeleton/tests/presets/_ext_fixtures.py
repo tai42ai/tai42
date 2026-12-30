@@ -5,7 +5,8 @@ Listed as the engine tests' ``extensions_modules`` entry (kept separate from the
 double import would re-bind the tools module's tools, a hard collision under the
 server's ``on_duplicate="error"``). A preset's extension COMBOS attach these two
 independent wrappers as branches. ``jqpass`` is a transformer presenting the wrapped
-tool's parameters plus a keyword-only ``jq_expression: TemplatedText``.
+tool's parameters plus a keyword-only ``jq_expression: TemplatedText``; ``andthen`` is one
+that runs a second tool its keyword-only ``then`` names, and declares the names it composes.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from makefun import create_function
 from tai42_contract.app import tai42_app
 from tai42_contract.extensions import ExtensionKind
 from tai42_contract.template import TemplatedText
+from tai42_contract.tools import ComposedToolRef
 
 
 def _marking(func: Callable[..., Any], marker: str) -> Callable[..., Any]:
@@ -96,4 +98,30 @@ def jqpass(func, orig_name, orig_desc):
         func_name=f"{orig_name}_jqpass",
         module_name=func.__module__,
         doc=f"jqpass of {orig_name!r}.\n\n{orig_desc}",
+    )
+
+
+def _andthen_refs(extended_tool: str, kwargs: dict[str, Any]) -> list[ComposedToolRef]:
+    arguments = {name: value for name, value in kwargs.items() if name != "then"}
+    refs = [ComposedToolRef(name=extended_tool, site="first", tool_kwargs=arguments)]
+    return [*refs, ComposedToolRef(name=kwargs["then"], site="then")] if "then" in kwargs else refs
+
+
+@tai42_app.extensions.extension(kind=ExtensionKind.TRANSFORMER, name="andthen", tool_refs=_andthen_refs)
+def andthen(func, orig_name, orig_desc):
+    """Branch ``func`` into one that runs it, then the tool ``then`` names, and answers both."""
+    sig = inspect.signature(func)
+    params = [*sig.parameters.values(), inspect.Parameter("then", inspect.Parameter.KEYWORD_ONLY, annotation=str)]
+
+    async def func_impl(*_args: Any, **kwargs: Any) -> str:
+        then = kwargs.pop("then")
+        first = await tai42_app.tools.run_tool(orig_name, kwargs)
+        return f"{first}, {await tai42_app.tools.run_tool(then, {})}"
+
+    return create_function(
+        func_signature=sig.replace(parameters=params, return_annotation=str),
+        func_impl=func_impl,
+        func_name=f"{orig_name}_andthen",
+        module_name=func.__module__,
+        doc=orig_desc,
     )

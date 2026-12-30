@@ -43,6 +43,22 @@ async def test_stream_returns_streaming_response(web_env, stub_app, registered_s
     assert frames[1] == "event: chat.backlog_done\ndata: {}\n\n"
 
 
+async def test_an_open_stream_is_exempt_from_the_reload_drain_before_its_first_frame(
+    web_env, stub_app, registered_session: FakeRedis
+):
+    before = stub_app.lifecycle.drain_exemptions
+    refused = await _handler(stub_app, _STREAM)(_stream_request())
+    assert refused.status_code == 401
+    # A refused stream is an ordinary request: a reload waits for it.
+    assert stub_app.lifecycle.drain_exemptions == before
+
+    resp = await _handler(stub_app, _STREAM)(_stream_request(token=SESSION_TOKEN))
+    assert isinstance(resp, StreamingResponse)
+    await anext(aiter(resp.body_iterator))
+    assert stub_app.lifecycle.drain_exemptions == before + 1
+    await _close_body(resp)
+
+
 async def test_stream_without_a_session_cookie_is_401(web_env, stub_app, fake_redis: FakeRedis):
     resp = await _handler(stub_app, _STREAM)(_stream_request())
     assert resp.status_code == 401

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
 
+from tai42_skeleton.template.stored_uses import TextHolder
+
 
 def inline_templated_text(text: TemplatedText) -> str:
     """The inline body of ``text``, for a renderer fake that resolves nothing stored.
@@ -25,6 +27,7 @@ class FakeTemplateRenderer:
     With ``stored``, a stored ``id`` renders to its entry there, read at render time, and an id
     missing from it raises the real manager's ``TemplateNotFoundError``. Without ``stored`` a stored
     ``id`` fails the test, as ``inline_templated_text`` does, instead of rendering as a refusal.
+    ``holders`` is the principal each held text was rendered as, in order.
     """
 
     generation = 0
@@ -34,6 +37,11 @@ class FakeTemplateRenderer:
         self.stored = stored
         self.cache_enabled = cache_enabled
         self.rendered: list[TemplatedText] = []
+        self.holders: list[str] = []
+
+    async def render_held_text(self, text: TemplatedText, holder: TextHolder) -> str:
+        self.holders.append(await holder())
+        return await self.render_templated_text(text)
 
     async def render_templated_text(self, text: TemplatedText, locales: tuple[str, ...] = ()) -> str:
         self.rendered.append(text)

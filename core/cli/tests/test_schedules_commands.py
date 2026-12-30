@@ -103,12 +103,12 @@ def test_schedules_add_sends_the_base_tool_and_a_cron_cadence(monkeypatch: pytes
     ]
 
 
-def test_schedules_add_accepts_a_six_field_cron(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_schedules_add_refuses_a_six_field_cron(monkeypatch: pytest.MonkeyPatch) -> None:
     bodies: list[dict] = []
     result = run_cli(monkeypatch, _capture(bodies), ["schedules", "add", "report", "--cron", "30 0 9 * * 1"])
-    assert result.exit_code == 0, result.output
-    assert bodies[0]["cadence"]["minute"] == "0"
-    assert bodies[0]["cadence"]["day_of_week"] == "1"
+    assert result.exit_code != 0
+    assert "a crontab expression has 5 fields, got 6" in " ".join(result.output.split())
+    assert bodies == []
 
 
 def test_schedules_add_sends_an_interval(monkeypatch: pytest.MonkeyPatch) -> None:

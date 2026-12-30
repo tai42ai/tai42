@@ -78,6 +78,7 @@ class _Write:
         frame_id: str | None = None,
         *,
         work_id: str | None = None,
+        publish: bool = True,
     ) -> LoggedEvent:
         seq = len(self._session.log) + 1
         logged = LoggedEvent(session_id, seq, turn, datetime.now(UTC), event, data, frame_id, work_id)
@@ -122,6 +123,9 @@ def session(monkeypatch: pytest.MonkeyPatch) -> _Session:
     async def deliver(prepared: Any, session_id: str) -> None:
         session.shown.append(prepared.ask_id)
 
+    async def publish(session_id: str, logged: list[LoggedEvent]) -> None:
+        return None
+
     async def draft_ask(place: Any, shape: AskShape, **arguments: Any) -> SimpleNamespace:
         session.drafting.set()
         await park_until(session.draft_goes_on)
@@ -150,6 +154,7 @@ def session(monkeypatch: pytest.MonkeyPatch) -> _Session:
     monkeypatch.setattr(asks, "bound_session_identity", identity)
     monkeypatch.setattr(asks, "input_of_turn", no_input)
     monkeypatch.setattr(asks, "draft_session_ask", draft_ask)
+    monkeypatch.setattr(asks, "publish_committed", publish)
     monkeypatch.setattr(asks, "deliver_session_ask", deliver)
     monkeypatch.setattr(turn_end, "get_run_index_store", _Index)
     return session

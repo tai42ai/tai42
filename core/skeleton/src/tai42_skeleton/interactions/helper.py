@@ -24,7 +24,7 @@ import secrets
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel
 from tai42_contract.hooks import TopicVerifierBinding
@@ -32,6 +32,7 @@ from tai42_contract.interactions import (
     PARK_COMPLETION_WITHDRAWN,
     AnswerMismatchPolicy,
     AskAnswer,
+    DeliveryAddress,
     FormData,
     FormPage,
     FormReactions,
@@ -50,9 +51,13 @@ from tai42_skeleton.interactions.ask import park, validate, wait
 from tai42_skeleton.interactions.ask.delivery import DeliveryFrames
 from tai42_skeleton.interactions.ask.errors import InteractionLimitError, InteractionTimeoutError
 from tai42_skeleton.interactions.ask.prepared import AskShape, draft_ask
+from tai42_skeleton.interactions.deferred_run import refuse_park_in_deferred_run
 from tai42_skeleton.interactions.session_ask import current_session_asker, refuse_elsewhere
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
+
+if TYPE_CHECKING:
+    from redis.asyncio import Redis
 
 __all__ = [
     "DELIVERY_FAILED_EVENT_TOPIC",
@@ -94,8 +99,24 @@ def _question_standing(run_id: str | None, interaction_id: str) -> Iterator[Call
         raise
 
 
+async def _addressed_members(
+    conn: Redis, store: InteractionStore, members: Sequence[str], addressed: Callable[[DeliveryAddress | None], bool]
+) -> list[str]:
+    """The ``members`` whose run's delivery address ``addressed`` admits, and those that name nothing live."""
+    admitted: list[str] = []
+    for member in members:
+        target = await store.read_kill_target(conn, member)
+        if target is None or addressed(target.delivery):
+            admitted.append(member)
+    return admitted
+
+
 async def cancel_parks_for_thread(
-    thread_id: str, *, also_subjects: Sequence[tuple[str, str]] = (), reason: str
+    thread_id: str,
+    *,
+    also_subjects: Sequence[tuple[str, str]] = (),
+    addressed: Callable[[DeliveryAddress | None], bool] | None = None,
+    reason: str,
 ) -> list[str]:
     """Kill the whole run of every async ``ask`` park addressed to ``thread_id``, and to each of ``also_subjects``.
 
@@ -106,9 +127,10 @@ async def cancel_parks_for_thread(
     every ``(kind, key)`` in ``also_subjects``, and routes each through the ONE whole-run kill seam
     (:func:`kill_park`): the driver teardown fires, the settle the park owes its channel is completed
     or left to its own record, and the run's single ``withdrawn`` terminal is delivered (nothing is
-    said into a thread being erased), never a bare prune. Runs on one connection. A no-op when the
-    interactions store is unconfigured. Idempotent — safe to re-run under a delete's retry. Returns the
-    interaction ids reached.
+    said into a thread being erased), never a bare prune. With ``addressed``, only the parks whose run's
+    delivery address it admits are killed, and every other stays as it is, still indexed. Runs on one
+    connection. A no-op when the interactions store is unconfigured. Idempotent — safe to re-run under a
+    delete's retry. Returns the interaction ids reached.
     """
     from tai42_skeleton.interactions.kill import kill_members
 
@@ -122,6 +144,9 @@ async def cancel_parks_for_thread(
         members = [*thread_members, *await store.subject_members(conn, THREAD_KIND, thread_id)]
         for kind, key in also_subjects:
             members.extend(await store.subject_members(conn, kind, key))
+        if addressed is not None:
+            members = await _addressed_members(conn, store, list(dict.fromkeys(members)), addressed)
+            thread_members = [member for member in thread_members if member in members]
         reached = await kill_members(conn, store, members, reason=reason, terminal=PARK_COMPLETION_WITHDRAWN)
         # Reconcile the reverse index: the kill prune already dropped a pruned member, this drops an
         # orphan whose state had vanished, and a concurrently-added park keeps its member.
@@ -215,13 +240,12 @@ async def ask(
     ``channel`` names a registered channel that delivers the question to a human
     on an external medium; ``None`` keeps the default Studio-inbox-only surface.
     A set channel forces the ticket + callback-URL mint for EVERY answer format
-    (the channel bridges the reply back through the public callback route),
+    (the channel names by it the question a reply answers),
     forbids ``link`` and ``verifier`` (the channel owns delivery, and its
-    forward is unsigned). ``answer_format="form"`` is delivered only over a
+    replies carry no signature). ``answer_format="form"`` is delivered only over a
     channel that advertises ``supports_form_delivery``; a channel without the
     flag refuses the form loudly, naming the channel. A channel form's ``schema``
-    must fall in the channel-deliverable subset (it is answered on the
-    server-rendered callback page): root ``{"type": "object"}`` with a non-empty
+    must fall in the channel-deliverable subset: root ``{"type": "object"}`` with a non-empty
     ``properties`` map; every property a scalar
     ``string``/``boolean``/``integer``/``number``; ``enum`` only on a ``string``
     property, a non-empty list of strings; a ``required`` list naming only
@@ -254,8 +278,8 @@ async def ask(
     without a channel to send on).
 
     ``on_mismatch`` is the per-ask digression policy the shared inbound-answer
-    ladder reads when the answer door REJECTS a participant reply on a LIVE
-    channel-delivered ask (a 400 — the reply did not fit the format).
+    ladder reads when a LIVE channel-delivered ask REFUSES a participant reply
+    (the reply did not fit the format).
     ``AnswerMismatchPolicy.RETRY`` (the default) keeps the ask
     parked and tells the participant what is expected so they answer again in place;
     ``AnswerMismatchPolicy.BRIDGE`` treats an unmatched reply as a DIGRESSION —
@@ -280,7 +304,7 @@ async def ask(
     budget. It never becomes part of the answer — the human still answers via
     ``answer_format``. It renders in the Studio inbox AND, when a ``channel`` delivers
     the question, rides the delivery (as ``ChannelDelivery.media`` — the SAME stored
-    items, a ``data:`` image already substituted to its served reference) so the
+    items, each served reference as the channel's reader fetches it) so the
     channel shows it alongside the question text. Media is an ENHANCEMENT, not
     structure, so it rides no capability flag: a channel that renders only text simply
     ignores ``delivery.media`` and shows the question, never refusing the send.
@@ -309,7 +333,8 @@ async def ask(
     every other format). ``reaction_tool`` names a registered tool run — under the park's
     rebound identity and state context — whenever a declared trigger fires; ``reactions``
     (a ``FormReactions`` or its dict) declares those triggers (``field_changed``,
-    ``page_advanced``, ``submitted``) and the ``choices`` fields a reaction may re-supply.
+    ``page_advanced``, ``submitted``), the ``choices`` fields a reaction may re-supply and the
+    ``deadline_seconds`` one reaction may take (absent, the installation's).
     The two are halves of one declaration: each requires the other, a reacting form must be
     ``mode="async"``, and any ``choices`` field requires the ``submitted`` trigger (the request
     model enforces all three loudly). A reacting form over a ``channel`` requires that channel
@@ -335,7 +360,8 @@ async def ask(
     driver's resume continuation. An async ask requires a resuming driver bound in
     the ``resume_continuation_tool`` context AND a bound execution identity to
     rebind that continuation as — both are raised loudly when absent, never
-    silently degraded to a blocking wait. ``expiry_at`` is the async park deadline
+    silently degraded to a blocking wait. One that would park a call deferred past the reply raises
+    :class:`~tai42_contract.states.errors.DeferredCallRefusedError`. ``expiry_at`` is the async park deadline
     (when the parked question expires); it is mutually exclusive with a sync
     ``timeout`` (``check_ask_timing`` enforces it) and forbidden with ``mode="sync"``.
 
@@ -406,7 +432,10 @@ async def ask(
     # Async resolves its resume continuation up front, before any state is written: an
     # async ask with no bound driver or no identity to rebind it as is a caller error
     # that must fail loudly. A sync ask carries an empty (all-None) binding.
-    park_binding = park.resolve_async_continuation(to) if mode == "async" else park.AsyncParkBinding()
+    park_binding = park.AsyncParkBinding()
+    if mode == "async":
+        refuse_park_in_deferred_run(to)
+        park_binding = park.resolve_async_continuation(to)
 
     # A ``to="caller"`` ask addresses another RUN, never a human: it performs NO send of any
     # kind (no callback ticket, no external link, no channel delivery). Its
@@ -414,8 +443,9 @@ async def ask(
     # the run that resolves it.
     caller_addressed = to == "caller"
     # An ask delivered into the conversation the run answers goes from that conversation's
-    # identity, as the conversation's reply does; any other delivery from the channel's default.
-    sender_identity = (
+    # identity on its named route, as the conversation's reply does; any other delivery from the
+    # channel's default.
+    sender = (
         await conversation_sender_identity(channel, recipient) if channel is not None and not caller_addressed else None
     )
 
@@ -427,7 +457,8 @@ async def ask(
         verifier=validation.verifier,
         channel=channel,
         recipient=recipient,
-        sender_identity=sender_identity,
+        sender_identity=None if sender is None else sender.sender_identity,
+        route_name=None if sender is None else sender.route_name,
         mode=mode,
         timeout=timeout,
         expiry_at=expiry_at,

@@ -9,10 +9,11 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from tai42_contract.connectors.providers import ConnectorDescriptor
 from tai42_contract.plugins import PluginSpec
 
+from tai42_skeleton.connectors.providers.registry import get_connector, not_installed_message
 from tai42_skeleton.connectors.service.connection_service.validation import (
     MissingWayFieldError,
     UnknownWayFieldError,
-    installed_connector,
+    offered_ways,
     validate_fields,
 )
 from tai42_skeleton.sessions.kind_setting_writes import CheckedSetting, refuse_kind_setting_writes
@@ -38,10 +39,10 @@ def signin_fallback_value(setting: str, connector: ConnectorDescriptor, raw: str
         value = SigninFallbackValue.model_validate_json(raw)
     except ValidationError as exc:
         raise ValueError(f"{setting} must be an object {{way, fields}}") from exc
-    way = connector.way(value.way)
+    offered = {way.id: way for way in offered_ways(connector)}
+    way = offered.get(value.way)
     if way is None:
-        ways = ", ".join(candidate.id for candidate in connector.ways)
-        raise ValueError(f"{setting}: no way {value.way}; the ways are {ways}")
+        raise ValueError(f"{setting}: no way {value.way}; the ways are {', '.join(offered)}")
     if way.credential.kind != "form" or not way.credential.fields:
         raise ValueError(f"{setting}: way {way.id} holds nothing the deployment can set")
     try:
@@ -60,9 +61,9 @@ def installed_signin_fallback_value(setting: str, connector_id: str, raw: str) -
     credential of it, raises ``ValueError`` naming ``setting``.
     """
     try:
-        connector = installed_connector(connector_id).connector
-    except ValueError as exc:
-        raise ValueError(f"{setting}: {exc}") from exc
+        connector = get_connector(connector_id).descriptor
+    except KeyError as exc:
+        raise ValueError(f"{setting}: {not_installed_message(connector_id)}") from exc
     return signin_fallback_value(setting, connector, raw)
 
 

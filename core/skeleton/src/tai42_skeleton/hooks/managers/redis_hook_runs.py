@@ -233,7 +233,7 @@ return 1
 )
 
 # The retry script takes the keys run, due and failed, and the arguments id, now, claimed_by ('' for
-# none) and lease_until ('' for none).
+# none), lease_until ('' for none) and then each acted value whose run is refused.
 # Returns {outcome} or {outcome, HGETALL}.
 RETRY_LUA = """
 -- hooks:run:retry
@@ -246,8 +246,10 @@ if status ~= 'failed' then
   return {'not_failed'}
 end
 local acted = redis.call('HGET', key, 'acted') or ''
-if acted == 'resume' or acted == 'take' then
-  return {'refused', redis.call('HGETALL', key)}
+for i = 5, #ARGV do
+  if acted == ARGV[i] then
+    return {'refused', redis.call('HGETALL', key)}
+  end
 end
 if acted ~= 'start' then
   redis.call('HSET', key, 'acted', '')

@@ -11,6 +11,7 @@ own coverage.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
@@ -190,6 +191,17 @@ async def test_register_then_list_and_unregister(hooks_manager: InMemoryHooksMan
     # {"removed", "name"} out.
     assert await hooks_ops.unregister_hook(name="h1") == {"removed": True, "name": "h1"}
     assert (await hooks_ops.list_hooks())["items"] == []
+
+
+async def test_register_stores_the_hooks_own_attempts(hooks_manager: InMemoryHooksManager) -> None:
+    hook: dict[str, Any] = {"topic": "events", "target_kind": "tool", "target_name": "forward"}
+    await hooks_ops.register_hook(name="own", run_max_attempts=2, **hook)
+    await hooks_ops.register_hook(name="unset", **hook)
+    with pytest.raises(BadRequestError, match="run_max_attempts"):
+        await hooks_ops.register_hook(name="none", run_max_attempts=0, **hook)
+
+    listed = await hooks_ops.list_hooks()
+    assert {item["name"]: item["run_max_attempts"] for item in listed["items"]} == {"own": 2, "unset": None}
 
 
 async def test_list_hooks_is_ordered_by_name_and_its_verifiers_by_topic(

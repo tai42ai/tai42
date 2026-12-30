@@ -18,6 +18,7 @@ from tai42_skeleton.states.store import PostgresStatesStore
 
 from .conftest import FakeStatesPg
 from .guarded_writes import guarded, redeclare
+from .owned_rows import STATE_OWNERSHIP, TEMPLATE_OWNERSHIP
 
 _SCHEMA = {"type": "object", "properties": {"n": {"type": "integer"}}}
 _EFF = {"type": "object"}
@@ -36,21 +37,21 @@ async def test_each_declaration_write_rises_the_version(states_pg: FakeStatesPg,
     first = _version(states_pg)
     await _declare(store)
     second = _version(states_pg)
-    await store.upsert_declaration("alerts", "", _SCHEMA, ["thread"], "thread", None)
+    await store.upsert_declaration("alerts", "", _SCHEMA, ["thread"], "thread", None, ownership=STATE_OWNERSHIP)
     assert first < second < _version(states_pg)
 
 
-async def test_each_attachment_writer_bumps_the_declaration(
+async def test_each_change_of_a_states_schema_bumps_the_declaration(
     states_pg: FakeStatesPg, store: PostgresStatesStore
 ) -> None:
     await _declare(store)
-    await store.upsert_template("m", {"name": "m"}, None, programs={})
+    await store.upsert_template("m", {"name": "m"}, None, programs={}, jq_source=None, ownership=TEMPLATE_OWNERSHIP)
     seen = [_version(states_pg)]
-    await guarded(store, store.upsert_attachment, "alerts", "m", [], {}, {}, effective_schema=_EFF)
+    await guarded(store, store.upsert_attachment, "alerts", "m", [], {}, {}, template_id="m", effective_schema=_EFF)
     seen.append(_version(states_pg))
     await guarded(store, store.update_attachment_declarations, "alerts", "m", {"x": 1}, effective_schema=_EFF)
     seen.append(_version(states_pg))
-    await guarded(store, store.update_attachment_parameters, "alerts", "m", {"p": 1}, effective_schema=_EFF)
+    await guarded(store, None, "alerts", effective_schema=_EFF)
     seen.append(_version(states_pg))
     await guarded(store, store.delete_attachment, "alerts", "m", effective_schema=_EFF)
     seen.append(_version(states_pg))
@@ -58,9 +59,11 @@ async def test_each_attachment_writer_bumps_the_declaration(
 
 
 async def test_template_put_rises_the_template_version(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
-    await store.upsert_template("m", {"name": "m"}, None, programs={})
+    await store.upsert_template("m", {"name": "m"}, None, programs={}, jq_source=None, ownership=TEMPLATE_OWNERSHIP)
     first = states_pg.templates["m"]["version"]
-    await store.upsert_template("m", {"name": "m", "description": "x"}, None, programs={})
+    await store.upsert_template(
+        "m", {"name": "m", "description": "x"}, None, programs={}, jq_source=None, ownership=TEMPLATE_OWNERSHIP
+    )
     assert states_pg.templates["m"]["version"] > first
     assert await store.template_version("m") == states_pg.templates["m"]["version"]
     assert await store.template_version("absent") is None
@@ -74,19 +77,19 @@ async def test_a_recreated_declaration_never_repeats_a_version(
     assert await store.delete_declaration("alerts")
     await _declare(store)
     assert _version(states_pg) > first
-    await store.upsert_declaration("other", "", _SCHEMA, ["thread"], "thread", None)
+    await store.upsert_declaration("other", "", _SCHEMA, ["thread"], "thread", None, ownership=STATE_OWNERSHIP)
     assert await store.delete_declaration("other")
-    await store.upsert_declaration("other", "", _SCHEMA, ["thread"], "thread", None)
+    await store.upsert_declaration("other", "", _SCHEMA, ["thread"], "thread", None, ownership=STATE_OWNERSHIP)
     assert _version(states_pg, "other") > _version(states_pg)
 
 
 async def test_a_recreated_template_never_repeats_a_version(
     states_pg: FakeStatesPg, store: PostgresStatesStore
 ) -> None:
-    await store.upsert_template("m", {"name": "m"}, None, programs={})
+    await store.upsert_template("m", {"name": "m"}, None, programs={}, jq_source=None, ownership=TEMPLATE_OWNERSHIP)
     first = states_pg.templates["m"]["version"]
-    assert await store.delete_template("m")
-    await store.upsert_template("m", {"name": "m"}, None, programs={})
+    await store.remove_templates(["m"])
+    await store.upsert_template("m", {"name": "m"}, None, programs={}, jq_source=None, ownership=TEMPLATE_OWNERSHIP)
     assert states_pg.templates["m"]["version"] > first
     assert await store.template_version("m") == states_pg.templates["m"]["version"]
 
@@ -95,7 +98,12 @@ async def test_version_probes_and_scalars(states_pg: FakeStatesPg, store: Postgr
     await _declare(store)
     assert await store.declaration_version("alerts") == _version(states_pg)
     assert await store.declaration_version("absent") is None
-    assert await store.declaration_scalars("alerts") == (_version(states_pg), ["thread"], "thread")
+    assert await store.declaration_scalars("alerts") == (
+        _version(states_pg),
+        ["thread"],
+        "thread",
+        STATE_OWNERSHIP,
+    )
     assert await store.declaration_scalars("absent") is None
     assert await store.declaration_versions(["absent", "alerts"]) == {"alerts": _version(states_pg)}
     assert await store.declaration_versions([]) == {}
@@ -159,7 +167,7 @@ async def test_a_failed_attachment_rewrite_rolls_the_template_back(
     async def failing(*args, **kwargs):
         raise RuntimeError("attachment rewrite failed")
 
-    monkeypatch.setattr(pg_svc._store, "update_attachment_parameters", failing)
+    monkeypatch.setattr(pg_svc._store, "change_declaration_guarded", failing)
     with pytest.raises(RuntimeError, match="attachment rewrite failed"):
         await pg_svc.put_template(_template(description="v2"), replace=True)
     # One transaction: the template body and version are back as they were.

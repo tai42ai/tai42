@@ -18,8 +18,8 @@ from tai42_contract.sandbox import (
     SandboxSessionSpec,
 )
 from tai42_kit.sessions.live_cache import drop_handle, keep_handle, live_handle
+from tai42_kit.utils.error_text import error_text
 
-from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.kind_reads import KindDeclarationError, read_engine_hosts
 from tai42_skeleton.sessions.way_hosts import WayHostsUnreadError, session_way_hosts
@@ -110,6 +110,8 @@ async def bring_compute_up(held: HeldSession, *, failure_code: str) -> str:
         engine_hosts=engine_hosts,
         way_hosts=way_hosts,
         home_path=environment.home_path,
+        cpu=held.record.cpu,
+        memory_mb=held.record.memory_mb,
         disk_class=held.record.disk_class,
         ttl_seconds=None,
     )

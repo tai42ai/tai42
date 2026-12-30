@@ -15,6 +15,7 @@ from starlette.authentication import AuthenticationError
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.app import tai42_app
 from tai42_contract.template import TemplatedText
+from tai42_kit.utils.data.jq_library import bound_view
 
 from tai42_skeleton.access_control.policy import (
     ConditionVerdict,
@@ -28,6 +29,7 @@ from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations.api_keys import validate_condition
 
+from .._fakes.jq_owner_views import serve_broken_library, serve_owner_views
 from .._fakes.template_renderer import FakeTemplateRenderer
 
 _SAMPLE: dict[str, Any] = {
@@ -59,7 +61,8 @@ async def _enforced(condition: TemplatedText | None) -> str:
     """``allow`` / ``deny`` / ``error`` as enforcement answers on the sample."""
     enforcer = PolicyEnforcer(AccessControlSettings())
     try:
-        await enforcer.enforce(_SAMPLE, await render_condition(condition))
+        async with bound_view(_SAMPLE["sub"]):
+            await enforcer.enforce(_SAMPLE, await render_condition(condition))
     except PolicyEvaluationError:
         return "error"
     except AuthenticationError:
@@ -98,7 +101,8 @@ async def test_the_validator_and_the_enforcer_agree(
     condition: TemplatedText | None, verdict: ConditionVerdict, enforced: str, validated: str
 ) -> None:
     rendered = await render_condition(condition)
-    assert await PolicyEnforcer.evaluate(_SAMPLE, rendered) is verdict
+    async with bound_view(_SAMPLE["sub"]):
+        assert await PolicyEnforcer.evaluate(_SAMPLE, rendered) is verdict
     assert await _enforced(condition) == enforced
     # A configured condition that renders empty denies at enforcement; the validator refuses
     # to call it valid (its lock-out guard), so the author never saves a lock-out.
@@ -123,11 +127,41 @@ async def test_current_user_is_the_account_of_the_sample_not_the_one_asking(
     assert answer == {"ok": True, "result": True}
 
 
+async def test_a_sampled_check_composes_in_the_view_of_the_account_of_the_sample() -> None:
+    asked = serve_owner_views(alice="def mine: true;", admin="def theirs: true;")
+    sample = {**_SAMPLE, "sub": "alice-key", "identity": {OWNER_USER_ID_CLAIM: "alice"}}
+    asking = CallerIdentity(user_id="admin", principal="admin", key_fingerprint="")
+    with execution_identity_scope(asking):
+        answer = await validate_condition(condition=TemplatedText(content="mine"), sample_context=sample)
+        with pytest.raises(BadRequestError, match="theirs/0 is not defined"):
+            await validate_condition(condition=TemplatedText(content="theirs"), sample_context=sample)
+    assert answer == {"ok": True, "result": True}
+    assert asked == ["alice", "alice"]
+
+
+async def test_a_check_with_no_sample_composes_in_the_view_of_the_account_asking() -> None:
+    serve_owner_views(admin="def mine: true;", alice="def theirs: true;")
+    asking = CallerIdentity(user_id="admin-key", principal="admin", key_fingerprint="fp")
+    with execution_identity_scope(asking):
+        answer = await validate_condition(condition=TemplatedText(content="mine"), sample_context=None)
+        with pytest.raises(BadRequestError, match="theirs/0 is not defined"):
+            await validate_condition(condition=TemplatedText(content="theirs"), sample_context=None)
+    assert answer == {"ok": True, "result": None}
+
+
+@pytest.mark.parametrize("sample", [None, _SAMPLE], ids=["compiled", "sampled"])
+async def test_a_check_over_a_library_that_does_not_build_answers_why(sample: dict[str, Any] | None) -> None:
+    serve_broken_library()
+    with pytest.raises(BadRequestError, match="call each other in a cycle"):
+        await validate_condition(condition=TemplatedText(content="true"), sample_context=sample)
+
+
 async def test_an_evaluation_error_propagates_from_evaluate_and_is_typed_by_enforce() -> None:
     condition = TemplatedText(content='error("boom")')
     rendered = await render_condition(condition)
-    with pytest.raises(ValueError, match="boom"):
-        await PolicyEnforcer.evaluate(_SAMPLE, rendered)
+    async with bound_view(_SAMPLE["sub"]):
+        with pytest.raises(ValueError, match="boom"):
+            await PolicyEnforcer.evaluate(_SAMPLE, rendered)
     assert await _enforced(condition) == "error"
     assert await _validated(condition) == "error"
 

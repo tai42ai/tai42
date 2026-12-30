@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import logging
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import cast
@@ -368,6 +369,45 @@ async def test_exchange_code_list_scope_raises_classified(vendor_app, install_ht
         )
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        FakeHttpResponse(json_body={"ok": False, "error": "bad_client_secret"}),
+        FakeHttpResponse(json_body={"access_token": 7}),
+        FakeHttpResponse(json_body={"access_token": "at", "refresh_token": "rt", "expires_in": "soon"}),
+        FakeHttpResponse(json_body={"access_token": "at", "refresh_token": "rt", "scope": ["a"]}),
+        FakeHttpResponse(json_body={"access_token": "at"}),
+        FakeHttpResponse(json_body=["not", "an", "object"]),
+        FakeHttpResponse(raise_on_json=True, content=b"x"),
+    ],
+    ids=["error-word", "token-type", "expiry", "scope", "no-refresh-token", "no-object", "no-json"],
+)
+async def test_a_refused_200_answer_to_the_exchange_is_logged_once_with_its_text(
+    vendor_app, install_http, caplog: pytest.LogCaptureFixture, answer
+):
+    install_http([answer])
+    with (
+        caplog.at_level(logging.DEBUG, logger=client_mod.__name__),
+        pytest.raises((CodeExchangeFailedError, RefreshTokenMissingError)) as info,
+    ):
+        await client.exchange_code(
+            **declared_call(), code="c", code_verifier="v", redirect_uri="https://app.example.com/cb"
+        )
+    (record,) = caplog.records
+    assert record.levelno == logging.WARNING
+    assert "acme" in record.getMessage()
+    assert str(info.value) in record.getMessage()
+
+
+async def test_a_refused_200_answer_to_the_exchange_keeps_the_providers_error_code(vendor_app, install_http):
+    install_http([FakeHttpResponse(json_body={"ok": False, "error": "invalid_client"})])
+    with pytest.raises(CodeExchangeFailedError) as info:
+        await client.exchange_code(
+            **declared_call(), code="c", code_verifier="v", redirect_uri="https://app.example.com/cb"
+        )
+    assert info.value.error_code == "invalid_client"
+
+
 async def test_exchange_code_allows_missing_refresh_when_not_required(vendor_app, install_http):
     install_http([FakeHttpResponse(json_body={"access_token": "at", "expires_in": 3600})])
     resp = await client.exchange_code(
@@ -429,6 +469,60 @@ async def test_refresh_invalid_grant_is_terminal(vendor_app, install_http):
     with pytest.raises(TokenRefreshFailedError) as ei:
         await client.refresh(**declared_call(), refresh_token="rt")
     assert ei.value.reason == "invalid_grant"
+
+
+def _dead_grant_descriptor(*words: str):
+    descriptor = make_oauth_descriptor()
+    way = descriptor.ways[0]
+    sign_in = descriptor.sign_in
+    assert sign_in is not None
+    declared = sign_in.model_copy(update={"dead_grant_errors": list(words)})
+    credential = way.credential.model_copy(update={"oauth": declared})
+    return descriptor.model_copy(update={"ways": [way.model_copy(update={"credential": credential})]})
+
+
+@pytest.mark.parametrize("status", [200, 400, 403, 500])
+@pytest.mark.parametrize("word", ["invalid_grant", "token_revoked"])
+async def test_a_refresh_refused_with_a_word_for_a_dead_grant_is_terminal(vendor_app, install_http, status, word):
+    install_http([FakeHttpResponse(status_code=status, json_body={"ok": False, "error": word})])
+    with pytest.raises(TokenRefreshFailedError) as info:
+        await client.refresh(**declared_call(_dead_grant_descriptor("token_revoked")), refresh_token="rt")
+    assert info.value.reason == "invalid_grant"
+    assert info.value.error_code == word
+    assert info.value.http_status == status
+
+
+@pytest.mark.parametrize("status", [200, 400, 500])
+async def test_a_refresh_refused_with_any_other_word_is_transient(vendor_app, install_http, status):
+    install_http([FakeHttpResponse(status_code=status, json_body={"ok": False, "error": "token_revoked"})])
+    with pytest.raises(TokenRefreshFailedError) as info:
+        await client.refresh(**declared_call(), refresh_token="rt")
+    assert info.value.reason == "transient"
+    assert info.value.error_code == "token_revoked"
+
+
+async def test_a_dynamic_client_refused_inside_a_200_answer_is_terminal(install_http):
+    install_http([FakeHttpResponse(json_body={"error": "invalid_client"})])
+    desc = make_oauth_descriptor()
+    with pytest.raises(TokenRefreshFailedError) as info:
+        await client.refresh(
+            descriptor=desc,
+            resolved=authorization._declared(desc),
+            client=_client("client_secret_post", source="dynamic"),
+            refresh_token="rt",
+        )
+    assert info.value.reason == "invalid_client"
+
+
+async def test_a_refused_refresh_is_logged_once(vendor_app, install_http, caplog: pytest.LogCaptureFixture):
+    install_http([FakeHttpResponse(json_body=["not", "an", "object"]), FakeHttpResponse(status_code=503)])
+    for _ in range(2):
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG, logger=client_mod.__name__), pytest.raises(TokenRefreshFailedError):
+            await client.refresh(**declared_call(), refresh_token="rt")
+        (record,) = caplog.records
+        assert record.levelno == logging.WARNING
+        assert "acme" in record.getMessage()
 
 
 async def test_refresh_other_4xx_is_transient(vendor_app, install_http):

@@ -8,14 +8,17 @@ route shared with it as the caller projection, and a record of a route no row na
 from __future__ import annotations
 
 import pytest
+from tai42_contract.conversations import AnswerPart
 
 from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations.pair_code_mask import PAIR_CODE_MASK, masked_part
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations import conversations as ops
 
 from .conftest import create_record
 from .fake_record_redis import FakeRecordRedis
 from .read_doors_harness import (
+    API_READ_ROUTE,
     READ_ROUTE,
     answer_record,
     reading_as,
@@ -64,6 +67,26 @@ async def test_a_sharee_lists_a_shared_routes_failed_records_as_the_caller_proje
         listed = await ops.list_failed_conversations()
     assert [item["message_id"] for item in listed["items"]] == ["f-chat"]
     assert "error" not in listed["items"][0]
+
+
+async def test_the_principal_a_failed_answers_address_names_lists_a_masked_code_masked(
+    routed_record_store, monkeypatch
+):
+    route = API_READ_ROUTE.model_copy(update={"visibility": "shared", "shared_with": ["bob"]})
+    serve_read_routes(monkeypatch, route)
+    part = masked_part(AnswerPart(message="Send LINK-ABCDEFGH from your other chat."))
+    record = answer_record(
+        "f-code",
+        door="api:conversations-messages",
+        caller_principal="bob",
+        status=DeliveryStatus.FAILED,
+        client_address="bob/user-7",
+    )
+    await create_record(routed_record_store, record.model_copy(update={"answer": part.message, "answer_parts": [part]}))
+    with reading_as(monkeypatch, "bob"):
+        [listed] = (await ops.list_failed_conversations())["items"]
+    assert listed["answer"] == f"Send {PAIR_CODE_MASK} from your other chat."
+    assert "LINK-ABCDEFGH" not in str(listed)
 
 
 @pytest.mark.usefixtures(failed_on_two_routes.__name__)

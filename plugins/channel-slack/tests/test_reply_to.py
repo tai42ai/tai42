@@ -12,17 +12,16 @@ import pytest
 from tai42_contract.channels import InboundAnswerOutcome
 from tai42_contract.interactions.models import MediaKind
 
-from tai42_channel_slack.blocks import SELECT_ACTION_PREFIX
-from tai42_channel_slack.correlation import store_correlation, store_form_record
-from tai42_channel_slack.form_blocks import FIELD_ACTION_ID
-from tai42_channel_slack.forms import FORM_SUBMIT_CALLBACK_ID
-from tai42_channel_slack.inbound import events
+from tai42_channel_slack.blocks import REPLY_ACTION_PREFIX, SELECT_ACTION_PREFIX, encode_reply_value
+from tai42_channel_slack.correlation import store_correlation, thread_key
+from tai42_channel_slack.inbound import files
 from tai42_channel_slack.inbound.events import slack_inbound
 from tai42_channel_slack.inbound.interactive import slack_interactive
 
 from .conftest import (
     TEST_DEFAULT_RECIPIENT,
     TEST_SIGNING_SECRET,
+    TEST_WORKSPACE_ID,
     body_json,
     fake_open_media_stream,
     make_ingested,
@@ -37,12 +36,19 @@ pytestmark = pytest.mark.usefixtures("slack_env")
 _PARENT_TS = "1712345678.000100"
 _OWN_TS = "1712345679.000200"
 _CALLBACK = "http://gateway/api/interactions/callback/ticket-7"
-_CORR_KEY = f"channel:slack:corr:{_PARENT_TS}"
+_CORR_KEY = f"channel:slack:corr:{TEST_WORKSPACE_ID}:{TEST_DEFAULT_RECIPIENT}:{_PARENT_TS}"
 _LADDER_ARMS = [InboundAnswerOutcome.FORWARDED, InboundAnswerOutcome.BRIDGED]
 
 
 def _signed_event(event: dict[str, Any]):
-    body = json.dumps({"type": "event_callback", "event_id": "Ev001", "event": event}).encode()
+    body = json.dumps(
+        {
+            "type": "event_callback",
+            "event_id": "Ev001",
+            "authorizations": [{"team_id": TEST_WORKSPACE_ID}],
+            "event": event,
+        }
+    ).encode()
     return make_request(body, signed_headers(body, TEST_SIGNING_SECRET))
 
 
@@ -97,7 +103,7 @@ async def test_a_thread_reply_whose_ask_is_gone_at_the_ladder_bridges_with_the_p
     assert call["reply_to_medium_message_id"] == _PARENT_TS
 
 
-async def test_a_thread_reply_outside_the_ask_channels_hands_accept_the_parent_ts(
+async def test_a_thread_reply_in_another_conversation_than_the_ask_hands_accept_the_parent_ts(
     fake_redis, channels, stub_conversations
 ):
     seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
@@ -138,7 +144,7 @@ async def test_every_file_of_a_threaded_file_share_hands_accept_the_parent_ts(
     fake_redis, stub_conversations, stub_media, monkeypatch
 ):
     # Patched on the module this file imported: a test elsewhere re-imports the package.
-    monkeypatch.setattr(events, "open_media_stream", fake_open_media_stream())
+    monkeypatch.setattr(files, "open_media_stream", fake_open_media_stream())
     stub_media.ingest_results = [
         make_ingested(kind=MediaKind.DOCUMENT, mime="application/pdf", filename="a.pdf", size=10),
         make_ingested(kind=MediaKind.VIDEO, mime="video/mp4", size=20),
@@ -159,7 +165,7 @@ async def test_every_file_of_a_threaded_file_share_hands_accept_the_parent_ts(
 
 async def test_a_file_share_outside_any_thread_quotes_nothing(fake_redis, stub_conversations, stub_media, monkeypatch):
     # Patched on the module this file imported: a test elsewhere re-imports the package.
-    monkeypatch.setattr(events, "open_media_stream", fake_open_media_stream())
+    monkeypatch.setattr(files, "open_media_stream", fake_open_media_stream())
     stub_media.ingest_default = make_ingested(kind=MediaKind.IMAGE, mime="image/png")
     event = _file_share([{"id": "F1", "url_private": "https://files.slack.com/f1", "mimetype": "image/png"}])
 
@@ -183,79 +189,66 @@ async def test_the_caption_of_a_refused_threaded_file_share_hands_accept_the_par
 # --- an option tap ----------------------------------------------------------------------------------
 
 
-def _select_tap(message_ts: str = "171.1", channel_id: str = TEST_DEFAULT_RECIPIENT) -> dict[str, Any]:
+_TAPPED_TS = "171.1"
+_SELECT_BUTTON = {"action_id": f"{SELECT_ACTION_PREFIX}1", "value": "blue"}
+_REPLY_BUTTON = {"action_id": f"{REPLY_ACTION_PREFIX}1", "value": encode_reply_value("blue", None)}
+
+
+def _tap(button: dict[str, str], channel_id: str = TEST_DEFAULT_RECIPIENT) -> dict[str, Any]:
     return {
         "type": "block_actions",
+        "team": {"id": TEST_WORKSPACE_ID},
         "user": {"id": "U0PARTICIPANT"},
-        "container": {"type": "message", "message_ts": message_ts, "channel_id": channel_id},
+        "container": {"type": "message", "message_ts": _TAPPED_TS, "channel_id": channel_id},
         "channel": {"id": channel_id, "name": "chan"},
-        "actions": [
-            {"action_id": f"{SELECT_ACTION_PREFIX}1", "type": "button", "action_ts": "1700.1", "value": "blue"}
-        ],
+        "actions": [{**button, "type": "button", "action_ts": "1700.1"}],
     }
+
+
+async def _store_ask() -> None:
+    key = thread_key(TEST_WORKSPACE_ID, TEST_DEFAULT_RECIPIENT, _TAPPED_TS)
+    await store_correlation(key, _CALLBACK, "int-1", datetime.now(UTC) + timedelta(minutes=10))
 
 
 @pytest.mark.parametrize("outcome", _LADDER_ARMS)
 async def test_a_tap_answering_an_ask_hands_the_ladder_bridge_the_tapped_message_ts(fake_redis, channels, outcome):
-    await store_correlation("171.1", _CALLBACK, "int-1", datetime.now(UTC) + timedelta(minutes=10))
+    await _store_ask()
     channels.inbound_outcome = outcome
 
-    await slack_interactive(signed_interactive_request(_select_tap()))
+    await slack_interactive(signed_interactive_request(_tap(_SELECT_BUTTON)))
 
     (call,) = channels.inbound_calls
     assert call.bridge.medium_message_id is None
-    assert call.bridge.reply_to_medium_message_id == "171.1"
+    assert call.bridge.reply_to_medium_message_id == _TAPPED_TS
 
 
 async def test_a_tap_with_no_pending_ask_hands_accept_the_tapped_message_ts(fake_redis, channels, stub_conversations):
-    await slack_interactive(signed_interactive_request(_select_tap()))
+    await slack_interactive(signed_interactive_request(_tap(_REPLY_BUTTON)))
 
     assert channels.inbound_calls == []
     (call,) = stub_conversations.accept_calls
-    assert call["reply_to_medium_message_id"] == "171.1"
+    assert call["reply_to_medium_message_id"] == _TAPPED_TS
 
 
 async def test_a_tap_whose_ask_is_gone_at_the_ladder_bridges_with_the_tapped_message_ts(
     fake_redis, channels, stub_conversations
 ):
-    await store_correlation("171.1", _CALLBACK, "int-1", datetime.now(UTC) + timedelta(minutes=10))
+    await _store_ask()
     channels.inbound_outcome = InboundAnswerOutcome.NO_CORRELATION
 
-    await slack_interactive(signed_interactive_request(_select_tap()))
+    await slack_interactive(signed_interactive_request(_tap(_REPLY_BUTTON)))
 
     (call,) = stub_conversations.accept_calls
-    assert call["reply_to_medium_message_id"] == "171.1"
+    assert call["reply_to_medium_message_id"] == _TAPPED_TS
 
 
-async def test_a_tap_outside_the_ask_channels_hands_accept_the_tapped_message_ts(
+async def test_a_tap_in_another_conversation_than_the_ask_hands_accept_the_tapped_message_ts(
     fake_redis, channels, stub_conversations
 ):
-    await store_correlation("171.1", _CALLBACK, "int-1", datetime.now(UTC) + timedelta(minutes=10))
+    await _store_ask()
 
-    await slack_interactive(signed_interactive_request(_select_tap(channel_id="C0OUTSIDE")))
+    await slack_interactive(signed_interactive_request(_tap(_REPLY_BUTTON, channel_id="C0OUTSIDE")))
 
     assert channels.inbound_calls == []
     (call,) = stub_conversations.accept_calls
-    assert call["reply_to_medium_message_id"] == "171.1"
-
-
-# --- a modal submission ------------------------------------------------------------------------------
-
-
-async def test_a_modal_submission_quotes_nothing(fake_redis, channels):
-    schema = {"type": "object", "properties": {"full_name": {"type": "string"}}, "required": ["full_name"]}
-    await store_form_record("int-77", _CALLBACK, schema, "Your name?", datetime.now(UTC) + timedelta(minutes=10))
-    channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
-    submission = {
-        "type": "view_submission",
-        "view": {
-            "callback_id": FORM_SUBMIT_CALLBACK_ID,
-            "private_metadata": json.dumps({"id": "int-77"}),
-            "state": {"values": {"full_name": {FIELD_ACTION_ID: {"type": "plain_text_input", "value": "Alice"}}}},
-        },
-    }
-
-    await slack_interactive(signed_interactive_request(submission))
-
-    (call,) = channels.inbound_calls
-    assert call.bridge.reply_to_medium_message_id is None
+    assert call["reply_to_medium_message_id"] == _TAPPED_TS

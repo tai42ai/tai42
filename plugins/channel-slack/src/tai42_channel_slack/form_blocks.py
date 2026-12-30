@@ -22,9 +22,10 @@ from tai42_contract.interactions import FormControl, FormInputMode
 from tai42_contract.interactions.models import BOOLEAN_WORDS, choice_schema, missing_choice_list
 from tai42_kit.interactions import RADIO_OPTION_THRESHOLD, drawn_number_bounds, field_choices, find_option
 
-# One fixed action_id per input block: block_id is the field name, so the pair
-# ``state.values[<field name>][FIELD_ACTION_ID]`` reads a field's value directly, and
-# a field's ``block_actions`` dispatch is recognised by this action_id.
+from tai42_channel_slack.blocks import text_section
+
+# One fixed action_id per input block: the block_id names the field, and a field's
+# ``block_actions`` dispatch is recognised by this action_id.
 FIELD_ACTION_ID = "tai42_form_field"
 # A ``boolean`` property's two words when the caller's field entry sets none.
 _TRUE_WORD, _FALSE_WORD = BOOLEAN_WORDS
@@ -33,8 +34,8 @@ _TRUE_WORD, _FALSE_WORD = BOOLEAN_WORDS
 _MAX_OPTION_TEXT_LEN = 75
 _MAX_STATIC_SELECT_OPTIONS = 100
 _MAX_RADIO_BUTTONS = 10
-# A select menu's ``placeholder`` is a ``plain_text`` object Slack caps at 150 characters
-# (see ``cites.md``). A longer caller label cannot be drawn and is refused, never truncated.
+# A select menu's ``placeholder`` is a ``plain_text`` object Slack caps at 150 characters.
+# A longer caller label cannot be drawn and is refused, never truncated.
 _MAX_SELECT_PLACEHOLDER_LEN = 150
 # Slack's ``plain_text_input.max_length`` upper bound (1..3000). A declared ``maxLength`` above
 # it cannot be drawn and is refused, never truncated.
@@ -51,6 +52,26 @@ class FormSchemaError(ChannelInputError):
 
     A permanent refusal, never a retryable delivery failure.
     """
+
+
+def form_properties(schema: dict[str, Any]) -> dict[str, Any]:
+    """The validated non-empty ``properties`` map of a top-level object schema."""
+    if not isinstance(schema, dict):
+        raise FormSchemaError("form schema must be an object")
+    if schema.get("type") != "object":
+        raise FormSchemaError(f"form schema top-level type must be 'object', got {schema.get('type')!r}")
+    properties = schema.get("properties")
+    if not isinstance(properties, dict) or not properties:
+        raise FormSchemaError("form schema must carry a non-empty object 'properties' map")
+    return properties
+
+
+def form_sections(text: str) -> list[dict[str, Any]]:
+    """The sections drawing a modal's composed mrkdwn ``text``; one Slack cannot draw is a :class:`FormSchemaError`."""
+    try:
+        return text_section(text)
+    except ChannelInputError as exc:
+        raise FormSchemaError(str(exc)) from exc
 
 
 def _array_items_string(spec: dict[str, Any]) -> bool:
@@ -243,15 +264,15 @@ def _slack_time(name: str, value: Any) -> str:
     return value
 
 
-def slack_instant(instant: datetime.datetime, time_zone: str | None, *, plain: bool = False) -> str:
+def slack_instant(instant: datetime.datetime, time_zone: str | None) -> str:
     """``instant`` as Slack's date token, which each reader sees in their own device's zone.
 
-    A ``plain`` text object renders no token, so it reads the token's own fallback: the clock time
-    in ``time_zone``, UTC when it is ``None``.
+    A reader whose client draws no token reads its fallback: the clock time in ``time_zone``, UTC
+    when it is ``None``.
     """
     zone = datetime.UTC if time_zone is None else ZoneInfo(time_zone)
     clock = instant.astimezone(zone).strftime("%Y-%m-%d %H:%M %Z")
-    return clock if plain else f"<!date^{int(instant.timestamp())}^{{date_short}} {{time}}|{clock}>"
+    return f"<!date^{int(instant.timestamp())}^{{date_short}} {{time}}|{clock}>"
 
 
 def field_instant(name: str, value: Any) -> datetime.datetime:
@@ -271,12 +292,7 @@ def field_instant(name: str, value: Any) -> datetime.datetime:
 def _apply_single_initial(name: str, element: dict[str, Any], value: Any) -> None:
     # Prefill a static_select / radio_buttons: a bool picks the Yes/No option, any other value
     # the option whose value matches (a value not among the options is a caller bug, refused).
-    if isinstance(value, bool):
-        match = find_option(element["options"], "true" if value else "false")
-        if match is not None:
-            element["initial_option"] = match
-        return
-    match = find_option(element["options"], value)
+    match = find_option(element["options"], str(value).lower() if isinstance(value, bool) else value)
     if match is None:
         raise FormSchemaError(f"form field {name!r} prefilled value {value!r} is not among its options")
     element["initial_option"] = match

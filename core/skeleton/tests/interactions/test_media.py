@@ -65,7 +65,7 @@ async def test_store_refuses_bad_input_loudly(fake_redis, bad):
 @pytest.fixture
 def image_allowlist(monkeypatch: pytest.MonkeyPatch):
     """Override ``MEDIA_INGEST_IMAGE_MIME_ALLOWLIST`` for one test, re-read through the settings cache."""
-    from tai42_skeleton.settings.media_ingest import media_ingest_settings
+    from tai42_kit.interactions import media_ingest_settings
 
     def _set(raw: str) -> None:
         monkeypatch.setenv("MEDIA_INGEST_IMAGE_MIME_ALLOWLIST", raw)

@@ -197,7 +197,9 @@ def _failing_schedule(conn: Any, **cadence: Any) -> None:
     """A schedule whose every fire fails, on ``cadence`` (``interval`` seconds or a ``cron_string``)."""
     if "cron_string" in cadence:
         cron = CrontabCadence.model_validate({"expression": cadence["cron_string"]})
-        asyncio.run(apply_normalized_schedule(conn, cron, "json.loads", ["{"], {}, _SCHEDULE))
+        asyncio.run(
+            apply_normalized_schedule(conn, cron, "json.loads", ["{"], {}, _SCHEDULE, description="a job that fails")
+        )
         return
     scheduler_for(conn).schedule(
         scheduled_time=datetime.now(UTC) - timedelta(seconds=1),

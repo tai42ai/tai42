@@ -12,9 +12,9 @@ The ladder's other bridge sub-arms (``BRIDGED`` on a gone ask's 404, ``BRIDGED_K
 ``on_mismatch=bridge`` digression) reach the SAME ``_bridge`` → ``accept`` → ``_schedule_turn``
 seam, so the overlap chokepoint governs them identically by construction. They are not driven as a
 separate live scenario here: they need a parked CHANNEL-delivered ask, which the twilio plugin
-delivers from its single configured ``CHANNEL_TWILIO_FROM`` number, so a route exercising them must
-bind that one shared identity — mutually exclusive with the other twilio specs on this shared
-stack — and hinges on a structured ask's format rejection; the seam they exercise is the one this
+delivers from its default connection's number where no route names the sender, so a route exercising
+them must bind that one shared identity — mutually exclusive with the other twilio specs on this
+shared stack — and hinges on a structured ask's format rejection; the seam they exercise is the one this
 test already drives through its ``NO_CORRELATION`` arm.
 """
 
@@ -26,10 +26,11 @@ from urllib.parse import urlencode
 
 import pytest
 
+from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, post_inbound
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT
 from tai42_e2e.probe_records import wait_decoded_records
 
-from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, wait_send_to
+from ._bridge_support import BridgeHarness, wait_send_to
 from ._overlap_support import probe_start_expr
 
 pytestmark = [

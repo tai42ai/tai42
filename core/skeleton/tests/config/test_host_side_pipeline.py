@@ -24,6 +24,7 @@ from tai42_skeleton.config.errors import ManifestSchemaError
 from tai42_skeleton.config.file_manager import FileConfigManager
 from tai42_skeleton.config.service import ConfigService
 from tai42_skeleton.config.service.host_side import HostSideAdmin, HostSideChecks
+from tai42_skeleton.manifest.curated_operation import CuratedOperation
 
 pytestmark = pytest.mark.usefixtures("process_env_restored")
 
@@ -48,6 +49,10 @@ async def test_the_host_side_checks_serve_no_tool() -> None:
 
 def test_the_host_side_checks_leave_the_curation_to_the_next_start() -> None:
     assert HostSideChecks().check_curation(ApiToolsConfig(include=["ghost"], exclude=["phantom"])) is None
+
+
+def test_the_host_side_checks_leave_every_extended_tool_to_the_next_start() -> None:
+    assert HostSideChecks().curated_operation("ghost", ApiToolsConfig(exclude=["ghost"])) == CuratedOperation()
 
 
 class _SpanRecordingManager(FileConfigManager):
@@ -115,7 +120,7 @@ async def test_a_host_side_write_refuses_an_invalid_manifest_with_nothing_persis
     def misspell(document: dict[str, Any]) -> None:
         document["tools"][0]["modul"] = "x"
 
-    with pytest.raises(ManifestSchemaError, match=r"^tools\.0: Extra inputs are not permitted$"):
+    with pytest.raises(ManifestSchemaError, match=r"^unknown field tools\.0\.modul$"):
         await ConfigService.host_side().persist_change(misspell)
 
     assert (tmp_path / "manifest.yml").read_text() == text

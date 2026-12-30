@@ -6,12 +6,12 @@ declared programmatically through ``app.tools.register_tier`` (surfaced on the a
 side under its existing ``app.presets.register_registration_tier`` name — the SAME
 registry, no second copy) or declaratively via ``@app.tools.tool(tier=...)``. It gates
 two things: AUTHORING a preset over the tool (the presets chokepoint,
-``operations/presets.py``) and RUNNING the tool (this fence, at every execution door).
+``operations/presets/authoring.py``) and RUNNING the tool (this fence, at every execution door).
 
 A ``fenced`` or ``secret`` tool runs only for an administrator; ``read``/``write`` tools
 carry no tier fence (the caller's authorization at the same seam governs them). A preset
-keys on its BASE tool, so a preset authored over a fenced tool inherits the fence at run
-time. The fence is one function (:func:`enforce_run_tier`), called by the dispatch gate
+and an extension branch carry the tier of the tool their name settles on, at both. The
+run fence is one function (:func:`enforce_run_tier`), called by the dispatch gate
 (:mod:`tai42_skeleton.tools.dispatch_gate`) at the one ``run_tool`` seam every tool call
 goes through.
 """
@@ -19,6 +19,8 @@ goes through.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+
+from tai42_skeleton.core.settled_name import settle_name
 
 if TYPE_CHECKING:
     from tai42_contract.app import RouteAction
@@ -56,17 +58,12 @@ class ToolTierRegistry:
 
 
 def resolve_run_tier(app: TaiMCP, key: str) -> RouteAction | None:
-    """The registration tier governing a RUN of ``key``, or ``None`` when none is declared.
+    """The registration tier governing ``key``, or ``None`` when none is declared.
 
-    A preset keys on its base tool, so a registered preset resolves to
-    ``spec.base_tool`` first; an extension BRANCH resolves to its origin base
-    (``base_of``). The tier is then read for that base tool — a preset over a fenced base,
-    and a branch of one, both inherit the fence.
+    It is the tier of the tool ``key`` settles on, so a preset over a fenced tool, a branch of
+    one, and a branch of that preset are all fenced.
     """
-    manager = app.preset_manager
-    base = manager.get_spec(key).base_tool if manager.is_registered(key) else key
-    base = app.tools.base_of(base)
-    return app.tools.tier(base)
+    return app.tools.tier(settle_name(key, presets=app.preset_manager, branches=app.tools).name)
 
 
 def runs_only_for_an_administrator(app: TaiMCP, key: str) -> bool:

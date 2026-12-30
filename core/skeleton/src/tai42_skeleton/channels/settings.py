@@ -13,7 +13,7 @@ from tai42_kit.settings import TaiBaseSettings, settings_cache
 
 
 class ChannelsSettings(TaiBaseSettings):
-    """Channel delivery settings: the notifications feed bounds and the send-receipt index TTL."""
+    """Channel delivery settings: the notifications feed bounds, the send-receipt index TTL and the probe interval."""
 
     model_config = SettingsConfigDict(env_prefix="CHANNELS_")
     env_prefix_owned: ClassVar[bool] = True
@@ -43,6 +43,12 @@ class ChannelsSettings(TaiBaseSettings):
             "Seconds a sent message stays linked to its run, so a delivery receipt arriving later is recorded on that "
             "run."
         ),
+    )
+
+    probe_interval_seconds: int = Field(
+        default=300,
+        gt=0,
+        description="Seconds between two checks a channel makes of whether each connection it serves still stands.",
     )
 
 

@@ -1,7 +1,7 @@
-"""The marketplace's provider door as MCP tools: which of its operations the projection serves, and the
-administrator fence in the request caller's tool decision over the marketplace router.
+"""The vendor app of a connector as MCP tools: which of its operations the projection serves, and the
+administrator fence in the request caller's tool decision over the connectors' router.
 
-The look-up and the vendor app's reads are projected like the catalog reads, removing a vendor app like the
+The vendor app's reads are projected like every read, removing a vendor app like the
 destructive operations (withheld when ``expose_destructive`` is off), and setting a vendor app's credentials is
 authority-changing (off the default surface, projected only when included). Each projected door operation is
 refused to a non-administrator before its body runs, as its route is.
@@ -20,15 +20,15 @@ from tai42_skeleton.operations.errors import PermissionDeniedError
 
 from ._caller_decision import decide_as, denied_as
 
-_DOOR = ("marketplace_discover", "get_vendor_app", "discover_vendor_app", "delete_vendor_app", "put_vendor_app")
-_VENDOR_APP = {"item": "acme", "connector": "acme"}
+_DOOR = ("get_vendor_app", "discover_vendor_app", "delete_vendor_app", "put_vendor_app")
+_VENDOR_APP = {"connector_id": "acme"}
 
 
 def _manifest(**api_tools: Any) -> Manifest:
     return Manifest.model_validate(
         {
             "api_tools": {"enabled": True, **api_tools},
-            "routers_modules": ["tai42_skeleton.routers.marketplace"],
+            "routers_modules": ["tai42_skeleton.routers.connectors"],
             "default_routers": "none",
         }
     )
@@ -42,9 +42,8 @@ def _projected(manifest: Manifest) -> set[str]:
     return asyncio.run(run()) & set(_DOOR)
 
 
-def test_by_default_setting_a_vendor_app_stays_off_while_the_other_four_are_projected(config_route_policies) -> None:
+def test_by_default_setting_a_vendor_app_stays_off_while_the_other_three_are_projected(config_route_policies) -> None:
     assert _projected(_manifest()) == {
-        "marketplace_discover",
         "get_vendor_app",
         "discover_vendor_app",
         "delete_vendor_app",
@@ -53,7 +52,6 @@ def test_by_default_setting_a_vendor_app_stays_off_while_the_other_four_are_proj
 
 def test_with_destructive_tools_withheld_removing_a_vendor_app_is_not_projected(config_route_policies) -> None:
     assert _projected(_manifest(expose_destructive=False)) == {
-        "marketplace_discover",
         "get_vendor_app",
         "discover_vendor_app",
     }
@@ -66,7 +64,6 @@ def test_setting_a_vendor_app_is_projected_only_when_included(config_route_polic
 @pytest.mark.parametrize(
     ("tool", "arguments"),
     [
-        ("marketplace_discover", {"address": "https://mcp.example.com/mcp"}),
         ("get_vendor_app", _VENDOR_APP),
         ("discover_vendor_app", _VENDOR_APP),
         ("delete_vendor_app", _VENDOR_APP),

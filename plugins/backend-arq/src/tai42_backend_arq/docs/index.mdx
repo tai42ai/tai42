@@ -187,9 +187,9 @@ rather than only logged: its `backend_list_schedules` row carries `error`
 (`message`, the failure detail, and `at_iso`, an ISO-8601 timestamp), and so does
 `backend_get_schedule`. It is cleared as soon as a next run is queued again, by a
 restart, a resume, an update or an import, and by a later check that finds the
-schedule healthy. A fire refused because the
-schedule's identity cannot be bound is recorded the same way, until a later fire
-binds; the row carries the later of the two failures.
+schedule healthy. A fire that fails is recorded the same way, whether its identity
+cannot be bound, its tool fails or the job's time runs out, until a later fire
+works; the row carries the later of the two failures.
 
 ## Quirks
 
@@ -199,7 +199,8 @@ binds; the row carries the later of the two failures.
   `async_task` branch.
 - A job does not wait for another job: it chains the next one with
   `callback_kwargs`, which runs only when the job succeeds (a callback job that
-  finds its predecessor failed or unfinished raises). `sync_task` and
+  finds its predecessor failed or unfinished raises). For a job that pauses to ask it
+  runs once the paused run ends well, over that end. `sync_task` and
   `backend_task_result` (given a `timeout`)
   are for callers outside a job and raise `RuntimeError` inside one.
 - `ARQ_MANIFEST_KEY` is the one value the host holds too, as its own
@@ -218,8 +219,12 @@ binds; the row carries the later of the two failures.
   and refuses a running job with `UnsupportedBackendTool`, because arq cannot cancel a
   running job without stopping it.
 - The schedule store holds the typed cadence; a hash in an earlier format raises
-  `ScheduleStoreFormatError` on list, export, get and update until the keys matching
+  `ScheduleStoreFormatError` on list, export, get and update, and its next run fails
+  before its tool starts, with none queued after it, until the keys matching
   `ArqSettings.arq_schedule_pattern` are deleted and the schedules re-created.
+- The worker's log names each job by its id. The line of a tool job's start reads
+  `→ <job id>:tool_execution([secret])`: the job's arguments, the tool's name among them, are
+  hidden whole. No task listing shows a job's arguments.
 - A dispatched tool runs once. A job cut by a worker death or a cold stop is
   never run again: arq's next pickup ends it failed, and its result reads back
   as `TaskFailedError` with the type `JobRunCutError` and the detail

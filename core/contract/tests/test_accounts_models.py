@@ -421,6 +421,7 @@ def test_member_action_carries_class_refs_and_is_frozen():
     assert action.input_model is _ActionInput
     assert action.result_model is _ActionResult
     assert action.destructive is False
+    assert action.ends_account is None
     with pytest.raises(ValidationError):
         action.id = "other"  # pyright: ignore[reportAttributeAccessIssue]  frozen
 
@@ -436,6 +437,58 @@ def test_member_action_rejects_an_unknown_scope():
         )
 
 
+def _ending_action(ends_account: str | None) -> MemberAction:
+    return MemberAction(
+        id="remove",
+        label=TemplatedText(content="Remove"),
+        scope="member_row",
+        destructive=True,
+        ends_account=ends_account,
+        input_model=_ActionInput,
+        result_model=_ActionResult,
+    )
+
+
+@pytest.mark.parametrize("ends_account", ["member", "login"])
+def test_member_action_names_whose_account_it_ends(ends_account: str):
+    assert _ending_action(ends_account).ends_account == ends_account
+
+
+def test_member_action_refuses_an_empty_ends_account():
+    with pytest.raises(ValidationError):
+        _ending_action("")
+
+
+@pytest.mark.parametrize("ends_account", ["member", "login", None])
+def test_member_action_descriptor_says_whose_account_the_action_ends(ends_account: str | None):
+    descriptor = MemberActionDescriptor(
+        key="opaque-key",
+        label="Remove",
+        provider_name="Alpha",
+        scope="member_row",
+        destructive=True,
+        ends_account=ends_account,
+        input_schema={},
+        result_schema={},
+    )
+    assert descriptor.model_dump(mode="json")["ends_account"] == ends_account
+
+
+@pytest.mark.parametrize("missing_or_empty", [{}, {"ends_account": ""}])
+def test_member_action_descriptor_requires_its_ends_account(missing_or_empty: dict[str, str]):
+    with pytest.raises(ValidationError, match="ends_account"):
+        MemberActionDescriptor(
+            key="opaque-key",
+            label="Remove",
+            provider_name="Alpha",
+            scope="member_row",
+            destructive=True,
+            input_schema={},
+            result_schema={},
+            **missing_or_empty,  # pyright: ignore[reportArgumentType]
+        )
+
+
 def test_member_action_descriptor_carries_opaque_key_and_rendered_schemas():
     descriptor = MemberActionDescriptor(
         key="opaque-key",
@@ -443,6 +496,7 @@ def test_member_action_descriptor_carries_opaque_key_and_rendered_schemas():
         provider_name="Alpha",
         scope="invite_row",
         destructive=False,
+        ends_account=None,
         input_schema=_ActionInput.model_json_schema(),
         result_schema=_ActionResult.model_json_schema(),
     )
@@ -454,12 +508,13 @@ def test_member_action_descriptor_carries_opaque_key_and_rendered_schemas():
 
 @pytest.mark.parametrize("missing_or_empty", [{}, {"provider_name": ""}])
 def test_member_action_descriptor_requires_a_provider_name(missing_or_empty: dict[str, str]):
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match="provider_name"):
         MemberActionDescriptor(
             key="opaque-key",
             label="Resend invite",
             scope="invite_row",
             destructive=False,
+            ends_account=None,
             input_schema={},
             result_schema={},
             **missing_or_empty,  # pyright: ignore[reportArgumentType]

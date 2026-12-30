@@ -89,6 +89,7 @@ async def react_as_a_parked_run() -> dict:
         fingerprint=None,
         state_ctx=StateContext(door="api:tools", candidates=None, thread=None, run="parked-run"),
         asked_by=[],
+        record_frames=(),
         interaction_id="i-1",
         event={},
         values={},

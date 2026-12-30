@@ -7,5 +7,5 @@ Replace the placeholder identifiers (`acme`, `acme-tools`, `acme_tools`), the en
 (`example.invalid`), and the icon in `tai-plugin.yml` and the package with your own, then edit
 `docs/index.mdx` before publishing.
 
-Validate the descriptor and its docs with the marketplace tooling, and inspect the schema with
-`tai marketplace schema`.
+Check `tai-plugin.yml` against the JSON Schema that `tai marketplace schema` prints. The marketplace
+checks the docs when you publish a version.

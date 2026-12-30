@@ -17,6 +17,7 @@ from tai42_channel_whatsapp.endpoint_form_sidecar import EndpointForm, cache_end
 from .conftest import (
     _FORM_SCHEMA,
     ALLOWED_A,
+    CONNECTION_ID,
     PHONE_NUMBER_ID,
     FakeHttpx,
     FakeRedis,
@@ -47,7 +48,7 @@ async def _reserve(interaction_id: str) -> None:
 
 @pytest.mark.parametrize("end", ["answered", "withdrawn"])
 async def test_settle_frees_the_pair_so_a_second_form_is_accepted(
-    waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx, end: str
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx, end: str
 ):
     # The form's Flow is already published, so each delivery is the send alone.
     _seed_flow_cache(fake_redis)
@@ -95,6 +96,41 @@ async def test_settle_releases_the_hold_of_the_identity_the_ask_went_from(fake_r
     )
 
     assert other_pair not in fake_redis.store
+
+
+async def test_settle_finds_the_hold_of_a_typed_number(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+    fake_httpx.responses.append(_accepted())
+    channel = WhatsAppChannel()
+    await channel.deliver(make_delivery(interaction_id="int-A", recipient=f"+{ALLOWED_A}"))
+    assert _held_by(fake_redis) == "int-A"
+
+    await channel.settle(
+        ChannelSettlement(interaction_id="int-A", recipient=f"+{ALLOWED_A}", timeout_at=_DEADLINE, end="answered")
+    )
+
+    assert _held_by(fake_redis) is None
+
+
+@pytest.mark.parametrize("sender_identity", [None, PHONE_NUMBER_ID])
+async def test_settle_on_a_refused_connection_releases_the_pair(
+    stub_app, fake_redis: FakeRedis, sender_identity: str | None
+):
+    await _reserve("int-A")
+    stub_app.connectors.refuse(CONNECTION_ID, "The connection was refused by the service.")
+
+    await WhatsAppChannel().settle(
+        ChannelSettlement(
+            interaction_id="int-A",
+            recipient=ALLOWED_A,
+            sender_identity=sender_identity,
+            timeout_at=_DEADLINE,
+            end="withdrawn",
+        )
+    )
+
+    assert _held_by(fake_redis) is None
+    # No served connection is resolved, so no credential is read.
+    assert stub_app.connectors.reads == ([("list", "whatsapp")] if sender_identity is None else [])
 
 
 async def test_settle_never_drops_another_asks_reservation(fake_redis: FakeRedis):

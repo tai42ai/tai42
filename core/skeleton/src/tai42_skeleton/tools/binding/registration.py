@@ -3,18 +3,21 @@
 import logging
 import sys
 import types
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from inspect import Parameter
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, Final
 
 from fastmcp.tools.base import Tool
 from pydantic import Field
 from tai42_contract.manifest import ExtensionElement, TaiMCPConfig
 from tai42_contract.tools import ToolRetryPolicy
 
+from tai42_skeleton.connectors.entry_settings import entry_settings
+from tai42_skeleton.connectors.managed_listing import served_prefix
+from tai42_skeleton.manifest import selection_admits
 from tai42_skeleton.tools.adapters.lc_tool_to_func import lc_tool_to_func
 from tai42_skeleton.tools.adapters.mcp_tool_to_func import mcp_tool_to_func
-from tai42_skeleton.tools.binding.branch import _BranchBindingMixin
+from tai42_skeleton.tools.binding.branch import _BranchBindingMixin, branch_names, layers_beneath
 from tai42_skeleton.tools.binding.call_connection import (
     CONNECTION_ARGUMENT,
     connection_argument_description,
@@ -22,7 +25,13 @@ from tai42_skeleton.tools.binding.call_connection import (
     takes_connection_argument,
 )
 from tai42_skeleton.tools.binding.resolution import MCP_VIRTUAL_MODULE_PREFIX
-from tai42_skeleton.tools.naming import normalized_name
+from tai42_skeleton.tools.binding.surface import surface_name_holder
+from tai42_skeleton.tools.naming import (
+    name_length_refusal,
+    name_taken_refusal,
+    normalized_name,
+    toolkit_tool_name,
+)
 
 if TYPE_CHECKING:
     import mcp
@@ -32,6 +41,9 @@ if TYPE_CHECKING:
     from tai42_skeleton.manifest import Manifest
 
 logger = logging.getLogger(__name__)
+
+#: Why a listed tool is skipped whose input schema cannot be adapted.
+UNUSABLE_SCHEMA: Final = "unusable_schema"
 
 
 def adapt_mcp_tool(config: TaiMCPConfig, tool: "mcp.types.Tool", name: str, schema_max_depth: int) -> Any:
@@ -58,7 +70,7 @@ def _connection_parameter(config: TaiMCPConfig, tool: "mcp.types.Tool") -> Param
         CONNECTION_ARGUMENT,
         kind=Parameter.KEYWORD_ONLY,
         default=None,
-        annotation=Annotated[str, Field(description=connection_argument_description(connector_id))],
+        annotation=Annotated[str | None, Field(description=connection_argument_description(connector_id))],
     )
 
 
@@ -102,16 +114,18 @@ class _RegistrationMixin(_BranchBindingMixin):
             module = "" if isinstance(func, Tool) else func.__module__
             if not (force or self._manifest.should_include_tool(name, module)):
                 return func
-            # A manifest-excluded tool registers nothing (returned above).
+            # A malformed policy (a dict is accepted and coerced) is refused before anything binds.
+            policy = None if retry is None else ToolRetryPolicy.model_validate(retry)
+            bound = self.bind_tool_func(*decorator_args, tool_refs=tool_refs, **kwargs)(func)
             self._register_declarations(
                 name,
                 tool_refs=tool_refs,
                 template_refs=template_refs,
-                retry=retry,
+                retry=policy,
                 tier=tier,
                 extras_keys=extras_keys,
             )
-            return self.bind_tool_func(*decorator_args, **kwargs)(func)
+            return bound
 
         if func_to_register is not None:
             return decorator(func_to_register)
@@ -128,17 +142,17 @@ class _RegistrationMixin(_BranchBindingMixin):
         tier: "RouteAction | None",
         extras_keys: frozenset[str] | None,
     ) -> None:
-        """Register an included tool's declarations under its bound ``name``."""
+        """Register a tool's declarations under ``name``, once it is bound there.
+
+        A refused bind so leaves what the holder of the name declared.
+        """
         # Each declared refs extractor lands keyed by the bound name.
         if tool_refs is not None:
             self._tool_refs_registry.register(name, tool_refs)
         if template_refs is not None:
             self._template_refs_registry.register(name, template_refs)
-        # Likewise for the declared retry policy — validated here so a malformed
-        # declaration (a dict is accepted and coerced) fails loudly at bind time,
-        # never silently at dispatch.
         if retry is not None:
-            self._tool_retry_registry.register(name, ToolRetryPolicy.model_validate(retry))
+            self._tool_retry_registry.register(name, retry)
         # Likewise for the declared registration tier — the declarative form of
         # ``app.tools.register_tier``, keyed by the bound name so both the authoring
         # gate and the run-time fence read it.
@@ -151,9 +165,9 @@ class _RegistrationMixin(_BranchBindingMixin):
             self._tool_extras_registry.register(name, frozenset(extras_keys))
 
     def tool_refs_extractor(self, name: str) -> "ToolRefsExtractor | None":
-        """The declared tool-references extractor a base tool registered under ``name``.
+        """The tool-references extractor of the tool ``name``: a base tool's declared one, a branch's composed one.
 
-        ``None`` when it declared none.
+        ``None`` when there is none.
         """
         return self._tool_refs_registry.get(name)
 
@@ -179,7 +193,7 @@ class _RegistrationMixin(_BranchBindingMixin):
 
             for t in func().get_tools():
                 toolkit_name = kwargs.get("name", func.__name__)
-                name = self.normalized_name(toolkit_name, t.name)
+                name = toolkit_tool_name(toolkit_name, t.name)
 
                 if not self._manifest.should_include_tool(name=name, module=func.__module__):
                     continue
@@ -197,7 +211,7 @@ class _RegistrationMixin(_BranchBindingMixin):
 
         return decorator
 
-    def mcp_tools(self, config: TaiMCPConfig, tools, preset_names: frozenset[str]) -> None:
+    def mcp_tools(self, config: TaiMCPConfig, tools) -> None:
         manifest = self._require_manifest()
         virtual_module = MCP_VIRTUAL_MODULE_PREFIX + config.title
         if virtual_module not in sys.modules:
@@ -208,39 +222,48 @@ class _RegistrationMixin(_BranchBindingMixin):
         # answer from it, a read during the bind included. A bind that raises drops the
         # listing again, so a server whose bind failed holds none and its failed record answers.
         self._mcp_bound_tools[config.title] = set()
-        self._app._mcp_preset_conflicts[config.title] = set()
-        self._app._mcp_unusable_tools[config.title] = set()
+        self._app._mcp_skipped_tools[config.title] = {}
         tools = list(tools)
         self._app._mcp_listed_tools[config.title] = tools
         try:
-            self._bind_listed_mcp_tools(manifest, config, tools, preset_names)
+            self._bind_listed_mcp_tools(manifest, config, tools)
         except BaseException:
             self._app._mcp_listed_tools.pop(config.title, None)
             raise
 
-    def _bind_listed_mcp_tools(
-        self, manifest: "Manifest", config: TaiMCPConfig, tools: list["mcp.types.Tool"], preset_names: frozenset[str]
-    ) -> None:
-        """Bind the selected tools of ``config``'s listing ``tools``, recording each one it skips and why."""
+    def _bind_listed_mcp_tools(self, manifest: "Manifest", config: TaiMCPConfig, tools: list["mcp.types.Tool"]) -> None:
+        """Bind the selected tools of ``config``'s listing ``tools``, recording each one it skips and why.
+
+        A connector's mounted server carries its selection and its tools' extensions on ``config``; a
+        manifest entry's are the manifest's.
+
+        A tool is skipped whose served name is too long, whose served name or a branch's of it is
+        taken, or whose input schema cannot be adapted; every other tool of the server still binds.
+        """
         # Resolve the schema-depth bound ONCE, up front and outside the per-tool skip
         # guard below, so a malformed TAI_MCP_SCHEMA_MAX_DEPTH surfaces loudly as a
         # config error instead of being caught per tool and mis-logged as every tool
         # advertising an unusable schema.
-        from tai42_skeleton.settings.mcp_settings import mcp_dispatch_settings
-
-        schema_max_depth = mcp_dispatch_settings().schema_max_depth
+        schema_max_depth = entry_settings(config).schema_max_depth
+        skipped = self._app._mcp_skipped_tools[config.title]
+        servers = self._app._mounted_servers
+        mounted = config.title in servers
+        prefix = served_prefix(servers, config.title)
 
         for t in tools:
-            name = self.normalized_name(config.title, t.name)
-            if not manifest.should_include_mcp_tool(name=name, title=config.title):
+            name = normalized_name(prefix, t.name)
+            if mounted:
+                self._tool_registry.attach(name, config.extensions.get(name, []))
+                selected = selection_admits(name, config.include, config.exclude)
+            else:
+                selected = manifest.should_include_mcp_tool(name=name, title=config.title)
+            if not selected:
                 continue
 
-            if name in preset_names:
-                # A stored preset owns this name, and the binder never binds an MCP tool
-                # under it, so the preset keeps the name on every worker whatever the order
-                # of boots and binds. The conflict is recorded for the reload result.
-                self._app._mcp_preset_conflicts[config.title].add(name)
-                logger.warning("mcp %r tool %r skipped: a stored preset owns the name", config.title, name)
+            refusal = name_length_refusal(name) or self._taken_refusal(name)
+            if refusal is not None:
+                logger.warning("MCP server %r: its tool %r is skipped: %s", config.title, t.name, refusal)
+                skipped[name] = refusal
                 continue
 
             try:
@@ -258,9 +281,7 @@ class _RegistrationMixin(_BranchBindingMixin):
                     t.name,
                     exc_info=True,
                 )
-                # Record the skip alongside the loud log so a subsequent reload result
-                # names it (``skipped_tools``); additive to the log, not a replacement.
-                self._app._mcp_unusable_tools[config.title].add(name)
+                skipped[name] = UNUSABLE_SCHEMA
                 continue
             # The server's display and behaviour-hint fields ride onto the bound tool (and
             # every branch of it) verbatim; its ``_meta`` and ``execution`` do not (see
@@ -268,6 +289,15 @@ class _RegistrationMixin(_BranchBindingMixin):
             self.bind_tool_func(owner=config.title, title=t.title, annotations=t.annotations, icons=t.icons)(
                 adapted_tool
             )
+
+    def _taken_refusal(self, name: str) -> str | None:
+        """Why a tool cannot bind as ``name``: that name or a branch's its extensions give it is held."""
+        branches = branch_names(name, self._tool_registry.tool_extensions_iterator(name))
+        for wanted in (name, *sorted(branches)):
+            holder = surface_name_holder(self._fast_mcp, wanted)
+            if holder is not None:
+                return name_taken_refusal(wanted, holder)
+        return None
 
     def register_tool_info(self, name: str, combos: Sequence[Sequence[ExtensionElement]] | None = None) -> None:
         self._tool_registry.register_tool(name, combos)
@@ -280,6 +310,13 @@ class _RegistrationMixin(_BranchBindingMixin):
 
     def base_of(self, name: str) -> str:
         return self._tool_registry.base_of(name)
+
+    def tools_beneath(self, name: str) -> list[str]:
+        """The tools the branch ``name`` stands on: its base, then each layer beneath it; none for any other name."""
+        base = self.base_of(name)
+        if base == name:
+            return []
+        return [base, *layers_beneath(base, self._tool_registry.tool_extensions_iterator(base), name)]
 
     def branches_of(self, base: str) -> list[str]:
         return self._tool_registry.branches_of(base)
@@ -294,9 +331,17 @@ class _RegistrationMixin(_BranchBindingMixin):
         """
         return frozenset(self._mcp_bound_tools.get(title, set()))
 
+    def serving_connectors(self, names: Iterable[str]) -> dict[str, str]:
+        """The id of the connector whose mounted server's tool each of ``names`` is, or is a branch of, by name.
+
+        A name no mounted server bound is left out.
+        """
+        asked = frozenset(names)
+        return {
+            name: server.ref.connector_id
+            for title, server in dict(self._app._mounted_servers).items()
+            for name in asked & self.mcp_bound_names(title)
+        }
+
     def available_extensions(self) -> list[dict[str, Any]]:
         return self._extension_registry.available_extensions()
-
-    @staticmethod
-    def normalized_name(prefix: str, name: str) -> str:
-        return normalized_name(prefix, name)

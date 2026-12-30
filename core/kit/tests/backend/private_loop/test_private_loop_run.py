@@ -18,7 +18,9 @@ import pytest
 from tai42_kit.backend import PrivateLoop
 from tai42_kit.backend.private_loop import Task, _LoopRecord
 from tai42_kit.backend.testing import sleep_then
-from tai42_kit.time_testing import poll_until_blocking
+from tai42_kit.clients import PooledClient, advance_client_epoch
+from tai42_kit.loop_bound import LoopRegistryMap, ResourceRegistry
+from tai42_kit.time_testing import park_until, poll_until_blocking, wait_reached
 
 from .conftest import _LOGGER
 
@@ -574,3 +576,102 @@ def test_a_private_job_run_inside_another_loop_leaves_the_outer_loop_the_thread_
 
     assert inner_loop.closed
     assert current is outer_loop.loop
+
+
+class _KeptResources:
+    """A pooled client and a registry's resource that jobs open, and what of them closed, in order."""
+
+    def __init__(self, *, close_fails: bool = False) -> None:
+        self.closed: list[str] = []
+        self._registries: LoopRegistryMap[ResourceRegistry] = LoopRegistryMap(ResourceRegistry)
+        closed = self.closed
+
+        class _Client(PooledClient[str]):
+            async def _create(self, **kwargs: Any) -> str:
+                return kwargs["url"]
+
+            async def _close(self, client: str) -> None:
+                closed.append(client)
+                if close_fails:
+                    raise RuntimeError(f"{client} close failed")
+
+        self.client = _Client()
+
+    async def use(self, name: str) -> None:
+        """Lease the client ``name`` and open the registry's resource ``name``, as one job."""
+
+        async def _open() -> tuple[str, Callable[[], Any]]:
+            return name, _close
+
+        async def _close() -> None:
+            self.closed.append(f"{name} resource")
+
+        await self._registries.current()._get_or_init_resource(name, _open)
+        async with self.client.current(url=name):
+            pass
+
+
+def test_a_private_loop_closes_what_every_retired_epoch_left_on_it_and_keeps_the_current_one_s() -> None:
+    kept = _KeptResources()
+    with closing(PrivateLoop()) as private:
+        private.run(kept.use("first"))
+        assert not private.holds_retired_epochs
+        advance_client_epoch()
+        private.run(kept.use("second"))
+        advance_client_epoch()
+        private.run(kept.use("current"))
+        assert private.holds_retired_epochs
+        assert kept.closed == []
+
+        private.close_retired_epochs()
+
+        assert kept.closed == ["first resource", "first", "second resource", "second"]
+        assert not private.holds_retired_epochs
+        assert private.run(sleep_then(0, "next")) == "next"
+    assert kept.closed[4:] == ["current resource", "current"]
+
+
+def test_a_private_loop_leaves_a_retired_client_a_task_still_leases_to_that_lease_s_end() -> None:
+    kept = _KeptResources()
+    tasks: list[asyncio.Task[None]] = []
+
+    async def _leaves_a_lease(let_go: asyncio.Event) -> None:
+        async def _hold() -> None:
+            async with kept.client.current(url="held"):
+                leased.set()
+                await park_until(let_go)
+
+        leased = asyncio.Event()
+        tasks.append(asyncio.create_task(_hold()))
+        await wait_reached(leased, "the task leases the client")
+
+    async def _ends_the_lease(let_go: asyncio.Event) -> None:
+        let_go.set()
+        await tasks[0]
+
+    with closing(PrivateLoop()) as private:
+        let_go = asyncio.Event()
+        private.run(_leaves_a_lease(let_go))
+        advance_client_epoch()
+        private.close_retired_epochs()
+        assert kept.closed == []
+
+        private.run(_ends_the_lease(let_go))
+
+        assert kept.closed == ["held"]
+
+
+def test_a_failed_close_of_a_retired_epoch_raises_after_every_other_close_and_the_loop_serves_on() -> None:
+    kept = _KeptResources(close_fails=True)
+    with closing(PrivateLoop()) as private:
+        for name in ("first", "second"):
+            private.run(kept.use(name))
+            advance_client_epoch()
+
+        with pytest.raises(ExceptionGroup) as raised:
+            private.close_retired_epochs()
+
+        assert len(raised.value.exceptions) == 2
+        assert kept.closed == ["first resource", "first", "second resource", "second"]
+        assert not private.holds_retired_epochs
+        assert private.run(sleep_then(0, "next")) == "next"

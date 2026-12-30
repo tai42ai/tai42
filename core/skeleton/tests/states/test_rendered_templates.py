@@ -36,6 +36,7 @@ from tai42_kit.compute import compute_pool
 from tai42_kit.states.template_jq import input_order
 
 from tai42_skeleton.app.instance import app
+from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
@@ -43,6 +44,7 @@ from tai42_skeleton.states.service.rendered import rendered_digest
 from tai42_skeleton.states.store import PostgresStatesStore
 from tai42_skeleton.template.resource_manager import ResourceManager
 from tai42_skeleton.template.settings import TemplateCacheSettings
+from tai42_skeleton.template.stored_uses import TextHolder
 
 from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.stored_file_ownership import install_held_stored_files
@@ -367,16 +369,17 @@ async def test_a_real_manager_eviction_seam_each_rerender_once(
         None,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
     renders: list[str] = []
-    real_render = ResourceManager.render_templated_text
+    real_render = ResourceManager.render_held_text
 
-    async def counting(self: ResourceManager, text: TemplatedText, locales: tuple[str, ...] = ()) -> str:
+    async def counting(self: ResourceManager, text: TemplatedText, holder: TextHolder) -> str:
         renders.append(text.content or "")
-        return await real_render(self, text, locales)
+        return await real_render(self, text, holder)
 
-    monkeypatch.setattr(ResourceManager, "render_templated_text", counting)
+    monkeypatch.setattr(ResourceManager, "render_held_text", counting)
     inline_probe = {**_PROBE, "declarations": {"schema": {"type": "object"}, "check": {"content": "true"}}}
     inline_probe["template_jq"] = {**_PROBE["template_jq"], "count": {"purpose": "input", "jq": {"content": "0"}}}
     with tai42_app.bound(_App(manager)):  # type: ignore[arg-type]
@@ -397,13 +400,13 @@ def test_a_reload_rerenders_through_the_rebuilt_manager(
 ) -> None:
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
     renders: list[int] = []
-    real_render = ResourceManager.render_templated_text
+    real_render = ResourceManager.render_held_text
 
-    async def counting(self: ResourceManager, text: TemplatedText, locales: tuple[str, ...] = ()) -> str:
+    async def counting(self: ResourceManager, text: TemplatedText, holder: TextHolder) -> str:
         renders.append(self.epoch)
-        return await real_render(self, text, locales)
+        return await real_render(self, text, holder)
 
-    monkeypatch.setattr(ResourceManager, "render_templated_text", counting)
+    monkeypatch.setattr(ResourceManager, "render_held_text", counting)
     inline_probe = {**_PROBE, "declarations": {"schema": {"type": "object"}, "check": {"content": "true"}}}
     inline_probe["template_jq"] = {**_PROBE["template_jq"], "count": {"purpose": "input", "jq": {"content": "0"}}}
     manifest = Manifest.model_validate({})
@@ -435,12 +438,14 @@ def test_two_managers_built_in_sequence_carry_different_epochs() -> None:
             None,
             on_evicted=lambda _eviction: None,
             held_templates=app_held_templates,
+            held_alone=agent_holders_of,
             stored_uses=EveryStoredIdUsable,
         ),
         ResourceManager(
             None,
             on_evicted=lambda _eviction: None,
             held_templates=app_held_templates,
+            held_alone=agent_holders_of,
             stored_uses=EveryStoredIdUsable,
         ),
     )

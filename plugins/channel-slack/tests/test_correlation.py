@@ -1,9 +1,9 @@
-"""The Slack correlation stores: the thread (corr:<ts>) and form (form:<id>) contract
-ports, plus the deliver-path front doors and the Events delivery guard."""
+"""The Slack stores: the thread and form contract ports, a form question's record, the views open on it,
+the release of all of them, and the Events delivery guard."""
 
 from __future__ import annotations
 
-import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -15,14 +15,23 @@ from tai42_kit.conversations.pending_reply import PendingReplyExistsError
 from tai42_kit.settings import NotConfiguredError
 
 from tai42_channel_slack.correlation import (
+    QuestionRecord,
+    ViewLine,
+    ViewRecord,
     claim_delivery,
-    delete_form_record,
-    get_form_record,
+    complete_question,
+    get_question,
+    get_view,
+    mark_waiting,
+    open_view,
+    release_question,
+    reserve_question,
+    save_view,
     settle_delivery,
     slack_form_correlation_store,
     slack_thread_correlation_store,
     store_correlation,
-    store_form_record,
+    thread_key,
 )
 
 pytestmark = pytest.mark.usefixtures("slack_env")
@@ -39,7 +48,55 @@ def _corr(callback_url: str = _CALLBACK, interaction_id: str = "int-1") -> Corre
     return Correlation(callback_url=callback_url, interaction_id=interaction_id, ttl_deadline=_deadline())
 
 
-# -- the thread store (corr:<ts>) as the contract port ---------------------------
+def _question(interaction_id: str = "int-9", *, timeout_at: datetime | None = None, **changes: Any) -> QuestionRecord:
+    record = QuestionRecord(
+        interaction_id=interaction_id,
+        question="Give details",
+        schema=_SCHEMA,
+        pages=[{"title": "One", "fields": ["full_name"]}],
+        reactions={"tool": "react", "fields": ["full_name"]},
+        wording=None,
+        values={"full_name": "Alice"},
+        options={"color": ["red", "blue"]},
+        display={"full_name": {"label": "Name"}},
+        time_zone="Asia/Tokyo",
+        timeout_at=timeout_at or _deadline(),
+        conversation=None,
+        thread_key=None,
+    )
+    return replace(record, **changes)
+
+
+async def _reserve(record: QuestionRecord, **entry: Any) -> None:
+    await reserve_question(
+        record,
+        Correlation(
+            callback_url=_CALLBACK, interaction_id=record.interaction_id, ttl_deadline=record.timeout_at, **entry
+        ),
+    )
+
+
+def _view(view_id: str = "V1", interaction_id: str = "int-9", **changes: Any) -> ViewRecord:
+    record = ViewRecord(
+        view_id=view_id,
+        workspace_id="T0WORKSPACE",
+        interaction_id=interaction_id,
+        stage="fields",
+        values={"full_name": "Alice"},
+        options={"color": ["red"]},
+        display={},
+        lines=(
+            ViewLine(field="full_name", text="Too short", about="full_name", painted=2),
+            ViewLine(field=None, text="Saved", about=None, painted=None),
+        ),
+        counts={"full_name": 1},
+        time_zone="Asia/Tokyo",
+        paints=0,
+    )
+    return replace(record, **changes)
+
+
+# -- the thread store as the contract port ---------------------------
 
 
 async def test_thread_set_get_round_trip(fake_redis):
@@ -166,138 +223,192 @@ async def test_store_correlation_refuses_a_ts_already_held(fake_redis):
     assert held.interaction_id == "int-9"
 
 
-# -- the form store (form:<interaction_id>) as the contract port -----------------
+async def test_a_thread_is_held_apart_in_two_workspaces_and_two_conversations(fake_redis):
+    keys = [thread_key("T1", "C1", "11.22"), thread_key("T1", "C2", "11.22"), thread_key("T2", "C1", "11.22")]
+    assert keys[0] == "T1:C1:11.22"
+
+    for index, key in enumerate(keys):
+        await store_correlation(key, _CALLBACK, f"int-{index}", _deadline())
+
+    for index, key in enumerate(keys):
+        held = await slack_thread_correlation_store.get_correlation(key)
+        assert held is not None
+        assert held.interaction_id == f"int-{index}"
 
 
-async def test_form_port_get_projects_the_rich_record(fake_redis):
-    # The port get projects the SAME record store_form_record wrote down to the three
-    # port fields (the interaction id IS the key), so the ladder can forward it.
-    await store_form_record("int-9", _CALLBACK, _SCHEMA, "Give details", _deadline())
+# -- a form question's record, and the contract port over it -----------------
+
+
+async def test_a_question_reads_back_as_it_was_reserved_until_its_deadline(fake_redis):
+    record = _question(timeout_at=_deadline(120))
+
+    await _reserve(record)
+
+    assert await get_question("int-9") == record
+    assert 0 < fake_redis.ttls["channel:slack:form:int-9"] <= 120
+    assert await get_question("nope") is None
+
+
+async def test_a_questions_wording_is_its_entrys(fake_redis):
+    wording = Wording.model_validate({"form": {"title": "Tell us about you"}})
+
+    await _reserve(_question(), wording=wording)
+
+    held = await get_question("int-9")
+    assert held is not None
+    assert held.wording is not None
+    assert Wording.model_validate(held.wording) == wording
+
+
+async def test_the_form_port_reads_the_correlation_beside_the_question(fake_redis):
+    wording = Wording.model_validate({"answer": {"rejected": "No: {reason}"}})
+    await _reserve(_question(), wording=wording, on_mismatch=AnswerMismatchPolicy.BRIDGE)
+
     got = await slack_form_correlation_store.get_correlation("int-9")
+
     assert got is not None
-    assert got.callback_url == _CALLBACK
-    assert got.interaction_id == "int-9"
-
-
-async def test_form_port_get_unknown_returns_none(fake_redis):
+    assert (got.callback_url, got.interaction_id) == (_CALLBACK, "int-9")
+    assert got.on_mismatch is AnswerMismatchPolicy.BRIDGE
+    assert got.wording == wording
     assert await slack_form_correlation_store.get_correlation("nope") is None
 
 
-async def test_form_port_release_deletes_the_record(fake_redis):
-    await store_form_record("int-9", _CALLBACK, _SCHEMA, "q", _deadline())
-    await slack_form_correlation_store.release_correlation("int-9")
-    assert await get_form_record("int-9") is None
-
-
-async def test_store_form_record_writes_rich_json_and_positive_ttl(fake_redis):
-    timeout_at = datetime.now(UTC) + timedelta(seconds=120)
-
-    await store_form_record("int-9", _CALLBACK, _SCHEMA, "Give details", timeout_at)
-
-    key = "channel:slack:form:int-9"
-    record = json.loads(fake_redis.store[key])
-    assert record == {
-        "callback_url": _CALLBACK,
-        "interaction_id": "int-9",
-        "ttl_deadline": timeout_at.isoformat().replace("+00:00", "Z"),
-        "on_mismatch": "retry",
-        "schema": _SCHEMA,
-        "question": "Give details",
-    }
-    ttl = fake_redis.ttls[key]
-    assert ttl is not None
-    assert 0 < ttl <= 120
-
-
-async def test_store_form_record_carries_wording_and_on_mismatch(fake_redis):
-    # The per-send ``wording`` and the digression policy ride the record so the modal built AT
-    # CLICK TIME and every re-render read the caller's words, and the ladder reads the policy.
-    timeout_at = datetime.now(UTC) + timedelta(seconds=120)
-    wording = Wording.model_validate(
-        {"form": {"title": "Tell us about you", "cancel": "Not now"}, "answer": {"rejected": "Try again: {reason}"}}
-    )
-
-    await store_form_record(
-        "int-9",
-        _CALLBACK,
-        _SCHEMA,
-        "Give details",
-        timeout_at,
-        wording=wording,
-        on_mismatch=AnswerMismatchPolicy.BRIDGE,
-    )
-
-    record = json.loads(fake_redis.store["channel:slack:form:int-9"])
-    assert record["wording"]["form"]["title"] == "Tell us about you"
-    assert record["wording"]["form"]["cancel"] == "Not now"
-    assert record["wording"]["answer"]["rejected"] == "Try again: {reason}"
-    assert record["on_mismatch"] == "bridge"
-
-
-async def test_store_form_record_omits_absent_wording(fake_redis):
-    await store_form_record("int-9", _CALLBACK, _SCHEMA, "q", datetime.now(UTC) + timedelta(seconds=60))
-
-    record = await get_form_record("int-9")
-    assert record is not None
-    assert "wording" not in record
-    # The policy always rides the record (the default when unset).
-    assert record["on_mismatch"] == "retry"
-
-
-async def test_form_port_get_copies_on_mismatch_and_wording_into_the_correlation(fake_redis):
-    # The ladder reads the ask's policy and refusal sentence off the projected Correlation.
-    wording = Wording.model_validate({"answer": {"rejected": "No: {reason}"}})
-    await store_form_record(
-        "int-9",
-        _CALLBACK,
-        _SCHEMA,
-        "q",
-        _deadline(),
-        wording=wording,
-        on_mismatch=AnswerMismatchPolicy.BRIDGE,
-    )
-
-    got = await slack_form_correlation_store.get_correlation("int-9")
-    assert got is not None
-    assert got.on_mismatch is AnswerMismatchPolicy.BRIDGE
-    assert got.wording is not None
-    assert got.wording.answer is not None
-    assert got.wording.answer.rejected == "No: {reason}"
-
-
-async def test_store_form_record_expired_budget_raises_and_writes_nothing(fake_redis):
+async def test_a_question_past_its_deadline_is_refused_and_writes_nothing(fake_redis):
     with pytest.raises(ChannelDeliveryError, match="has already passed"):
-        await store_form_record("int-9", _CALLBACK, _SCHEMA, "q", datetime.now(UTC) - timedelta(seconds=1))
+        await _reserve(_question(timeout_at=_deadline(-1)))
 
     assert fake_redis.store == {}
 
 
-async def test_store_form_record_refuses_an_interaction_already_held(fake_redis):
-    await store_form_record("int-9", _CALLBACK, _SCHEMA, "first", _deadline())
+async def test_a_question_already_held_is_refused_and_kept(fake_redis):
+    await _reserve(_question(question="first"))
 
     with pytest.raises(PendingReplyExistsError):
-        await store_form_record("int-9", _CALLBACK, _SCHEMA, "second", _deadline())
+        await _reserve(_question(question="second"))
 
-    record = await get_form_record("int-9")
-    assert record is not None
-    assert record["question"] == "first"
-
-
-async def test_get_form_record_round_trips_and_misses(fake_redis):
-    await store_form_record("int-9", _CALLBACK, _SCHEMA, "q", datetime.now(UTC) + timedelta(seconds=60))
-
-    record = await get_form_record("int-9")
-    assert record is not None
-    assert record["schema"] == _SCHEMA
-    assert await get_form_record("nope") is None
+    held = await get_question("int-9")
+    assert held is not None
+    assert held.question == "first"
 
 
-async def test_delete_form_record_removes_it(fake_redis):
-    await store_form_record("int-9", _CALLBACK, _SCHEMA, "q", datetime.now(UTC) + timedelta(seconds=60))
+async def test_a_posted_question_names_where_it_stands_and_keeps_its_deadline(fake_redis):
+    record = _question(timeout_at=_deadline(120))
+    await _reserve(record)
 
-    await delete_form_record("int-9")
+    await complete_question("int-9", conversation="C1", thread_key="T1:C1:11.22")
 
-    assert await get_form_record("int-9") is None
+    assert await get_question("int-9") == replace(record, conversation="C1", thread_key="T1:C1:11.22")
+    assert 0 < fake_redis.ttls["channel:slack:form:int-9"] <= 120
+
+
+async def test_a_question_that_ended_before_its_post_answered_is_not_written_back(fake_redis):
+    await complete_question("int-9", conversation="C1", thread_key="T1:C1:11.22")
+
+    assert fake_redis.store == {}
+
+
+# -- the views open on a question --------------------------------------------
+
+
+async def test_an_open_view_reads_back_and_lapses_with_its_question(fake_redis):
+    await _reserve(_question(timeout_at=_deadline(120)))
+
+    await open_view(_view())
+
+    assert await get_view("V1") == _view()
+    assert 0 < fake_redis.ttls["channel:slack:view:V1"] <= 120
+    assert 0 < fake_redis.ttls["channel:slack:form-views:int-9"] <= 120
+    assert await get_view("nope") is None
+
+
+async def test_a_view_opened_after_its_question_ended_is_not_held(fake_redis):
+    await open_view(_view())
+
+    assert fake_redis.store == {}
+
+
+async def test_two_peoples_views_of_one_question_are_kept_apart(fake_redis):
+    question = _question()
+    await _reserve(question)
+    await open_view(_view("V1"))
+    await open_view(_view("V2"))
+
+    assert await save_view(_view("V1", values={"full_name": "Bob"}, paints=1))
+
+    assert await get_view("V1") == _view("V1", values={"full_name": "Bob"}, paints=1)
+    assert await get_view("V2") == _view("V2")
+    assert await get_question("int-9") == question
+
+
+async def test_a_saved_view_writes_its_stage_only_when_told(fake_redis):
+    await _reserve(_question())
+    await open_view(_view())
+    await mark_waiting("V1")
+
+    # The act read the record before the stage was written.
+    assert await save_view(_view(paints=1))
+    assert await get_view("V1") == _view(stage="waiting", paints=1)
+
+    assert await save_view(_view(paints=2), stage="review")
+    assert await get_view("V1") == _view(stage="review", paints=2)
+    assert fake_redis.ttls["channel:slack:view:V1"] > 0
+
+
+async def test_a_released_view_is_never_written_back(fake_redis):
+    await _reserve(_question())
+    await open_view(_view())
+    await release_question("int-9")
+
+    assert not await save_view(_view(), stage="sent")
+    await mark_waiting("V1")
+
+    assert fake_redis.store == {}
+
+
+# -- the release ---------------------------------------------------------------
+
+
+async def test_a_question_released_by_its_id_takes_every_record_of_it_and_no_other(fake_redis):
+    for interaction_id, view_ids in (("int-9", ("V1", "V2")), ("int-10", ("V3",))):
+        await _reserve(_question(interaction_id))
+        for view_id in view_ids:
+            await open_view(_view(view_id, interaction_id))
+    others = {key for key in fake_redis.store if "int-10" in key or key.endswith("V3")}
+
+    await release_question("int-9")
+    await release_question("int-9")
+
+    assert set(fake_redis.store) == others
+    assert len(others) == 3
+
+
+async def test_a_threads_question_released_by_its_id_frees_the_thread(fake_redis):
+    await store_correlation("T1:C1:11.22", _CALLBACK, "int-9", _deadline())
+
+    await release_question("int-9")
+
+    assert fake_redis.store == {}
+
+
+async def test_a_thread_held_for_a_later_question_stays(fake_redis):
+    await store_correlation("T1:C1:11.22", _CALLBACK, "int-9", _deadline())
+    await slack_thread_correlation_store.release_correlation("T1:C1:11.22")
+    await store_correlation("T1:C1:11.22", _CALLBACK, "int-10", _deadline())
+
+    await release_question("int-9")
+
+    held = await slack_thread_correlation_store.get_correlation("T1:C1:11.22")
+    assert held is not None
+    assert held.interaction_id == "int-10"
+
+
+async def test_the_form_ports_release_takes_the_views_too(fake_redis):
+    await _reserve(_question())
+    await open_view(_view())
+
+    await slack_form_correlation_store.release_correlation("int-9")
+
+    assert fake_redis.store == {}
 
 
 # -- the Events-API delivery guard -----------------------------------------------
@@ -342,9 +453,14 @@ async def test_missing_redis_url_fails_loudly_through_the_kit_client(stub_app, m
         slack_form_correlation_store.get_correlation("int-9"),
         slack_form_correlation_store.release_correlation("int-9"),
         store_correlation("11.22", _CALLBACK, "int-9", _deadline()),
-        store_form_record("int-9", _CALLBACK, _SCHEMA, "q", _deadline()),
-        get_form_record("int-9"),
-        delete_form_record("int-9"),
+        _reserve(_question()),
+        complete_question("int-9", conversation="C1", thread_key="T1:C1:11.22"),
+        get_question("int-9"),
+        open_view(_view()),
+        get_view("V1"),
+        save_view(_view()),
+        mark_waiting("V1"),
+        release_question("int-9"),
         claim_delivery("Ev1"),
     ):
         with pytest.raises(NotConfiguredError, match="CHANNEL_SLACK_REDIS_URL"):

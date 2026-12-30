@@ -79,12 +79,13 @@ PYTHONPATH=examples/hello \
 uv run --no-sync tai serve --manifest-path examples/hello/manifest.yml --port 8765
 ```
 
-The MCP endpoint is then `http://127.0.0.1:8765/mcp`, and it lists more than one
-tool: alongside `greet` the server projects **operation tools** from its own
-management operations, because the manifest's `api_tools` block is on by
-default. Set `api_tools: {enabled: false}` to switch that projection off and
-leave `greet` on its own. The server also polls the marketplace for security
-advisories on a timer — that is its one outbound call, and
+The MCP endpoint is then `http://127.0.0.1:8765/mcp`, and it lists more than
+`greet`: the server also projects **operation tools** from its own management
+operations, because the manifest's `api_tools` block is on by default. Set
+`api_tools: {enabled: false}` to switch that projection off. What stays is `greet`
+and the server's own continuation tools, which it runs itself to carry on a
+paused model call, session or conversation turn. The server also polls the
+marketplace for security advisories on a timer — that is its one outbound call, and
 `MARKETPLACE_ADVISORIES_POLL=false` turns it off.
 
 `tai backend` runs the agent/worker backend process and `tai metrics` serves the
@@ -174,9 +175,10 @@ lifespan shutdown, whose steps run one after another within the bounds the app's
 declare — the hook-run attempts twice `HOOKS_RUN_SHUTDOWN_GRACE_SECONDS` (their grace to
 finish, then the cancelled ones' grace to settle their jobs), the credential refreshes'
 close wait (30 s, for a refresh to finish its write-back), the states outbox
-`STATES_OUTBOX_SHUTDOWN_GRACE_SECONDS`, and the tool-run supervisors
-`TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS`: 100 s at the defaults. A `tai serve` worker announces
-its graceful-shutdown cap plus those bounds (110 s at the defaults); a `tai backend` worker
+`STATES_OUTBOX_SHUTDOWN_GRACE_SECONDS`, the session holders `TAI_SESSIONS_STOP_SECONDS`
+(for their current acts to end), and the tool-run supervisors
+`TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS`: 110 s at the defaults. A `tai serve` worker announces
+its graceful-shutdown cap plus those bounds (120 s at the defaults); a `tai backend` worker
 announces its backend's own drain bound — for the shipped backends, its task timeout (arq:
 its job-completion wait) plus a 30 s grace, and for a standalone scheduler the sleep between
 its passes plus that grace — plus the same bounds. The leaving worker's
@@ -193,7 +195,8 @@ run as a backend job (a queued or synchronous tool task, a schedule or hook forw
 the backend, a callback's tool) runs under the job's budget, and a call from a live caller (an
 MCP tool call, a `POST /api/run-tool` call such as `tai tools run`, a conversation
 turn; a preset run through any of these) runs under the turn budget when
-`TAI_TURN_TIMEOUT_SECONDS` is set. Such a change hands its roll to the worker it runs for —
+`TAI_TURN_TIMEOUT_SECONDS` is set or the tool declares its own `tai42/turn_timeout_seconds`.
+Such a change hands its roll to the worker it runs for —
 the `tai backend` worker that ran the job, or the worker serving the call — and answers at
 once with `roll_deferred: true`, `roll_deferred_to` naming that worker, and no roll rows.
 It does so even when that worker's own restart is the only one: that restart waits for the
@@ -304,12 +307,18 @@ the inbound text — everything else passes through unchanged to the target:
   its own route-keyed thread.
 - a **pair code** anywhere in the text — `LINK-` followed by 8 `[A-Z0-9]`
   characters (matched as `\bLINK-[A-Z0-9]{8}\b`, so a code pasted inside a sentence
-  still redeems). Redeeming merges the two conversations into one person.
+  still redeems). Redeeming merges the two conversations into one person. A code
+  sent back in the conversation it was minted for is refused with a reply of its own
+  and stays open for the other conversation.
 
-A pair code is **single-use** and expires **15 minutes** after it is minted. One
+A pair code is **single-use** and lives for its route's `pair_code_ttl_seconds`,
+else `CONVERSATIONS_PAIR_CODE_TTL_SECONDS` (15 minutes by default). One
 code is open per conversation at a time: minting again **rotates** — a fresh code
 is issued and the previous one stops working (the newest code wins). The raw code
-exists only in flight and is never stored recoverably.
+is never a key or a value of the code's store. The text that carries it to its
+recipient is kept in the conversation for that delivery and read there by nothing
+else; a message `notify_user` sends stands whole in the notifications feed, as every
+such message does.
 
 Merging is **transitive**: each redemption folds the two persons into one (the
 union of their addresses), so a chain of pairings across three or more channels
@@ -317,10 +326,11 @@ always converges to a single person for that target.
 
 Both doors join persons. On the `channel` door the address is the medium's (a phone
 number, a chat id, ...); on the `api` door it is the composed caller/end-user
-string. An API caller whose address belongs to a linked person reads the full
-merged person thread. Errors are uniform: an unknown, expired, or already-redeemed
-code all get the same refusal reply, so the wording reveals nothing about whether a
-code ever existed.
+string. A linked person's merged conversation is read by the route's readers. An API
+caller whose address belongs to a linked person reads, as any caller, its own messages
+one by one (`GET /api/conversations/{route_name}/messages/{message_id}`). Errors are
+uniform: an unknown, expired, or already-redeemed code all get the same refusal reply,
+so the wording reveals nothing about whether a code ever existed.
 
 Person **scope is per target**: pairing on one `(target_kind, target_name)` never
 links addresses on any other target.
@@ -375,7 +385,7 @@ tool's own parameter names and pull `.code` out of the result:
 ```bash
 tai conversations create pair-mint --door channel:telegram --target-kind tool \
   --target-name get_pairing_code --runs-as svc \
-  --identity <bot-id> \
+  --connection <connection id> \
   --start-expr '{channel: .channel, our_identity: .our_identity, sender: .sender}' \
   --reply-expr '.code'
 ```
@@ -393,17 +403,12 @@ the built-in line, and the opaque outcome rides the record's `error` detail. A r
 PARKS (returns a `SuspendedInteraction`) is neither mapped nor failed: the turn ends
 silently and the reply delivers out of band when the run resumes past the pause.
 
-A route's `reply_texts` catalogue carries its own words, one text per language, for the
-platform's fixed participant replies: `error` (a failed turn with no target reply),
-`slow_down` (an address over the turn cap), the pairing replies `pairing_linked`,
-`pairing_unlinked`, `pairing_not_linked`, `pairing_code_invalid` and `pairing_code` (the
-`/link` reply, a template that must reference `{pairing_code}` and may reference
-`{expires_at}`), and the inbound refusal notices `rejected_unsupported_type`,
-`rejected_too_large`, `rejected_could_not_receive`, `rejected_unreadable` and
-`rejected_choice_unavailable`. The conversation's language picks the text: the one its run
-last stated (`state_conversation_language`), else the person's stored `locale`, the message's
-own hint, the route's `locale`. An unset member, and one with no text in any of them, sends
-the built-in English reply.
+A route's `reply_texts` catalogue (`tai42_contract.conversations.routes.ReplyTexts`, which
+says when each reply is sent) carries its own words, one text per language, for the
+platform's fixed participant replies. The conversation's language picks the text: the one
+its run last stated (`state_conversation_language`), else the person's stored `locale`, the
+message's own hint, the route's `locale`. An unset member, and one with no text in any of
+them, sends the built-in English reply.
 
 ## Development
 

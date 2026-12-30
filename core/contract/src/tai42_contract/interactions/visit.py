@@ -279,6 +279,7 @@ class Visit(Protocol):
         start: Callable[[Mapping[str, Any]], Awaitable[Any]] | None,
         extras: Mapping[str, Any],
         state_binding: StateBinding | None = None,
+        binding_owner: str | None = None,
         receives_outcome: bool = True,
         on_act: Callable[[VisitAct], Awaitable[None]] | None = None,
     ) -> VisitOutcome:
@@ -289,11 +290,12 @@ class Visit(Protocol):
         visit). ``start`` starts the target with ``extras`` when nothing was resumed or taken
         (``None`` starts nothing); ``extras`` keys must be declared by the target. ``state_binding``
         is the door's binding, deposited ONLY around ``start`` — never around a resume/take/cancel
-        continuation. ``receives_outcome`` is whether THIS caller takes the resumed run's outcome
-        inline (a route, a holder run, ``resume_parked``, a direct run) or has no receiver (a hook,
-        a schedule), which decides where the platform delivers a resumed run's terminal. That outcome is what
-        the outermost run the answered question is nested in comes to, however deep it was asked; a caller
-        that is a run waiting for the call it answered reads that call's.
+        continuation; ``binding_owner`` is the owner of the hook, schedule or conversation route the run came
+        by, ``None`` where the caller gave the binding. ``receives_outcome`` is whether THIS caller takes the
+        resumed run's outcome inline (a route, a holder run, ``resume_parked``, a direct run) or has no
+        receiver (a hook, a schedule), which decides where the platform delivers a resumed run's terminal.
+        That outcome is what the outermost run the answered question is nested in comes to, however deep it
+        was asked; a caller that is a run waiting for the call it answered reads that call's.
         ``on_act`` is awaited at each point where the visit acts, as :class:`VisitAct` states;
         ``None`` (the default) asks for no notice.
         """
@@ -310,6 +312,7 @@ class ToolHandOver:
     start: Callable[[Mapping[str, Any]], Awaitable[Any]] | None
     extras: Mapping[str, Any]
     state_binding: StateBinding | None = None
+    binding_owner: str | None = None
     receives_outcome: bool = True
     on_act: Callable[[VisitAct], Awaitable[None]] | None = None
 

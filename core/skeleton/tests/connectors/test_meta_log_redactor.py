@@ -7,8 +7,10 @@ as the app and the CLI entrypoints scrub it.
 
 from __future__ import annotations
 
+import json
 import logging
 import sys
+from collections.abc import Callable
 
 import pytest
 from tai42_kit.logging import REDACTOR_FAILED, install_record_redaction
@@ -17,8 +19,8 @@ from tai42_kit.logging import redaction as kit_redaction
 from tai42_skeleton.connectors.meta_log_redactor import (
     _build_redactor_regex,
     _find_object_end,
-    _mask_headers_env,
     _mask_object_body,
+    _mask_objects,
     _read_string,
     _skip_value,
     register_connector_log_redaction,
@@ -178,25 +180,25 @@ def test_mask_object_body_masks_bare_run():
     assert _REDACT in out
 
 
-# -- headers/env masking -----------------------------------------------------
+# -- object masking -----------------------------------------------------
 
 
-def test_mask_headers_env_masks_header_values():
+def test_mask_objects_masks_header_values():
     msg = 'config={"headers": {"Authorization": "Bearer sk-123"}}'
-    out = _mask_headers_env(msg)
+    out = _mask_objects(msg)
     assert "sk-123" not in out
     assert '"Authorization"' in out
 
 
-def test_mask_headers_env_masks_env_values():
+def test_mask_objects_masks_env_values():
     msg = 'x "env": {"API_KEY": "topsecret"} y'
-    out = _mask_headers_env(msg)
+    out = _mask_objects(msg)
     assert "topsecret" not in out
 
 
-def test_mask_headers_env_no_match_returns_unchanged():
+def test_mask_objects_no_match_returns_unchanged():
     msg = "nothing sensitive here"
-    assert _mask_headers_env(msg) == msg
+    assert _mask_objects(msg) == msg
 
 
 # -- record redaction: message shapes + no-auth secret masking ---------------
@@ -215,6 +217,44 @@ def test_empty_meta_token_value_not_garbled():
     assert rec.msg == f'{{"{_META}": ""}}'
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param(f'{{"{_META}": "SEC-1', id="cut before the closing quote"),
+        pytest.param(f'{{"{_META}": "x\'SEC-1"}}', id="the other quote inside"),
+        pytest.param(f'{{"{_META}": "x\\"SEC-1"}}', id="an escaped quote inside"),
+    ],
+)
+def test_redacts_the_whole_meta_token_value(text: str):
+    out = _apply(_record(text)).getMessage()
+    assert "SEC-1" not in out
+    assert _REDACT in out
+
+
+@pytest.mark.parametrize("key", ["tai42/connections", "tai42/variables"])
+@pytest.mark.parametrize("render", [json.dumps, repr])
+def test_redacts_the_values_an_owner_session_call_carries(key: str, render: Callable[[object], str]):
+    value = {"acme": {"access_token": "SEC-1"}, "other": "SEC-2"}
+    out = _apply(_record(f"call {render({'_meta': {key: value, 'tai42/call': 'call-7'}})}")).getMessage()
+    assert "SEC-" not in out
+    assert "acme" in out
+    assert "call-7" in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("{'env': {'A': Box(1, 'SEC-1'), 'B': 'x'}}", id="a quoted part of a bare value"),
+        pytest.param("{'env': {'A': 'x' 'SEC-1'}}", id="a string beside a value"),
+        pytest.param("{'env': {'SEC-1'}}", id="a string with no value"),
+    ],
+)
+def test_a_quoted_string_that_is_no_key_is_masked(text: str):
+    out = _apply(_record(text)).getMessage()
+    assert "SEC-1" not in out
+    assert _REDACT in out
+
+
 def test_redacts_headers():
     rec = _apply(_record('sending {"headers": {"Authorization": "Bearer leak"}}'))
     assert "leak" not in rec.msg
@@ -226,10 +266,10 @@ def test_passes_through_clean_message():
 
 
 def test_clears_args_after_redaction():
-    rec = logging.LogRecord("t", logging.INFO, __file__, 1, f'{{"{_META}": "%s"}}', ("tok",), None)
+    rec = logging.LogRecord("t", logging.INFO, __file__, 1, f'{{"{_META}": "%s"}}', (_SECRET,), None)
     rec = _apply(rec)
     assert rec.args is None
-    assert "tok" not in rec.getMessage()
+    assert rec.getMessage() == f'{{"{_META}": "{_REDACT}"}}'
 
 
 def test_lazy_args_untouched_on_clean_message():
@@ -347,6 +387,25 @@ def test_masks_unexpected_bare_run_never_echoes():
     out = rec.getMessage()
     assert "BARESECRET" not in out
     assert "tok" not in out
+    assert _REDACT in out
+
+
+_UNEVEN_OBJECTS = [
+    pytest.param("{'env': {x{}, 'A': 'SEC-1'}}", id="bare run before a brace"),
+    pytest.param("{'env': {'A': Box{SEC-1}, 'B': 'SEC-2'}}", id="bare value holding braces"),
+    pytest.param("{'env': {'A': Box('a}SEC-1'), 'B': 'SEC-2'}}", id="bare value quoting a brace"),
+    pytest.param("{'env': {[{]]}, 'A': 'SEC-1'}}", id="brackets that do not pair"),
+    pytest.param("{'env': {x{", id="object cut after a brace"),
+    pytest.param('GET /?q="headers":{x{}} HTTP/1.1', id="request line"),
+]
+
+
+# The bound is short because a scan that stops advancing also fills memory.
+@pytest.mark.timeout(5, method="signal")
+@pytest.mark.parametrize("text", _UNEVEN_OBJECTS)
+def test_an_object_of_any_shape_is_masked_to_its_end(text: str):
+    out = _apply(_record(text)).getMessage()
+    assert "SEC-" not in out
     assert _REDACT in out
 
 

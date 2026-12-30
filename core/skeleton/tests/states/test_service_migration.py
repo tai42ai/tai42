@@ -13,11 +13,11 @@ from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.states.errors import (
     DeclarationInUseError,
     MigrationFailedError,
     MigrationProgramError,
-    StateNotFoundError,
     ValueValidationError,
 )
 from tai42_contract.states.migration import StateMigration
@@ -32,7 +32,7 @@ from tai42_skeleton.states.service import migration as migration_mod
 from .fake_service_store import FakeStatesStore, _FakeApp, _subject, _template_doc
 from .guarded_writes import guarded
 
-pytestmark = pytest.mark.usefixtures("door_context")
+pytestmark = pytest.mark.usefixtures("door_context", "acting_deployment")
 
 
 @pytest.fixture(autouse=True)
@@ -142,7 +142,7 @@ async def test_the_history_is_newest_first_and_a_plain_re_declare_adds_nothing(s
 
 
 async def test_the_history_of_an_undeclared_state_is_not_found(states: StatesFacet) -> None:
-    with pytest.raises(StateNotFoundError):
+    with pytest.raises(RecordOutOfReachError):
         await states.list_migrations("notes")
 
 
@@ -223,7 +223,17 @@ async def test_a_re_declare_keeps_the_fragment_of_an_attachment_saved_while_it_w
         # Long enough for a re-declare that did not wait for the lock to finish.
         await asyncio.sleep(0.05)
         attached = {"type": "object", "properties": {**_OLD, "box": {"type": "object"}}, "additionalProperties": False}
-        await guarded(store, store.upsert_attachment, "notes", "box", ["box"], {}, {}, effective_schema=attached)
+        await guarded(
+            store,
+            store.upsert_attachment,
+            "notes",
+            "box",
+            ["box"],
+            {},
+            {},
+            template_id="box",
+            effective_schema=attached,
+        )
     await redeclared
     assert set(store.declarations["notes"]["effective_schema"]["properties"]) == {"text", "rank", "extra", "box"}
 

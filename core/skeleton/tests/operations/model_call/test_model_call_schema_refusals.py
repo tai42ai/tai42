@@ -124,8 +124,9 @@ async def test_a_reasoning_effort_the_model_does_not_declare_is_refused(
     monkeypatch.setattr(models, "_build_llm", lambda _provider, **_settings: model)
     monkeypatch.setattr(call_model, "get_llm_async", models.get_llm_async)
     refusal = await _refusal(rig, llm_kwargs={"reasoning_effort": "extreme"})
-    assert refusal.startswith("reasoning_effort 'extreme' is not a declared level for model ")
-    assert refusal.endswith("; declared levels: ['low', 'high']")
+    assert refusal == (
+        "reasoning_effort: its value is not a level the model declares; declared levels: ['low', 'high']"
+    )
     assert model.sent == []
 
 

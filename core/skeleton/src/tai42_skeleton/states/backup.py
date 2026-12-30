@@ -11,11 +11,11 @@ restored.
 ``secret=False``: the payload is operator configuration plus the subject documents the
 store holds; it carries no credentials.
 
-EXPORT reads the store directly, each declaration with its composed ``effective_schema``. IMPORT
-writes the configuration rows as the backup holds them through this section's own
-``restore_configuration`` path, which renders no stored file and composes nothing (the
-composition is the live doors'), and lands a state only as its backup composition; then the
-section's ``restore_aliases`` / ``restore_records`` paths, each imported write stamped with the
+EXPORT reads the store directly, each declaration with its composed ``effective_schema`` and its owner, each
+template with its owner and its jq file's text as typed. IMPORT writes the configuration rows as the
+backup holds them through this section's own ``restore_configuration`` path, which renders no stored
+file and composes nothing (the composition is the live doors'), and lands a state only as its backup
+composition; then the section's ``restore_aliases`` / ``restore_records`` paths, each imported write stamped with the
 completed origin. A refused row is REPORTED and skipped, with every row whose composition it
 enters; every row it does not reach lands. A record refused for its person, its subject or its
 document refuses every record of its state, and an alias naming a person being erased, or whose
@@ -51,7 +51,7 @@ from tai42_skeleton.states.store import PostgresStatesStore
 from tai42_skeleton.states.store.restore import RestoreOutcome
 
 _SECTION = "states"
-_VERSION = 3
+_VERSION = 4
 
 # What a malformed or service-refused entity raises: the state store's own error family, the
 # refusal of a person being erased, and the shape errors a hand-edited payload produces. Never a
@@ -101,6 +101,7 @@ async def export_states() -> dict[str, Any]:
             "default_subject_kind": decl["default_subject_kind"],
             "retention_days": decl.get("retention_days"),
             "effective_schema": decl["effective_schema"],
+            "ownership": decl["ownership"].model_dump(mode="json"),
         }
         for decl in declared
     ]
@@ -108,6 +109,7 @@ async def export_states() -> dict[str, Any]:
         {
             "state": attachment["state"],
             "template": attachment["template"],
+            "template_id": attachment["template_id"],
             "path": list(attachment["path"]),
             "parameters": dict(attachment["parameters"] or {}),
             "declarations": dict(attachment["declarations"] or {}),
@@ -124,7 +126,15 @@ async def export_states() -> dict[str, Any]:
         records.extend({"state": state, **record} for record in await store.export_records(state))
     return {
         "version": _VERSION,
-        "templates": [row["body"] for row in templates],
+        "templates": [
+            {
+                **row["body"],
+                "id": row["id"],
+                "jq_source": row["jq_source"],
+                "ownership": row["ownership"].model_dump(mode="json"),
+            }
+            for row in templates
+        ],
         "template_programs": {row["name"]: row["programs"] for row in templates},
         "declarations": declarations,
         "attachments": attachments,

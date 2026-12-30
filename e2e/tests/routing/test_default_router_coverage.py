@@ -47,6 +47,7 @@ STUDIO_ROUTE_ANCHORS: dict[str, tuple[str, str, dict | None]] = {
     "tai42_skeleton.routers.checkpoints": ("POST", "/api/checkpoints/sweep", {}),
     "tai42_skeleton.routers.config": ("GET", "/api/config/mode", None),
     "tai42_skeleton.routers.connections": ("GET", "/api/connections", None),
+    "tai42_skeleton.routers.connectors": ("GET", "/api/connectors", None),
     "tai42_skeleton.routers.conversations": ("GET", "/api/conversations", None),
     "tai42_skeleton.routers.doors": ("GET", "/api/doors", None),
     "tai42_skeleton.routers.extensions": ("GET", "/api/extensions", None),
@@ -89,6 +90,7 @@ STUDIO_ROUTE_ANCHORS: dict[str, tuple[str, str, dict | None]] = {
     # route is mounted without any seeded run.
     "tai42_skeleton.routers.runs": ("GET", "/api/runs", None),
     "tai42_skeleton.routers.sandbox": ("GET", "/api/sandbox", None),
+    "tai42_skeleton.routers.sandbox_profiles": ("GET", "/api/sandbox/profiles", None),
     "tai42_skeleton.routers.schedules": ("GET", "/api/schedules", None),
     "tai42_skeleton.routers.sessions": ("GET", "/api/sessions", None),
     # An empty body is rejected at the HTTP edge (422) — the request model requires
@@ -107,6 +109,9 @@ STUDIO_ROUTE_ANCHORS: dict[str, tuple[str, str, dict | None]] = {
     "tai42_skeleton.routers.tool_meta": ("GET", "/api/tool-meta", None),
     "tai42_skeleton.routers.tool_runs": ("GET", "/api/tool-runs", None),
     "tai42_skeleton.routers.tools": ("GET", "/api/tools", None),
+    # A share naming nobody is rejected (400) before the variable is looked up, so this proves the
+    # route is mounted without a stored variable.
+    "tai42_skeleton.routers.variables": ("POST", "/api/variables/e2e-probe/share", {}),
 }
 
 

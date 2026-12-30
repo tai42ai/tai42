@@ -1,8 +1,8 @@
 """The process-wide registry of bound tool names that can pause.
 
 Filled at bind time from a tool's ``TOOL_META_PAUSES`` declaration and from extension stacks
-holding a ``pauses=True`` extension; reset on every ``start()`` with the other per-tool
-registries so a reload re-registers cleanly.
+holding a ``pauses=True`` extension, and emptied of a name when its tool is removed; reset on every
+``start()`` with the other per-tool registries so a reload re-registers cleanly.
 """
 
 from __future__ import annotations
@@ -18,6 +18,10 @@ class ToolPauseRegistry:
     def register(self, name: str) -> None:
         """Record that bound tool ``name`` can pause."""
         self._names.add(name)
+
+    def unregister(self, name: str) -> None:
+        """Forget ``name``, whose tool is no longer bound; a name not recorded is left as it is."""
+        self._names.discard(name)
 
     def __contains__(self, name: object) -> bool:
         """Whether bound tool ``name`` was recorded as able to pause."""

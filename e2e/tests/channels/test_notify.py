@@ -16,19 +16,13 @@ import pytest
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from tai42_e2e.asks import ask_over
+from tai42_e2e.channel_doors import post_inbound
 from tai42_e2e.channel_stubs import FakeSlack, FakeTelegram, FakeTwilio
 from tai42_e2e.pending_asks import is_pending
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
-from ._support import (
-    STUB_DELIVERY_CASES,
-    ChannelCase,
-    await_true,
-    count_correlation_keys,
-    post_inbound,
-    tool_content_text,
-)
+from ._support import STUB_DELIVERY_CASES, ChannelCase, await_true, count_correlation_keys, tool_content_text
 
 pytestmark = pytest.mark.backendless
 

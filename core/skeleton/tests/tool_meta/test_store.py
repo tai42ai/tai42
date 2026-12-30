@@ -9,6 +9,8 @@ their true SQL with no live database.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+
 import pytest
 from tai42_contract.tool_meta import (
     FolderCycleError,
@@ -17,9 +19,11 @@ from tai42_contract.tool_meta import (
     FolderNotFoundError,
 )
 
+import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
+from tai42_skeleton.versioning.store import PostgresVersionedStore
 
-from .conftest import FakeToolMetaPg
+from .conftest import FakeToolMetaPg, make_pg_ctx
 
 # -- folders: create / rename / move / delete / list -------------------------
 
@@ -86,6 +90,23 @@ async def test_move_folder_under_itself_raises_cycle(pg: FakeToolMetaPg, store: 
     folder = await store.create_folder("self")
     with pytest.raises(FolderCycleError):
         await store.move_folder(folder.id, folder.id)
+
+
+async def test_move_folder_under_itself_by_another_spelling_of_its_id_raises_cycle(
+    pg: FakeToolMetaPg, store: PostgresToolMetaStore
+) -> None:
+    folder = await store.create_folder("self")
+    with pytest.raises(FolderCycleError):
+        await store.move_folder(folder.id, folder.id.upper())
+    assert pg.folders[folder.id]["parent_id"] is None
+
+
+async def test_move_under_a_folder_on_a_stored_loop_ends(pg: FakeToolMetaPg, store: PostgresToolMetaStore) -> None:
+    a = await store.create_folder("a")
+    b = await store.create_folder("b", a.id)
+    pg.folders[a.id]["parent_id"] = b.id
+    c = await store.create_folder("c")
+    assert (await store.move_folder(c.id, b.id)).parent_id == b.id
 
 
 # -- folder empty-delete refusal ---------------------------------------------
@@ -171,6 +192,28 @@ async def test_move_to_unknown_parent_not_found(pg: FakeToolMetaPg, store: Postg
     folder = await store.create_folder("f")
     with pytest.raises(FolderNotFoundError):
         await store.move_folder(folder.id, "no-such-parent")
+
+
+@pytest.mark.parametrize("folder_id", ["Research", "", "7", "not-a-uuid"])
+async def test_an_id_that_is_no_uuid_names_no_folder(
+    pg: FakeToolMetaPg, store: PostgresToolMetaStore, folder_id: str
+) -> None:
+    folder = await store.create_folder("root")
+    refused: list[Callable[[], Awaitable[object]]] = [
+        lambda: store.create_folder("child", folder_id),
+        lambda: store.rename_folder(folder_id, "x"),
+        lambda: store.move_folder(folder_id, None),
+        lambda: store.move_folder(folder.id, folder_id),
+        lambda: store.delete_folder(folder_id),
+        lambda: store.upsert_meta("t", display_name=None, folder_id=folder_id, tags=[], hidden=None),
+        lambda: store.merge_meta("t", patch={"folder_id": folder_id}),
+    ]
+    for act in refused:
+        with pytest.raises(FolderNotFoundError) as exc_info:
+            await act()
+        assert exc_info.value.folder_id == folder_id
+    assert [f["name"] for f in pg.folders.values()] == ["root"]
+    assert pg.meta == {}
 
 
 # -- overlay upsert / get / list ---------------------------------------------
@@ -293,3 +336,43 @@ async def test_rename_tool_missing_source_is_noop(pg: FakeToolMetaPg, store: Pos
     assert await store.get_meta("old") is None
     assert await store.get_meta("new") is None
     assert pg.meta == {}
+
+
+@pytest.fixture
+def documents(pg: FakeToolMetaPg, monkeypatch: pytest.MonkeyPatch) -> PostgresVersionedStore:
+    """The versioned-document store on the overlay's own database, for the transaction it opens."""
+    monkeypatch.setattr(versioning_store, "client_ctx", make_pg_ctx(pg))
+    return PostgresVersionedStore()
+
+
+async def test_a_delete_and_a_rekey_commit_with_the_callers_transaction(
+    pg: FakeToolMetaPg, store: PostgresToolMetaStore, documents: PostgresVersionedStore
+) -> None:
+    await store.upsert_meta("old", display_name="Old", folder_id=None, tags=[], hidden=None)
+    await store.upsert_meta("gone", display_name="Gone", folder_id=None, tags=[], hidden=None)
+    async with documents.transaction() as tx:
+        await store.rename_tool("old", "new", tx=tx)
+        await store.delete_meta("gone", tx=tx)
+    assert {name: row["display_name"] for name, row in pg.meta.items()} == {"new": "Old"}
+
+
+async def test_a_delete_and_a_rekey_are_undone_with_the_callers_transaction(
+    pg: FakeToolMetaPg, store: PostgresToolMetaStore, documents: PostgresVersionedStore
+) -> None:
+    await store.upsert_meta("old", display_name="Old", folder_id=None, tags=[], hidden=None)
+    await store.upsert_meta("new", display_name="Ghost", folder_id=None, tags=[], hidden=None)
+    await store.upsert_meta("kept", display_name="Kept", folder_id=None, tags=[], hidden=None)
+
+    async def failing_act() -> None:
+        async with documents.transaction() as tx:
+            await store.rename_tool("old", "new", tx=tx)
+            await store.delete_meta("kept", tx=tx)
+            raise RuntimeError("the act failed")
+
+    with pytest.raises(RuntimeError, match="the act failed"):
+        await failing_act()
+    assert {name: row["display_name"] for name, row in pg.meta.items()} == {
+        "old": "Old",
+        "new": "Ghost",
+        "kept": "Kept",
+    }

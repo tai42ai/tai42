@@ -538,18 +538,20 @@ async def test_the_jq_library_and_a_template_calling_it_round_trip_through_a_bac
     fresh_stack: Callable[..., TaiStack], uniq: Callable[[str], str]
 ) -> None:
     """The ``jq_library`` section carries every file under the library's place, the uploaded file
-    and the template's jq file, each by its key relative to the place and as the text it rendered to
-    at its upload; the ``states`` section the template's document, the state and the attachment. Both
-    are exported, the template and the library file are removed, and a restore of the two sections
-    brings the library back in one checked write and the template's document after it, so the program
-    evaluates again."""
+    and the template's jq file, each by its key relative to the place and as the copy the library runs,
+    the uploaded one with its text as typed and its ownership; the ``states`` section the template's
+    document, its jq file as typed and its ownership, the state and the attachment. Both are exported,
+    the template and the library file are removed, and a restore of the two sections brings the library
+    back in one checked write and the template's document after it, so the program evaluates again and
+    each text reads back as typed, its owner's."""
     stack = fresh_stack(build_backup_storage_stack)
     api = stack.api()
     prefix = uniq("rt")
     library_key = f"rt/{prefix}.jq"
     state = uniq("status")
     template = uniq("rt-tpl").replace("_", "-")
-    await api.put("/api/jq-library/files", json={"files": {library_key: f"def {prefix}_base: 40;\n"}})
+    library_text = f"def {prefix}_base: 40;\n"
+    await api.put("/api/jq-library/files", json={"files": {library_key: library_text}})
     await api.put(
         f"/api/states/{state}",
         json={
@@ -577,13 +579,29 @@ async def test_the_jq_library_and_a_template_calling_it_round_trip_through_a_bac
     assert export.status_code == 200, export.text
     backup = export.json()
     assert backup["errors"] == {}, backup["errors"]
-    # A file is stored as it renders, and a render drops the text's last newline.
-    stored_jq = jq_file.removesuffix("\n")
-    assert backup["sections"]["jq_library"]["files"] == {
-        f"files/{library_key}": f"def {prefix}_base: 40;",
-        f"state-templates/{template}.jq": stored_jq,
+    # Access control is off: the one principal there is owns both.
+    ownership = {
+        "owner": "deployment",
+        "visibility": "private",
+        "enabled": True,
+        "shared_with": None,
+        "runs_as": None,
+        "runs_as_fingerprint": None,
+        "transferred_by": None,
+        "transferred_at": None,
     }
-    assert any(t["name"] == template for t in backup["sections"]["states"]["templates"])
+    assert backup["sections"]["jq_library"]["files"] == {
+        f"files/{library_key}": {
+            "text": f"def {prefix}_base: 40;",
+            "source": library_text,
+            "ownership": ownership,
+        },
+        f"state-templates/{template}.jq": {"text": f"def {prefix}_plus($params): {prefix}_base + $params.n;"},
+    }
+    (archived,) = [row for row in backup["sections"]["states"]["templates"] if row["name"] == template]
+    assert (archived["jq_source"], archived["ownership"]) == (jq_file, ownership)
+    (attached,) = [row for row in backup["sections"]["states"]["attachments"] if row["state"] == state]
+    assert attached["template_id"] == archived["id"]
 
     await api.delete(f"/api/states/{state}/attachments/{template}")
     await api.delete(f"/api/state-templates/{template}")
@@ -598,5 +616,10 @@ async def test_the_jq_library_and_a_template_calling_it_round_trip_through_a_bac
     assert result["sections"]["jq_library"]["details"]["files"]["created"] == 2, result
     assert result["sections"]["states"]["details"]["templates"]["created"] == 1, result
 
-    assert (await api.get(f"/api/state-templates/{template}"))["jq"] == stored_jq
+    assert (await api.get(f"/api/state-templates/{template}"))["jq"] == jq_file
+    (template_row,) = [row for row in await api.get("/api/state-templates") if row["name"] == template]
+    (file_row,) = await api.get("/api/jq-library/files")
+    assert (file_row["key"], file_row["source"]) == (library_key, library_text)
+    assert (template_row["owner"], file_row["owner"]) == ("deployment", "deployment")
+    assert template_row["attached_to_own"] + template_row["attached_to_others"] == 1
     assert (await api.get(program))["value"] == 42

@@ -134,11 +134,15 @@ def test_recorded_providers_follow_later_records(live_core: Any) -> None:
 # -- the four operations readers read through the accessor ---------------------
 
 
-# A login-attaching accounts provider (so also an accounts provider) whose methods are never called.
+# A login-attaching accounts provider (so also an accounts provider) that offers a login method; no other
+# method of it is called.
 _Accounts = type(
     "_Accounts",
     (LoginAttachingProvider,),
-    dict.fromkeys(LoginAttachingProvider.__abstractmethods__, _never_called),
+    {
+        **dict.fromkeys(LoginAttachingProvider.__abstractmethods__, _never_called),
+        "login_methods": lambda _self: ["a login method"],
+    },
 )
 
 
@@ -172,4 +176,4 @@ def test_accounts_providers_reader_uses_the_accessor(accessor_providers: dict[st
 def test_setup_reader_uses_the_accessor(accessor_providers: dict[str, Any]) -> None:
     from tai42_skeleton.operations import setup
 
-    assert setup._active_login_attaching_provider() is accessor_providers["b-accounts"]
+    assert setup.active_login_attaching_provider() is accessor_providers["b-accounts"]

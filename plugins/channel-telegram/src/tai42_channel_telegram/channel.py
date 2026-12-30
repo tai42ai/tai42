@@ -1,21 +1,19 @@
 """The Telegram :class:`~tai42_contract.channels.Channel`.
 
-``deliver`` validates the bot token (``CHANNEL_TELEGRAM_BOT_TOKEN``) first, then
-resolves the recipient chat: a caller-supplied ``delivery.recipient`` must be on
-``CHANNEL_TELEGRAM_ALLOWED_RECIPIENTS`` (fail closed) else the operator-set
-``CHANNEL_TELEGRAM_DEFAULT_RECIPIENT``. EVERY failure on the deliver/notify path
-raises :class:`~tai42_contract.channels.ChannelDeliveryError`, operator
-misconfiguration included. Each send is ONE Bot API call (the Bot API has no
-idempotency key, so a failed send raises rather than risk a duplicate).
+Its accounts are Telegram bots, each a connection of the plugin's connector. A send goes out as
+the bot its ``sender_identity`` names, to the recipient verbatim; one naming none goes out as the
+default connection's bot (``CHANNEL_TELEGRAM_DEFAULT_CONNECTION``), and its recipient must be on
+``CHANNEL_TELEGRAM_ALLOWED_RECIPIENTS`` (fail closed), else it is the operator-set
+``CHANNEL_TELEGRAM_DEFAULT_RECIPIENT``. A refused connection, like every other failure of a send,
+raises :class:`~tai42_contract.channels.ChannelDeliveryError`. Each message is ONE Bot API call: the
+Bot API has no idempotency key, so a failed one raises, and once a message of a send is out no
+failure of that send is retryable, since a fresh attempt would send it again.
 
-Media (:class:`MediaItem`) rides both ``deliver`` and ``notify`` as a display
-enhancement. Each FILE item is sent as its own message by kind — ``image`` →
-``sendPhoto``, ``document`` → ``sendDocument``, ``video`` → ``sendVideo``,
-``audio`` → ``sendAudio`` (the item's caption rides along; a document's ``filename``
-is not separately settable on a remote-url send, Telegram derives it from the url) —
-and each ``link`` item is appended to the text body as a labelled line. A ``data:``
-image is unrenderable BY NATURE (``sendPhoto`` needs a public url) and raises
-:class:`~tai42_contract.channels.ChannelInputError`.
+Media (:class:`MediaItem`) rides both ``deliver`` and ``notify`` as a display enhancement. Each FILE
+item is its own message, uploaded under its name by kind — ``image`` → ``sendPhoto``, ``document`` →
+``sendDocument``, ``video`` → ``sendVideo``, ``audio`` → ``sendAudio``, the item's caption riding
+along — and each ``link`` item is appended to the text body as a labelled line. A ``data:`` image
+raises :class:`~tai42_contract.channels.ChannelInputError`.
 
 The interactive notification vocabulary maps onto native Bot API affordances:
 
@@ -34,8 +32,9 @@ The interactive notification vocabulary maps onto native Bot API affordances:
 * ``footer`` — a short trailing line, rendered as a muted italic line under the body
   (``parse_mode=HTML`` is used only when a footer is present, so a plain interactive send
   is unchanged).
-* ``location`` — ``sendLocation`` for a bare pin, or ``sendVenue`` when BOTH a name and an
-  address are present (Telegram's venue send requires a title AND an address).
+* ``location`` — ``sendVenue`` when BOTH a name and an address are present (Telegram's venue
+  send requires a title AND an address), else ``sendLocation``, followed by the lone name or
+  address as a text message.
 * ``template`` / ``schema`` (ask-less form) notifications are NOT supported: Telegram has
   no vendor-template concept, and an ask-less form has no callback sink for a webview to
   post to, so the channel advertises neither capability flag and ``notify_user`` refuses
@@ -52,7 +51,8 @@ surfaces them as ``params.reply_id`` / ``params.reply_description`` (see ``inbou
 Tier-2 (``text``/``select``) with no inline keyboard carries
 ``reply_markup: {force_reply: true}`` so the reply arrives with
 ``reply_to_message``; the ``message_id -> callback_url`` mapping is stored before
-``deliver`` returns so the inbound door can route the answer. That stored
+``deliver`` returns so the inbound door can route the answer, and ``settle`` releases it
+when the question ends at another door. That stored
 :class:`~tai42_contract.channels.Correlation` carries the ask's ``on_mismatch`` policy
 and its per-send ``wording``, so the shared answer ladder draws the caller's refusal
 sentence (and honours the digression policy) when a reply lands off-format. Tier-1
@@ -62,36 +62,34 @@ button to the same callback door: it opens the schema-rendered callback page as 
 in-chat webview and the page POSTs the answer straight to the door, so like Tier-1
 there is no correlation and nothing arrives on the inbound route.
 
-``notify`` is fire-and-forget. The recipient allowlist governs default/ask
-sends; a bridge reply carries ``sender_identity`` (this bot's numeric id) and goes
-to the initiating chat verbatim — a mismatched ``sender_identity`` is refused.
+A question longer than one message goes in pieces, the last one carrying its controls.
 
 Error text never includes the request URL — the bot token is embedded in it.
 """
 
 from __future__ import annotations
 
+from collections.abc import Awaitable
 from typing import Any, ClassVar
 
-from pydantic import SecretStr
 from tai42_contract.channels import (
     ChannelAddress,
     ChannelAddressError,
     ChannelDelivery,
     ChannelDeliveryError,
     ChannelNotification,
+    ChannelSettlement,
     Correlation,
     SendOutcome,
 )
 from tai42_contract.interactions import CALLBACK_LINK_FORMATS
 from tai42_contract.interactions.models import MediaItem
+from tai42_kit.conversations.message_split import split_message
 from tai42_kit.conversations.pending_reply import PendingReplyExistsError, reply_lifetime_seconds
-from tai42_kit.settings import NotConfiguredError, require, require_secret
 
-from tai42_channel_telegram.client import call_method, send_chat_action
+from tai42_channel_telegram.client import call_method, send_chat_action, send_file
 from tai42_channel_telegram.compose import (
     _CAPTION_MAX_UTF16_UNITS,
-    _MEDIA_SEND,
     _ask_reply_markup,
     _drawn_reply_hint,
     _file_media,
@@ -99,41 +97,31 @@ from tai42_channel_telegram.compose import (
     _guard_reply_hint,
     _interactive_body,
     _link_lines,
-    _location_send,
+    _location_sends,
     _media_send,
     _question_text,
     _reject_unrenderable_media,
     _sections_keyboard,
     _utf16_units,
 )
+from tai42_channel_telegram.connections import CONNECTOR_ID, Bot, connection_settings, sending_bot
 from tai42_channel_telegram.correlation import (
+    keep_ask_anchor,
+    release_ask,
     scoped_correlation_key,
     set_options,
     telegram_correlation_store,
 )
-from tai42_channel_telegram.settings import bot_numeric_id, telegram_settings
+from tai42_channel_telegram.outbound_media import file_part
+from tai42_channel_telegram.settings import require_address_setting, telegram_settings
 
 
-def _require_delivery_secret(value: SecretStr | None, env_name: str) -> str:
-    """The secret's plaintext, or raise :class:`ChannelDeliveryError` on unset/EMPTY.
-
-    Fail CLOSED; retypes :func:`require_secret`, message names only the env var.
-    """
-    try:
-        return require_secret(value, "the telegram channel", env_name)
-    except NotConfiguredError as exc:
-        raise ChannelDeliveryError(str(exc)) from exc
-
-
-def _bot_identity(token: str) -> str:
-    """This bot's numeric id, or raise :class:`ChannelDeliveryError` on a malformed token.
-
-    Retypes :func:`bot_numeric_id` for the send path.
-    """
-    try:
-        return bot_numeric_id(token)
-    except ValueError as exc:
-        raise ChannelDeliveryError(str(exc)) from exc
+async def _resolve_send(recipient: str | None, sender_identity: str | None) -> tuple[Bot, str]:
+    """The bot a send goes out as and the chat it targets, from one read of the bot's connection."""
+    bot = await sending_bot(sender_identity)
+    if sender_identity is None:
+        return bot, _resolve_target(recipient)
+    return bot, recipient if recipient is not None else _default_target()
 
 
 def _resolve_target(recipient: str | None) -> str:
@@ -156,12 +144,7 @@ def _resolve_target(recipient: str | None) -> str:
 
 def _default_target() -> str:
     """``CHANNEL_TELEGRAM_DEFAULT_RECIPIENT``, or raise :class:`ChannelAddressError` naming it when unset."""
-    try:
-        return require(
-            telegram_settings().default_recipient, "the telegram channel", "CHANNEL_TELEGRAM_DEFAULT_RECIPIENT"
-        )
-    except NotConfiguredError as exc:
-        raise ChannelAddressError(str(exc)) from exc
+    return require_address_setting(telegram_settings().default_recipient, "CHANNEL_TELEGRAM_DEFAULT_RECIPIENT")
 
 
 def _result_message_id(data: dict[str, Any], context: str) -> int:
@@ -198,37 +181,65 @@ def _result_chat_id(data: dict[str, Any], context: str) -> int:
     return chat_id
 
 
-class _SentMessages:
-    """The messages one send produced, in send order, and the chat Telegram delivered them to.
+class _Send:
+    """One send as one bot: its Bot API calls, the messages they produced in order, and their chat.
 
-    ``add`` records each ``ok: true`` response's ``message_id``; the first response also gives
-    the chat (``_result_chat_id``), the numeric id the inbound door passes as ``client_address``
-    for a message from that chat, which an ``@username`` target never is.
+    The first response gives the chat (``_result_chat_id``), the numeric id the inbound door passes
+    as ``client_address`` for a message from that chat, which an ``@username`` target never is. A
+    call that fails once a message is out raises an error naming the delivered ids and never
+    retryable: a fresh attempt would send those messages again.
     """
 
-    def __init__(self) -> None:
-        self.message_ids: list[str] = []
+    def __init__(self, bot: Bot) -> None:
+        self._bot = bot
+        self._message_ids: list[str] = []
         self._chat_id: int | None = None
 
-    def add(self, data: dict[str, Any], context: str) -> None:
+    async def call(self, method: str, payload: dict[str, Any], *, context: str) -> dict[str, Any]:
+        """Send one message and return its response."""
+        return await self._recorded(call_method(self._bot.token, method, payload, context=context), context)
+
+    async def upload(
+        self, item: MediaItem, method: str, file_field: str, fields: dict[str, Any], *, context: str
+    ) -> dict[str, Any]:
+        """Send the file ``item`` as one message and return its response."""
+
+        async def _upload() -> dict[str, Any]:
+            return await send_file(self._bot.token, method, fields, await file_part(item, file_field), context)
+
+        return await self._recorded(_upload(), context)
+
+    async def _recorded(self, sending: Awaitable[dict[str, Any]], context: str) -> dict[str, Any]:
+        try:
+            data = await sending
+        except ChannelDeliveryError as exc:
+            if not self._message_ids:
+                raise
+            raise ChannelDeliveryError(
+                f"telegram multi-part send failed after delivering {self._message_ids}: {exc}"
+            ) from exc
         message_id = _result_message_id(data, context)
         if self._chat_id is None:
             self._chat_id = _result_chat_id(data, context)
-        self.message_ids.append(str(message_id))
+        self._message_ids.append(str(message_id))
+        return data
 
-    def outcome(self, our_identity: str) -> SendOutcome:
+    def outcome(self) -> SendOutcome:
         """The :class:`SendOutcome` of the recorded messages; raises when the send produced none."""
         if self._chat_id is None:
             raise ChannelDeliveryError("telegram send produced no message")
-        return SendOutcome(our_identity=our_identity, address=str(self._chat_id), message_ids=list(self.message_ids))
+        return SendOutcome(our_identity=self._bot.id, address=str(self._chat_id), message_ids=list(self._message_ids))
 
 
 class TelegramChannel:
     """Satisfies the :class:`~tai42_contract.channels.Channel` protocol.
 
-    Stateless — settings are read at each send so a live-reload picks up rotated
-    credentials with no stale per-instance snapshot.
+    Stateless — the settings and the bot's connection are read at each send, so a changed
+    credential is the next send's.
     """
+
+    # The connector whose connections are the bots a conversation route on this channel names.
+    connector_id: ClassVar[str] = CONNECTOR_ID
 
     # This channel sends file media (photo/document/video/audio) and renders tappable
     # options, sectioned lists, headers and footers as native inline keyboards; the central
@@ -254,46 +265,34 @@ class TelegramChannel:
     # refresh loop re-sends the typing action under this lifetime.
     working_signal_expiry_seconds: ClassVar[float] = 5.0
     # Telegram caps a text message at 4096 characters; the conversation-delivery machine splits a
-    # long answer against this (an operator may override it per deployment).
+    # long answer against this (an operator may override it per deployment), and ``deliver`` a
+    # long question.
     max_message_chars: ClassVar[int] = 4096
-    # The address a conversation route on this channel names as its ``our_identity``.
-    identity_hint: ClassVar[str] = "The bot's numeric id: the digits before the ':' in its bot token."
     # NOTE: ``supports_template_notifications`` and ``supports_form_notifications`` are
     # deliberately ABSENT (= False): Telegram has no vendor-template concept, and an ask-less
     # form notification has no callback sink for an in-chat webview to POST to. notify_user
     # refuses the matching send up front rather than the channel silently dropping it.
 
-    def resolve_address(self, recipient: str | None, sender_identity: str | None) -> ChannelAddress:
-        """This bot's numeric id and the chat a send with these values targets, before sending.
+    async def resolve_address(self, recipient: str | None, sender_identity: str | None) -> ChannelAddress:
+        """The sending bot's numeric id and the chat a send with these values targets, before sending.
 
-        The bot token must be set and well formed (else :class:`ChannelDeliveryError`). With
-        ``sender_identity`` set it must equal this bot's numeric id (else a
-        :class:`ChannelDeliveryError` refusal) and the recipient is taken verbatim, allowlist
+        The bot is the connected one ``sender_identity`` names, else the default connection's. With
+        ``sender_identity`` set the recipient is taken verbatim, allowlist
         bypassed, else ``CHANNEL_TELEGRAM_DEFAULT_RECIPIENT``; unset applies the allowlist
         (``_resolve_target``). The address is the target as the caller names it, which may be
         an ``@username``: the numeric chat id is known only from the send's response, which the
         :class:`SendOutcome` reports. An unresolvable target raises :class:`ChannelAddressError`.
         """
-        token = _require_delivery_secret(telegram_settings().bot_token, "CHANNEL_TELEGRAM_BOT_TOKEN")
-        our_identity = _bot_identity(token)
-        if sender_identity is None:
-            return ChannelAddress(our_identity=our_identity, address=_resolve_target(recipient))
-        if sender_identity != our_identity:
-            raise ChannelDeliveryError(
-                f"sender_identity {sender_identity!r} is not this bot's identity; refusing to send"
-            )
-        target = recipient if recipient is not None else _default_target()
-        return ChannelAddress(our_identity=our_identity, address=target)
+        bot, target = await _resolve_send(recipient, sender_identity)
+        return ChannelAddress(our_identity=bot.id, address=target)
 
     async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:
         """Deliver an ask ticket over Telegram: the question with its options keyboard, or a form web_app button.
 
         Returns the :class:`SendOutcome` of every message sent (any file media, then the
-        question), addressed to the numeric chat Telegram resolved the send to.
+        question's), addressed to the numeric chat Telegram resolved the send to.
         """
-        token = _require_delivery_secret(telegram_settings().bot_token, "CHANNEL_TELEGRAM_BOT_TOKEN")
-        address = self.resolve_address(delivery.recipient, delivery.sender_identity)
-        target = address.address
+        bot, target = await _resolve_send(delivery.recipient, delivery.sender_identity)
 
         # Refuse an unrenderable media item BEFORE any send so a multi-part delivery
         # never lands its media-or-text and then fails on an unsendable one.
@@ -309,25 +308,26 @@ class TelegramChannel:
 
         # File media rides ahead of the question as its own message(s) (photo/document/
         # video/audio by kind); link media is appended to the question text (_question_text).
-        sent = _SentMessages()
+        send = _Send(bot)
+        context = f"interaction {delivery.interaction_id}"
         for item in _file_media(delivery.media):
-            method, payload = _media_send(target, item)
-            media_context = f"interaction {delivery.interaction_id} media"
-            sent.add(await call_method(token, method, payload, context=media_context), media_context)
+            await send.upload(item, *_media_send(target, item), context=f"{context} media")
 
-        payload: dict[str, Any] = {"chat_id": target, "text": _question_text(delivery)}
-        payload["reply_markup"], records = _ask_reply_markup(delivery, reply_hint)
-
-        data = await call_method(token, "sendMessage", payload, context=f"interaction {delivery.interaction_id}")
-        sent.add(data, f"interaction {delivery.interaction_id}")
+        reply_markup, records = _ask_reply_markup(delivery, reply_hint)
+        *leading, last = split_message(_question_text(delivery), self.max_message_chars)
+        for piece in leading:
+            await send.call("sendMessage", {"chat_id": target, "text": piece}, context=context)
+        data = await send.call(
+            "sendMessage", {"chat_id": target, "text": last, "reply_markup": reply_markup}, context=context
+        )
 
         if delivery.answer_format == "form" or delivery.answer_format in CALLBACK_LINK_FORMATS:
-            return sent.outcome(address.our_identity)
+            return send.outcome()
 
-        message_id = _result_message_id(data, f"interaction {delivery.interaction_id}")
+        message_id = _result_message_id(data, context)
         # The chat Telegram actually resolved the send to — the writer scopes its anchor
         # by this numeric id, matching the numeric ``chat.id`` the inbound reader derives.
-        chat_id = _result_chat_id(data, f"interaction {delivery.interaction_id}")
+        chat_id = _result_chat_id(data, context)
 
         entry = Correlation(
             callback_url=delivery.callback_url,
@@ -347,8 +347,9 @@ class TelegramChannel:
         # ``@username`` recipient never leaks into the key, so the reader's numeric-id key
         # matches. The reservation's lifetime is measured AFTER the send, so the key expires at
         # the deadline; a budget spent mid-send, or an anchor already held, is refused.
+        anchor = scoped_correlation_key(bot.id, str(chat_id), str(message_id))
         try:
-            await telegram_correlation_store.reserve(scoped_correlation_key(str(chat_id), str(message_id)), entry)
+            await telegram_correlation_store.reserve(anchor, entry)
         except PendingReplyExistsError as exc:
             raise ChannelDeliveryError(
                 f"question {delivery.interaction_id} was sent (message_id={message_id}) but its anchor is "
@@ -360,20 +361,37 @@ class TelegramChannel:
                 f"correlation could not be stored; the reply cannot be routed"
             ) from exc
 
+        # Only once the correlation is this question's: a settlement drops the options at the anchor.
+        try:
+            await keep_ask_anchor(
+                delivery.interaction_id, anchor, ttl_seconds=reply_lifetime_seconds(delivery.timeout_at)
+            )
+        except Exception as exc:
+            raise ChannelDeliveryError(
+                f"question {delivery.interaction_id} was sent (message_id={message_id}) but its anchor "
+                f"could not be stored; it could not be released once it ends"
+            ) from exc
+
         if records:
             # Keep the option records so an inbound callback_query maps its wire token back
             # to the exact option text. A store failure is loud: the keyboard's taps could
             # never be routed (a typed reply would still resolve via the correlation).
             try:
-                await set_options(
-                    str(chat_id), str(message_id), records, ttl_seconds=reply_lifetime_seconds(delivery.timeout_at)
-                )
+                await set_options(anchor, records, ttl_seconds=reply_lifetime_seconds(delivery.timeout_at))
             except Exception as exc:
                 raise ChannelDeliveryError(
                     f"question {delivery.interaction_id} was sent (message_id={message_id}) but its "
                     f"option list could not be stored; button taps cannot be routed"
                 ) from exc
-        return sent.outcome(address.our_identity)
+        return send.outcome()
+
+    async def settle(self, settlement: ChannelSettlement) -> None:
+        """Release what was kept for a question that ended; nothing held is nothing done.
+
+        No connection is read and no message sent is touched. A store fault raises a retryable
+        :class:`~tai42_contract.channels.ChannelDeliveryError`.
+        """
+        await release_ask(settlement.interaction_id)
 
     async def notify(self, notification: ChannelNotification) -> SendOutcome:
         """Send a fire-and-forget message; raise ``ChannelDeliveryError`` on any failure.
@@ -385,54 +403,38 @@ class TelegramChannel:
         surface (flat ``options`` or a sectioned list, with any ``header``/``footer``) is
         sent first, then each file media item (photo/document/video/audio) as its own
         message, then any shared ``location`` (a venue when it carries a name AND an address,
-        else a bare pin). A media-only notification (blank message, no interactive surface)
+        else the pin, then its one label). A media-only notification (blank message, no interactive surface)
         has no text body: the sendMessage is SKIPPED and only the media/location message(s)
         go out (a ``link`` item still renders as body text, so only a truly text-less send
         omits the message). A tap on a callback button enters the conversation as a visitor
-        message, so the option records are kept in a side record (bounded by
-        ``CHANNEL_TELEGRAM_OPTION_TAP_TTL_SECONDS``) for the inbound door to resolve. With
-        ``sender_identity`` set it must equal this bot's numeric id (else a typed refusal) and
-        the message goes to ``recipient`` verbatim, allowlist bypassed; unset applies the
-        allowlist (``resolve_address``). Exactly one send attempt per part.
+        message, so the option records are kept in a side record (bounded by the bot's
+        ``option_tap_ttl_seconds``) for the inbound door to resolve. With
+        ``sender_identity`` set the message goes out as the bot it names, to ``recipient``
+        verbatim, allowlist bypassed; unset applies the allowlist (``resolve_address``). Exactly
+        one send attempt per part.
         """
-        token = _require_delivery_secret(telegram_settings().bot_token, "CHANNEL_TELEGRAM_BOT_TOKEN")
-        address = self.resolve_address(notification.recipient, notification.sender_identity)
-        target = address.address
+        bot, target = await _resolve_send(notification.recipient, notification.sender_identity)
 
         # Refuse an unrenderable media item BEFORE any send (see deliver).
         _reject_unrenderable_media(notification.media)
+        if notification.header is not None:
+            _reject_unrenderable_media([notification.header])
 
-        sent = _SentMessages()
+        send = _Send(bot)
         if notification.options is not None or notification.sections is not None:
-            await self._send_interactive(token, target, notification, sent)
+            await self._send_interactive(bot, target, notification, send)
         else:
             body = self._plain_body(notification)
             if body.strip():
-                data = await call_method(
-                    token, "sendMessage", {"chat_id": target, "text": body}, context="notification"
-                )
-                sent.add(data, "notification")
+                await send.call("sendMessage", {"chat_id": target, "text": body}, context="notification")
 
         for item in _file_media(notification.media):
-            method, payload = _media_send(target, item)
-            try:
-                media_data = await call_method(token, method, payload, context="notification media")
-            except ChannelDeliveryError as exc:
-                raise ChannelDeliveryError(
-                    f"telegram multi-part send failed after delivering {sent.message_ids}: {exc}"
-                ) from exc
-            sent.add(media_data, "notification media")
+            await send.upload(item, *_media_send(target, item), context="notification media")
 
         if notification.location is not None:
-            method, payload = _location_send(target, notification.location)
-            try:
-                location_data = await call_method(token, method, payload, context="notification location")
-            except ChannelDeliveryError as exc:
-                raise ChannelDeliveryError(
-                    f"telegram multi-part send failed after delivering {sent.message_ids}: {exc}"
-                ) from exc
-            sent.add(location_data, "notification location")
-        return sent.outcome(address.our_identity)
+            for method, payload in _location_sends(target, notification.location):
+                await send.call(method, payload, context="notification location")
+        return send.outcome()
 
     async def signal_working(
         self,
@@ -452,7 +454,7 @@ class TelegramChannel:
         """
         if not active:
             return
-        await send_chat_action(int(recipient), "typing")
+        await send_chat_action((await sending_bot(sender_identity)).token, int(recipient), "typing")
 
     @staticmethod
     def _plain_body(notification: ChannelNotification) -> str:
@@ -466,12 +468,8 @@ class TelegramChannel:
             return "\n".join([notification.message, *link_lines])
         return "\n".join(link_lines)
 
-    async def _send_interactive(
-        self, token: str, target: str, notification: ChannelNotification, sent: _SentMessages
-    ) -> None:
+    async def _send_interactive(self, bot: Bot, target: str, notification: ChannelNotification, send: _Send) -> None:
         """Send one interactive notification (flat ``options`` or a sectioned list) and store its option side record.
-
-        Records each message the send produced in ``sent``, in order.
 
         The keyboard carries the reply/link buttons; the body carries the prompt, any
         section titles, link-media lines and an italic footer. A media ``header`` rides the
@@ -493,7 +491,7 @@ class TelegramChannel:
         )
 
         anchor = await self._send_interactive_message(
-            token, target, notification.header, body_text, parse_mode, keyboard, sent
+            send, target, notification.header, body_text, parse_mode, keyboard
         )
 
         if records:
@@ -504,7 +502,9 @@ class TelegramChannel:
             chat_id = _result_chat_id(anchor, "notification")
             try:
                 await set_options(
-                    str(chat_id), str(message_id), records, ttl_seconds=telegram_settings().option_tap_ttl_seconds
+                    scoped_correlation_key(bot.id, str(chat_id), str(message_id)),
+                    records,
+                    ttl_seconds=connection_settings(bot).option_tap_ttl_seconds,
                 )
             except Exception as exc:
                 raise ChannelDeliveryError(
@@ -514,50 +514,29 @@ class TelegramChannel:
 
     @staticmethod
     async def _send_interactive_message(
-        token: str,
+        send: _Send,
         target: str,
         header: MediaItem | None,
         body_text: str,
         parse_mode: str | None,
         keyboard: dict[str, Any],
-        sent: _SentMessages,
     ) -> dict[str, Any]:
-        """Send the message that CARRIES the inline keyboard.
-
-        Records each send in ``sent`` and returns the response of the
-        keyboard-carrying (anchor) message.
+        """Send the message that CARRIES the inline keyboard and return its response, the anchor's.
 
         With no header it is one ``sendMessage``. With a media header it rides the standard
         composition: the media sent WITH the body as its caption and the keyboard attached
         (one message) when the body fits Telegram's caption cap; a longer body degrades to a
         separate media message (no caption) followed by the text-plus-keyboard message.
         """
-        if header is None:
-            payload: dict[str, Any] = {"chat_id": target, "text": body_text, "reply_markup": keyboard}
-            if parse_mode is not None:
-                payload["parse_mode"] = parse_mode
-            data = await call_method(token, "sendMessage", payload, context="notification")
-            sent.add(data, "notification")
-            return data
-
-        method, source_key = _MEDIA_SEND[header.kind]
-        if _utf16_units(body_text) <= _CAPTION_MAX_UTF16_UNITS:
-            payload = {"chat_id": target, source_key: header.url, "caption": body_text, "reply_markup": keyboard}
-            if parse_mode is not None:
-                payload["parse_mode"] = parse_mode
-            data = await call_method(token, method, payload, context="notification header")
-            sent.add(data, "notification header")
-            return data
-
-        # Body too long for a caption: send the header media alone, then the text-plus-keyboard
-        # message (which carries the keyboard and anchors the option side record).
-        header_data = await call_method(
-            token, method, {"chat_id": target, source_key: header.url}, context="notification header"
-        )
-        sent.add(header_data, "notification header")
-        payload = {"chat_id": target, "text": body_text, "reply_markup": keyboard}
+        controls: dict[str, Any] = {"reply_markup": keyboard}
         if parse_mode is not None:
-            payload["parse_mode"] = parse_mode
-        data = await call_method(token, "sendMessage", payload, context="notification")
-        sent.add(data, "notification")
-        return data
+            controls["parse_mode"] = parse_mode
+        if header is not None:
+            # The caption of a header message is the body, never the item's own.
+            method, file_field, fields = _media_send(target, header.model_copy(update={"caption": None}))
+            if _utf16_units(body_text) <= _CAPTION_MAX_UTF16_UNITS:
+                captioned = {**fields, "caption": body_text, **controls}
+                return await send.upload(header, method, file_field, captioned, context="notification header")
+            await send.upload(header, method, file_field, fields, context="notification header")
+        payload = {"chat_id": target, "text": body_text, **controls}
+        return await send.call("sendMessage", payload, context="notification")

@@ -24,7 +24,6 @@ is ``schema_`` (aliased) because a ``schema`` field would shadow
 
 from __future__ import annotations
 
-import json
 import re
 from datetime import datetime
 from typing import Annotated, Any, Literal
@@ -41,7 +40,9 @@ from pydantic import (
 )
 
 from tai42_contract.conversation_target import ConversationTargetKind
+from tai42_contract.json_size import json_size_bytes
 from tai42_contract.locale import canonical_locale
+from tai42_contract.ownership import PrincipalId
 from tai42_contract.states.migration import StateMigration
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
 
@@ -73,8 +74,8 @@ KEY_MAX_CHARS = 512
 #: early refusal.
 MAX_RETENTION_DAYS = 2_147_483_647
 
-#: The upper bound on a :class:`WriteOrigin` ``meta`` bag: the byte length of its compact
-#: JSON serialization. A larger bag is refused loudly at the model boundary.
+#: The upper bound on a :class:`WriteOrigin` ``meta`` bag: the UTF-8 bytes of its compact JSON
+#: text. A larger bag is refused loudly at the model boundary.
 MAX_ORIGIN_META_BYTES = 4096
 
 #: A write regime: ``single`` (one writer), ``composing`` (keyed ops or appends only) or ``free``.
@@ -219,11 +220,11 @@ class WriteOrigin(BaseModel):
         if value is None:
             return value
         try:
-            encoded = json.dumps(value, separators=(",", ":")).encode("utf-8")
+            size = json_size_bytes(value)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"origin meta must be a JSON object: {exc}") from exc
-        if len(encoded) > MAX_ORIGIN_META_BYTES:
-            raise ValueError(f"origin meta is {len(encoded)} bytes serialized; the limit is {MAX_ORIGIN_META_BYTES}")
+        if size > MAX_ORIGIN_META_BYTES:
+            raise ValueError(f"origin meta is {size} bytes serialized; the limit is {MAX_ORIGIN_META_BYTES}")
         return value
 
 
@@ -634,9 +635,9 @@ class StateBatchWrite(BaseModel):
     state and surviving subject), and its consumer ``origin``. Exactly ONE authoring source is
     set — a raw ``ops`` batch (applied as ``apply`` would) OR a ``template_jq`` program name with its
     ``input`` (applied as ``apply_template_jq`` would); setting both, or neither, is refused
-    loudly, and ``input`` is meaningful only with ``template_jq``. Frozen
-    so a queued item cannot be mutated between build and the one transaction that applies the
-    batch.
+    loudly, and ``input`` is meaningful only with ``template_jq``. ``principal`` is the one USE on
+    the state is asked of; ``None``, the acting principal. Frozen so a queued item cannot be mutated
+    between build and the one transaction that applies the batch.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -648,6 +649,7 @@ class StateBatchWrite(BaseModel):
     input: Any = None
     op_id: str | None = None
     origin: WriteOrigin
+    principal: PrincipalId | None = None
 
     @model_validator(mode="after")
     def _exactly_one_source(self) -> StateBatchWrite:
@@ -678,13 +680,15 @@ class TemplateJqCall(BaseModel):
 
     ``name`` is the program reference (``name`` or ``<template>.<name>``) and ``args`` the
     program's single ``$params`` object (every declared key present — a value may be null — and
-    no other key). Frozen.
+    no other key). ``principal`` is the one USE on the state is asked of; ``None``, the acting
+    principal. Frozen.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     name: str
     args: dict[str, Any] = Field(default_factory=dict[str, Any])
+    principal: PrincipalId | None = None
 
 
 class TemplateJqApplyResult(BaseModel):
@@ -752,44 +756,3 @@ class WritesPage(BaseModel):
 
     items: list[WriteEntry] = Field(default_factory=list[WriteEntry])
     next_cursor: str | None = None
-
-
-class ConsumerLink(BaseModel):
-    """Where the Studio opens a consumer.
-
-    A feature ``token`` + ``search`` (a states page → hooks/scheduling/presets cross-link) OR a
-    ``plugin_path`` + ``search`` (a plugin's own screen). All optional — a consumer that renders no
-    link supplies none.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    token: str | None = None
-    plugin_path: str | None = None
-    search: dict[str, Any] | None = None
-
-
-class ConsumerRow(BaseModel):
-    """One thing that binds a state, as the Consumers tab reads it.
-
-    Its ``kind`` (hook / schedule / preset / a consumer plugin's own kind), ``name``,
-    human ``detail`` and optional ``link``. ``unavailable`` (mutually exclusive with the rest) marks a
-    consumer family that cannot be listed on this deployment (e.g. no scheduling backend), surfaced
-    as a muted line — never swallowed.
-
-    ``owned_kind`` is the key of the owned kind whose record ``name`` is (``None``: no owned record). The
-    consumers of a kind whose records the caller may not open are a single count row: ``kind``,
-    ``withheld``, how many consumers it stands for (a record that binds the state twice is two), and
-    ``detail``, the count and why, with no name, link or ``owned_kind``. A lister names every consumer
-    and never sets ``withheld``.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    kind: str
-    name: str | None = None
-    detail: str | None = None
-    link: ConsumerLink | None = None
-    unavailable: str | None = None
-    owned_kind: str | None = Field(default=None, min_length=1)
-    withheld: int | None = Field(default=None, ge=1)

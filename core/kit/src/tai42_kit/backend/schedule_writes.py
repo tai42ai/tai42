@@ -6,12 +6,13 @@ cadence, against the backend's
 :class:`~tai42_contract.backend.schedule_store.ScheduleWriter` before it writes; the writer stores
 the record's target and the schedule door's signal inside the job kwargs it fires with, and the
 record's ownership fields beside them, which every backend reads back through
-:func:`read_stored_ownership`.
+:func:`read_stored_ownership`. A store writes a fire's outcome over the error it holds by one rule,
+:func:`error_written_since_read`.
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -27,6 +28,7 @@ from tai42_contract.backend.scheduling import (
     OwnedSchedule,
     ScheduleOwnership,
     ScheduleRecord,
+    ScheduleRowError,
     posix_to_utc_iso,
 )
 
@@ -118,6 +120,35 @@ def owned_schedule(schedule: StoredSchedule | ScheduleRecord) -> OwnedSchedule:
             "runs_as_fingerprint": schedule.kwargs.get(SCHEDULE_RUNS_AS_FINGERPRINT_ARG),
         }
     )
+
+
+def rekeyed_kwargs(kwargs: Mapping[str, Any], record: OwnedSchedule) -> dict[str, Any]:
+    """The job kwargs ``kwargs`` with ``record``'s ``runs_as`` pair in place of theirs; none where it names no key."""
+    rest = {
+        name: value
+        for name, value in kwargs.items()
+        if name not in (SCHEDULE_RUNS_AS_ARG, SCHEDULE_RUNS_AS_FINGERPRINT_ARG)
+    }
+    if record.runs_as is None:
+        return rest
+    return {
+        **rest,
+        SCHEDULE_RUNS_AS_ARG: record.runs_as,
+        SCHEDULE_RUNS_AS_FINGERPRINT_ARG: record.runs_as_fingerprint,
+    }
+
+
+def error_written_since_read(found: ScheduleRowError | None, read: ScheduleRowError | None) -> bool:
+    """Whether ``found``, the error a store holds now, was written after a fire read ``read``.
+
+    It was where it is another error not stamped before ``read``; one of the two with no stamp is told by
+    being another error alone. Stamps are compared as text: every writer stamps ISO-8601 UTC in one form.
+    """
+    if found is None or found == read:
+        return False
+    if read is None or found.at_iso is None or read.at_iso is None:
+        return True
+    return found.at_iso >= read.at_iso
 
 
 async def owned_stored_schedule(store: ScheduleStore, name: str) -> OwnedSchedule | None:

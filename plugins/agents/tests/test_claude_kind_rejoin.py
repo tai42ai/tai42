@@ -8,7 +8,6 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from pydantic import SecretStr
 from tai42_contract.agent_kinds import (
     Acknowledged,
     AcknowledgedTurn,
@@ -19,7 +18,6 @@ from tai42_contract.agent_kinds import (
     ResolvedInput,
     RewindResult,
 )
-from tai42_contract.connectors.models import ConnectionCredential, ResolvedConnection
 from tai42_contract.sandbox import SandboxError
 
 from tai42_agents.claude_code import ClaudeCodeKind
@@ -32,6 +30,7 @@ from tai42_agents.claude_code.engine.protocol import (
 )
 from tai42_agents.claude_code.kind.delivery import ENGINE_ENDED, DeliveryEndedError
 
+from ._credential_ways import connection
 from ._kind_engine import HELLO, REFUSED, final, final_event, next_relay, read, send, started, usage
 from ._session_runtime_fake import FakeExecHandle, FakeSessionRuntime, FakeTurnRuntime, FakeWorkRuntime, HeldBridge
 from ._waits import DEADLINE_SECONDS, let_run, until
@@ -39,14 +38,7 @@ from ._waits import DEADLINE_SECONDS, let_run, until
 pytestmark = pytest.mark.usefixtures("claude_deployment")
 
 SIGNED_IN = {
-    "claude_code": ResolvedConnection(
-        id="c-1",
-        connector_id="claude_code",
-        shared=False,
-        way="api_key",
-        enabled_sub_services=[],
-        credential=ConnectionCredential(access_token=None, fields={"anthropic_api_key": SecretStr("s")}),
-    )
+    "claude_code": connection("api_key", {"anthropic_api_key": "s"}),
 }
 RUNS_TURN_1 = replace(HELLO, state="mid_turn", turn=1)
 

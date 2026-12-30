@@ -1,4 +1,4 @@
-"""A template's stored folders: every ``StoredFolder`` its body holds, with the noun its refusals name it by."""
+"""A template's stored folders: every ``StoredFolder`` its body holds, with its refusals' noun and its pinned files."""
 
 from __future__ import annotations
 
@@ -36,4 +36,17 @@ def template_folders(body: AgentTemplateBody) -> list[TemplateFolder]:
     ]
 
 
-__all__ = ["STORED_FOLDER_FIELDS", "TemplateFolder", "template_folders"]
+def pinned_folders(name: str, version: int, body: AgentTemplateBody) -> list[tuple[TemplateFolder, list[str]]]:
+    """Every stored folder of ``body``, stored as ``version`` of template ``name``, with the files it pins.
+
+    A version's folders are pinned at its save; one holding no pinned ``files`` raises ``RuntimeError``.
+    """
+    pinned: list[tuple[TemplateFolder, list[str]]] = []
+    for each in template_folders(body):
+        if each.folder.files is None:
+            raise RuntimeError(f"agent {name} version {version}: {each.label} has no pinned files")
+        pinned.append((each, each.folder.files))
+    return pinned
+
+
+__all__ = ["STORED_FOLDER_FIELDS", "TemplateFolder", "pinned_folders", "template_folders"]

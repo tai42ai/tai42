@@ -10,11 +10,21 @@ from __future__ import annotations
 from typing import Annotated, Any, Final, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, PositiveInt, RootModel, StringConstraints, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    NonNegativeInt,
+    PositiveInt,
+    RootModel,
+    StringConstraints,
+    field_validator,
+)
 from tai42_contract.presets import PresetSpec
 from tai42_contract.states import StateSubject
 from tai42_contract.template import TemplatedText
 from tai42_kit.data_uri import data_uri_type, read_data_uri
+from tai42_kit.llm.settings import ContextOverflowOwn, ThreadRetentionOwn
 
 #: The key an attachment's JSON schema carries so a schema form knows the field for the attach control.
 ATTACHMENT_ANNOTATION_KEY: Final = "x-tai42-attachment"
@@ -95,6 +105,40 @@ class ModelCallInputBody(BaseModel):
 
 ToolsReach = list[str] | Literal["all-readable"]
 
+StopAfterToolNames = Annotated[
+    list[str] | None,
+    Field(
+        description="The tools or presets of this call, by name, after which the turn ends with no more words from "
+        "the model; where one fails, or a tool not named here is called beside it, the model goes on."
+    ),
+]
+
+StructuredOutputRetries = Annotated[
+    NonNegativeInt | None,
+    Field(
+        description="How many times the model is asked again after an answer that does not match the response format; "
+        "unset uses the installation's."
+    ),
+]
+
+OwnContextOverflow = Annotated[
+    ContextOverflowOwn | None,
+    Field(
+        title="Context Overflow",
+        description="How this call shortens a long conversation; each value left unset is the installation's.",
+    ),
+]
+
+OwnThreadRetention = Annotated[
+    ThreadRetentionOwn | None,
+    Field(
+        title="Thread Retention",
+        description="How long this call's thread is kept, never longer than the installation's; an unset "
+        "waiting_minutes is the installation's, an unset finished_minutes the installation's but never longer than "
+        "this call's own waiting.",
+    ),
+]
+
 
 class ModelCallArguments(BaseModel):
     """The model call's arguments, as its tool face takes them."""
@@ -105,13 +149,17 @@ class ModelCallArguments(BaseModel):
     instructions: TemplatedText | None = None
     tools: ToolsReach | None = None
     presets: list[PresetSpec] | None = None
+    stop_after_tools: StopAfterToolNames = None
     response_format: TemplatedText | dict[str, Any] | None = None
+    structured_output_retries: StructuredOutputRetries = None
     llm_provider: str | None = None
     llm_kwargs: dict[str, Any] | None = None
     max_steps: PositiveInt | None = None
+    context_overflow: OwnContextOverflow = None
     thread: NonBlank | None = None
     checkpoint: NonBlank | None = None
     checkpoint_provider: NonBlank | None = None
+    thread_retention: OwnThreadRetention = None
     system_content_kwargs: dict[str, Any] | None = None
     user_content_kwargs: dict[str, Any] | None = None
 
@@ -129,7 +177,11 @@ __all__ = [
     "ModelCallArguments",
     "ModelCallInputBody",
     "ModelCallRequest",
+    "OwnContextOverflow",
+    "OwnThreadRetention",
+    "StopAfterToolNames",
     "StoredFile",
+    "StructuredOutputRetries",
     "ToolsReach",
     "UnseenLine",
 ]

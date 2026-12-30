@@ -196,6 +196,11 @@ def test_a_reload_that_drops_a_route_and_moves_the_budget_is_charged_at_the_new_
     assert statuses == [200, 200, 200, 429]
 
 
+def test_the_override_s_help_says_a_route_s_declared_family_is_the_name_to_use() -> None:
+    text = RateLimitSettings.model_fields["families"].description or ""
+    assert "unless the route declares its own family, which is then the name to use" in text
+
+
 # -- the registry's generation accessors --------------------------------------
 
 

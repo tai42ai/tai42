@@ -112,7 +112,7 @@ EPSILON_V2_VERSION = "0.2.0"
 # forge stamps none (:func:`forge_fixture_artifacts`). The install writes a manifest
 # ``mcp`` entry titled by the item name, under which the mounted tool binds.
 ETA_MCP_TITLE = "e2e_eta_mcp"
-ETA_MCP_TOOL = "e2e_eta_mcp_ping"
+ETA_MCP_TOOL = "e2e_eta_mcp__ping"
 # The console script the eta distribution installs (its ``[project.scripts]`` entry).
 ETA_SCRIPT = "tai-e2e-market-eta-mcp"
 
@@ -131,7 +131,7 @@ OMICRON_PACKAGE = "tai-e2e-market-omicron"
 OMICRON_REF = "tai42/e2e-omicron"
 OMICRON_VERSION = "0.1.0"
 OMICRON_MCP_TITLE = "e2e_omicron_mcp"
-OMICRON_MCP_TOOL = "e2e_omicron_mcp_ping"
+OMICRON_MCP_TOOL = "e2e_omicron_mcp__ping"
 OMICRON_SCRIPT = "tai-e2e-market-omicron-mcp"
 
 # Pi is the mcp-server fixture over the lambda fixture's recycle-class key: its item's
@@ -190,8 +190,8 @@ DELTA_REPOSITORY_URL = "https://github.com/tai42ai/tai-e2e-market-delta"
 
 # ---- descriptor-only (source='spec') fixtures ---------------------------
 #
-# iota / kappa are yml-only ``mcp-server`` items each shipping a connector: they ship NO package, so the forge
-# builds no wheel and the registry classifies them ``source='spec'`` (the raw
+# iota / kappa / tau / upsilon are yml-only listings of ``mcp-server`` items: they ship
+# NO package, so the forge builds no wheel and the registry classifies them ``source='spec'`` (the raw
 # ``tai-plugin.yml`` at the tag is the artifact, its sha256 the ingest-time integrity
 # digest). The served yml carries real values the model demands (an http(s) MCP url, a
 # stdio interpreter path), which are only known once a stack allocates them, so each
@@ -232,8 +232,6 @@ IOTA_MONOREPO_TAG = "tai42-connector-iota-v0.2.0"
 
 # kappa — a yml-only item shipping a connector of one ``form`` way, launching the managed stdio
 # MCP server. One version; installs with NO env dialog, connects with the values the person supplies.
-KAPPA_NAMESPACE = "tai42"
-KAPPA_NAME = "kappa"
 KAPPA_REF = "tai42/kappa"
 KAPPA_CONNECTOR_ID = "kappa"
 KAPPA_REPOSITORY_URL = "https://github.com/tai42ai/tai-e2e-market-kappa"
@@ -243,6 +241,29 @@ KAPPA_TAG = "v0.1.0"
 # server reflects each back through ``reflect_env``.
 KAPPA_CONFIG_FIELD_REQUIRED = "kappa_alpha"
 KAPPA_CONFIG_FIELD_SECRET = "kappa_beta"
+
+# tau — a yml-only listing of two items: one ships a connector of several sub-services, so it takes the
+# connector's name and one name per sub-service, and one is an ``mcp`` entry, which takes its title. Both run the
+# managed stdio MCP server. Two versions publish, 0.2.0 adding a sub-service.
+TAU_REF = "tai42/tau"
+TAU_CONNECTOR_ID = "tau"
+TAU_REPOSITORY_URL = "https://github.com/tai42ai/tai-e2e-market-tau"
+TAU_VERSION_V1 = "0.1.0"
+TAU_VERSION_V2 = "0.2.0"
+TAU_TAG_V1 = "v0.1.0"
+TAU_TAG_V2 = "v0.2.0"
+TAU_SUB_SERVICES_V1 = ("alpha", "beta")
+TAU_SUB_SERVICE_V2_ADDED = "gamma"
+# The ``mcp`` entry's title as it is served, and the name its server's ``ping`` is served under.
+TAU_MCP_PREFIX = "tau_probe"
+TAU_MCP_TOOL = "tau_probe__ping"
+
+# upsilon — a yml-only item that uses the connector kappa ships, so it installs only beside kappa.
+UPSILON_NAME = "upsilon"
+UPSILON_REF = "tai42/upsilon"
+UPSILON_REPOSITORY_URL = "https://github.com/tai42ai/tai-e2e-market-upsilon"
+UPSILON_VERSION = "0.1.0"
+UPSILON_TAG = "v0.1.0"
 
 # The ``{{TOKEN}}`` grammar the descriptor templates use (upper-snake names). Any token
 # still present after substitution is a fixture bug, rejected loudly by the renderer.
@@ -471,3 +492,29 @@ def render_kappa_descriptor(python: str) -> str:
     """Render the kappa item's ``tai-plugin.yml``, launching the managed stdio MCP server with
     ``python`` (the SUT interpreter that already has ``tai42_e2e_fixtures``)."""
     return render_descriptor_fixture(_descriptor_template("kappa"), {"PYTHON": python}).decode("utf-8")
+
+
+def render_upsilon_descriptor(python: str) -> str:
+    """Render the upsilon item's ``tai-plugin.yml``, its server launched with ``python``."""
+    return render_descriptor_fixture(_descriptor_template("upsilon"), {"PYTHON": python}).decode("utf-8")
+
+
+def render_tau_descriptor(python: str, version: str) -> str:
+    """Render the tau listing's ``tai-plugin.yml`` for ``version``, its servers launched with ``python``.
+
+    ``0.1.0`` declares the connector's sub-services of ``TAU_SUB_SERVICES_V1``; ``0.2.0`` adds
+    ``TAU_SUB_SERVICE_V2_ADDED``."""
+    added = () if version == TAU_VERSION_V1 else (TAU_SUB_SERVICE_V2_ADDED,)
+    sub_services = "\n".join(
+        f"""\
+        {sub}:
+          id: {sub}
+          display_name: {sub.title()}
+          mcp_server:
+            type: stdio
+            command: {python}
+            args: [-m, tai42_e2e_fixtures.managed_mcp_server]"""
+        for sub in (*TAU_SUB_SERVICES_V1, *added)
+    )
+    values = {"PYTHON": python, "VERSION": version, "SUB_SERVICES": sub_services}
+    return render_descriptor_fixture(_descriptor_template("tau"), values).decode("utf-8")

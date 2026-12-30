@@ -21,19 +21,14 @@ from typing import Any, cast
 
 import pytest
 
+from tai42_e2e.channel_doors import SLACK_INBOUND_PATH, WHATSAPP_INBOUND_PATH, post_inbound
 from tai42_e2e.manifests import BRIDGE_WHATSAPP_CLIENT, BRIDGE_WHATSAPP_PHONE_ID
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.provider_stub import SignedInbound
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.waiting import wait_absent_async
 
-from ._bridge_support import (
-    SLACK_INBOUND_PATH,
-    TELEGRAM_INBOUND_PATH,
-    WHATSAPP_INBOUND_PATH,
-    BridgeHarness,
-    post_inbound,
-)
+from ._bridge_support import TELEGRAM_INBOUND_PATH, BridgeHarness
 from ._rejection_support import REJECTION_NOTICES, assert_rejected, notices_to
 
 pytestmark = [
@@ -41,6 +36,7 @@ pytestmark = [
         "kind:identity", "probe-tools", "setting:conversations", "setting:seeded-access-control", "store:redis"
     ),
     pytest.mark.leg("mock", "telegram", "slack", "twilio", "whatsapp"),
+    pytest.mark.usefixtures("media_bridge_default_accounts"),
 ]
 
 # Far enough out that the pending question is answered before it expires.

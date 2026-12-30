@@ -20,7 +20,8 @@ from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from tai42_contract.states.models import STATE_NAME_RE
+from tai42_contract.ownership.record import PrincipalId
+from tai42_contract.states.models import STATE_NAME_RE, StateSubject
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
 
 if TYPE_CHECKING:
@@ -261,4 +262,39 @@ class StateBinding(BaseModel):
     states: list[StateAttach] = Field(min_length=1)
 
 
-__all__ = ["StateAttach", "StateBinding", "StateInjection", "StateUpdate"]
+class SettledUpdate(BaseModel):
+    """One ``update`` a run's end makes, and whose it is: exactly one of ``preset`` and ``owner`` is set.
+
+    ``preset`` is the preset whose own binding holds it: the stored texts it names are used with the right of the
+    preset's owner, as the preset's record stands then. ``owner`` is the principal a door's update belongs to, as it
+    stood when the run started. Frozen.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    update: StateUpdate
+    preset: str | None = None
+    owner: PrincipalId | None = None
+
+    @model_validator(mode="after")
+    def _one_of_preset_and_owner(self) -> SettledUpdate:
+        if (self.preset is None) == (self.owner is None):
+            raise ValueError("a settled update carries exactly one of preset and owner")
+        return self
+
+
+class SettledAttach(BaseModel):
+    """What the updates of one attach write in one run: the ``updates`` and the record they go to.
+
+    ``subject`` is the record the attach's injections read, settled from the run input as it stood before any
+    injection. An attach whose ``scope_expr`` skipped the run has none. Frozen.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    state: str
+    subject: StateSubject
+    updates: list[SettledUpdate]
+
+
+__all__ = ["SettledAttach", "SettledUpdate", "StateAttach", "StateBinding", "StateInjection", "StateUpdate"]

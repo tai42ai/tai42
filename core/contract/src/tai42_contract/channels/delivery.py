@@ -37,9 +37,9 @@ with warnings.catch_warnings():
     class ChannelDelivery(BaseModel):
         """One question handed to a channel for out-of-band delivery.
 
-        ``callback_url`` is where the human answers. For every format but
-        ``external`` it is the public ``/api/interactions/callback/{ticket}``
-        answer sink, and the channel arranges for the human's reply to reach it.
+        For every format but ``external``, ``callback_url`` is the question's
+        public ``/api/interactions/callback/{ticket}`` page: the channel claims
+        the human's reply by it, or sends it to the human to answer there.
         For ``external`` it is the page the human visits: the ask's own link,
         the callback URL itself for an ask with no link of its own, or the page
         of a session's question cards for a session's ask sent as a link.
@@ -92,8 +92,8 @@ with warnings.catch_warnings():
         # The form's reaction triggers, present only for ``form``: which fields' change,
         # which pages' advance, and whether submission fires the form's reaction handler
         # while it is open. None means a static (non-reacting) form. Validated against the
-        # schema/pages at the ask door; a channel renders the reactive controls and routes
-        # each trigger back through the reaction door.
+        # schema/pages at the ask door; a channel renders the reactive controls and runs
+        # a reaction for each trigger.
         reactions: FormReactions | None = None
         # The caller's words for this send's platform-drawn texts (buttons, headings, message
         # lines, answer-page sentences, refusal sentences, status copy), grouped by what each
@@ -107,9 +107,9 @@ with warnings.catch_warnings():
         time_zone: str | None = None
         media: list[MediaItem] | None = None  # display media rendered WITH the question; None -> none
         # The ask's digression policy for a rejected reply; the channel carries it onto the
-        # ``Correlation`` it parks so the shared answer ladder reads it at the 400 decision.
+        # ``Correlation`` it parks so the shared answer ladder reads it when the ask refuses a reply.
         on_mismatch: AnswerMismatchPolicy = AnswerMismatchPolicy.RETRY
-        callback_url: str  # the answer sink, or for ``external`` the page the human visits
+        callback_url: str  # the question's own page, or for ``external`` the page the human visits
         timeout_at: datetime  # tz-aware; the plugin may surface a deadline to the human
         # True when the answer body must not be persisted. A channel that stores what passed
         # through it keeps that an answer was given, never the answer.

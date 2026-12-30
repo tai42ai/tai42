@@ -10,7 +10,10 @@ leg is READY, not run (it runs only where ``TAI_E2E_REAL`` names the seam and it
 
 from __future__ import annotations
 
+import json
+
 import pytest
+from tai42_skeleton.connectors.oauth.authorization import check_redirect_issuer
 
 from tai42_e2e import StackConfig, Topology
 from tai42_e2e.child_env import origin_allowlist_env
@@ -18,6 +21,7 @@ from tai42_e2e.manifests import (
     _STRIPE_TEST_SECRET_KEY,
     ATLASSIAN_CLIENT_ID,
     CHANNEL_CONNECTOR,
+    CONNECTOR_TYPE_MODULE,
     CONSENT_CONNECTOR,
     DECLARED_CONNECTOR,
     DISCOVERED_REPROBE_INTERVAL_SECONDS,
@@ -26,6 +30,7 @@ from tai42_e2e.manifests import (
     GOOGLE_CLIENT_ID,
     KEYED_CONNECTOR,
     PAIR_CONNECTOR,
+    SHIPPED_CONNECTOR_ISSUERS,
     SLACK_CLIENT_ID,
     STRIPE_CONNECTOR,
     _llm_env,
@@ -212,7 +217,8 @@ def test_stripe_stack_installs_the_connector_its_tools_name(monkeypatch: pytest.
         never_booted_resources(stripe_stub_base="http://127.0.0.1:9/stripe", connectors_kek="a2VrLWtleQ=="), _VARIANTS
     )
     installed = [
-        (entry["item"], entry["cardinality"], entry["connector"]["id"]) for entry in cfg.manifest["connectors"]
+        (entry["item"], entry["connector"]["cardinality"], entry["connector"]["id"])
+        for entry in cfg.manifest["connectors"]
     ]
     assert installed == [("confirm_stripe_payment", "one", STRIPE_CONNECTOR)]
     stripe_rows = {
@@ -336,7 +342,7 @@ def test_connectors_mock_default_keeps_loopback_allowlist(monkeypatch: pytest.Mo
     cfg = build_shipped_connectors_stack(never_booted_resources(), _VARIANTS)
     assert shipped_vendor_app("google")[0] == GOOGLE_CLIENT_ID
     assert shipped_vendor_app("atlassian")[0] == ATLASSIAN_CLIENT_ID
-    # No client rides the environment: a scenario sets each vendor app through the marketplace.
+    # No client rides the environment: a scenario sets each vendor app.
     assert not any(key.startswith("CONNECTORS_GOOGLE_") for key in cfg.env)
     # the allowlist key stays boot-filled from the loopback origin (no public override)
     assert cfg.origin_allowlist_env_keys == ["CONNECTORS_REDIRECT_URI_ALLOWLIST"]
@@ -385,6 +391,47 @@ def test_the_discovered_candidate_keeps_the_shipped_connector_but_its_sign_in_en
     assert candidate.item == shipped.item
     (shipped_sign_in,) = [way.credential.oauth for way in shipped.connector.ways if way.credential.oauth is not None]
     assert sign_in.extra_authorize_params == shipped_sign_in.extra_authorize_params
+    assert sign_in.dead_grant_errors == shipped_sign_in.dead_grant_errors
+
+
+def test_the_github_sign_in_takes_the_issuer_its_redirect_names() -> None:
+    sign_in = shipped_installed_connector("github").connector.sign_in
+    assert sign_in is not None
+    assert sign_in.issuer is not None
+    check_redirect_issuer(recorded_issuer=sign_in.issuer, iss_required=False, iss=SHIPPED_CONNECTOR_ISSUERS["github"])
+
+
+def test_the_github_orgs_service_selects_the_team_tools_toolset_too() -> None:
+    launch = shipped_installed_connector("github").connector.sub_services["orgs"].mcp_server
+    assert launch is not None
+    assert launch.extra_headers["X-MCP-Toolsets"] == "context,orgs"
+
+
+def test_the_slack_connector_asks_for_every_scope_its_search_tools_need() -> None:
+    (slack,) = shipped_installed_connector("slack").connector.sub_services.values()
+    assert {scope for scope in slack.scopes if scope.startswith("search:")} == {
+        "search:read.public",
+        "search:read.private",
+        "search:read.mpim",
+        "search:read.im",
+        "search:read.files",
+        "search:read.users",
+    }
+
+
+@pytest.mark.parametrize("name", ["google", "atlassian", "slack", "github"])
+def test_no_two_sub_services_of_a_shipped_connector_reach_one_server_alike(name: str) -> None:
+    launches = [
+        sub_service.mcp_server.model_dump_json() if sub_service.mcp_server is not None else sub_service.entry_point
+        for sub_service in shipped_installed_connector(name).connector.sub_services.values()
+    ]
+    assert len(launches) == len(set(launches))
+
+
+def test_the_slack_sign_in_names_its_services_words_for_a_dead_grant() -> None:
+    sign_in = shipped_installed_connector("slack").connector.sign_in
+    assert sign_in is not None
+    assert sign_in.dead_grant_errors == ["invalid_refresh_token", "token_revoked"]
 
 
 def _allowlist_cfg(*, public: bool) -> StackConfig:
@@ -410,10 +457,10 @@ def test_origin_allowlist_engine_hook_public_vs_loopback() -> None:
     }
 
 
-def test_the_discovered_servers_profile_mounts_the_provider_door_over_the_fixture() -> None:
+def test_the_discovered_servers_profile_installs_its_items_over_the_fixture_and_signs_people_in() -> None:
     cfg = build_discovered_connectors_stack(never_booted_resources(oauth_mcp_base_url="http://127.0.0.1:9"), _VARIANTS)
     # The profile's own fixture items, installed over the fixture, and the fake channel item's
-    # ``many`` connector: their connectors and managed entries.
+    # ``many`` connector.
     assert [entry["connector"]["id"] for entry in cfg.manifest["connectors"]] == [
         PAIR_CONNECTOR,
         CONSENT_CONNECTOR,
@@ -421,14 +468,21 @@ def test_the_discovered_servers_profile_mounts_the_provider_door_over_the_fixtur
         KEYED_CONNECTOR,
         CHANNEL_CONNECTOR,
     ]
-    assert {entry["title"]: entry["config"]["url"] for entry in cfg.manifest["mcp"]} == {
-        f"{PAIR_CONNECTOR}_first": "http://127.0.0.1:9/mcp",
-        f"{PAIR_CONNECTOR}_second": "http://127.0.0.1:9/mcp",
-        f"{CONSENT_CONNECTOR}_first": "http://127.0.0.1:9/mcp",
-        f"{CONSENT_CONNECTOR}_extra": "http://127.0.0.1:9/mcp",
+    servers = {
+        (entry["connector"]["id"], sub_service): row["mcp_server"]["url"]
+        for entry in cfg.manifest["connectors"]
+        for sub_service, row in entry["connector"].get("sub_services", {}).items()
     }
-    assert "tai42_skeleton.routers.marketplace" in cfg.manifest["routers_modules"]
+    assert servers == {
+        (PAIR_CONNECTOR, "first"): "http://127.0.0.1:9/mcp",
+        (PAIR_CONNECTOR, "second"): "http://127.0.0.1:9/mcp",
+        (CONSENT_CONNECTOR, "first"): "http://127.0.0.1:9/mcp",
+        (CONSENT_CONNECTOR, "extra"): "http://127.0.0.1:9/mcp",
+    }
+    assert "tai42_skeleton.routers.connectors" in cfg.manifest["routers_modules"]
+    assert CONNECTOR_TYPE_MODULE in cfg.manifest["lifecycle_modules"]
     assert cfg.env["ACCESS_CONTROL_ENABLE"] == "true"
+    assert json.loads(cfg.env["ACCESS_CONTROL_AUTH_PROVIDERS"])[0] == "accounts-postgres"
     assert cfg.env["TAI_MCP_MCP_REPROBE_INITIAL_SECONDS"] == str(DISCOVERED_REPROBE_INTERVAL_SECONDS)
     assert cfg.env["TAI_MCP_MCP_REPROBE_MAX_SECONDS"] == str(DISCOVERED_REPROBE_INTERVAL_SECONDS)
     assert cfg.topology is Topology.REPLICAS

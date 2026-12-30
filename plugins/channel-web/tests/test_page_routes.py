@@ -17,6 +17,7 @@ from starlette.responses import FileResponse
 import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
 from tai42_channel_web.page import PAGE_CSP
 from tai42_channel_web.routes.entry_admission import _ENTRY_REFUSED_MESSAGE
+from tai42_channel_web.session import session_cookie_name
 from tai42_channel_web.store.entry_gate import mint_entry_code, revoke_entry_code, set_gate
 from tai42_channel_web.store.registrations import resolve_session
 from tai42_channel_web.store.words import set_words
@@ -664,3 +665,43 @@ async def test_the_store_off_page_shows_the_deployment_words(no_web_env, stub_ap
     html = _refusal(resp, "web_transcript_store_off")
     assert '<h1 dir="auto">Closed &lt;today&gt;</h1>' in html
     assert '<p dir="auto">Come back later.</p>' in html
+
+
+# -- the address the page was reached at -----------------------------------------
+
+
+async def test_a_name_with_a_slash_keeps_the_mount_base_and_is_carried_whole(
+    web_env, stub_app, fake_redis: FakeRedis, public_build: Path
+):
+    resp = await _handler(stub_app, _CHAT)(_chat_request(identity="alerts/eu"))
+    assert resp.status_code == 200
+    html = bytes(resp.body).decode()
+    assert 'data-identity="alerts/eu"' in html
+    assert 'data-api-base="/api/channels/web"' in html
+    assert 'data-deployment-root=""' in html
+    minted = _set_cookie(resp)[session_cookie_name(True, "alerts/eu")].value
+    registration = await resolve_session(minted)
+    assert registration is not None
+    assert registration.identity == "alerts/eu"
+
+
+async def test_a_deployment_mounted_under_a_path_is_the_shells_root(
+    web_env, stub_app, fake_redis: FakeRedis, public_build: Path
+):
+    resp = await _handler(stub_app, _CHAT)(
+        build_request(
+            method="GET", path="/ops/api/channels/web/chat/alerts%2Feu", path_params={"identity": "alerts/eu"}
+        )
+    )
+    html = bytes(resp.body).decode()
+    assert 'data-api-base="/ops/api/channels/web"' in html
+    assert 'data-deployment-root="/ops"' in html
+
+
+async def test_the_mount_base_is_read_from_the_decoded_path_where_the_server_sends_no_raw_one(
+    web_env, stub_app, fake_redis: FakeRedis, public_build: Path
+):
+    request = _chat_request()
+    del request.scope["raw_path"]
+    resp = await _handler(stub_app, _CHAT)(request)
+    assert 'data-api-base="/api/channels/web"' in bytes(resp.body).decode()

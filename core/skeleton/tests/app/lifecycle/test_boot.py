@@ -12,15 +12,19 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_contract.backend import FleetOpApplied
+from tai42_contract.template import TemplateEviction
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.data.jq_library import NO_LIBRARY, JqLibrary, JqLibraryProvider, bind_library_provider
 
 from tai42_skeleton.app import kind_status as ks
 from tai42_skeleton.app.instance import app
+from tai42_skeleton.app.lifecycle.errors import UnknownToolKindError
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import CorePluginBootError
 from tai42_skeleton.monitoring.registry import reset_monitoring
 
+from .._fixtures.hook_calls import CALLS
 from .._fixtures.reload import reload_with
 from ._doubles import _Mixin
 
@@ -95,7 +99,7 @@ def test_start_binds_global_handle_and_loads_tools():
 class _ProbeProvider:
     """A stand-in bound for a moment to read which provider it replaced."""
 
-    async def current(self) -> JqLibrary:
+    async def view_of(self, owner: str | None) -> JqLibrary:
         return NO_LIBRARY
 
     def note_reads(self, files: Iterable[str]) -> None:
@@ -186,6 +190,38 @@ def test_module_handlers_and_middleware_idempotent_across_update():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("modules", [["every_hook"], ["imports_every_hook", "every_hook"]])
+def test_a_module_taken_out_of_the_manifest_takes_no_part_in_later_reloads(modules):
+    with_module = Manifest.model_validate({"lifecycle_modules": [f"tests.app._fixtures.{name}" for name in modules]})
+    refused = Manifest.model_validate({"storage_module": "totally_bogus_pkg_xyz"})
+    empty = Manifest.model_validate({})
+
+    async def acts() -> None:
+        await app._run_fleet_op_applied_handlers(FleetOpApplied(op="some_op", effects=frozenset(), budget=1.0))
+        app._fire_template_evicted(TemplateEviction(path="some/template"))
+        await app._run_tool_reload("fixture_kind", "reload", "some_tool")
+
+    async def run():
+        async with app.app_context(with_module):
+            CALLS.clear()
+            await reload_with(app, with_module)
+            assert CALLS == ["startup", "reload", "post_swap"]
+
+            with pytest.raises(CorePluginBootError):
+                await reload_with(app, refused)
+            CALLS.clear()
+            await acts()
+            assert CALLS == ["fleet_op_applied", "template_evicted", "reload"]
+
+            CALLS.clear()
+            await reload_with(app, empty)
+            with pytest.raises(UnknownToolKindError, match="fixture_kind"):
+                await acts()
+            assert CALLS == []
+
+    asyncio.run(run())
+
+
 def test_update_drops_old_tools_and_reruns_reload_handlers():
     base = Manifest.model_validate(
         {"tools": [{"title": "fxt", "module": "tests.app._fixtures.plain_tools", "include": ["greet"]}]}
@@ -242,11 +278,11 @@ def test_reload_with_connector_plugin_is_reload_safe():
 
     async def run():
         async with app.app_context(manifest):
-            assert conn_registry.get_connector(connector_id).connector.id == connector_id
+            assert conn_registry.get_connector(connector_id).descriptor.id == connector_id
             # Reload re-imports the plugin; the registry reset makes the repeated
             # register_connector(...) safe instead of a duplicate-id crash.
             await reload_with(app, manifest)
-            assert conn_registry.get_connector(connector_id).connector.id == connector_id
+            assert conn_registry.get_connector(connector_id).descriptor.id == connector_id
 
     with conn_registry.registrations_fresh():
         asyncio.run(run())
@@ -272,7 +308,7 @@ def _oauth_descriptor(connector_id: str = "acme"):
     )
     return InstalledConnector(
         item=connector_id,
-        cardinality="one",
+        plugin=connector_id,
         display_name="Acme",
         connector=ConnectorDescriptor(
             id=connector_id,
@@ -300,8 +336,8 @@ def test_manifest_connectors_registered_at_boot():
 
     async def run():
         async with app.app_context(manifest):
-            assert conn_registry.get_connector("iota").connector.id == "iota"
-            assert "iota" in {entry.connector.id for entry in conn_registry.list_connectors()}
+            assert conn_registry.get_connector("iota").descriptor.id == "iota"
+            assert "iota" in {entry.descriptor.id for entry in conn_registry.list_connectors()}
 
     with conn_registry.registrations_fresh():
         asyncio.run(run())
@@ -317,7 +353,7 @@ def test_reload_dropping_connector_unregisters_it():
 
     async def run():
         async with app.app_context(with_conn):
-            assert conn_registry.get_connector("iota").connector.id == "iota"
+            assert conn_registry.get_connector("iota").descriptor.id == "iota"
             await reload_with(app, empty)
             with pytest.raises(KeyError):
                 conn_registry.get_connector("iota")

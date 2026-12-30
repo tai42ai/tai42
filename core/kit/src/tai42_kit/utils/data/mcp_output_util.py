@@ -1,6 +1,6 @@
 """Pure extraction of an MCP tool response into a plain Python value.
 
-Generic helpers usable by any plugin: detect a tool error, pull the error text,
+Generic helpers usable by any plugin: detect a tool error, read a failed run's error result back, pull the error text,
 and reduce a tool response (structured content, a text/JSON content list, or the
 content blocks beside them) to a deterministic value for programmatic (no-agent) use. No monitoring or framework
 coupling — callers that want to annotate a span on error do so at the call site.
@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from mcp.types import CallToolResult
 
 
 def _safe_get(obj: Any, camel_key: str, snake_key: str | None = None, default: Any = None) -> Any:
@@ -24,6 +27,20 @@ def _safe_get(obj: Any, camel_key: str, snake_key: str | None = None, default: A
 def tool_has_error(response: Any) -> bool:
     """Whether an MCP tool response is flagged as an error (``isError``/``is_error``)."""
     return bool(_safe_get(response, "isError", "is_error", default=False))
+
+
+def failed_result(value: Any) -> CallToolResult | None:
+    """The error result ``value``, what a run of a tool answered, holds; ``None`` where the tool did not fail.
+
+    A run answers a failed call as the JSON of its whole MCP result, which its ``content`` tells from a tool's own
+    data. The result is handed on as its type, by which a caller reads it as a failure.
+    """
+    if not isinstance(value, dict) or not isinstance(value.get("content"), list) or not tool_has_error(value):
+        return None
+    # Imported at the call, so the module itself loads no MCP stack.
+    from mcp.types import CallToolResult
+
+    return CallToolResult.model_validate(value)
 
 
 def extract_tool_error(response: Any) -> str:

@@ -1,12 +1,14 @@
-"""Socket routing: HTTP/HTTPS/SOCKS CONNECT tunnelling, route building, proxy
-selection over the pool, and the proxy settings/env reading.
+"""Socket routing: the way of one connection through an HTTP/HTTPS/SOCKS proxy, route
+building, proxy selection over the pool, and the proxy settings/env reading.
 """
 
 import asyncio
 import base64
+import logging
 import socket
 import ssl
 import time
+import traceback
 
 import pytest
 import trustme
@@ -20,8 +22,9 @@ from tai42_toolbox._internal.extensions.proxy_context import (
     _select_proxy_url,
     build_route,
 )
+from tai42_toolbox._internal.extensions.proxy_tunnel import RouteConfig
 from tai42_toolbox._internal.extensions.socket_routing import (
-    RoutingSocket,
+    install_dispatcher,
     route,
 )
 
@@ -41,208 +44,165 @@ from ._proxy_support import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _dispatcher():
+    install_dispatcher()
+
+
+def _connect(cfg: RouteConfig, address: tuple = ("example.com", 80), timeout: float | None = None) -> None:
+    """Connect one socket through ``cfg`` and close it."""
+    with socket.socket() as sock, route(cfg):
+        sock.settimeout(timeout)
+        sock.connect(address)
+
+
+@pytest.fixture
+def trusted_ca(tmp_path, monkeypatch) -> trustme.CA:
+    """A certificate authority the process trusts for the test."""
+    ca = trustme.CA()
+    ca_file = tmp_path / "trustme-ca.pem"
+    ca_file.write_bytes(ca.cert_pem.bytes())
+    monkeypatch.setenv("SSL_CERT_FILE", str(ca_file))
+    monkeypatch.setenv("SSL_CERT_DIR", "")
+    return ca
+
+
 def test_http_connect_tunnels_and_restores_caller_timeout():
     with _FakeConnectProxy() as server:
         cfg = _http_route(host="the-proxy", connect_address="127.0.0.1", port=server.port)
-        with route(cfg):
-            sock = RoutingSocket()
-        sock.settimeout(12)
-        try:
+        with socket.socket() as sock, route(cfg):
+            sock.settimeout(12)
             sock.connect(("example.com", 80))
             # The caller's timeout is restored after the negotiation window.
             assert sock.gettimeout() == 12
-        finally:
-            sock.close()
     assert b"CONNECT example.com:80 HTTP/1.1" in server.received
     assert b"Proxy-Authorization" not in server.received
 
 
-def test_http_connect_sends_proxy_authorization_when_credentialed():
+@pytest.mark.parametrize(("password", "sent"), [("pass", b"user:pass"), ("", b"user:"), (None, b"user:")])
+def test_http_connect_signs_in_whenever_there_is_a_user_name(password: str | None, sent: bytes):
     with _FakeConnectProxy() as server:
-        cfg = _http_route(connect_address="127.0.0.1", port=server.port, username="user", password="pass")
-        with route(cfg):
-            sock = RoutingSocket()
-        try:
-            sock.connect(("example.com", 80))
-        finally:
-            sock.close()
-    expected = base64.b64encode(b"user:pass").decode()
-    assert f"Proxy-Authorization: Basic {expected}".encode() in server.received
+        _connect(_http_route(connect_address="127.0.0.1", port=server.port, username="user", password=password))
+    assert f"Proxy-Authorization: Basic {base64.b64encode(sent).decode()}\r\n".encode() in server.received
 
 
-def test_http_connect_raises_when_proxy_rejects():
-    with _FakeConnectProxy(response=b"HTTP/1.1 403 Forbidden\r\n\r\n") as server:
+def test_http_connect_brackets_an_ipv6_target():
+    with _FakeConnectProxy() as server:
         cfg = _http_route(connect_address="127.0.0.1", port=server.port)
-        with route(cfg):
-            sock = RoutingSocket()
-        try:
-            with pytest.raises(OSError, match="Proxy rejected"):
-                sock.connect(("example.com", 80))
-        finally:
-            sock.close()
+        with socket.socket(socket.AF_INET6) as sock, route(cfg):
+            sock.connect(("2001:db8::7", 443, 0, 0))
+    assert server.received.startswith(b"CONNECT [2001:db8::7]:443 HTTP/1.1\r\nHost: [2001:db8::7]:443\r\n")
+
+
+def test_first_bytes_of_the_target_arriving_with_the_proxys_answer_are_kept():
+    greeting = b"220 mail.example ready\r\n"
+    with (
+        _FakeConnectProxy(response=b"HTTP/1.1 200 OK\r\n\r\n" + greeting) as server,
+        socket.socket() as sock,
+        route(_http_route(connect_address="127.0.0.1", port=server.port)),
+    ):
+        sock.settimeout(5)
+        sock.connect(("mail.example", 25))
+        assert sock.recv(4096) == greeting
+
+
+def test_connect_ex_goes_through_the_proxy():
+    with (
+        _FakeConnectProxy() as server,
+        socket.socket() as sock,
+        route(_http_route(connect_address="127.0.0.1", port=server.port)),
+    ):
+        assert sock.connect_ex(("example.com", 53)) == 0
+    assert b"CONNECT example.com:53 HTTP/1.1" in server.received
+
+
+def test_connect_ex_answers_the_error_number_of_a_proxy_that_refuses_the_connection():
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        port = listener.getsockname()[1]
+    with socket.socket() as sock, route(_http_route(connect_address="127.0.0.1", port=port)):
+        assert sock.connect_ex(("example.com", 53)) != 0
+
+
+@pytest.mark.parametrize(
+    ("response", "message"),
+    [
+        (b"HTTP/1.1 403 Forbidden\r\n\r\n", "Proxy rejected"),
+        (b"HTTP/1.1\r\n\r\n", "Malformed proxy CONNECT response"),
+        (b"HTTP/1.1 OK banana\r\n\r\n", "Malformed proxy CONNECT response"),
+        (b"\r\n\r\n", "Malformed proxy CONNECT response"),
+    ],
+)
+def test_http_connect_raises_and_closes_the_socket_on_an_answer_that_opens_no_tunnel(response: bytes, message: str):
+    with (
+        _FakeConnectProxy(response=response) as server,
+        socket.socket() as sock,
+        route(_http_route(connect_address="127.0.0.1", port=server.port)),
+    ):
+        with pytest.raises(OSError, match=message):
+            sock.connect(("example.com", 80))
+        assert sock.fileno() == -1
 
 
 def test_http_connect_raises_when_proxy_closes_without_response():
-    with _ClosingProxy() as server:
-        cfg = _http_route(connect_address="127.0.0.1", port=server.port)
-        with route(cfg):
-            sock = RoutingSocket()
-        try:
-            with pytest.raises(OSError, match="Connection closed by proxy"):
-                sock.connect(("example.com", 80))
-        finally:
-            sock.close()
+    with _ClosingProxy() as server, pytest.raises(OSError, match="Connection closed by proxy"):
+        _connect(_http_route(connect_address="127.0.0.1", port=server.port))
 
 
 def test_http_connect_succeeds_when_reply_arrives_in_multiple_chunks():
-    # The proxy dribbles its 200 reply a few bytes at a time; the recv loop must
-    # iterate and reassemble the header before the CONNECT completes.
     with _TrickleConnectProxy(chunk_size=4, interval=0.02) as server:
-        cfg = _http_route(connect_address="127.0.0.1", port=server.port, connect_timeout=5)
-        with route(cfg):
-            sock = RoutingSocket()
-        try:
-            sock.connect(("example.com", 80))
-            # The CONNECT completed and the caller can use the tunnel socket.
-            assert sock.fileno() != -1
-        finally:
-            sock.close()
+        _connect(_http_route(connect_address="127.0.0.1", port=server.port, connect_timeout=5))
 
 
 def test_http_connect_deadline_bounds_a_slow_trickle_proxy():
     # A proxy dribbling header bytes forever would reset a per-recv timeout indefinitely; the
     # whole-negotiation deadline bounds the wait to ~connect_timeout instead.
     with _SlowHeaderProxy(interval=0.7, count=10) as server:
-        cfg = _http_route(connect_address="127.0.0.1", port=server.port, connect_timeout=1)
-        with route(cfg):
-            sock = RoutingSocket()
-        try:
-            start = time.monotonic()
-            with pytest.raises(TimeoutError):
-                sock.connect(("example.com", 80))
-            elapsed = time.monotonic() - start
-            # Bounded by the deadline, not by the number of trickle windows.
-            assert elapsed < 2 * cfg.connect_timeout
-        finally:
-            sock.close()
+        start = time.monotonic()
+        with pytest.raises(TimeoutError):
+            _connect(_http_route(connect_address="127.0.0.1", port=server.port, connect_timeout=1))
+        assert time.monotonic() - start < 2
 
 
 def test_http_connect_rejects_oversized_response_headers():
-    with _OversizedHeaderProxy(size=70 * 1024) as server:
-        cfg = _http_route(connect_address="127.0.0.1", port=server.port, connect_timeout=5)
-        with route(cfg):
-            sock = RoutingSocket()
-        try:
-            with pytest.raises(OSError, match="headers exceeded"):
-                sock.connect(("example.com", 80))
-        finally:
-            sock.close()
-
-
-@pytest.mark.parametrize(
-    "response",
-    [
-        b"HTTP/1.1\r\n\r\n",
-        b"HTTP/1.1 OK banana\r\n\r\n",
-        b"\r\n\r\n",
-    ],
-)
-def test_http_connect_raises_oserror_on_a_malformed_status_line(response: bytes):
-    with _FakeConnectProxy(response=response) as server:
-        cfg = _http_route(connect_address="127.0.0.1", port=server.port)
-        with route(cfg):
-            sock = RoutingSocket()
-        try:
-            with pytest.raises(OSError, match="Malformed proxy CONNECT response"):
-                sock.connect(("example.com", 80))
-        finally:
-            sock.close()
-
-
-def test_http_connect_closes_the_socket_when_the_proxy_rejects():
-    # A rejected CONNECT closes the descriptor-owning socket before raising, so the
-    # failed tunnel never leaks its file descriptor.
-    with _FakeConnectProxy(response=b"HTTP/1.1 403 Forbidden\r\n\r\n") as server:
-        cfg = _http_route(connect_address="127.0.0.1", port=server.port)
-        with route(cfg):
-            sock = RoutingSocket()
-        try:
-            with pytest.raises(OSError, match="Proxy rejected"):
-                sock.connect(("example.com", 80))
-            assert sock.fileno() == -1
-        finally:
-            sock.close()
-
-
-def test_http_connect_resolves_locally_when_rdns_disabled():
-    with _FakeConnectProxy() as server:
-        cfg = _http_route(connect_address="127.0.0.1", port=server.port, rdns=False)
-        with route(cfg):
-            sock = RoutingSocket()
-        try:
-            sock.connect(("localhost", 80))
-        finally:
-            sock.close()
-    resolved = socket.gethostbyname("localhost")
-    assert f"CONNECT {resolved}:80 HTTP/1.1".encode() in server.received
+    with _OversizedHeaderProxy(size=70 * 1024) as server, pytest.raises(OSError, match="headers exceeded"):
+        _connect(_http_route(connect_address="127.0.0.1", port=server.port, connect_timeout=5))
 
 
 def test_http_connect_times_out_on_a_hanging_proxy():
-    with _HangingProxy() as server:
-        cfg = _http_route(connect_address="127.0.0.1", port=server.port, connect_timeout=1)
-        with route(cfg):
-            sock = RoutingSocket()
-        try:
-            with pytest.raises(TimeoutError):
-                sock.connect(("example.com", 80))
-        finally:
-            sock.close()
+    with _HangingProxy() as server, pytest.raises(TimeoutError):
+        _connect(_http_route(connect_address="127.0.0.1", port=server.port, connect_timeout=1))
 
 
-def test_https_proxy_connects_to_validated_ip_but_verifies_original_hostname(tmp_path, monkeypatch):
+def test_https_proxy_connects_to_validated_ip_but_verifies_original_hostname(trusted_ca):
     # The TCP connection targets the validated IP while TLS SNI and cert verification use the
     # original hostname; the handshake succeeds only because they use proxy_host, not the IP.
-    ca = trustme.CA()
     hostname = "proxy.internal.example"
-    server_cert = ca.issue_cert(hostname)
-    ca_file = tmp_path / "trustme-ca.pem"
-    ca_file.write_bytes(ca.cert_pem.bytes())
-    monkeypatch.setenv("SSL_CERT_FILE", str(ca_file))
-    monkeypatch.setenv("SSL_CERT_DIR", "")
-
-    with _TlsConnectProxy(server_cert) as server:
+    with _TlsConnectProxy(trusted_ca.issue_cert(hostname)) as server:
         cfg = _http_route(host=hostname, connect_address="127.0.0.1", port=server.port, is_https=True)
-        with route(cfg):
-            sock = RoutingSocket()
-        try:
-            sock.connect(("example.com", 443))
-            # The forwarding block ran (sock was TLS-wrapped): connect() is now a guard.
-            with pytest.raises(NotImplementedError, match="not supported in proxied socket"):
-                sock.connect(("example.com", 443))
-        finally:
-            sock.close()
+        _connect(cfg, ("example.com", 443))
     assert b"CONNECT example.com:443 HTTP/1.1" in server.received
 
 
-def test_https_proxy_verification_fails_when_hostname_does_not_match(tmp_path, monkeypatch):
-    # If the proxy certificate is for a different hostname than proxy_host, TLS
-    # verification fails loudly — proving verification binds to the hostname.
-    ca = trustme.CA()
-    server_cert = ca.issue_cert("someone-else.example")
-    ca_file = tmp_path / "trustme-ca.pem"
-    ca_file.write_bytes(ca.cert_pem.bytes())
-    monkeypatch.setenv("SSL_CERT_FILE", str(ca_file))
-    monkeypatch.setenv("SSL_CERT_DIR", "")
-
-    with _TlsConnectProxy(server_cert) as server:
+def test_https_proxy_verification_fails_when_hostname_does_not_match(trusted_ca):
+    with _TlsConnectProxy(trusted_ca.issue_cert("someone-else.example")) as server:
         cfg = _http_route(host="proxy.internal.example", connect_address="127.0.0.1", port=server.port, is_https=True)
-        with route(cfg):
-            sock = RoutingSocket()
-        try:
-            with pytest.raises(ssl.SSLCertVerificationError):
-                sock.connect(("example.com", 443))
-        finally:
-            sock.close()
+        with pytest.raises(ssl.SSLCertVerificationError):
+            _connect(cfg, ("example.com", 443))
+
+
+def test_https_proxy_socket_takes_the_calls_an_ordinary_one_does(trusted_ca, caplog):
+    caplog.set_level(logging.WARNING)
+    with _TlsConnectProxy(trusted_ca.issue_cert("proxy.example")) as server:
+        cfg = _http_route(connect_address="127.0.0.1", port=server.port, is_https=True)
+        with socket.socket() as sock, route(cfg):
+            sock.settimeout(5)
+            sock.connect(("example.com", 443))
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            sock.settimeout(4)
+            assert sock.gettimeout() == 4
+            # The proxy hangs up after its answer, which the socket sees as the end of the stream.
+            assert sock.recv(10) == b""
+    assert not caplog.records
 
 
 def test_https_proxy_connect_bounds_a_hanging_tls_handshake():
@@ -250,17 +210,10 @@ def test_https_proxy_connect_bounds_a_hanging_tls_handshake():
     # that never runs the handshake would block ``wrap_socket`` forever without it.
     with _HangingTlsHandshakeProxy() as server:
         cfg = _http_route(connect_address="127.0.0.1", port=server.port, is_https=True, connect_timeout=1)
-        with route(cfg):
-            sock = RoutingSocket()
-        try:
-            start = time.monotonic()
-            with pytest.raises(TimeoutError):
-                sock.connect(("example.com", 443))
-            elapsed = time.monotonic() - start
-            # Bounded by the one deadline, not left to hang on the TLS handshake.
-            assert elapsed < 2 * cfg.connect_timeout
-        finally:
-            sock.close()
+        start = time.monotonic()
+        with pytest.raises(TimeoutError):
+            _connect(cfg, ("example.com", 443))
+        assert time.monotonic() - start < 2
 
 
 def test_socks_connect_times_out_on_a_hanging_proxy():
@@ -268,62 +221,31 @@ def test_socks_connect_times_out_on_a_hanging_proxy():
 
     with _HangingProxy() as server:
         cfg = _socks_route(socks.SOCKS5, connect_address="127.0.0.1", port=server.port, connect_timeout=1)
-        with route(cfg):
-            sock = RoutingSocket()
-        try:
-            # No caller timeout is set, so the negotiation timeout is injected;
-            # PySocks wraps the expiry as a ProxyError (an OSError subclass).
-            with pytest.raises(socks.ProxyError):
-                sock.connect(("example.com", 80))
-        finally:
-            sock.close()
+        # PySocks wraps the expiry as a ProxyError (an OSError subclass).
+        with pytest.raises(socks.ProxyError):
+            _connect(cfg)
 
 
-def test_socks_injects_negotiation_timeout_and_restores_it(monkeypatch):
+@pytest.mark.parametrize(("own", "during"), [(None, 7), (5, 5)])
+def test_socks_negotiates_under_the_callers_timeout_or_the_routes_and_restores_it(monkeypatch, own, during):
     import socks
 
-    seen: dict[str, object] = {}
+    seen: list[float | None] = []
+    monkeypatch.setattr(socks.socksocket, "connect", lambda self, target: seen.append(self.gettimeout()))
 
-    def fake_connect(self, dest_pair, *args, **kwargs):
-        seen["during"] = self.gettimeout()
-
-    monkeypatch.setattr(socks.socksocket, "connect", fake_connect)
-
-    cfg = _socks_route(socks.SOCKS5, connect_address="203.0.113.5", connect_timeout=7)
-    with route(cfg):
-        sock = RoutingSocket()
-    try:
-        assert sock.gettimeout() in (None, 0.0)
+    cfg = _socks_route(socks.SOCKS5, connect_address="127.0.0.1", connect_timeout=7)
+    with socket.socket() as sock, route(cfg):
+        sock.settimeout(own)
         sock.connect(("example.com", 80))
-        # The negotiation ran under the injected timeout; the caller's unset timeout
-        # is restored so it is never left as a permanent read timeout.
-        assert seen["during"] == 7
-        assert sock.gettimeout() is None
-    finally:
-        sock.close()
+        assert seen == [during]
+        assert sock.gettimeout() == own
 
 
-def test_socks_leaves_a_caller_set_timeout_untouched(monkeypatch):
-    import socks
-
-    seen: dict[str, object] = {}
-
-    def fake_connect(self, dest_pair, *args, **kwargs):
-        seen["during"] = self.gettimeout()
-
-    monkeypatch.setattr(socks.socksocket, "connect", fake_connect)
-
-    cfg = _socks_route(socks.SOCKS5, connect_address="203.0.113.5", connect_timeout=7)
-    with route(cfg):
-        sock = RoutingSocket()
-    try:
-        sock.settimeout(5)
-        sock.connect(("example.com", 80))
-        # A caller-set timeout is honored, not overridden by the negotiation timeout.
-        assert seen["during"] == 5
-        assert sock.gettimeout() == 5
-    finally:
-        sock.close()
+@pytest.mark.parametrize("scheme", ["http", "https", "socks4", "socks4a", "socks5", "socks5h"])
+def test_build_route_hands_on_the_user_name_and_password_the_address_stands_for(monkeypatch, scheme):
+    _settings(monkeypatch, pool=[f"{scheme}://us%40er:p%40ss%3A%2F@proxy.example:1080"])
+    cfg = asyncio.run(build_route(None))
+    assert (cfg.username, cfg.password) == ("us@er", "p@ss:/")
 
 
 def test_build_route_rotates_over_the_operator_pool_when_omitted(monkeypatch):
@@ -386,6 +308,35 @@ def test_build_route_rejects_an_out_of_range_port(monkeypatch):
         asyncio.run(build_route(["http://host.example:99999"]))
     # The domain-specific error names the offending proxy, not a bare stdlib message.
     assert "host.example" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("password", ["se#cret", "se/cret", "se?cret"])
+def test_build_route_port_error_shows_no_part_of_an_unescaped_password(monkeypatch, password: str):
+    _settings(monkeypatch, pool=[f"http://user:{password}@h.example:8080"])
+    with pytest.raises(ValueError, match="out-of-range port") as excinfo:
+        asyncio.run(build_route(None))
+    assert str(excinfo.value) == "Proxy URL has an out-of-range port: 'http://***@h.example:8080'"
+    # The parser's own text quotes the password's start.
+    assert "'se'" not in "".join(traceback.format_exception(excinfo.value))
+
+
+@pytest.mark.parametrize("sign", ["#", "/", "?"])
+@pytest.mark.parametrize("user", ["user", ""])
+@pytest.mark.parametrize("port", [":8080", ""])
+def test_a_refused_proxy_url_shows_no_password_that_starts_unescaped(monkeypatch, sign: str, user: str, port: str):
+    _settings(monkeypatch, pool=["http://trusted.example:8080"])
+    with pytest.raises(ValueError, match="not in the operator pool") as excinfo:
+        asyncio.run(build_route([f"http://{user}:{sign}cret@h.example{port}"]))
+    assert str(excinfo.value).startswith(f"Proxy URL 'http://***@h.example{port}' is not in the operator pool")
+
+
+@pytest.mark.parametrize("sign", ["#", "/", "?"])
+@pytest.mark.parametrize("port", [":8080", ""])
+def test_a_hostless_proxy_url_shows_no_password_that_starts_unescaped(monkeypatch, sign: str, port: str):
+    _settings(monkeypatch, pool=[f"http://:{sign}cret@h.example{port}"])
+    with pytest.raises(ValueError, match="has no host") as excinfo:
+        asyncio.run(build_route(None))
+    assert str(excinfo.value) == f"Proxy URL has no host: 'http://***@h.example{port}'"
 
 
 def test_build_route_out_of_pool_error_redacts_userinfo(monkeypatch):

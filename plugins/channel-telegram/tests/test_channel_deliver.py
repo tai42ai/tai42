@@ -32,18 +32,18 @@ from tai42_contract.interactions.models import (
 from tai42_kit.settings import reset_all_settings
 
 from tai42_channel_telegram.channel import TelegramChannel
-from tai42_channel_telegram.compose import _deadline_line
+from tai42_channel_telegram.compose import _deadline_line, _question_text
 
-from .conftest import _TOKEN, _records
+from .conftest import _TOKEN, _records, multipart_parts, sent_methods
 
 _CALLBACK = "https://example.test/api/interactions/callback/tkt"
 
 
-def _stored_correlation(fake_redis, key: str = "channel:telegram:corr:777:42") -> Correlation:
+def _stored_correlation(fake_redis, key: str = "channel:telegram:corr:123456:777:42") -> Correlation:
     """The :class:`Correlation` the store persisted under ``key`` (a JSON record now,
     carrying callback_url + interaction_id + ttl_deadline). The key is chat-scoped:
-    ``channel:telegram:corr:{chat_id}:{message_id}`` — the default target chat is 777."""
-    return Correlation.model_validate_json(fake_redis.data[key])
+    ``channel:telegram:corr:{bot_id}:{chat_id}:{message_id}`` — the default target chat is 777."""
+    return Correlation.model_validate_json(fake_redis.store[key])
 
 
 def _delivery(
@@ -93,14 +93,13 @@ async def test_text_ask_sends_force_reply_and_stores_correlation(http_recorder, 
     assert "(Answer before " in body["text"]
     assert body["reply_markup"] == {"force_reply": True, "input_field_placeholder": "Reply to answer"}
 
-    # The store now persists a Correlation record (callback_url + interaction_id +
-    # ttl_deadline), keyed by the chat-scoped anchor {chat_id}:{message_id}, TTL = the
-    # remaining budget.
-    assert list(fake_redis.data) == ["channel:telegram:corr:777:42"]
+    # A Correlation record stands under the message's anchor for the remaining budget, and the
+    # anchor itself under the question's id.
+    assert set(fake_redis.store) == {"channel:telegram:corr:123456:777:42", "channel:telegram:ask:int-1"}
     entry = _stored_correlation(fake_redis)
     assert entry.callback_url == _CALLBACK
     assert entry.interaction_id == "int-1"
-    assert 599 <= fake_redis.ttls["channel:telegram:corr:777:42"] <= 601
+    assert 599 <= fake_redis.ttls["channel:telegram:corr:123456:777:42"] <= 601
 
 
 async def test_select_renders_options_as_inline_keyboard(http_recorder, fake_redis):
@@ -122,14 +121,18 @@ async def test_select_renders_options_as_inline_keyboard(http_recorder, fake_red
     assert "force_reply" not in json.dumps(body)
     # Both the correlation (for the ladder) and the option side record are stored,
     # keyed by the chat-scoped anchor {chat_id}:{message_id}, TTL = the remaining budget.
-    assert set(fake_redis.data) == {"channel:telegram:corr:777:42", "channel:telegram:opts:777:42"}
+    assert set(fake_redis.store) == {
+        "channel:telegram:corr:123456:777:42",
+        "channel:telegram:ask:int-1",
+        "channel:telegram:opts:123456:777:42",
+    }
     assert _stored_correlation(fake_redis).callback_url == _CALLBACK
     # The side record maps each button's wire token back to its option; an ask carries no
     # author-set ids, so the token is the index and id/description are null.
-    assert json.loads(fake_redis.data["channel:telegram:opts:777:42"]) == _records(
+    assert json.loads(fake_redis.store["channel:telegram:opts:123456:777:42"]) == _records(
         ("0", "red", None, None), ("1", "blue", None, None)
     )
-    assert 599 <= fake_redis.ttls["channel:telegram:opts:777:42"] <= 601
+    assert 599 <= fake_redis.ttls["channel:telegram:opts:123456:777:42"] <= 601
 
 
 async def test_text_ask_with_suggested_replies_renders_inline_keyboard(http_recorder, fake_redis):
@@ -144,13 +147,17 @@ async def test_text_ask_with_suggested_replies_renders_inline_keyboard(http_reco
             [{"text": "no thanks", "callback_data": "1"}],
         ]
     }
-    assert set(fake_redis.data) == {"channel:telegram:corr:777:42", "channel:telegram:opts:777:42"}
-    assert json.loads(fake_redis.data["channel:telegram:opts:777:42"]) == _records(
+    assert set(fake_redis.store) == {
+        "channel:telegram:corr:123456:777:42",
+        "channel:telegram:ask:int-1",
+        "channel:telegram:opts:123456:777:42",
+    }
+    assert json.loads(fake_redis.store["channel:telegram:opts:123456:777:42"]) == _records(
         ("0", "yes please", None, None), ("1", "no thanks", None, None)
     )
 
 
-async def test_deliver_sends_image_media_then_question(http_recorder, fake_redis):
+async def test_deliver_sends_image_media_then_question(http_recorder, fake_redis, media_fetch):
     # An image media item is sent as its own sendPhoto message BEFORE the question;
     # a link item is appended to the question text as a labelled line.
     media = [
@@ -168,9 +175,11 @@ async def test_deliver_sends_image_media_then_question(http_recorder, fake_redis
     )
     await TelegramChannel().deliver(delivery)
 
-    assert [str(r.url).rsplit("/", 1)[-1] for r in http_recorder.requests] == ["sendPhoto", "sendMessage"]
-    photo = json.loads(http_recorder.requests[0].content)
-    assert photo == {"chat_id": "777", "photo": "https://cdn.test/a.png", "caption": "a diagram"}
+    assert sent_methods(http_recorder.requests) == ["sendPhoto", "sendMessage"]
+    photo = multipart_parts(http_recorder.requests[0])
+    assert set(photo) == {"chat_id", "photo", "caption"}
+    assert photo["photo"].content == b"png-bytes"
+    assert photo["caption"].content == b"a diagram"
     text = json.loads(http_recorder.requests[1].content)["text"]
     assert text.startswith("Approve?")
     assert "the spec: https://docs.test/spec" in text
@@ -193,7 +202,7 @@ async def test_deliver_rejects_data_uri_image_before_any_send(http_recorder, fak
         await TelegramChannel().deliver(delivery)
     # Refused up front: nothing was sent and no correlation was stored.
     assert http_recorder.requests == []
-    assert fake_redis.data == {}
+    assert fake_redis.store == {}
 
 
 @pytest.mark.parametrize("answer_format", ["confirm", "external"])
@@ -206,7 +215,7 @@ async def test_tier1_sends_url_button_and_skips_correlation(http_recorder, fake_
     assert "Reply with" not in body["text"]
     assert body["text"].startswith("Which one?")
     assert "(Answer before " in body["text"]
-    assert fake_redis.data == {}
+    assert fake_redis.store == {}
 
 
 def test_channel_advertises_form_delivery():
@@ -238,7 +247,7 @@ async def test_reacting_form_webview_opens_the_ticket_page(http_recorder, fake_r
     body = json.loads(http_recorder.requests[0].content)
     assert body["reply_markup"] == {"inline_keyboard": [[{"text": "Fill form", "web_app": {"url": _CALLBACK}}]]}
     # Still a private-chat web_app button, still no correlation/inbound leg.
-    assert fake_redis.data == {}
+    assert fake_redis.store == {}
 
 
 async def test_form_sends_web_app_button_and_skips_correlation(http_recorder, fake_redis):
@@ -257,7 +266,7 @@ async def test_form_sends_web_app_button_and_skips_correlation(http_recorder, fa
     assert body["reply_markup"] == {"inline_keyboard": [[{"text": "Fill form", "web_app": {"url": _CALLBACK}}]]}
     assert "force_reply" not in json.dumps(body)
     # The callback page posts the answer itself: no correlation, no inbound leg.
-    assert fake_redis.data == {}
+    assert fake_redis.store == {}
 
 
 async def test_form_with_per_send_data_and_pages_is_pass_through_to_the_callback_page(http_recorder, fake_redis):
@@ -323,7 +332,7 @@ async def test_non_200_non_json_body_falls_back_to_bounded_text(http_recorder, f
 
 async def test_non_json_body_raises(http_recorder, fake_redis):
     http_recorder.responder = lambda request: httpx.Response(200, text="not json")
-    with pytest.raises(ChannelDeliveryError, match="non-JSON body") as excinfo:
+    with pytest.raises(ChannelDeliveryError, match="body that is not a JSON object") as excinfo:
         await TelegramChannel().deliver(_delivery())
     assert "int-1" in str(excinfo.value)
     assert _TOKEN not in str(excinfo.value)
@@ -354,7 +363,7 @@ async def test_ok_true_without_message_id_raises(http_recorder, fake_redis, body
         await TelegramChannel().deliver(_delivery())
     assert "int-1" in str(excinfo.value)
     assert _TOKEN not in str(excinfo.value)
-    assert fake_redis.data == {}
+    assert fake_redis.store == {}
 
 
 @pytest.mark.parametrize(
@@ -369,7 +378,7 @@ async def test_ok_true_without_chat_id_raises(http_recorder, fake_redis, result:
         await TelegramChannel().deliver(_delivery())
     assert "int-1" in str(excinfo.value)
     assert _TOKEN not in str(excinfo.value)
-    assert fake_redis.data == {}
+    assert fake_redis.store == {}
 
 
 async def test_deliver_options_store_failure_is_loud(http_recorder, fake_redis, monkeypatch: pytest.MonkeyPatch):
@@ -407,7 +416,7 @@ async def test_budget_spent_during_send_raises_without_storing(http_recorder, fa
     with pytest.raises(ChannelDeliveryError, match="cannot be routed"):
         await TelegramChannel().deliver(_delivery(timeout_in=0.05))
     assert len(http_recorder.requests) == 1
-    assert fake_redis.data == {}
+    assert fake_redis.store == {}
 
 
 async def test_held_anchor_is_loud_and_keeps_the_held_record(http_recorder, fake_redis):
@@ -416,7 +425,7 @@ async def test_held_anchor_is_loud_and_keeps_the_held_record(http_recorder, fake
         interaction_id="int-0",
         ttl_deadline=datetime.now(UTC) + timedelta(seconds=600),
     )
-    fake_redis.data["channel:telegram:corr:777:42"] = held.model_dump_json()
+    fake_redis.store["channel:telegram:corr:123456:777:42"] = held.model_dump_json()
 
     with pytest.raises(ChannelDeliveryError, match="cannot be routed") as excinfo:
         await TelegramChannel().deliver(_delivery())
@@ -434,14 +443,14 @@ async def test_correlation_store_failure_is_loud(http_recorder, fake_redis, monk
     assert "was sent" in str(excinfo.value)
 
 
-async def test_missing_bot_token_raises_naming_var_before_any_other_check(
+async def test_no_default_connection_names_the_setting_before_any_other_check(
     http_recorder, fake_redis, monkeypatch: pytest.MonkeyPatch
 ):
     # The delivery also names an unlisted recipient AND an expired deadline —
-    # the token check runs first, so the config error is the one that raises.
-    monkeypatch.delenv("CHANNEL_TELEGRAM_BOT_TOKEN")
+    # the connection is read first, so the config error is the one that raises.
+    monkeypatch.delenv("CHANNEL_TELEGRAM_DEFAULT_CONNECTION")
     reset_all_settings()
-    with pytest.raises(ChannelDeliveryError, match="set CHANNEL_TELEGRAM_BOT_TOKEN"):
+    with pytest.raises(ChannelDeliveryError, match="set CHANNEL_TELEGRAM_DEFAULT_CONNECTION"):
         await TelegramChannel().deliver(_delivery(recipient="666", timeout_in=-10))
     assert http_recorder.requests == []
 
@@ -453,8 +462,8 @@ async def test_caller_recipient_on_allowlist_sends_to_it(http_recorder, fake_red
     body = json.loads(http_recorder.requests[0].content)
     assert body["chat_id"] == "888"
     # The anchor is scoped by the target chat 888, not the operator default.
-    assert list(fake_redis.data) == ["channel:telegram:corr:888:42"]
-    assert _stored_correlation(fake_redis, "channel:telegram:corr:888:42").callback_url == _CALLBACK
+    assert set(fake_redis.store) == {"channel:telegram:corr:123456:888:42", "channel:telegram:ask:int-1"}
+    assert _stored_correlation(fake_redis, "channel:telegram:corr:123456:888:42").callback_url == _CALLBACK
 
 
 async def test_at_username_recipient_scopes_keys_by_numeric_response_chat_id(
@@ -479,19 +488,21 @@ async def test_at_username_recipient_scopes_keys_by_numeric_response_chat_id(
     # The send addressed the @username verbatim ...
     assert json.loads(http_recorder.requests[0].content)["chat_id"] == "@mychannel"
     # ... but both anchors key by the NUMERIC chat id from the response, never "@mychannel".
-    corr_key = f"channel:telegram:corr:{numeric_chat_id}:42"
-    opts_key = f"channel:telegram:opts:{numeric_chat_id}:42"
-    assert set(fake_redis.data) == {corr_key, opts_key}
-    assert not any("@mychannel" in k for k in fake_redis.data)
+    corr_key = f"channel:telegram:corr:123456:{numeric_chat_id}:42"
+    opts_key = f"channel:telegram:opts:123456:{numeric_chat_id}:42"
+    assert set(fake_redis.store) == {corr_key, opts_key, "channel:telegram:ask:int-1"}
+    assert not any("@mychannel" in k for k in fake_redis.store)
 
     # Reader resolution: the inbound door derives the same numeric id from an update, so its
     # scoped-key lookups (via the same helpers) hit exactly these records.
     from tai42_channel_telegram.correlation import get_options, scoped_correlation_key, telegram_correlation_store
 
-    resolved = await telegram_correlation_store.get_correlation(scoped_correlation_key(str(numeric_chat_id), "42"))
+    resolved = await telegram_correlation_store.get_correlation(
+        scoped_correlation_key("123456", str(numeric_chat_id), "42")
+    )
     assert resolved is not None
     assert resolved.interaction_id == "int-1"
-    stored = await get_options(str(numeric_chat_id), "42")
+    stored = await get_options(scoped_correlation_key("123456", str(numeric_chat_id), "42"))
     assert stored is not None
     assert [(option.callback_data, option.text) for option in stored] == [("0", "red"), ("1", "blue")]
 
@@ -500,7 +511,7 @@ async def test_caller_recipient_not_on_allowlist_refuses_without_sending(http_re
     with pytest.raises(ChannelDeliveryError, match="not on CHANNEL_TELEGRAM_ALLOWED_RECIPIENTS"):
         await TelegramChannel().deliver(_delivery(recipient="666"))
     assert http_recorder.requests == []
-    assert fake_redis.data == {}
+    assert fake_redis.store == {}
 
 
 async def test_caller_recipient_with_empty_allowlist_refuses(
@@ -514,7 +525,7 @@ async def test_caller_recipient_with_empty_allowlist_refuses(
     with pytest.raises(ChannelDeliveryError, match="not on CHANNEL_TELEGRAM_ALLOWED_RECIPIENTS"):
         await TelegramChannel().deliver(_delivery(recipient="777"))
     assert http_recorder.requests == []
-    assert fake_redis.data == {}
+    assert fake_redis.store == {}
 
 
 async def test_no_recipient_and_no_default_raises_naming_var(
@@ -645,7 +656,7 @@ async def test_reply_hint_over_64_chars_refused_before_any_send(http_recorder, f
             _delivery(answer_format="text", wording=Wording(answer=AnswerWording(reply_hint="y" * 65)))
         )
     assert http_recorder.requests == []
-    assert fake_redis.data == {}
+    assert fake_redis.store == {}
 
 
 async def test_reply_hint_over_cap_with_media_sends_nothing(http_recorder, fake_redis):
@@ -666,7 +677,7 @@ async def test_reply_hint_over_cap_with_media_sends_nothing(http_recorder, fake_
     with pytest.raises(ChannelInputError, match="1-64 characters"):
         await TelegramChannel().deliver(delivery)
     assert http_recorder.requests == []
-    assert fake_redis.data == {}
+    assert fake_redis.store == {}
 
 
 async def test_reply_hint_not_drawn_when_options_present(http_recorder, fake_redis):
@@ -848,3 +859,82 @@ async def test_stored_correlation_defaults_when_delivery_sets_neither(http_recor
     entry = _stored_correlation(fake_redis)
     assert entry.on_mismatch is AnswerMismatchPolicy.RETRY
     assert entry.wording is None
+
+
+# --- A question longer than one message ---
+
+
+async def test_a_question_over_the_message_cap_goes_in_pieces_the_last_one_answerable(http_recorder, fake_redis):
+    ids = iter(range(50, 60))
+    http_recorder.responder = lambda request: httpx.Response(
+        200, json={"ok": True, "result": {"message_id": next(ids), "chat": {"id": 777}}}
+    )
+    question = "word " * 1700  # 8500 characters: three messages
+    delivery = _delivery(answer_format="select", options=["red", "blue"]).model_copy(update={"question": question})
+
+    outcome = await TelegramChannel().deliver(delivery)
+
+    bodies = [json.loads(request.content) for request in http_recorder.requests]
+    assert sent_methods(http_recorder.requests) == ["sendMessage"] * 3
+    assert all(len(body["text"]) <= 4096 for body in bodies)
+    assert "".join(body["text"] for body in bodies) == _question_text(delivery)
+    assert ["reply_markup" in body for body in bodies] == [False, False, True]
+    assert outcome.message_ids == ["50", "51", "52"]
+    assert set(fake_redis.store) == {
+        "channel:telegram:corr:123456:777:52",
+        "channel:telegram:ask:int-1",
+        "channel:telegram:opts:123456:777:52",
+    }
+
+
+# --- A failure once a part of the question is out ---
+
+
+def _throttled_question(request: httpx.Request) -> httpx.Response:
+    """Takes a file; answers the question's own message with a rate limit."""
+    if request.url.path.endswith("/sendMessage"):
+        return httpx.Response(429, json={"ok": False, "error_code": 429, "parameters": {"retry_after": 3}})
+    return httpx.Response(200, json={"ok": True, "result": {"message_id": 42, "chat": {"id": 777}}})
+
+
+async def test_a_transient_failure_after_a_file_went_out_is_not_retryable(http_recorder, fake_redis, media_fetch):
+    # A fresh attempt would send the file a second time.
+    http_recorder.responder = _throttled_question
+    media = [MediaItem(kind=MediaKind.IMAGE, url="https://cdn.test/a.png")]
+
+    with pytest.raises(ChannelDeliveryError, match=r"after delivering \['42'\]") as excinfo:
+        await TelegramChannel().deliver(_delivery().model_copy(update={"media": media}))
+
+    assert excinfo.value.retryable is False
+    assert _TOKEN not in str(excinfo.value)
+    assert fake_redis.store == {}
+
+
+async def test_a_transient_failure_before_anything_went_out_stays_retryable(http_recorder, fake_redis):
+    http_recorder.responder = _throttled_question
+
+    with pytest.raises(ChannelDeliveryError) as excinfo:
+        await TelegramChannel().deliver(_delivery())
+
+    assert (excinfo.value.retryable, excinfo.value.retry_after) == (True, 3.0)
+
+
+async def test_the_question_of_a_route_goes_out_as_the_routes_bot(http_recorder, fake_redis, connectors):
+    connectors.connect("222", "222:other-token", "0b7e4b5e-1111-4a6b-9c55-000000000002")
+
+    outcome = await TelegramChannel().deliver(_delivery(recipient="555").model_copy(update={"sender_identity": "222"}))
+
+    assert str(http_recorder.requests[0].url) == "https://api.telegram.org/bot222:other-token/sendMessage"
+    assert outcome.our_identity == "222"
+    assert "channel:telegram:corr:222:555:42" in fake_redis.store
+    assert connectors.reads == [("account", "telegram", "222")]
+
+
+async def test_an_ask_anchor_that_cannot_be_kept_is_loud(http_recorder, fake_redis, monkeypatch: pytest.MonkeyPatch):
+    async def broken_keep(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr("tai42_channel_telegram.channel.keep_ask_anchor", broken_keep)
+    with pytest.raises(ChannelDeliveryError, match="could not be released once it ends") as excinfo:
+        await TelegramChannel().deliver(_delivery())
+    assert "was sent" in str(excinfo.value)

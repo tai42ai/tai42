@@ -8,8 +8,10 @@ Two stand-ins, no real backends:
   ``access_control_policies``, ``access_control_routes`` and
   ``access_control_principals`` tables: it interprets the store's SQL by normalized
   prefix, snapshots/restores the tables on a transaction rollback, enforces the
-  ``UNIQUE`` constraints, and takes an injectable ``fault``. Installed as both of the
-  store's pools by :func:`install_access_control_pg`.
+  ``UNIQUE`` constraints, and takes an injectable ``fault``. It answers the statements that settle
+  an owned record's cut transfers from the rows :meth:`FakeAccessControlPg.add_cut_transfer` seeds,
+  no principal's end on record. Installed as both of the store's pools, and as the pool of the
+  skeleton's own transactions, by :func:`install_access_control_pg`.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from psycopg.errors import UniqueViolation
@@ -50,6 +52,15 @@ def _access_control_on(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def _default_database(monkeypatch: pytest.MonkeyPatch) -> None:
     turn_default_database_on(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+def _no_sandbox_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No sandbox provider registered: a principal's removal finds no command sandbox to end."""
+    monkeypatch.setattr(
+        "tai42_skeleton.connectors.command_server.person_sessions.tai42_app",
+        SimpleNamespace(sandboxes=SimpleNamespace(sandbox=None)),
+    )
 
 
 class FakeRedis:
@@ -357,6 +368,22 @@ GUARD_LOCK_SQL = "SELECT pg_advisory_xact_lock(%s)"
 SHARE_LOCK_SQL = "SELECT pg_advisory_xact_lock_shared(%s)"
 RECORD_LOCK_SQL = "SELECT count(pg_advisory_xact_lock(%s, key)) FROM unnest(%s::int4[]) AS key"
 PRINCIPALS_READ_SQL = f"{_PRINCIPAL_SELECT} WHERE user_id = ANY(%s)"
+# Then the read of the record's transfers not marked landed, and what settles one: its landed mark with the
+# read of its former owner's ends not done. The completer reads one again by its id, then deletes it where
+# it is not landed.
+_TRANSFER_COLUMNS = (
+    "id, kind, name, former_owner, former_owner_name, former_owner_kind, owner, owner_name, "
+    "transferred_by, transferred_by_name, transferred_at, landed_at"
+)
+UNLANDED_TRANSFERS_SQL = (
+    f"SELECT {_TRANSFER_COLUMNS} FROM owner_transfers "  # noqa: S608 -- constant fragment
+    "WHERE told_at IS NULL AND landed_at IS NULL AND kind = %(kind)s AND name = ANY(%(names)s) "
+    "ORDER BY former_owner"
+)
+TRANSFER_LANDED_SQL = "UPDATE owner_transfers SET landed_at = now() WHERE id = %(id)s"
+TRANSFER_READ_SQL = f"SELECT {_TRANSFER_COLUMNS} FROM owner_transfers WHERE id = %(id)s"  # noqa: S608 -- constant fragment
+TRANSFER_DELETE_SQL = "DELETE FROM owner_transfers WHERE id = %(id)s"
+_OPEN_ENDS_READ = "SELECT id, principal, principal_name, principal_kind,"
 
 
 def _principal_tuple(row: dict) -> tuple:
@@ -384,21 +411,23 @@ class _PgTxn:
 
     def __init__(self, pg: FakeAccessControlPg) -> None:
         self._pg = pg
-        self._snapshot: tuple[list[dict], list[dict], list[dict]] | None = None
+        self._snapshot: tuple[list[dict], list[dict], list[dict], list[dict]] | None = None
 
     async def __aenter__(self) -> _PgTxn:
         self._snapshot = (
             copy.deepcopy(self._pg.policies),
             copy.deepcopy(self._pg.routes),
             copy.deepcopy(self._pg.principals),
+            copy.deepcopy(self._pg.transfers),
         )
         self._pg.open_transactions += 1
+        self._pg.transactions_opened += 1
         return self
 
     async def __aexit__(self, exc_type, exc, tb) -> bool:
         self._pg.open_transactions -= 1
         if exc_type is not None and self._snapshot is not None:
-            self._pg.policies, self._pg.routes, self._pg.principals = self._snapshot
+            self._pg.policies, self._pg.routes, self._pg.principals, self._pg.transfers = self._snapshot
         return False
 
 
@@ -430,13 +459,13 @@ class _PgCursor:
             count = sum(1 for p in pg.policies if (p.get("policy_data") or {}).get(pointer_key) == role_name)
             self._one = (count,)
         elif norm.startswith("INSERT INTO access_control_routes"):
-            url, scope_id, pattern = params
-            existing = next((r for r in pg.routes if r["url"] == url), None)
-            if existing is not None:
-                existing["scope_id"] = scope_id
-                existing["pattern"] = pattern
-            else:
-                pg.routes.append({"id": pg.next_route_id(), "url": url, "scope_id": scope_id, "pattern": pattern})
+            for url, scope_id, pattern in zip(*params, strict=True):
+                existing = next((r for r in pg.routes if r["url"] == url), None)
+                if existing is not None:
+                    existing["scope_id"] = scope_id
+                    existing["pattern"] = pattern
+                else:
+                    pg.add_route(url, scope_id, pattern)
         elif norm.startswith("INSERT INTO access_control_policies"):
             user_id, scopes, policy_data, condition = params
             if any(p["user_id"] == user_id for p in pg.policies):
@@ -455,10 +484,13 @@ class _PgCursor:
             before = len(pg.routes)
             pg.routes = [r for r in pg.routes if r["scope_id"] != scope_id]
             self.rowcount = before - len(pg.routes)
+        elif norm.startswith("LOCK TABLE access_control_routes"):
+            # The lock over the route table's writers; the fake cannot model it.
+            pass
         elif norm.startswith("DELETE FROM access_control_routes WHERE url"):
-            (url,) = params
+            url, *held = params
             before = len(pg.routes)
-            pg.routes = [r for r in pg.routes if r["url"] != url]
+            pg.routes = [r for r in pg.routes if r["url"] != url or (held and r["scope_id"] != held[0])]
             self.rowcount = before - len(pg.routes)
         elif norm.startswith("DELETE FROM access_control_policies WHERE user_id"):
             user_id, *of_key = params
@@ -468,6 +500,11 @@ class _PgCursor:
                 for p in pg.policies
                 if p["user_id"] != user_id or (of_key and (p["policy_data"] or {}).get(of_key[0]) != of_key[1])
             ]
+            self.rowcount = before - len(pg.policies)
+        elif norm.startswith("DELETE FROM access_control_policies WHERE policy_data ->> "):
+            claim, value = params
+            before = len(pg.policies)
+            pg.policies = [p for p in pg.policies if (p["policy_data"] or {}).get(claim) != value]
             self.rowcount = before - len(pg.policies)
         elif norm.startswith("UPDATE access_control_policies SET scopes = array_remove"):
             # Strip the scope and RETURN the committed (post-strip) bodies, mirroring
@@ -495,6 +532,9 @@ class _PgCursor:
                     p["policy_data"] = _unwrap(policy_data)
                     p["condition"] = _unwrap(condition)
                     self.rowcount = 1
+        elif norm.startswith("SELECT DISTINCT scope_id FROM access_control_routes WHERE url = ANY"):
+            (urls,) = params
+            self._all = [(scope_id,) for scope_id in {r["scope_id"] for r in pg.routes if r["url"] in urls}]
         elif norm.startswith("SELECT url, scope_id FROM access_control_routes"):
             matched = pg.routes
             if "<>" in norm:
@@ -525,9 +565,9 @@ class _PgCursor:
             (url,) = params
             row = next((r for r in pg.routes if r["url"] == url), None)
             self._one = (row["scope_id"],) if row is not None else None
-        elif norm.startswith("SELECT 1 FROM access_control_routes WHERE scope_id"):
-            (scope_id,) = params
-            self._one = (1,) if any(r["scope_id"] == scope_id for r in pg.routes) else None
+        elif norm.startswith("SELECT DISTINCT scope_id FROM access_control_routes WHERE scope_id = ANY"):
+            (scope_ids,) = params
+            self._all = [(scope_id,) for scope_id in {r["scope_id"] for r in pg.routes} if scope_id in scope_ids]
         elif norm.startswith("SELECT scope_id FROM access_control_routes WHERE scope_id = ANY"):
             # The grant paths' lock-and-validate query. FOR SHARE is a no-op in this
             # single-threaded fake (it cannot model row locks); the scope-validity
@@ -536,10 +576,10 @@ class _PgCursor:
             self._all = [(r["scope_id"],) for r in pg.routes if r["scope_id"] in scopes and r["scope_id"] != public]
         elif norm.startswith(
             "SELECT user_id, scopes, policy_data, condition FROM access_control_policies "
-            "WHERE condition ->> 'id' IS NOT NULL"
+            "WHERE jsonb_typeof(condition) <> 'null'"
         ):
             matched = sorted(
-                (p for p in pg.policies if (p.get("condition") or {}).get("id") is not None),
+                (p for p in pg.policies if p.get("condition") is not None),
                 key=lambda p: p["user_id"],
             )
             self._all = [(p["user_id"], list(p["scopes"]), p["policy_data"], p["condition"]) for p in matched]
@@ -573,7 +613,9 @@ class _PgCursor:
         ):
             (excluding,) = params
             enabled = {
-                pr["user_id"]: pr["kind"] for pr in pg.principals if not pr["disabled"] and pr["user_id"] != excluding
+                pr["user_id"]: pr["kind"]
+                for pr in pg.principals
+                if not pr["disabled"] and pr["user_id"] not in excluding
             }
             self._all = sorted(
                 (p["user_id"], enabled[p["user_id"]], list(p["scopes"]), p["policy_data"], p["condition"])
@@ -585,6 +627,9 @@ class _PgCursor:
         ):
             # No principal has ended with something to work on in the fake: nothing passes to anyone, no act is open.
             self._all = []
+        elif norm.startswith("SELECT EXISTS (SELECT 1 FROM sessions WHERE owner"):
+            (owner,) = params
+            self._one = (owner in pg.session_owners,)
         elif norm.startswith("UPDATE principal_ends"):
             self.rowcount = 0
         elif norm.startswith(
@@ -648,6 +693,25 @@ class _PgCursor:
             before = len(pg.principals)
             pg.principals = [pr for pr in pg.principals if pr["user_id"] != user_id]
             self.rowcount = before - len(pg.principals)
+        elif norm == UNLANDED_TRANSFERS_SQL:
+            named = cast("dict[str, Any]", params)
+            self._all = [
+                tuple(row[column] for column in _TRANSFER_COLUMNS.split(", "))
+                for row in sorted(pg.transfers, key=lambda row: row["former_owner"])
+                if row["landed_at"] is None and row["kind"] == named["kind"] and row["name"] in named["names"]
+            ]
+        elif norm == TRANSFER_READ_SQL:
+            row_id = cast("dict[str, Any]", params)["id"]
+            row = next((row for row in pg.transfers if row["id"] == row_id), None)
+            self._one = None if row is None else tuple(row[column] for column in _TRANSFER_COLUMNS.split(", "))
+        elif norm == TRANSFER_LANDED_SQL:
+            row_id = cast("dict[str, Any]", params)["id"]
+            next(row for row in pg.transfers if row["id"] == row_id)["landed_at"] = datetime.now(UTC)
+        elif norm == TRANSFER_DELETE_SQL:
+            row_id = cast("dict[str, Any]", params)["id"]
+            pg.transfers = [row for row in pg.transfers if row["id"] != row_id]
+        elif norm.startswith(_OPEN_ENDS_READ) and "done_at IS NULL" in norm:
+            self._all = []
         else:
             raise AssertionError(f"unhandled SQL in fake pg: {norm!r}")
 
@@ -686,14 +750,18 @@ class _PgConn:
 
 
 class FakeAccessControlPg:
-    """In-memory stand-in for the access-control policies, routes and principals tables."""
+    """In-memory stand-in for the access-control policies, routes and principals tables, and the owned records'
+    transfers."""
 
     def __init__(self) -> None:
         self.policies: list[dict] = []
         self.routes: list[dict] = []
         self.principals: list[dict] = []
+        self.transfers: list[dict] = []
+        self.session_owners: set[str] = set()
         self.executed: list[str] = []
         self.open_transactions = 0
+        self.transactions_opened = 0
         self.fault: tuple[str, Exception] | None = None
         self._policy_seq = 0
         self._route_seq = 0
@@ -757,6 +825,27 @@ class FakeAccessControlPg:
             }
         )
 
+    def add_cut_transfer(self, kind: str, name: str, *, former_owner: str, owner: str, transferred_at: datetime) -> str:
+        """A transfer of ``kind``'s record ``name`` whose worker stopped before it was marked landed; its id."""
+        row_id = f"transfer-{len(self.transfers) + 1}"
+        self.transfers.append(
+            {
+                "id": row_id,
+                "kind": kind,
+                "name": name,
+                "former_owner": former_owner,
+                "former_owner_name": former_owner,
+                "former_owner_kind": "human",
+                "owner": owner,
+                "owner_name": owner,
+                "transferred_by": owner,
+                "transferred_by_name": owner,
+                "transferred_at": transferred_at,
+                "landed_at": None,
+            }
+        )
+        return row_id
+
     def principal(self, user_id: str) -> Any:
         return next((pr for pr in self.principals if pr["user_id"] == user_id), None)
 
@@ -768,14 +857,17 @@ class FakeAccessControlPg:
 
 
 def install_access_control_pg(monkeypatch: pytest.MonkeyPatch, fake: FakeAccessControlPg) -> FakeAccessControlPg:
-    """Make ``fake`` the access-control store's Postgres: its skeleton pool and its principal guard's pool."""
+    """Make ``fake`` the access-control store's Postgres, its skeleton pool and its principal guard's pool, and the
+    Postgres of the skeleton's own transactions."""
     import tai42_skeleton.access_control.store as store_module
+    import tai42_skeleton.db.transactions as transactions_module
 
     async def _guard_pool(role: str) -> FakeAccessControlPg:
         assert role == store_module.PRINCIPAL_GUARD_ROLE
         return fake
 
     monkeypatch.setattr(store_module, "client_ctx", client_ctx_by_class({PostgresClient: fake}))
+    monkeypatch.setattr(transactions_module, "client_ctx", client_ctx_by_class({PostgresClient: fake}))
     monkeypatch.setattr(store_module, "dedicated_pool", _guard_pool)
     return fake
 

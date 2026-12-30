@@ -2,18 +2,28 @@
 
 FastMCP has no notify-all helper and no on-disconnect hook, so the skeleton owns
 the active-session registry and the per-session broadcast. These tests drive the
-registry directly with fake sessions (each fake session records which
-list-changed method fired) and exercise the reload diff-guard through a started
-app.
+registry directly.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import gc
+import logging
+import weakref
 
+import anyio
 import pytest
+from mcp.server.models import InitializationOptions
+from mcp.server.session import ServerSession
+from mcp.shared.message import SessionMessage
+from mcp.types import ServerCapabilities
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, wait_reached
 
 from tai42_skeleton.app.sessions import SessionRegistry, SessionTrackingMiddleware
+
+from .._fakes.client_sessions import StalledSession, notices_sent
 
 
 class _FakeSession:
@@ -47,6 +57,7 @@ def test_emit_maps_singular_kind_to_plural_and_reaches_every_session():
         reg.track(a)
         reg.track(b)
         await reg.emit_list_changed("tool")
+        await notices_sent(reg)
 
     asyncio.run(go())
     assert a.calls == ["tool"]
@@ -61,6 +72,7 @@ def test_emit_only_fires_the_requested_kind():
         reg.track(s)
         await reg.emit_list_changed("prompt")
         await reg.emit_list_changed("resource")
+        await notices_sent(reg)
 
     asyncio.run(go())
     assert s.calls == ["prompt", "resource"]
@@ -76,7 +88,7 @@ def test_emit_unknown_kind_raises():
         asyncio.run(go())
 
 
-def test_dead_session_is_pruned_and_broadcast_continues():
+def test_dead_session_is_pruned_and_broadcast_continues(caplog):
     reg = SessionRegistry()
     dead, live = _FakeSession(fail=True), _FakeSession()
 
@@ -84,37 +96,78 @@ def test_dead_session_is_pruned_and_broadcast_continues():
         reg.track(dead)
         reg.track(live)
         await reg.emit_list_changed("tool")
+        await notices_sent(reg)
 
-    asyncio.run(go())
+    with caplog.at_level(logging.WARNING, logger="tai42_skeleton.app.sessions"):
+        asyncio.run(go())
     # The live session still received the notification (prune-and-continue, not
-    # abort), and the dead session was removed from the registry.
+    # abort), and the dead session was removed from the registry, its failure logged.
     assert live.calls == ["tool"]
     assert reg.active_count() == 1
+    assert [str(r.exc_info[1]) for r in caplog.records if r.exc_info] == ["dead session"]
 
 
-def test_concurrent_track_during_broadcast_does_not_raise():
-    """A ``track()`` racing an ``emit_list_changed`` iteration must not raise
-    ``dictionary changed size during iteration`` — the lock snapshots the session
-    list before the awaited sends, so a concurrent insert is safe."""
+async def test_a_client_that_reads_nothing_holds_neither_the_emit_nor_another_client():
     reg = SessionRegistry()
-    existing = [_FakeSession() for _ in range(20)]
+    stalled, live = StalledSession(), _FakeSession()
+    reg.track(stalled)
+    reg.track(live)
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        await reg.emit_list_changed("tool")
+        await reg.emit_list_changed("tool")
+        await wait_reached(stalled.asked, "the notice to the client that reads nothing")
+    assert live.calls == ["tool", "tool"]
+    assert stalled.told == 0
+    stalled.reads.set()
+    await notices_sent(reg)
+    assert stalled.told == 2
 
-    async def go() -> None:
-        for s in existing:
-            reg.track(s)
 
-        async def broadcaster() -> None:
-            for _ in range(20):
-                await reg.emit_list_changed("tool")
+async def test_a_waiting_notice_keeps_nothing_of_the_context_that_started_it():
+    reg = SessionRegistry()
+    stalled = StalledSession()
+    reg.track(stalled)
+    current: contextvars.ContextVar[_FakeSession] = contextvars.ContextVar("current")
 
-        async def tracker() -> None:
-            for _ in range(50):
-                reg.track(_FakeSession())
-                await asyncio.sleep(0)
+    async def change() -> weakref.ref[_FakeSession]:
+        caller = _FakeSession()
+        current.set(caller)
+        await reg.emit_list_changed("tool")
+        return weakref.ref(caller)
 
-        await asyncio.gather(broadcaster(), tracker())
+    caller = await asyncio.create_task(change())
+    await wait_reached(stalled.asked, "the notice to the client that reads nothing")
+    # The step the ended task woke still holds that task, and with it its context.
+    await asyncio.sleep(0)
+    gc.collect()
+    assert caller() is None
+    assert stalled.told == 0
+    stalled.reads.set()
+    await notices_sent(reg)
 
-    asyncio.run(go())  # no RuntimeError
+
+async def test_a_session_gets_its_notices_in_the_order_of_the_changes():
+    reg = SessionRegistry()
+    to_server, from_client = anyio.create_memory_object_stream[SessionMessage | Exception](0)
+    to_client, from_server = anyio.create_memory_object_stream[SessionMessage](0)
+    options = InitializationOptions(server_name="s", server_version="1", capabilities=ServerCapabilities())
+    kinds = ["tool", "prompt", "resource", "tool", "resource", "prompt"]
+    async with (
+        asyncio.timeout(WAIT_TIMEOUT_S),
+        to_server,
+        from_client,
+        to_client,
+        from_server,
+        ServerSession(from_client, to_client, options) as session,
+    ):
+        reg.track(session)
+        for kind in kinds:
+            await reg.emit_list_changed(kind)
+        # The client reads nothing until every notice waits for it.
+        await anyio.wait_all_tasks_blocked()
+        read = [(await from_server.receive()).message.model_dump()["method"] for _ in kinds]
+        await notices_sent(reg)
+    assert read == [f"notifications/{kind}s/list_changed" for kind in kinds]
 
 
 def test_tracking_middleware_registers_the_session():
@@ -144,14 +197,3 @@ def test_tracking_middleware_registers_the_session():
     assert result == "result"
     assert seen == ["next"]
     assert reg.active_count() == 1
-
-
-# -- reload diff-guard through a started app ----------------------------------
-
-
-# A per-reload list_changed broadcast is deliberately absent in the epoch model: a
-# reload swaps in a fresh epoch whose FastMCP lifespan is entered anew and retires the
-# previous one, terminating every live MCP transport. Clients re-initialise
-# against the new session-id space and re-list from scratch, so there is no persistent
-# session across the swap to notify — the session termination supersedes the old
-# in-place reload's diff-guarded list_changed.

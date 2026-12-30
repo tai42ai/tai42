@@ -38,6 +38,7 @@ def test_the_exec_joins_the_engine_with_the_workspace_the_output_bound_and_the_s
             WORKSPACE_VARIABLE: FakeSessionSandbox.root,
             "TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES": "5000",
         }
+        assert handle.call.timeout_seconds is not None
         assert 3590 < handle.call.timeout_seconds <= 3600
         await relay.close()
         assert handle.killed

@@ -31,6 +31,7 @@ from tai42_channel_whatsapp.channel.forms import (
 )
 from tai42_channel_whatsapp.channel_door import CHANNEL_DOOR_NAME
 from tai42_channel_whatsapp.client import send_message, send_outcome
+from tai42_channel_whatsapp.connection import SendingNumber
 from tai42_channel_whatsapp.correlation import (
     PendingQuestion,
     bump_rejections,
@@ -44,24 +45,20 @@ from tai42_channel_whatsapp.flows_date_time import joined_schema, joined_values,
 from tai42_channel_whatsapp.inbound.answers import bridge_inbound, resolve_answer
 from tai42_channel_whatsapp.inbound.params import merged_params
 from tai42_channel_whatsapp.inbound.rejection import notify_rejected
-from tai42_channel_whatsapp.settings import whatsapp_settings
 
 logger = logging.getLogger(__name__)
 
 # How many times a door-rejected form answer is recovered by re-sending a fresh
 # Flow before the participant is told it could not be processed and the ask is left to
-# time out. Each re-send spends a slot of the callback door's own rate limit
-# (keyed on this server's egress IP, shared across every channel), so the loop is
-# bounded.
+# time out.
 _MAX_FORM_REJECTIONS = 5
 
 # The lead-in prefixed to the door's own rejection message in a re-sent Flow body.
 _FORM_REJECTION_LEAD = "Your last answer could not be accepted:"
 # Shown once when the re-send cap is spent — the ask then times out on its side.
 _FORM_UNPROCESSABLE = "Sorry, your form could not be processed."
-# Shown in place of a 400 body that is not this platform's error envelope (a proxy
-# or WAF page); the participant is never shown an intermediary's content.
-_CALLBACK_REJECTION_OPAQUE = "the answer could not be accepted"
+# Shown where the refusal carries no reason.
+_REJECTION_WITHOUT_REASON = "the answer could not be accepted"
 # The lead + bounded door line alone always fit the cap, so the overflow fallback
 # (drop the whole question) is guaranteed deliverable — verified, not assumed. The door line
 # is bounded at ``DOOR_REJECTION_MAX_CHARS`` and the Flow body cap is ``FLOW_BODY_MAX_CHARS``
@@ -97,17 +94,17 @@ def coerce_value(value: Any, prop: Any) -> Any:
     Flow number inputs arrive as strings, so ``integer``/``number``/``boolean`` are coerced ONLY
     when the value is a string (an OptIn may already deliver a bool). A CheckboxGroup (an array
     field) returns a list of selected strings — delivered as a JSON list, so it passes through
-    unchanged. A value that fails coercion is returned raw — the door's 400 path then restores
-    the pending ask.
+    unchanged. A value that fails coercion is returned raw — the claim then refuses it
+    and the ask stays open.
     """
     if isinstance(prop, dict) and prop.get("type") == "array":
         # A CheckboxGroup delivers a JSON list of the selected option values; pass it through
-        # as the list answer (a non-list arrival is returned raw so the door 400s and restores).
+        # as the list answer (a non-list arrival is returned raw so the claim refuses it).
         return value
     if isinstance(prop, dict) and chips_single_pick(prop):
         # A single-pick ChipsSelector delivers a ONE-element list; unwrap it to the string the
-        # schema declares. A list of any other length is forwarded raw so the door 400s and
-        # restores (the existing non-coercible convention).
+        # schema declares. A list of any other length is forwarded raw so the claim
+        # refuses it.
         return value[0] if isinstance(value, list) and len(value) == 1 else value
     if not isinstance(prop, dict) or not isinstance(value, str):
         return value
@@ -118,8 +115,8 @@ def coerce_value(value: Any, prop: Any) -> Any:
         if prop_type == "number":
             number = float(value)
             # A non-finite float (inf/nan from e.g. "1e999"/"nan") passes jsonschema
-            # yet serializes to null downstream; forward the raw string so the door
-            # 400s and restores, the same convention a non-numeric string takes.
+            # yet serializes to null downstream; forward the raw string so the
+            # claim refuses it, the same convention a non-numeric string takes.
             return number if math.isfinite(number) else value
         if prop_type == "boolean":
             return _coerce_bool(value)
@@ -191,7 +188,7 @@ def _coerce_form_answer(
 
 async def handle_form_reply(
     interactive: dict[str, Any],
-    phone_number_id: str,
+    number: SendingNumber,
     wa_id: str,
     wamid: str,
     params: dict[str, str],
@@ -213,10 +210,9 @@ async def handle_form_reply(
     object carries no values to bridge and no text the intake would take: it is logged with a
     warning, the participant gets one ``UNREADABLE`` rejection notice, and its ``wamid`` is
     marked handled, so a redelivery sends no second notice.
-    ``params`` are the message-level referral entries, carried onto a bridged turn (the
-    correlated-answer path takes none); ``reply_to_medium_message_id`` is the ``wamid`` the
-    reply quotes, carried on both the answer and the bridged turn. The pending ask is peeked
-    before the destructive pop so a non-answer never claims a live ask a concurrent
+    ``params`` are the message-level referral entries and ``reply_to_medium_message_id`` the
+    ``wamid`` the reply quotes, both carried on the answer and on a bridged turn. The pending ask
+    is peeked before the destructive pop so a non-answer never claims a live ask a concurrent
     genuine reply could still answer.
 
     A token in the ``tai42-nf:`` namespace is an ASK-LESS form (a ``notify``
@@ -228,7 +224,9 @@ async def handle_form_reply(
         logger.warning(
             "whatsapp nfm_reply %s carried no JSON-object response_json; sending the unreadable notice", wamid
         )
-        await notify_rejected(phone_number_id, wa_id, wamid, kind="form", reason=InboundRejectionReason.UNREADABLE)
+        await notify_rejected(
+            number.phone_number_id, wa_id, wamid, kind="form", reason=InboundRejectionReason.UNREADABLE
+        )
         return
 
     flow_token = response.get("flow_token")
@@ -236,7 +234,7 @@ async def handle_form_reply(
         await _handle_notify_form_reply(
             response,
             flow_token,
-            phone_number_id,
+            number,
             wa_id,
             wamid,
             params,
@@ -244,13 +242,13 @@ async def handle_form_reply(
         )
         return
 
-    pending = await peek_pending(phone_number_id, wa_id)
+    pending = await peek_pending(number.phone_number_id, wa_id)
     if pending is None or not isinstance(flow_token, str) or flow_token != pending.correlation.interaction_id:
         entered = entered_form(_submitted_values(response), None, None)
         form_params: dict[str, str] = {}
         put_entry_param(form_params, "flow_token", flow_token, door=CHANNEL_DOOR_NAME)
         await bridge_inbound(
-            phone_number_id,
+            number.phone_number_id,
             wa_id,
             entered.text,
             wamid,
@@ -268,11 +266,11 @@ async def handle_form_reply(
     if pending.form_names is None:
         raise AnswerForwardError(
             f"cannot decode the form reply for {wamid}: the pending record for "
-            f"({phone_number_id}, {wa_id}) is missing its payload-label map"
+            f"({number.phone_number_id}, {wa_id}) is missing its payload-label map"
         )
     answer = _coerce_form_answer(response, pending.schema, pending.form_names)
     await resolve_answer(
-        phone_number_id,
+        number,
         wa_id,
         wamid,
         answer,
@@ -285,7 +283,7 @@ async def handle_form_reply(
 async def _handle_notify_form_reply(
     response: dict[str, Any],
     flow_token: str,
-    phone_number_id: str,
+    number: SendingNumber,
     wa_id: str,
     wamid: str,
     params: dict[str, str],
@@ -298,8 +296,7 @@ async def _handle_notify_form_reply(
     No reservation exists for it — the token itself carries the schema hash, which
     resolves the answer schema AND its payload-label reverse map from the durable
     sidecar. On a hit the response's label-keyed answers are mapped back to the schema
-    keys and coerced to its types; on a miss (or an unset WABA id, without which the
-    sidecar cannot even be addressed) the values are forwarded RAW under their
+    keys and coerced to its types; on a miss the values are forwarded RAW under their
     label keys — the reply DEGRADES, never drops, and never 5xx's into a
     permanent Meta redelivery loop. The rendered ``label: value`` text (compact JSON for
     an empty form — never blank) is the turn every consumer sees; the structured copy
@@ -307,8 +304,7 @@ async def _handle_notify_form_reply(
     message-level referral entries and ``reply_to_medium_message_id`` the ``wamid`` it quotes.
     """
     schema_hash, form_tag = parse_notify_form_token(flow_token)
-    waba_id = whatsapp_settings().waba_id
-    cached = await get_cached_flow_form(waba_id, schema_hash) if waba_id else None
+    cached = await get_cached_flow_form(schema_hash)
     if cached is None:
         logger.warning(
             "no cached answer schema for whatsapp notify-form reply %s (hash %s); forwarding raw values",
@@ -323,7 +319,7 @@ async def _handle_notify_form_reply(
     # Each date and time was joined in the zone its schema carries; no clock time is left to read.
     entered = entered_form(form, joined_schema(schema), None)
     await bridge_inbound(
-        phone_number_id,
+        number.phone_number_id,
         wa_id,
         entered.text,
         wamid,
@@ -371,7 +367,7 @@ def _door_error_line(retry_reason: str | None, retry_field: str | None, pending:
 
 
 async def recover_form_rejection(
-    phone_number_id: str,
+    number: SendingNumber,
     wa_id: str,
     wamid: str,
     pending: PendingQuestion,
@@ -396,7 +392,7 @@ async def recover_form_rejection(
       the SAME published Flow reproduced from the pending record's inputs, re-created if
       the cache was lost), then count the rejection on the STILL-HELD record. A re-send that
       itself fails leaves the counter unchanged and raises, releasing the wamid's claim — so
-      Meta's redelivery re-runs the ladder, re-hits the 400, and re-enters this path (the
+      Meta's redelivery re-runs the ladder, is refused again, and re-enters this path (the
       counter is spent only by a re-send that reached the participant).
     * At the cap — tell the participant once the form could not be processed (the caller's
       ``answer.rejected_final`` with the same line in each ``{reason}``, else the default sentence);
@@ -427,19 +423,19 @@ async def recover_form_rejection(
         )
         # Release the reservation the ladder kept: no re-Flow surface remains, so a
         # later inbound must bridge (not re-answer) while the ask times out server-side.
-        await release_pending(phone_number_id, wa_id)
+        await release_pending(number.phone_number_id, wa_id)
         final_template = answer.rejected_final if answer is not None else None
         final = (
             final_template.replace("{reason}", door_line or "") if final_template is not None else _FORM_UNPROCESSABLE
         )
 
         async def send_final() -> SendOutcome:
-            sent = await send_message(phone_number_id=phone_number_id, to=wa_id, body=final)
-            return send_outcome(phone_number_id, [sent])
+            sent = await send_message(number, to=wa_id, body=final)
+            return send_outcome(number, [sent])
 
         await tai42_app.conversations.send_recorded(
             channel="whatsapp",
-            our_identity=phone_number_id,
+            our_identity=number.phone_number_id,
             client_address=wa_id,
             content=AnswerPart(message=final),
             send=send_final,
@@ -450,7 +446,7 @@ async def recover_form_rejection(
     tail = (
         rejected_template.replace("{reason}", door_line or "")
         if rejected_template is not None
-        else f"{_FORM_REJECTION_LEAD} {door_line or _CALLBACK_REJECTION_OPAQUE}"
+        else f"{_FORM_REJECTION_LEAD} {door_line or _REJECTION_WITHOUT_REASON}"
     )
     body_text = _rejection_body(pending.question, tail)
 
@@ -462,7 +458,7 @@ async def recover_form_rejection(
     # prefill and options the first send carried.
     async def resend_flow() -> SendOutcome:
         sent = await send_form_ask_flow(
-            phone_number_id=phone_number_id,
+            number,
             to=wa_id,
             body_text=body_text,
             flow_token=interaction_id,
@@ -477,16 +473,16 @@ async def recover_form_rejection(
             field_invalid=form_field_words(form, "invalid"),
             boolean_words=form_boolean_words(form),
         )
-        return send_outcome(phone_number_id, [sent])
+        return send_outcome(number, [sent])
 
     await tai42_app.conversations.send_recorded(
         channel="whatsapp",
-        our_identity=phone_number_id,
+        our_identity=number.phone_number_id,
         client_address=wa_id,
         content=AnswerPart(message=body_text),
         send=resend_flow,
     )
-    await bump_rejections(phone_number_id, wa_id, pending)
+    await bump_rejections(number.phone_number_id, wa_id, pending)
 
 
 def _rejection_body(question: str, tail: str) -> str:

@@ -21,6 +21,7 @@ from tai42_contract.conversations import (
     joined_answer_text,
 )
 from tai42_contract.interactions import LocationElement, MediaItem
+from tai42_kit.utils.error_text import failure_text
 
 from tai42_skeleton.conversations.models import (
     ConversationRecord,
@@ -29,6 +30,8 @@ from tai42_skeleton.conversations.models import (
     TurnFailureKind,
     TurnTarget,
 )
+from tai42_skeleton.conversations.pair_code_mask import masked_part, masked_text, masked_value
+from tai42_skeleton.conversations.pairing import Passthrough, classify
 from tai42_skeleton.conversations.turn.outcome import (
     _FailedOutcome,
     _ResolvedOutcome,
@@ -39,7 +42,6 @@ from tai42_skeleton.conversations.turn.outcome import (
     failure_line,
 )
 from tai42_skeleton.conversations.turn_sender import answers_participant_turn
-from tai42_skeleton.runs.recorded_values import failure_text
 
 
 def _new_record(
@@ -77,6 +79,7 @@ def _new_record(
     target_name: str | None = None,
     unseen_pending: list[str] | None = None,
     reply_pending: bool = False,
+    multichannel: bool = False,
 ) -> ConversationRecord:
     """A freshly minted record for one accepted message, in the state its door commits it to.
 
@@ -92,7 +95,9 @@ def _new_record(
     the acting principal its thread and rate bucket are keyed by, and a ``client``
     channel-door record names none; an ``operator`` record names the operator
     that sent it on EITHER door — it rides no rate bucket and carries no inbound to dedupe.
-    ``turn_message_id`` names the turn a completion record answers.
+    ``turn_message_id`` names the turn a completion record answers. With ``multichannel`` (the target has
+    it on) a pairing code in ``inbound_text`` or ``inbound_form`` is masked and the record states whether
+    the message is a pairing one; ``answer`` and ``answer_parts`` come masked from :func:`_answer_fields`.
     """
     if origin == "operator":
         if not (caller_principal and caller_principal.strip()):
@@ -124,10 +129,12 @@ def _new_record(
         target_name=target_name,
         unseen_pending=unseen_pending,
         reply_pending=reply_pending,
+        multichannel=multichannel,
+        pairing=multichannel and not isinstance(classify(inbound_text), Passthrough),
         provider_message_id=provider_message_id,
-        inbound_text=inbound_text,
+        inbound_text=masked_text(inbound_text) if multichannel else inbound_text,
         inbound_params=inbound_params,
-        inbound_form=inbound_form,
+        inbound_form=masked_value(inbound_form) if multichannel else inbound_form,
         inbound_form_tag=inbound_form_tag,
         inbound_attachments=inbound_attachments,
         inbound_location=inbound_location,
@@ -148,7 +155,7 @@ def _new_record(
     )
 
 
-def _answer_fields(parts: list[AnswerPart]) -> tuple[str, list[AnswerPart] | None]:
+def _answer_fields(parts: list[AnswerPart], *, multichannel: bool = False) -> tuple[str, list[AnswerPart] | None]:
     """The ``(answer, answer_parts)`` a record stores for an ordered ``parts`` list.
 
     The part MESSAGES are joined into the whole text every reader of the flat ``answer``
@@ -156,15 +163,18 @@ def _answer_fields(parts: list[AnswerPart]) -> tuple[str, list[AnswerPart] | Non
     text — more than one part, or one part carrying media/options/a template. A single
     PLAIN-TEXT answer carries ``answer_parts=None``, mirroring ``ConversationAnswer.parts``.
     A media-only part contributes nothing to ``answer``, so an all-media answer stores
-    ``answer=""`` with the parts.
+    ``answer=""`` with the parts. With ``multichannel`` each part carrying a pairing code is stored
+    masked (:func:`masked_part`), the list then kept for the text it delivers.
     """
+    if multichannel:
+        parts = [masked_part(part) for part in parts]
     answer = joined_answer_text(parts)
     if len(parts) == 1 and parts[0].is_plain_text():
         return answer, None
     return answer, parts
 
 
-def _line_fields(parts: list[AnswerPart], error_detail: str | None) -> dict[str, Any]:
+def _line_fields(parts: list[AnswerPart], error_detail: str | None, *, multichannel: bool) -> dict[str, Any]:
     """The outcome fields of a turn that delivers ``parts``: ``pending_delivery`` with the answer.
 
     ``parts`` is the ordered message list; the record stores the joined ``answer`` and, for a
@@ -172,7 +182,7 @@ def _line_fields(parts: list[AnswerPart], error_detail: str | None) -> dict[str,
     ``error_detail`` set marks the outcome ``error`` (a failed turn's line, the detail kept on the
     record); ``None`` marks it ``answered``.
     """
-    answer, answer_parts = _answer_fields(parts)
+    answer, answer_parts = _answer_fields(parts, multichannel=multichannel)
     return {
         "answer_status": "answered" if error_detail is None else "error",
         "answer": answer,
@@ -223,6 +233,7 @@ def _outcome_fields(
     target_action: TargetAction | None,
     target: TurnTarget | None,
     unseen_pending: list[str] | None,
+    multichannel: bool = False,
 ) -> dict[str, Any]:
     """The outcome fields a turn's record carries for a delivered, silent or failed ``outcome``.
 
@@ -235,9 +246,10 @@ def _outcome_fields(
     sends nothing exactly as a silent outcome does (an ``error`` marker with no answer on the api
     door). ``target_action`` states what the turn's visit did with the route's target (``None`` where
     that is not known or the record is not a turn); the turn's facts follow (:func:`_turn_fields`).
+    ``multichannel`` (the target has it on) masks a pairing code in what is stored.
     """
     return _outcome_text_fields(
-        door, outcome, route, participant_sent=participant_sent, locales=locales
+        door, outcome, route, participant_sent=participant_sent, locales=locales, multichannel=multichannel
     ) | _turn_fields(target_action, target, unseen_pending)
 
 
@@ -265,6 +277,7 @@ def _outcome_text_fields(
     *,
     participant_sent: bool,
     locales: tuple[str, ...],
+    multichannel: bool,
 ) -> dict[str, Any]:
     """The answer and delivery fields of :func:`_outcome_fields`, per outcome kind."""
     if isinstance(outcome, _SilentOutcome):
@@ -292,8 +305,8 @@ def _outcome_text_fields(
                 )
                 | kind
             )
-        return _line_fields([*outcome.leading_parts, _text_part(line)], error) | kind
-    return _line_fields(outcome.parts, None)
+        return _line_fields([*outcome.leading_parts, _text_part(line)], error, multichannel=multichannel) | kind
+    return _line_fields(outcome.parts, None, multichannel=multichannel) | {"reply_pending": outcome.reply_pending}
 
 
 def _overlap_record(
@@ -370,5 +383,6 @@ def _outcome_record(
         target_action=target_action,
         target=target,
         unseen_pending=unseen_pending,
+        multichannel=intake.multichannel,
     )
     return ConversationRecord.model_validate(intake.model_dump() | fields | {"updated_at": time.time()})

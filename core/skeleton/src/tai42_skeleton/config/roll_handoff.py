@@ -25,11 +25,12 @@ import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence, Set
 from typing import TYPE_CHECKING, NoReturn
 
+from tai42_kit.utils.error_text import named_error_text
+
 from tai42_skeleton.app.bus.models import OpOutcome
 from tai42_skeleton.app.bus.ops import CarryRoll, CarryRollReply, ReleaseRoll, carry_roll_reply, release_roll_reply
 from tai42_skeleton.config.recycle_policy import UNREACHABLE_REPORT, recycle_decision
 from tai42_skeleton.config.recycle_roll import Orchestrate, roll_decided
-from tai42_skeleton.runs.recorded_values import named_error_text
 
 if TYPE_CHECKING:
     from tai42_kit.utils.run_bound import RunBound

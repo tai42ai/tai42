@@ -60,13 +60,13 @@ def test_bound_tool_and_its_branch_reserve_title_annotations_icons_but_not_meta_
             bound_manifest = app._tool_binding._require_manifest()
             bound_manifest.include_title_mcp_tools_map["svc"] = frozenset()
             bound_manifest.exclude_title_mcp_tools_map["svc"] = frozenset()
-            app._tool_binding.register_tool_info("svc_listing", [["passw"]])
+            app._tool_binding.register_tool_info("svc__listing", [["passw"]])
 
-            app._tool_binding.mcp_tools(_cfg(), [_advertised()], frozenset())
+            app._tool_binding.mcp_tools(_cfg(), [_advertised()])
 
             served = {tool.name: tool.to_mcp_tool() for tool in await app._fast_mcp.list_tools()}
-            assert {"svc_listing", "svc_listing_passw"} <= served.keys()
-            for name in ("svc_listing", "svc_listing_passw"):
+            assert {"svc__listing", "svc__listing_passw"} <= served.keys()
+            for name in ("svc__listing", "svc__listing_passw"):
                 tool = served[name]
                 assert tool.title == "List Things", name
                 assert tool.annotations == _ANNOTATIONS, name
@@ -89,9 +89,11 @@ def test_a_preset_and_its_branch_serve_the_connected_tools_hints_without_its_tit
             bound_manifest = app._tool_binding._require_manifest()
             bound_manifest.include_title_mcp_tools_map["svc"] = frozenset()
             bound_manifest.exclude_title_mcp_tools_map["svc"] = frozenset()
-            app._tool_binding.mcp_tools(_cfg(), [_advertised()], frozenset())
+            app._tool_binding.mcp_tools(_cfg(), [_advertised()])
 
-            await app.preset_manager.register("listing_preset", "svc_listing", {}, [["passw"]], description="A preset.")
+            await app.preset_manager.register(
+                "listing_preset", "svc__listing", {}, [["passw"]], description="A preset."
+            )
 
             served = {tool.name: tool.to_mcp_tool() for tool in await app._fast_mcp.list_tools()}
             for name in ("listing_preset", "listing_preset_passw"):

@@ -48,6 +48,7 @@ async def test_a_fire_at_a_tool_goes_through_the_visit_with_what_it_was_given(mo
             start=_start,
             extras={"tone": "plain"},
             state_binding=binding,
+            binding_owner="alice",
             receives_outcome=False,
             on_act=_on_act,
         )
@@ -62,6 +63,7 @@ async def test_a_fire_at_a_tool_goes_through_the_visit_with_what_it_was_given(mo
             "start": _start,
             "extras": {"tone": "plain"},
             "state_binding": binding,
+            "binding_owner": "alice",
             "receives_outcome": False,
             "on_act": _on_act,
         }
@@ -89,6 +91,10 @@ def acts(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def none_held(_input_id: str) -> None:
         return None
 
+    async def stands(_target: AgentTarget) -> None:
+        return None
+
+    monkeypatch.setattr(hand_over_module, "_assert_target_stands", stands)
     monkeypatch.setattr(hand_over_module, "find_input", none_held)
     monkeypatch.setattr(hand_over_module, "caller", lambda: "alice")
     monkeypatch.setattr(hand_over_module, "serving_session", act("serving"))

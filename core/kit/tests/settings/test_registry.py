@@ -557,6 +557,28 @@ def test_nested_group_reference_inherits_class_reload_class():
     assert child_field.key_material is False  # a group reference is not key material
 
 
+def test_a_field_a_thing_may_own_names_the_thing():
+    class OwnedChildSettings(TaiBaseSettings):
+        model_config = SettingsConfigDict(env_prefix="OWNEDCHILD_")
+
+        flag: bool = True
+
+    class OwnedSettings(TaiBaseSettings):
+        model_config = SettingsConfigDict(env_prefix="OWNED_")
+
+        marked: int = Field(default=1, json_schema_extra={"own_of": "widget"})
+        plain: int = 2
+        marked_group: OwnedChildSettings = Field(
+            default_factory=OwnedChildSettings, json_schema_extra={"own_of": "widget"}
+        )
+        plain_group: OwnedChildSettings = OwnedChildSettings()
+
+    assert _field("OwnedSettings", "marked").own_of == "widget"
+    assert _field("OwnedSettings", "plain").own_of is None
+    assert _field("OwnedSettings", "marked_group").own_of == "widget"
+    assert _field("OwnedSettings", "plain_group").own_of is None
+
+
 def test_invalid_reload_override_raises():
     # A non-``ReloadClass`` override surfaces loudly at registration, never a
     # silent coercion to a default.

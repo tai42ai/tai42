@@ -11,7 +11,7 @@ import os
 import shutil
 import tempfile
 import weakref
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from importlib.metadata import Distribution
@@ -19,9 +19,8 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from pyaml_env import parse_config
 from tai42_contract.plugins import PluginSpec
-from tai42_kit.utils.data import dump_manifest
+from tai42_kit.utils.data import dump_manifest, parse_manifest_expanded
 from tests._fakes.plugin_environment_dists import lay_layer_requirements, lay_server_requirement
 
 from tai42_skeleton.app.bus import FleetResult
@@ -75,13 +74,20 @@ def server_inputs(h: Harness, package: str) -> list[str] | None:
     return current_inputs(server_dir(h.plugins_dir, package))
 
 
+def listed_versions(resolved: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The registry's version rows where the version ``resolved`` answers is the one published."""
+    assert resolved is not None
+    return [{"version": resolved["version"], "status": "published", "contract_range": resolved.get("contract_range")}]
+
+
 class FakeRegistry:
     def __init__(self, events: list[str]) -> None:
         self._events = events
         self.resolved: dict[str, Any] | None = None
         self.resolve_error: Exception | None = None
         self.resolve_calls: list[tuple[str, str, str | None]] = []
-        # ref -> version rows (or an Exception to raise) for the upgrade-all probe.
+        # ref -> version rows (or an Exception to raise); a ref not named lists the version
+        # ``resolved`` answers.
         self.versions_map: dict[str, Any] = {}
 
     async def resolve(self, ns: str, name: str, version: str | None = None) -> dict[str, Any]:
@@ -94,7 +100,10 @@ class FakeRegistry:
 
     async def versions(self, ns: str, name: str) -> list[dict[str, Any]]:
         self._events.append("registry:versions")
-        result = self.versions_map[f"{ns}/{name}"]
+        ref = f"{ns}/{name}"
+        if ref not in self.versions_map:
+            return listed_versions(self.resolved)
+        result = self.versions_map[ref]
         if isinstance(result, Exception):
             raise result
         return result
@@ -192,6 +201,10 @@ class FakeStore:
             installed_at=datetime.now(UTC),
         )
 
+    async def restore(self, record: InstallRecord) -> None:
+        self._events.append("store:restore")
+        self.rows[record.ref] = record
+
     async def delete(self, ref: str) -> bool:
         self._events.append("store:delete")
         if self.delete_error is not None:
@@ -259,7 +272,7 @@ class FakeConfigService:
 
     Like the real pipeline, ``apply_change`` validates the RESOLVED projection of the
     composed document BEFORE it persists — ``!ENV`` markers materialized through the
-    same ``dump_manifest`` / ``parse_config`` round-trip — so a marker on a non-string
+    same ``dump_manifest`` / ``parse_manifest_expanded`` round-trip — so a marker on a non-string
     manifest field validates against its resolved value, and a schema-invalid resolved
     compose raises a :class:`ManifestSchemaError` with nothing persisted. ``raise_on_validate``
     injects an invariant failure the pipeline would raise in that same gate (e.g. a
@@ -286,7 +299,6 @@ class FakeConfigService:
         self.fail_reload_on: set[int] = set()
         self.fail_broadcast_on: set[int] = set()
         self.raise_on_validate: Exception | None = None
-        self.reapply_calls: list[dict[str, Any]] = []
 
     def read_manifest_document(self) -> dict[str, Any]:
         """The preview read the installer's pre-flights take (collision check, the update's
@@ -312,8 +324,8 @@ class FakeConfigService:
         # invariant the pipeline evaluates in this same gate (e.g. backend-needs-bus).
         if self.raise_on_validate is not None:
             raise self.raise_on_validate
-        resolved = parse_config(data=dump_manifest(cast("Any", document))) or {}
-        validated_manifest(resolved)
+        resolved = parse_manifest_expanded(dump_manifest(cast("Any", document)))
+        validated_manifest(resolved, document)
 
     async def deployment_ownership(self, op_name: str) -> DeploymentOwnership:
         return DeploymentOwnership()
@@ -323,10 +335,6 @@ class FakeConfigService:
         # seam (the stored keys the deployment does not set, overlaid on the process env).
         # The fake tracks no env store, so the process env plus any ``changes`` stands in.
         return {**os.environ, **{key: value for key, value in changes.items() if not ownership.owns(key)}}
-
-    async def reapply_manifest(self, *, continues: ApplyResult | None = None) -> ApplyResult:
-        self.reapply_calls.append({"continues": continues})
-        return self._reload(self._write(copy.deepcopy(self._cm._manifest)))
 
     def _write(self, document: dict[str, Any]) -> PersistedChange:
         idx = self.calls
@@ -383,6 +391,10 @@ class FakeFleetLock:
             self._events.append("lock:release")
 
 
+async def no_name_held(names: Collection[str]) -> dict[str, str]:
+    return {}
+
+
 class Harness:
     """The recording fakes wired into one :class:`Installer`.
 
@@ -399,6 +411,13 @@ class Harness:
         self.fleet = FakeFleetLock(self.events)
         self.cm = FakeCM(self.events, **cm_kwargs)
         self.svc = FakeConfigService(self.events, self.cm)
+        self.holders: dict[str, str] = {}
+        self.names_asked: list[list[str]] = []
+
+    async def name_holders(self, names: Collection[str]) -> dict[str, str]:
+        """The one list of tools' and connectors' names, holding ``holders``."""
+        self.names_asked.append(list(names))
+        return {name: self.holders[name] for name in names if name in self.holders}
 
     def installer(
         self, *, owned_routes: Any = None, reserved_prefixes: Any = None, converge: Convergence | None = None
@@ -422,6 +441,7 @@ class Harness:
             fleet_lock=self.fleet,
             config_manager=self.cm,
             plugins_dir=lambda: self.plugins_dir,
+            name_holders=self.name_holders,
             **extra,
         )
 
@@ -458,12 +478,13 @@ def fake_verified_fetch(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]
     return calls
 
 
-def another_door_writes_during_the_row_record(h: Harness, entry: dict[str, Any]) -> None:
-    """Another config door appends ``entry`` to the manifest's tools while the row write is in flight."""
-    original = h.store.record
+def another_door_writes_and_the_reload_fails(h: Harness, entry: dict[str, Any]) -> None:
+    """The next change lands, another config door appends ``entry`` to the manifest's tools, then its reload fails."""
+    converge = h.svc.converge
 
-    async def _record(*args: Any, **kwargs: Any) -> None:
+    async def _converge(_persisted: PersistedChange) -> ApplyResult:
+        h.svc.converge = converge  # type: ignore[method-assign]
         await h.svc.apply_change(lambda document: document.setdefault("tools", []).append(entry))
-        await original(*args, **kwargs)
+        raise FleetBroadcastError("reload_config", _fleet_report(), RuntimeError("reload failed"))
 
-    h.store.record = _record  # type: ignore[method-assign]
+    h.svc.converge = _converge  # type: ignore[method-assign]

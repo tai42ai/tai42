@@ -5,6 +5,7 @@ import os
 import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from tai42_contract.backend import FleetOpApplied
@@ -14,6 +15,8 @@ from tai42_contract.template import TemplateEviction
 from tai42_skeleton.app.bus import WorkerBus, WorkerKind
 from tai42_skeleton.app.lifecycle.drain import DrainBudgetRegistry
 from tai42_skeleton.app.lifecycle.exit_drain import ExitDrain
+from tai42_skeleton.app.lifecycle.handler_table import HandlerTable
+from tai42_skeleton.app.lifecycle.manifest_row import ManifestRow
 from tai42_skeleton.app.mount_map import MountBinding
 from tai42_skeleton.app.readiness import ReadinessRegistry
 
@@ -32,6 +35,7 @@ if TYPE_CHECKING:
     from tai42_skeleton.backend.registry import BackendHolder
     from tai42_skeleton.backup import BackupRegistry
     from tai42_skeleton.channels.registry import ChannelRegistry
+    from tai42_skeleton.connectors.managed_listing import MountedServer
     from tai42_skeleton.conversations.target_validators import TargetBindValidatorRegistry
     from tai42_skeleton.extensions import ExtensionRegistry
     from tai42_skeleton.jq_library import StoredJqLibrary
@@ -51,6 +55,7 @@ if TYPE_CHECKING:
         StatesConsumerListerRegistry,
         StatesService,
     )
+    from tai42_skeleton.storage import StorageRegistry
     from tai42_skeleton.template import ResourceManager
     from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
     from tai42_skeleton.tools import (
@@ -83,26 +88,31 @@ class LifecycleState(ABC):
         # through the forwarding properties further down, so a build populates the epoch
         # under construction and a failed build is discarded with it.
 
-        # Keyed by qualified name so a module re-import (each start() re-imports
-        # the lifecycle modules) replaces rather than accumulates its handler,
-        # while a construction-time (build_app) handler — registered once and
-        # never re-imported — persists across reloads.
-        self._startup_handlers: dict[str, Callable] = {}
+        # Keyed by qualified name. A handler a manifest row's own module registers on its import
+        # belongs to the generation that import builds: every build imports the module again, and
+        # one whose manifest no longer names it holds none of its handlers. Any other handler is
+        # registered once and is every generation's.
+        self._startup_handlers = self._handler_table("startup")
+
+        # The process's, not a generation's: what a module started is released at the shutdown
+        # whether or not the manifest still names it. Keyed by qualified name so a module
+        # re-import replaces rather than accumulates.
         self._shutdown_handlers: dict[str, Callable] = {}
 
-        # Dynamic tool loaders re-run after every re-init (update() drops all
-        # tools). Keyed by qualified name so a module re-import replaces rather
-        # than accumulates.
-        self._reload_handlers: dict[str, Callable] = {}
+        # Dynamic tool loaders re-run after every re-init (update() drops all tools).
+        self._reload_handlers = self._handler_table("reload")
 
         # Handlers run on the serving loop once their generation serves (``_on_post_swap``).
-        # Keyed by qualified name so a module re-import replaces rather than accumulates.
-        self._post_swap_handlers: dict[str, Callable] = {}
+        self._post_swap_handlers = self._handler_table("post_swap")
 
         # Per-kind tool reloaders, one per plugin-defined tool kind, registered
         # by the host app via @tool_reloader; fleet reload_tool/remove_tool
         # ops dispatch through run_tool_reload on every worker.
-        self._tool_reloaders: dict[str, Callable] = {}
+        self._tool_reloaders = self._handler_table("tool_reloader")
+
+        # Every row of the pass that is importing now, empty outside an import: one row's module may
+        # be the first to import another's.
+        self._importing_rows: tuple[ManifestRow, ...] = ()
 
         # The one app-owned worker-bus subscription (cross-worker fleet ops). The
         # bus is internal infrastructure that SURVIVES reloads (it is not a manifest
@@ -146,15 +156,13 @@ class LifecycleState(ABC):
         self._dead_perpetual_task: tuple[str, str] | None = None
 
         # Handlers fired with the OP NAME after every applied bus op AND after the
-        # reconnect self-resync reload. Keyed by qualified name so a module re-import
-        # replaces rather than accumulates (mirrors the startup/reload registries). A
-        # backend whose worker model needs post-op work registers here (celery's
-        # prefork pool turnover is the known consumer).
-        self._fleet_op_applied_handlers: dict[str, Callable] = {}
+        # reconnect self-resync reload. A backend whose worker model needs post-op work
+        # registers here.
+        self._fleet_op_applied_handlers = self._handler_table("fleet_op_applied")
 
         # Handlers fired, synchronously, with every ``TemplateEviction`` the resource
-        # manager applies. Keyed by qualified name, like the fleet-op registry.
-        self._template_evicted_handlers: dict[str, Callable[[TemplateEviction], Any]] = {}
+        # manager applies.
+        self._template_evicted_handlers = self._handler_table("template_evicted")
 
         # Handlers fired, synchronously, once the cold-boot env bridge has applied the stored
         # env: each re-applies a process-wide effect its owner set up from settings read
@@ -204,6 +212,10 @@ class LifecycleState(ABC):
         # stop, declared by the runtime that owns its stop and the modules whose shutdown steps
         # wait a grace; the bus announces it on leaving.
         self._exit_drain = ExitDrain()
+
+    def _handler_table(self, hook: str) -> HandlerTable:
+        """The table of ``hook``, over the handlers its generation's manifest modules registered on it."""
+        return HandlerTable(lambda: self._generation_handlers(hook))
 
     def dead_perpetual_task(self) -> tuple[str, str] | None:
         """The ``(task name, reason)`` of a perpetual task that died, or ``None``.
@@ -262,7 +274,7 @@ class LifecycleState(ABC):
         return self._exit_drain
 
     @abstractmethod
-    def _mcp_tools(self, config: TaiMCPConfig, tools, preset_names: frozenset[str]):
+    def _mcp_tools(self, config: TaiMCPConfig, tools):
         raise NotImplementedError
 
     if TYPE_CHECKING:
@@ -314,19 +326,23 @@ class LifecycleState(ABC):
         async def _load_mcps(
             self,
         ) -> tuple[list[tuple[TaiMCPConfig, Any]], list[tuple[TaiMCPConfig, BaseException]]]: ...
-        def _record_failed_mcp(self, config: TaiMCPConfig, exc: BaseException) -> None: ...
+        def _server_configs(self) -> dict[str, TaiMCPConfig]: ...
+        def _bind_listing(self, config: TaiMCPConfig, tools: list[Any]) -> None: ...
+        def _record_failed_mcp(self, server: TaiMCPConfig, exc: BaseException) -> None: ...
         def _missing_tools_ignore(self) -> frozenset[str]: ...
         async def _apply_reloaded_mcp(self, title: str, config: TaiMCPConfig, tools: list[Any]) -> dict[str, Any]: ...
         async def _apply_probe_outcome(
             self, title: str, config: TaiMCPConfig, outcome: Any, *, awaited: "StartId | None"
         ) -> dict[str, Any] | None: ...
+        async def _remount_connector(self, connector_id: str) -> list[dict[str, Any]]: ...
+        def _generation_handlers(self, hook: str) -> dict[str, Callable] | None: ...
         def _start_awaited_by(self, title: str) -> "StartId | None": ...
         def _spawn_reprobe_task(self) -> None: ...
         async def _cancel_reprobe_task(self) -> None: ...
 
     # Process-spine members the concrete subclass (``TaiMCP``) supplies; declared here
     # so the concern mixins' methods can reference them with a known type.
-    _scaffold_core: "ServingCore | None"
+    _scaffold_core: "ServingCore | None" = None
     _build_serving_core: Callable[[], "ServingCore"]
     clients: "ClientsFacet"
     preset_manager: "PresetManager"
@@ -342,8 +358,9 @@ class LifecycleState(ABC):
     _failed_mcps: dict[str, dict[str, Any]]
     _mcp_bound_tools: dict[str, set[str]]
     _mcp_listed_tools: dict[str, list["mcp.types.Tool"]]
-    _mcp_preset_conflicts: dict[str, set[str]]
-    _mcp_unusable_tools: dict[str, set[str]]
+    _mcp_skipped_tools: dict[str, dict[str, str]]
+    _mcp_bound_listed_at: dict[str, datetime | None]
+    _mounted_servers: dict[str, "MountedServer"]
     _resource_manager_cache: "ResourceManager | None"
     _jq_library: "StoredJqLibrary"
     _fast_mcp: "FastMCP"
@@ -351,6 +368,7 @@ class LifecycleState(ABC):
     _tool_binding: "ToolBinding"
     _backend_holder: "BackendHolder"
     _sandbox_holder: "SandboxHolder"
+    _storage_registry: "StorageRegistry"
     _http_surface: "HttpSurface"
     _webhook_verifier_registry: "WebhookVerifierRegistry"
     _channel_registry: "ChannelRegistry"

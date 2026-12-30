@@ -6,7 +6,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import sys
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -15,8 +14,10 @@ from tai42_contract.conversations import channel_door
 from tai42_contract.interactions import EXPIRY_ANSWER, AnswerFormat, AskAnswer, InteractionRequest, InteractionResponse
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from tai42_skeleton.conversations.models import AskReply, AskSend, ConversationRecord, DeliveryStatus
-from tai42_skeleton.interactions import InteractionStore, ask
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.send_models import AskReply, AskSend
+from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.interactions import InteractionStore, ask, callback_claim
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED
 from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWERED_BY
 from tai42_skeleton.operations.interactions import pending_frame
@@ -28,6 +29,7 @@ from tai42_skeleton.routers.interactions.pages import _render_awaiting_page, _re
 from ..._fakes.webhook_verifier import RecordingVerifier
 from ..._http_responses import response_data, response_error, response_json
 from ..._interactions_store import await_add_event
+from ...conversations.conftest import serve_routes
 from ._harness import (
     _BINDING,
     _answer_bound,
@@ -42,10 +44,6 @@ from ._harness import (
     _typed_request,
     make_request,
 )
-
-# The callback door reads its steps as its OWN module globals; the submodule is bound at import,
-# beside ``router``, because the package attribute ``callback`` is the route function, not the module.
-callback_module = sys.modules["tai42_skeleton.routers.interactions.callback"]
 
 
 async def test_post_caller_ask_typed_refused_409(wired):
@@ -109,7 +107,7 @@ async def test_post_to_a_waiting_ask_leaves_the_channel_s_settle_to_that_ask(wir
 
 async def test_post_form_answer_schema_mismatch_400_carries_field(wired):
     # The callback door's form-answer 400 body carries the platform's plain sentence for the
-    # failing field and its name as an optional ``field`` key, so a channel can pin the
+    # failing field and its name as an optional ``field`` key, so a page can pin the
     # sentence on the right control.
     schema = {"type": "object", "properties": {"count": {"type": "integer"}}}
     await _seed_form(wired, schema=schema)
@@ -575,7 +573,7 @@ async def test_post_three_repeated_query_values(wired):
 @pytest.mark.parametrize(("budget", "seconds"), [(60, 62), (-30, 2)])
 async def test_the_reply_list_outlives_the_deadline_by_the_blocking_reads_grace(wired, monkeypatch, budget, seconds):
     settings = wired.settings.model_copy(update={"blocking_grace_seconds": 1.5})
-    monkeypatch.setattr(router, "interactions_settings", lambda: settings)
+    monkeypatch.setattr(callback_claim, "interactions_settings", lambda: settings)
     await wired.store.add(
         wired.fake, _external_request(wired.store, budget=budget), idle_ttl=86400, ticket="TKT", ticket_ttl=60
     )
@@ -864,11 +862,14 @@ class _ConversationSteps:
     def __init__(self, steps: list[str], lookup: tuple[str | None, ConversationRecord | None]) -> None:
         self.steps = steps
         self.lookup = lookup
+        self.settings = ConversationsSettings()
 
     async def ask_send_record(self, interaction_id: str) -> tuple[str | None, ConversationRecord | None]:
         return self.lookup
 
-    async def record_newest_inbound(self, channel, our_identity, client_address, medium_message_id) -> None:
+    async def record_newest_inbound(
+        self, channel, our_identity, client_address, medium_message_id, *, retention_ttl_seconds
+    ) -> None:
         self.steps.append(f"pointer {medium_message_id}")
 
     async def record_ask_reply(self, interaction_id: str, reply: AskReply):
@@ -904,8 +905,9 @@ def _conversation_steps(wired, lookup=None) -> list[str]:
     """Wire the answer door to a conversations store that records its writes, beside the claim."""
     steps: list[str] = []
     store = _ConversationSteps(steps, lookup if lookup is not None else ("s-1", _ask_send()))
-    wired.monkeypatch.setattr(callback_module, "conversations_settings", lambda: SimpleNamespace(in_memory=False))
-    wired.monkeypatch.setattr(callback_module, "get_conversations_manager", lambda: SimpleNamespace(records=store))
+    wired.monkeypatch.setattr(callback_claim, "conversations_settings", lambda: SimpleNamespace(in_memory=False))
+    wired.monkeypatch.setattr(callback_claim, "get_conversations_manager", lambda: SimpleNamespace(records=store))
+    serve_routes(wired.monkeypatch)
     claim = InteractionStore.record_answer
 
     async def _claim(self, *args, **kwargs):
@@ -994,7 +996,7 @@ async def test_a_reply_whose_send_record_is_gone_writes_no_newest_inbound(wired,
 
 
 async def test_callback_records_answer_params(wired):
-    # The inbound-answer ladder may forward channel enrichment beside the answer; the door
+    # A POST may carry opaque enrichment beside the answer; the door
     # validates it against the shared entry-param bounds and records it onto the response's
     # params, the answer-seam counterpart of a bridged turn's entry params.
     iid = await _seed_typed(wired, AnswerFormat.TEXT)

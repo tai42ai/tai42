@@ -10,14 +10,19 @@ commits or rolls back as a unit.
 
 Invariants the tables cannot express are enforced here:
 
-* **cycle-freedom** — a folder may never become its own ancestor. Move/create
-  walks the parent chain and raises :class:`FolderCycleError` on a loop.
+* **cycle-freedom** — a folder may never become its own ancestor. A move walks the
+  parent chain and raises :class:`FolderCycleError` on a loop; moves under a parent run
+  one at a time, so each walks the tree the one before it left.
 * **empty-folder delete** — a folder is deletable only when it holds no subfolders
   AND no overlay rows, else :class:`FolderNotEmptyError`.
-* **clean-slate name reclaim** — a dangling overlay row survives a plugin uninstall
-  and could collide with a name a DIFFERENT tool later claims; :meth:`rename_tool`
+* **clean-slate name reclaim** — the overlay row of a tool a plugin registers itself survives
+  the plugin's uninstall and could collide with a name a DIFFERENT tool later claims; :meth:`rename_tool`
   deletes any pre-existing destination row before re-keying, so a freed name never
   inherits a ghost's overlay.
+
+A folder id is a ``UUID``: any spelling of one names its folder, and text that is no UUID
+names none. A folder a write names is locked to the end of its transaction, so it is never
+deleted under a write that places something in it.
 
 Idempotency exception to the raise-loudly rule: :meth:`delete_meta` and
 :meth:`rename_tool` are NO-OPS when the tool owns no row — both run on EVERY preset
@@ -27,7 +32,9 @@ not empty, cycle, sibling-name conflict) raises loudly.
 
 from __future__ import annotations
 
-from typing import Any
+from contextlib import AbstractAsyncContextManager
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 from psycopg.errors import UniqueViolation
 from tai42_contract.tool_meta import (
@@ -44,6 +51,15 @@ from tai42_kit.clients.impl.postgres import PostgresClient, read_connection
 from tai42_kit.db import component_store_settings
 
 from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.lock_keys import TOOL_FOLDER_MOVE_LOCK_KEY
+from tai42_skeleton.versioning.transaction import write_cursor
+
+if TYPE_CHECKING:
+    from tai42_contract.versioning import VersionedStoreTransaction
+
+
+def _pool() -> AbstractAsyncContextManager[Any]:
+    return client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT))
 
 
 def _folder_record(row: tuple[Any, ...]) -> FolderRecord:
@@ -74,38 +90,37 @@ class PostgresToolMetaStore(ToolMetaStore):
         A duplicate sibling name raises ``FolderNameConflictError``.
         """
         async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            _pool() as pool,
             pool.connection() as conn,
             conn.transaction(),
             conn.cursor() as cur,
         ):
-            if parent_id is not None:
-                await self._require_folder(cur, parent_id)
+            parent = None if parent_id is None else (await self._require_folder(cur, parent_id)).id
             try:
                 await cur.execute(
                     "INSERT INTO tool_folders (name, parent_id) VALUES (%s, %s) RETURNING id, name, parent_id",
-                    (name, parent_id),
+                    (name, parent),
                 )
             except UniqueViolation as exc:
-                raise FolderNameConflictError(name, parent_id) from exc
+                raise FolderNameConflictError(name, parent) from exc
             return _folder_record(_require_row(await cur.fetchone()))
 
     async def rename_folder(self, folder_id: str, name: str) -> FolderRecord:
         """Rename ``folder_id`` to ``name``; a duplicate sibling name raises ``FolderNameConflictError``."""
         async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            _pool() as pool,
             pool.connection() as conn,
             conn.transaction(),
             conn.cursor() as cur,
         ):
-            _, parent_id = await self._require_folder(cur, folder_id)
+            folder = await self._require_folder(cur, folder_id)
             try:
                 await cur.execute(
                     "UPDATE tool_folders SET name = %s WHERE id = %s RETURNING id, name, parent_id",
-                    (name, folder_id),
+                    (name, folder.id),
                 )
             except UniqueViolation as exc:
-                raise FolderNameConflictError(name, parent_id) from exc
+                raise FolderNameConflictError(name, folder.parent_id) from exc
             return _folder_record(_require_row(await cur.fetchone()))
 
     async def move_folder(self, folder_id: str, parent_id: str | None) -> FolderRecord:
@@ -114,50 +129,55 @@ class PostgresToolMetaStore(ToolMetaStore):
         A cycle raises ``FolderCycleError``; a destination name clash raises ``FolderNameConflictError``.
         """
         async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            _pool() as pool,
             pool.connection() as conn,
             conn.transaction(),
             conn.cursor() as cur,
         ):
+            # The move lock comes before any folder row's: taken after one, two moves could each
+            # hold what the other waits for.
+            if parent_id is not None:
+                await cur.execute("SELECT pg_advisory_xact_lock(%s)", (TOOL_FOLDER_MOVE_LOCK_KEY,))
             # Read the moving folder's name up front: on a destination-name clash the
             # UPDATE below aborts the transaction, so the conflict must be raised from
             # values already in hand — a SELECT after the failed UPDATE would itself
             # raise ``InFailedSqlTransaction`` and mask the real 409.
-            name, _ = await self._require_folder(cur, folder_id)
+            folder = await self._require_folder(cur, folder_id)
+            parent = None
             if parent_id is not None:
-                await self._require_folder(cur, parent_id)
-                await self._reject_cycle(cur, folder_id, parent_id)
+                parent = (await self._require_folder(cur, parent_id)).id
+                await self._reject_cycle(cur, folder.id, parent)
             try:
                 await cur.execute(
                     "UPDATE tool_folders SET parent_id = %s WHERE id = %s RETURNING id, name, parent_id",
-                    (parent_id, folder_id),
+                    (parent, folder.id),
                 )
             except UniqueViolation as exc:
                 # A destination sibling already holds this folder's name.
-                raise FolderNameConflictError(name, parent_id) from exc
+                raise FolderNameConflictError(folder.name, parent) from exc
             return _folder_record(_require_row(await cur.fetchone()))
 
     async def delete_folder(self, folder_id: str) -> None:
         """Delete an empty ``folder_id``; raises ``FolderNotEmptyError`` when it holds subfolders or overlay rows."""
         async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            _pool() as pool,
             pool.connection() as conn,
             conn.transaction(),
             conn.cursor() as cur,
         ):
-            await self._require_folder(cur, folder_id)
-            await cur.execute("SELECT 1 FROM tool_folders WHERE parent_id = %s LIMIT 1", (folder_id,))
+            folder = await self._require_folder(cur, folder_id)
+            await cur.execute("SELECT 1 FROM tool_folders WHERE parent_id = %s LIMIT 1", (folder.id,))
             if await cur.fetchone() is not None:
                 raise FolderNotEmptyError(folder_id)
-            await cur.execute("SELECT 1 FROM tool_meta WHERE folder_id = %s LIMIT 1", (folder_id,))
+            await cur.execute("SELECT 1 FROM tool_meta WHERE folder_id = %s LIMIT 1", (folder.id,))
             if await cur.fetchone() is not None:
                 raise FolderNotEmptyError(folder_id)
-            await cur.execute("DELETE FROM tool_folders WHERE id = %s", (folder_id,))
+            await cur.execute("DELETE FROM tool_folders WHERE id = %s", (folder.id,))
 
     async def list_folders(self) -> list[FolderRecord]:
         """Every folder, ordered by name."""
         async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            _pool() as pool,
             read_connection(pool) as conn,
             conn.cursor() as cur,
         ):
@@ -175,16 +195,15 @@ class PostgresToolMetaStore(ToolMetaStore):
         tags: list[str],
         hidden: bool | None,
         badges: list[str] | None = None,
+        tx: VersionedStoreTransaction | None = None,
     ) -> ToolMetaRecord:
-        """Insert or replace the overlay row for ``tool_name``, preserving ``created_at`` on conflict."""
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            pool.connection() as conn,
-            conn.transaction(),
-            conn.cursor() as cur,
-        ):
+        """Insert or replace the overlay row for ``tool_name``, within ``tx`` when given.
+
+        ``created_at`` is preserved on conflict.
+        """
+        async with write_cursor(tx, _pool) as cur:
             if folder_id is not None:
-                await self._require_folder(cur, folder_id)
+                folder_id = (await self._require_folder(cur, folder_id)).id
             # ``created_at`` is stamped on first insert and preserved on conflict — an
             # upsert re-writes only the mutable overlay columns. A ``None`` ``badges``
             # writes the empty set.
@@ -217,7 +236,7 @@ class PostgresToolMetaStore(ToolMetaStore):
         # blocks until we commit; and if a delete committed first, the row is simply
         # re-materialized here and the merge proceeds on a clean base.
         async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            _pool() as pool,
             pool.connection() as conn,
             conn.transaction(),
             conn.cursor() as cur,
@@ -251,7 +270,7 @@ class PostgresToolMetaStore(ToolMetaStore):
                 badges = list(patch["badges"])
 
             if folder_id is not None:
-                await self._require_folder(cur, folder_id)
+                folder_id = (await self._require_folder(cur, folder_id)).id
             await cur.execute(
                 "UPDATE tool_meta SET display_name = %s, folder_id = %s, tags = %s, hidden = %s, badges = %s "
                 "WHERE tool_name = %s "
@@ -263,7 +282,7 @@ class PostgresToolMetaStore(ToolMetaStore):
     async def get_meta(self, tool_name: str) -> ToolMetaRecord | None:
         """The overlay row for ``tool_name``, or ``None`` when it owns none."""
         async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            _pool() as pool,
             read_connection(pool) as conn,
             conn.cursor() as cur,
         ):
@@ -277,7 +296,7 @@ class PostgresToolMetaStore(ToolMetaStore):
     async def list_meta(self) -> list[ToolMetaRecord]:
         """Every overlay row, ordered by tool name."""
         async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            _pool() as pool,
             read_connection(pool) as conn,
             conn.cursor() as cur,
         ):
@@ -286,61 +305,62 @@ class PostgresToolMetaStore(ToolMetaStore):
             )
             return [_meta_record(row) for row in await cur.fetchall()]
 
-    async def delete_meta(self, tool_name: str) -> None:
-        """Delete ``tool_name``'s overlay row; a no-op when it owns none."""
+    async def delete_meta(self, tool_name: str, *, tx: VersionedStoreTransaction | None = None) -> None:
+        """Delete ``tool_name``'s overlay row, within ``tx`` when given; a no-op when it owns none."""
         # NO-OP when no row exists (most tools never own one, and this runs on every
         # preset delete) — a missing row is not an error here.
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            pool.connection() as conn,
-            conn.transaction(),
-            conn.cursor() as cur,
-        ):
+        async with write_cursor(tx, _pool) as cur:
             await cur.execute("DELETE FROM tool_meta WHERE tool_name = %s", (tool_name,))
 
-    async def rename_tool(self, old_name: str, new_name: str) -> None:
-        """Re-key ``old_name``'s overlay row to ``new_name``, clearing any pre-existing destination row first."""
+    async def rename_tool(self, old_name: str, new_name: str, *, tx: VersionedStoreTransaction | None = None) -> None:
+        """Re-key ``old_name``'s overlay row to ``new_name``, clearing any pre-existing destination row first.
+
+        Runs within ``tx`` when given.
+        """
         # Clean slate: delete any pre-existing destination row FIRST (a freed name must
         # never inherit a ghost's overlay), then re-key — both in one transaction so
         # the re-key can never hit a PK violation. When ``old_name`` owns no row the
         # re-key moves nothing, but the destination ghost is still cleared.
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            pool.connection() as conn,
-            conn.transaction(),
-            conn.cursor() as cur,
-        ):
+        async with write_cursor(tx, _pool) as cur:
             await cur.execute("DELETE FROM tool_meta WHERE tool_name = %s", (new_name,))
             await cur.execute("UPDATE tool_meta SET tool_name = %s WHERE tool_name = %s", (new_name, old_name))
 
     # -- internal helpers -----------------------------------------------------
 
     @staticmethod
-    async def _require_folder(cur: Any, folder_id: str) -> tuple[str, str | None]:
-        """Assert ``folder_id`` exists, returning its ``(name, parent_id)``, else raise :class:`FolderNotFoundError`.
+    async def _require_folder(cur: Any, folder_id: str) -> FolderRecord:
+        """The folder ``folder_id`` names, locked to the transaction's end, else raise :class:`FolderNotFoundError`.
 
-        The name is returned so a caller can build a :class:`FolderNameConflictError` from values in hand, without a
+        Its ``name`` lets a caller build a :class:`FolderNameConflictError` from values in hand, without a
         query in an already-aborted transaction.
         """
-        await cur.execute("SELECT name, parent_id FROM tool_folders WHERE id = %s", (folder_id,))
+        try:
+            key = UUID(folder_id)
+        except ValueError as exc:
+            raise FolderNotFoundError(folder_id) from exc
+        await cur.execute("SELECT id, name, parent_id FROM tool_folders WHERE id = %s FOR UPDATE", (str(key),))
         row = await cur.fetchone()
         if row is None:
             raise FolderNotFoundError(folder_id)
-        return row[0], (None if row[1] is None else str(row[1]))
+        return _folder_record(row)
 
     @staticmethod
     async def _reject_cycle(cur: Any, folder_id: str, new_parent_id: str) -> None:
         """Refuse a move that would make ``folder_id`` its own ancestor.
 
-        Walks the parent chain up from ``new_parent_id``: reaching ``folder_id`` is a cycle.
+        Walks the parent chain up from ``new_parent_id``: reaching ``folder_id`` is a cycle. ``UNION`` keeps
+        each folder once, so the walk ends on a stored loop too.
         """
-        await cur.execute("SELECT id, parent_id FROM tool_folders")
-        parents = {str(fid): (None if pid is None else str(pid)) for fid, pid in await cur.fetchall()}
-        cursor: str | None = new_parent_id
-        while cursor is not None:
-            if cursor == folder_id:
-                raise FolderCycleError(folder_id)
-            cursor = parents.get(cursor)
+        await cur.execute(
+            "WITH RECURSIVE ancestors AS ("
+            "SELECT id, parent_id FROM tool_folders WHERE id = %s "
+            "UNION "
+            "SELECT f.id, f.parent_id FROM tool_folders f JOIN ancestors a ON f.id = a.parent_id"
+            ") SELECT 1 FROM ancestors WHERE id = %s",
+            (new_parent_id, folder_id),
+        )
+        if await cur.fetchone() is not None:
+            raise FolderCycleError(folder_id)
 
 
 def _require_row(row: tuple[Any, ...] | None) -> tuple[Any, ...]:

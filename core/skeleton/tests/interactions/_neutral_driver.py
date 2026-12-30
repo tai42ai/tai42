@@ -25,6 +25,7 @@ from tai42_skeleton.interactions.door_delivery import deliver_run_end
 from tai42_skeleton.interactions.kill import abort_parked_step
 from tai42_skeleton.interactions.owed_delivery import owe_delivery
 from tai42_skeleton.interactions.waiter_frame import waiter_frame
+from tai42_skeleton.tools.stage_frames import run_record_frames
 
 GiveUp = Callable[[str, ParkGiveUpFailure], Awaitable[Any]]
 OnEnd = Callable[[str, str], Awaitable[Any]]
@@ -114,6 +115,7 @@ def park_seams() -> SimpleNamespace:
         redelivery_horizon_seconds=redelivery_horizon_seconds,
         chain_keys_admitted=lambda _keys: contextlib.nullcontext(),
         current_fire_identity=fire_identity,
+        run_record_frames=run_record_frames,
         deliver_run_end=deliver_run_end,
         record_waiter=waiter_doors.record_waiter,
         keep_waiter=waiter_doors.keep_waiter,

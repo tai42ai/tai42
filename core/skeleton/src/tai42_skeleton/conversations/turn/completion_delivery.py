@@ -16,8 +16,10 @@ from tai42_contract.interactions import (
     PARK_COMPLETION_FAILED,
     PARK_COMPLETION_SUCCEEDED,
     PARK_COMPLETION_WITHDRAWN,
+    DeliveryAddress,
     validate_reply_text,
 )
+from tai42_kit.utils.error_text import named_error_text
 
 from tai42_skeleton.access_control.user import PLATFORM_PROVENANCE_PREFIX
 from tai42_skeleton.conversations import cache
@@ -31,13 +33,12 @@ from tai42_skeleton.conversations.turn.failed_turn import announce_failed_turn
 from tai42_skeleton.conversations.turn.outcome import _FailedOutcome, _ResolvedOutcome, _SilentOutcome
 from tai42_skeleton.conversations.turn.record import _new_record, _outcome_fields
 from tai42_skeleton.conversations.turn.route_reply import _reply_parts, _tool_reply, rebuild_late_reply_turn
-from tai42_skeleton.conversations.turn.routing import _multichannel_context, _resolve_thread, resolve_thread_id
+from tai42_skeleton.conversations.turn.routing import _multichannel_context, _resolve_thread
 from tai42_skeleton.conversations.turn.standing_locales import standing_locales
 from tai42_skeleton.conversations.turn.unseen import ThreadUnseen, read_unseen
 from tai42_skeleton.conversations.turn_sender import participant_sent_turn
 from tai42_skeleton.interactions.authorization import assert_delivery_authorized
 from tai42_skeleton.interactions.terminal_failure import failed_outcome_detail
-from tai42_skeleton.runs.recorded_values import named_error_text
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
 
@@ -88,6 +89,16 @@ class CompletionTarget(NamedTuple):
 
     route: ConversationRoute
     client_address: str
+
+
+def asked_on_route(route_name: str, delivery: DeliveryAddress | None) -> bool:
+    """Whether the run whose bound address is ``delivery`` runs for a turn that came in on ``route_name``.
+
+    It compares the ORIGINATING route pinned at park time, never where the participant is answered now.
+    """
+    if delivery is None or delivery.tool != DELIVER_TOOL_COMPLETION_NAME:
+        return False
+    return (delivery.context or {})["route_name"] == route_name
 
 
 async def resolve_completion_target(route_name: str, client_address: str) -> CompletionTarget:
@@ -252,6 +263,7 @@ async def _mint_completion(
     locales: tuple[str, ...],
     outcome: _ResolvedOutcome | _FailedOutcome | _SilentOutcome,
     target: TurnTarget,
+    multichannel: bool,
 ) -> dict[str, str | None]:
     """Mint a completion's outcome as its record keyed by ``completion_id`` and hand it to delivery.
 
@@ -277,6 +289,8 @@ async def _mint_completion(
     that target's output delivered late, read as its own line at its next turn. It is not a turn —
     the parked turn is the target's completed turn — so it carries no ``unseen_pending`` and is never
     where a later turn's unseen read stops.
+
+    ``multichannel`` (the delivery route's target has it on) masks a pairing code in what is stored.
     """
     record = _new_record(
         route=route,
@@ -290,6 +304,7 @@ async def _mint_completion(
         inbound_kind=inbound_kind,
         inbound_locale=inbound_locale,
         origin="operator",
+        multichannel=multichannel,
         **_outcome_fields(
             route.door,
             outcome,
@@ -299,6 +314,7 @@ async def _mint_completion(
             target_action=None,
             target=target,
             unseen_pending=None,
+            multichannel=multichannel,
         ),
     )
 
@@ -422,7 +438,10 @@ async def deliver_tool_completion(
         )
         return {"message_id": None}
     delivery, mapping_route = await _tool_mapping_routes(route_name, client_address)
-    delivered_on = await resolve_thread_id(delivery.route, delivery.client_address)
+    multichannel = await _multichannel_context(
+        delivery.route, address=delivery.client_address, accountable=delivery.client_address
+    )
+    delivered_on = (await _resolve_thread(delivery.route, multichannel, delivery.client_address)).thread_id
     target: TurnTarget = ("tool", target_name)
     parked = await _parked_turn(message_id)
     inbound_locale = parked.inbound_locale if parked is not None else None
@@ -477,4 +496,5 @@ async def deliver_tool_completion(
         locales=locales,
         outcome=outcome,
         target=target,
+        multichannel=multichannel is not None,
     )

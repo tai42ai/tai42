@@ -97,6 +97,7 @@ async def test_a_route_edit_on_one_replica_is_seen_by_the_next_message_everywher
     assert stack.records(f"extras:created:{second}") == []
 
     # 3. The backend worker runs the event door tool and resolves the same, edited route.
+    (thread,) = (await on_b.get(f"/api/conversations/{route_name}/threads"))["items"]
     event_marker = uniq("evt")
     run_id = await submit(
         on_a,
@@ -104,7 +105,7 @@ async def test_a_route_edit_on_one_replica_is_seen_by_the_next_message_everywher
         {
             "route_name": route_name,
             "event": {"event_id": uniq("evt-id"), "kind": "e2e.probe", "payload": {"marker": event_marker}},
-            "address": user,
+            "address": thread["client_address"],
         },
     )
 

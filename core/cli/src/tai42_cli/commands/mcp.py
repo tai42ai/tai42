@@ -11,8 +11,16 @@ from typing import Annotated, Any
 import typer
 
 from tai42_cli.commands._add_entries import read_add_entries
-from tai42_cli.commands._common import app_context, covers, emit_result, parse_json_value, read_text_file, seg
-from tai42_cli.render import print_json, print_records
+from tai42_cli.commands._common import (
+    app_context,
+    covers,
+    emit_records,
+    emit_result,
+    parse_json_value,
+    read_text_file,
+    seg,
+)
+from tai42_cli.render import one_line, print_json, print_records, write_text
 
 app = typer.Typer(
     name="mcp",
@@ -197,7 +205,7 @@ def pick_mcp_tools(
     Exactly one of ``--include``, ``--exclude`` or ``--all`` is given. A pick that would
     stop mounting a tool something still uses is refused, naming each holder.
 
-    Example: ``tai mcp pick my-server --include my-server_search``
+    Example: ``tai mcp pick my-server --include my_server__search``
     """
     modes = [bool(include), bool(exclude), pick_all]
     if modes.count(True) != 1:
@@ -207,6 +215,52 @@ def pick_mcp_tools(
     with ctx_obj.client() as client:
         data = client.put(f"/api/mcp-config/entries/{seg(title)}/tool-filter", json=body)
     emit_result(ctx_obj, data)
+
+
+@app.command("settings")
+@covers(("PUT", "/api/mcp-config/entries/{title}/settings"))
+def set_mcp_server_settings(
+    ctx: typer.Context,
+    title: Annotated[str, typer.Argument(help="MCP server title.")],
+    call_timeout_seconds: Annotated[
+        float | None,
+        typer.Option("--call-timeout-seconds", help="Seconds one call to a tool of this server may take."),
+    ] = None,
+    probe_timeout_seconds: Annotated[
+        float | None, typer.Option("--probe-timeout-seconds", help="Seconds this server's start may take.")
+    ] = None,
+    schema_max_depth: Annotated[
+        int | None, typer.Option("--schema-max-depth", help="Deepest nesting accepted in its tools' schemas.")
+    ] = None,
+) -> None:
+    """Set an MCP server's own call timeout, start timeout and schema depth.
+
+    A value not given is unset, and the installation's applies.
+
+    Example: ``tai mcp settings my-server --call-timeout-seconds 600``
+    """
+    given = {
+        "call_timeout_seconds": call_timeout_seconds,
+        "probe_timeout_seconds": probe_timeout_seconds,
+        "schema_max_depth": schema_max_depth,
+    }
+    body = {field: value for field, value in given.items() if value is not None}
+    ctx_obj = app_context(ctx)
+    with ctx_obj.client() as client:
+        data = client.put(f"/api/mcp-config/entries/{seg(title)}/settings", json=body)
+    emit_result(ctx_obj, data)
+
+
+_FAILED_COLUMNS = [
+    "worker",
+    "title",
+    "display_name",
+    "owner_display_name",
+    "status",
+    "category",
+    "message",
+    "http_status",
+]
 
 
 @app.command("failed")
@@ -219,13 +273,29 @@ def list_failed_mcps(
 ) -> None:
     """List the MCP servers skipped by the viability check (down/slow at boot or reload).
 
+    One row per server and worker. A worker that gave no list follows as one line with its
+    outcome and the reason; a report that reached no worker prints its error alone.
+
     Example: ``tai mcp failed``
     """
     ctx_obj = app_context(ctx)
     params = {"targets": list(target)} if target else None
     with ctx_obj.client() as client:
         data = client.get("/api/mcp-status/failed", params=params)
-    emit_result(ctx_obj, data)
+    if ctx_obj.json_output:
+        emit_result(ctx_obj, data)
+        return
+    if not data["reachable"]:
+        write_text(data["error"])
+        return
+    listed = [result for result in data["results"] if result["outcome"] == "applied"]
+    rows = [{"worker": result["name"], **server} for result in listed for server in result["payload"]]
+    emit_records(ctx_obj, rows, _FAILED_COLUMNS)
+    for result in data["results"]:
+        outcome = result["outcome"]
+        if outcome != "applied":
+            reason = result["error"] if outcome == "failed" else result["detail"]
+            write_text(one_line(f"{result['name']}: {outcome} {reason}"))
 
 
 @app.command("reload-failed")

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, cast
 
 import pytest
 from tai42_contract.tools import current_extras
-from tests._fakes.run_kind import declares_no_run_kind
+from tests._fakes.undeclared_tool import declares_no_run_kind, declares_no_turn_timeout
 
 from tai42_skeleton.tools.dispatch_scope import dispatch_scope
 
@@ -33,10 +33,18 @@ def _fake_app() -> TaiMCP:
 
 async def test_dispatch_scope_sets_extras_on_the_frame_and_a_nested_dispatch_reads_empty() -> None:
     app = _fake_app()
-    async with dispatch_scope(app, "starter", run_kind=declares_no_run_kind, extras={"seed": 1}):
+    async with dispatch_scope(
+        app,
+        "starter",
+        run_kind=declares_no_run_kind,
+        declared_turn_timeout=declares_no_turn_timeout,
+        extras={"seed": 1},
+    ):
         # The started tool sees the door's extras on its own frame.
         assert dict(current_extras()) == {"seed": 1}
-        async with dispatch_scope(app, "nested", run_kind=declares_no_run_kind):
+        async with dispatch_scope(
+            app, "nested", run_kind=declares_no_run_kind, declared_turn_timeout=declares_no_turn_timeout
+        ):
             # A nested dispatch starts empty — nothing leaks down.
             assert dict(current_extras()) == {}
         # Restored on exit of the nested frame.
@@ -46,5 +54,7 @@ async def test_dispatch_scope_sets_extras_on_the_frame_and_a_nested_dispatch_rea
 
 
 async def test_dispatch_scope_without_extras_reads_empty() -> None:
-    async with dispatch_scope(_fake_app(), "plain", run_kind=declares_no_run_kind):
+    async with dispatch_scope(
+        _fake_app(), "plain", run_kind=declares_no_run_kind, declared_turn_timeout=declares_no_turn_timeout
+    ):
         assert dict(current_extras()) == {}

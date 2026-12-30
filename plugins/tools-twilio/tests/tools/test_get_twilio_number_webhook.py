@@ -11,6 +11,8 @@ import pytest
 
 from tai42_tools_twilio.tools.get_twilio_number_webhook import get_twilio_number_webhook
 
+from .conftest import basic_auth
+
 _JSON = {"Content-Type": "application/json"}
 
 
@@ -34,6 +36,7 @@ def test_happy_path_projects_the_webhook(twilio_env: Callable[..., None], stub_s
     }
     assert stub_server.requests[0]["method"] == "GET"
     assert stub_server.requests[0]["path"] == "/Accounts/AC_test/IncomingPhoneNumbers/PN1.json"
+    assert stub_server.requests[0]["headers"]["authorization"] == basic_auth()
 
 
 def test_empty_sid_raises() -> None:

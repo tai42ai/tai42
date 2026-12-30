@@ -31,7 +31,8 @@ loud.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+import re
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -42,7 +43,13 @@ from tai42_kit.access_control.registry import get_identity_provider_factory
 
 from tai42_skeleton.access_control import policy_version
 from tai42_skeleton.access_control.settings import AccessControlSettings, access_control_settings
-from tai42_skeleton.access_control.store import access_control_store
+from tai42_skeleton.access_control.store import (
+    RouteChange,
+    RouteRow,
+    access_control_store,
+    public_route,
+    scope_route,
+)
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone
 from tai42_skeleton.storage.references import assert_templates_recorded
 from tai42_skeleton.template.stored_refs import condition_template_refs
@@ -227,13 +234,25 @@ async def api_key_state(user_id: str) -> ApiKeyState:
 # -- scope / route mutations (delegated to the PG store) ---------------------
 
 
-async def add_url_to_scope(scope_id: str, url: str, pattern: str | None = None) -> None:
-    """Map ``url`` to ``scope_id`` (optionally with a dynamic ``pattern``); the policy cache is invalidated.
+class RoutePatternError(ValueError):
+    """A route's dynamic ``pattern`` is no regular expression."""
 
-    Mapping a url to the universal grant ``"*"`` raises ``ValueError`` with nothing written, as
-    does mapping a url a route public by its own declaration serves: such a route answers
-    everyone whatever its row says, so a scope mapping would read as protecting it while it
-    stays open.
+
+def _refuse_uncompilable(pattern: str | None) -> None:
+    """Raise :class:`RoutePatternError` where ``pattern`` does not compile."""
+    if pattern is None:
+        return
+    try:
+        re.compile(pattern)
+    except (re.error, OverflowError) as exc:
+        raise RoutePatternError(f"pattern '{pattern}' does not compile: {exc}") from exc
+
+
+def _refuse_declared_public(scope_id: str, url: str) -> None:
+    """Raise ``ValueError`` where a route public by its own declaration serves ``url``.
+
+    Such a route answers everyone whatever its row says, so a scope mapping would read as
+    protecting it while it stays open.
     """
     from tai42_skeleton.access_control.path_canon import MalformedPathError, canonicalize_path
     from tai42_skeleton.access_control.verifier import url_is_declared_public
@@ -247,26 +266,53 @@ async def add_url_to_scope(scope_id: str, url: str, pattern: str | None = None) 
             f"{url!r} is public by its own declaration and stays open to everyone whatever scope it is "
             f"mapped to, so it cannot be mapped into scope {scope_id!r}"
         )
-    await access_control_store().add_url_to_scope(scope_id, url, pattern)
+
+
+def checked_route(value: str, url: str, pattern: str | None) -> RouteRow:
+    """The row that gives ``url`` the ``value`` a route mapping holds, by every check of the writer it belongs to.
+
+    The public marker makes it a public pin, any other value a scope's mapping. A refused one raises
+    ``ValueError``.
+    """
+    _refuse_uncompilable(pattern)
+    if value == _settings().public_resource_id:
+        return public_route(url, pattern)
+    _refuse_declared_public(value, url)
+    return scope_route(value, url, pattern)
+
+
+async def place_routes(routes: Sequence[RouteRow]) -> RouteChange:
+    """Write ``routes`` as one change of the route table; the policy cache is invalidated."""
+    change = await access_control_store().place_routes(routes)
     await policy_version.record_policy_change()
+    return change
 
 
-async def remove_url_from_scope(url: str) -> tuple[bool, list[tuple[str, dict[str, Any]]]]:
+async def add_url_to_scope(scope_id: str, url: str, pattern: str | None = None) -> RouteChange:
+    """Map ``url`` to ``scope_id`` (optionally with a dynamic ``pattern``); the policy cache is invalidated.
+
+    Mapping a url to the universal grant ``"*"`` raises ``ValueError`` with nothing written, as do a
+    ``pattern`` that does not compile (:class:`RoutePatternError`) and a url a route public by its own
+    declaration serves.
+    """
+    return await place_routes([checked_route(scope_id, url, pattern)])
+
+
+async def remove_url_from_scope(url: str) -> RouteChange | None:
     """Unmap ``url``, cascading its scope out of every token policy when the scope loses its last url.
 
-    Returns ``(existed, [(user_id, committed_body), …])``; the policy cache is invalidated when the
-    url existed.
+    ``None`` where the url was not mapped; else the policy cache is invalidated.
     """
-    existed, affected = await access_control_store().remove_url_from_scope(url)
-    if existed:
+    change = await access_control_store().remove_url_from_scope(url)
+    if change is not None:
         await policy_version.record_policy_change()
-    return existed, affected
+    return change
 
 
-async def remove_scope(scope_id: str) -> tuple[int, list[tuple[str, dict[str, Any]]]]:
+async def remove_scope(scope_id: str) -> tuple[int, dict[str, dict[str, Any]]]:
     """Delete a scope, stripping it from every token policy and deleting its routes.
 
-    Returns ``(deleted_count, [(user_id, committed_body), …])``; the policy cache is invalidated
+    Returns ``(deleted_count, {user_id: committed_body})``; the policy cache is invalidated
     when anything was deleted. Removing the public marker or the universal grant ``"*"``
     raises ``ValueError`` with nothing written.
     """
@@ -281,14 +327,13 @@ async def get_public_route_pins() -> list[str]:
     return await access_control_store().get_public_route_pins()
 
 
-async def pin_route_public(url: str, pattern: str | None = None) -> None:
+async def pin_route_public(url: str, pattern: str | None = None) -> RouteChange:
     """Pin ``url`` public (optionally with a dynamic ``pattern``), re-pointing it off any prior scope.
 
-    The dedicated public-pin writer — the marker never routes through ``add_url_to_scope``. The
-    policy cache is invalidated.
+    The policy cache is invalidated. A url under a reserved management prefix and a ``pattern`` that
+    does not compile (:class:`RoutePatternError`) raise ``ValueError`` with nothing written.
     """
-    await access_control_store().pin_route_public(url, pattern)
-    await policy_version.record_policy_change()
+    return await place_routes([checked_route(_settings().public_resource_id, url, pattern)])
 
 
 async def unpin_public_route(url: str) -> bool:
@@ -329,6 +374,21 @@ async def principal_display_name(user_id: str) -> str:
     if row is None:
         raise LookupError(f"principal {user_id!r} has no principal row")
     return row["display_name"]
+
+
+async def shown_principal_name(user_id: str) -> str:
+    """:func:`principal_display_name`, or the id itself of a principal with no row."""
+    try:
+        return await principal_display_name(user_id)
+    except LookupError:
+        return user_id
+
+
+async def principal_display_names() -> dict[str, str]:
+    """Every principal's display name by id, in one read; empty with access control off, where no row is kept."""
+    if not access_control_settings().enable:
+        return {}
+    return {row["user_id"]: row["display_name"] for row in await access_control_store().list_principals()}
 
 
 async def any_added_principal_exists() -> bool:

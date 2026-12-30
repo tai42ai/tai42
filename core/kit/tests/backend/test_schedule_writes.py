@@ -4,12 +4,19 @@ from __future__ import annotations
 
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRecord, UnsupportedScheduleError
+from tai42_contract.backend import (
+    CrontabCadence,
+    IntervalCadence,
+    ScheduleRecord,
+    ScheduleRowError,
+    UnsupportedScheduleError,
+)
 from tai42_contract.ownership import RecordOutOfReachError
 
 from tai42_kit.backend import (
     check_cadence_supported,
     check_name_supported,
+    error_written_since_read,
     fired_kwargs,
     owned_schedule,
     read_stored_ownership,
@@ -100,3 +107,28 @@ async def test_a_write_over_another_s_stored_name_is_refused_and_a_new_name_is_t
                 pass
         async with written_ownership(store, "new") as ownership:
             assert ownership == OWNERSHIP
+
+
+def _error(message: str, day: int | None = None) -> ScheduleRowError:
+    return ScheduleRowError(message=message, at_iso=None if day is None else f"2026-01-0{day}T00:00:00+00:00")
+
+
+@pytest.mark.parametrize(
+    ("found", "read", "written"),
+    [
+        pytest.param(None, None, False, id="none-over-none"),
+        pytest.param(None, _error("read", 2), False, id="cleared"),
+        pytest.param(_error("read", 2), _error("read", 2), False, id="as-read"),
+        pytest.param(_error("read"), _error("read"), False, id="as-read-without-stamps"),
+        pytest.param(_error("found", 1), None, True, id="none-read"),
+        pytest.param(_error("found"), _error("read", 2), True, id="found-without-stamp"),
+        pytest.param(_error("found", 1), _error("read"), True, id="read-without-stamp"),
+        pytest.param(_error("found", 1), _error("read", 2), False, id="older"),
+        pytest.param(_error("found", 2), _error("read", 2), True, id="same-moment"),
+        pytest.param(_error("found", 3), _error("read", 2), True, id="newer"),
+    ],
+)
+def test_an_error_was_written_since_the_read_where_it_is_another_one_not_stamped_before_it(
+    found: ScheduleRowError | None, read: ScheduleRowError | None, written: bool
+) -> None:
+    assert error_written_since_read(found, read) is written

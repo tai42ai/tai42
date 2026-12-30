@@ -31,7 +31,7 @@ from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.connectors.oauth import authorization, discovery
 from tai42_skeleton.connectors.providers import registry
-from tai42_skeleton.connectors.runtime import refresh, refresh_owner
+from tai42_skeleton.connectors.runtime import refresh_owner
 from tai42_skeleton.connectors.store import client_store
 
 from .._deployment_settings import turn_default_database_on
@@ -105,15 +105,6 @@ def fresh_refresh_owner() -> Iterator[None]:
 
 
 @pytest.fixture
-def fresh_keep_alive_state() -> Iterator[None]:
-    """Reset the refresh owner, and the keep-alive stamps before and after the test."""
-    refresh_owner.reset()
-    refresh.reset_keep_alive_stamps()
-    yield
-    refresh.reset_keep_alive_stamps()
-
-
-@pytest.fixture
 def fake() -> Iterator[FakeOAuthServer]:
     """A loopback OAuth protocol server."""
     yield from serve()
@@ -128,6 +119,16 @@ def oauth_way(sign_in: OAuthSignIn, *, way_id: str = "signin") -> ConnectorWay:
 
 def form_way(fields: list[ConfigFieldSpec], *, way_id: str = "key") -> ConnectorWay:
     return ConnectorWay(id=way_id, label="Key", credential=WayCredential(kind="form", fields=fields))
+
+
+def form_descriptor(connector_id: str, *sub_services: str) -> ConnectorDescriptor:
+    """A connector of one declared ``form`` way and one http sub-service per name of ``sub_services``."""
+    server = McpServerDescriptor(type="http", url="https://acme.test/mcp")
+    return ConnectorDescriptor(
+        id=connector_id,
+        ways=[form_way([ConfigFieldSpec(key="token", label="Token", target="header")])],
+        sub_services={sub: SubServiceDescriptor(id=sub, display_name=sub, mcp_server=server) for sub in sub_services},
+    )
 
 
 def make_oauth_descriptor(
@@ -230,17 +231,27 @@ def make_form_http_descriptor(*, connector_id: str = "httpsvc") -> ConnectorDesc
 def installed(
     descriptor: ConnectorDescriptor, *, item: str | None = None, cardinality: ConnectorCardinality = "one"
 ) -> InstalledConnector:
-    """The installed-connector entry of ``descriptor``, shipped by the item ``item`` (its id by default)."""
+    """The installed-connector entry of ``descriptor``, shipped by the item ``item`` (its id by default).
+
+    ``cardinality`` is written into the descriptor whatever it declares, as the install writes it.
+    """
     return InstalledConnector(
         item=item or descriptor.id,
-        cardinality=cardinality,
+        plugin=item or descriptor.id,
         display_name=descriptor.id.capitalize(),
-        connector=descriptor,
+        connector=descriptor.model_copy(update={"cardinality": cardinality}),
     )
 
 
+@pytest.fixture
+def fresh_connectors() -> Iterator[None]:
+    """The connectors a test installs, on none, are gone with it."""
+    with registry.registrations_fresh():
+        yield
+
+
 def install(*descriptors: ConnectorDescriptor, cardinality: ConnectorCardinality = "one") -> None:
-    """Make ``descriptors`` the registry's installed connectors."""
+    """Make ``descriptors`` the registry's installed connectors, each of ``cardinality``."""
     registry.reset_registry()
     for descriptor in descriptors:
         registry.register_connector(installed(descriptor, cardinality=cardinality))
@@ -256,25 +267,31 @@ def make_oauth_record(
     state: ConnectionState = "connected",
     enabled_sub_services: list[str] | None = None,
     granted_scopes: list[str] | None = None,
+    single: bool | None = True,
 ) -> ConnectionRecord:
+    """An ``oauth`` connection of ``connector_id``; a ``revoked`` one holds no token."""
     now = datetime.now(UTC)
+    held = state != "revoked"
     return ConnectionRecord(
         owner=owner,
         visibility=visibility,
         shared_with="*" if visibility == "shared" else None,
         connection_id=connection_id,
         connector_id=connector_id,
+        connector_display_name=connector_id.capitalize(),
         way="signin",
         kind="oauth",
         account_identity="user@acme.test",
         enabled_sub_services=enabled_sub_services or ["mail"],
         granted_scopes=granted_scopes or ["mail.read", "mail.send"],
-        access_token=SecretStr("access-tok"),
-        refresh_token=SecretStr("refresh-tok"),
+        access_token=SecretStr("access-tok") if held else None,
+        refresh_token=SecretStr("refresh-tok") if held else None,
         access_token_expires_at=now + timedelta(seconds=expires_in_seconds),
         state=state,
         grant=ConnectionGrant(issuer=ACME_ISSUER, client_id=VENDOR_CLIENT.client_id),
+        single=single,
         created_at=now,
+        credential_written_at=now,
     )
 
 
@@ -286,7 +303,9 @@ def make_form_record(
     visibility: Literal["private", "shared"] = "private",
     enabled_sub_services: list[str] | None = None,
     config_values: dict[str, str] | None = None,
+    single: bool | None = True,
 ) -> ConnectionRecord:
+    now = datetime.now(UTC)
     values = config_values if config_values is not None else {"api_key": "k"}
     return ConnectionRecord(
         owner=owner,
@@ -294,11 +313,14 @@ def make_form_record(
         shared_with="*" if visibility == "shared" else None,
         connection_id=connection_id,
         connector_id=connector_id,
+        connector_display_name=connector_id.capitalize(),
         way="key",
         kind="form",
         enabled_sub_services=enabled_sub_services or ["search"],
         config_values={k: SecretStr(v) for k, v in values.items()},
-        created_at=datetime.now(UTC),
+        single=single,
+        created_at=now,
+        credential_written_at=now,
     )
 
 

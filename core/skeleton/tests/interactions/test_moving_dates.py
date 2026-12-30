@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import datetime
 from typing import Any
 
@@ -47,7 +48,7 @@ class _FormChannel(NotifyRecordingChannel):
         super().__init__()
         self.checked: list[dict[str, Any]] = []
 
-    def validate_form_schema(self, schema: dict[str, Any], question: str) -> None:
+    def validate_form_schema(self, schema: dict[str, Any], question: str, option_fields: Collection[str]) -> None:
         self.checked.append(schema)
 
 

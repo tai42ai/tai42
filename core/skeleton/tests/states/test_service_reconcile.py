@@ -10,11 +10,15 @@ from tai42_contract.states.errors import RegimeViolationError, TemplateValidatio
 from tai42_contract.states.models import AttachBody, WriteOrigin
 from tai42_kit.states.templates import validate_template
 
+from tai42_skeleton.app import instance
+from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 
+from .._process_app import run_in_app_context
+from .conftest import serve_fake_states_pg
 from .fake_service_store import _ORIGIN, _STATE, FakeStatesStore, _subject, _template_doc
 
-pytestmark = pytest.mark.usefixtures("door_context")
+pytestmark = pytest.mark.usefixtures("door_context", "acting_deployment")
 
 
 async def _attach_template(svc: StatesService, *, declarations: dict, options: dict | None = None) -> None:
@@ -251,6 +255,45 @@ async def test_reconciler_runs_after_the_validator(svc: StatesService) -> None:
     svc.register_attach_reconciler(_reconciler)
     await _attach_template(svc, declarations={"n": 1})
     assert order == ["validator", "reconciler"]
+
+
+_RECONCILING_TEMPLATE = {
+    "schema": _COMPOSING_TEMPLATE["schema"],
+    "declarations": {"schema": {"type": "object", "properties": {"allowed": {"type": "array"}}}},
+    "reconcile": {
+        "orphans": {
+            "content": "$declarations.allowed as $a | [(.entries // [])[] | select(.closed | not) "
+            "| select(.id as $i | ($a | index($i)) == null) | {id: (.id | tostring), label: (.id | tostring)}]"
+        },
+        "close": {
+            "content": '[{op: "set_by_key", path: ["entries"], key_field: "id", '
+            "value: {id: ($orphan.id | tonumber), closed: true}}]"
+        },
+    },
+}
+
+
+def test_a_started_server_settles_open_records_at_a_declarations_update(monkeypatch: pytest.MonkeyPatch) -> None:
+    serve_fake_states_pg(monkeypatch)
+
+    async def body() -> None:
+        monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+        svc = instance.app._states_service
+        subject = _subject(key="led1")
+        await svc.put_declaration(_STATE)
+        await svc.put_template(_template_doc("rtpl", **_RECONCILING_TEMPLATE), replace=False)
+        await svc.attach("alerts", "rtpl", AttachBody(path=[], declarations={"allowed": [1, 2]}))
+        await svc.replace("alerts", subject, {"entries": [{"id": 1}, {"id": 2}]}, origin=_ORIGIN)
+
+        with pytest.raises(TemplateValidationError, match="would orphan 1 open record item"):
+            await svc.update_attachment_declarations("alerts", "rtpl", {"allowed": [1]})
+        await svc.update_attachment_declarations("alerts", "rtpl", {"allowed": [1]}, options={"close": {}})
+
+        view = await svc.read("alerts", subject)
+        assert view is not None
+        assert view.data["entries"] == [{"id": 1}, {"id": 2, "closed": True}]
+
+    run_in_app_context({}, body)
 
 
 async def test_regime_for_path(svc: StatesService) -> None:

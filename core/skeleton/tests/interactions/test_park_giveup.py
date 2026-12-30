@@ -39,7 +39,7 @@ from tai42_contract.tools import get_run_delivery, get_run_delivery_id
 from tai42_kit.interactions.park_drivers import ParkGiveUpFailure
 from tai42_kit.interactions.park_index import DriveInProgressError, Waiter
 
-from tai42_skeleton.authz.execution import IdentityBindError
+from tai42_skeleton.authz.execution import IdentityBindError, bind_execution_identity
 from tai42_skeleton.authz.execution_identity import (
     get_execution_identity,
     reset_execution_identity,
@@ -56,6 +56,7 @@ from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.tools.run_value import ToolResultEncodingError
 
 from .._fakes.hooks_manager import RecordingHooksManager
+from .._fakes.settled_attaches import settled
 from .._interactions_store import configure_interactions_store
 from ..states.conftest import FakeStatesPg
 from ._continuation_support import make_wired, owe_continuation
@@ -122,12 +123,19 @@ class _Tools:
 
 @pytest.fixture
 def binds(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
-    """Bind a stand-in execution identity for each continuation frame, recording ``(key, fingerprint)``."""
+    """Bind a stand-in execution identity for each continuation frame naming a key, recording ``(key, fingerprint)``.
+
+    A frame that names none is bound as the platform binds it.
+    """
     calls: list[tuple[str, str]] = []
 
     @asynccontextmanager
-    async def _bind(identity: str, *, bound_fingerprint: str = "", door: str, owner: str | None):
-        calls.append((identity, bound_fingerprint))
+    async def _bind(identity: str | None, *, bound_fingerprint: str | None = "", door: str, owner: str | None):
+        if identity is None:
+            async with bind_execution_identity(None, bound_fingerprint=bound_fingerprint, door=door, owner=owner):
+                yield
+            return
+        calls.append((identity, bound_fingerprint or ""))
         token = set_execution_identity(SimpleNamespace(user_id=identity))  # type: ignore[arg-type]
         try:
             yield
@@ -219,6 +227,8 @@ def _door(**over: Any) -> RunDoor:
         deferred_binding=None,
         state_context=None,
         caller_ask_landing=None,
+        record_frames=(),
+        follow_up=None,
     ).model_copy(update=over)
 
 
@@ -298,7 +308,7 @@ async def test_a_handled_answer_is_delivered_succeeded_with_the_deferred_binding
     binding = StateBinding(states=[StateAttach(state="status", subject_expr=TemplatedText(content=".thread_id"))])
     request = _request(
         deferred_binding=DeferredBinding(
-            binding=binding, run_input={"k": "v"}, door_id="door-1", run_delivery_id="rd-g"
+            attaches=settled(binding), run_input={"k": "v"}, door_id="door-1", run_delivery_id="rd-g"
         )
     )
     probe = await _probe(tools, "the caller's on_error answer", deferred_binding=request.deferred_binding)
@@ -307,7 +317,7 @@ async def test_a_handled_answer_is_delivered_succeeded_with_the_deferred_binding
 
     seen_binding = [call["deferred_binding"] for call in probe.calls]
     assert seen_binding == [
-        DeferredBinding(binding=binding, run_input={"k": "v"}, door_id="door-1", run_delivery_id="rd-g")
+        DeferredBinding(attaches=settled(binding), run_input={"k": "v"}, door_id="door-1", run_delivery_id="rd-g")
     ]
     assert applied == [(seen_binding[0], "the caller's on_error answer")]
     (fire,) = _door_fires(tools)
@@ -354,7 +364,7 @@ async def test_a_handled_answers_deferred_binding_writes_through_the_states_chok
     request = _request(
         continuation_state_context=_CAPTURED,
         deferred_binding=DeferredBinding(
-            binding=door_binding(), run_input={}, door_id="door-1", run_delivery_id="rd-g"
+            attaches=settled(door_binding()), run_input={}, door_id="door-1", run_delivery_id="rd-g"
         ),
     )
     door = {"deferred_binding": request.deferred_binding, "state_context": _CAPTURED}

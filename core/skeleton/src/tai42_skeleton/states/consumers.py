@@ -1,200 +1,151 @@
-"""The platform's own three state-consumer listers — hooks, schedules and presets.
+"""Who holds a state, a state template and a jq library file: the platform's own listers and referees.
 
-A state's consumers are the union of every registered consumer lister
-(:meth:`~tai42_skeleton.states.service.StatesService.consumers`). A plugin registers
-its own (a plugin registers the kinds it binds with); the platform registers the three below for the
-features it OWNS, so a state referenced only by a hook, a schedule or a preset is
-both shown as bound and refused deletion by the ``DeclarationInUseError`` guard.
+A state is held by every record whose state binding names it, and by every preset, hook and schedule
+over a state tool with the state's name fixed in its arguments. One lister per holder kind answers
+for the presets' active bodies, the conversation target configs, the hooks and the schedules; a
+plugin registers a lister for each kind it binds with. All the listers together are the one referee
+of the state kind, so a state's own reads, its delete and an account's end read the same holders.
+A record that names no state, a hook that targets the state's subject kind among them, holds none.
 
-Each lister takes a state NAME and returns its :class:`~tai42_contract.states.ConsumerRow`
-rows, each naming the owned kind of its record:
+A state template is held by every state it is attached on, and by the callers of the defs of its jq file, as a jq
+library file is by those of its own (:mod:`~tai42_skeleton.jq_library.callers`).
 
-* **hooks** — every registered hook whose ``subject.kind`` is one of the state's declared
-  ``subject_kinds`` (a hook targeting that subject family writes the state on fire).
-* **schedules** — every schedule carrying a subject (stamped at creation under the kit's
-  ``backend_schedule_subject`` arg) whose ``kind`` is one of the declared kinds. Read
-  through ``backend_export_schedules`` (the same canonical ``ScheduleRecord`` source the
-  tool-rename schedule referee reads): the ``list_schedules`` rows (``ScheduleListRow``)
-  carry no fired-tool arguments, so the subject a schedule targets is
-  legible ONLY on the export surface. With no scheduling backend installed the lister
-  emits ONE muted ``unavailable`` row — surfaced, never swallowed.
-* **presets** — every saved model call whose baked ``tools`` or ``presets`` name a ``state_*``
-  builtin. The state builtins address any state by argument, so the preset is a potential
-  writer of every declared state.
-
-Registered each epoch beside the states wiring (``app/instance.py``): the consumer-lister
-registry is reset on every ``start()``/reload so plugin re-imports re-register cleanly,
-and these platform-owned listers re-arm the same way — exactly the platform-rename-referee
-pattern.
+Every answer is keyed by the held name and only reads. The registries are reset on every
+``start()``, so the platform's entries register again at each boot and reload.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping
+from typing import Any, Final
 
-from tai42_contract.backend import ScheduleRecord
-from tai42_contract.backend.scheduling import SCHEDULE_KIND
-from tai42_contract.hooks import HookParams
-from tai42_contract.hooks.models import HOOK_KIND
-from tai42_contract.presets import PRESET_KIND, PresetBody
-from tai42_contract.states.models import ConsumerLink, ConsumerRow
+from tai42_contract.states.binding import StateBinding
+from tai42_contract.states.ownership import JQ_LIBRARY_FILE_KIND, STATE_KIND, STATE_TEMPLATE_KIND
+from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations.model_call.composed_tools import composed_tools
-from tai42_skeleton.operations.model_call.names import MODEL_CALL_TOOL
-from tai42_skeleton.operations.reference_graph import settled_target
+from tai42_skeleton.jq_library.callers import library_file_callers, template_file_callers
+from tai42_skeleton.operations.reference_graph import settled_target, stored_target_configs
+from tai42_skeleton.tools import holder_kinds
+from tai42_skeleton.tools.holder_kinds import HolderKind
 
-#: Consumer ``kind`` labels the Consumers view badges by.
-_HOOK_KIND = "hook"
-_SCHEDULE_KIND = "schedule"
-_PRESET_KIND = "preset"
+_Held = dict[str, list[ReferenceHolder]]
 
-#: The Studio route tokens each family's ``Open`` link points at (the shell resolves the
-#: token to a path; all three feature pages take no search parameters).
-_HOOKS_TOKEN = "hooks"  # noqa: S105 constant identifier, not a secret value
-_SCHEDULING_TOKEN = "scheduling"  # noqa: S105 constant identifier, not a secret value
-_PRESETS_TOKEN = "presets"  # noqa: S105 constant identifier, not a secret value
-
-#: The builtin state tools share this name prefix; a preset that bakes one consumes state.
-_STATE_TOOL_PREFIX = "state_"
-
-#: The muted line shown when scheduling is not deployed.
-_NO_SCHEDULING_BACKEND = "no scheduling backend"
+#: The builtin tools that take the name of the state they act on as their ``state`` argument.
+_STATE_TOOLS: Final = frozenset({"state_read", "state_replace", "state_merge", "state_apply", "state_apply_program"})
 
 
-async def _declared_subject_kinds(state: str) -> set[str] | None:
-    """The state's declared ``subject_kinds`` as a set, or ``None`` when no such state is declared.
-
-    The listers report nothing for an undeclared state.
-    """
-    decl = await instance.app.states.get_declaration(state)
-    return None if decl is None else set(decl.subject_kinds)
-
-
-# --------------------------------------------------------------------------- #
-# Pure row builders (registry data in, rows out — the matching logic, tested   #
-# without the live process registries)                                         #
-# --------------------------------------------------------------------------- #
-def hook_consumer_rows(hooks: Iterable[HookParams], subject_kinds: set[str]) -> list[ConsumerRow]:
-    """The hook rows for a state: one per hook whose ``subject.kind`` is declared."""
-    rows: list[ConsumerRow] = []
-    for hook in hooks:
-        subject = hook.subject
-        if subject is not None and subject.kind in subject_kinds:
-            rows.append(
-                ConsumerRow(
-                    kind=_HOOK_KIND,
-                    name=hook.name,
-                    detail=f"supplies kind {subject.kind}",
-                    link=ConsumerLink(token=_HOOKS_TOKEN),
-                    owned_kind=HOOK_KIND.key,
-                )
-            )
-    return rows
-
-
-def schedule_consumer_rows(records: Iterable[ScheduleRecord], subject_kinds: set[str]) -> list[ConsumerRow]:
-    """The schedule rows for a state: one per exported ``ScheduleRecord`` whose stamped subject's ``kind`` is declared.
-
-    A malformed stamped subject raises loudly inside :func:`pop_schedule_subject` — a schedule that could never
-    resolve is a bug, not a silently dropped row.
-    """
-    from tai42_kit.utils.schedule_subject import pop_schedule_subject
-
-    rows: list[ConsumerRow] = []
-    for record in records:
-        subject = pop_schedule_subject(dict(record.kwargs))
-        if subject is not None and subject.kind in subject_kinds:
-            rows.append(
-                ConsumerRow(
-                    kind=_SCHEDULE_KIND,
-                    name=record.name,
-                    detail=f"carries subject kind {subject.kind}",
-                    link=ConsumerLink(token=_SCHEDULING_TOKEN),
-                    owned_kind=SCHEDULE_KIND.key,
-                )
-            )
-    return rows
-
-
-def _preset_state_tools(body: PresetBody) -> list[str]:
-    """The ``state_*`` builtins a saved model call's baked ``tools`` and ``presets`` name, sorted.
-
-    A pattern and ``"all-readable"`` name no tool, so they name no state tool here — the truthful
-    answer, never a guess.
-    """
-    return sorted({ref.name for ref in composed_tools(body.fixed_kwargs) if ref.name.startswith(_STATE_TOOL_PREFIX)})
-
-
-def preset_consumer_rows(bodies: Mapping[str, PresetBody]) -> list[ConsumerRow]:
-    """The preset rows: one per saved model call of ``bodies`` whose baked arguments name a ``state_*`` builtin.
-
-    The state builtins address any state, so such a preset consumes every declared state.
-    """
-    rows: list[ConsumerRow] = []
-    for name, body in sorted(bodies.items()):
-        tools = _preset_state_tools(body)
-        if tools:
-            rows.append(
-                ConsumerRow(
-                    kind=_PRESET_KIND,
-                    name=name,
-                    detail=f"binds {', '.join(tools)}",
-                    link=ConsumerLink(token=_PRESETS_TOKEN),
-                    owned_kind=PRESET_KIND.key,
-                )
-            )
-    return rows
-
-
-# --------------------------------------------------------------------------- #
-# The registered listers (process registries in, rows out)                     #
-# --------------------------------------------------------------------------- #
-async def hooks_lister(state: str) -> Sequence[ConsumerRow]:
-    """The hook consumer rows for ``state``, or empty when it is undeclared."""
-    kinds = await _declared_subject_kinds(state)
-    if kinds is None:
+def _named_states(binding: StateBinding | None, asked: frozenset[str]) -> list[str]:
+    """Each state of ``asked`` that ``binding`` names, once, in the binding's order."""
+    if binding is None:
         return []
+    return [state for state in dict.fromkeys(attach.state for attach in binding.states) if state in asked]
+
+
+def _fixed_state(target: str, arguments: Mapping[str, Any], asked: frozenset[str]) -> tuple[str, str] | None:
+    """``(state tool, state)`` where a call of ``target`` with ``arguments`` runs a state tool on one of ``asked``."""
+    state = arguments.get("state")
+    if not isinstance(state, str) or state not in asked:
+        return None
+    tool = settled_target(target)
+    return (tool, state) if tool in _STATE_TOOLS else None
+
+
+def _hold(
+    held: _Held,
+    kind: HolderKind,
+    name: str,
+    binding: StateBinding | None,
+    call: tuple[str, Mapping[str, Any]] | None,
+    asked: frozenset[str],
+) -> None:
+    """Add to ``held`` the record ``name`` under each state its ``binding`` or its tool ``call`` names."""
+    for state in _named_states(binding, asked):
+        summary = f"{kind.kind} {name!r} binds state {state!r}"
+        held.setdefault(state, []).append(kind.holder(name=name, summary=summary))
+    if call is not None and (fixed := _fixed_state(*call, asked)) is not None:
+        tool, state = fixed
+        summary = f"{kind.kind} {name!r} runs {tool!r} with state {state!r}"
+        held.setdefault(state, []).append(kind.holder(name=name, summary=summary))
+
+
+async def preset_holders(states: frozenset[str]) -> _Held:
+    """The stored presets whose active body holds one of ``states``."""
+    held: _Held = {}
+    for name, body in sorted((await instance.app.presets.list_active_bodies()).items()):
+        _hold(held, holder_kinds.PRESET, name, body.state_binding, (body.base_tool, body.fixed_kwargs), states)
+    return held
+
+
+async def conversation_config_holders(states: frozenset[str]) -> _Held:
+    """The conversation target configs whose binding names one of ``states``."""
+    held: _Held = {}
+    for (target_kind, target_name), config in sorted((await stored_target_configs()).items()):
+        for state in _named_states(config.state_binding, states):
+            held.setdefault(state, []).append(
+                holder_kinds.CONVERSATION_CONFIG.holder(
+                    name=target_name,
+                    locator={"target_kind": target_kind},
+                    summary=f"conversation config {target_kind}/{target_name} binds state {state!r}",
+                )
+            )
+    return held
+
+
+async def hook_holders(states: frozenset[str]) -> _Held:
+    """The hooks that hold one of ``states``."""
     from tai42_skeleton.hooks.cache import get_hooks_manager
 
-    hooks = await get_hooks_manager().list_hooks()
-    return hook_consumer_rows(hooks.values(), kinds)
+    held: _Held = {}
+    for name, params in sorted((await get_hooks_manager().list_hooks()).items()):
+        call = (params.target_name, params.tool_kwargs) if params.target_kind == "tool" else None
+        _hold(held, holder_kinds.HOOK, name, params.state_binding, call, states)
+    return held
 
 
-async def schedules_lister(state: str) -> Sequence[ConsumerRow]:
-    """The schedule consumer rows for ``state``; a muted row when no scheduling backend is installed."""
-    kinds = await _declared_subject_kinds(state)
-    if kinds is None:
-        return []
-    from tai42_skeleton.operations import NotSupportedError
-    from tai42_skeleton.operations.schedules import export_schedules_raw
+async def schedule_holders(states: frozenset[str]) -> _Held:
+    """The stored schedules, a paused one too, that hold one of ``states``."""
+    from tai42_kit.utils.schedule_subject import pop_schedule_state_binding
 
-    try:
-        records = await export_schedules_raw()
-    except NotSupportedError:
-        # No scheduling backend is installed — the family cannot be listed. Surface the
-        # muted row instead of a silent empty (never swallowed).
-        return [ConsumerRow(kind=_SCHEDULE_KIND, unavailable=_NO_SCHEDULING_BACKEND)]
-    return schedule_consumer_rows(records, kinds)
+    from tai42_skeleton.operations.schedules import stored_schedules
+
+    held: _Held = {}
+    for record in await stored_schedules():
+        arguments = dict(record.kwargs)
+        binding = pop_schedule_state_binding(arguments)
+        call = (record.target_name, arguments) if record.target_kind == "tool" else None
+        _hold(held, holder_kinds.SCHEDULE, record.name, binding, call, states)
+    return held
 
 
-async def presets_lister(state: str) -> Sequence[ConsumerRow]:
-    """The preset consumer rows for ``state``, or empty when it is undeclared or no preset is stored."""
-    if await _declared_subject_kinds(state) is None:
-        return []
-    bodies = await instance.app.presets.list_active_bodies()
-    saved_calls = {name: body for name, body in bodies.items() if settled_target(body.base_tool) == MODEL_CALL_TOOL}
-    return preset_consumer_rows(saved_calls)
+async def template_attachment_holders(templates: frozenset[str]) -> _Held:
+    """The states each of ``templates`` is attached on; none while the states feature is off."""
+    from tai42_skeleton.states.db import states_store_configured
+    from tai42_skeleton.states.store import PostgresStatesStore
+
+    if not states_store_configured():
+        return {}
+    held: _Held = {}
+    for template, state in await PostgresStatesStore().list_states_attaching(sorted(templates)):
+        summary = f"state declaration {state!r} attaches {template!r}"
+        held.setdefault(template, []).append(holder_kinds.STATE_DECLARATION.holder(name=state, summary=summary))
+    return held
 
 
 def register_platform_consumer_listers() -> None:
-    """Register the platform's own three consumer listers on the live states facet.
+    """Register the platform's listers of a state's holders, and the referees of the three kinds.
 
-    Called each ``start()``/reload (the consumer-lister registry is reset each epoch), so
-    the platform families re-arm alongside the plugin re-registrations — the
-    platform-rename-referee pattern.
+    A startup and reload handler: the registries are reset on every ``start()``.
     """
-    states = instance.app.states
-    states.register_consumer_lister(_HOOK_KIND, hooks_lister)
-    states.register_consumer_lister(_SCHEDULE_KIND, schedules_lister)
-    states.register_consumer_lister(_PRESET_KIND, presets_lister)
+    app = instance.app
+    for kind, lister in (
+        (holder_kinds.PRESET, preset_holders),
+        (holder_kinds.CONVERSATION_CONFIG, conversation_config_holders),
+        (holder_kinds.HOOK, hook_holders),
+        (holder_kinds.SCHEDULE, schedule_holders),
+    ):
+        app.states.register_consumer_lister(kind.kind, lister)
+    app.tools.register_delete_referee(app._states_service.holders_of, STATE_KIND.key)
+    app.tools.register_delete_referee(template_attachment_holders, STATE_TEMPLATE_KIND.key)
+    app.tools.register_delete_referee(template_file_callers, STATE_TEMPLATE_KIND.key)
+    app.tools.register_delete_referee(library_file_callers, JQ_LIBRARY_FILE_KIND.key)

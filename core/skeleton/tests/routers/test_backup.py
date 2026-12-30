@@ -37,6 +37,7 @@ from tai42_kit.backup.import_mode import current_import_mode
 from tai42_kit.backup.report import section_report
 
 from tai42_skeleton.app import instance, template_delete_referees
+from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.backup.registry import BackupRegistry, _empty_report, defer_to_import_end
 from tai42_skeleton.backup.sections import register_core_sections
 from tai42_skeleton.routers.backup import export_backup, import_backup, list_sections
@@ -285,22 +286,27 @@ async def test_sections_lists_core_sections_with_secret_flags(monkeypatch):
     by_name = {s["name"]: s["secret"] for s in sections}
     # Exactly the registered core sections, in their replay order: ``storage`` restores right
     # after ``manifest``, before every section naming a stored file, ``jq_library`` before ``states``,
-    # and ``states`` before every section that restores a binding.
+    # ``states`` before every section that restores a binding, the variables before the connectors naming them,
+    # the sandbox profiles before every section naming one, and the connectors before every section naming a
+    # connection.
     assert [s["name"] for s in sections] == [
         "manifest",
         "storage",
         "env",
         "jq_library",
         "access_control",
+        "variables",
+        "sandbox_profiles",
+        "connector_categories",
+        "connectors",
+        "connector_connections",
+        "connector_oauth_clients",
         "sub_mcp",
         "states",
         "webhooks",
         "conversations",
         "conversation_target_config",
         "schedules",
-        "connector_categories",
-        "connector_connections",
-        "connector_oauth_clients",
         "versioned_documents",
         "tool_meta",
     ]
@@ -312,6 +318,10 @@ async def test_sections_lists_core_sections_with_secret_flags(monkeypatch):
     # Secret sections carry the flag so the export credential gate applies.
     assert by_name["schedules"] is True
     assert by_name["connector_connections"] is True
+    assert by_name["variables"] is True
+    # A sandbox profile and a custom connector's record hold no secret.
+    assert by_name["sandbox_profiles"] is False
+    assert by_name["connectors"] is False
     # The stored OAuth clients carry sealed client secrets.
     assert by_name["connector_oauth_clients"] is True
     # The versioned-document store covers secret-bearing bodies (preset kwargs,
@@ -937,6 +947,7 @@ def _no_provider_storage() -> _StorageFacet:
         None,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
     return _storage(manager)
@@ -1019,9 +1030,9 @@ async def test_access_control_public_route_round_trips(monkeypatch):
     assert await management.get_all_route_mappings() == {"/api/public": marker}
 
 
-async def test_access_control_import_marker_mapping_lands_via_pin_route_public(monkeypatch):
-    # A restored marker-valued mapping restores through the dedicated ``pin_route_public``
-    # writer, never ``add_url_to_scope`` — the marker is a column value, not a scope.
+async def test_access_control_import_restores_a_marker_mapping_as_a_pin(monkeypatch):
+    # A restored marker-valued mapping is a public pin, with the pin's checks — the marker is a
+    # column value, not a scope — and the archive's routes are placed as one change.
     from tai42_skeleton.access_control import management
     from tai42_skeleton.access_control.settings import access_control_settings
 
@@ -1031,41 +1042,33 @@ async def test_access_control_import_marker_mapping_lands_via_pin_route_public(m
     install_access_control_stores(monkeypatch, pg, FakeRedis())
     marker = access_control_settings().public_resource_id
 
-    pinned: list[tuple[str, str | None]] = []
-    added: list[tuple[str, str, str | None]] = []
-    orig_pin = management.pin_route_public
-    orig_add = management.add_url_to_scope
+    placed: list[list[tuple[str, str, str | None]]] = []
+    orig_place = management.place_routes
 
-    async def spy_pin(url, pattern=None):
-        pinned.append((url, pattern))
-        await orig_pin(url, pattern)
+    async def spy_place(routes):
+        placed.append([tuple(route) for route in routes])
+        return await orig_place(routes)
 
-    async def spy_add(scope_id, url, pattern=None):
-        added.append((scope_id, url, pattern))
-        await orig_add(scope_id, url, pattern)
-
-    monkeypatch.setattr(management, "pin_route_public", spy_pin)
-    monkeypatch.setattr(management, "add_url_to_scope", spy_add)
+    monkeypatch.setattr(management, "place_routes", spy_place)
     _install(monkeypatch)
 
     document = {
         "version": 1,
         "sections": {
             "access_control": {
-                "scopes": {"/pub": marker, "/prot": "scope-a"},
+                "scopes": {"/pub": marker, "/prot": "scope-a", "/api/auth/api-keys": marker},
                 "patterns": {"/pub": r"/pub/\d+"},
                 "tokens": [],
             }
         },
     }
     data = response_data(await import_backup(backup_post({"document": document, "sections": ["access_control"]})))
-    assert data["ok"] is True
-    # The public route went through pin_route_public; the protected one through add_url_to_scope.
-    # The public route's dynamic pattern is forwarded into pin_route_public, not dropped.
-    assert pinned == [("/pub", r"/pub/\d+")]
-    assert added == [("scope-a", "/prot", None)]
-    # The public route restored as a marker-valued row (with its pattern), never routed
-    # through the scope setter.
+    # A page under a reserved prefix is refused as a pin of it is.
+    errors = data["sections"]["access_control"]["errors"]
+    assert len(errors) == 1
+    assert "reserved" in errors[0]
+    # The public route's dynamic pattern goes with it, not dropped.
+    assert placed == [[("/pub", marker, r"/pub/\d+"), ("/prot", "scope-a", None)]]
     assert pg.route("/pub")["scope_id"] == marker
     assert await management.get_all_existing_patterns() == {"/pub": r"/pub/\d+"}
 

@@ -74,11 +74,11 @@ class RecordStoreBase(ABC):
         """
 
     @abstractmethod
-    def _index_score(self, status: DeliveryStatus, now: float) -> str:
+    def _index_score(self, status: DeliveryStatus, now: float, retention_ttl_seconds: int) -> str:
         """The index member's score for ``status`` at ``now``.
 
-        The row expiry for a terminal status, the grace deadline for ``provisional``, ``+inf`` for
-        every other live status.
+        The row expiry, ``retention_ttl_seconds`` on, for a terminal status, the grace deadline for
+        ``provisional``, ``+inf`` for every other live status.
         """
 
     @abstractmethod

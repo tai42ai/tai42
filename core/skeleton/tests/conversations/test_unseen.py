@@ -298,6 +298,41 @@ async def test_a_message_a_newer_one_stopped_is_unseen_where_the_turn_does_not_c
     assert _ids(await _read(skip=("c2",), after=(THREAD_BASE_EPOCH + 2, "c2"))) == ["s1"]
 
 
+async def test_a_message_overtaken_by_an_overtaken_message_is_unseen_as_the_one_that_overtook_it(thread):
+    await seed(
+        _client("c0", THREAD_BASE_EPOCH),
+        _client("s1", THREAD_BASE_EPOCH + 1, status="superseded", target_action=None, successor_id="s2"),
+        send_record("d1", THREAD_BASE_EPOCH + 1.5, turn="s1"),
+        _client("s2", THREAD_BASE_EPOCH + 2, status="superseded", target_action=None, successor_id="c4"),
+        _client("m3", THREAD_BASE_EPOCH + 3, status="merged", target_action=None, successor_id="s2"),
+        _client("c4", THREAD_BASE_EPOCH + 4, status="pending", target_action=None),
+    )
+    unseen = await _read(skip=("c4",), after=(THREAD_BASE_EPOCH + 4, "c4"))
+    assert _ids(unseen) == ["s1", "d1", "s2", "m3"]
+    assert [line.content for line in unseen.lines if line.role == "user"] == ["text s1", "text s2", "text m3"]
+
+
+async def test_a_message_overtaken_twice_is_no_line_where_the_turn_that_ended_the_chain_received_it(thread):
+    await seed(
+        _client("c0", THREAD_BASE_EPOCH),
+        _client("s1", THREAD_BASE_EPOCH + 1, status="superseded", target_action=None, successor_id="s2"),
+        _client("s2", THREAD_BASE_EPOCH + 2, status="superseded", target_action=None, successor_id="c3"),
+        _client("c3", THREAD_BASE_EPOCH + 3, status="error"),
+    )
+    unseen = await _read()
+    assert _ids(unseen) == ["s1", "s2", "c3"]
+    assert [(line.record_id, line.role) for line in unseen.lines] == [("c3", "assistant")]
+
+
+async def test_an_entry_carries_its_message_s_own_params(thread):
+    await seed(
+        _client("c0", THREAD_BASE_EPOCH),
+        _client("c1", THREAD_BASE_EPOCH + 1, status="error", inbound_params={"ref": "r-1"}),
+    )
+    [entry] = _entries(await _read())
+    assert entry["inbound"]["params"] == {"ref": "r-1"}
+
+
 async def test_a_send_inside_the_turn_s_own_record_stays_the_turn_s(thread):
     await seed(
         _client("c0", THREAD_BASE_EPOCH),

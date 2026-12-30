@@ -8,6 +8,8 @@ from tai42_contract.app import DEFAULT_LOCAL_PORT
 from tai42_contract.sandbox import SandboxIsolation
 from tai42_kit.settings import TaiBaseSettings
 
+from tai42_skeleton.settings.mcp_settings import OWN_OF_AN_MCP_SERVER
+
 
 class CoreSettings(TaiBaseSettings):
     """Core process settings, read from the ``TAI_MCP_`` env prefix."""
@@ -80,9 +82,11 @@ class CoreSettings(TaiBaseSettings):
     mcp_probe_timeout: float = Field(
         default=15.0,
         gt=0,
+        json_schema_extra=OWN_OF_AN_MCP_SERVER,
         description=(
             "Seconds an MCP server start (connect and list its tools) may take before it is stopped and the server is "
-            "marked unavailable."
+            "marked unavailable. Connecting an account waits this long for its server's tools; a start still running "
+            "then carries on in the background."
         ),
     )
     # How long a RELOAD (an epoch rebuild) WAITS for a server start, kept SHORT and
@@ -90,10 +94,11 @@ class CoreSettings(TaiBaseSettings):
     # the reload gate, so waiting the whole start budget for a slow or unreachable
     # server would stall every reload-gated write and fleet-reload convergence. It
     # bounds only the wait and never tears a start down: a start still in progress
-    # when it ends is recorded ``starting``, goes on up to ``mcp_probe_timeout`` and
-    # binds once its start lists its tools — degraded-but-live, never a stalled
-    # fleet. With no serving loop running to apply a late outcome on, the whole
-    # start budget is waited instead.
+    # when it ends is recorded ``starting``, goes on up to the server's own start
+    # timeout where it sets one, else ``mcp_probe_timeout``, and binds once its
+    # start lists its tools — degraded-but-live, never a stalled fleet. With no
+    # serving loop running to apply a late outcome on, the whole start budget is
+    # waited instead.
     mcp_reload_probe_timeout: float = Field(
         default=3.0,
         gt=0,

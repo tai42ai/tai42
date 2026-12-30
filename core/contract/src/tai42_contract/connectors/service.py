@@ -10,14 +10,14 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
-from tai42_contract.connectors.models import ConnectAskOutcome, ConnectionRecord, UpstreamRevokeOutcome
+from tai42_contract.connectors.models import ConnectAskOutcome, ConnectionRecord, VendorRevocation
 from tai42_contract.errors import ErrorKind
 
 # -- Errors ---------------------------------------------------------------
 
 
 class ConnectionConflictError(ValueError):
-    """A second private connection of a principal for a connector already holding one (409)."""
+    """An act the connection's state, or another connection standing, does not allow (409)."""
 
     # A state-dependent collision — CONFLICT, overriding the BAD_INPUT its ValueError parentage gives.
     __tai_error_kind__ = ErrorKind.CONFLICT
@@ -39,7 +39,7 @@ class FlowOperation(StrEnum):
 
 @dataclass(frozen=True)
 class StartConnectResult:
-    """Result of starting an ``oauth`` way: the flow id and the sign-in's authorize URL."""
+    """Result of starting an ``oauth`` or ``external`` way: the flow id and the URL the person opens."""
 
     flow_id: str
     authorize_url: str
@@ -47,9 +47,10 @@ class StartConnectResult:
 
 @dataclass(frozen=True)
 class CompleteConnectResult:
-    """Result of completing an ``oauth`` way's sign-in: the connection, where the flow ends, the operation.
+    """Result of completing a started flow: the connection, where the flow ends, the operation.
 
-    ``ask_outcome`` is what the flow says of the connect ask it named; empty where it named none or answered it.
+    ``ask_outcome`` is what the flow says of the connect ask it named: ``ask`` alone where the ask was answered,
+    empty where the flow named none.
     """
 
     connection_id: str
@@ -60,11 +61,11 @@ class CompleteConnectResult:
 
 @dataclass(frozen=True)
 class DisconnectResult:
-    """Result of a disconnect: the vendor's revoke outcome."""
+    """Result of a disconnect: the vendor's answer, and the HTTP status it answered with where it did."""
 
     connection_id: str
-    upstream_revoke_outcome: UpstreamRevokeOutcome
-    upstream_revoke_status: int | None
+    vendor_revocation: VendorRevocation
+    vendor_status: int | None
 
 
 @dataclass(frozen=True)
@@ -90,17 +91,17 @@ class ConnectionService(Protocol):
         *,
         owner: str,
         connector_id: str,
-        way: str | None,
+        way: str,
         fields: dict[str, str],
         return_url: str | None,
         origin: str,
         ask: str | None = None,
     ) -> StartConnectResult | ConnectionRecord:
-        """Begin a connect of exactly one of the connector's ways.
+        """Begin a connect of one of the connector's ways.
 
-        An ``oauth`` way persists its flow state, ``ask`` among it for its completion to answer, and
-        returns the authorize URL; a ``form`` way validates its fields, stores the connection and
-        returns the record.
+        An ``oauth`` or ``external`` way persists its flow state, ``ask`` among it for its completion
+        to answer, and returns the URL the person opens; a ``form`` or ``none`` way stores the
+        connection and returns the record.
         """
         ...
 
@@ -116,7 +117,7 @@ class ConnectionService(Protocol):
     ) -> StartConnectResult | ConnectionRecord:
         """Re-run the connection's own way, or re-make it under another of the connector's ways.
 
-        An ``oauth`` way carries ``ask`` to its completion, as :meth:`start_connect` does.
+        An ``oauth`` or ``external`` way carries ``ask`` to its completion, as :meth:`start_connect` does.
         """
         ...
 
@@ -127,11 +128,13 @@ class ConnectionService(Protocol):
         code: str | None,
         iss: str | None = None,
         error: str | None = None,
+        extras: dict[str, str] | None = None,
     ) -> CompleteConnectResult:
-        """Finish a sign-in from its redirect: exchange the code, persist the record, complete the flow's ask.
+        """Finish a flow from its redirect: exchange the code, persist the record, complete the flow's ask.
 
         ``iss`` and ``error`` are the redirect's parameters: the issuer is checked against the one
-        the sign-in was started with before ``error`` or ``code`` is acted on.
+        the sign-in was started with before ``error`` or ``code`` is acted on. ``extras`` are what
+        an ``external`` way's page ended the flow with beside the code.
         """
         ...
 

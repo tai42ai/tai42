@@ -22,9 +22,10 @@ tai marketplace install tai42/connector-google
 
 ## Create the Google OAuth client
 
-Create a **Web application** OAuth 2.0 client in the Google Cloud console. In the same
-project, enable the product API and the MCP service of each service you intend to offer;
-the hosted MCP servers refuse the calls until both are enabled:
+Create a **Web application** OAuth 2.0 client in the Google Cloud console, and select
+**Use this client for an AI-powered agent** on it: Google requires that of a client of its
+Slides MCP server. In the same project, enable the product API and the MCP service of each
+service you intend to offer; the hosted MCP servers refuse the calls until both are enabled:
 
 | Service | Product API | MCP service |
 | --- | --- | --- |
@@ -51,11 +52,16 @@ The path is the deployment's declared OAuth callback page, `HOSTED_UI_OAUTH_CALL
 `{origin}` plus that path instead.
 
 Then give the platform this app as the connector's **vendor app**: once the plugin is installed, an
-administrator sets its client id and secret in the marketplace on the installed item
-(`tai marketplace connector vendor-app set google google --client-id <id> --client-secret-file <path|->`). The
+administrator sets its client id and secret on the connector
+(`tai connectors vendor-app set google --client-id <id> --client-secret-file <path|->`). The
 secret is stored sealed and never shown again; the platform's own callback above is the one
 redirect URI every connection uses. Each user then connects their own account under Connections
-(`tai connections connect google`).
+(`tai connections connect google --way signin`).
+
+Each service's tools are served as `google_<service>__<tool>`, such as `google_gmail__<tool>`,
+`<tool>` being Google's own name for the tool. They are listed once
+someone has connected; see
+[The tools a connection mounts](/concepts/connectors#the-tools-a-connection-mounts).
 
 The engine-wide `CONNECTORS_*` settings — the key-encryption key
 (`CONNECTORS_KEK`), the state HMAC key (`CONNECTORS_STATE_HMAC_KEY`), and the
@@ -66,9 +72,12 @@ local host.
 
 ## Services and scopes
 
-Each service requests its own scope set, so a user consents only to what the service
-they connect actually needs. Drive stays scoped to `drive.readonly` + `drive.file` —
-never the full `drive` scope, which would expose the user's entire Drive.
+A connect asks for the scopes of every service in this table at once, whichever of them
+the user means to use.
+
+`drive.readonly` lets the connection read every file in the user's Drive. `drive.file`
+lets it write only the files it made or was given. The Docs, Sheets and Slides scopes
+`documents`, `spreadsheets` and `presentations` let it edit every file of their own type.
 
 | Service | MCP server | Scopes |
 | --- | --- | --- |

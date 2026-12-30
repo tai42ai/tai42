@@ -19,24 +19,35 @@ class ScopeUrlMap(RootModel[dict[str, str]]):
     """The scope catalog as a ``{url: scope_id}`` mapping; empty when access control is disabled."""
 
 
-class ScopeUrlAck(BaseModel):
-    """Acknowledges a url mapped onto a scope."""
+class UrlAck(BaseModel):
+    """Acknowledges a public route's unpin."""
+
+    url: str
+
+
+class RouteWriteAck(BaseModel):
+    """Acknowledges a url mapped, unmapped or pinned public, with what the write did to keys.
+
+    ``emptied_scope`` is the scope the write left with no url, ``null`` when it left none so;
+    ``rewritten_keys`` is the number of keys that scope was removed from.
+    """
+
+    url: str
+    emptied_scope: str | None
+    rewritten_keys: int
+
+
+class ScopeUrlAck(RouteWriteAck):
+    """Acknowledges a url mapped onto a scope, with what the write did to keys."""
 
     scope_id: str
-    url: str
-
-
-class UrlAck(BaseModel):
-    """Acknowledges a url-scoped mutation (scope-url removal, public-route pin/unpin)."""
-
-    url: str
 
 
 class ScopeDeleteResult(BaseModel):
-    """A deleted scope with the number of keys the cascade rewrote."""
+    """A deleted scope with the number of keys it was removed from."""
 
     scope_id: str
-    deleted_keys: int
+    rewritten_keys: int
 
 
 class RouteMappingRow(BaseModel):

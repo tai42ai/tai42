@@ -6,9 +6,14 @@ from pydantic import BaseModel
 
 
 class ChannelEntry(BaseModel):
-    """One registered channel: its registry name and the hint for a route's ``our_identity``."""
+    """One registered channel, and how a conversation route on it names its account.
+
+    ``connector_id`` is the connector whose connection the route names, ``null`` on a channel whose
+    routes type ``our_identity``; ``identity_hint`` is what to type there, given on such a channel alone.
+    """
 
     name: str
+    connector_id: str | None
     identity_hint: str | None
 
 

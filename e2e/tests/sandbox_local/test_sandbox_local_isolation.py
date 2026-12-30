@@ -2,7 +2,7 @@
 
 A session's command runs in the session's own namespaces with no capability: it lists the session's own
 processes, sees nothing of the provider's root but a prepared directory it runs on, cannot rewrite the
-namespace's rules or mount, and reads its environment from a file of the namespace's own ``/tmp`` that the
+namespace's rules or mount, and reads its environment from a file of the namespace's own private directory that the
 host's disk never holds. A host lacking a tool the provider runs is refused with its name, at the head of a
 create and of a prepare.
 """
@@ -58,12 +58,21 @@ async def test_a_session_cannot_lift_its_rules_or_mount(sandbox: LocalSandbox) -
 async def test_the_environment_file_is_the_namespace_s_own(sandbox: LocalSandbox, local_root: Path) -> None:
     secret = "a-value-the-host-disk-never-holds"
     session = await sandbox.create_session(session_spec("env-file", env={"SESSION_VALUE": SecretStr(secret)}))
-    read = await shell(session, 'echo "$SESSION_VALUE"; grep -c SESSION_VALUE /tmp/tai-env')
+    read = await shell(session, 'echo "$SESSION_VALUE"; grep -c SESSION_VALUE /.tai42/tai-env')
     assert read.stdout.split() == [secret, "1"], read.stderr
     compute = compute_directory(await sandbox.read_session(session.id))
     assert not any(secret.encode() in path.read_bytes() for path in local_root.rglob("*") if path.is_file())
     await session.destroy()
     assert not compute.exists()
+
+
+async def test_a_session_whose_temp_folder_was_emptied_goes_on(sandbox: LocalSandbox) -> None:
+    session = await sandbox.create_session(session_spec("emptied", env={"SESSION_VALUE": SecretStr("kept")}))
+    # Emptied only where it is the session's own, never the host's.
+    emptied = await shell(session, 'touch /tmp/a && [ "$(ls -A /tmp)" = a ] && rm -rf /tmp/*')
+    assert emptied.exit_code == 0, emptied.stderr
+    read = await shell(session, 'echo "$SESSION_VALUE"; ls -A /tmp')
+    assert (read.exit_code, read.stdout) == (0, "kept\n"), read.stderr
 
 
 @pytest.fixture

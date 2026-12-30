@@ -17,17 +17,21 @@ possible single re-delivery across a crash in that narrow window.
 
 from __future__ import annotations
 
+from tai42_contract.conversations import ConversationRoute
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.conversations import records as _records
 from tai42_skeleton.conversations.record_store_base import RecordStoreBase
+from tai42_skeleton.conversations.route_settings import route_settings
 from tai42_skeleton.utils.redis_typing import awaited
 
 
 class RecordGreetingMixin(RecordStoreBase):
     """The per-thread owed first-contact greeting (keyspace 9)."""
 
-    async def record_owed_greeting(self, thread_id: str, greeting: str, *, carries_pair_code: bool) -> None:
+    async def record_owed_greeting(
+        self, thread_id: str, greeting: str, *, carries_pair_code: bool, route: ConversationRoute
+    ) -> None:
         """Park ``greeting`` as owed on ``thread_id`` until a turn delivers it.
 
         Written when a first-contact greeting is minted, before the turn runs, so a supersede or
@@ -35,12 +39,10 @@ class RecordGreetingMixin(RecordStoreBase):
         successor to consume. A greeting that ``carries_pair_code`` is TTL'd to the pair-code
         lifetime — delivering it after that code expired would present a dead code, so it never
         outlives the window its code is live for. A greeting with NO code carries nothing that
-        expires, so it takes the (longer) owed-greeting horizon rather than being dropped at the
-        pair-code lifetime.
+        expires, so it takes the owed-greeting horizon. Both are ``route``'s.
         """
-        ttl_seconds = (
-            self.settings.pair_code_ttl_seconds if carries_pair_code else self.settings.owed_greeting_ttl_seconds
-        )
+        settings = route_settings(route, self.settings)
+        ttl_seconds = settings.pair_code_ttl_seconds if carries_pair_code else settings.owed_greeting_ttl_seconds
         key = self.settings.keyspace.owed_greeting_key(thread_id)
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
             await awaited(r.set(key, greeting, px=ttl_seconds * 1000))

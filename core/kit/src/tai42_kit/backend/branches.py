@@ -1,11 +1,12 @@
 """The three dispatching branch tools every backend offers, built once over its seams.
 
 :func:`register_task_branches` registers the three BACKEND tool extensions. Each factory receives
-``(func, name, description)`` and returns a new-named branch tool bound alongside the original:
+``(func, name, description)`` and returns the branch, a tool bound alongside the original under the
+name its binder composes:
 
-- ``<tool>_sync_task`` queues the call and waits for its result;
-- ``<tool>_async_task`` queues the call and replies with the job's id;
-- ``<tool>_schedule_task`` writes a recurring schedule firing the tool.
+- ``sync_task`` queues the call and waits for its result;
+- ``async_task`` queues the call and replies with the job's id;
+- ``schedule_task`` writes a recurring schedule firing the tool.
 
 A branch's signature is the tool's own parameters widened with the branch's options (built with
 makefun, so a tool caller sees real parameters). A task branch queues, and a schedule branch
@@ -22,11 +23,11 @@ from collections.abc import Callable
 from typing import Any, Final
 
 from makefun import create_function
+from pydantic import ValidationError
 from tai42_contract.app import tai42_app
 from tai42_contract.backend.dispatch import TaskDoor, TaskWaitTimeoutError
 from tai42_contract.backend.schedule_store import ScheduleStore
 from tai42_contract.backend.scheduling import (
-    SCHEDULE_BRANCH_SUFFIX,
     SCHEDULE_CADENCE_ADAPTER,
     SCHEDULE_CADENCE_KEY,
     SCHEDULE_EXTENSION,
@@ -34,8 +35,10 @@ from tai42_contract.backend.scheduling import (
     ScheduleRecord,
 )
 from tai42_contract.extensions import ExtensionKind
+from tai42_contract.tools import ComposedToolRef
 
 from tai42_kit.backend.callback import prepare_backend_kwargs
+from tai42_kit.backend.callback_run import CALLBACK_OPTION, CallbackSchema
 from tai42_kit.backend.job_arguments import job_arguments
 from tai42_kit.backend.job_context import assert_not_in_job
 from tai42_kit.backend.schedule_writes import check_cadence_supported, check_name_supported, written_ownership
@@ -47,13 +50,14 @@ from tai42_kit.backend.task_options import (
     split_task_options,
     take_callback,
 )
-from tai42_kit.utils.data import makefun_func_name
+from tai42_kit.model_refusals import refusals_text
+from tai42_kit.utils.data import failed_result, makefun_func_name
 from tai42_kit.utils.lc.signature_util import add_signature_params
 from tai42_kit.utils.schedule_subject import SCHEDULE_STAMPED_DOOR_OPTS
 
-#: The extension branching a tool into ``<tool>_sync_task``.
+#: The extension whose branch queues the call and waits for its result.
 SYNC_TASK_EXTENSION: Final = "sync_task"
-#: The extension branching a tool into ``<tool>_async_task``.
+#: The extension whose branch queues the call and replies with the job's id.
 ASYNC_TASK_EXTENSION: Final = "async_task"
 
 
@@ -81,33 +85,33 @@ def register_task_branches(
         return await door.submit(tuple(job_args), job_kwargs, read_task_timing(options), callback)
 
     def sync_task(func: Callable[..., Any], name: str, description: str) -> Callable[..., Any]:
-        """Branch ``func`` into ``<name>_sync_task``: queue the call and wait for its result.
+        """Branch ``func``: queue the call and wait for its result.
 
-        A failed job raises its failure as the backend retains it; a job unfinished at the
-        settings' ``task_timeout`` raises ``TimeoutError`` (the job is left running). Inside a job it raises
+        A failed job raises its failure as the backend retains it; an error result the tool
+        handed back is returned as the error result it is; a job unfinished at the settings'
+        ``task_timeout`` raises ``TimeoutError`` (the job is left running). Inside a job it raises
         ``RuntimeError`` and queues nothing: a job chains the next one with ``callback_kwargs``.
         """
-        raw_name = f"{name}_{SYNC_TASK_EXTENSION}"
 
         async def func_impl(*args: Any, **kwargs: Any) -> Any:
-            assert_not_in_job(raw_name)
+            assert_not_in_job(f"the {SYNC_TASK_EXTENSION} branch of '{name}'")
             handle = await submit(func, name, args, kwargs)
             timeout = settings().task_timeout
             try:
                 # The job's change may reload this process; the recorded wait keeps the reload from severing the caller.
                 async with tai42_app.lifecycle.waiting_on_fleet_work():
-                    return await door.wait(handle, timeout)
+                    result = await door.wait(handle, timeout)
             except TaskWaitTimeoutError as exc:
                 raise TimeoutError(
                     f"Task {door.task_id(handle)} did not complete within {timeout} seconds; it may still be running."
                 ) from exc
+            return failed_result(result) or result
 
         sig = add_signature_params(func, task_opts, exclude_fastmcp_ctx=True)
-        return _branch(func, raw_name, sig, func_impl, description)
+        return _branch(func, name, sig, func_impl, description)
 
     def async_task(func: Callable[..., Any], name: str, description: str) -> Callable[..., Any]:
-        """Branch ``func`` into ``<name>_async_task``: queue the call and reply with the job's id."""
-        raw_name = f"{name}_{ASYNC_TASK_EXTENSION}"
+        """Branch ``func``: queue the call and reply with the job's id."""
         doc = f"Async version of '{name}'. Submits the task to a background queue."
         doc += f"\n\nOriginal Doc:\n{description}" if description else ""
 
@@ -116,11 +120,27 @@ def register_task_branches(
             return {"task_id": door.task_id(handle), "status": "submitted"}
 
         sig = add_signature_params(func, task_opts, exclude_fastmcp_ctx=True)
-        return _branch(func, raw_name, sig.replace(return_annotation=dict[str, Any]), func_impl, doc)
+        return _branch(func, name, sig.replace(return_annotation=dict[str, Any]), func_impl, doc)
 
-    tai42_app.extensions.extension(sync_task, kind=ExtensionKind.BACKEND, name=SYNC_TASK_EXTENSION)
-    tai42_app.extensions.extension(async_task, kind=ExtensionKind.BACKEND, name=ASYNC_TASK_EXTENSION)
+    tai42_app.extensions.extension(
+        sync_task, kind=ExtensionKind.BACKEND, name=SYNC_TASK_EXTENSION, tool_refs=_follow_up_tool
+    )
+    tai42_app.extensions.extension(
+        async_task, kind=ExtensionKind.BACKEND, name=ASYNC_TASK_EXTENSION, tool_refs=_follow_up_tool
+    )
     _register_schedule_branch(schedules, settings, label)
+
+
+def _follow_up_tool(_extended_tool: str, kwargs: dict[str, Any]) -> list[ComposedToolRef]:
+    """The follow-up tool a task branch's callback names, none where it gives no callback or one with no tool."""
+    given = kwargs.get(CALLBACK_OPTION)
+    if given is None:
+        return []
+    try:
+        callback = CallbackSchema.model_validate(given)
+    except ValidationError as exc:
+        raise ValueError(f"{CALLBACK_OPTION}: {refusals_text(CallbackSchema, exc)}") from exc
+    return [ComposedToolRef(name=callback.tool, site=f"{CALLBACK_OPTION}.tool")] if callback.tool else []
 
 
 def _register_schedule_branch(
@@ -129,8 +149,7 @@ def _register_schedule_branch(
     """Register the schedule branch extension, which writes through ``schedules`` and queues nothing."""
 
     def schedule_task(func: Callable[..., Any], name: str, description: str) -> Callable[..., Any]:
-        """Branch ``func`` into ``<name>_schedule_task``: write a recurring schedule firing it."""
-        raw_name = f"{name}{SCHEDULE_BRANCH_SUFFIX}"
+        """Branch ``func``: write a recurring schedule firing it."""
         doc = f"Scheduled version of '{name}'. Schedules the task to run later via a background queue."
         doc += f"\n\nOriginal Doc:\n{description}" if description else ""
 
@@ -159,32 +178,34 @@ def _register_schedule_branch(
                 )
                 await schedules.write(record)
 
-        # The branch accepts its own options PLUS the reserved keys the create door stamps (identity
-        # and contract), or the tool binding refuses the stamped dispatch as unexpected kwargs.
-        sig = add_signature_params(func, {**SCHEDULE_OPTS, **SCHEDULE_STAMPED_DOOR_OPTS}, exclude_fastmcp_ctx=True)
-        return _branch(func, raw_name, sig.replace(return_annotation=inspect.Signature.empty), func_impl, doc)
+        # The branch accepts its own options PLUS the reserved keys the create door stamps, or the tool
+        # binding refuses the stamped dispatch as unexpected kwargs. The binding's plain key may be a
+        # parameter of the tool's own, which then takes the stamp.
+        own_params = inspect.signature(func).parameters
+        stamped = {key: kind for key, kind in SCHEDULE_STAMPED_DOOR_OPTS.items() if key not in own_params}
+        sig = add_signature_params(func, {**SCHEDULE_OPTS, **stamped}, exclude_fastmcp_ctx=True)
+        return _branch(func, name, sig.replace(return_annotation=inspect.Signature.empty), func_impl, doc)
 
     tai42_app.extensions.extension(schedule_task, kind=ExtensionKind.BACKEND, name=SCHEDULE_EXTENSION)
 
 
 def _branch(
     func: Callable[..., Any],
-    raw_name: str,
+    name: str,
     sig: inspect.Signature,
     func_impl: Callable[..., Any],
     doc: str,
 ) -> Callable[..., Any]:
-    """Compose the branch tool ``raw_name`` presenting ``sig`` and running ``func_impl``."""
-    safe_name = makefun_func_name(raw_name)
-    branch = create_function(
+    """Compose the branch of the tool ``name`` presenting ``sig`` and running ``func_impl``.
+
+    The function goes by the tool's name, which a refusal of its arguments shows the caller.
+    """
+    func_name = makefun_func_name(name)
+    return create_function(
         func_signature=sig,
         func_impl=func_impl,
-        func_name=safe_name,
-        qualname=safe_name,
+        func_name=func_name,
+        qualname=func_name,
         module_name=func.__module__,
         doc=doc,
     )
-    # The branch loop registers a branch by its ``__name__``; restore the raw
-    # intended name so a hyphenated name isn't collapsed to its makefun alias.
-    branch.__name__ = raw_name
-    return branch

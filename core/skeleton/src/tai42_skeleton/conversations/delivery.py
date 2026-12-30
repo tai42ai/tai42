@@ -29,9 +29,11 @@ from tai42_skeleton.conversations.channel_refusal import notice_due, notify_refu
 from tai42_skeleton.conversations.delivery_api import _deliver_api, _post_callback
 from tai42_skeleton.conversations.delivery_channel import _deliver_channel, _index_accepted
 from tai42_skeleton.conversations.ledger import LedgerInconsistentError
-from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, SentMessage
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.record_send import send_placement_warning
-from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.conversations.route_settings import named_route_settings
+from tai42_skeleton.conversations.send_models import SentMessage
+from tai42_skeleton.conversations.settings import ConversationsSettings, conversations_settings
 
 if TYPE_CHECKING:
     from tai42_skeleton.conversations.records import ConversationRecordStore
@@ -57,32 +59,6 @@ def _backoff_seconds(settings: ConversationsSettings, attempt: int) -> float:
     """
     raw = settings.delivery_backoff_base_seconds * (2 ** (attempt - 1))
     return min(raw, settings.delivery_backoff_max_seconds)
-
-
-def split_message(text: str, max_chars: int) -> list[str]:
-    """Split ``text`` into ordered chunks of at most ``max_chars``.
-
-    Breaks at the last newline or space in the window when there is one. The
-    concatenation of the chunks is exactly ``text`` — nothing is dropped or reordered.
-    """
-    if max_chars <= 0:
-        raise ValueError(f"max_chars must be positive, got {max_chars}")
-    if len(text) <= max_chars:
-        return [text]
-    chunks: list[str] = []
-    remaining = text
-    while len(remaining) > max_chars:
-        window = remaining[:max_chars]
-        cut = max(window.rfind("\n"), window.rfind(" "))
-        # Hard-cut when a whitespace break would leave an empty head, so a run of
-        # non-breakable characters still makes progress.
-        if cut <= 0:
-            cut = max_chars
-        chunks.append(remaining[:cut])
-        remaining = remaining[cut:]
-    if remaining:
-        chunks.append(remaining)
-    return chunks
 
 
 # -- one-record delivery -----------------------------------------------------
@@ -119,6 +95,7 @@ async def deliver(message_id: str) -> bool:
             f"conversation record {message_id!r} is {record.delivery_status.value}, not pending_delivery, after "
             "winning the delivery claim; the delivery machine must not re-send it"
         )
+    settings = await named_route_settings(record.route_name, store.settings)
     if record.attempts > 0:
         # Earlier attempts on a non-terminal record: this claim is a takeover.
         logger.info(
@@ -127,7 +104,7 @@ async def deliver(message_id: str) -> bool:
             record.door,
             record.attempts,
         )
-    if record.attempts >= store.settings.delivery_max_attempts:
+    if record.attempts >= settings.delivery_max_attempts:
         # Attempts spent without a terminal state: fail it so the sweep stops re-driving it, keeping
         # the parts a channel send already got accepted.
         outcome = await store.mark_failed(
@@ -135,7 +112,8 @@ async def deliver(message_id: str) -> bool:
             record.attempts,
             time.time(),
             token,
-            sends=await _ledgered_sends(store, record),
+            sends=await _ledgered_sends(store, record, settings),
+            retention_ttl_seconds=settings.answer_retention_ttl_seconds,
         )
         logger.error(
             "conversations: record %s exhausted %d delivery attempt(s) without a terminal outcome "
@@ -149,11 +127,13 @@ async def deliver(message_id: str) -> bool:
             await notify_refusal(store, record, tai42_app.channels.get(channel_name))
         return True
     if conversation_door_kind(record.door) == "channel":
-        return await _deliver_channel(store, record, token)
-    return await _deliver_api(store, record, token)
+        return await _deliver_channel(store, record, token, settings)
+    return await _deliver_api(store, record, token, settings)
 
 
-async def _ledgered_sends(store: ConversationRecordStore, record: ConversationRecord) -> list[SentMessage]:
+async def _ledgered_sends(
+    store: ConversationRecordStore, record: ConversationRecord, settings: ConversationsSettings
+) -> list[SentMessage]:
     """The parts a channel record's ledger holds as accepted, their ids indexed; none for an api record.
 
     A ledger that cannot describe its chunks is logged at ERROR and keeps no part: the record is
@@ -171,7 +151,7 @@ async def _ledgered_sends(store: ConversationRecordStore, record: ConversationRe
             exc_info=True,
         )
         return []
-    return await _index_accepted(store, record, channel_name, sent)
+    return await _index_accepted(store, record, channel_name, sent, settings)
 
 
 async def _confirm_after_grace(message_id: str, grace_seconds: float) -> None:
@@ -241,18 +221,25 @@ async def record_delivery_status(
     (:func:`~tai42_skeleton.conversations.channel_refusal.notify_refusal`) in a detached delivery
     task; the door answers once the receipt is recorded. One landing during the send is told by the
     settle of that send, after the answer's last message. A receipt for a message the record's
-    ``sends`` does not name decides nothing. Raises when the id maps to no record (unknown or
-    already swept), and when it resolves to a record in a state that never sent an answer — a
-    programmer error, since such a record carries no outbound id to resolve.
+    ``sends`` does not name decides nothing. Raises ``LookupError`` when the id maps to no record
+    (unknown, already swept, or no conversations store is set up), and ``RuntimeError`` when it
+    resolves to a record in a state that never sent an answer — a programmer error, since such a
+    record carries no outbound id to resolve.
 
     A receipt for a ``notify_user`` send record also reaches that send's trace, as the
     ``delivery_receipt`` event carrying ``errors`` (the provider's error detail).
 
-    First of all the receipt is flagged by its channel and id, before anything resolves the id, so
-    a send holding for this message's delivery is released on any process even when the id is not
-    yet indexed or names no record. The flag lives the answer retention, so a worker that resumes the
-    send after the delivery claim lapsed reads it as the uninterrupted send would.
+    In a conversations store the receipt is first of all flagged by its channel and id, before
+    anything resolves the id, so a send holding for this message's delivery is released on any
+    process even when the id is not yet indexed or names no record. The flag lives the answer
+    retention, so a worker that resumes the send after the delivery claim lapsed reads it as the
+    uninterrupted send would.
     """
+    if conversations_settings().in_memory:
+        raise LookupError(
+            f"conversations: delivery receipt names outbound id {provider_message_id!r} on channel {channel!r} "
+            "that maps to no answer record: no conversations store is set up"
+        )
     store = get_conversations_manager().records
     await store.signal_receipt(channel, provider_message_id, status, errors)
     message_id = await store.resolve_outbound(channel, provider_message_id)
@@ -287,8 +274,8 @@ async def record_delivery_status(
         _spawn(notify_refusal(store, record, tai42_app.channels.get(channel)))
 
 
-async def mark_wait_delivered(message_id: str) -> bool:
-    """Confirm a record ``delivered`` because the API door's sync wait returned its answer.
+async def mark_wait_delivered(message_id: str, route_name: str) -> bool:
+    """Confirm a record of ``route_name`` ``delivered`` because the API door's sync wait returned its answer.
 
     No callback is POSTed. Takes the same atomic claim a background delivery would, so
     only one of the two paths delivers. Returns ``True`` when this call is that one.
@@ -298,7 +285,15 @@ async def mark_wait_delivered(message_id: str) -> bool:
     claimed = await store.claim_delivery(message_id, time.time(), token, store.settings.delivery_claim_lease_seconds)
     if claimed != 1:
         return False
-    outcome = await store.mark_delivered(message_id, [], await store.bump_attempt(message_id), time.time(), token)
+    settings = await named_route_settings(route_name, store.settings)
+    outcome = await store.mark_delivered(
+        message_id,
+        [],
+        await store.bump_attempt(message_id),
+        time.time(),
+        token,
+        retention_ttl_seconds=settings.answer_retention_ttl_seconds,
+    )
     return outcome == 1
 
 
@@ -410,7 +405,6 @@ __all__ = [
     "record_delivery_status",
     "redrive_pending",
     "spawn_delivery",
-    "split_message",
     "sweep_stalled_deliveries",
     "tai42_app",
 ]

@@ -6,9 +6,11 @@ MUST take this path (the door accepts only the link-tap bool). Tier-2 (``text``,
 ``select``) expect a WhatsApp reply matched through the correlation store; the
 reservation is written BEFORE the send so a reply racing the send response is
 still matchable, and a failed send releases the reservation and raises. A
-``select`` ask renders natively where it fits — interactive reply buttons for a
-few short options, an interactive list for more, and the numbered-text fallback
-past those caps — and the human may always type an option instead of tapping. A
+question's options — a ``select``'s, or a ``text``'s suggested replies — render
+natively where they fit — interactive reply buttons for a few short options, an
+interactive list for more, and the numbered-text fallback past those caps — and
+the human may always type instead of tapping. A question's text longer than one
+message goes out in pieces. A
 ``form`` ask is also Tier-2: it renders as an in-chat WhatsApp Flow (created and
 published once per answer schema, then reused), and the completed form returns as
 an ``nfm_reply`` matched by the delivery's ``interaction_id`` as the flow token.

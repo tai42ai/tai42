@@ -18,9 +18,10 @@ from tests._fakes.served_routes import routes_serving_every_operation_of
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations import ConflictError, OperationRegistry, operation_metadata_of
 from tai42_skeleton.operations import presets as preset_ops
+from tai42_skeleton.operations.presets import create as create_door
 from tai42_skeleton.operations.projection import project_operations
 
-from .conftest import _create, _manifest, preset_stored
+from .conftest import _create, _manifest, preset_stored, take_after_the_check
 
 # -- destructive projection --------------------------------------------------
 
@@ -93,7 +94,7 @@ def test_create_store_name_conflict_maps_409(versioning_pg, monkeypatch) -> None
 
             # The store view is rebuilt per access, so the seam is patched on the class.
             monkeypatch.setattr(type(instance.app.presets.store), "create_preset", boom)
-            with pytest.raises(ConflictError, match="collides with an existing tool"):
+            with pytest.raises(ConflictError, match=r"^weather is taken by the manifest entry fx$"):
                 await _create("p", fixed_kwargs={"units": "v"})
 
     asyncio.run(run())
@@ -107,7 +108,7 @@ def test_create_store_exists_maps_409(versioning_pg, monkeypatch) -> None:
                 raise PresetExistsError("p")
 
             monkeypatch.setattr(type(instance.app.presets.store), "create_preset", boom)
-            with pytest.raises(ConflictError, match="already exists"):
+            with pytest.raises(ConflictError, match=r"^p is taken by preset p$"):
                 await _create("p", fixed_kwargs={"units": "v"})
 
     asyncio.run(run())
@@ -116,23 +117,43 @@ def test_create_store_exists_maps_409(versioning_pg, monkeypatch) -> None:
 def test_create_of_a_store_present_name_keeps_its_overlay_and_409s(versioning_pg) -> None:
     """The create door on a name that is already a live preset in the STORE but not in
     THIS worker's registry — a sibling worker's create or a boot seed applier, neither of
-    which fans out here. The locked claim conflicts on the stored row BEFORE the
-    clean-slate overlay cascade, so the existing preset keeps its display metadata."""
+    which fans out here. The stored name is refused BEFORE the clean-slate overlay
+    cascade, so the existing preset keeps its display metadata."""
 
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("p", fixed_kwargs={"units": "v"})
             await instance.app.tool_meta.store.merge_meta("p", patch={"display_name": "Kept"})
-            # Model the sibling's create: the store row stays, this worker's registration
-            # (what the door's local pre-checks read) does not.
+            # Model the sibling's create: the store row stays, this worker's registration does not.
             await instance.app.preset_manager.remove("p")
 
-            with pytest.raises(ConflictError, match="already exists"):
+            with pytest.raises(ConflictError, match=r"^p is taken by preset p$"):
                 await _create("p", fixed_kwargs={"units": "v"})
 
             meta = await instance.app.tool_meta.store.get_meta("p")
             assert meta is not None
             assert meta.display_name == "Kept"
+
+    asyncio.run(run())
+
+
+def test_a_new_preset_and_its_branches_start_with_no_display_row_of_an_earlier_one(versioning_pg) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            meta = instance.app.tool_meta.store
+            await _create("p", fixed_kwargs={"units": "v"}, extensions=[["exta"]])
+            await meta.merge_meta("p_exta", patch={"display_name": "Old label", "hidden": True})
+            # The save drops the branch, so the delete finds no branch bound to clear the row of.
+            await preset_ops.save_version(
+                name="p",
+                extensions=[],
+            )
+            await preset_ops.delete_preset(name="p")
+
+            await _create("p", fixed_kwargs={"units": "v"}, extensions=[["exta"]])
+
+            assert await meta.get_meta("p") is None
+            assert await meta.get_meta("p_exta") is None
 
     asyncio.run(run())
 
@@ -145,7 +166,7 @@ def test_create_register_exists_race_rolls_back_and_409(versioning_pg, monkeypat
                 raise PresetExistsError("p")
 
             monkeypatch.setattr(instance.app.preset_manager, "register", boom)
-            with pytest.raises(ConflictError, match="already exists"):
+            with pytest.raises(ConflictError, match=r"^p is taken by preset p$"):
                 await _create("p", fixed_kwargs={"units": "v"})
             # The store row was rolled back (HARD delete) — no stored-but-unregistered
             # preset survives.
@@ -163,7 +184,7 @@ def test_create_register_name_conflict_race_rolls_back_and_409(versioning_pg, mo
                 raise PresetNameConflictError("p")
 
             monkeypatch.setattr(instance.app.preset_manager, "register", boom)
-            with pytest.raises(ConflictError, match="collides with an existing tool"):
+            with pytest.raises(ConflictError, match=r"^p is taken by another tool$"):
                 await _create("p", fixed_kwargs={"units": "v"})
 
     asyncio.run(run())
@@ -308,7 +329,7 @@ def test_create_refuses_an_empty_combo_before_any_write(versioning_pg, monkeypat
         async with instance.app.app_context(_manifest()):
             deleted: list[str] = []
 
-            async def delete_meta(self, name: str) -> None:
+            async def delete_meta(self, name: str, *, tx=None) -> None:
                 deleted.append(name)
 
             monkeypatch.setattr(type(instance.app.tool_meta.store), "delete_meta", delete_meta)
@@ -340,7 +361,7 @@ def test_create_refuses_a_blank_description_by_the_body_rule_before_any_write(ve
         async with instance.app.app_context(_manifest()):
             deleted: list[str] = []
 
-            async def delete_meta(self, name: str) -> None:
+            async def delete_meta(self, name: str, *, tx=None) -> None:
                 deleted.append(name)
 
             monkeypatch.setattr(type(instance.app.tool_meta.store), "delete_meta", delete_meta)
@@ -349,5 +370,116 @@ def test_create_refuses_a_blank_description_by_the_body_rule_before_any_write(ve
             assert caught.value.message == "a preset description must not be empty"
             assert deleted == []
             assert not await preset_stored("p")
+
+    asyncio.run(run())
+
+
+def test_create_refuses_a_branch_name_that_is_taken(versioning_pg) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _create("p_exta", fixed_kwargs={"units": "v"})
+
+            with pytest.raises(ConflictError, match=r"^p_exta is taken by preset p_exta$"):
+                await _create("p", fixed_kwargs={"units": "v"}, extensions=[["exta"]])
+
+            assert not await preset_stored("p")
+
+    asyncio.run(run())
+
+
+def test_a_create_whose_branch_name_was_taken_since_its_check_is_a_conflict(versioning_pg, monkeypatch) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            take_after_the_check(monkeypatch, create_door, "p_exta")
+
+            with pytest.raises(ConflictError, match=r"^p_exta is taken by preset p_exta$"):
+                await _create("p", extensions=[["exta"]])
+
+            assert not await preset_stored("p")
+            assert not instance.app.preset_manager.is_registered("p")
+            assert await preset_stored("p_exta")
+            assert instance.app.preset_manager.is_registered("p_exta")
+
+    asyncio.run(run())
+
+
+def test_a_create_that_loses_a_branch_name_keeps_the_takers_display_row(versioning_pg, monkeypatch) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            meta = instance.app.tool_meta.store
+            take_after_the_check(monkeypatch, create_door, "p_exta", display_name="Taker")
+
+            with pytest.raises(ConflictError, match=r"^p_exta is taken by preset p_exta$"):
+                await _create("p", extensions=[["exta"]])
+
+            taker = await meta.get_meta("p_exta")
+            assert taker is not None
+            assert taker.display_name == "Taker"
+            assert await meta.get_meta("p") is None
+            assert not await preset_stored("p")
+
+    asyncio.run(run())
+
+
+def test_a_create_whose_branch_name_another_worker_took_keeps_its_display_row(versioning_pg, monkeypatch) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            meta = instance.app.tool_meta.store
+            take_after_the_check(monkeypatch, create_door, "p_exta", display_name="Taker", bound=False)
+
+            with pytest.raises(ConflictError, match=r"^p_exta is taken by preset p_exta$"):
+                await _create("p", extensions=[["exta"]])
+
+            taker = await meta.get_meta("p_exta")
+            assert taker is not None
+            assert taker.display_name == "Taker"
+            assert await meta.get_meta("p") is None
+            assert not await preset_stored("p")
+
+    asyncio.run(run())
+
+
+def test_a_create_whose_name_became_a_branch_elsewhere_since_its_check_is_a_conflict(
+    versioning_pg, monkeypatch
+) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _create("p")
+            check = create_door.refuse_taken_name
+
+            async def branched_since(*args: Any, **kwargs: Any) -> None:
+                await check(*args, **kwargs)
+                monkeypatch.setattr(create_door, "refuse_taken_name", check)
+                await instance.app.presets.store.save_version("p", extensions=[["exta"]])
+
+            monkeypatch.setattr(create_door, "refuse_taken_name", branched_since)
+            with pytest.raises(ConflictError, match=r"^p_exta is taken by preset p$"):
+                await _create("p_exta")
+
+            assert not await preset_stored("p_exta")
+            assert not instance.app.preset_manager.is_registered("p_exta")
+
+    asyncio.run(run())
+
+
+def test_a_create_whose_clean_slate_fails_stores_nothing_and_is_accepted_again(versioning_pg, monkeypatch) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+
+            async def clear_fails(*_args: Any, **_kwargs: Any) -> None:
+                raise RuntimeError("clear failed")
+
+            with monkeypatch.context() as patched:
+                patched.setattr(create_door, "clear_overlay_rows", clear_fails)
+                with pytest.raises(RuntimeError, match=r"^clear failed$"):
+                    await _create("p", extensions=[["exta"]])
+
+            assert not await preset_stored("p")
+            assert not instance.app.preset_manager.is_registered("p")
+
+            await _create("p", extensions=[["exta"]])
+
+            assert await preset_stored("p")
+            assert instance.app.preset_manager.is_registered("p")
 
     asyncio.run(run())

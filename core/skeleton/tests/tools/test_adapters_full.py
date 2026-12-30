@@ -31,6 +31,7 @@ from pydantic import (
     ValidationError,
 )
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
+from tai42_kit.utils.data.argument_schema import ArgumentSchema
 from tai42_kit.utils.unset import UNSET
 
 from tai42_skeleton.manifest.transport import detect_transport
@@ -209,7 +210,7 @@ def test_build_input_value_applies_alias_and_drops_unset():
 
     # A usable alias is the exposed signature name, so callers pass by it; the
     # dump emits the alias and drops the unset Optional ``n``.
-    wire, recorded = _build_input_value(_M, {"query": "hi"})
+    wire, recorded = _build_input_value(_M, "t", {"query": "hi"})
     assert wire == recorded == {"query": "hi"}
 
 
@@ -344,7 +345,11 @@ def test_wrapper_non_managed_dispatches_and_extracts_output():
     async def go():
         with patch(_CLIENT, return_value=client):
             return await mcp_tool_call_wrapper(
-                _http_config(), "lookup", _build_input_model(_FakeTool(), 50), {"q": "x"}
+                _http_config(),
+                "lookup",
+                _build_input_model(_FakeTool(), 50),
+                {"q": "x"},
+                advertised_schema=ArgumentSchema(_FakeTool().inputSchema),
             )
 
     out = asyncio.run(go())
@@ -387,7 +392,7 @@ def provider_g():
     registry.register_connector(
         InstalledConnector(
             item="g",
-            cardinality="one",
+            plugin="g",
             display_name="G",
             connector=ConnectorDescriptor(
                 id="g",
@@ -463,7 +468,13 @@ def test_wrapper_managed_token_expired_force_refreshes_and_retries(provider_g):
             patch("tai42_skeleton.connectors.token_injection._resolve_for_config", new=resolver),
             patch("tai42_skeleton.connectors.token_injection._force_refresh", new=refresher),
         ):
-            return await mcp_tool_call_wrapper(managed, "lookup", _build_input_model(_FakeTool(), 50), {"q": "x"})
+            return await mcp_tool_call_wrapper(
+                managed,
+                "lookup",
+                _build_input_model(_FakeTool(), 50),
+                {"q": "x"},
+                advertised_schema=ArgumentSchema(_FakeTool().inputSchema),
+            )
 
     out = asyncio.run(go())
     assert out == {"result": "done"}
@@ -495,7 +506,13 @@ def test_wrapper_managed_no_expiry_skips_retry(provider_g):
             patch("tai42_skeleton.connectors.token_injection._resolve_for_config", new=resolver),
             patch("tai42_skeleton.connectors.token_injection._force_refresh", new=refresher),
         ):
-            return await mcp_tool_call_wrapper(managed, "lookup", _build_input_model(_FakeTool(), 50), {"q": "x"})
+            return await mcp_tool_call_wrapper(
+                managed,
+                "lookup",
+                _build_input_model(_FakeTool(), 50),
+                {"q": "x"},
+                advertised_schema=ArgumentSchema(_FakeTool().inputSchema),
+            )
 
     assert asyncio.run(go()) == {"result": "done"}
     refresher.assert_not_awaited()
@@ -523,7 +540,11 @@ def test_wrapper_error_response_annotates_span_and_returns():
             patch("tai42_skeleton.tools.adapters.mcp_tool_to_func.get_monitoring", return_value=_Mon()),
         ):
             return await mcp_tool_call_wrapper(
-                _http_config(), "lookup", _build_input_model(_FakeTool(), 50), {"q": "x"}
+                _http_config(),
+                "lookup",
+                _build_input_model(_FakeTool(), 50),
+                {"q": "x"},
+                advertised_schema=ArgumentSchema(_FakeTool().inputSchema),
             )
 
     result = asyncio.run(go())
@@ -787,18 +808,18 @@ def test_lc_tool_makes_a_generated_default_anew_on_every_call():
 
 def test_the_auth_retry_runs_inside_one_dispatch_and_the_reconnect_retry_outside_it(provider_g):
     # A 401 on the first request is the seam's: one forced refresh and one retry, inside the same
-    # dispatch. That retry losing its session is the reconnect's: the whole dispatch runs once more,
+    # dispatch. That retry finding its session gone is the reconnect's: the whole dispatch runs once more,
     # resolving the credential again. Neither retry is taken twice.
     import httpx
     from tai42_contract.connectors.models import ConnectorRef
-    from tai42_contract.errors import ClientDisconnectedError
+    from tai42_contract.errors import ClientRequestNotRunError
 
     from tai42_skeleton.connectors.token_injection import ManagedAuth
 
     events: list[str] = []
     request = httpx.Request("POST", "http://x/mcp")
     refused = httpx.HTTPStatusError("401", request=request, response=httpx.Response(401, request=request))
-    outcomes: list = [refused, ClientDisconnectedError("lost"), _ok_result()]
+    outcomes: list = [refused, ClientRequestNotRunError("gone"), _ok_result()]
     managed = TaiMCPConfig(
         title="srv",
         config=MCPConfig(type="http", url="http://x/mcp", headers={}),
@@ -827,7 +848,7 @@ def test_the_auth_retry_runs_inside_one_dispatch_and_the_reconnect_retry_outside
 
             return _S()
 
-        async def close(self, *, config):
+        async def close_where(self, match):
             events.append("close")
 
     tokens = iter(["stale", "fresh"])
@@ -846,7 +867,13 @@ def test_the_auth_retry_runs_inside_one_dispatch_and_the_reconnect_retry_outside
             patch("tai42_skeleton.connectors.token_injection._resolve_for_config", new=resolve),
             patch("tai42_skeleton.connectors.token_injection._force_refresh", new=refresh),
         ):
-            return await mcp_tool_call_wrapper(managed, "lookup", _build_input_model(_FakeTool(), 50), {"q": "x"})
+            return await mcp_tool_call_wrapper(
+                managed,
+                "lookup",
+                _build_input_model(_FakeTool(), 50),
+                {"q": "x"},
+                advertised_schema=ArgumentSchema(_FakeTool().inputSchema),
+            )
 
     assert asyncio.run(go()) == {"result": "done"}
     assert events == [

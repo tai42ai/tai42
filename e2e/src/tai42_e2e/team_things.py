@@ -1,4 +1,5 @@
-"""The ownership chokepoint's administrator door as a scenario drives it: the existence view and its three acts."""
+"""The ownership chokepoint's administrator door as a scenario drives it, the existence view and its three acts, and the
+chokepoint's refusal of a record out of the caller's reach."""
 
 from __future__ import annotations
 
@@ -12,6 +13,11 @@ TEAM_THINGS_PATH = "/api/ownership/team-things"
 
 #: The administrator's three acts on one record.
 TeamThingAct = Literal["transfer", "disable", "enable"]
+
+
+def out_of_reach(noun: str, name: str) -> str:
+    """The refusal of an act on a record the caller may not reach, or that is not there."""
+    return f"{noun} {name} is not yours or does not exist"
 
 
 def team_things_query(
@@ -63,6 +69,7 @@ __all__ = [
     "TEAM_THINGS_PATH",
     "TeamThingAct",
     "act_on_team_thing",
+    "out_of_reach",
     "team_things_page",
     "team_things_query",
     "team_things_rows",

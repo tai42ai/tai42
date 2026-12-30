@@ -2,7 +2,8 @@
  * The entry-gate panel on a web route's drill-in, the web channel's route-panel
  * contribution: a web route can be gated so its chat page is served only to a navigation
  * carrying a live entry code. The panel reads and changes the gate through the four gate
- * doors, each surfacing its failures LOUDLY here.
+ * doors, each surfacing its failures LOUDLY here. A caller who may not write a door is not
+ * offered it: the switch is held, still showing its state, and Mint and Revoke are left out.
  *
  * Where the web channel's routes are not mounted on this deployment the panel makes no
  * request and says so. The panel holds its own query cache (the host's is not shared
@@ -19,6 +20,7 @@ import {
   ErrorState,
   type RoutePanelProps,
   Skeleton,
+  useCanWrite,
 } from '@tai42/studio-sdk';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { type CSSProperties, type ReactNode, useState } from 'react';
@@ -80,6 +82,10 @@ function GatePanel({
   readonly identity: string;
 }): ReactNode {
   const [minting, setMinting] = useState(false);
+  // The projection lists a door under its route template, not under a route's own identity.
+  const canSet = useCanWrite(`${base}/gates/{identity}`, 'PUT');
+  const canMint = useCanWrite(`${base}/gates/{identity}/codes`, 'POST');
+  const canRevoke = useCanWrite(`${base}/gates/{identity}/codes/{code_id}`, 'DELETE');
   const {
     gate,
     toggleMutation,
@@ -102,7 +108,7 @@ function GatePanel({
         <Checkbox
           label="Require an entry code"
           checked={gate.data.enabled}
-          aria-disabled={toggleMutation.isPending}
+          aria-disabled={!canSet || toggleMutation.isPending}
           onCheckedChange={onToggle}
         />
         {toggleMutation.isError && !confirmEnable ? (
@@ -110,10 +116,14 @@ function GatePanel({
         ) : null}
         <EntryCodesTable
           codes={gate.data.codes}
-          onRevoke={(codeId) => {
-            revokeMutation.reset();
-            setPendingRevoke(codeId);
-          }}
+          onRevoke={
+            canRevoke
+              ? (codeId) => {
+                  revokeMutation.reset();
+                  setPendingRevoke(codeId);
+                }
+              : null
+          }
         />
       </div>
     );
@@ -123,14 +133,16 @@ function GatePanel({
     <Card>
       <div style={headerStyle}>
         <h2 style={titleStyle}>Entry gate</h2>
-        <Button
-          variant="primary"
-          onClick={() => {
-            setMinting(true);
-          }}
-        >
-          Mint entry code
-        </Button>
+        {canMint ? (
+          <Button
+            variant="primary"
+            onClick={() => {
+              setMinting(true);
+            }}
+          >
+            Mint entry code
+          </Button>
+        ) : null}
       </div>
       {body}
       {minting ? (
@@ -186,8 +198,8 @@ function GatePanel({
           }}
         >
           <p style={{ margin: 0 }}>
-            Revoke this code? Its chat link stops working immediately and cannot be restored — a new
-            code means revoke and mint.
+            Revoke this code? New visitors can no longer enter with it. Anyone already let in keeps
+            chatting until their session lapses. A revoked code cannot be restored — mint a new one.
           </p>
         </ConfirmDialog>
       ) : null}

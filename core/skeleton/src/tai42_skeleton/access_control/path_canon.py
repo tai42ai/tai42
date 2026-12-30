@@ -3,9 +3,10 @@
 A route or middleware that matches a path itself reads the sent or decoded form here,
 with a mounted ``root_path`` stripped as an ordinary route strips it.
 
-On a request, access control's ``/api``/``/mcp`` exclusion, reserved-set membership test
-and route-table match run on the ONE canonical form of its path, so those three checks
-can never disagree on its shape. The prefix helper is SEGMENT-aware:
+On a request, access control's prefix checks, its stored route rows and its policy conditions
+read the ONE canonical form of its path. Which route answers it is asked of the ROUTED form
+(:func:`routed_path`), the canonical one with a closing slash kept as sent: the router serves
+``/x`` and ``/x/`` by different routes. The prefix helper is SEGMENT-aware:
 ``/api`` guards ``/api`` and ``/api/...`` but never ``/apiary``.
 
 The canonical form is the RAW request path split on ``/``, each segment
@@ -89,6 +90,15 @@ def canonicalize_path(path: str) -> str:
     return "/" + "/".join(segments)
 
 
+def routed_path(path: str) -> str:
+    """The canonical form of ``path`` with the closing slash the router reads kept: what routes are matched on.
+
+    Idempotent, and raises as :func:`canonicalize_path` does.
+    """
+    canonical = canonicalize_path(path)
+    return f"{canonical}/" if path.endswith("/") and canonical != "/" else canonical
+
+
 def canonicalize_request_path(sent: str) -> str:
     """The canonical form of a request path ``sent``, refusing one the folding would change.
 
@@ -137,7 +147,12 @@ def sent_request_path(scope: Mapping[str, Any]) -> str | None:
 
 
 def request_canonical_path(scope: Mapping[str, Any]) -> str:
-    """The canonical form of the CURRENT request's path, built from :func:`sent_request_path`.
+    """The canonical form of the CURRENT request's path, refused where :func:`request_routed_path` refuses."""
+    return canonicalize_path(request_routed_path(scope))
+
+
+def request_routed_path(scope: Mapping[str, Any]) -> str:
+    """The routed form of the CURRENT request's path, built from :func:`sent_request_path`.
 
     The raw target keeps a percent-encoded slash inside a segment (a state record ``{key}``)
     to ONE segment — the SAME form the raw-path router matches. A non-ASCII raw target, or
@@ -147,7 +162,8 @@ def request_canonical_path(scope: Mapping[str, Any]) -> str:
     sent = sent_request_path(scope)
     if sent is None:
         raise MalformedPathError("raw request path is not ASCII")
-    return canonicalize_request_path(sent)
+    canonicalize_request_path(sent)
+    return routed_path(sent)
 
 
 def sent_path_is_canonical(scope: Mapping[str, Any]) -> bool:

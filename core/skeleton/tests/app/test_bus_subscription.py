@@ -26,6 +26,7 @@ import os
 from collections.abc import Awaitable, Callable, Iterator
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import fakeredis
 import pytest
@@ -34,11 +35,13 @@ from pydantic_settings import SettingsConfigDict
 from redis.exceptions import ReadOnlyError
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import FleetOpApplied, FleetOpEffect
+from tai42_contract.connectors.types import CustomConnectorRecord
 from tai42_contract.errors import ClientDisconnectedError
 from tai42_kit.settings import TaiBaseSettings, reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, wait_reached
 
 import tai42_skeleton.app.bus as bus_package
+from tai42_skeleton.app.applied_env import applied_env_keys
 from tai42_skeleton.app.bus import (
     FleetResult,
     LocalApplyResult,
@@ -55,6 +58,7 @@ from tai42_skeleton.app.bus.ops import (
     BindListedMcps,
     CarryRoll,
     ClearTemplateCache,
+    ConnectorChanged,
     EvictTemplate,
     FleetOp,
     ReloadConfig,
@@ -63,11 +67,16 @@ from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
 from tai42_skeleton.app.discarded_build import DISCARDED_BUILD_STATUS, mark_discarded_build, state_discarded_build
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.lifecycle import bus_subscription as bus_subscription_module
+from tai42_skeleton.app.lifecycle import component_import
 from tai42_skeleton.app.lifecycle.carried_roll import HeldRoll
 from tai42_skeleton.app.recycle import RECYCLED, RecycleError, RecycleReport, RecycleRow, RecycleStop
 from tai42_skeleton.app.reload_gate import reload_gate
+from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.config import recycle_roll as recycle_roll_module
 from tai42_skeleton.config.recycle_policy import CENSUS_TARGET_KINDS, UNREACHABLE_REPORT
+from tai42_skeleton.connectors.custom.entry import custom_connector_entry
+from tai42_skeleton.connectors.managed_listing import mounted_server
+from tai42_skeleton.connectors.providers.registry import get_connector, register_connector, registrations_fresh
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.template import ResourceManager
 from tai42_skeleton.template import resource_manager as rm_mod
@@ -80,9 +89,44 @@ from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_templates
 from .._worker_bus import enable_bus
+from ..connectors.conftest import form_descriptor, installed
+from ..connectors.custom._records import custom_record
 from ._lifecycle_without_server import LifecycleWithoutServer
 
 pytestmark = pytest.mark.usefixtures("process_app_bound")
+
+
+class _StoredConfig:
+    """The persisted config: the env as the process applied it and no manifest, until a test stores another."""
+
+    def __init__(self) -> None:
+        self.env: dict[str, str] | None = None
+        self.manifest: dict[str, Any] | None = None
+
+    def read_env(self) -> dict[str, str]:
+        return {key: os.environ[key] for key in applied_env_keys()} if self.env is None else self.env
+
+    def read_manifest(self) -> dict[str, Any]:
+        if self.manifest is None:
+            raise FileNotFoundError("no stored manifest")
+        return self.manifest
+
+
+class _LifecycleOverAStore(LifecycleWithoutServer):
+    """The lifecycle mixin over a persisted state nothing changed since its start, until a test stores a change."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.stored = _StoredConfig()
+        self._config_manager = cast("Any", self.stored)
+        self.custom_records: list[CustomConnectorRecord] = []
+        self.presets_changed = AsyncMock(return_value=False)
+        self.preset_manager = cast("Any", SimpleNamespace(stored_presets_changed=self.presets_changed))
+        self.live_manifest = Manifest.model_validate({})
+        self._scaffold_core = cast("Any", SimpleNamespace(_mounted_servers={}, _manifest_handlers={}))
+
+    def _require_live_manifest(self) -> Manifest:
+        return self.live_manifest
 
 
 # -- _build_bus: local when unconfigured, real when configured ----------------
@@ -195,7 +239,7 @@ async def test_a_two_argument_hook_fails_the_op(monkeypatch: pytest.MonkeyPatch)
 
 
 async def test_self_resync_routes_reload_config_through_the_apply_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    m = LifecycleWithoutServer()
+    m = _LifecycleOverAStore()
     m._bus = cast("Any", FakeBus(origin="serve-1"))
     dispatched: list[str] = []
 
@@ -231,7 +275,7 @@ async def test_self_resync_routes_reload_config_through_the_apply_path(monkeypat
 async def test_self_resync_swallows_a_failing_apply_and_stays_live(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    m = LifecycleWithoutServer()
+    m = _LifecycleOverAStore()
     m._bus = cast("Any", FakeBus(origin="serve-1"))
     # A reconnect (boot-ready already latched), so the resync actually reloads.
     m._boot_ready.set()
@@ -261,7 +305,7 @@ async def test_self_resync_swallows_a_failing_apply_and_stays_live(
 
 
 async def test_self_resync_propagates_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
-    m = LifecycleWithoutServer()
+    m = _LifecycleOverAStore()
     m._bus = cast("Any", FakeBus(origin="serve-1"))
     # A reconnect (boot-ready latched), so the resync actually reloads and can cancel.
     m._boot_ready.set()
@@ -278,7 +322,7 @@ async def test_self_resync_propagates_cancellation(monkeypatch: pytest.MonkeyPat
 
 
 async def test_a_successful_self_resync_latches_boot_ready(monkeypatch: pytest.MonkeyPatch) -> None:
-    m = LifecycleWithoutServer()
+    m = _LifecycleOverAStore()
     m._bus = cast("Any", FakeBus(origin="serve-1"))
 
     async def ok_dispatch(_op: FleetOp) -> Any:
@@ -301,7 +345,7 @@ async def test_a_successful_self_resync_latches_boot_ready(monkeypatch: pytest.M
 async def test_a_failing_reconnect_resync_keeps_boot_ready_latched(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    m = LifecycleWithoutServer()
+    m = _LifecycleOverAStore()
     m._bus = cast("Any", FakeBus(origin="serve-1"))
 
     # Boot (first connect) skips the reload and latches ready — the registry was
@@ -693,7 +737,8 @@ async def test_a_second_stop_signal_landing_while_a_background_task_winds_down_c
             " never ran: MCP starts cancel, interactions reaper cancel, sandbox reaper cancel,"
             " sessions reaper cancel, ownership completer cancel, session holders stop, media reaper cancel,"
             " monitoring health watch cancel, hook runs stop, credential refreshes close,"
-            " shutdown handlers, census leave, resource teardown, serving generation drop, boot scaffold rebuild",
+            " shutdown handlers, list_changed sends cancel, census leave, resource teardown,"
+            " serving generation drop, boot scaffold rebuild",
         )
     ]
     # A stop whose every step ran says so.
@@ -768,6 +813,7 @@ def _install_manager(monkeypatch: pytest.MonkeyPatch, items: dict[str, str]) -> 
         InMemoryTextStorage(items),
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(storage=SimpleNamespace(resource_manager=manager)))
@@ -868,7 +914,7 @@ async def test_dead_perpetual_task_marks_and_exits_for_every_registration(
 async def test_a_reconnect_resync_hands_its_own_reload_to_the_join(monkeypatch: pytest.MonkeyPatch) -> None:
     # The resyncing worker's own reload is its row in the join's recycle decision: the
     # recycle-class keys it states as moved restart it as they would any worker.
-    m = LifecycleWithoutServer()
+    m = _LifecycleOverAStore()
     m._bus = cast("Any", FakeBus(origin="serve-1"))
     reload = {"status": "ok", "env_keys": 2, "awaiting_respawn": ["BACKEND_MANIFEST_KEY"]}
 
@@ -886,7 +932,7 @@ async def test_a_reconnect_resync_hands_its_own_reload_to_the_join(monkeypatch: 
 
 
 async def test_a_first_connect_that_withdraws_nothing_joins_as_a_clean_worker(monkeypatch: pytest.MonkeyPatch) -> None:
-    m = LifecycleWithoutServer()
+    m = _LifecycleOverAStore()
     m._bus = cast("Any", FakeBus(origin="serve-1"))
     joined: list[dict[str, Any]] = []
     cast("Any", m)._spawn_join = joined.append
@@ -912,6 +958,22 @@ async def test_dispatch_bind_listed_mcps_reaches_the_admin_with_the_titles_throu
     # The bare per-title list, the shape the publisher's own apply rides on its self entry.
     assert result == [{"title": "a", "status": "ok"}, {"title": "b", "status": "ok"}]
     assert seen == [(["a", "b"], True)]
+
+
+async def test_dispatch_connector_changed_re_mounts_the_connector_through_the_gate() -> None:
+    seen: list[tuple[str, bool]] = []
+
+    async def remount(connector_id: str) -> list[dict[str, Any]]:
+        seen.append((connector_id, reload_gate.reloading))
+        return [{"title": "acme_mail", "status": "ok"}]
+
+    m = LifecycleWithoutServer()
+    cast("Any", m)._remount_connector = remount
+
+    result = await m._dispatch_bus_op(ConnectorChanged(op="connector_changed", connector_id="acme"))
+
+    assert result == [{"title": "acme_mail", "status": "ok"}]
+    assert seen == [("acme", True)]
 
 
 # -- the fleet's deployment names: the join withdraw and the join notice ------
@@ -977,7 +1039,7 @@ async def test_the_first_join_withdraws_an_applied_key_the_fleet_owns_and_notifi
 ) -> None:
     from tai42_skeleton.app import applied_env
 
-    m = LifecycleWithoutServer()
+    m = _LifecycleOverAStore()
     bus = _sibling_bus([_SIBLING_KEY])
     m._bus = cast("Any", bus)
     _reload_returns(m, {"status": "ok", "env_keys": 0, "awaiting_respawn": []})
@@ -999,7 +1061,7 @@ async def test_the_first_join_withdraws_an_applied_key_the_fleet_owns_and_notifi
 
 
 async def test_a_reconnect_notifies_the_fleet_again(monkeypatch: pytest.MonkeyPatch) -> None:
-    m = LifecycleWithoutServer()
+    m = _LifecycleOverAStore()
     bus = _sibling_bus([])
     m._bus = cast("Any", bus)
 
@@ -1057,7 +1119,7 @@ class _DownCensusBus(FakeBus):
 
 @pytest.mark.usefixtures("applied_sibling_key")
 async def test_a_first_join_that_cannot_read_the_census_fails_the_resync(caplog: pytest.LogCaptureFixture) -> None:
-    m = LifecycleWithoutServer()
+    m = _LifecycleOverAStore()
     bus = _DownCensusBus(origin="serve-1", remotes=["backend-1"])
     m._bus = cast("Any", bus)
 
@@ -1085,7 +1147,7 @@ async def test_a_join_notice_that_cannot_read_the_census_fails_the_op() -> None:
 async def test_a_reconnect_withdraws_a_key_the_fleet_owns_before_it_reloads(monkeypatch: pytest.MonkeyPatch) -> None:
     from tai42_skeleton.app import applied_env
 
-    m = LifecycleWithoutServer()
+    m = _LifecycleOverAStore()
     m._bus = cast("Any", _sibling_bus([_SIBLING_KEY]))
     seen_at_reload: list[bool] = []
 
@@ -1103,7 +1165,7 @@ async def test_a_reconnect_withdraws_a_key_the_fleet_owns_before_it_reloads(monk
 
 @pytest.mark.usefixtures("applied_sibling_key")
 async def test_a_first_join_that_withdraws_rebuilds_its_serving_generation_through_the_reload_seam() -> None:
-    m = LifecycleWithoutServer()
+    m = _LifecycleOverAStore()
     m._bus = cast("Any", _sibling_bus([_SIBLING_KEY]))
     reloads = _reload_returns(m, {"status": "ok", "env_keys": 0, "awaiting_respawn": []})
     fired: list[tuple[str, frozenset[FleetOpEffect]]] = []
@@ -1119,7 +1181,7 @@ async def test_a_first_join_that_withdraws_rebuilds_its_serving_generation_throu
 
 @pytest.mark.usefixtures("applied_sibling_key")
 async def test_a_first_join_that_withdraws_nothing_rebuilds_nothing() -> None:
-    m = LifecycleWithoutServer()
+    m = _LifecycleOverAStore()
     m._bus = cast("Any", _sibling_bus([]))
     reloads = _reload_returns(m, {"status": "ok", "env_keys": 0, "awaiting_respawn": []})
 
@@ -1128,6 +1190,138 @@ async def test_a_first_join_that_withdraws_nothing_rebuilds_nothing() -> None:
     assert reloads == []
     assert m._boot_ready.is_set()
     assert os.environ[_SIBLING_KEY] == "stored-copy"
+
+
+# -- a change stored between a worker's start and its join ---------------------
+
+
+def _read_the_custom_records(m: _LifecycleOverAStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def every() -> list[CustomConnectorRecord]:
+        return m.custom_records
+
+    monkeypatch.setattr(component_import, "list_custom_connectors", every)
+
+
+def _store_a_setting(m: _LifecycleOverAStore) -> None:
+    m.stored.env = {**m.stored.read_env(), "BUS_SUBSCRIPTION_TEST_STORED": "new"}
+
+
+def _store_a_manifest(m: _LifecycleOverAStore) -> None:
+    m.stored.manifest = {"lifecycle_modules": ["acme.added"]}
+
+
+def _store_a_preset(m: _LifecycleOverAStore) -> None:
+    m.presets_changed.return_value = True
+
+
+def _take_a_connector_away(m: _LifecycleOverAStore) -> None:
+    with registrations_fresh():
+        register_connector(installed(form_descriptor("acme", "mail")))
+        m._mounted_servers = {"acme": mounted_server(get_connector("acme"), "mail", None, None)}
+
+
+def _store_a_custom_connector(m: _LifecycleOverAStore) -> None:
+    m.custom_records.append(custom_record())
+
+
+def _edit_a_custom_connector(m: _LifecycleOverAStore) -> None:
+    record = custom_record()
+    m._mounted_servers = {record.connector_id: mounted_server(custom_connector_entry(record), "default", None, None)}
+    m.custom_records.append(record.rewritten({"display_name": "Status"}))
+
+
+@pytest.mark.parametrize(
+    "store_a_change",
+    [
+        _store_a_setting,
+        _store_a_manifest,
+        _store_a_preset,
+        _take_a_connector_away,
+        _store_a_custom_connector,
+        _edit_a_custom_connector,
+    ],
+)
+async def test_a_change_stored_while_a_worker_starts_is_loaded_as_it_joins(
+    store_a_change: Callable[[_LifecycleOverAStore], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    m = _LifecycleOverAStore()
+    _read_the_custom_records(m, monkeypatch)
+    m._bus = cast("Any", _sibling_bus([]))
+    reload = {"status": "ok", "env_keys": 1, "awaiting_respawn": []}
+    reloads = _reload_returns(m, reload)
+    joined: list[dict[str, Any]] = []
+    cast("Any", m)._spawn_join = joined.append
+    store_a_change(m)
+
+    await m._resync_on_ready()
+
+    assert reloads == ["reload_config"]
+    assert m._boot_ready.is_set()
+    assert joined == [reload]
+
+
+async def test_a_custom_connector_the_worker_started_with_is_no_change_to_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    m = _LifecycleOverAStore()
+    _read_the_custom_records(m, monkeypatch)
+    m._bus = cast("Any", _sibling_bus([]))
+    reloads = _reload_returns(m, {"status": "ok", "env_keys": 0, "awaiting_respawn": []})
+    record = custom_record()
+    m._mounted_servers = {record.connector_id: mounted_server(custom_connector_entry(record), "default", None, None)}
+    m.custom_records.append(record)
+
+    await m._resync_on_ready()
+
+    assert reloads == []
+
+
+async def test_a_stored_setting_removed_while_a_worker_starts_is_dropped_as_it_joins(applied_sibling_key: None) -> None:
+    m = _LifecycleOverAStore()
+    m._bus = cast("Any", _sibling_bus([]))
+    reloads = _reload_returns(m, {"status": "ok", "env_keys": 0, "awaiting_respawn": []})
+    m.stored.env = {}
+
+    await m._resync_on_ready()
+
+    assert reloads == ["reload_config"]
+
+
+async def test_a_stored_copy_of_a_key_the_fleet_owns_is_no_change_to_load() -> None:
+    m = _LifecycleOverAStore()
+    m._bus = cast("Any", _sibling_bus([_SIBLING_KEY]))
+    reloads = _reload_returns(m, {"status": "ok", "env_keys": 0, "awaiting_respawn": []})
+    m.stored.env = {**m.stored.read_env(), _SIBLING_KEY: "stored-copy"}
+    m.stored.manifest = {}
+
+    await m._resync_on_ready()
+
+    assert reloads == []
+    assert m._boot_ready.is_set()
+
+
+async def test_a_join_that_cannot_read_the_stored_presets_fails_the_resync(caplog: pytest.LogCaptureFixture) -> None:
+    m = _LifecycleOverAStore()
+    m._bus = cast("Any", _sibling_bus([]))
+    m.presets_changed.side_effect = ConnectionError("the preset store is down")
+
+    with caplog.at_level(logging.ERROR):
+        await m._resync_on_ready()
+
+    assert any("self-resync failed" in r.getMessage() for r in caplog.records)
+    assert not m._boot_ready.is_set()
+
+
+async def test_a_started_app_reads_its_own_manifest_as_unchanged_and_an_edit_of_it_as_a_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = {"tools": [{"title": "fx", "module": "tests.presets._fixtures", "include": ["weather", "echo"]}]}
+    stored = _StoredConfig()
+    stored.manifest = document
+    monkeypatch.setattr(app, "_config_manager", stored)
+
+    async with app.app_context(Manifest.model_validate(document)):
+        assert await app._stored_config_changed() is False
+        stored.manifest = {"tools": [{**document["tools"][0], "include": ["weather"]}]}
+        assert await app._stored_config_changed() is True
 
 
 _UNRELATED_DRIFT = "SOME_OTHER_RECYCLE_KEY"
@@ -1211,7 +1405,7 @@ async def _assert_the_bus_refusal_ended_the_process(m: LifecycleWithoutServer, b
 async def test_a_first_join_whose_withdraw_takes_away_the_bus_url_ends_the_process(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    m = LifecycleWithoutServer()
+    m = _LifecycleOverAStore()
     bus = _MemberBus()
     m._bus = cast("Any", bus)
     reloads = _reload_returns(m, {"status": "ok", "env_keys": 0, "awaiting_respawn": []})
@@ -1252,7 +1446,7 @@ async def test_a_join_notice_whose_withdraw_takes_away_the_bus_url_fails_the_op_
 async def test_a_reconnect_whose_withdraw_takes_away_the_bus_url_ends_the_process_without_reloading(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    m = LifecycleWithoutServer()
+    m = _LifecycleOverAStore()
     bus = _MemberBus()
     m._bus = cast("Any", bus)
     reloads = _reload_returns(m, {"status": "ok", "env_keys": 0, "awaiting_respawn": []})
@@ -1554,7 +1748,7 @@ async def test_the_join_rolls_a_worker_that_was_resyncing_when_it_announced(reco
         events=recorded_roll["events"],
     )
     bus.rows[1].state = WorkerState.resyncing
-    m = LifecycleWithoutServer()
+    m = _LifecycleOverAStore()
     m._bus = cast("Any", bus)
 
     await m._resync_on_ready()
@@ -1739,7 +1933,7 @@ async def test_the_join_announcement_does_not_hold_the_resync(recorded_roll: dic
         fleet_keys=[],
         events=recorded_roll["events"],
     )
-    m = LifecycleWithoutServer()
+    m = _LifecycleOverAStore()
     m._bus = cast("Any", bus)
 
     await asyncio.wait_for(m._resync_on_ready(), WAIT_TIMEOUT_S)
@@ -1796,7 +1990,7 @@ async def test_a_stopped_join_roll_is_logged_and_does_not_raise(
 async def test_a_joiner_whose_own_withdraw_left_recycle_class_keys_recycles_itself_after_the_roll(
     recorded_roll: dict[str, Any],
 ) -> None:
-    m = LifecycleWithoutServer()
+    m = _LifecycleOverAStore()
     m._bus = cast(
         "Any",
         _JoinBus(
@@ -1816,7 +2010,7 @@ async def test_a_joiner_whose_own_withdraw_left_recycle_class_keys_recycles_itse
 
 @pytest.mark.usefixtures("applied_sibling_key")
 async def test_a_joiner_whose_withdrawn_keys_are_hot_does_not_recycle_itself(recorded_roll: dict[str, Any]) -> None:
-    m = LifecycleWithoutServer()
+    m = _LifecycleOverAStore()
     m._bus = cast(
         "Any",
         _JoinBus(
@@ -1868,7 +2062,7 @@ async def test_a_join_notice_receiver_reports_a_recycle_key_withdrawn_under_anot
 async def test_a_first_join_hands_its_reload_naming_a_recycle_key_withdrawn_under_another_spelling_to_the_join(
     applied_lower_case_recycle_key: str,
 ) -> None:
-    m = LifecycleWithoutServer()
+    m = _LifecycleOverAStore()
     m._bus = cast("Any", _sibling_bus([_RECYCLE_KEY]))
     _reload_returns(m, {"status": "ok", "env_keys": 0, "awaiting_respawn": [_RECYCLE_KEY]})
     joined: list[dict[str, Any]] = []

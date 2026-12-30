@@ -25,7 +25,7 @@ from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.config.service import ConfigService
-from tai42_skeleton.connectors.service.managed_entries import managed_entries
+from tai42_skeleton.connectors.managed_listing import mounted_title
 from tai42_skeleton.manifest import Manifest
 
 from ..._fakes.bus import FakeBus
@@ -48,7 +48,7 @@ class AppHarness:
             update={
                 "sub_services": {
                     **path.descriptor.sub_services,
-                    # A second sub-service on the same server, for a second connection's entry.
+                    # A second sub-service on the same server, for a second connection.
                     "files": SubServiceDescriptor(
                         id="files",
                         display_name="Files",
@@ -58,7 +58,8 @@ class AppHarness:
                 }
             }
         )
-        self.entries: list[TaiMCPConfig] = [path.entry]
+        self.title = mounted_title(self.descriptor, "mail")
+        self.entries: list[TaiMCPConfig] = []
         monkeypatch.setattr(app.config.config_manager, "read_env", dict)
         monkeypatch.setattr(app.config.config_manager, "read_manifest", self.document)
 
@@ -69,7 +70,7 @@ class AppHarness:
             {
                 "connectors": [
                     InstalledConnector(
-                        item="acme", cardinality="one", display_name="Acme", connector=self.descriptor
+                        item="acme", plugin="acme", display_name="Acme", connector=self.descriptor
                     ).model_dump(mode="json", exclude_none=True)
                 ],
                 "mcp": [entry.model_dump(mode="json", exclude_none=True) for entry in self.entries],
@@ -79,9 +80,11 @@ class AppHarness:
     def manifest(self) -> Manifest:
         return Manifest.model_validate(self.document())
 
-    def other_connection(self, outcome: ConnectionState | BaseException) -> TaiMCPConfig:
-        """The item's second entry (its ``files`` sub-service) on the same server, with a second connection's record
-        in state ``outcome``, or a failing load."""
+    def other_connection(self, outcome: ConnectionState | BaseException) -> str:
+        """A second connection's record, of the ``files`` sub-service, in state ``outcome``, or a failing load.
+
+        Answers the title of that sub-service's server.
+        """
         if isinstance(outcome, BaseException):
             self.path.others[OTHER_CONNECTION_ID] = outcome
         else:
@@ -89,6 +92,7 @@ class AppHarness:
             self.path.others[OTHER_CONNECTION_ID] = ConnectionRecord(
                 connection_id=OTHER_CONNECTION_ID,
                 connector_id="acme",
+                connector_display_name="Acme",
                 kind="oauth",
                 way="signin",
                 owner=DEPLOYMENT_PRINCIPAL,
@@ -100,10 +104,10 @@ class AppHarness:
                 access_token_expires_at=now - timedelta(seconds=5),
                 state=outcome,
                 created_at=now,
+                credential_written_at=now,
+                single=False,
             )
-        entry = next(e for e in managed_entries("acme", self.descriptor) if e.title == "acme_files")
-        self.entries.append(entry)
-        return entry
+        return mounted_title(self.descriptor, "files")
 
     def forged(self) -> TaiMCPConfig:
         """An entry carrying the connection's reference and another address (a path the server refuses too)."""

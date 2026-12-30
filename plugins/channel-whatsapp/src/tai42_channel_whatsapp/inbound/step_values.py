@@ -151,16 +151,26 @@ def answer_with_update(partial: dict[str, Any], update: dict[str, Any]) -> dict[
     return filled_values({**partial, **(update.get("values") or {})})
 
 
+def carried_value(name: str, data: dict[str, Any], names: dict[str, str]) -> Any | None:
+    """The value a request carries for a field: under its own key, else (a later screen's) in its ``__init``."""
+    return data[name] if name in data else data.get(f"{names[name]}__init")
+
+
 def range_pair_values(
-    start: str, end: str, properties: dict[str, Any], data: dict[str, Any], update_values: dict[str, Any]
+    start: str,
+    end: str,
+    properties: dict[str, Any],
+    data: dict[str, Any],
+    update_values: dict[str, Any],
+    names: dict[str, str],
 ) -> dict[str, Any]:
     """A merged range pair's two members with a reaction's values laid over the pair the request carried.
 
-    The carried pair object (under the START's key) is split back onto the two keys with its empty
+    The carried pair object (:func:`carried_value` of the START) is split back onto the two keys with its empty
     members dropped — the control reports an unpicked end as ``""``, which the range shaper reads
     only as absent. An update member then sets its end, and a ``None`` clears it.
     """
-    carried = split_range_values(properties, {start: data[start]}) if start in data else {}
+    carried = split_range_values(properties, {start: carried_value(start, data, names)})
     pair = {name: carried[name] for name in (start, end) if carried.get(name) not in (None, "")}
     pair.update({name: update_values[name] for name in (start, end) if name in update_values})
     return pair

@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from tai42_e2e.llmstub import LlmStub
+from tai42_e2e.manifests.manifest_mcp import served_tool_name
 from tai42_e2e.manifests.sessions import SESSIONS_MOUNTED_MCP_TITLE
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_runs import run_result
@@ -35,7 +36,7 @@ from ._model_call_support import called, refused, registered_preset, text_input,
 
 pytestmark = pytest.mark.needs("helper:llm", "setting:checkpoint:redis")
 
-_TOOL = f"{SESSIONS_MOUNTED_MCP_TITLE}_media"
+_TOOL = served_tool_name(SESSIONS_MOUNTED_MCP_TITLE, "media")
 _IMAGE = ("image", PNG_DATA_URL)
 
 

@@ -2,18 +2,28 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 
 class OrphanEnvWriteError(RuntimeError):
-    """A combined env+manifest op whose manifest persist FAILED after the env write already landed.
+    """A combined env+manifest op whose manifest was not written after its settings were.
 
-    Env-first/manifest-second ordering: on a manifest-persist failure there is NO
-    rollback — the env write STANDS as an inert, re-runnable orphan (rolling it back
-    could leave a still-referenced marker resolving silently to ``"N/A"``). The message
-    NAMES the orphan env key(s) and the manifest pointer they now reference no persisted
-    marker at, and states the env write stands / re-run to complete. A ``RuntimeError``
-    (not a ``ValueError``) so the op layer does not fold it into a 400 — a partial
-    failure is loud, not a client input error.
+    The settings are written first and stay: taking them back could leave a marker that names one
+    resolving silently to ``"N/A"``. ``reason`` says why the manifest was not written, ``settings``
+    names the ones written; the message says both, and with ``rerun`` that the same change may be run
+    again. A ``RuntimeError``, not a ``ValueError``, so no operation answers a partial failure as a 400.
     """
+
+    def __init__(self, reason: str, *, settings: Sequence[str], rerun: bool) -> None:
+        """Refuse for ``reason``, the ``settings`` standing; ``rerun`` where the same change is not refused itself."""
+        lines = [reason]
+        if settings:
+            lines.append(f"The settings written before it stay as written: {', '.join(settings)}.")
+        if rerun:
+            lines.append("Run the same change again to write the manifest.")
+        super().__init__("\n".join(lines))
+        self.reason = reason
+        self.settings = tuple(settings)
 
 
 class ManifestSchemaError(ValueError):

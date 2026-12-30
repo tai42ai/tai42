@@ -13,8 +13,7 @@ from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
-from pyaml_env import parse_config
-from tai42_kit.utils.data import dump_manifest
+from tai42_kit.utils.data import dump_manifest, parse_manifest_expanded
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
@@ -62,7 +61,7 @@ class LiveStore(ExclusiveWriteStore):
         self.env_writes = 0
 
     def read_manifest(self) -> dict[str, Any]:
-        return parse_config(data=dump_manifest(cast("Any", copy.deepcopy(self.manifest)))) or {}
+        return parse_manifest_expanded(dump_manifest(cast("Any", copy.deepcopy(self.manifest))))
 
     def read_manifest_preserved(self) -> dict[str, Any]:
         return copy.deepcopy(self.manifest)

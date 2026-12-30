@@ -32,9 +32,11 @@ from tai42_kit.time_testing import (
     wait_reached,
 )
 
+from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import persons as persons_module
 from tai42_skeleton.conversations import records as records_module
+from tai42_skeleton.conversations import target_config as target_config_module
 from tai42_skeleton.conversations.caps import TurnCaps
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_ids import PERSON_THREAD_PREFIX
@@ -48,6 +50,7 @@ from tai42_skeleton.utils.redis_lease import LeaseWaitExpiredError
 from .._fakes.kit_redis import KitFakeRedis
 from .conftest import (
     DeclaresNoRunKind,
+    FakeManager,
     _tool_api_route,
     durable_manager,
     fixed_settings,
@@ -124,6 +127,7 @@ class _FakeMonotonic:
 def _wire(monkeypatch, fake: FakeRecordRedis) -> None:
     ctx = client_ctx_yielding(fake)
     monkeypatch.setattr(records_module, "client_ctx", ctx)
+    monkeypatch.setattr(target_config_module, "client_ctx", ctx)
     monkeypatch.setattr(redis_lease_module, "client_ctx", ctx)
     monkeypatch.setattr(persons_module, "client_ctx", ctx)
 
@@ -438,7 +442,7 @@ async def _lease_held_by_a(thread_id: str):
 
 
 @in_virtual_time
-async def test_door_operator_send_blocks_behind_a_turn(fake, monkeypatch):
+async def test_door_operator_send_blocks_behind_a_turn(fake, monkeypatch, delivery_spawns_closed):
     route = ChannelConversationRoute(
         owner="svc",
         route_name="line",
@@ -449,6 +453,9 @@ async def test_door_operator_send_blocks_behind_a_turn(fake, monkeypatch):
         our_identity="+15550001111",
         runs_as_fingerprint="fp-1",
     )
+    manager = FakeManager(route)
+    monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
+    fake.seed_route(route.route_name)
     async with _lease_held_by_a(_THREAD):
         send = _aio.create_task(
             operator_send(
@@ -461,9 +468,10 @@ async def test_door_operator_send_blocks_behind_a_turn(fake, monkeypatch):
         )
         await _aio.sleep(0.1)
         assert not send.done()  # blocked on the cross-worker lease, not on any local lock
-        send.cancel()
-        with pytest.raises(_aio.CancelledError):
-            await send
+
+    record = await manager.records.get_record(await _aio.wait_for(send, WAIT_TIMEOUT_S))
+    assert record is not None
+    assert record.answer == "on it"
 
 
 @in_virtual_time

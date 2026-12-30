@@ -16,6 +16,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence, Set
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from tai42_kit.utils.error_text import error_text
 from tai42_kit.utils.run_bound import run_bound
 
 from tai42_skeleton.app.recycle import WITHHELD, RecycleError, RecycleReport, RecycleStop
@@ -29,7 +30,6 @@ from tai42_skeleton.config.recycle_policy import (
     recycle_step_timeout,
 )
 from tai42_skeleton.operations._broadcast import awaiting_respawn_after, log_awaiting_respawn
-from tai42_skeleton.runs.recorded_values import error_text
 
 if TYPE_CHECKING:
     from tai42_contract.app.responses import AwaitingWorker

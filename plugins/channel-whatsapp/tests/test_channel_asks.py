@@ -4,6 +4,8 @@ path, sender_identity, and the send-failure retry classification."""
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 from tai42_contract.channels import ChannelDeliveryError, ChannelNotification
@@ -19,16 +21,19 @@ from tai42_kit.conversations.pending_reply import PendingReplyExistsError
 
 from tai42_channel_whatsapp.channel import WhatsAppChannel
 from tai42_channel_whatsapp.client import send_message
+from tai42_channel_whatsapp.connection import SendingNumber
 
 from .conftest import (
     _MESSAGES_URL,
     _UNLISTED,
     ALLOWED_A,
     ALLOWED_B,
+    CONNECTION_ID,
     PHONE_NUMBER_ID,
     FakeHttpx,
     FakeRedis,
     _accepted,
+    make_connection,
     make_delivery,
 )
 
@@ -217,8 +222,6 @@ async def test_select_duplicate_titles_fall_from_buttons_to_list(fake_redis: Fak
 
 
 async def test_select_reservation_carries_options_and_interaction_id(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    import json
-
     fake_httpx.responses.append(_accepted())
 
     await WhatsAppChannel().deliver(
@@ -231,8 +234,6 @@ async def test_select_reservation_carries_options_and_interaction_id(fake_redis:
 
 
 async def test_select_reservation_carries_on_mismatch_and_wording(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    import json
-
     # The reservation copies the ask's digression policy and the whole per-send wording catalogue
     # from the delivery, so the shared answer ladder reads them off the stored record and draws the
     # caller's refusal sentence when it notifies.
@@ -254,8 +255,6 @@ async def test_select_reservation_carries_on_mismatch_and_wording(fake_redis: Fa
 
 
 async def test_text_reservation_defaults_on_mismatch_retry_and_no_wording(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    import json
-
     # A plain ask that set neither keeps the safe default policy and carries no wording.
     fake_httpx.responses.append(_accepted())
 
@@ -274,6 +273,131 @@ async def test_plain_text_ask_sends_body_only(fake_redis: FakeRedis, fake_httpx:
     payload = fake_httpx.calls[0]["json"]
     assert payload["type"] == "text"
     assert payload["text"]["body"] == "Deploy to prod?"
+
+
+async def test_text_ask_shows_its_suggested_replies_as_buttons(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+    fake_httpx.responses.append(_accepted())
+
+    await WhatsAppChannel().deliver(make_delivery(answer_format="text", options=["Yes", "Later"], question="Ready?"))
+
+    interactive = fake_httpx.calls[0]["json"]["interactive"]
+    assert interactive["type"] == "button"
+    assert interactive["body"] == {"text": "Ready?"}
+    assert interactive["action"]["buttons"] == [
+        {"type": "reply", "reply": {"id": "int-1:0", "title": "Yes"}},
+        {"type": "reply", "reply": {"id": "int-1:1", "title": "Later"}},
+    ]
+    # A tap answers through the option list the reservation keeps.
+    stored = json.loads(fake_redis.store[f"channel:whatsapp:pending:{PHONE_NUMBER_ID}:{ALLOWED_A}"])
+    assert (stored["options"], stored["interaction_id"]) == (["Yes", "Later"], "int-1")
+
+
+async def test_text_ask_with_more_suggested_replies_is_a_list(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+    fake_httpx.responses.append(_accepted())
+
+    await WhatsAppChannel().deliver(
+        make_delivery(answer_format="text", options=["a", "b", "c", "d"], question="Which?")
+    )
+
+    interactive = fake_httpx.calls[0]["json"]["interactive"]
+    assert interactive["type"] == "list"
+    assert interactive["action"]["button"] == "Choose an option"
+    assert [row["title"] for row in interactive["action"]["sections"][0]["rows"]] == ["a", "b", "c", "d"]
+
+
+async def test_text_ask_list_opens_with_the_callers_label(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+    fake_httpx.responses.append(_accepted())
+
+    await WhatsAppChannel().deliver(
+        make_delivery(
+            answer_format="text",
+            options=["a", "b", "c", "d"],
+            question="Which?",
+            wording=Wording(choice=ChoiceWording(label="Suggestions")),
+        )
+    )
+
+    assert fake_httpx.calls[0]["json"]["interactive"]["action"]["button"] == "Suggestions"
+
+
+async def test_text_ask_with_a_long_suggested_reply_is_numbered_text(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+    fake_httpx.responses.append(_accepted())
+
+    await WhatsAppChannel().deliver(
+        make_delivery(
+            answer_format="text",
+            options=["short", "x" * 25],
+            question="Which?",
+            wording=Wording(choice=ChoiceWording(reply_hint="Or write your own.")),
+        )
+    )
+
+    body = fake_httpx.calls[0]["json"]["text"]["body"]
+    assert body == f"Which?\n1. short\n2. {'x' * 25}\nOr write your own."
+
+
+# --- A question longer than one message --------------------------------------
+
+
+def _text_bodies(fake_httpx: FakeHttpx) -> list[str]:
+    assert {call["json"]["type"] for call in fake_httpx.calls} == {"text"}
+    return [call["json"]["text"]["body"] for call in fake_httpx.calls]
+
+
+_LONG_QUESTION = "word " * 1000  # 5000 characters
+
+
+async def test_a_long_text_question_goes_out_in_pieces_with_a_hold_between(
+    stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
+    fake_httpx.responses.extend([_accepted("wamid.P1"), _accepted("wamid.P2")])
+
+    outcome = await WhatsAppChannel().deliver(make_delivery(answer_format="text", question=_LONG_QUESTION))
+
+    bodies = _text_bodies(fake_httpx)
+    assert "".join(bodies) == _LONG_QUESTION
+    assert all(len(body) <= WhatsAppChannel.max_message_chars for body in bodies)
+    assert outcome.message_ids == ["wamid.P1", "wamid.P2"]
+    kinds = [event for event in fake_httpx.events if event[0] in ("http_post", "await_delivery")]
+    assert kinds == [("http_post", _MESSAGES_URL), ("await_delivery", "wamid.P1"), ("http_post", _MESSAGES_URL)]
+
+
+async def test_a_long_choice_question_carries_its_options_on_the_last_piece(
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
+    fake_httpx.responses.extend([_accepted("wamid.P1"), _accepted("wamid.P2")])
+
+    await WhatsAppChannel().deliver(
+        make_delivery(answer_format="select", options=["yes", "no"], question=_LONG_QUESTION)
+    )
+
+    first, last = _text_bodies(fake_httpx)
+    assert "1. yes" not in first
+    assert last.endswith("\n1. yes\n2. no\nReply with the text of one option.")
+
+
+@pytest.mark.parametrize("answer_format", ["confirm", "external"])
+async def test_a_long_link_question_carries_its_link_on_the_last_piece(
+    answer_format: str, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
+    fake_httpx.responses.extend([_accepted("wamid.P1"), _accepted("wamid.P2")])
+    delivery = make_delivery(answer_format=answer_format, question=_LONG_QUESTION)
+
+    outcome = await WhatsAppChannel().deliver(delivery)
+
+    first, last = _text_bodies(fake_httpx)
+    assert delivery.callback_url not in first
+    assert last.endswith(f"Answer here: {delivery.callback_url}")
+    assert outcome.message_ids == ["wamid.P1", "wamid.P2"]
+
+
+async def test_a_piece_that_fails_releases_the_reservation(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+    fake_httpx.responses.extend([_accepted("wamid.P1"), httpx.ConnectError("boom")])
+
+    with pytest.raises(ChannelDeliveryError, match="transport"):
+        await WhatsAppChannel().deliver(make_delivery(answer_format="text", question=_LONG_QUESTION))
+
+    assert not fake_redis.store
 
 
 async def test_reserve_precedes_send(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
@@ -337,6 +461,18 @@ async def test_allowlisted_recipient_sends_and_correlates_to_it(fake_redis: Fake
     assert list(fake_redis.store) == [f"channel:whatsapp:pending:{PHONE_NUMBER_ID}:{ALLOWED_B}"]
 
 
+async def test_a_typed_number_is_sent_as_typed_and_reserved_under_its_digits(
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
+    # The reply's sender is named in digits, so the question waits under them.
+    fake_httpx.responses.append(_accepted())
+
+    await WhatsAppChannel().deliver(make_delivery(recipient="+1 (555) 123-0001"))
+
+    assert fake_httpx.calls[0]["json"]["to"] == "+1 (555) 123-0001"
+    assert list(fake_redis.store) == [f"channel:whatsapp:pending:{PHONE_NUMBER_ID}:{ALLOWED_A}"]
+
+
 async def test_no_recipient_rejected_no_default(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # This channel has no operator default recipient — a recipientless ask is refused.
     with pytest.raises(ChannelDeliveryError, match="no default recipient"):
@@ -358,15 +494,15 @@ async def test_freeform_unlisted_recipient_sends_and_correlates(fake_redis: Fake
     assert list(fake_redis.store) == [f"channel:whatsapp:pending:{PHONE_NUMBER_ID}:{_UNLISTED}"]
 
 
-async def test_deliver_missing_phone_number_id_raises_before_any_work(
+async def test_deliver_missing_default_connection_raises_before_any_work(
     fake_redis: FakeRedis, fake_httpx: FakeHttpx, monkeypatch: pytest.MonkeyPatch
 ):
     from tai42_kit.settings import reset_all_settings
 
-    monkeypatch.delenv("CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID")
+    monkeypatch.delenv("CHANNEL_WHATSAPP_DEFAULT_CONNECTION")
     reset_all_settings()
 
-    with pytest.raises(ChannelDeliveryError, match="set CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID"):
+    with pytest.raises(ChannelDeliveryError, match="set CHANNEL_WHATSAPP_DEFAULT_CONNECTION"):
         await WhatsAppChannel().deliver(make_delivery())
 
     assert not fake_httpx.calls  # nothing sent
@@ -374,19 +510,16 @@ async def test_deliver_missing_phone_number_id_raises_before_any_work(
     assert not fake_redis.events  # no HTTP call and no Redis write at all
 
 
-async def test_deliver_missing_access_token_raises_and_releases_reservation(
-    fake_redis: FakeRedis, fake_httpx: FakeHttpx, monkeypatch: pytest.MonkeyPatch
+async def test_deliver_from_a_refused_connection_carries_its_text_before_any_work(
+    stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
-    from tai42_kit.settings import reset_all_settings
+    stub_app.connectors.refuse(CONNECTION_ID, "The connection was refused by the service.")
 
-    monkeypatch.delenv("CHANNEL_WHATSAPP_ACCESS_TOKEN")
-    reset_all_settings()
-
-    with pytest.raises(ChannelDeliveryError, match="set CHANNEL_WHATSAPP_ACCESS_TOKEN"):
+    with pytest.raises(ChannelDeliveryError, match="The connection was refused by the service") as refused:
         await WhatsAppChannel().deliver(make_delivery())
 
-    assert not fake_httpx.calls  # checked before any network work — nothing sent
-    assert not fake_redis.store  # the Tier-2 reservation was released, the pair is free
+    assert refused.value.retryable is False
+    assert not fake_redis.events  # no HTTP call and no Redis write at all
 
 
 async def test_accepted_response_without_id_raises(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
@@ -526,41 +659,27 @@ async def test_notify_no_recipient_and_no_sender_identity_rejected(fake_redis: F
     assert not fake_httpx.calls
 
 
-async def test_notify_missing_phone_number_id_raises_before_any_work(
+async def test_notify_missing_default_connection_raises_before_any_work(
     fake_redis: FakeRedis, fake_httpx: FakeHttpx, monkeypatch: pytest.MonkeyPatch
 ):
     from tai42_kit.settings import reset_all_settings
 
-    monkeypatch.delenv("CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID")
+    monkeypatch.delenv("CHANNEL_WHATSAPP_DEFAULT_CONNECTION")
     reset_all_settings()
 
-    with pytest.raises(ChannelDeliveryError, match="set CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID"):
+    with pytest.raises(ChannelDeliveryError, match="set CHANNEL_WHATSAPP_DEFAULT_CONNECTION"):
         await WhatsAppChannel().notify(ChannelNotification(message="Heads up.", recipient=ALLOWED_A))
 
     assert not fake_httpx.calls
     assert not fake_redis.store
 
 
-async def test_notify_missing_access_token_raises_and_nothing_sent(
-    fake_redis: FakeRedis, fake_httpx: FakeHttpx, monkeypatch: pytest.MonkeyPatch
-):
-    from tai42_kit.settings import reset_all_settings
-
-    monkeypatch.delenv("CHANNEL_WHATSAPP_ACCESS_TOKEN")
-    reset_all_settings()
-
-    with pytest.raises(ChannelDeliveryError, match="set CHANNEL_WHATSAPP_ACCESS_TOKEN"):
-        await WhatsAppChannel().notify(ChannelNotification(message="Heads up.", recipient=ALLOWED_A))
-
-    assert not fake_httpx.calls  # checked before any network work — nothing sent
-    assert not fake_redis.store  # notify never touches the correlation store
-
-
 async def test_notify_sender_identity_sends_from_it_and_bypasses_allowlist(
-    fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # sender_identity present: send FROM that phone_number_id to the recipient
     # VERBATIM, the recipient allowlist NOT consulted (recipient is off-allowlist).
+    stub_app.connectors.hold(make_connection("conn-other", "20000000000009"))
     fake_httpx.responses.append(_accepted("wamid.BRIDGE"))
 
     outcome = await WhatsAppChannel().notify(
@@ -575,7 +694,7 @@ async def test_notify_sender_identity_sends_from_it_and_bypasses_allowlist(
 
 
 async def test_notify_no_sender_identity_uses_default_freeform_unfenced(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    # sender_identity absent: the configured default phone_number_id sends, and a
+    # sender_identity absent: the default connection's number sends, and a
     # FREEFORM notify to an unlisted recipient is not fenced by the allowlist.
     fake_httpx.responses.append(_accepted("wamid.UNL"))
     outcome = await WhatsAppChannel().notify(ChannelNotification(message="Reply.", recipient=_UNLISTED))
@@ -592,14 +711,16 @@ async def test_notify_no_sender_identity_uses_default_freeform_unfenced(fake_red
 async def test_notify_sender_identity_without_recipient_raises(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # A bridge reply always carries the initiator's wa_id; with none there is no
     # target and no operator default — refuse loudly.
-    with pytest.raises(ChannelDeliveryError, match="requires a recipient"):
+    with pytest.raises(ChannelDeliveryError, match="no recipient requested"):
         await WhatsAppChannel().notify(ChannelNotification(message="Reply.", sender_identity="20000000000009"))
 
     assert not fake_httpx.calls
 
 
-async def test_notify_two_phone_number_ids_each_send_from_their_own(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    # one credential, many numbers — each sender_identity replies from its own number.
+async def test_notify_two_numbers_each_send_from_their_own(stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+    # Each sender_identity replies from its own number, with that number's token.
+    stub_app.connectors.hold(make_connection("conn-a", "30000000000001", access_token="token-a"))
+    stub_app.connectors.hold(make_connection("conn-b", "30000000000002", access_token="token-b"))
     fake_httpx.responses.append(_accepted("wamid.A"))
     fake_httpx.responses.append(_accepted("wamid.B"))
 
@@ -614,6 +735,7 @@ async def test_notify_two_phone_number_ids_each_send_from_their_own(fake_redis: 
     assert fake_httpx.calls[0]["json"]["to"] == "15551110000"
     assert fake_httpx.calls[1]["url"] == "https://graph.facebook.com/v23.0/30000000000002/messages"
     assert fake_httpx.calls[1]["json"]["to"] == "15552220000"
+    assert [call["headers"]["Authorization"] for call in fake_httpx.calls] == ["Bearer token-a", "Bearer token-b"]
 
 
 async def test_notify_rejection_raises_delivery_error(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
@@ -681,33 +803,37 @@ async def test_notify_rejection_raises_delivery_error(fake_redis: FakeRedis, fak
     ],
 )
 async def test_send_failure_carries_its_retry_classification(
-    queued: httpx.Response | Exception, retryable: bool, retry_after: float | None, fake_httpx: FakeHttpx
+    queued: httpx.Response | Exception,
+    retryable: bool,
+    retry_after: float | None,
+    fake_httpx: FakeHttpx,
+    number: SendingNumber,
 ):
     # The send seam classifies once; the central caller owns the retry loop.
     fake_httpx.responses.append(queued)
 
     with pytest.raises(ChannelDeliveryError) as excinfo:
-        await send_message(PHONE_NUMBER_ID, ALLOWED_A, "hi")
+        await send_message(number, ALLOWED_A, "hi")
 
     assert excinfo.value.retryable is retryable
     assert excinfo.value.retry_after == retry_after
 
 
-async def test_non_dict_json_body_uses_raw_text_and_stays_non_retryable(fake_httpx: FakeHttpx):
+async def test_non_dict_json_body_uses_raw_text_and_stays_non_retryable(fake_httpx: FakeHttpx, number: SendingNumber):
     # A body that is valid JSON but NOT an object (a bare string or array) has no
     # ``error`` map — the raw response text carries the detail (never a bare
     # code=None message=None), and a 400 without a rate-limit code stays non-retryable.
     fake_httpx.responses.append(queued_response(400, json=["oops", 1]))
 
     with pytest.raises(ChannelDeliveryError, match="HTTP 400") as excinfo:
-        await send_message(PHONE_NUMBER_ID, ALLOWED_A, "hi")
+        await send_message(number, ALLOWED_A, "hi")
 
     assert "oops" in str(excinfo.value)  # the raw JSON body text
     assert "code=None" not in str(excinfo.value)
     assert excinfo.value.retryable is False
 
 
-async def test_non_dict_error_value_uses_raw_text_and_stays_non_retryable(fake_httpx: FakeHttpx):
+async def test_non_dict_error_value_uses_raw_text_and_stays_non_retryable(fake_httpx: FakeHttpx, number: SendingNumber):
     # An object body whose ``error`` is NOT a map (a bare string or null) has no
     # ``error.code``/``error.message`` to read — the raw response text carries the
     # detail (a ``ChannelDeliveryError``, never an AttributeError leaking out of
@@ -715,14 +841,14 @@ async def test_non_dict_error_value_uses_raw_text_and_stays_non_retryable(fake_h
     fake_httpx.responses.append(queued_response(400, json={"error": "forbidden"}))
 
     with pytest.raises(ChannelDeliveryError, match="HTTP 400") as excinfo:
-        await send_message(PHONE_NUMBER_ID, ALLOWED_A, "hi")
+        await send_message(number, ALLOWED_A, "hi")
 
     assert "forbidden" in str(excinfo.value)  # the raw JSON body text
     assert "code=None" not in str(excinfo.value)
     assert excinfo.value.retryable is False
 
 
-async def test_error_detail_surfaces_every_documented_graph_field(fake_httpx: FakeHttpx):
+async def test_error_detail_surfaces_every_documented_graph_field(fake_httpx: FakeHttpx, number: SendingNumber):
     # The vendor's full error object is kept, in Meta's documented field order, none
     # dropped: each present field a name=<render> token (repr for a scalar, compact
     # sorted JSON for error_data), joined by one space — the operator's diagnostic.
@@ -741,24 +867,10 @@ async def test_error_detail_surfaces_every_documented_graph_field(fake_httpx: Fa
     fake_httpx.responses.append(queued_response(400, json=body))
 
     with pytest.raises(ChannelDeliveryError) as excinfo:
-        await send_message(PHONE_NUMBER_ID, ALLOWED_A, "hi")
+        await send_message(number, ALLOWED_A, "hi")
 
     assert (
         "code=131009 error_subcode=4016011 type='OAuthException' message='bad flow' "
         "error_user_title='Title' error_user_msg='User message' error_data={\"a\":2,\"z\":1} "
         "fbtrace_id='trace-xyz'"
     ) in str(excinfo.value)
-
-
-async def test_missing_access_token_is_not_retryable(fake_httpx: FakeHttpx, monkeypatch: pytest.MonkeyPatch):
-    from tai42_kit.settings import reset_all_settings
-
-    # A config fault: no fresh attempt can fix it.
-    monkeypatch.delenv("CHANNEL_WHATSAPP_ACCESS_TOKEN")
-    reset_all_settings()
-
-    with pytest.raises(ChannelDeliveryError) as excinfo:
-        await send_message(PHONE_NUMBER_ID, ALLOWED_A, "hi")
-
-    assert excinfo.value.retryable is False
-    assert not fake_httpx.calls

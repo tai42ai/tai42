@@ -33,6 +33,7 @@ from tai42_contract.backend.runtime import BackendRuntime, ExecutionMode, Progre
 from tai42_kit.backend import BackendDispatchSettings, ManagedBackend, future_chaining_bound
 from tai42_kit.signals import STOP_SIGNALS, signal_chain
 from tai42_kit.time_testing import park_until, poll_until, wait_reached
+from tests._lifecycle_handlers import keep_lifecycle_handlers
 
 import tai42_skeleton.cli.backend as backend
 import tai42_skeleton.cli.backend_runtime as backend_runtime
@@ -276,9 +277,7 @@ def _cli_process_state_of_its_own(monkeypatch: pytest.MonkeyPatch):
     from tai42_skeleton.app import instance
 
     real_app = instance.build_app()
-    for name, value in list(vars(real_app).items()):
-        if name.endswith("_handlers") and isinstance(value, dict):
-            monkeypatch.setattr(real_app, name, dict(value))
+    keep_lifecycle_handlers(real_app, monkeypatch)
     monkeypatch.setattr(real_app, "_scaffold_core", real_app._scaffold_core)
     loggers = [logging.getLogger(), logging.getLogger("fastmcp")]
     saved_loggers = [(logger, logger.handlers[:], logger.level, logger.propagate) for logger in loggers]

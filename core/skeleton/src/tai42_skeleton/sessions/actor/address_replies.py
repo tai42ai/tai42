@@ -24,7 +24,7 @@ from tai42_skeleton.sessions.address_reply import SessionReply, send_address_rep
 from tai42_skeleton.sessions.inputs import InputRecord, read_input
 from tai42_skeleton.sessions.log import LoggedEvent, input_dropped, newest_event, turn_finals
 from tai42_skeleton.sessions.queue import Command, input_stop, pending_command
-from tai42_skeleton.sessions.turn_rows import turn_account
+from tai42_skeleton.sessions.turn_rows import turn_start
 
 if TYPE_CHECKING:
     from tai42_skeleton.sessions.actor.holder import Holder
@@ -114,7 +114,7 @@ async def _send_turn_finals(session_id: str, address: TurnAddress, turn: int) ->
     """Send again each own final of ``turn`` the log holds with a text, oldest first; whether there was one."""
     finals = _with_text(await turn_finals(session_id, turn))
     if finals:
-        account = await turn_account(session_id, turn)
+        account = (await turn_start(session_id, turn)).account
         for final in finals:
             await _send_final(session_id, address, final, account=account)
     return bool(finals)

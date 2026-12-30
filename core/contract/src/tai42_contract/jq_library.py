@@ -15,6 +15,8 @@ class FunctionText:
     """Its jq text, ``def`` to ``;``."""
     source: str
     """What it comes from, as a message names it."""
+    owner: str | None = None
+    """The principal whose view of the library its calls are read in; ``None`` for the view it is composed in."""
 
     @property
     def key(self) -> str:

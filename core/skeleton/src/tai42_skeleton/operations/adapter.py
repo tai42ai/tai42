@@ -87,6 +87,13 @@ async def read_json_object(request: Request) -> dict[str, Any]:
     return _json_object(body)
 
 
+async def read_optional_json_object(request: Request) -> dict[str, Any] | None:
+    """The request body as :func:`read_json_object` reads it, ``None`` where the request sent no body."""
+    if not (await request.body()).strip():
+        return None
+    return await read_json_object(request)
+
+
 def read_query_int(request: Request, key: str) -> int | None:
     """The integer the query's ``key`` names, ``None`` when the query does not carry it.
 
@@ -166,6 +173,15 @@ def validate_body[M: BaseModel](
         return model.model_validate(body)
     except ValidationError as exc:
         raise error(f"invalid {what}: {refusals_text(model, exc)}", extra=extra) from exc
+
+
+async def read_body[M: BaseModel](request: Request, model: type[M]) -> M:
+    """The request body as ``model``; a 400 naming each refused field's path and error type, never a value."""
+    body = await read_json_object(request)
+    try:
+        return model.model_validate(body)
+    except ValidationError as exc:
+        raise BadRequestError("invalid request body", extra={"fields": validation_error_fields(exc)}) from exc
 
 
 def refuse_unknown_fields(body: dict[str, Any], fields: Collection[str], what: str) -> None:

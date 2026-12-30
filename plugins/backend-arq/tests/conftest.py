@@ -190,6 +190,9 @@ class FakeRedis:
     async def hgetall(self, key: Any) -> dict[bytes, bytes]:
         return dict(self._store.get(self._skey(key), {}))
 
+    async def hget(self, key: Any, field: Any) -> bytes | None:
+        return self._store.get(self._skey(key), {}).get(self._bval(field))
+
     async def hset(self, key: Any, *args: Any, mapping: Any = None, **kwargs: Any) -> None:
         skey = self._skey(key)
         bucket = self._store.setdefault(skey, {})

@@ -56,6 +56,7 @@ def _field(
     type_: str = "string",
     nested_group: str | None = None,
     default_namespace_var: str | None = None,
+    own_of: str | None = None,
 ) -> SettingsFieldInfo:
     return SettingsFieldInfo(
         name=name,
@@ -67,6 +68,7 @@ def _field(
         description=None,
         default_namespace_var=default_namespace_var,
         nested_group=nested_group,
+        own_of=own_of,
         accepted_env_vars=[env_var] if env_var else [],
     )
 
@@ -218,6 +220,23 @@ async def test_settings_schema_reports_the_graceful_shutdown_timeout_as_launcher
     groups = {group["name"]: group for group in response_data(resp)["groups"]}
     fields = {field["name"]: field for field in groups["AppArgsSettings"]["fields"]}
     assert fields["timeout_graceful_shutdown"]["reload_class"] == "excluded"
+
+
+async def test_settings_schema_names_the_thing_that_may_set_its_own_value(install, monkeypatch):
+    install({})
+    info = SettingsClassInfo(
+        name="Demo",
+        module="mod",
+        qualname="mod.Demo",
+        env_prefix="",
+        env_prefix_owned=False,
+        fields=[_field("marked", "MARKED_VAR", own_of="widget"), _field("plain", "PLAIN_VAR")],
+    )
+    monkeypatch.setattr(config_ops, "registered_settings", lambda: [info])
+    resp = await router.read_settings_schema(path_params_request())
+    fields = {f["name"]: f for f in response_data(resp)["groups"][0]["fields"]}
+    assert fields["marked"]["own_of"] == "widget"
+    assert fields["plain"]["own_of"] is None
 
 
 async def test_settings_schema_value_overlay(install, monkeypatch):
@@ -478,18 +497,25 @@ async def test_write_env_bad_json_400(install):
 
 
 async def test_write_env_manager_value_error_maps_to_400(install):
-    """A malformed key rejected by the config manager (``ValueError``) becomes a
-    400, not an uncaught 500."""
+    """A value the config manager refuses (``ValueError``) becomes a 400, not an
+    uncaught 500."""
     ctx = install({})
 
     def _raise(config):
-        raise ValueError("invalid env key 'BAD KEY': must match [A-Za-z_][A-Za-z0-9_]*")
+        raise ValueError("env value for 'GREETING' cannot be round-tripped")
 
     ctx.manager.write_env = _raise
-    resp = await router.write_env(_body_req(b'{"env": {"BAD KEY": "val"}}'))
+    resp = await router.write_env(_body_req(b'{"env": {"GREETING": "val"}}'))
     assert resp.status_code == 400
-    assert "invalid env key" in response_error(resp)
+    assert "cannot be round-tripped" in response_error(resp)
     assert ctx.admin.reloads == 0
+
+
+async def test_write_env_malformed_key_400_names_it(install):
+    install({})
+    resp = await router.write_env(_body_req(b'{"env": {"MY-KEY": "val"}}'))
+    assert resp.status_code == 400
+    assert "setting 'MY-KEY': a name must match" in response_error(resp)
 
 
 _ENV_BODY_SHAPE = 'the env write body is {"env": {name: value}, "secret_keys": [name] | null}'

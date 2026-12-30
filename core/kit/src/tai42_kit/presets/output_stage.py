@@ -14,7 +14,9 @@ from tai42_contract.interactions import RunFailed
 from tai42_contract.presets import PresetOutputStage
 from tai42_contract.secrets import contains_secrets, unwrap_secrets
 
+from tai42_kit.presets.owner_view import PresetGoneError, preset_owner
 from tai42_kit.utils.data import JqProgramError, run_jq_first
+from tai42_kit.utils.data.jq_library import bound_view
 from tai42_kit.utils.data.json_schema_util import JsonSchemaValidationError, validate_against_json_schema
 
 logger = logging.getLogger(__name__)
@@ -42,7 +44,8 @@ async def run_output_stage(stage: PresetOutputStage, value: Any) -> Any:
     untouched. A value that carries a secret (a :class:`~tai42_contract.secrets.SecretValue` inside
     it) is never mapped, and its schema mismatch is reported without the value. Every refusal raises
     :class:`PresetOutputError` with nothing chained. Without a map the input value is returned
-    unchanged (a sealed secret stays sealed).
+    unchanged (a sealed secret stays sealed). The map composes in the view of the jq library of the
+    preset's owner, read as the preset stands at the stage; a preset that is gone refuses the value.
     """
     if isinstance(value, RunFailed):
         return value
@@ -54,7 +57,10 @@ async def run_output_stage(stage: PresetOutputStage, value: Any) -> Any:
                 preset=stage.preset,
             )
         try:
-            value = await run_jq_first(stage.output_map, value)
+            async with bound_view(await preset_owner(stage.preset)):
+                value = await run_jq_first(stage.output_map, value)
+        except PresetGoneError as exc:
+            raise PresetOutputError(str(exc), preset=stage.preset) from None
         except (JqProgramError, TypeError) as exc:
             logger.warning("preset %r output map failed: %s", stage.preset, exc)
             raise PresetOutputError(f"preset {stage.preset!r} output map failed", preset=stage.preset) from None

@@ -35,13 +35,13 @@ from collections.abc import Awaitable, Callable, Mapping, Set
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
 from tai42_contract.app.responses import AwaitingWorker
+from tai42_kit.utils.error_text import error_text, named_error_text
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import FleetResult, LocalApplyResult, OpOutcome, UnknownFleetTargetsError
 from tai42_skeleton.app.bus.ops import FleetOp, ListFailedMcps
 from tai42_skeleton.app.recycle import RECYCLED, SELF_DEFERRED
 from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.runs.recorded_values import error_text, named_error_text
 
 if TYPE_CHECKING:
     from tai42_skeleton.app.bus import WorkerBus, WorkerIdentity

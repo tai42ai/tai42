@@ -116,7 +116,7 @@ async def test_a_preset_fixing_the_queue_runs_on_the_worker_serving_it(
         try:
             return result_map(await call_tool(stack, name, {}))
         except ToolError as exc:
-            if f"Unknown tool: '{name}'" in str(exc):
+            if f"unknown tool: {name}" in str(exc):
                 return None
             raise
 

@@ -1,12 +1,14 @@
-"""Recipient resolution and the template allowlist fence — allowlist normalization,
+"""A recipient's one address and the template allowlist fence — allowlist normalization,
 known-contact admission keyed on the send-from number, and cold-template refusal."""
 
 from __future__ import annotations
 
 import pytest
 from tai42_contract.channels import ChannelDeliveryError, ChannelNotification, ChannelTemplate
+from tai42_kit.settings import reset_all_settings
 
 from tai42_channel_whatsapp.channel import WhatsAppChannel
+from tai42_channel_whatsapp.channel.recipients import canonical_wa_id
 
 from .conftest import _UNLISTED, ALLOWED_A, PHONE_NUMBER_ID, FakeHttpx, FakeRedis, _accepted, make_delivery
 
@@ -20,8 +22,6 @@ def _known_contact_key(wa_id: str, phone_number_id: str = PHONE_NUMBER_ID) -> st
 async def test_template_allowlist_padded_entry_matches_unpadded_recipient(
     fake_redis: FakeRedis, fake_httpx: FakeHttpx, monkeypatch: pytest.MonkeyPatch
 ):
-    from tai42_kit.settings import reset_all_settings
-
     # Allowlist-entry normalization (fail-open) stays meaningful only on the
     # template path — a padded JSON entry matches the unpadded recipient there.
     monkeypatch.setenv("CHANNEL_WHATSAPP_ALLOWED_RECIPIENTS", '[" 15551230001 ", ""]')
@@ -43,8 +43,6 @@ async def test_template_allowlist_padded_entry_matches_unpadded_recipient(
 async def test_empty_allowlist_freeform_sends_but_cold_template_rejected(
     fake_redis: FakeRedis, fake_httpx: FakeHttpx, monkeypatch: pytest.MonkeyPatch
 ):
-    from tai42_kit.settings import reset_all_settings
-
     monkeypatch.delenv("CHANNEL_WHATSAPP_ALLOWED_RECIPIENTS")
     reset_all_settings()
 
@@ -133,6 +131,57 @@ async def test_template_known_contact_keys_on_send_from_number(fake_redis: FakeR
         )
 
     assert not fake_httpx.calls
+
+
+@pytest.mark.parametrize(
+    ("typed", "address"),
+    [
+        (ALLOWED_A, ALLOWED_A),
+        (f"+{ALLOWED_A}", ALLOWED_A),
+        ("+1 (555) 123-0001", ALLOWED_A),
+        ("1.555.123.0001", ALLOWED_A),
+        ("US.13491208655302741918", "US.13491208655302741918"),
+    ],
+)
+def test_a_recipient_has_one_address_however_it_is_typed(typed: str, address: str):
+    assert canonical_wa_id(typed) == address
+
+
+async def test_the_allowlist_compares_digits_on_both_sides(
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("CHANNEL_WHATSAPP_ALLOWED_RECIPIENTS", "+1 555-123-0001")
+    reset_all_settings()
+    fake_httpx.responses.append(_accepted())
+
+    await WhatsAppChannel().notify(
+        ChannelNotification(
+            message="Ping.",
+            recipient="+1 (555) 123 0001",
+            template=ChannelTemplate(name="ping", language="en_US"),
+        )
+    )
+
+    assert fake_httpx.calls[0]["json"]["to"] == "+1 (555) 123 0001"
+
+
+async def test_a_typed_number_is_the_known_contact_who_wrote(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+    fake_redis.store[_known_contact_key(_UNLISTED)] = "1"
+    fake_httpx.responses.append(_accepted())
+
+    await WhatsAppChannel().notify(
+        ChannelNotification(
+            message="Hi again.",
+            recipient=f"+{_UNLISTED}",
+            template=ChannelTemplate(name="reengage", language="en_US"),
+        )
+    )
+
+    assert fake_httpx.calls[0]["json"]["to"] == f"+{_UNLISTED}"
+
+
+def test_the_channel_names_its_connector():
+    assert WhatsAppChannel.connector_id == "whatsapp"
 
 
 async def test_channel_advertises_media_and_template_capabilities():

@@ -2,9 +2,10 @@
 
 Before a route-delivered input's turn starts, the route's turn is opened on it: the thread's lines the session has not
 seen are read, then the route's start program builds the whole input, then the route's state binding runs over it; the
-input is handed the lines as the last act before the kind runs. A turn that ended holding an update for its reply's
-outcome has it settled on its replies. The conversations bridge carries it; the app sets the carrier when it is built,
-so a route turn opened before it is set is an error.
+input is handed the lines as the last act before the kind runs; from there the message's working sign is the turn's.
+Every turn's end reaches the route, which owes the message no reply from there; an update the turn held for its
+reply's outcome is settled on its replies. The conversations bridge carries it; the app sets the carrier when it is
+built, so a route turn opened before it is set is an error.
 """
 
 from __future__ import annotations
@@ -72,11 +73,17 @@ class RouteTurnHooks(Protocol):
         ...
 
     async def settle(self, message_id: str, reply_ids: Sequence[str]) -> None:
-        """Settle, on its ``reply_ids``, what the turn on ``message_id``'s message held for its reply's outcome."""
+        """End the turn on ``message_id``'s message: its working sign stops and its record owes no reply.
+
+        What the turn held for its reply's outcome is settled on its ``reply_ids``.
+        """
         ...
 
     async def take_back(self, message_id: str) -> None:
-        """Take back the handing of the message whose turn's kind is not known to have run on it."""
+        """Take back the handing of a message no kind is known to have run on, its input dropped or its turn cut short.
+
+        Its working sign stops and its record owes no reply.
+        """
         ...
 
 

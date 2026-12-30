@@ -10,7 +10,7 @@ check, under the store's records and its hold.
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable
-from contextlib import AbstractAsyncContextManager, nullcontext
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
@@ -150,7 +150,7 @@ async def _put_installed_file(resource_id: str, data: bytes) -> None:
         await manager.upload_bytes(resource_id, data)
 
     async def remove_object() -> None:
-        await manager.delete_object(resource_id, standing=nullcontext())
+        await manager.remove_objects_unasked([resource_id])
 
     await put_stored_file(resource_id, _INSTALLED_SKILL_FILE, write_object, remove_object)
 

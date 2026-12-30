@@ -20,12 +20,12 @@ import pytest
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.team_things import out_of_reach
 
 from ._ownership_support import (
     create_plugin_record,
     mcp_answer,
     mcp_refusal,
-    out_of_reach,
     plugin_records_listed,
     seed_principal,
     seed_second_key,

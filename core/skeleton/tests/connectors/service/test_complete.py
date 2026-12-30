@@ -4,6 +4,7 @@ failure revoke policy."""
 
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -12,8 +13,14 @@ import pytest
 from tai42_contract.access_control import acting_principal
 from tai42_contract.app import tai42_app
 from tai42_contract.connectors import ConnectAsk
+from tai42_contract.connectors.errors import ConnectorOutOfReachError
 from tai42_contract.connectors.models import ConnectAskOutcome, ConnectionRecord
-from tai42_contract.connectors.service import CompleteConnectResult, ConnectionConflictError, FlowOperation
+from tai42_contract.connectors.service import (
+    CompleteConnectResult,
+    ConnectionConflictError,
+    FlowOperation,
+    StartConnectResult,
+)
 from tai42_contract.ownership import OwnerEndedError, RecordOutOfReachError
 
 from tai42_skeleton.access_control.store import access_control_store
@@ -27,7 +34,10 @@ from tai42_skeleton.connectors.oauth import client as oauth_client
 from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.service.connection_service import (
     ConcurrentConnectionUpdateError,
+    ConnectionNotFoundError,
     complete_connect,
+    patch_sub_services,
+    start_reconnect,
 )
 from tai42_skeleton.connectors.service.connection_service import complete as complete_module
 from tai42_skeleton.connectors.service.connection_service import connect_ask as connect_ask_module
@@ -40,11 +50,12 @@ from ...access_control.conftest import (
     PRINCIPALS_READ_SQL,
     RECORD_LOCK_SQL,
     SHARE_LOCK_SQL,
+    UNLANDED_TRANSFERS_SQL,
     FakeAccessControlPg,
     install_access_control_on,
 )
-from ..conftest import CID, OWNER, make_form_record, make_oauth_record
-from .conftest import REDIRECT, _flow, _token_response
+from ..conftest import CID, CID2, OWNER, make_form_record, make_oauth_record
+from .conftest import ORIGIN, REDIRECT, _flow, _token_response
 
 
 async def _exchange_ok(**kwargs):
@@ -52,7 +63,7 @@ async def _exchange_ok(**kwargs):
 
 
 async def test_complete_connect_unknown_flow(harness, monkeypatch):
-    with pytest.raises(oauth_client.OAuthError, match="state mismatch"):
+    with pytest.raises(oauth_client.OAuthError, match=r"^this sign-in is no longer valid: start again$"):
         await complete_connect(flow_id="no-such", code="c")
 
 
@@ -72,8 +83,8 @@ async def test_complete_connect_creates_the_record_of_the_flow_way_and_owner(har
 
 async def test_complete_connect_refuses_a_second_private_connection_and_revokes_the_fresh_grant(harness, monkeypatch):
     """Two flows of one owner both pass start_connect; the slot refuses the loser at completion."""
-    _, _, store, flows, _, _ = harness
-    store.slots[("acme", OWNER, "private")] = "22222222-2222-4222-8222-222222222222"
+    _, records, _, flows, _, _ = harness
+    records[CID2] = make_oauth_record(connection_id=CID2)
     flow = _flow()
     flows[flow.flow_id] = flow
     revoked: list[str] = []
@@ -87,7 +98,7 @@ async def test_complete_connect_refuses_a_second_private_connection_and_revokes_
 
     monkeypatch.setattr(oauth_client, "exchange_code", fresh)
     monkeypatch.setattr(oauth_client, "revoke", fake_revoke)
-    with pytest.raises(ConnectionConflictError, match="you already have a connection for acme"):
+    with pytest.raises(ConnectionConflictError, match=r"^you already have a connection for Acme: reconnect it$"):
         await complete_connect(flow_id=flow.flow_id, code="auth")
     assert revoked == ["fresh-rt"]
 
@@ -131,7 +142,8 @@ def _completing(monkeypatch, outcome: ConnectAskOutcome) -> list[tuple[Connectio
 @pytest.mark.parametrize("operation", [FlowOperation.CONNECT, FlowOperation.RECONNECT])
 async def test_the_sign_in_s_end_completes_the_flow_s_ask_with_the_record_as_written(harness, monkeypatch, operation):
     _, records, _store, flows, _events, _ = harness
-    records[CID] = make_oauth_record(enabled_sub_services=["mail"])
+    if operation is FlowOperation.RECONNECT:
+        records[CID] = make_oauth_record(enabled_sub_services=["mail"])
     flow = _flow(operation=operation, reconnect_cid=CID if operation is FlowOperation.RECONNECT else None)
     flow.ask = "a1"
     flows[flow.flow_id] = flow
@@ -185,14 +197,14 @@ async def test_a_sign_in_completed_under_another_identity_completes_its_ask_as_t
         connect_ask_steps.register_connect_ask_step(step)
         result = await complete_connect(flow_id=flow.flow_id, code="auth")
     assert acting == [("read", OWNER), ("step", OWNER), ("answer", OWNER)]
-    assert result.ask_outcome == ConnectAskOutcome()
+    assert result.ask_outcome == ConnectAskOutcome(ask="a1")
 
 
-async def test_complete_connect_reconnect_replaces_tokens_and_sub_services(harness, monkeypatch):
+async def test_a_reconnect_s_completion_replaces_the_tokens_and_keeps_the_enabled_sub_services(harness, monkeypatch):
     _, records, _store, flows, _events, _ = harness
-    records[CID] = make_oauth_record(enabled_sub_services=["mail"], state="revoked")
+    records[CID] = make_oauth_record(enabled_sub_services=["cal"], state="revoked")
     flow = _flow(operation=FlowOperation.RECONNECT, reconnect_cid=CID)
-    flow.enabled_sub_services = ["cal"]
+    flow.enabled_sub_services = []
     flows[flow.flow_id] = flow
 
     async def fake_exchange(**kwargs):
@@ -211,8 +223,8 @@ async def test_complete_connect_reconnect_replaces_tokens_and_sub_services(harne
 async def test_a_reconnect_under_the_oauth_way_remakes_a_form_connection(harness, monkeypatch):
     """The form record takes the oauth way, kind and grant, its values gone; id, owner, visibility kept."""
     _, records, _store, flows, _events, _ = harness
-    records[CID] = make_form_record(connector_id="acme", visibility="shared", enabled_sub_services=["mail"]).model_copy(
-        update={"way": "token"}
+    records[CID] = make_form_record(connector_id="acme", visibility="shared", enabled_sub_services=["mail"]).rewritten(
+        {"way": "token"}
     )
     flow = _flow(operation=FlowOperation.RECONNECT, reconnect_cid=CID)
     flows[flow.flow_id] = flow
@@ -287,14 +299,12 @@ async def test_complete_connect_reconnect_without_cid_raises(harness, monkeypatc
         await complete_connect(flow_id=flow.flow_id, code="auth")
 
 
-async def test_complete_connect_connector_uninstalled_mid_flow(harness, monkeypatch):
-    """A connector uninstalled between authorize-start and completion surfaces as
-    a typed OAuthError (the router maps it to a 4xx failed body, not a 500)."""
+async def test_a_completion_whose_connector_was_uninstalled_since_its_start_is_out_of_the_owner_s_reach(harness):
     _, _, _, flows, _, _ = harness
     flow = _flow()
     flows[flow.flow_id] = flow
     registry.reset_registry()
-    with pytest.raises(oauth_client.OAuthError, match="connector acme is not installed"):
+    with pytest.raises(ConnectorOutOfReachError, match="connector acme is not yours or does not exist"):
         await complete_connect(flow_id=flow.flow_id, code="auth")
 
 
@@ -310,8 +320,8 @@ async def test_reconnect_cas_miss_does_not_revoke(harness, monkeypatch):
 
     orig_load = cs_mod.load_record_with_blob
 
-    async def racing_load(cid):
-        rec, blob = await orig_load(cid)
+    async def racing_load(cid, **kwargs):
+        rec, blob = await orig_load(cid, **kwargs)
         store.blobs[cid] = b"rotated-by-peer"  # a peer writes between our load and persist
         return rec, blob
 
@@ -407,7 +417,7 @@ async def test_a_toggle_on_completion_lists_the_sub_services_it_enables(harness,
     _, records, _store, flows, events, _ = harness
     records[CID] = make_oauth_record(enabled_sub_services=["mail"])
     flow = _flow(operation=FlowOperation.TOGGLE_SUBSERVICE_ON, reconnect_cid=CID)
-    flow.enabled_sub_services = ["mail", "cal"]
+    flow.enabled_sub_services = ["cal"]
     flows[flow.flow_id] = flow
     monkeypatch.setattr(oauth_client, "exchange_code", _new_tokens)
 
@@ -542,11 +552,16 @@ def _fresh_tokens_and_revocations(monkeypatch, log: list[str] | None = None) -> 
 
 
 @pytest.mark.parametrize("operation", [FlowOperation.RECONNECT, FlowOperation.TOGGLE_SUBSERVICE_ON])
-async def test_a_reconnect_or_toggle_completion_for_an_ended_owner_is_refused_and_writes_nothing(
-    harness, monkeypatch, standing, operation
+@pytest.mark.parametrize(
+    ("visibility", "let_go"),
+    # A private connection ends with its owner; a shared one passes to an administrator, its grant with it.
+    [("private", ["fresh-rt"]), ("shared", [])],
+)
+async def test_a_regrant_for_an_ended_owner_writes_nothing_and_revokes_the_grant_of_a_private_connection(
+    harness, monkeypatch, standing, operation, visibility, let_go
 ):
     _, records, store, flows, _, _ = harness
-    as_read = make_oauth_record(state="revoked")
+    as_read = make_oauth_record(visibility=visibility)
     records[CID] = as_read
     flow = _flow(operation=operation, reconnect_cid=CID)
     flows[flow.flow_id] = flow
@@ -558,7 +573,55 @@ async def test_a_reconnect_or_toggle_completion_for_an_ended_owner_is_refused_an
 
     assert records[CID] == as_read
     assert store.puts == []
-    assert revoked == []
+    assert revoked == let_go
+
+
+@pytest.mark.parametrize("operation", [FlowOperation.RECONNECT, FlowOperation.TOGGLE_SUBSERVICE_ON])
+@pytest.mark.parametrize("gone", ["before-the-write", "at-the-write"])
+async def test_a_regrant_of_a_connection_that_is_gone_revokes_the_fresh_grant_and_logs_it(
+    harness, monkeypatch, caplog, operation, gone
+):
+    cs_mod, records, _, flows, _, _ = harness
+    flow = _flow(operation=operation, reconnect_cid=CID)
+    flows[flow.flow_id] = flow
+    revoked = _fresh_tokens_and_revocations(monkeypatch)
+    if gone == "at-the-write":
+        records[CID] = make_oauth_record()
+        load = cs_mod.load_record_with_blob
+
+        async def deleted_since(cid, **kwargs):
+            loaded = await load(cid, **kwargs)
+            del records[cid]
+            return loaded
+
+        monkeypatch.setattr(cs_mod, "load_record_with_blob", deleted_since)
+
+    with caplog.at_level(logging.WARNING), pytest.raises(ConnectionNotFoundError):
+        await complete_connect(flow_id=flow.flow_id, code="auth")
+
+    assert revoked == ["fresh-rt"]
+    assert "revoked orphaned fresh grant for connector acme (outcome=success)" in caplog.text
+
+
+async def test_a_sub_service_switched_off_while_a_sign_in_is_open_stays_off(harness, monkeypatch):
+    """Both flows start on ``mail`` and ``cal`` enabled; ``cal`` is switched off before either completes."""
+    _, records, _, _, _, _ = harness
+    records[CID] = make_oauth_record(
+        enabled_sub_services=["mail", "cal"], granted_scopes=["mail.read", "mail.send", "cal.read"]
+    )
+    monkeypatch.setattr(oauth_client, "exchange_code", _exchange_ok)
+    started = await start_reconnect(connection_id=CID, way=None, fields={}, return_url=None, origin=ORIGIN)
+    assert isinstance(started, StartConnectResult)
+    await patch_sub_services(connection_id=CID, desired=["mail"], return_url=None, origin=ORIGIN)
+
+    await complete_connect(flow_id=started.flow_id, code="auth")
+    assert records[CID].enabled_sub_services == ["mail"]
+
+    consent = await patch_sub_services(connection_id=CID, desired=["mail", "cal"], return_url=None, origin=ORIGIN)
+    assert consent.flow_id is not None
+    records[CID] = records[CID].rewritten({"enabled_sub_services": []})
+    await complete_connect(flow_id=consent.flow_id, code="auth")
+    assert records[CID].enabled_sub_services == ["cal"]
 
 
 async def test_a_reconnect_completion_of_a_record_passed_to_another_owner_is_refused_and_writes_nothing(
@@ -606,9 +669,9 @@ async def test_a_reconnect_completion_writes_under_the_record_s_lock_and_the_own
     _fresh_tokens_and_revocations(monkeypatch, standing.executed)
     put = store.put
 
-    async def logged_put(connection_id, blob, **kwargs):
+    async def logged_put(connection, **kwargs):
         standing.executed.append("put")
-        return await put(connection_id, blob, **kwargs)
+        return await put(connection, **kwargs)
 
     monkeypatch.setattr(store, "put", logged_put)
 
@@ -620,6 +683,7 @@ async def test_a_reconnect_completion_writes_under_the_record_s_lock_and_the_own
         SHARE_LOCK_SQL,
         RECORD_LOCK_SQL,
         PRINCIPALS_READ_SQL,
+        UNLANDED_TRANSFERS_SQL,
         "put",
         _SHARE_RELEASED,
     ]

@@ -22,8 +22,7 @@ from ._specs import make_spec, tool_item
 
 _CONNECTOR = "relay_line"
 _REFUSAL = (
-    "manifest: tools row 'relay' (module relay.tools) names no connector; "
-    f"its item relay declares connector {_CONNECTOR}: set connector: {_CONNECTOR}"
+    f"manifest: tools.0 names no connector; its item relay declares connector {_CONNECTOR}: set connector: {_CONNECTOR}"
 )
 
 
@@ -37,7 +36,7 @@ def _shipped_connector(connector_id: str = _CONNECTOR) -> dict[str, Any]:
                 "label": "Paste a key",
                 "credential": {
                     "kind": "form",
-                    "fields": [{"key": "api_key", "label": "API key", "target": "header", "secret": True}],
+                    "fields": [{"key": "api_key", "label": "API key", "target": "env", "secret": True}],
                 },
             }
         ],
@@ -61,7 +60,7 @@ def _manifest(*rows: dict[str, Any]) -> Manifest:
 
 
 def test_a_row_of_an_item_shipping_a_connector_without_the_key_is_refused_naming_row_and_connector() -> None:
-    with pytest.raises(ValueError, match=r"^manifest: tools row ") as excinfo:
+    with pytest.raises(ValueError, match=r"^manifest: tools\.\d names ") as excinfo:
         refuse_tools_rows_missing_their_connector(
             _manifest({"title": "relay", "module": "relay.tools"}), [_spec(_shipping_item())]
         )
@@ -70,7 +69,7 @@ def test_a_row_of_an_item_shipping_a_connector_without_the_key_is_refused_naming
 
 
 def test_a_row_of_an_item_using_a_connector_without_the_key_is_refused() -> None:
-    with pytest.raises(ValueError, match=r"^manifest: tools row ") as excinfo:
+    with pytest.raises(ValueError, match=r"^manifest: tools\.\d names ") as excinfo:
         refuse_tools_rows_missing_their_connector(
             _manifest({"title": "relay", "module": "relay.tools"}), [_spec(_using_item())]
         )
@@ -107,12 +106,12 @@ def test_a_row_whose_module_is_no_items_passes() -> None:
 def test_a_row_under_an_items_module_is_that_items_row_by_the_nearest_parent_package() -> None:
     spec = _spec(tool_item(module="relay", name="relay_base"), _shipping_item())
 
-    with pytest.raises(ValueError, match=r"^manifest: tools row ") as excinfo:
+    with pytest.raises(ValueError, match=r"^manifest: tools\.\d names ") as excinfo:
         refuse_tools_rows_missing_their_connector(
             _manifest({"title": "relay-ping", "module": "relay.tools.ping"}), [spec]
         )
     assert str(excinfo.value) == (
-        "manifest: tools row 'relay-ping' (module relay.tools.ping) names no connector; "
+        "manifest: tools.0 names no connector; "
         f"its item relay declares connector {_CONNECTOR}: set connector: {_CONNECTOR}"
     )
 
@@ -123,11 +122,11 @@ def test_a_row_under_an_items_module_is_that_items_row_by_the_nearest_parent_pac
 def test_a_row_above_an_items_module_is_that_items_row(item: dict[str, Any]) -> None:
     manifest = _manifest({"title": "relay", "module": "relay"})
 
-    with pytest.raises(ValueError, match=r"^manifest: tools row ") as excinfo:
+    with pytest.raises(ValueError, match=r"^manifest: tools\.\d names ") as excinfo:
         refuse_tools_rows_missing_their_connector(manifest, [_spec(item)])
 
     assert str(excinfo.value) == (
-        "manifest: tools row 'relay' (module relay) names no connector; "
+        "manifest: tools.0 names no connector; "
         f"its item relay declares connector {_CONNECTOR}: set connector: {_CONNECTOR}"
     )
     assert manifest.connector_of_module("relay.tools") is None
@@ -137,11 +136,11 @@ def test_the_items_under_one_wide_row_are_named_once_with_the_row() -> None:
     manifest = _manifest({"title": "relay", "module": "relay"})
     spec = _spec(_shipping_item(), _using_item(name="relay_send", module="relay.send"))
 
-    with pytest.raises(ValueError, match=r"^manifest: tools row ") as excinfo:
+    with pytest.raises(ValueError, match=r"^manifest: tools\.\d names ") as excinfo:
         refuse_tools_rows_missing_their_connector(manifest, [spec])
 
     assert str(excinfo.value) == (
-        "manifest: tools row 'relay' (module relay) names no connector; "
+        "manifest: tools.0 names no connector; "
         f"its items relay, relay_send declare connector {_CONNECTOR}: set connector: {_CONNECTOR}"
     )
     assert manifest.connector_of_module("relay.tools") is None
@@ -153,13 +152,13 @@ def test_one_row_of_items_declaring_different_connectors_is_refused_once_per_con
     other_item = {**tool_item(module="relay.send", name="relay_send"), "connector": _shipped_connector(other_connector)}
     manifest = _manifest({"title": "relay", "module": "relay"})
 
-    with pytest.raises(ValueError, match=r"^manifest: tools row ") as excinfo:
+    with pytest.raises(ValueError, match=r"^manifest: tools\.\d names ") as excinfo:
         refuse_tools_rows_missing_their_connector(manifest, [_spec(_shipping_item(), other_item)])
 
     assert str(excinfo.value) == (
-        "manifest: tools row 'relay' (module relay) names no connector; "
+        "manifest: tools.0 names no connector; "
         f"its item relay declares connector {_CONNECTOR}: set connector: {_CONNECTOR}; "
-        "tools row 'relay' (module relay) names no connector; "
+        "tools.0 names no connector; "
         f"its item relay_send declares connector {other_connector}: set connector: {other_connector}"
     )
 
@@ -181,11 +180,11 @@ def test_a_keyed_outer_row_leaves_the_nearer_row_naming_none_refused() -> None:
         {"title": "relay-tools", "module": "relay.tools"},
     )
 
-    with pytest.raises(ValueError, match=r"^manifest: tools row ") as excinfo:
+    with pytest.raises(ValueError, match=r"^manifest: tools\.\d names ") as excinfo:
         refuse_tools_rows_missing_their_connector(manifest, [_spec(_shipping_item())])
 
     assert str(excinfo.value) == (
-        "manifest: tools row 'relay-tools' (module relay.tools) names no connector; "
+        "manifest: tools.1 names no connector; "
         f"its item relay declares connector {_CONNECTOR}: set connector: {_CONNECTOR}"
     )
     assert manifest.connector_of_module("relay.tools") is None
@@ -194,13 +193,13 @@ def test_a_keyed_outer_row_leaves_the_nearer_row_naming_none_refused() -> None:
 def test_every_offending_row_is_named_in_one_refusal() -> None:
     spec = _spec(_shipping_item(), _using_item(name="relay_send", module="relay.send"))
 
-    with pytest.raises(ValueError, match=r"^manifest: tools row ") as excinfo:
+    with pytest.raises(ValueError, match=r"^manifest: tools\.\d names ") as excinfo:
         refuse_tools_rows_missing_their_connector(
             _manifest({"title": "relay", "module": "relay.tools"}, {"title": "send", "module": "relay.send"}), [spec]
         )
 
     assert str(excinfo.value) == (
-        f"{_REFUSAL}; tools row 'send' (module relay.send) names no connector; "
+        f"{_REFUSAL}; tools.1 names no connector; "
         f"its item relay_send declares connector {_CONNECTOR}: set connector: {_CONNECTOR}"
     )
 

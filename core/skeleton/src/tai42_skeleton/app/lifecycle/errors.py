@@ -1,7 +1,17 @@
-"""The failure of the lifecycle handlers a boot or a rebuild runs."""
+"""The failures of the lifecycle handlers a boot or a rebuild runs, and of a tool reload."""
+
+from collections.abc import Iterable
 
 from tai42_kit.db import DatabaseNotConfiguredError
 from tai42_kit.settings import NotConfiguredError
+
+
+class UnknownToolKindError(ValueError):
+    """A tool reload or remove named a kind no reloader is registered for."""
+
+    def __init__(self, kind: str, kinds: Iterable[str]) -> None:
+        """Name ``kind`` and the ``kinds`` that have a reloader."""
+        super().__init__(f"unknown tool kind {kind!r}; the kinds are: {', '.join(sorted(kinds))}")
 
 
 class LifecycleHandlersError(RuntimeError):

@@ -14,19 +14,31 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest
-from tai42_contract.states import AttachBody, StateAttach, StateBinding, StateTemplateDocument, StateUpdate
+from tai42_contract.ownership import HeldNameGoneError
+from tai42_contract.states import AttachBody, StateBinding, StateTemplateDocument, StateUpdate
 from tai42_contract.states.errors import ValueValidationError
-from tai42_contract.states.models import StateBatchWrite, StateDeclaration, StateSubject, WriteOrigin
+from tai42_contract.states.models import (
+    StateBatchWrite,
+    StateContext,
+    StateDeclaration,
+    StateSubject,
+    SubjectCandidates,
+    WriteOrigin,
+)
 from tai42_contract.template import TemplatedText
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 from tai42_kit.utils.data.jq_errors import JqEvaluationError
 
+from tai42_skeleton.sessions.input_binding import BoundInput, InputBinding, InputBindingError
+from tai42_skeleton.sessions.input_shaping import ShapedInput
 from tai42_skeleton.states.outbox import enqueue as enqueue_mod
 from tai42_skeleton.states.outbox import outcome as outcome_mod
 from tai42_skeleton.states.outbox.apply import apply_row
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.tools.state_binding import apply_binding_updates, close_update_set
 
+from ..._fakes.caller_identity import deployment_caller
+from ..._fakes.settled_attaches import settled
 from ..._held_door import held_door
 from .._update_sets import (
     close_then_reopen,
@@ -99,28 +111,32 @@ class _Store:
 @pytest.fixture
 async def in_memory(pg_svc: StatesService, states_pg: FakeStatesPg) -> AsyncIterator[_Store]:
     """A state on the in-memory Postgres with the ``marks`` bed's ``mark`` program."""
-    await pg_svc.put_declaration(
-        StateDeclaration(
-            name="notes", schema={"type": "object"}, subject_kinds=["thread"], default_subject_kind="thread"
+    with deployment_caller():
+        await pg_svc.put_declaration(
+            StateDeclaration(
+                name="notes", schema={"type": "object"}, subject_kinds=["thread"], default_subject_kind="thread"
+            )
         )
-    )
-    await pg_svc.put_template(
-        StateTemplateDocument.model_validate(
-            {
-                "name": "marker",
-                "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
-                "template_jq": {
-                    "mark": {
-                        "purpose": "update",
-                        "params": ["label", "status"],
-                        "writes": [["note"]],
-                        "jq": {"content": '[{op: "set", path: ["note"], value: ($input.label + ":" + $input.status)}]'},
-                    }
-                },
-            }
-        ),
-        replace=False,
-    )
+    with deployment_caller():
+        await pg_svc.put_template(
+            StateTemplateDocument.model_validate(
+                {
+                    "name": "marker",
+                    "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
+                    "template_jq": {
+                        "mark": {
+                            "purpose": "update",
+                            "params": ["label", "status"],
+                            "writes": [["note"]],
+                            "jq": {
+                                "content": '[{op: "set", path: ["note"], value: ($input.label + ":" + $input.status)}]'
+                            },
+                        }
+                    },
+                }
+            ),
+            replace=False,
+        )
     await pg_svc.attach("notes", "marker", AttachBody(path=["m"]))
     with held_door(_TURN_DOOR):
         yield _Store(pg_svc, "notes", memory=states_pg)
@@ -146,7 +162,7 @@ async def scope(request: pytest.FixtureRequest) -> AsyncIterator[str]:
 
 
 async def _apply(store: _Store, binding: StateBinding, scope: str | None, end: str = "done") -> None:
-    await apply_binding_updates(binding_app(store.svc), binding, {}, end, "door-1", idempotency_scope=scope)
+    await apply_binding_updates(binding_app(store.svc), settled(binding), {}, end, "door-1", idempotency_scope=scope)
 
 
 def _overtake_next_check(store: _Store, monkeypatch: pytest.MonkeyPatch, other: Callable[[], Awaitable[None]]) -> None:
@@ -327,17 +343,15 @@ async def test_a_delivery_whose_key_is_taken_holds_nothing_for_the_reply(
     assert (await store.writes(), len(await store.keys(scope))) == (1, 1)
 
 
-@pytest.mark.parametrize("scope_expr", [None, "false"], ids=["no updates", "no attach engaged"])
+@pytest.mark.parametrize("engaged", [True, False], ids=["no updates", "no attach engaged"])
 async def test_a_set_with_no_update_to_make_asks_the_store_nothing(
-    store: _Store, scope: str, monkeypatch: pytest.MonkeyPatch, scope_expr: str | None
+    store: _Store, scope: str, monkeypatch: pytest.MonkeyPatch, engaged: bool
 ) -> None:
-    (attach,) = closing(store.state).states
-    empty: dict[str, Any] = {"updates": []} if scope_expr is None else {"scope_expr": TemplatedText(content=scope_expr)}
-    binding = StateBinding(states=[StateAttach.model_validate({**attach.model_dump(), **empty})])
+    attaches = settled(updates_of(store.state)) if engaged else []
 
     with monkeypatch.context() as unreachable:
         unreachable.setattr(store.svc, "_store", None)
-        await _apply(store, binding, scope)
+        await apply_binding_updates(binding_app(store.svc), attaches, {}, "done", "door-1", idempotency_scope=scope)
 
     assert (await store.statuses(), await store.keys(scope)) == ([], [])
 
@@ -353,6 +367,48 @@ async def test_a_refused_save_leaves_no_key_and_the_set_is_written_next(
     await _apply(store, closing(store.state), scope)
 
     assert (await store.record(), len(await store.keys(scope))) == ({"closed": True}, 1)
+
+
+def _delete_the_state_before_the_save(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Delete the state once the next set is evaluated, before its save is written."""
+    insert = enqueue_mod.insert_pending_save
+
+    async def _state_gone(*args: Any, **kwargs: Any) -> Any:
+        await store.svc._store.remove_declarations([store.state])
+        return await insert(*args, **kwargs)
+
+    monkeypatch.setattr(enqueue_mod, "insert_pending_save", _state_gone)
+
+
+@pytest.mark.parametrize("live", [True, False], ids=["live", "at-the-run-s-end"])
+async def test_a_set_whose_state_was_deleted_before_its_save_fails_with_the_state_s_name(
+    store: _Store, scope: str, monkeypatch: pytest.MonkeyPatch, live: bool
+) -> None:
+    _delete_the_state_before_the_save(store, monkeypatch)
+
+    with pytest.raises(HeldNameGoneError) as refused:
+        await _apply(store, closing(store.state), None if live else scope)
+
+    assert str(refused.value) == f"state {store.state} does not exist (deleted)"
+    assert (await store.statuses(), await store.keys(scope)) == ([], [])
+
+
+async def test_a_session_turn_s_binding_whose_state_was_deleted_before_its_save_fails_with_the_state_s_name(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _delete_the_state_before_the_save(store, monkeypatch)
+    candidates = SubjectCandidates(target_kind="agent", target_name="a")
+    context = StateContext(door="hook", candidates=candidates, thread=None)
+    binding = InputBinding(attaches=settled(closing(store.state)), state_context=context)
+
+    with pytest.raises(InputBindingError) as failed:
+        await BoundInput(binding, ShapedInput(text="hi")).apply_updates(
+            binding_app(store.svc), "done", input_id=f"in-{uuid.uuid4().hex[:12]}", answers_reply=False
+        )
+
+    gone = f"state {store.state} does not exist (deleted)"
+    assert str(failed.value) == f"state binding update failed: {gone}"
+    assert await store.statuses() == []
 
 
 async def test_a_transaction_lost_before_its_commit_leaves_neither_save_nor_key(

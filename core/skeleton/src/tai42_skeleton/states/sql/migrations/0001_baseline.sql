@@ -20,9 +20,10 @@ CREATE SEQUENCE IF NOT EXISTS state_catalog_versions AS BIGINT;
 -- `subject_kinds` it serves and the `default_subject_kind` a door's ambient subject
 -- resolves to, and an optional per-state `retention_days` (INT4; NULL keeps records
 -- forever unless the global default is set). `version` is drawn from
--- `state_catalog_versions` on every write to the row (an attachment write or an attached
--- template's replace included). Both schemas are JSON: they read back with their members in the
--- order they were written. Their checks refuse a NUL character or a lone surrogate.
+-- `state_catalog_versions` on every write to the row (an attachment write or any write of an
+-- attached template's row included). Both schemas are JSON: they read back with their members in the
+-- order they were written. Their checks refuse a NUL character or a lone surrogate. `ownership` is the
+-- state's ownership fields as opaque JSONB, over the declaration and every row keyed by its name.
 CREATE TABLE IF NOT EXISTS state_declarations (
     name                 TEXT PRIMARY KEY,
     description          TEXT        NOT NULL DEFAULT '',
@@ -31,6 +32,7 @@ CREATE TABLE IF NOT EXISTS state_declarations (
     subject_kinds        JSONB       NOT NULL DEFAULT '[]'::jsonb,
     default_subject_kind TEXT        NOT NULL DEFAULT '',
     retention_days       INTEGER,
+    ownership            JSONB       NOT NULL,
     updated_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
     version              BIGINT      NOT NULL DEFAULT nextval('state_catalog_versions')
 );
@@ -41,24 +43,33 @@ CREATE TABLE IF NOT EXISTS state_declarations (
 -- only field that tells an unedited shipped template from an operator-owned one.
 -- `version` is drawn from `state_catalog_versions` on every write to the row. `body` is JSON: it
 -- reads back with its members in the order they were written. Its check refuses a NUL character or a
--- lone surrogate.
+-- lone surrogate. `jq_source` is the template's jq file as its owner typed it, NULL where it has none;
+-- the copy the jq library builds from is a stored object. `ownership` is the template's ownership
+-- fields as opaque JSONB. `id` tells this record from one stored under the same name before or after it:
+-- drawn when the row is inserted, kept by every later write.
 CREATE TABLE IF NOT EXISTS state_templates (
     name         TEXT PRIMARY KEY,
+    id           TEXT        NOT NULL UNIQUE,
     body         JSON        NOT NULL DEFAULT '{}' CHECK ((body::jsonb) IS NOT NULL),
     programs     JSON        NOT NULL DEFAULT '{}' CHECK ((programs::jsonb) IS NOT NULL),
+    jq_source    TEXT,
+    ownership    JSONB       NOT NULL,
     shipped_hash TEXT,
     updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     version      BIGINT      NOT NULL DEFAULT nextval('state_catalog_versions')
 );
 
--- One attachment of a template on a state at `path`, carrying the resolved `parameters`
+-- One attachment of a template on a state at `path`, carrying its `parameters` as given
 -- and the attach-time `declarations` values. The effective schema on the state is
 -- recomposed from every attachment in the same transaction as an attach write. `parameters` and
 -- `declarations` are JSON: they read back with their members in the order they were written.
--- Their checks refuse a NUL character or a lone surrogate.
+-- Their checks refuse a NUL character or a lone surrogate. `template` is the name the state reads,
+-- whichever record stands under it; `template_id` the `id` of the record the attach was made to, whose writes
+-- alone may rewrite the state. The row outlives that record.
 CREATE TABLE IF NOT EXISTS state_attachments (
     state        TEXT        NOT NULL,
     template     TEXT        NOT NULL,
+    template_id  TEXT        NOT NULL,
     path         JSONB       NOT NULL DEFAULT '[]'::jsonb,
     parameters   JSON        NOT NULL DEFAULT '{}' CHECK ((parameters::jsonb) IS NOT NULL),
     declarations JSON        NOT NULL DEFAULT '{}' CHECK ((declarations::jsonb) IS NOT NULL),
@@ -66,6 +77,7 @@ CREATE TABLE IF NOT EXISTS state_attachments (
     PRIMARY KEY (state, template)
 );
 CREATE INDEX IF NOT EXISTS state_attachments_template_idx ON state_attachments (template);
+CREATE INDEX IF NOT EXISTS state_attachments_template_id_idx ON state_attachments (template_id);
 
 -- One record: the JSON `data` document for a subject, validated whole against the
 -- state's effective schema on every write, plus its `updated_at` (the write's
@@ -176,7 +188,8 @@ CREATE TABLE IF NOT EXISTS state_outbox (
     record_keys        TEXT[]      NOT NULL,
     subject_keys       TEXT[]      NOT NULL,
     targets            TEXT[]      NOT NULL,
-    states             TEXT[]      NOT NULL,             -- every state the row writes
+    -- every state the row writes, each standing: a state's delete takes its part of the row
+    states             TEXT[]      NOT NULL,
     run_id             TEXT,
     trace_id           TEXT,                             -- the run's monitoring trace, when one was active
     parent_span_id     TEXT,                             -- the span live when the save was staged

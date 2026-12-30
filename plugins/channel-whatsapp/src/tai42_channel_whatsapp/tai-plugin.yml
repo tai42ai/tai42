@@ -30,6 +30,67 @@ provides:
     description: >-
       Deliver ask questions to a human on WhatsApp via the Meta Cloud API and
       bridge the reply back.
+    settings:
+      - key: CHANNEL_WHATSAPP_APP_SECRET
+        secret: true
+        stands_for: deployment
+      - key: CHANNEL_WHATSAPP_VERIFY_TOKEN
+        secret: true
+        stands_for: deployment
+      - key: CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY
+        secret: true
+        stands_for: deployment
+      - key: CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY_PASSPHRASE
+        secret: true
+        stands_for: deployment
+    connector:
+      id: whatsapp
+      cardinality: many
+      noun:
+        one: number
+        many: numbers
+      details_labels:
+        - key: waba_id
+          label: Messaging account id
+        - key: display_phone_number
+          label: Number
+      ways:
+        - id: signup
+          label: Sign up with Meta
+          credential:
+            kind: external
+            fields:
+              - key: pin
+                label: 'Two-step verification PIN: six digits. A number that has one gives its own.'
+                required: true
+                secret: true
+                target: env
+          page: /signup
+        - id: paste
+          label: Enter the values yourself
+          credential:
+            kind: form
+            fields:
+              - key: phone_number_id
+                label: Phone number id
+                required: true
+                target: env
+              - key: waba_id
+                label: Messaging account id
+                required: true
+                target: env
+              - key: access_token
+                label: >-
+                  Access token: a token of this deployment's Meta app, for a number that is
+                  not in use in the WhatsApp Business app
+                required: true
+                secret: true
+                target: env
+              - key: pin
+                label: 'Two-step verification PIN: six digits. A number that has one gives its own.'
+                required: true
+                secret: true
+                target: env
     routes:
       base: channels/whatsapp
       paths:
@@ -42,7 +103,7 @@ provides:
           methods:
             - POST
           public: true
-        - path: /flow-encryption
+        - path: /signup
           methods:
-            - POST
-          public: false
+            - GET
+          public: true

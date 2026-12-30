@@ -26,6 +26,7 @@ from tai42_skeleton.conversations import persons as persons_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.caps import AddressAdmission
 from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations.pair_code_mask import PAIR_CODE_MASK
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_ids import PERSON_THREAD_PREFIX
 from tai42_skeleton.conversations.turn import accessors as accessors_module
@@ -48,6 +49,7 @@ from .conftest import (
     _wire,
     _wire_tool,
     serve_stores,
+    serve_tool,
 )
 
 
@@ -264,7 +266,7 @@ async def test_event_api_thread_posts_a_signed_callback(conversations_env, monke
     )
     _wire_tool(monkeypatch, lambda kw: "event answer")
     result = await turn_module.submit_event(
-        "tool-api", _event_submission(address="u-7", event=_event()), "alice", client_connected=_connected
+        "tool-api", _event_submission(address="alice/u-7", event=_event()), "alice", client_connected=_connected
     )
     assert result.answer is None  # 202: the answer is delivered out of band
     await _settle()
@@ -296,7 +298,7 @@ async def test_event_api_thread_inline_wait_returns_the_answer_and_suppresses_th
     _wire_tool(monkeypatch, lambda kw: "inline answer")
     result = await turn_module.submit_event(
         "tool-api",
-        _event_submission(address="u-7", event=_event(), wait_seconds=WAIT_TIMEOUT_S),
+        _event_submission(address="alice/u-7", event=_event(), wait_seconds=WAIT_TIMEOUT_S),
         "alice",
         client_connected=_connected,
     )
@@ -305,6 +307,35 @@ async def test_event_api_thread_inline_wait_returns_the_answer_and_suppresses_th
     assert result.answer is not None
     assert result.answer.answer == "inline answer"
     assert posted == []  # the sync wait delivered it; no callback fired
+
+
+async def test_an_event_s_sync_wait_ends_at_the_route_s_own_max(conversations_env, monkeypatch):
+    _wire(monkeypatch, FakeManager(_tool_api_route().model_copy(update={"sync_wait_max_seconds": 1})))
+    conversations_env.seed_route("tool-api")
+    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    _wire_tool(monkeypatch, lambda kw: "seed")
+    await turn_module.submit_api_message("tool-api", "u-7", "hi", "alice", wait_seconds=0, client_connected=_connected)
+    await _settle()
+
+    release = asyncio.Event()
+
+    class _HeldTool(DeclaresNoRunKind):
+        async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None) -> str:
+            await park_until(release)
+            return "late answer"
+
+    serve_tool(monkeypatch, _HeldTool())
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        result = await turn_module.submit_event(
+            "tool-api",
+            _event_submission(address="alice/u-7", event=_event(), wait_seconds=99999),
+            "alice",
+            client_connected=_connected,
+        )
+
+    assert result.answer is None
+    release.set()
+    await _settle()
 
 
 async def test_event_api_thread_gone_client_falls_to_the_callback(conversations_env, monkeypatch):
@@ -332,7 +363,7 @@ async def test_event_api_thread_gone_client_falls_to_the_callback(conversations_
 
     result = await turn_module.submit_event(
         "tool-api",
-        _event_submission(address="u-7", event=_event(), wait_seconds=WAIT_TIMEOUT_S),
+        _event_submission(address="alice/u-7", event=_event(), wait_seconds=WAIT_TIMEOUT_S),
         "alice",
         client_connected=_gone,
     )
@@ -448,6 +479,23 @@ async def test_event_on_a_linked_person_thread_carries_the_person_fields_like_a_
     assert result.thread_id == message_kwargs["thread_id"]
 
 
+async def test_a_pairing_code_in_an_event_turns_reply_is_stored_masked_and_sent_whole(conversations_env, monkeypatch):
+    channel = FakeChannel()
+    _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
+    _seed_multichannel_linked_person(monkeypatch, conversations_env)
+    _wire_tool(monkeypatch, lambda kw: "send LINK-ABCD1234")
+
+    result = await turn_module.submit_event(
+        "tool-line", _event_submission(address="+15550002222", event=_event()), "svc-int", client_connected=_connected
+    )
+    await _settle()
+
+    record = await _store().get_record(result.message_id)
+    assert record is not None
+    assert record.answer == f"send {PAIR_CODE_MASK}"
+    assert [send.message for send in channel.sends] == ["send LINK-ABCD1234"]
+
+
 async def test_event_on_a_linked_person_thread_never_writes_greets_or_classifies(conversations_env, monkeypatch):
     channel = FakeChannel()
     route = _tool_channel_route(start_expr=".")
@@ -478,9 +526,9 @@ async def test_event_on_a_linked_person_thread_never_writes_greets_or_classifies
     monkeypatch.setattr(target_module, "classify", lambda text: classify_calls.append(text) or real_classify(text))
     real_greeting = pairing_module._greeting_and_code
 
-    async def _greeting_spy(multichannel):
+    async def _greeting_spy(multichannel, route):
         greeting_calls.append(multichannel)
-        return await real_greeting(multichannel)
+        return await real_greeting(multichannel, route)
 
     monkeypatch.setattr(pairing_module, "_greeting_and_code", _greeting_spy)
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
@@ -736,8 +784,9 @@ async def test_a_rate_capped_event_never_burns_the_idempotency_key(conversations
     assert record.answer_status == "answered"
 
 
-async def test_an_api_address_from_another_principal_is_a_404_while_its_thread_id_reaches_it(
-    conversations_env, monkeypatch
+@pytest.mark.parametrize("by", ["address", "thread_id"])
+async def test_an_api_thread_is_reached_as_listed_by_another_principal_and_never_by_the_bare_user_id(
+    conversations_env, monkeypatch, by
 ):
     _wire(monkeypatch, FakeManager(_tool_api_route()))
     conversations_env.seed_route("tool-api")
@@ -749,21 +798,22 @@ async def test_an_api_address_from_another_principal_is_a_404_while_its_thread_i
     )
     await _settle()
 
-    # bob addressing the same end-user id composes a DIFFERENT (bob-qualified) thread → 404.
+    # The end-user id alone is no address the listing shows: nothing is joined to it.
     with pytest.raises(turn_module.ThreadNotFoundError):
         await turn_module.submit_event(
             "tool-api", _event_submission(address="u-7", event=_event()), "bob", client_connected=_connected
         )
 
-    # bob CAN reach alice's thread by its listed thread_id — the trusted-integration surface.
-    result = await turn_module.submit_event(
-        "tool-api", _event_submission(thread_id=seed.thread_id, event=_event()), "bob", client_connected=_connected
-    )
+    if by == "address":
+        listed = _event_submission(address="alice/u-7", event=_event())
+    else:
+        listed = _event_submission(thread_id=seed.thread_id, event=_event())
+    result = await turn_module.submit_event("tool-api", listed, "bob", client_connected=_connected)
     await _settle()
     record = await _store().get_record(result.message_id)
     assert record is not None
     # The record satisfies _new_record's api-door invariant: it carries the thread's
-    # qualifying principal (alice), and records bob as the authorizer.
+    # principal (alice), and records bob as the authorizer.
     assert record.caller_principal == "alice"
     assert record.submitted_by == "bob"
 

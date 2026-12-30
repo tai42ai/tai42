@@ -38,7 +38,7 @@ from ._another_driver import (
 from ._asking_platform import AskingPlatform, ask_call, asking_platform, step, tool_call
 from ._rig import DURABLE
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "access_control_off")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "every_preset_has_an_owner", "access_control_off")
 
 _ABANDONED = {"tai42:resume_abandoned": True}
 

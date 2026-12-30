@@ -11,6 +11,7 @@ import logging
 import re
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -24,6 +25,7 @@ from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app.route_registry import GenerationView, RouteMatcherTable, RouteMetadata
+from tai42_skeleton.app.route_registry.serving_order import in_serving_order
 from tai42_skeleton.middleware import rate_limit
 from tai42_skeleton.settings.audit_log import AuditLogSettings
 from tai42_skeleton.settings.rate_limit import FamilyOverride, RateLimitSettings
@@ -85,7 +87,7 @@ _SURFACE: list[RouteMetadata] = [
     _meta("/ready", ["GET"], authed=False),
     _meta("/api/hooks", ["GET"], authed=True),
     _meta("/api/hooks/trigger-links", ["GET"], authed=True),
-    _meta("/{spa_path:path}", ["GET"], authed=False),
+    replace(_meta("/{spa_path:path}", ["GET"], authed=False), control_plane_excluded=True),
 ]
 
 _ROUTES = [
@@ -116,7 +118,7 @@ def _registered_surface(monkeypatch):
     which a swapped-in surface does not move)."""
     # The family budgets are read from the same swapped-in surface (it declares none, so every
     # family is charged the settings' default unless a test declares otherwise).
-    monkeypatch.setattr(rate_limit.route_registry, "live_routes", lambda: list(_SURFACE))
+    monkeypatch.setattr(rate_limit.route_registry, "serving_routes", lambda: list(_SURFACE))
     rate_limit._reset_route_matchers_cache()
     yield
     rate_limit._reset_route_matchers_cache()
@@ -140,7 +142,8 @@ def _mount_registry(monkeypatch):
 def _match_against_mounts(monkeypatch, registry) -> None:
     """Match every request against ``_SURFACE`` plus whatever the mount recording left in
     ``registry``."""
-    monkeypatch.setattr(rate_limit.route_registry, "live_routes", lambda: [*_SURFACE, *registry.live_routes()])
+    served = in_serving_order([*_SURFACE, *registry.live_routes()])
+    monkeypatch.setattr(rate_limit.route_registry, "serving_routes", lambda: served)
     rate_limit._reset_route_matchers_cache()
 
 
@@ -338,7 +341,7 @@ def test_unregistered_path_passes_through(monkeypatch):
 
 
 @pytest.mark.usefixtures("_transport_surface")
-@pytest.mark.parametrize("path", ["/mcp", "/sse", "/messages", "/messages/x", "/app/alpha"])
+@pytest.mark.parametrize("path", ["/mcp", "/sse", "/messages/", "/messages/x", "/app/alpha"])
 def test_a_mounted_transport_surface_is_never_the_public_catch_all(monkeypatch, path: str):
     # The SPA catch-all matches EVERY GET, the mounted transport paths included — so
     # without their own records the limiter would charge credential-gated MCP traffic to
@@ -420,7 +423,9 @@ def test_a_route_recorded_after_the_first_request_is_covered(monkeypatch):
     # routes and the new route is unthrottled for the life of the process.
     surface = list(_SURFACE)
     registry = SimpleNamespace(
-        version=1, live_routes=lambda: list(surface), holds_out=lambda path, *, control_plane_excluded: False
+        version=1,
+        serving_routes=lambda: in_serving_order(surface),
+        holds_out=lambda path, *, control_plane_excluded: False,
     )
     monkeypatch.setattr(rate_limit, "route_registry", registry)
     monkeypatch.setattr(
@@ -562,7 +567,7 @@ def test_declared_family_overrides_path_derivation(monkeypatch):
         Route("/api/channels/web/uploads", _ok, methods=["POST"]),
         Route("/api/channels/web/messages", _ok, methods=["POST"]),
     ]
-    monkeypatch.setattr(rate_limit.route_registry, "live_routes", lambda: surface)
+    monkeypatch.setattr(rate_limit.route_registry, "serving_routes", lambda: surface)
     rate_limit._reset_route_matchers_cache()
     # The declared family bursts at 1, the derived one at 5 — so the uploads route trips on its own
     # counter while the sibling message route, on the disjoint channels_web counter, stays open.
@@ -622,7 +627,7 @@ def test_family_override_key_case_is_folded(monkeypatch):
 def test_an_override_reaches_a_family_named_with_a_capital(monkeypatch, declared_family: str | None):
     route = "/Alpha/Family/{item}"
     surface = [_meta(route, ["GET"], authed=False, rate_limit_family=declared_family)]
-    monkeypatch.setattr(rate_limit.route_registry, "live_routes", lambda: surface)
+    monkeypatch.setattr(rate_limit.route_registry, "serving_routes", lambda: surface)
     assert list(rate_limit.family_budgets(surface)) == ["alpha_family"]
     settings = _settings(families={"Alpha_Family": FamilyOverride(burst=1)})
     monkeypatch.setattr(rate_limit, "rate_limit_settings", lambda: settings)

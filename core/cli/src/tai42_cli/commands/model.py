@@ -2,9 +2,9 @@
 
 Each attached file is uploaded through ``POST /api/media`` first, then ``POST /api/model-call`` is read as its event
 stream. ``--stream`` prints each event as it comes, one readable line ``<event> <summary>`` (under ``--json`` each
-frame's JSON line); otherwise the ``result`` frame's answer (text as it is, a structured answer as JSON) or a paused
-run's ``pause`` is printed, and ``--json`` prints the frame's whole object. A stream's ``error`` message is printed as
-the server wrote it and exits non-zero; a pause is no failure.
+frame's JSON line); otherwise the ``result`` frame's answer (text as it is, a structured answer as JSON, a null answer
+as nothing) or a paused run's ``pause`` is printed, and ``--json`` prints the frame's whole object. A stream's ``error``
+message is printed as the server wrote it and exits non-zero; a pause is no failure.
 """
 
 from __future__ import annotations
@@ -91,14 +91,14 @@ def _print_readable(lines: SessionEventLines, event: str | None, payload: Any) -
 
 
 def _print_result(result: dict[str, Any], *, json_output: bool) -> None:
-    """The answer as text or JSON, or the pause as JSON; under ``--json`` the whole result."""
+    """The answer as text or JSON, nothing where it is null, or the pause as JSON; under ``--json`` the whole result."""
     if json_output:
         print_json(result)
     elif "pause" in result:
         write_text(render_json(result["pause"]))
     elif isinstance(result["answer"], str):
         write_text(result["answer"])
-    else:
+    elif result["answer"] is not None:
         write_text(render_json(result["answer"]))
 
 
@@ -119,6 +119,14 @@ def call_model(
     presets: Annotated[
         str | None, typer.Option("--presets", help=f"The presets exposed to the model as tools: {_JSON_OR_FILE}.")
     ] = None,
+    stop_after_tool: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--stop-after-tool",
+            help="A tool or preset of this call, by name, after which the turn ends with no answer from the model, "
+            "unless it failed or a tool not named so was called beside it; repeatable.",
+        ),
+    ] = None,
     attach: Annotated[
         list[str] | None,
         typer.Option(
@@ -131,11 +139,25 @@ def call_model(
         str | None,
         typer.Option("--response-format", help=f"The answer's JSON Schema, or a stored schema: {_JSON_OR_FILE}."),
     ] = None,
+    structured_output_retries: Annotated[
+        int | None,
+        typer.Option(
+            "--structured-output-retries",
+            help="How many times the model is asked again after an answer that does not match the response format.",
+        ),
+    ] = None,
     llm_provider: Annotated[str | None, typer.Option("--llm-provider", help="The model provider.")] = None,
     llm_kwargs: Annotated[
         str | None, typer.Option("--llm-kwargs", help=f"The model's settings as a JSON object: {_JSON_OR_FILE}.")
     ] = None,
     max_steps: Annotated[int | None, typer.Option("--max-steps", help="This call's step bound.")] = None,
+    context_overflow: Annotated[
+        str | None,
+        typer.Option(
+            "--context-overflow",
+            help=f"How this call shortens a long conversation, as a JSON object: {_JSON_OR_FILE}.",
+        ),
+    ] = None,
     thread: Annotated[
         str | None, typer.Option("--thread", help="The conversation the call continues and adds to.")
     ] = None,
@@ -144,6 +166,12 @@ def call_model(
     ] = None,
     checkpoint_provider: Annotated[
         str | None, typer.Option("--checkpoint-provider", help="The checkpoint provider the thread lives on.")
+    ] = None,
+    thread_retention: Annotated[
+        str | None,
+        typer.Option(
+            "--thread-retention", help=f"How long the call's thread is kept, as a JSON object: {_JSON_OR_FILE}."
+        ),
     ] = None,
     unseen: Annotated[
         str | None,
@@ -169,9 +197,10 @@ def call_model(
     ] = None,
     stream: Annotated[bool, typer.Option("--stream", help="Print each event of the run as it comes.")] = False,
 ) -> None:
-    """Call a model with a prompt, optional tools, an optional answer schema and an optional thread it remembers.
+    r"""Call a model with a prompt, optional tools, an optional answer schema and an optional thread it remembers.
 
-    Example: ``tai model call "what is in this?" --attach ./shot.png --thread notes``
+    Example: ``tai model call "what is in this?" --attach ./shot.png \
+    --thread notes``
     """
     ctx_obj = app_context(ctx)
     given_attachments = attach or []
@@ -185,13 +214,17 @@ def call_model(
             "instructions": _instructions(instructions),
             "tools": tool or None,
             "presets": _json_flag(presets, param_hint="--presets"),
+            "stop_after_tools": stop_after_tool or None,
             "response_format": _json_flag(response_format, param_hint="--response-format"),
+            "structured_output_retries": structured_output_retries,
             "llm_provider": llm_provider,
             "llm_kwargs": _json_flag(llm_kwargs, param_hint="--llm-kwargs"),
             "max_steps": max_steps,
+            "context_overflow": _json_flag(context_overflow, param_hint="--context-overflow"),
             "thread": thread,
             "checkpoint": checkpoint,
             "checkpoint_provider": checkpoint_provider,
+            "thread_retention": _json_flag(thread_retention, param_hint="--thread-retention"),
             "system_content_kwargs": _json_flag(system_content, param_hint="--system-content"),
             "user_content_kwargs": _json_flag(user_content, param_hint="--user-content"),
         }

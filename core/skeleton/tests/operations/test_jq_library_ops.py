@@ -14,17 +14,21 @@ from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.tools import ReferenceHolder
 from tai42_kit.utils.data.jq_errors import JqProgramError
-from tai42_kit.utils.data.jq_library import current_library
-from tai42_kit.utils.data.jq_util import run_jq_first
 
 import tai42_skeleton.operations.state_templates as template_ops
-from tai42_skeleton.operations import BadRequestError, ConflictError, ValidationRejectedError
+from tai42_skeleton.operations import BadRequestError, ConflictError, NotSupportedError, ValidationRejectedError
 from tai42_skeleton.operations.jq_library import put_jq_library_files
 from tai42_skeleton.operations.template_door import template_door
 
+from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.jq_library_place import LibraryPlace, install_library_place
+from .._fakes.jq_library_rows import copy_of, no_library_rows_store
+from .._fakes.ownership_check import every_role_reads_every_feature
+
+pytestmark = pytest.mark.usefixtures("acting_deployment")
 
 _SCHEMA = {"type": "object", "properties": {"ledger": {"type": "array", "items": {"type": "object"}}}}
 _SIZE_FILE = "jq-library/state-templates/summary.jq"
@@ -45,16 +49,12 @@ def installed(monkeypatch: pytest.MonkeyPatch) -> Iterator[LibraryPlace]:
         yield place
 
 
-async def _held_defs() -> set[str]:
-    return set((await current_library()).by_name)
-
-
 # --------------------------------------------------------------------------- #
 # PUT /api/jq-library/files                                                    #
 # --------------------------------------------------------------------------- #
 async def test_the_uploaded_set_becomes_exactly_the_files_under_one_eviction(installed: LibraryPlace) -> None:
-    installed.store.items["jq-library/files/old.jq"] = "def old: 1;"
-    assert await _held_defs() == {"base", "old"}
+    installed.store_file("old.jq", "def old: 1;")
+    assert await installed.held_defs() == {"base", "old"}
 
     result = await put_jq_library_files({"base.jq": "def base: 5;", "sub/math.jq": "def double: base * 2;"})
 
@@ -62,10 +62,24 @@ async def test_the_uploaded_set_becomes_exactly_the_files_under_one_eviction(ins
     assert result["deleted"] == ["old.jq"]
     assert result["kept"] == 1
     assert result["fanout"]["mode"] == "fleet"
-    assert installed.store.items["jq-library/files/sub/math.jq"] == "def double: base * 2;"
+    assert installed.store.items["jq-library/files/sub/math.jq"] == copy_of("def double: base * 2;")
     assert "jq-library/files/old.jq" not in installed.store.items
     assert installed.published() == [_EVICT_LIBRARY]
-    assert await _held_defs() == {"base", "double"}
+    assert await installed.held_defs() == {"base", "double"}
+
+
+async def test_a_set_with_no_database_for_its_records_is_refused_by_the_setting_with_nothing_stored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with install_library_place(monkeypatch, {}) as place:
+        no_library_rows_store(monkeypatch)
+        with pytest.raises(NotSupportedError) as refused:
+            await put_jq_library_files({"a.jq": "def a: 1;"})
+        assert str(refused.value) == (
+            "the jq library file store is not configured: set TAI_DATABASE_DEFAULT_PG_PASSWORD"
+        )
+        assert place.store.items == {}
+        assert place.published() == []
 
 
 async def test_a_set_equal_to_the_stored_files_writes_and_evicts_nothing(installed: LibraryPlace) -> None:
@@ -80,7 +94,7 @@ async def test_an_uploaded_set_with_a_def_that_does_not_compile_writes_nothing(i
     with pytest.raises(ValidationRejectedError) as excinfo:
         await put_jq_library_files({"base.jq": "def base: 5;", "broken.jq": "def broken: nothere;"})
     assert excinfo.value.status == 422
-    assert "jq library file 'jq-library/files/broken.jq', def broken/0 does not compile: " in str(excinfo.value)
+    assert str(excinfo.value) == "jq library file broken.jq: nothere/0 is not defined"
     assert installed.store.items == before
     assert installed.published() == []
 
@@ -115,19 +129,19 @@ async def test_a_set_where_one_key_is_a_directory_of_another_is_refused_before_a
 async def test_a_set_that_turns_a_stored_file_into_a_directory_deletes_it_before_the_upload(
     installed: LibraryPlace,
 ) -> None:
-    installed.store.items["jq-library/files/x.jq"] = "def x: 1;"
+    installed.store_file("x.jq", "def x: 1;")
 
     result = await put_jq_library_files({"base.jq": "def base: 5;", "x.jq/y.jq": "def y: 2;"})
 
     assert result["written"] == ["x.jq/y.jq"]
     assert result["deleted"] == ["x.jq"]
     assert "jq-library/files/x.jq" not in installed.store.items
-    assert installed.store.items["jq-library/files/x.jq/y.jq"] == "def y: 2;"
-    assert await _held_defs() == {"base", "y"}
+    assert installed.store.items["jq-library/files/x.jq/y.jq"] == copy_of("def y: 2;")
+    assert await installed.held_defs() == {"base", "y"}
 
 
 async def test_a_set_leaving_out_a_held_file_is_refused_with_nothing_written(installed: LibraryPlace) -> None:
-    installed.store.items["jq-library/files/old.jq"] = "def old: 1;"
+    installed.store_file("old.jq", "def old: 1;")
     installed.holders["jq-library/files/old.jq"] = [_holder("reader")]
     before = dict(installed.store.items)
 
@@ -151,10 +165,10 @@ async def test_a_template_installs_with_its_jq_file_and_its_programs_call_it(ins
     saved = await template_ops.put_state_template("summary", _DOCUMENT, jq=_SIZE_DEF)
 
     assert saved["name"] == "summary"
-    assert installed.store.items[_SIZE_FILE] == _SIZE_DEF
+    assert installed.store.items[_SIZE_FILE] == copy_of(_SIZE_DEF)
     assert await installed.states.get_template("summary") is not None
     assert installed.published() == [_EVICT_LIBRARY]
-    assert "ledger_size" in await _held_defs()
+    assert "ledger_size" in await installed.held_defs()
 
 
 async def test_a_template_whose_program_calls_a_def_no_file_brings_writes_nothing(installed: LibraryPlace) -> None:
@@ -164,7 +178,8 @@ async def test_a_template_whose_program_calls_a_def_no_file_brings_writes_nothin
     assert excinfo.value.status == 422
     assert "ledger_size/0 is not defined" in str(excinfo.value)
     assert installed.store.items == before
-    assert await installed.states.get_template("summary") is None
+    with pytest.raises(RecordOutOfReachError):
+        await installed.states.get_template("summary")
     assert installed.published() == []
 
 
@@ -174,7 +189,8 @@ async def test_a_template_whose_jq_file_does_not_compile_writes_nothing(installe
         await template_ops.put_state_template("summary", _DOCUMENT, jq=_SIZE_DEF + "\ndef broken: nothere;")
     assert _SIZE_FILE in str(excinfo.value)
     assert installed.store.items == before
-    assert await installed.states.get_template("summary") is None
+    with pytest.raises(RecordOutOfReachError):
+        await installed.states.get_template("summary")
     assert installed.published() == []
 
 
@@ -196,7 +212,7 @@ async def test_an_existing_template_without_replace_is_a_conflict_that_writes_no
     installed.bus.publish_calls.clear()
     with pytest.raises(ConflictError):
         await template_ops.put_state_template("summary", {"schema": _SCHEMA}, jq="def other: 1;")
-    assert installed.store.items[_SIZE_FILE] == _SIZE_DEF
+    assert installed.store.items[_SIZE_FILE] == copy_of(_SIZE_DEF)
     assert installed.published() == []
 
 
@@ -208,7 +224,33 @@ async def test_a_replace_without_jq_removes_the_templates_file(installed: Librar
 
     assert _SIZE_FILE not in installed.store.items
     assert installed.published() == [_EVICT_LIBRARY]
-    assert "ledger_size" not in await _held_defs()
+    assert "ledger_size" not in await installed.held_defs()
+
+
+async def test_a_put_stores_the_jq_file_as_typed_beside_its_copy(installed: LibraryPlace) -> None:
+    await template_ops.put_state_template("summary", _DOCUMENT, jq=_SIZE_DEF)
+    assert installed.states_store.templates["summary"]["jq_source"] == _SIZE_DEF
+    assert installed.store.items[_SIZE_FILE] == copy_of(_SIZE_DEF)
+
+    await template_ops.put_state_template("summary", {"schema": _SCHEMA}, replace=True)
+    assert installed.states_store.templates["summary"]["jq_source"] is None
+
+
+async def test_a_put_with_no_jq_file_composes_in_the_installer_s_view(
+    installed: LibraryPlace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    every_role_reads_every_feature(monkeypatch)
+    installed.store_file("hers.jq", "def hers: 1;", owner="alice")
+    installed.store_file("his.jq", "def his: 2;", owner="bob")
+
+    def calling(name: str) -> dict[str, Any]:
+        return {"schema": _SCHEMA, "template_jq": {"uses": {"purpose": "input", "jq": {"content": name}}}}
+
+    with bound_caller_identity("alice"):
+        await template_ops.put_state_template("plain", calling("hers"))
+        with pytest.raises(ValidationRejectedError, match="his/0 is not defined"):
+            await template_ops.put_state_template("other", calling("his"))
+    assert set(installed.states_store.templates) == {"plain"}
 
 
 async def test_a_replace_with_the_same_jq_writes_and_evicts_no_file(installed: LibraryPlace) -> None:
@@ -252,7 +294,8 @@ async def test_a_delete_removes_the_document_and_its_file(installed: LibraryPlac
 
     assert await template_ops.delete_state_template("summary") == {"deleted": True, "name": "summary"}
 
-    assert await installed.states.get_template("summary") is None
+    with pytest.raises(RecordOutOfReachError):
+        await installed.states.get_template("summary")
     assert _SIZE_FILE not in installed.store.items
     assert installed.published() == [_EVICT_LIBRARY]
 
@@ -267,8 +310,8 @@ async def test_a_delete_of_a_def_another_library_file_calls_refuses_that_file_s_
 
     assert _SIZE_FILE not in installed.store.items
     with pytest.raises(JqProgramError, match=r"ledger_size/0 is not defined at jq library file .*uses\.jq"):
-        await run_jq_first("busy", None)
-    assert await run_jq_first("base", None) == 5
+        await installed.run("busy")
+    assert await installed.run("base") == 5
 
 
 async def test_a_delete_whose_file_is_held_is_refused_and_keeps_the_document(installed: LibraryPlace) -> None:
@@ -282,7 +325,7 @@ async def test_a_delete_whose_file_is_held_is_refused_and_keeps_the_document(ins
     assert excinfo.value.status == 409
     assert f"file {_SIZE_FILE} cannot be deleted" in str(excinfo.value)
     assert await installed.states.get_template("summary") is not None
-    assert installed.store.items[_SIZE_FILE] == _SIZE_DEF
+    assert installed.store.items[_SIZE_FILE] == copy_of(_SIZE_DEF)
     assert installed.published() == []
 
 
@@ -308,4 +351,5 @@ async def test_a_delete_removes_the_file_under_the_lock_before_the_document(
     await template_ops.delete_state_template("summary")
 
     assert seen == [(True, True)]
-    assert await installed.states.get_template("summary") is None
+    with pytest.raises(RecordOutOfReachError):
+        await installed.states.get_template("summary")

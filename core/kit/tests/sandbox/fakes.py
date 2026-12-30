@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import math
 import posixpath
 import shlex
 import tarfile
@@ -173,7 +174,7 @@ class FakeExecHandle(SandboxExecHandle):
         self,
         argv: Sequence[str],
         *,
-        timeout_seconds: float,
+        timeout_seconds: float | None,
         late: tuple[float, Callable[[], None]] | None = None,
         output: bytes = b"",
         held: bool = False,
@@ -185,11 +186,13 @@ class FakeExecHandle(SandboxExecHandle):
         self._block_length = 0
         self._block: bytes | None = b""
         self._on_block: Callable[[bytes], None] | None = None
-        self._timeout_seconds = timeout_seconds
+        self._timeout_seconds = math.inf if timeout_seconds is None else timeout_seconds
         self._ended = asyncio.Event()
         self._timed_out = False
         loop = asyncio.get_running_loop()
-        self._timers = [loop.call_later(timeout_seconds, self._on_deadline)]
+        self._timers: list[asyncio.TimerHandle] = []
+        if timeout_seconds is not None:
+            self._timers.append(loop.call_later(timeout_seconds, self._on_deadline))
         if argv[0] == "sleep":
             self._timers.append(loop.call_later(float(argv[1]), self._end))
         if late is not None:
@@ -566,7 +569,7 @@ class FakeSandboxSession(ManagedSandboxSession):
             return ExecResult(exit_code=4, stdout="", stderr="")
         return ExecResult(exit_code=0, stdout="", stderr="")
 
-    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float) -> SandboxExecHandle:
+    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float | None) -> SandboxExecHandle:
         command, length = self._start_exec(argv)
         handle = self._interactive(command, timeout_seconds=timeout_seconds)
         handle.await_block(length, lambda block: self._run_interactive(handle, command, block))
@@ -579,7 +582,7 @@ class FakeSandboxSession(ManagedSandboxSession):
             printed = _printenv(argv[1], self._exec_environment(block, interactive=True))
             handle.end_with(printed.stdout.encode(), exit_code=printed.exit_code)
 
-    def _interactive(self, argv: Sequence[str], *, timeout_seconds: float) -> FakeExecHandle:
+    def _interactive(self, argv: Sequence[str], *, timeout_seconds: float | None) -> FakeExecHandle:
         if list(argv) == conformance_bounds.past_bound_argv("interactive"):
             # Its output passes the bound at once; it leaves its late marker unless it is killed first.
             late_marker = self._resolve(_late_marker("interactive"))
@@ -963,6 +966,9 @@ class FakeSandbox(ManagedSandbox):
         self.mounted[mount] = definition
         return ReadyEnvironment(mount=mount, provider_ref={"environment": ref})
 
+    async def _environment_stands(self, cache_key: str, environment: ReadyEnvironment) -> bool:
+        return cache_key in self.prepared
+
     async def _remove_environment(self, cache_key: str) -> None:
         ref = self.prepared.pop(cache_key, None)
         if ref is not None:
@@ -1017,6 +1023,7 @@ class VerbLackingSandbox(FakeSandbox):
     session_cls: ClassVar[type[FakeSandboxSession]] = VerbLackingSession
     _remove_disk = ManagedSandbox._remove_disk
     _prepare_environment = ManagedSandbox._prepare_environment
+    _environment_stands = ManagedSandbox._environment_stands
     _remove_environment = ManagedSandbox._remove_environment
 
     @property

@@ -31,10 +31,11 @@ import redis as redis_lib
 from tai42_kit.conversations.inbound_media import inbound_media_placeholder
 
 from tai42_e2e.channel_stubs import TINY_PDF, TINY_PNG
+from tai42_e2e.media_references import MEDIA_REFERENCE
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.waiting import wait_for_async
 
-from ._bridge_support import MEDIA_REF_RE, BridgeHarness, open_visitor
+from ._bridge_support import BridgeHarness, open_visitor
 
 # The web-media stack boots twilio + whatsapp on their in-process stubs; a real
 # selection breaks the stubs, so the module is left out of the run when TAI_E2E_REAL names any of them.
@@ -143,7 +144,7 @@ async def test_upload_returns_pending_served_ref_that_404s_before_the_send_binds
     # An image carries no download filename (only a document does).
     assert data["filename"] is None
     url = data["url"]
-    assert MEDIA_REF_RE.match(url), url
+    assert MEDIA_REFERENCE.fullmatch(url), url
     assert url == f"/api/interactions/media/{data['media_id']}", data
 
     # The bytes 404 while the item is PENDING — the capability id leaks nothing before the send binds it.

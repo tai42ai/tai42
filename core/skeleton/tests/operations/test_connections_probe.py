@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import pytest
+from tai42_contract.connectors.providers import McpServerDescriptor, SubServiceDescriptor
 
 from tai42_skeleton.connectors.providers import registry
-from tai42_skeleton.connectors.store.persistence import ServedRecord
 from tai42_skeleton.connectors.token_injection import ManagedAuth
 from tai42_skeleton.operations import connections as conn_ops
 
 from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.stored_connections import hold_connections
 from ..connectors.conftest import CID, install, make_form_record, make_form_stdio_descriptor
 
 
@@ -23,16 +24,9 @@ def _installed(monkeypatch):
     registry.reset_registry()
 
 
-def _loader(record):
-    async def _load(cid):
-        return ServedRecord(record=record, single=False) if cid == record.connection_id else None
-
-    return _load
-
-
 async def test_a_form_connection_is_probed_with_the_record_as_served_read_only(monkeypatch: pytest.MonkeyPatch) -> None:
     record = make_form_record(enabled_sub_services=["search"], config_values={"api_key": "k"})
-    monkeypatch.setattr(conn_ops, "load_served_record_or_none", _loader(record))
+    hold_connections(monkeypatch, record)
     served = make_form_record(enabled_sub_services=["search"], config_values={"api_key": "from-the-store"})
     calls: list[tuple] = []
 
@@ -58,7 +52,7 @@ async def test_a_connection_that_would_need_a_refresh_reads_unreachable_unprobed
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     record = make_form_record(enabled_sub_services=["search"])
-    monkeypatch.setattr(conn_ops, "load_served_record_or_none", _loader(record))
+    hold_connections(monkeypatch, record)
 
     async def _serve(cid, *, allow_refresh=True, loaded=None):
         return None
@@ -75,6 +69,29 @@ async def test_a_connection_that_would_need_a_refresh_reads_unreachable_unprobed
 async def test_a_connection_whose_connector_is_not_installed_has_nothing_reachable(monkeypatch) -> None:
     registry.reset_registry()
     record = make_form_record(enabled_sub_services=["search"])
-    monkeypatch.setattr(conn_ops, "load_served_record_or_none", _loader(record))
+    hold_connections(monkeypatch, record)
     view = await conn_ops.get_connection(connection_id=CID)
     assert view["unreachable_sub_services"] == ["search"]
+
+
+async def test_a_sandbox_server_is_neither_probed_nor_told_unreachable(monkeypatch: pytest.MonkeyPatch) -> None:
+    registry.reset_registry()
+    descriptor = make_form_stdio_descriptor()
+    sandbox = SubServiceDescriptor(
+        id="shell", display_name="Shell", mcp_server=McpServerDescriptor(type="sandbox", command="acme-mcp")
+    )
+    install(descriptor.model_copy(update={"sub_services": {**descriptor.sub_services, "shell": sandbox}}))
+    record = make_form_record(enabled_sub_services=["search", "shell"])
+    probed: list[str] = []
+
+    async def _serve(cid, *, allow_refresh=True, loaded=None):
+        return record
+
+    async def _probe(descriptor, sub_service, *, auth):
+        probed.append(sub_service)
+        return False
+
+    monkeypatch.setattr(conn_ops, "serve_record", _serve)
+    monkeypatch.setattr(conn_ops, "probe", _probe)
+    assert await conn_ops._probe_unreachable(record) == ["search"]
+    assert probed == ["search"]

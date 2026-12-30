@@ -22,13 +22,13 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound,
 
 import tai42_skeleton.connectors.runtime.refresh as refresh_mod
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
-from tai42_skeleton.connectors.oauth import crypto, discovery
+from tai42_skeleton.connectors.oauth import discovery
 from tai42_skeleton.connectors.runtime import refresh_owner
 from tai42_skeleton.connectors.runtime.refresh import ConnectorErroredError, serve_record
 
 from .client_store_fake import FakeClientStore
 from .conftest import CID, CID2, install, make_discovered_descriptor
-from .credential_path import job_loop
+from .credential_path import SealedStore, job_loop
 from .credential_path import owner_loop as serving_stand_in
 from .oauth_fakes import FakeOAuthServer, Reply
 
@@ -46,29 +46,20 @@ def _token(record) -> str:
     return record.access_token.get_secret_value()
 
 
-class _Store:
-    """A compare-and-set store; with ``hang`` its write sets ``entered`` and waits until ``release`` is set."""
+class _Store(SealedStore):
+    """The sealed store; with ``hang`` its write sets ``entered`` and waits until ``release`` is set."""
 
     def __init__(self, record: ConnectionRecord, *, hang: bool = False) -> None:
-        self.blob = crypto.encrypt(record.to_storage_json().encode(), aad=record.connection_id)
-        self.cid = record.connection_id
+        super().__init__(record)
         self.hang = hang
         self.entered = threading.Event()
         self.release = threading.Event()
-        self.writes = 0
 
-    def record(self) -> ConnectionRecord:
-        return ConnectionRecord.model_validate_json(crypto.decrypt(self.blob, aad=self.cid))
-
-    async def put(self, connection_id, blob, *, create_only=False, expected_blob=None, session_expires_at=None):
+    async def put(self, connection, *, create_only=False, expected_blob=None):
         if self.hang:
             self.entered.set()
             await poll_until(self.release.is_set)
-        if expected_blob is not None and expected_blob != self.blob:
-            return False
-        self.blob = blob
-        self.writes += 1
-        return True
+        return await super().put(connection, create_only=create_only, expected_blob=expected_blob)
 
 
 class _Wiring:
@@ -95,9 +86,9 @@ def wiring(monkeypatch: pytest.MonkeyPatch, fake: FakeOAuthServer, client_store_
         auth_method="client_secret_post",
     )
 
-    async def _load(connection_id):
+    async def _load(connection_id, *, durable=False):
         store = w.stores[connection_id]
-        return store.record(), store.blob
+        return store.record(), store.connection()
 
     @asynccontextmanager
     async def _lock(connection_id):
@@ -115,16 +106,12 @@ def wiring(monkeypatch: pytest.MonkeyPatch, fake: FakeOAuthServer, client_store_
     async def _none(cid):
         return None
 
-    async def _claim(cid, seconds):
-        return False
-
-    monkeypatch.setattr(refresh_mod, "load_record_with_blob", _load)
+    monkeypatch.setattr(refresh_mod, "load_as_stored", _load)
     monkeypatch.setattr(refresh_mod, "connection_lock", _lock)
     monkeypatch.setattr(refresh_mod, "token_store", lambda: _StoreRouter(w))
     monkeypatch.setattr(refresh_mod, "refresh_cooldown_active", _false)
     monkeypatch.setattr(refresh_mod, "open_refresh_cooldown", _none)
     monkeypatch.setattr(refresh_mod, "clear_refresh_cooldown", _none)
-    monkeypatch.setattr(refresh_mod, "claim_keep_alive", _claim)
     return w
 
 
@@ -132,8 +119,8 @@ class _StoreRouter:
     def __init__(self, wiring: _Wiring) -> None:
         self._wiring = wiring
 
-    async def put(self, connection_id, blob, **kwargs):
-        return await self._wiring.stores[connection_id].put(connection_id, blob, **kwargs)
+    async def put(self, connection, **kwargs):
+        return await self._wiring.stores[connection.facts.connection_id].put(connection, **kwargs)
 
 
 def _expired(cid: str = CID, *, issuer: str) -> ConnectionRecord:
@@ -141,6 +128,7 @@ def _expired(cid: str = CID, *, issuer: str) -> ConnectionRecord:
     return ConnectionRecord(
         connection_id=cid,
         connector_id="remote",
+        connector_display_name="Remote",
         kind="oauth",
         way="signin",
         owner=DEPLOYMENT_PRINCIPAL,
@@ -151,7 +139,9 @@ def _expired(cid: str = CID, *, issuer: str) -> ConnectionRecord:
         access_token_expires_at=now - timedelta(seconds=5),
         state="connected",
         grant=ConnectionGrant(issuer=issuer, client_id=APP),
+        single=True,
         created_at=now,
+        credential_written_at=now,
     )
 
 

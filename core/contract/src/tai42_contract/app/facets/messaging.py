@@ -7,7 +7,15 @@ from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from tai42_contract.channels import Channel, CorrelationStore, InboundAnswerResult, InboundBridge, SendOutcome
+from tai42_contract.channels import (
+    AnswerClaim,
+    Channel,
+    CorrelationStore,
+    InboundAnswerResult,
+    InboundBridge,
+    ReactionClaim,
+    SendOutcome,
+)
 from tai42_contract.conversations import (
     AnswerPart,
     ConversationTargetKind,
@@ -48,7 +56,7 @@ class AppWebhookVerifiers(Protocol):
 
 @runtime_checkable
 class AppChannels(Protocol):
-    """The channel registry namespace (``app.channels``) and inbound-answer ladder."""
+    """The channel registry namespace (``app.channels``) and the claims of a channel's inbound answers."""
 
     def register(self, name: str, channel: Channel) -> None:
         """Register a :class:`Channel` under ``name`` and declare its door, ``channel:<name>``.
@@ -98,54 +106,88 @@ class AppChannels(Protocol):
         """Resolve one inbound participant reply against its pending ask.
 
         This is the ONE shared inbound-answer ladder every correlated channel calls
-        instead of hand-rolling its own "forward → interpret 2xx/404/400 →
-        release/bridge/keep" sequence.
+        instead of hand-rolling its own "claim → read the outcome →
+        release/bridge/keep" sequence. The claim is made in this process, never by a request to
+        the deployment's own public door.
 
         Returns an :class:`InboundAnswerResult`: the ``outcome`` the channel maps to its
-        transport ack, plus the door's ``retry_reason``/``retry_field`` when it rejected
+        transport ack, plus the claim's ``retry_reason``/``retry_field`` when it refused
         the answer's content, so a channel that owns its correction surface can render the
-        door's specific message.
+        claim's specific message.
 
         A channel computes its own opaque ``correlation_key`` for the participant's address,
-        provides the ``answer`` value to forward to the door, its
+        provides the ``answer`` value to claim, its
         :class:`~tai42_contract.channels.CorrelationStore`, and an :class:`InboundBridge` of the
         fields a bridged turn needs.
 
         SEAM SYMMETRY (``bridge.params`` ↔ answer params): the ``InboundBridge`` may carry opaque
         channel enrichment in ``params`` — the answer-path counterpart of a conversation entry's
         ``params``. The ladder threads it BOTH ways so enrichment is never dropped on either arm:
-        the answer is forwarded to the ask's callback door as ``{"answer": answer, "params":
-        params}`` (params present only when set), landing on
+        the answer is claimed with them, landing on
         :attr:`~tai42_contract.interactions.models.InteractionResponse.params` for the asking run
         to read beside ``answer``; and on the BRIDGE arm the same ``params`` are passed to
         ``accept`` as its entry ``params``. ``bridge.medium_message_id`` rides both arms the same
-        way: in the callback body as ``medium_message_id`` (landing on
+        way: with the claim (landing on
         :attr:`~tai42_contract.interactions.models.InteractionResponse.medium_message_id`) and to
         ``accept`` on the bridge arm. ``bridge.reply_to_medium_message_id``, the id of the message
-        the reply quotes, rides both arms likewise: in the callback body as
-        ``reply_to_medium_message_id`` (present only when set, landing on
+        the reply quotes, rides both arms likewise: with the claim (landing on
         :attr:`~tai42_contract.interactions.models.InteractionResponse.reply_to_medium_message_id`)
         and to ``accept`` on the bridge arm. The ladder:
 
         * No pending ask on the key -> :attr:`InboundAnswerOutcome.NO_CORRELATION`
           with NO side effect: the CALLER bridges the reply as a normal turn (the
           ladder never bridges on a miss, exactly as each channel did by hand).
-        * The door accepts (2xx) -> release the correlation, return
+        * The answer is recorded -> release the correlation, return
           :attr:`InboundAnswerOutcome.FORWARDED`.
-        * The door returns 404 (the ask was withdrawn/expired/cancelled) -> release,
-          bridge the reply as a fresh turn, return :attr:`InboundAnswerOutcome.BRIDGED`.
-        * The door returns 400 on a LIVE ask -> read the door's ``retry_in_place``
-          (default True): True keeps the correlation, notifies the participant what's
+        * The ask takes no answer any more (answered elsewhere, withdrawn, expired, closed) or
+          is a run's to answer -> release, bridge the reply as a fresh turn, return
+          :attr:`InboundAnswerOutcome.BRIDGED`.
+        * The answer is refused on a LIVE ask -> read the claim's ``retry_in_place``:
+          True keeps the correlation, notifies the participant what's
           expected, fires ONE operator event, returns :attr:`InboundAnswerOutcome.RETRY_KEPT`;
           False (a hard mismatch) releases, notifies the participant the question is closed,
           fires the event, bridges the reply, returns :attr:`InboundAnswerOutcome.BRIDGED`.
-        * Anything else (401/413/5xx, or a transport fault) -> do NOT release; raise
+        * The ask's submit check failed -> do NOT release; raise
           :class:`AnswerForwardError` so the channel's webhook redelivery re-runs the
           ladder. The answer is never silently lost.
 
-        The callback host is pinned to the platform's configured public base before the
-        forward; a stored callback whose host does not match is released and treated as
+        The callback is pinned to the platform's configured public base before the
+        claim; a stored callback whose host does not match is released and treated as
         :attr:`InboundAnswerOutcome.NO_CORRELATION`.
+        """
+        ...
+
+    async def claim_answer(
+        self,
+        callback_url: str,
+        answer: Any,
+        *,
+        medium_message_id: str | None,
+        params: dict[str, str] | None,
+    ) -> AnswerClaim:
+        """Claim ``answer`` for the question ``callback_url`` names, and say how the claim ended.
+
+        For a channel that keeps its own question records instead of a :class:`CorrelationStore`.
+        ``callback_url`` is the delivery's, its last path segment the question's ticket; a ticket
+        that resolves to nothing is ``GONE``. The claim is made in this process and does every
+        check the public callback door does. ``medium_message_id`` is the id the medium gave the
+        reply (``None`` when it gave none) and ``params`` the opaque channel enrichment, bounded by
+        :func:`~tai42_contract.entry_params.validate_entry_params`.
+        """
+        ...
+
+    async def react(self, callback_url: str, event: Any, values: Any) -> ReactionClaim:
+        """Run the open form's reaction for ``event`` with the ``values`` filled so far.
+
+        ``callback_url`` is the question's, as :meth:`claim_answer` takes it. Nothing is recorded.
+        """
+        ...
+
+    def probe_interval_seconds(self) -> int:
+        """The seconds between two checks a channel makes of whether its connections still stand.
+
+        One setting of the deployment for every channel; a channel's repeating check reads it at
+        each tick.
         """
         ...
 
@@ -363,7 +405,9 @@ class AppConversations(Protocol):
 
         ``after`` is a ``message_id``. The ``accepted`` records with ``origin="client"`` and
         ``inbound_kind="message"`` on that message's thread whose acceptance follows it, in
-        acceptance order, each a :class:`PendingMessage`. Read-only and in-process (it reads the
+        acceptance order, each a :class:`PendingMessage`. A pairing message (``/link``, ``/unlink``, a
+        message carrying a pair code, on a target with multichannel on) is a turn of its own and is never
+        listed, so no turn gives way to one. Read-only and in-process (it reads the
         same thread index the turn engine batches over), bounded by the thread's FIFO depth.
 
         A body running inside a turn asks this — with ``after`` the turn's own lead ``message_id`` —

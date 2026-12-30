@@ -19,7 +19,8 @@ reads before the check.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, NoReturn
@@ -46,6 +47,7 @@ from tai42_skeleton.channels.settle import complete_owed_settle
 from tai42_skeleton.interactions.answer_check import FormFieldRefusedError, check_answer, read_reply_text
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED, is_caller_ask
 from tai42_skeleton.interactions.continuation_dispatch import continuation_due_timing, fire_continuation_after_claim
+from tai42_skeleton.interactions.expiry import expired_refusal
 from tai42_skeleton.interactions.form_shape_words import row_labels
 from tai42_skeleton.interactions.kill import kill_park
 from tai42_skeleton.interactions.question_format import stored_question
@@ -59,14 +61,13 @@ from tai42_skeleton.interactions.settings import (
     interactions_settings,
     interactions_store_configured,
 )
-from tai42_skeleton.interactions.store import KILL_ACT_ON_PENDING, InteractionStore, UnreadableQuestion, ttl
+from tai42_skeleton.interactions.store import KILL_ACT_ON_PENDING, AskHead, InteractionStore, UnreadableQuestion, ttl
 from tai42_skeleton.interactions.store.address import AskAddress
 from tai42_skeleton.interactions.store.pending_order import PendingPosition
 from tai42_skeleton.interactions.withdrawal import (
     cancel_session_ask,
     lost_claim_refusal,
     withdrawn_mark_refusal,
-    withdrawn_refusal,
 )
 from tai42_skeleton.operations import (
     BadRequestError,
@@ -162,6 +163,19 @@ async def _claim_storable_answer(
         raise BadRequestError(str(exc)) from exc
 
 
+@asynccontextmanager
+async def _door_store() -> AsyncGenerator[tuple[InteractionStore, Any]]:
+    """The interaction store and its Redis client, for a door that acts on one ask.
+
+    With no store configured no interaction can exist: a 404 byte-identical to the genuine miss, so
+    the door is no oracle.
+    """
+    if not interactions_store_configured():
+        raise NotFoundError("Interaction not found")
+    async with client_ctx(RedisClient, interactions_settings().redis) as r:
+        yield InteractionStore(interactions_settings().key_prefix), r
+
+
 async def _let_the_run_go_on(
     store: InteractionStore, r: Any, request: InteractionRequest, response: InteractionResponse
 ) -> None:
@@ -202,13 +216,13 @@ async def _held_person_ask(store: InteractionStore, r: Any, interaction_id: str)
     return state
 
 
-def _refuse_ended(state: InteractionState) -> InteractionState:
-    """``state``, or a 409 where it is already answered or withdrawn."""
+def _refuse_ended[State: InteractionState | AskHead](interaction_id: str, state: State) -> State:
+    """``interaction_id``'s ``state``, or a 409 where it is already answered or expired."""
+    expired = expired_refusal(interaction_id, state)
+    if expired is not None:
+        raise ConflictError(expired)
     if state.status == "answered":
         raise ConflictError("Interaction already answered")
-    withdrawn = withdrawn_refusal(state.request.interaction_id, state)
-    if withdrawn is not None:
-        raise ConflictError(withdrawn)
     return state
 
 
@@ -216,17 +230,18 @@ async def _load_answerable_state(store: InteractionStore, r: Any, interaction_id
     """Read the interaction state and run the pre-audience guards.
 
     A missing state is a 404, or a 409 naming the cause where the ask's withdrawn mark stands, an EXTERNAL question a
-    400 (answered via its callback URL), an already-answered or withdrawn question a 409. Returns the answerable state.
+    400 (answered via its callback URL), an already-answered or expired question a 409. Returns the
+    answerable state.
     """
     state = await _held_person_ask(store, r, interaction_id)
     if state.request.answer_format is AnswerFormat.EXTERNAL:
         raise BadRequestError("external interactions are answered via their callback URL")
-    return _refuse_ended(state)
+    return _refuse_ended(interaction_id, state)
 
 
 async def _load_open_state(store: InteractionStore, r: Any, interaction_id: str) -> InteractionState:
     """The pre-audience guards of :func:`_load_answerable_state` but its refusal of an EXTERNAL question."""
-    return _refuse_ended(await _held_person_ask(store, r, interaction_id))
+    return _refuse_ended(interaction_id, await _held_person_ask(store, r, interaction_id))
 
 
 def _mismatch_text(exc: AnswerMismatchError, request: InteractionRequest) -> str:
@@ -295,13 +310,7 @@ _StateLoader = Callable[[InteractionStore, Any, str], Awaitable[InteractionState
 
 async def _answer(interaction_id: str, answer: Any, load_state: _StateLoader) -> dict:
     """Answer ``interaction_id`` with ``answer`` on the state ``load_state`` reads, through the door's one claim."""
-    # OFF gate: with no store configured no interaction can exist — a 404
-    # byte-identical to the genuine miss below, so the door is no oracle.
-    if not interactions_store_configured():
-        raise NotFoundError("Interaction not found")
-    store = InteractionStore(interactions_settings().key_prefix)
-
-    async with client_ctx(RedisClient, interactions_settings().redis) as r:
+    async with _door_store() as (store, r):
         state = await load_state(store, r, interaction_id)
         await _record_answer(store, r, state, answer)
 
@@ -365,13 +374,10 @@ async def read_open_interaction(interaction_id: str) -> InteractionRequest:
     """The ask ``interaction_id`` as the answer door's gates read it, all but its ``external`` refusal; answers nothing.
 
     The door's refusals hold: ``404`` for an id the machinery holds nothing of, ``403`` for a caller
-    the ask is not addressed to, ``409`` for an ask answered or withdrawn. Its caller completes an
+    the ask is not addressed to, ``409`` for an ask answered, expired or withdrawn. Its caller completes an
     ``external`` ask's own surface, which the door's route and tool face refuse.
     """
-    if not interactions_store_configured():
-        raise NotFoundError("Interaction not found")
-    store = InteractionStore(interactions_settings().key_prefix)
-    async with client_ctx(RedisClient, interactions_settings().redis) as r:
+    async with _door_store() as (store, r):
         state = await _load_open_state(store, r, interaction_id)
     _authorize_actor(AskAddress.of_request(state.request))
     return state.request
@@ -406,13 +412,7 @@ async def react_interaction(interaction_id: str, event: dict, values: dict) -> d
     stored request is never rewritten. A closed form is a ``409``, a malformed request a
     ``400``, and a handler that raises or times out a loud ``502`` (never a stale value).
     """
-    # OFF gate: with no store configured no interaction can exist — a 404 byte-identical to
-    # the genuine miss, mirroring the answer door.
-    if not interactions_store_configured():
-        raise NotFoundError("Interaction not found")
-    store = InteractionStore(interactions_settings().key_prefix)
-
-    async with client_ctx(RedisClient, interactions_settings().redis) as r:
+    async with _door_store() as (store, r):
         # The answer door's exact correlation — existence/format/status + the gate —
         # applied before the reaction runs, inheriting it, adding nothing.
         state = await _load_answerable_state(store, r, interaction_id)
@@ -454,10 +454,10 @@ async def cancel_interaction(interaction_id: str) -> dict:
 
     Status-gated exactly like the answer door, by what the store still holds for the id: a
     PENDING (or parked) question cancels; a held ``answered`` question is a loud ``409``
-    conflict; a session's ask held ``withdrawn`` meets the withdrawal's ``409`` above — a re-cancel
-    among them — and so, until the ask's expiry, does an id with no state whose withdrawn mark
-    stands: a session's ask withdrawn before it was persisted, and a question of a paused run
-    that a later call on its thread took down. Any other id with no state is a ``404``,
+    conflict, naming the expiry where its deadline closed it; an id with no state whose
+    withdrawn mark stands, until the ask's expiry, meets the withdrawal's ``409`` above — a
+    re-cancel among them: a session's ask withdrawn, and a question of a paused run that a
+    later call on its thread took down. Any other id with no state is a ``404``,
     whatever ended it, as at the answer door; so the teardown re-run on a cancelled run
     chain's ask is a clean no-op, and its re-cancel reports the question gone rather than
     double-tearing anything down. It is a TEARDOWN door, so unlike the user-facing answer door it
@@ -469,29 +469,17 @@ async def cancel_interaction(interaction_id: str) -> dict:
     deadline, owes that channel one settle, completed as this door returns where the channel is
     reachable and behind the door otherwise; the rest of the run's takedown is durable and
     finishes behind the door. The question already sent stays on the medium: a
-    participant who still answers it reaches the callback door, which answers a question whose
-    state is gone with a ``404`` and a withdrawn one with the withdrawal's ``409``; the inbound
-    ladder maps either to a fresh bridged turn.
+    participant's later reply to it is bridged as a fresh turn.
 
     The gate is ``answer_interaction``'s (after the existence/status guards): only a caller who
     reads the ask cancels it; every other caller is a loud ``403``.
     """
-    # OFF gate: with no store configured no interaction can exist — a 404 byte-identical
-    # to the genuine miss below, so the door is no oracle (mirrors the answer door).
-    if not interactions_store_configured():
-        raise NotFoundError("Interaction not found")
-    store = InteractionStore(interactions_settings().key_prefix)
-
-    async with client_ctx(RedisClient, interactions_settings().redis) as r:
+    async with _door_store() as (store, r):
         # Read without the question, so one that cannot be read is withdrawn like any other.
         head = await store.ask_head(r, interaction_id)
         if head is None:
             await _refuse_unheld(store, r, interaction_id)
-        if head.status == "answered":
-            raise ConflictError("Interaction already answered")
-        withdrawn = withdrawn_refusal(interaction_id, head)
-        if withdrawn is not None:
-            raise ConflictError(withdrawn)
+        _refuse_ended(interaction_id, head)
         _authorize_actor(head.address)
         if head.session is not None:
             # A session's ask is withdrawn and its session told, never torn down as a run chain.
@@ -515,7 +503,7 @@ async def cancel_interaction(interaction_id: str) -> dict:
             terminal=PARK_COMPLETION_WITHDRAWN,
         )
         if result == "answered":
-            raise ConflictError("Interaction already answered")
+            await _refuse_lost_claim(store, r, interaction_id)
         if result == "gone":
             await _refuse_unheld(store, r, interaction_id)
 
@@ -525,10 +513,10 @@ async def cancel_interaction(interaction_id: str) -> dict:
 async def _refuse_lost_claim(store: InteractionStore, r: Any, interaction_id: str) -> NoReturn:
     """Refuse an act whose ask was resolved between its read and its claim, as the door refuses an ended ask."""
     try:
-        withdrawn = await lost_claim_refusal(r, store, interaction_id)
+        refusal_text = await lost_claim_refusal(r, store, interaction_id)
     except LookupError:
         await _refuse_unheld(store, r, interaction_id)
-    raise ConflictError(withdrawn if withdrawn is not None else "Interaction already answered")
+    raise ConflictError(refusal_text if refusal_text is not None else "Interaction already answered")
 
 
 def pending_frame(request: InteractionRequest) -> dict:

@@ -15,16 +15,11 @@ async def notify_rejected(
 ) -> None:
     """Send one reason-typed rejection notice and record the platform rejection event.
 
-    Replies only from a known receiving ``phone_number_id`` (the identity to reply from) to a
-    present participant ``wa_id``; with either missing there is no reply to send, and a WARNING
-    names the ``wamid`` and the missing field. Sent under the message's ``wamid`` claim, so a Meta
-    redelivery never sends a second reply.
+    A message that names no sender has no one to reply to: a WARNING names its ``wamid``. Sent
+    under the message's ``wamid`` claim, so a Meta redelivery never sends a second reply.
     """
-    missing = "phone_number_id" if not phone_number_id else "from" if not wa_id else None
-    if missing is not None:
-        logger.warning(
-            "whatsapp inbound %s: cannot reply (no %s); %s %s not answered", wamid, missing, reason.value, kind
-        )
+    if not wa_id:
+        logger.warning("whatsapp inbound %s: cannot reply (no sender); %s %s not answered", wamid, reason.value, kind)
         return
     await tai42_app.conversations.notify_inbound_rejected(
         channel_id="whatsapp",

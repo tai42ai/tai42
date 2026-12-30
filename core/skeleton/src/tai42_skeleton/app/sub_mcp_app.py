@@ -5,31 +5,41 @@ import logging
 import re
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from concurrent.futures import CancelledError, Future
-from contextlib import asynccontextmanager, suppress
-from typing import Any
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+from weakref import WeakKeyDictionary
 
 from fastmcp import FastMCP
 from fastmcp.server.http import create_sse_app
+from fastmcp.server.providers import Provider
+from fastmcp.tools import Tool
+from fastmcp.utilities.versions import VersionSpec
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
-from starlette.types import ASGIApp
 from tai42_contract.doors import DoorDeclaration
 from tai42_contract.plugins import PATH_SEGMENT_SLUG_RE
 from tai42_contract.sub_mcp import RouteConfig
 
 from tai42_skeleton.access_control.path_canon import decoded_request_path, sent_path_is_canonical
+from tai42_skeleton.app.boot_rules import serve_workers
 from tai42_skeleton.app.epoch import boot_stateless_http
+from tai42_skeleton.app.sub_mcp_lifespan import OpenSubApp, RunningCalls, RunningCallsMiddleware, SubAppLifespan
 from tai42_skeleton.app.transport_stream import (
     SessionCallAdmissionMiddleware,
     TransportStreamDrainExemptMiddleware,
     bind_sse_session_ender,
-    transport_session_ender,
+    lift_sse_body_cap,
+    lift_streamable_http_body_cap,
 )
 from tai42_skeleton.middleware.audit_log import AuditLogMiddleware
 from tai42_skeleton.middleware.body_limit import BodyLimitMiddleware
 from tai42_skeleton.settings.audit_log import audit_log_settings
 from tai42_skeleton.sub_mcp.store import get_sub_mcp_store
+from tai42_skeleton.tools.binding.errors import UnknownToolError
+
+if TYPE_CHECKING:
+    from tai42_skeleton.app.server import ServingCore, TaiMCP
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +66,12 @@ def sub_mcp_mount_url(slug: str) -> str:
     return f"{ROOT_PREFIX}/{slug}"
 
 
+def sub_mcp_endpoint_url(slug: str, transport: str) -> str:
+    """The URL an MCP client of the sub-MCP app ``slug`` connects to on ``transport``."""
+    mount_url = sub_mcp_mount_url(slug)
+    return f"{mount_url}/{SSE_STREAM_SEGMENT}" if transport == "sse" else mount_url
+
+
 def sub_mcp_access_pattern(slug: str) -> str:
     """The dynamic route pattern mapping every sub-path of ``slug``'s mount to its mount URL."""
     return f"^{re.escape(sub_mcp_mount_url(slug))}/.*$"
@@ -66,11 +82,8 @@ def sub_mcp_access_pattern(slug: str) -> str:
 # that is unreachable and undeletable. Validated here at the core so EVERY caller — the
 # registration operation AND the backup-restore path — is checked.
 
-# The transports the dispatcher + build path support end to end. Owned here at the
-# core (where the build path consumes it) and validated at registration so an
-# unknown transport is rejected loudly rather than silently built as ``http``; the
-# registration operation refuses anything else with a 400.
-_VALID_TRANSPORTS = ("http", "sse", "stdio")
+# The transports that serve over HTTP, so the only ones a mount can be reached on.
+_VALID_TRANSPORTS = ("http", "sse")
 
 
 def is_valid_slug(slug: str) -> bool:
@@ -79,17 +92,26 @@ def is_valid_slug(slug: str) -> bool:
 
 
 def validate_registration(slug: str, transport: str) -> None:
-    """Reject a malformed slug or an unknown transport loudly.
+    """Reject a malformed slug, or a transport this server cannot serve a mount on.
 
     The single validation the router core and the durable write service (which
-    validates BEFORE its store write, so invalid input never persists) share, so a
-    slug that would mint an unreachable/undeletable route, or a transport the build
-    path cannot serve, is caught in exactly one place.
+    validates BEFORE its store write, so invalid input never persists) share. An SSE session
+    lives in the worker that opened it, and its messages reach any worker, so ``sse`` is
+    refused where the server runs more than one.
     """
     if not is_valid_slug(slug):
         raise ValueError(f"slug {slug!r} must match {PATH_SEGMENT_SLUG_RE.pattern} (one lowercase path segment)")
     if transport not in _VALID_TRANSPORTS:
-        raise ValueError(f"transport {transport!r} must be one of {_VALID_TRANSPORTS}")
+        raise ValueError(
+            f"transport {transport!r} of sub-MCP app {slug!r} must be one of {_VALID_TRANSPORTS}, "
+            "the transports that serve over HTTP"
+        )
+    workers = serve_workers()
+    if transport == "sse" and workers > 1:
+        raise ValueError(
+            f"transport 'sse' of sub-MCP app {slug!r} is not supported on a server with {workers} workers: "
+            "each SSE session is pinned to the worker that created it. Use 'http', or run one worker"
+        )
 
 
 async def assert_served_tools_resolve(tools: Sequence[str]) -> None:
@@ -104,166 +126,77 @@ async def _not_found(send: Callable[[dict[str, Any]], Awaitable[None]], body: by
     await send({"type": "http.response.body", "body": body})
 
 
-class SubAppLifespan:
-    """Runs a sub-app's fastmcp lifespan (enter AND exit) inside ONE dedicated task.
+class _LiveTools(Provider):
+    """The tools of one mount: under each name it names, the tool the worker serves now."""
 
-    fastmcp's server sets a ``_current_server`` ContextVar with a token when its
-    lifespan is entered and ``token.reset()``s it when the lifespan exits. A
-    ContextVar token can only be reset in the SAME ``contextvars.Context`` it was
-    set in, and every asyncio task runs in its own copied context. A sub-app
-    lifespan is entered LAZILY on the first request (that request task's context)
-    but torn down LATER on a ``DELETE`` (a different request task's context, even
-    on the same loop); resetting the token from that different context raises
-    ``ValueError: <Token ...> was created in a different Context``, which surfaces
-    as ``RuntimeError: Unexpected ASGI message 'http.response.start' sent, after
-    response already completed`` and a 500 on the DELETE.
+    def __init__(self, app: "TaiMCP", names: Sequence[str]) -> None:
+        super().__init__()
+        self._app = app
+        self._names = tuple(dict.fromkeys(names))
 
-    Holding the whole ``async with sub_app.lifespan(...)`` open inside one
-    long-lived task keeps enter and exit in the SAME context: the task enters the
-    lifespan, parks until asked to stop, then exits the lifespan — all in its own
-    context, so the token reset is always valid. Requests are served from other
-    tasks against the same session-manager task group; only the enter/exit contexts
-    live in the dedicated task. The task is created on, and ``aclose()`` is awaited
-    on, the router's owner loop (the same loop that serves the sub-app), keeping the
-    lifespan enter and close on that one loop.
-    """
+    async def _list_tools(self) -> Sequence[Tool]:
+        return [tool for name in self._names if (tool := await self._get_tool(name)) is not None]
 
-    def __init__(self, sub_app: ASGIApp) -> None:
-        """Hold ``sub_app`` and the events/state its dedicated lifespan task coordinates on."""
-        self._sub_app = sub_app
-        # How ``sub_app``'s transport ends the sessions it serves outside its lifespan (an
-        # SSE app's, recorded when it was assembled); ``None`` for every other app.
-        self._end_sessions = transport_session_ender(sub_app)
-        self._started = asyncio.Event()
-        self._stop = asyncio.Event()
-        # Holds an enter failure (raised by start) OR a teardown failure (raised by
-        # aclose): the run task stores it here and re-raises so the awaiter sees it.
-        self._error: BaseException | None = None
-        self._task: asyncio.Task[None] | None = None
-
-    async def start(self) -> None:
-        """Enter the lifespan in a dedicated task and block until it is live.
-
-        Raises if the lifespan enter failed, by which point the run task has already
-        unwound the half-opened lifespan — so a caller need not clean up after a
-        failed ``start()``. A cancellation while waiting for the enter (e.g. the
-        request driving a lazy build is cancelled) cancels and reaps the dedicated
-        task before re-raising, so its half-opened lifespan is unwound and the task
-        is never orphaned — the caller holds no reference to reap it once ``start()``
-        raises.
-        """
-        self._task = asyncio.create_task(self._run())
+    async def _get_tool(self, name: str, version: VersionSpec | None = None) -> Tool | None:
+        if name not in self._names:
+            return None
         try:
-            await self._started.wait()
-        except BaseException:
-            # Cancelled (or otherwise interrupted) before the lifespan came live:
-            # the dedicated task is not tied to this awaiter's cancellation, so cancel
-            # and await it here to unwind its (possibly half-opened) lifespan rather
-            # than leaking it parked on _stop forever, then re-raise.
-            self._task.cancel()
-            with suppress(BaseException):
-                await self._task
-            raise
-        if self._error is not None:
-            # Enter failed; the run task has already finished unwinding. Awaiting it
-            # re-raises the failure and consumes the task's exception so it is not
-            # reported as never-retrieved.
-            await self._task
+            tool = await self._app.tools.get_tool(name)
+        except UnknownToolError:
+            return None
+        return tool if version is None or version.matches(tool.version) else None
 
-    async def _run(self) -> None:
-        try:
-            async with self._sub_app.lifespan(self._sub_app):
-                self._started.set()
-                await self._stop.wait()
-        except BaseException as exc:
-            # An enter failure (before _started is set) OR a teardown failure. Record
-            # it, unblock a start() still waiting on enter, and re-raise so the task
-            # carries the exception for aclose()/start() to surface.
-            self._error = exc
-            self._started.set()
-            raise
+    async def missing(self) -> list[str]:
+        """The names the worker serves no tool under."""
+        return [name for name in self._names if not await self._app.tools.has_tool(name)]
 
-    async def aclose(self) -> None:
-        """End the app's transport sessions, then exit the lifespan task and await it, re-raising a teardown failure.
 
-        An SSE app's sessions run inside their own streams, outside the lifespan, so they are
-        ended first (:func:`~tai42_skeleton.app.transport_stream.bind_sse_session_ender`); the
-        lifespan exits even when ending them fails. Idempotent — a second call just
-        re-observes the finished task.
-        """
-        if self._task is None:
-            return
-        end_sessions = None if self._stop.is_set() else self._end_sessions
-        try:
-            if end_sessions is not None:
-                await end_sessions()
-        finally:
-            self._stop.set()
-            # Await the run task so the lifespan's ``__aexit__`` (its ContextVar reset)
-            # runs to completion in the task/context that entered it. A teardown failure
-            # re-raises here (the run task carries it), preserving the "a failed teardown
-            # is never reported as clean" contract the callers rely on.
-            await self._task
+@dataclass(eq=False)
+class _Mount:
+    """One registration of a slug; a changed registration is another object."""
+
+    config: RouteConfig
+    # Whether the durable store holds this registration, so its absence there ends the mount.
+    stored: bool
+    app: OpenSubApp | None = None
+    # Taken on the serving loop alone.
+    building: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+@dataclass(eq=False)
+class _Mounts:
+    """The mounts of one serving generation, and every sub-app opened for it and not yet closed."""
+
+    bound: dict[str, _Mount] = field(default_factory=dict)
+    open_apps: set[OpenSubApp] = field(default_factory=set)
 
 
 class SubMcpAppRouter:
-    """Per-worker cache of the durable sub-MCP registration store.
+    """Per-worker router of the sub-MCP mounts, one set of them per serving generation.
 
     The store (``tai42_skeleton.sub_mcp.store``) is the source of truth for every
-    ``slug -> RouteConfig`` binding; this router holds an in-process cache of it,
-    rehydrated at boot/reload and repopulated on demand from the store when an
-    unknown slug is dispatched (the cross-worker read path). Sub-MCP routing state
-    is uvicorn-worker-scoped: only these HTTP/MCP workers serve ``/app/{slug}``, so
-    only they rehydrate/serve routes; backend workers do not participate and the
-    worker bus is not the propagation mechanism. Documented residual: a slug
-    DELETED on a sibling stays served by workers that already built it until their
-    next reload (a stale-positive; the store-backed ``GET`` list is already correct).
+    ``slug -> RouteConfig`` binding a registration persisted. Every serve reads the slug's stored
+    registration and compares it with the one bound here: a different one is bound and built
+    anew, and one bound from the store that is stored no longer is dropped. A registration made
+    at :meth:`register_sub_mcp_app` stores nothing and is served as bound.
+
+    The mounts are kept per serving core. A registration made by an epoch build's own work goes
+    to the core under construction, every other one to the live core, and a request is served
+    from the live core's: what a build registers takes effect when its generation is swapped in,
+    and a discarded build's goes with its core.
+
+    Sub-MCP routing state is uvicorn-worker-scoped: only these HTTP/MCP workers serve
+    ``/app/{slug}``; backend workers do not participate and the worker bus is not the
+    propagation mechanism.
     """
 
-    def __init__(self, app):
-        """Bind the router to its owning ``app`` and initialize the per-worker route cache and locks."""
+    def __init__(self, app: "TaiMCP") -> None:
+        """Bind the router to its owning ``app``, with no mounts."""
         self._app = app
-        self._routes: dict[str, RouteConfig] = {}
-        # stdio sub-apps have no ASGI surface, so a slug can cache as None and the
-        # caller serves a 404 for it.
-        self._server_cache: dict[str, ASGIApp | None] = {}
-        self._app_exit_stacks: dict[str, SubAppLifespan] = {}
-        # A globally-monotonic build generation and the per-slug token stamped from
-        # it on every register/replace. The token is captured with the config at the
-        # start of a build and re-checked at the end: if it changed, a concurrent
-        # replace superseded the config the build ran against, so the just-built app
-        # is discarded rather than cached (see _get_or_build_app). GLOBAL monotonicity
-        # (a fresh int per register/replace across the whole router, never reset to a
-        # per-slug base) is what makes a token unrepeatable even across a reset()-then-
-        # re-register — a plain per-slug counter would collide there and cache a stale
-        # build. Both are guarded by the same _state_lock discipline as the dicts.
-        self._generation: int = 0
-        self._route_generations: dict[str, int] = {}
-        # A loop-agnostic threading.Lock guards every mutation of the dicts +
-        # generation counter above and every read that spans more than one dict
-        # operation. A single
-        # atomic ``dict.get`` on the dispatch fast path may read lock-free (a
-        # stale hit or miss just yields a clean 404). A sub-MCP register or unregister
-        # run from an in-process backend job (the sub-MCP operations, a backup restore)
-        # drives bind_route/unregister_sub_mcp_app on that job's own loop while
-        # _get_or_build_app serves requests on the owner loop, so the guard
-        # must NOT be an asyncio.Lock (which binds to one loop and raises when contended
-        # cross-loop). It is only ever held for quick, synchronous dict work,
-        # never across an await.
+        self._generations: WeakKeyDictionary[ServingCore, _Mounts] = WeakKeyDictionary()
+        # A register or unregister may run on an in-process backend job's own loop while the
+        # serving loop dispatches, so the guard is a threading lock, never held across an await.
         self._state_lock = threading.Lock()
-        # Serializes the async build of a sub-app so two owner-loop requests can't
-        # build the same slug at once. Only _get_or_build_app (owner loop) takes
-        # it, so it stays single-loop and safe as an asyncio.Lock.
-        self._build_lock = asyncio.Lock()
-        # The loop the router's lifespan runs on — the same loop that lazily
-        # builds each sub-app and enters its lifespan. A sub-app's exit stack MUST
-        # be closed on this loop, even when a sub-MCP register or unregister runs
-        # from a backend job's own loop, or the sub-app's task group is torn down
-        # cross-loop.
-        self._owner_loop: asyncio.AbstractEventLoop | None = None
-        # How many lifespans hold the router open (one per serving generation whose
-        # FastMCP lifespan is entered); see :meth:`lifespan`.
-        self._lifespan_holders = 0
 
     @property
     def root_prefix(self):
@@ -272,203 +205,99 @@ class SubMcpAppRouter:
 
     @property
     def routes(self) -> dict[str, RouteConfig]:
-        """The in-process ``slug -> RouteConfig`` cache."""
-        return self._routes
+        """The ``slug -> RouteConfig`` bindings of the generation the calling work belongs to."""
+        mounts = self._mounts_of(self._app._serving_core)
+        with self._state_lock:
+            return {slug: mount.config for slug, mount in mounts.bound.items()}
+
+    def _mounts_of(self, core: "ServingCore") -> _Mounts:
+        with self._state_lock:
+            return self._generations.setdefault(core, _Mounts())
 
     async def register_sub_mcp_app(self, slug: str, tools: list[str], transport: str = "http"):
         """Register or replace the sub-MCP app for ``slug``, refusing a tool the live registry does not serve.
 
         The slug and transport are validated, then every served tool is resolved (a 400 naming each
-        unserved one, nothing bound), then the route is bound by :meth:`bind_route`.
+        unserved one, nothing bound), then the route is bound. Nothing is stored.
         """
         validate_registration(slug, transport)
         await assert_served_tools_resolve(tools)
-        await self.bind_route(slug, tools, transport)
+        config = RouteConfig(tools=tools, transport=transport)
+        self._bind(self._mounts_of(self._app._serving_core), slug, config, stored=False)
 
     async def bind_route(self, slug: str, tools: list[str], transport: str = "http") -> None:
-        """Bind or replace the route for ``slug``, tearing down any stale live instance; reads no registry.
+        """Bind or replace the route for ``slug`` from its stored registration; reads no registry."""
+        config = RouteConfig(tools=tools, transport=transport)
+        self._bind(self._mounts_of(self._app._serving_core), slug, config, stored=True)
 
-        The replay of a stored or an already-checked registration. The slug and transport are
-        validated loudly; a reload stamps a fresh generation token so an in-flight build of the
-        prior config detects it was superseded and does not cache a stale app.
-        """
-        # Validate the slug shape + transport at the core so every caller is guarded
-        # (the HTTP router maps this to a 400; the backup-restore path records it as
-        # a per-section error). A malformed slug is rejected loudly here rather than
-        # minting a route that the dispatcher can never reach or delete.
-        validate_registration(slug, transport)
-        # Reloading a live slug: drop its route/cache and grab its lifespan stack
-        # under the state lock, then close the stale stack OUTSIDE the lock (the
-        # close awaits and must not run under the non-async threading lock). Stamp a
-        # fresh globally-monotonic generation token so an in-flight build of the
-        # prior config detects it was superseded and does not cache a stale app.
+    def _bind(self, mounts: _Mounts, slug: str, config: RouteConfig, *, stored: bool) -> None:
+        """Bind ``slug`` to ``config``; the registration already bound keeps its app and its sessions."""
+        validate_registration(slug, config.transport)
         with self._state_lock:
-            stale = self._pop_slug_locked(slug) if (slug in self._routes or slug in self._server_cache) else None
-            if stale is not None or slug in self._routes:
-                logger.info(f"Reloading MCP app: {slug}")
-            self._routes[slug] = RouteConfig(tools=tools, transport=transport)
-            self._generation += 1
-            self._route_generations[slug] = self._generation
-        if stale is not None:
-            await self._aclose_slug_stack(slug, stale)
+            held = mounts.bound.get(slug)
+            if held is not None and held.config == config:
+                held.stored = held.stored or stored
+                return
+            mounts.bound[slug] = _Mount(config=config, stored=stored)
+        if held is not None:
+            logger.info("Reloading MCP app: %s", slug)
+            self._close_answered(mounts, slug, held.app)
 
     async def unregister_sub_mcp_app(self, slug: str):
-        """Drop ``slug`` from the cache and tear down its live instance, if any."""
+        """Drop ``slug``; its live instance, if any, closes once its running calls have answered."""
+        self._drop(self._mounts_of(self._app._serving_core), slug)
+
+    def _drop(self, mounts: _Mounts, slug: str) -> None:
         with self._state_lock:
-            stale = self._pop_slug_locked(slug)
-        if stale is not None:
-            await self._aclose_slug_stack(slug, stale)
-
-    def _pop_slug_locked(self, slug: str) -> SubAppLifespan | None:
-        """Remove a slug's route, cached app, and generation token; return its lifespan runner.
-
-        Returns the runner (or ``None``) for the caller to close off-lock. Caller holds
-        ``_state_lock``. Dropping the generation token here means an in-flight build whose captured
-        token no longer matches (the token is gone) treats the slug as vanished and
-        discards its build. The stack is popped here, so a close failure below can
-        never leave a re-closable/leaked entry behind — the entry is already gone.
-        """
-        self._routes.pop(slug, None)
-        self._server_cache.pop(slug, None)
-        self._route_generations.pop(slug, None)
-        return self._app_exit_stacks.pop(slug, None)
-
-    async def _aclose_slug_stack(self, slug: str, stack: SubAppLifespan) -> None:
-        try:
-            await self._aclose_on_owner(slug, stack)
-        except Exception:
-            # Log for the shutdown trail, then re-raise: a sub-app whose teardown
-            # failed, inline or on the owner loop, must never be reported as cleanly
-            # removed.
-            logger.exception(f"Error shutting down MCP app {slug}")
-            raise
-
-    async def _aclose_on_owner(self, slug: str, stack: SubAppLifespan) -> None:
-        """Close a per-slug lifespan stack on the loop that entered it.
-
-        The stack's lifespan (and its task group) was entered on the owner loop, so
-        closing it must happen there or the task group is torn down cross-loop. On the
-        owner loop, or with no live owner loop (a direct test), the close runs inline. On
-        a DIFFERENT loop while the owner loop is live (a sub-MCP register or unregister run
-        from an in-process backend job's own loop), the close runs on the owner loop and
-        this caller awaits it from its own loop
-        (:func:`~tai42_skeleton.app.lifecycle.state.run_on_serving_loop`). Either way a
-        failure RAISES here, so a caller that reports a slug removed never reports a
-        failed teardown as clean.
-        """
-        from tai42_skeleton.app.lifecycle.state import run_on_serving_loop
-
-        loop = self._owner_loop
-        owner = loop if loop is not None and loop.is_running() else None
-        await run_on_serving_loop(owner, stack.aclose)
+            held = mounts.bound.pop(slug, None)
+        if held is not None:
+            self._close_answered(mounts, slug, held.app)
 
     def reset(self) -> None:
-        """Drop all routes + cached sub-apps and hand their lifespans to the generation they served.
+        """Drop every mount of the generation the calling work belongs to, before it registers its own."""
+        mounts = self._mounts_of(self._app._serving_core)
+        for slug in self.routes:
+            self._drop(mounts, slug)
 
-        Called on every start()/reload so a re-init stops serving sub-apps from the
-        previous generation. While a serving generation is live (a rebuild runs under it)
-        each stale sub-app's lifespan is ADOPTED by that generation
-        (:meth:`~tai42_skeleton.app.epoch.Epoch.adopt_transport`): its sessions are that
-        generation's, and a tool call on one may be the very request driving the rebuild,
-        so the generation's retire closes them together with its own session manager,
-        after its drivers have answered.
+    def _close_answered(self, mounts: _Mounts, slug: str, app: OpenSubApp | None) -> None:
+        """Close ``app``, bound to nothing any more, in the background once its running calls have answered.
 
-        With no live generation (a cold start, a bare test) the lifespans are closed here,
-        each on the loop it was entered on, and reset never block-waits a running loop:
-        when a loop is live the close is SCHEDULED onto it — via ``create_task`` when that
-        is reset's own loop, via ``run_coroutine_threadsafe`` when it is a different
-        running loop — with a logged completion callback, so a teardown failure still
-        surfaces rather than being lost. Only when no loop is live at all is the close
-        driven inline on a one-shot loop.
+        The caller never waits for it: it may be one of those calls. A failed close is logged at
+        ERROR; the mount is gone whatever the close did.
         """
-        from tai42_skeleton.app.epoch import current_epoch_or_none
-
-        with self._state_lock:
-            self._routes.clear()
-            self._server_cache.clear()
-            # Bump the global generation and drop every per-slug token: an in-flight
-            # build whose captured token no longer matches discards its stale build.
-            self._generation += 1
-            self._route_generations.clear()
-            stacks = list(self._app_exit_stacks.items())
-            self._app_exit_stacks.clear()
-
-        live = current_epoch_or_none()
-        if live is not None:
-            for _slug, stack in stacks:
-                live.adopt_transport(stack)
+        if app is None:
             return
 
-        owner = self._owner_loop
-        try:
-            current = asyncio.get_running_loop()
-        except RuntimeError:
-            current = None
-        # A stack was entered on the owner loop; close it there. Fall back to the
-        # current running loop when no owner loop is live (e.g. a direct test).
-        close_loop = owner if (owner is not None and owner.is_running()) else current
-
-        errors: list[Exception] = []
-        for slug, stack in stacks:
+        async def close() -> None:
+            await app.calls.answered()
             try:
-                if close_loop is None:
-                    # No running loop at all — safe to drive a one-shot loop.
-                    asyncio.run(stack.aclose())
-                elif close_loop is current:
-                    # On the close loop's own thread: it can't block-wait for its
-                    # own coroutine, so schedule it and surface any failure via a
-                    # logged completion callback.
-                    task = close_loop.create_task(stack.aclose())
-                    task.add_done_callback(lambda t, s=slug: self._log_teardown_result(s, t))
-                else:
-                    # Owner loop is a different running loop: SCHEDULE the close onto
-                    # it and never block-wait — reset is synchronous, and a ``.result()``
-                    # here would hold this thread's own loop until the owner loop ran the
-                    # close. Failures surface via the logged callback.
-                    future = asyncio.run_coroutine_threadsafe(stack.aclose(), close_loop)
-                    future.add_done_callback(lambda f, s=slug: self._log_teardown_result(s, f))
-            except Exception as e:
-                logger.exception("Error tearing down sub-MCP app %s on reset", slug)
-                errors.append(e)
-        if errors:
-            raise ExceptionGroup("sub-MCP reset teardown failures", errors)
+                await app.aclose()
+            except Exception:
+                logger.exception("Error shutting down MCP app %s", slug)
+            finally:
+                with self._state_lock:
+                    mounts.open_apps.discard(app)
 
-    @staticmethod
-    def _log_teardown_result(slug: str, task: asyncio.Task | Future) -> None:
-        # Shared done-callback for a scheduled (never awaited) teardown, on both an
-        # ``asyncio.Task`` (reset's same-loop schedule) and a
-        # ``concurrent.futures.Future`` (a cross-loop ``run_coroutine_threadsafe``
-        # schedule). Both expose ``exception()`` returning the failure or ``None``,
-        # so a teardown failure is surfaced loudly rather than lost. A cancelled
-        # teardown returns quietly — and the two carriers raise DIFFERENT, unrelated
-        # cancellation types (a Task raises ``asyncio.CancelledError``, a Future
-        # ``concurrent.futures.CancelledError``), so both are caught here.
-        try:
-            exc = task.exception()
-        except (CancelledError, asyncio.CancelledError):
-            return
-        if exc is not None:
-            logger.error("Error tearing down sub-MCP app %s: %s", slug, exc)
+        app.run_on_its_loop(close())
 
-    async def _build_sub_app(self, slug: str, config: RouteConfig) -> tuple[ASGIApp | None, SubAppLifespan | None]:
-        """Build the ASGI sub-app for ``slug`` from the CAPTURED ``config`` and enter its lifespan.
+    async def _build_sub_app(self, slug: str, config: RouteConfig) -> OpenSubApp:
+        """Build the sub-app for ``slug`` from ``config`` and enter its lifespan; reads no router state.
 
-        Returns ``(sub_app, lifespan)``. Pure build — it reads NO router state (the caller captured ``config`` with
-        the generation token and decides, after the build, whether to record or
-        discard it). ``stdio`` has no ASGI surface, so it returns ``(None, None)``;
-        the caller caches that ``None`` for the slug. The lifespan is entered inside a
-        dedicated task (see :class:`SubAppLifespan`) so its fastmcp ``_current_server``
-        ContextVar token is reset in the SAME context at teardown; on a lifespan-enter
-        failure that task has already unwound it and ``start()`` re-raises.
+        The lifespan is entered inside a dedicated task (see :class:`SubAppLifespan`) so its
+        fastmcp ``_current_server`` ContextVar token is reset in the SAME context at teardown; on a
+        lifespan-enter failure that task has already unwound it and ``start()`` re-raises.
         """
-        mcp = FastMCP(f"{slug}-MCP")
+        tools = _LiveTools(self._app, config.tools)
+        missing = await tools.missing()
+        if missing:
+            logger.warning("sub-MCP app %r serves no tool under %s: not a registered tool", slug, missing)
+        mcp = FastMCP(f"{slug}-MCP", providers=[tools])
+        mcp.provider_error_strategy = "raise"
         # A call of an SSE session on this mount is counted against the drain on its own,
         # outermost so every call is counted, refused or not (as on the main server).
         mcp.add_middleware(SessionCallAdmissionMiddleware())
-
-        # Load tools
-        for name in config.tools:
-            mcp.add_tool(await self._app.tools.get_tool(name))
+        calls = RunningCalls()
+        mcp.add_middleware(RunningCallsMiddleware(calls))
 
         # The sub-MCP ``tools/call`` adapter: each mount builds its OWN FastMCP, which the main
         # server's middleware never reaches, so every call through the mount goes through the
@@ -477,9 +306,6 @@ class SubMcpAppRouter:
         from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
         mcp.add_middleware(McpToolEdgeMiddleware(self._app, door=SUB_MCP_DOOR.name))
-
-        if config.transport == "stdio":
-            return None, None
 
         # Each sub-app is a full Starlette app with its OWN ServerErrorMiddleware, so
         # the base app's body-size cap (outside the mount) cannot convert an over-cap
@@ -523,6 +349,7 @@ class SubMcpAppRouter:
             )
             # The mount's sessions end with the lifespan that owns it (its generation's close).
             bind_sse_session_ender(sub_app, message_path)
+            lift_sse_body_cap(sub_app, message_path)
         else:
             # The streamable-HTTP endpoint lives at the sub-app ROOT (an ``/app/{slug}``
             # request is dispatched as ``/``), and runs in the stateless mode the worker booted
@@ -530,140 +357,73 @@ class SubMcpAppRouter:
             sub_app = mcp.http_app(
                 path="/", middleware=sub_middleware("/", carries_replies=False), stateless_http=boot_stateless_http()
             )
+            lift_streamable_http_body_cap(sub_app)
 
         app_lifespan = SubAppLifespan(sub_app)
         # start() enters the lifespan in its dedicated task and blocks until it is
         # live, re-raising (with the lifespan already unwound) on an enter failure, so
         # a raised build leaves nothing half-open for the caller to clean up.
         await app_lifespan.start()
-        return sub_app, app_lifespan
+        return OpenSubApp(sub_app, app_lifespan, calls)
 
-    def _cached_or_known(self, slug: str) -> tuple[bool, Any, bool]:
-        """Fast-path read under the loop-agnostic state lock — no await, no cross-loop hazard.
+    async def _get_or_build_app(self, slug: str) -> OpenSubApp | None:
+        """The open sub-app of ``slug``'s registration as it is stored now, or ``None`` where none is bound.
 
-        A present cache KEY means "built" even when its value is ``None`` (stdio has no ASGI
-        surface), so membership distinguishes cached-None from not-yet-built without a sentinel.
-        Returns ``(cache_hit, cached_value, known)``.
+        The build of one registration runs once, its other first requests waiting on it. One
+        replaced or dropped while it was built is closed unserved, and the registration bound by
+        then is served instead.
         """
-        with self._state_lock:
-            if slug in self._server_cache:
-                return True, self._server_cache[slug], True
-            return False, None, slug in self._routes
-
-    async def _rehydrate_from_store(self, slug: str) -> bool:
-        """Consult the durable store for a slug this worker never registered but a sibling persisted.
-
-        We are on the owner loop, so awaiting is fine. This costs one Redis ``HGET`` per
-        unknown-slug request (same class as serving the 404) and NOTHING on the known-slug fast
-        path, which never reaches here. Register a found config directly, NOT through the write
-        service — the store is already the source of this config, so re-writing it is wrong.
-
-        Residual: a slug DELETED on a sibling stays served by workers that already built
-        it until their next reload (stale-positive); the store-backed ``GET`` list is
-        already correct. ``reset()`` clears the cache — this rehydrate repopulates it.
-        Returns whether the slug now exists in this worker's router.
-        """
-        config = await get_sub_mcp_store().get_route(slug)
-        if config is None:
-            return False
-        await self.bind_route(slug, config.tools, config.transport)
-        return True
-
-    async def _build_with_generation(self, slug: str):
-        """Build the slug's sub-app against the newest live registration.
-
-        Serializes concurrent builds of the same slug on the owner loop. ``_build_lock`` is only
-        ever taken here (single loop), so it stays a safe ``asyncio.Lock``; route/cache mutation
-        stays under ``_state_lock``.
-
-        Retry loop: capture the slug's generation token with its config, build against
-        that captured config, then cache the result ONLY if the token still matches. A
-        concurrent REPLACE bumps the token, so a build that ran against a superseded
-        config is discarded (its stack closed) and retried against the newest
-        registration. A slug stays registered across a REPLACE (only its config
-        changes), so matching on mere slug-membership would wrongly accept a stale build
-        — the token match is what distinguishes a superseded config. The loop is
-        UNBOUNDED by design: each retry serves the newest registration, so a client
-        hammering REPLACE on a slug delays first-time builds — its own and any other
-        not-yet-cached slug, since ``_build_lock`` serializes builds router-wide. Cached
-        slugs and the register/unregister/dispatch/reset paths never take this lock, so
-        they are unaffected; the delay is self-limited to the REPLACE rate.
-        """
-        async with self._build_lock:
-            while True:
+        stored = await get_sub_mcp_store().get_route(slug)
+        mounts = self._mounts_of(self._app._live_serving_core)
+        self._follow_store(mounts, slug, stored)
+        while (mount := mounts.bound.get(slug)) is not None:
+            async with mount.building:
+                if mounts.bound.get(slug) is not mount:
+                    continue
+                if mount.app is not None:
+                    return mount.app
+                app = await self._build_sub_app(slug, mount.config)
                 with self._state_lock:
-                    if slug in self._server_cache:
-                        return self._server_cache[slug]
-                    config = self._routes.get(slug)
-                    if config is None:
-                        return None
-                    gen = self._route_generations[slug]
+                    if mounts.bound.get(slug) is mount:
+                        mount.app = app
+                        mounts.open_apps.add(app)
+                        return app
+            self._close_answered(mounts, slug, app)
+        return None
 
-                sub_app, stack = await self._build_sub_app(slug, config)
-
-                with self._state_lock:
-                    current_gen = self._route_generations.get(slug)
-                    if current_gen == gen:
-                        # The registration this build ran against is still live.
-                        if stack is not None:
-                            self._app_exit_stacks[slug] = stack
-                        self._server_cache[slug] = sub_app
-                        return sub_app
-                    vanished = current_gen is None
-
-                # Stale build: a concurrent replace (token changed) or unregister/reset
-                # (token gone) superseded the captured config. Close the just-built
-                # stack inline on the owner loop (we are on it), then either give up
-                # (the slug vanished) or retry against the newest registration.
-                if stack is not None:
-                    await self._aclose_on_owner(slug, stack)
-                if vanished:
-                    return None
-
-    async def _get_or_build_app(self, slug: str):
-        cache_hit, cached, known = self._cached_or_known(slug)
-        if cache_hit:
-            return cached
-        if not known and not await self._rehydrate_from_store(slug):
-            return None
-        return await self._build_with_generation(slug)
+    def _follow_store(self, mounts: _Mounts, slug: str, stored: RouteConfig | None) -> None:
+        """Make ``slug``'s mount the ``stored`` registration; none stored ends a mount bound from the store."""
+        held = mounts.bound.get(slug)
+        if stored is not None:
+            if held is None or not held.stored or held.config != stored:
+                self._bind(mounts, slug, stored, stored=True)
+        elif held is not None and held.stored:
+            self._drop(mounts, slug)
 
     @asynccontextmanager
     async def lifespan(self, app: Starlette) -> AsyncIterator[None]:
-        """Own the loop for lazily-built sub-app lifespans and close every one when the last holder exits.
+        """Close every sub-app opened for the generation that enters it, on exit.
 
-        Every serving generation's FastMCP lifespan enters this one process router's
-        lifespan, and the generations overlap while a retiring one closes after its
-        successor started serving. Only the exit of the last holder closes the sub-apps
-        still registered (and drops the owner loop): an earlier exit is a retiring
-        generation's, whose own sub-app lifespans it closes itself
-        (:meth:`~tai42_skeleton.app.epoch.Epoch.close_transports`), while the sub-apps
-        registered now serve the generation that is still live.
+        Every serving generation's FastMCP lifespan enters this one process router's lifespan,
+        and the generations overlap while a retiring one closes after its successor started
+        serving: each closes its own sub-apps, those still answering a call among them.
         """
-        # Record the loop that owns every lazily-built sub-app lifespan so a
-        # reload driven from another loop closes them here instead.
-        self._owner_loop = asyncio.get_running_loop()
-        self._lifespan_holders += 1
+        mounts = self._mounts_of(self._app._serving_core)
         try:
             yield
         finally:
-            self._lifespan_holders -= 1
-            if self._lifespan_holders == 0:
-                self._owner_loop = None
-                # Close every sub-app still registered at shutdown, collecting
-                # failures instead of letting the first one mask the rest. Grab the
-                # stacks under the state lock; close them off-lock on this (owner) loop.
-                with self._state_lock:
-                    stacks = list(self._app_exit_stacks.items())
-                    self._app_exit_stacks.clear()
-                errors: list[Exception] = []
-                for _slug, stack in stacks:
-                    try:
-                        await stack.aclose()
-                    except Exception as e:
-                        errors.append(e)
-                if errors:
-                    raise ExceptionGroup("sub-MCP app shutdown failures", errors)
+            with self._state_lock:
+                mounts.bound.clear()
+                open_apps = list(mounts.open_apps)
+                mounts.open_apps.clear()
+            errors: list[Exception] = []
+            for open_app in open_apps:
+                try:
+                    await open_app.aclose()
+                except Exception as e:
+                    errors.append(e)
+            if errors:
+                raise ExceptionGroup("sub-MCP app shutdown failures", errors)
 
     async def __call__(self, scope, receive, send):
         """Dispatch an ASGI request to the sub-app for its ``/app/{slug}`` path."""
@@ -697,13 +457,7 @@ class SubMcpAppRouter:
 
         # 3. GET CONFIG & SERVER
         sub_server = await self._get_or_build_app(slug)
-        if not sub_server:
-            await _not_found(send, b"Unknown Route")
-            return
-
-        # A concurrent unregister may have dropped the route between the build
-        # and here; a clean 404 beats a KeyError.
-        if self._routes.get(slug) is None:
+        if sub_server is None:
             await _not_found(send, b"Unknown Route")
             return
 

@@ -19,8 +19,10 @@ import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing
 from dataclasses import dataclass
+from typing import cast
 
 import filetype
+from pydantic import BaseModel
 from tai42_contract.conversations import InboundMediaKind
 from tai42_contract.interactions import (
     MEDIA_FILENAME_MAX_CHARS,
@@ -39,35 +41,19 @@ from tai42_contract.interactions.models.media_errors import (
     MediaTooLargeError,
     MediaTypeNotAllowedError,
 )
-from tai42_kit.interactions import MediaIngestCapSettings, media_ingest_cap_settings
+from tai42_kit.interactions import MediaIngestOwn, MediaIngestSettings, media_ingest_over, media_ingest_settings
+from tai42_kit.interactions.media_ingest_settings import ISOBMFF_BRAND_MIMES, ISOBMFF_EXACT_BRAND_MIMES
 from tai42_kit.net.media_faults import media_rejection_reason
 
 from tai42_skeleton.channels.inbound_events import emit_inbound_media_ingested, emit_inbound_media_rejected
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.media_meta import inbound_media_blob_path
 from tai42_skeleton.interactions.media_claims import REFUSED, run_resolving_claims
-from tai42_skeleton.settings.media_ingest import MediaIngestSettings, media_ingest_settings
+from tai42_skeleton.settings.media_ingest import media_retention_settings
 
 # The signature window ``filetype`` reads (``filetype/utils.py:10`` ``_NUM_SIGNATURE_BYTES``); the
 # in-seam ISOBMFF matcher bounds its ``ftyp`` box to this window too.
 _SNIFF_WINDOW = 8192
-
-# The ISO base media file format brands the in-seam matcher maps to a MIME (first match wins),
-# filling the gap ``filetype`` 1.2.0 leaves — its ``M3gp`` matcher compares ``b'ftyp3gp'`` at
-# offset 0 while the ``ftyp`` box sits at offset 4, so a real 3gp sniffs ``None``. ``3gp*``/``3g2*``
-# match any 4th byte; ``M4V ``/``M4A ``/``qt  `` carry a trailing space to a full 4 bytes.
-_ISOBMFF_EXACT_BRAND_MIMES: dict[bytes, str] = {
-    b"mp41": "video/mp4",
-    b"mp42": "video/mp4",
-    b"isom": "video/mp4",
-    b"avc1": "video/mp4",
-    b"M4V ": "video/mp4",
-    b"M4A ": "audio/mp4",
-    b"qt  ": "video/quicktime",
-}
-
-# Every MIME the ISOBMFF brand matcher can return — the settings boot validator's second matcher set.
-ISOBMFF_BRAND_MIMES: frozenset[str] = frozenset({"video/3gpp", "video/3gpp2", *_ISOBMFF_EXACT_BRAND_MIMES.values()})
 
 # The brands of any MP4, whether it holds sound or video.
 _GENERAL_MP4_BRANDS: frozenset[bytes] = frozenset({b"mp41", b"mp42", b"isom"})
@@ -118,14 +104,16 @@ class MediaTypeDisagreesError(MediaTypeRefusedError):
 
 
 def _brand_mime(brand: bytes) -> str | None:
-    # One ISOBMFF brand -> a MIME, or None. A trailing compatible brand may be < 4 bytes.
+    # One ISOBMFF brand -> a MIME, or None. A trailing compatible brand may be < 4 bytes. It fills the
+    # gap ``filetype`` 1.2.0 leaves — its ``M3gp`` matcher compares ``b'ftyp3gp'`` at offset 0 while the
+    # ``ftyp`` box sits at offset 4, so a real 3gp sniffs ``None``.
     if len(brand) < 4:
         return None
     if brand[:3] == b"3gp":
         return "video/3gpp"
     if brand[:3] == b"3g2":
         return "video/3gpp2"
-    return _ISOBMFF_EXACT_BRAND_MIMES.get(brand)
+    return ISOBMFF_EXACT_BRAND_MIMES.get(brand)
 
 
 def _isobmff_brands(buffer: bytes) -> list[bytes]:
@@ -295,12 +283,11 @@ async def _read_capped(
     kind_hint: InboundMediaKind | str | None,
     declared_mime: str | None,
     settings: MediaIngestSettings,
-    cap_settings: MediaIngestCapSettings,
 ) -> tuple[bytearray, MediaKind, str, str]:
     # Stream the source into one buffer under the per-kind cap, sniffing the kind EARLY. The pre-read
     # cap guards the running total until the signature window is buffered (or the source ends), then
     # the SNIFFED kind's cap guards the remainder. Returns (buffer, kind, effective_mime, sha256_hex).
-    cap = cap_settings.cap_for(mk) if (mk := _kind_hint_media_kind(kind_hint)) is not None else cap_settings.max_cap
+    cap = settings.cap_for(mk) if (mk := _kind_hint_media_kind(kind_hint)) is not None else settings.max_cap
     buffer = bytearray()
     digest = hashlib.sha256()
     classified: tuple[MediaKind, str] | None = None
@@ -323,13 +310,13 @@ async def _read_capped(
                 raise MediaOverCapError(f"media exceeds the {cap}-byte cap", cap=cap)
             if classified is None and len(buffer) >= _SNIFF_WINDOW:
                 classified = _classify(bytes(buffer), declared_mime, kind_hint, settings)
-                cap = cap_settings.cap_for(classified[0])
+                cap = settings.cap_for(classified[0])
                 if len(buffer) > cap:
                     raise MediaOverCapError(f"media exceeds the {cap}-byte cap for {classified[0].value}", cap=cap)
     if classified is None:
         classified = _classify(bytes(buffer), declared_mime, kind_hint, settings)
-        if len(buffer) > cap_settings.cap_for(classified[0]):
-            kind_cap = cap_settings.cap_for(classified[0])
+        if len(buffer) > settings.cap_for(classified[0]):
+            kind_cap = settings.cap_for(classified[0])
             raise MediaOverCapError(f"media exceeds the {kind_cap}-byte cap for {classified[0].value}", cap=kind_cap)
     kind, effective_mime = classified
     return buffer, kind, effective_mime, digest.hexdigest()
@@ -363,17 +350,14 @@ async def _ingest(
     filename: str | None,
     declared_size: int | None,
     owner: _MediaOwner,
+    settings: MediaIngestSettings,
 ) -> IngestedMedia:
-    """Cap, sniff, allowlist, then persist record-first and mint the served reference for ``owner``."""
-    settings = media_ingest_settings()
-    cap_settings = media_ingest_cap_settings()
-    cap = cap_settings.cap_for(mk) if (mk := _kind_hint_media_kind(kind_hint)) is not None else cap_settings.max_cap
+    """Cap, sniff, allowlist by ``settings``, then persist record-first and mint the served reference for ``owner``."""
+    cap = settings.cap_for(mk) if (mk := _kind_hint_media_kind(kind_hint)) is not None else settings.max_cap
     if declared_size is not None and declared_size > cap:
         raise MediaOverCapError(f"declared media size {declared_size} exceeds the {cap}-byte cap", cap=cap)
 
-    buffer, media_kind, effective_mime, sha256_hex = await _read_capped(
-        source, kind_hint, declared_mime, settings, cap_settings
-    )
+    buffer, media_kind, effective_mime, sha256_hex = await _read_capped(source, kind_hint, declared_mime, settings)
     sanitized = _sanitize_filename(filename, kind=media_kind, mime=effective_mime)
 
     from tai42_skeleton.app import instance
@@ -388,7 +372,9 @@ async def _ingest(
     meta_store = manager.media_meta
     pending = owner.record_id is None
     now = time.time()
-    expiry_at = now + (settings.pending_ttl_seconds if pending else manager.settings.answer_retention_ttl_seconds)
+    expiry_at = now + (
+        media_retention_settings().pending_ttl_seconds if pending else manager.settings.answer_retention_ttl_seconds
+    )
 
     await meta_store.put(
         media_id,
@@ -431,10 +417,12 @@ async def ingest_media(
     filename: str | None,
     declared_size: int | None,
     origin: MediaOrigin,
+    own: BaseModel | None = None,
 ) -> IngestedMedia:
     """The ingestion chokepoint for a channel's media — cap, sniff, allowlist, record-first persist, served reference.
 
-    The seam trusts its OWN computed content digest (returned as :attr:`IngestedMedia.sha256`).
+    The seam trusts its OWN computed content digest (returned as :attr:`IngestedMedia.sha256`). ``own`` is the
+    :class:`~tai42_kit.interactions.MediaIngestOwn` of the connection or chat the media came in on, if it has one.
     """
     owner = _origin_owner(origin)
     try:
@@ -445,6 +433,7 @@ async def ingest_media(
             filename=filename,
             declared_size=declared_size,
             owner=owner,
+            settings=media_ingest_over(cast("MediaIngestOwn | None", own)),
         )
     except MediaError as exc:
         await emit_inbound_media_rejected(
@@ -489,6 +478,7 @@ async def ingest_principal_media(
         filename=filename,
         declared_size=declared_size,
         owner=_MediaOwner(channel_id="", participant_identity="", record_id=None, principal=principal),
+        settings=media_ingest_settings(),
     )
 
 
@@ -496,9 +486,9 @@ async def bind_media(media_id: str, *, origin: MediaOrigin | PrincipalMediaOrigi
     """Bind a media to the record ``origin`` names, a visitor's message or a principal's record (the two-phase attach).
 
     A :class:`MediaOrigin`'s ``message_id`` is REQUIRED. A pending media of the owner ``origin`` names is
-    promoted to the record's retention horizon; a re-bind to the same record is idempotent. A media another
-    record already holds stays that record's, the one named holding its id. A pending media a written record
-    claims is first settled to that record
+    bound and kept for the installation's answer retention; a re-bind to the same record is idempotent. A
+    media another record already holds stays that record's, the one named holding its id. A pending media a
+    written record claims is first settled to that record
     (:func:`~tai42_skeleton.interactions.media_claims.run_resolving_claims`). Raises
     :class:`MediaNotFoundError` for any other id (unknown / expired / not-owned — one uniform error).
     """

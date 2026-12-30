@@ -1,5 +1,5 @@
 """Telegram interactive notifications: plain/option/link/section rendering,
-callback-data minting, media and location sends, and the chat-action helper.
+callback-data minting, media and location sends, and the working signal.
 """
 
 from __future__ import annotations
@@ -10,18 +10,23 @@ import httpx
 import pytest
 from tai42_contract.channels import (
     ChannelDeliveryError,
+    ChannelInputError,
     ChannelNotification,
     LinkOption,
     Option,
     OptionSection,
     ReplyOption,
 )
+from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, StoredMedia
 from tai42_contract.interactions.models import LocationElement, MediaItem, MediaKind
 from tai42_kit.settings import reset_all_settings
 
 from tai42_channel_telegram.channel import TelegramChannel
 
-from .conftest import _TOKEN, _records
+from .conftest import _TOKEN, BOT_ID, CONNECTION_ID, StubConnectors, _records, multipart_parts, sent_methods
+
+_MEDIA_ID = "m" * 43
+_SERVED_URL = f"https://example.test{MEDIA_ROUTE_PREFIX}{_MEDIA_ID}"
 
 
 async def test_notify_sends_plain_payload_to_default_without_correlation(http_recorder, fake_redis):
@@ -33,7 +38,7 @@ async def test_notify_sends_plain_payload_to_default_without_correlation(http_re
     # Exactly chat_id + text: no reply_markup, no force_reply, no url button.
     assert json.loads(request.content) == {"chat_id": "777", "text": "Deploy finished."}
     # Fire-and-forget: nothing is written to the correlation store.
-    assert fake_redis.data == {}
+    assert fake_redis.store == {}
     assert fake_redis.ttls == {}
 
 
@@ -42,17 +47,17 @@ async def test_notify_caller_recipient_on_allowlist_sends_to_it(http_recorder, f
 
     assert len(http_recorder.requests) == 1
     assert json.loads(http_recorder.requests[0].content) == {"chat_id": "888", "text": "ping"}
-    assert fake_redis.data == {}
+    assert fake_redis.store == {}
 
 
-async def test_notify_missing_bot_token_raises_naming_var_before_any_other_check(
+async def test_notify_with_no_default_connection_names_the_setting_before_any_other_check(
     http_recorder, fake_redis, monkeypatch: pytest.MonkeyPatch
 ):
-    # The notification also names an unlisted recipient — the token check runs
-    # first, so the config error is the one that raises.
-    monkeypatch.delenv("CHANNEL_TELEGRAM_BOT_TOKEN")
+    # The notification also names an unlisted recipient — the connection is
+    # read first, so the config error is the one that raises.
+    monkeypatch.delenv("CHANNEL_TELEGRAM_DEFAULT_CONNECTION")
     reset_all_settings()
-    with pytest.raises(ChannelDeliveryError, match="set CHANNEL_TELEGRAM_BOT_TOKEN"):
+    with pytest.raises(ChannelDeliveryError, match="set CHANNEL_TELEGRAM_DEFAULT_CONNECTION"):
         await TelegramChannel().notify(ChannelNotification(message="ping", recipient="666"))
     assert http_recorder.requests == []
 
@@ -61,7 +66,7 @@ async def test_notify_caller_recipient_not_on_allowlist_refuses_without_sending(
     with pytest.raises(ChannelDeliveryError, match="not on CHANNEL_TELEGRAM_ALLOWED_RECIPIENTS"):
         await TelegramChannel().notify(ChannelNotification(message="ping", recipient="666"))
     assert http_recorder.requests == []
-    assert fake_redis.data == {}
+    assert fake_redis.store == {}
 
 
 @pytest.mark.parametrize(
@@ -81,7 +86,9 @@ async def test_notify_caller_recipient_not_on_allowlist_refuses_without_sending(
             id="non-200-json-error",
         ),
         pytest.param(lambda request: httpx.Response(500, text="server error"), "rejected", id="non-200-non-json"),
-        pytest.param(lambda request: httpx.Response(200, text="not json"), "non-JSON body", id="non-json"),
+        pytest.param(
+            lambda request: httpx.Response(200, text="not json"), "body that is not a JSON object", id="non-json"
+        ),
         pytest.param(
             lambda request: httpx.Response(200, json={"ok": False, "error_code": 403, "description": "Forbidden"}),
             "error_code=403",
@@ -95,7 +102,7 @@ async def test_notify_failure_response_raises_token_free(http_recorder, fake_red
         await TelegramChannel().notify(ChannelNotification(message="ping"))
     assert "notification" in str(excinfo.value)
     assert _TOKEN not in str(excinfo.value)
-    assert fake_redis.data == {}
+    assert fake_redis.store == {}
 
 
 async def test_notify_returns_sent_message_id(http_recorder, fake_redis):
@@ -121,21 +128,9 @@ async def test_notify_sender_identity_matches_sends_verbatim_and_returns_id(http
     assert json.loads(http_recorder.requests[0].content) == {"chat_id": "555", "text": "reply"}
 
 
-async def test_notify_sender_identity_mismatch_raises_without_sending(http_recorder, fake_redis):
-    with pytest.raises(ChannelDeliveryError, match="is not this bot's identity"):
+async def test_notify_under_an_identity_no_connection_holds_sends_nothing(http_recorder, fake_redis):
+    with pytest.raises(ChannelDeliveryError, match="no connected Telegram bot has the id 999999"):
         await TelegramChannel().notify(ChannelNotification(message="reply", recipient="555", sender_identity="999999"))
-    assert http_recorder.requests == []
-
-
-async def test_notify_sender_identity_with_malformed_token_raises(
-    http_recorder, fake_redis, monkeypatch: pytest.MonkeyPatch
-):
-    # Deriving this bot's identity from a token with no numeric prefix is a loud
-    # typed error, never a silent send.
-    monkeypatch.setenv("CHANNEL_TELEGRAM_BOT_TOKEN", "no-colon-token")
-    reset_all_settings()
-    with pytest.raises(ChannelDeliveryError, match="CHANNEL_TELEGRAM_BOT_TOKEN is malformed"):
-        await TelegramChannel().notify(ChannelNotification(message="reply", recipient="555", sender_identity="123456"))
     assert http_recorder.requests == []
 
 
@@ -146,7 +141,7 @@ def test_channel_advertises_media_and_interactive_notifications():
     assert TelegramChannel.supports_interactive_notifications is True
 
 
-async def test_notify_sends_body_then_photos_returning_every_id(http_recorder, fake_redis):
+async def test_notify_sends_body_then_photos_returning_every_id(http_recorder, fake_redis, media_fetch):
     # The body (with link items appended) goes first as one sendMessage, then each
     # image item as its own sendPhoto; every minted message id is returned in order.
     media = [
@@ -156,24 +151,22 @@ async def test_notify_sends_body_then_photos_returning_every_id(http_recorder, f
     ]
     result = await TelegramChannel().notify(ChannelNotification(message="See below.", media=media))
 
-    methods = [str(r.url).rsplit("/", 1)[-1] for r in http_recorder.requests]
+    methods = sent_methods(http_recorder.requests)
     assert methods == ["sendMessage", "sendPhoto", "sendPhoto"]
     body = json.loads(http_recorder.requests[0].content)
     assert body["text"] == "See below.\ndoc: https://docs.test/x"
     assert "reply_markup" not in body  # no options -> no keyboard
-    assert json.loads(http_recorder.requests[1].content) == {
-        "chat_id": "777",
-        "photo": "https://cdn.test/a.png",
-        "caption": "pic a",
-    }
-    # A captionless image sends no caption key.
-    assert json.loads(http_recorder.requests[2].content) == {"chat_id": "777", "photo": "https://cdn.test/b.png"}
+    first, second = (multipart_parts(request) for request in http_recorder.requests[1:])
+    assert first["photo"].content == b"png-bytes"
+    assert first["caption"].content == b"pic a"
+    # A captionless image sends no caption field.
+    assert set(second) == {"chat_id", "photo"}
     assert result.message_ids == ["42", "42", "42"]
     # Fire-and-forget: no correlation is stored (no options here).
-    assert fake_redis.data == {}
+    assert fake_redis.store == {}
 
 
-async def test_notify_media_only_images_skip_the_sendmessage(http_recorder, fake_redis):
+async def test_notify_media_only_images_skip_the_sendmessage(http_recorder, fake_redis, media_fetch):
     # A media-only notification (blank message, images only) sends NO text sendMessage — just a
     # sendPhoto per image. Telegram rejects an empty text, so the message is skipped entirely.
     media = [
@@ -182,12 +175,12 @@ async def test_notify_media_only_images_skip_the_sendmessage(http_recorder, fake
     ]
     result = await TelegramChannel().notify(ChannelNotification(message="", media=media))
 
-    methods = [str(r.url).rsplit("/", 1)[-1] for r in http_recorder.requests]
+    methods = sent_methods(http_recorder.requests)
     assert methods == ["sendPhoto", "sendPhoto"]  # no sendMessage
     assert result.message_ids == ["42", "42"]
 
 
-async def test_notify_media_only_with_a_link_renders_the_link_as_the_body(http_recorder, fake_redis):
+async def test_notify_media_only_with_a_link_renders_the_link_as_the_body(http_recorder, fake_redis, media_fetch):
     # A media-only notification whose media carries a link renders that link AS the sendMessage
     # text (no leading blank line from the empty message), then the image sendPhoto(s).
     media = [
@@ -196,7 +189,7 @@ async def test_notify_media_only_with_a_link_renders_the_link_as_the_body(http_r
     ]
     result = await TelegramChannel().notify(ChannelNotification(message="", media=media))
 
-    methods = [str(r.url).rsplit("/", 1)[-1] for r in http_recorder.requests]
+    methods = sent_methods(http_recorder.requests)
     assert methods == ["sendMessage", "sendPhoto"]
     body = json.loads(http_recorder.requests[0].content)
     assert body["text"] == "doc: https://docs.test/x"
@@ -220,12 +213,20 @@ async def test_notify_options_render_keyboard_and_store_side_record(http_recorde
     }
     assert result.message_ids == ["42"]
     # No author-set ids: the wire token is the index, id/description null.
-    assert json.loads(fake_redis.data["channel:telegram:opts:777:42"]) == _records(
+    assert json.loads(fake_redis.store["channel:telegram:opts:123456:777:42"]) == _records(
         ("0", "a", None, None), ("1", "b", None, None), ("2", "c", None, None)
     )
-    assert fake_redis.ttls["channel:telegram:opts:777:42"] == 86_400  # the default option-tap TTL
+    assert fake_redis.ttls["channel:telegram:opts:123456:777:42"] == 86_400  # the default option-tap TTL
     # No correlation record — a notify has no callback/ask.
-    assert "channel:telegram:corr:777:42" not in fake_redis.data
+    assert "channel:telegram:corr:123456:777:42" not in fake_redis.store
+
+
+async def test_notify_options_stay_tappable_for_the_bots_own_time(
+    http_recorder, fake_redis, connectors: StubConnectors
+):
+    connectors.connect(BOT_ID, _TOKEN, CONNECTION_ID, settings={"option_tap_ttl_seconds": 60})
+    await TelegramChannel().notify(ChannelNotification(message="Pick one:", options=[ReplyOption(text="a")]))
+    assert fake_redis.ttls["channel:telegram:opts:123456:777:42"] == 60
 
 
 async def test_notify_reply_option_authored_id_rides_callback_data_and_side_record(http_recorder, fake_redis):
@@ -245,7 +246,7 @@ async def test_notify_reply_option_authored_id_rides_callback_data_and_side_reco
             [{"text": "No", "callback_data": "1"}],  # minted index (no author id)
         ]
     }
-    assert json.loads(fake_redis.data["channel:telegram:opts:777:42"]) == _records(
+    assert json.loads(fake_redis.store["channel:telegram:opts:123456:777:42"]) == _records(
         ("yes-1", "Yes", "yes-1", "the affirmative"), ("1", "No", None, None)
     )
 
@@ -267,7 +268,9 @@ async def test_notify_link_option_renders_native_url_button_no_record(http_recor
         ]
     }
     # Only the reply option is kept as a record; the link button carries no callback.
-    assert json.loads(fake_redis.data["channel:telegram:opts:777:42"]) == _records(("chat", "Chat", "chat", None))
+    assert json.loads(fake_redis.store["channel:telegram:opts:123456:777:42"]) == _records(
+        ("chat", "Chat", "chat", None)
+    )
 
 
 async def test_notify_long_authored_id_falls_back_to_minted_index(http_recorder, fake_redis):
@@ -280,7 +283,7 @@ async def test_notify_long_authored_id_falls_back_to_minted_index(http_recorder,
 
     body = json.loads(http_recorder.requests[0].content)
     assert body["reply_markup"] == {"inline_keyboard": [[{"text": "Yes", "callback_data": "0"}]]}
-    assert json.loads(fake_redis.data["channel:telegram:opts:777:42"]) == _records(("0", "Yes", long_id, None))
+    assert json.loads(fake_redis.store["channel:telegram:opts:123456:777:42"]) == _records(("0", "Yes", long_id, None))
 
 
 async def test_notify_sections_group_rows_and_render_titles_in_text(http_recorder, fake_redis):
@@ -302,7 +305,7 @@ async def test_notify_sections_group_rows_and_render_titles_in_text(http_recorde
             [{"text": "Kale", "callback_data": "2"}],
         ]
     }
-    assert json.loads(fake_redis.data["channel:telegram:opts:777:42"]) == _records(
+    assert json.loads(fake_redis.store["channel:telegram:opts:123456:777:42"]) == _records(
         ("a", "Apple", "a", None), ("1", "Pear", None, None), ("2", "Kale", None, None)
     )
 
@@ -318,25 +321,23 @@ async def test_notify_footer_renders_as_trailing_italic_line(http_recorder, fake
     assert body["text"] == "Ready? &lt;ok&gt;\n<i>expires soon</i>"
 
 
-async def test_notify_header_media_carries_body_as_caption_with_keyboard(http_recorder, fake_redis):
+async def test_notify_header_media_carries_body_as_caption_with_keyboard(http_recorder, fake_redis, media_fetch):
     # A media header rides the standard composition: the media is sent WITH the body as its
     # caption and the keyboard attached, one message, when the body fits the caption cap.
     header = MediaItem(kind=MediaKind.IMAGE, url="https://cdn.test/h.png")
     options: list[Option] = [ReplyOption(text="Go", id="go")]
     result = await TelegramChannel().notify(ChannelNotification(message="Look:", options=options, header=header))
 
-    methods = [str(r.url).rsplit("/", 1)[-1] for r in http_recorder.requests]
+    methods = sent_methods(http_recorder.requests)
     assert methods == ["sendPhoto"]  # one composed message
-    body = json.loads(http_recorder.requests[0].content)
-    assert body == {
-        "chat_id": "777",
-        "photo": "https://cdn.test/h.png",
-        "caption": "Look:",
-        "reply_markup": {"inline_keyboard": [[{"text": "Go", "callback_data": "go"}]]},
-    }
+    parts = multipart_parts(http_recorder.requests[0])
+    assert set(parts) == {"chat_id", "photo", "caption", "reply_markup"}
+    assert parts["photo"].content == b"png-bytes"
+    assert parts["caption"].content == b"Look:"
+    assert json.loads(parts["reply_markup"].content) == {"inline_keyboard": [[{"text": "Go", "callback_data": "go"}]]}
     assert result.message_ids == ["42"]
     # The keyboard-carrying (caption) message anchors the option side record.
-    assert json.loads(fake_redis.data["channel:telegram:opts:777:42"]) == _records(("go", "Go", "go", None))
+    assert json.loads(fake_redis.store["channel:telegram:opts:123456:777:42"]) == _records(("go", "Go", "go", None))
 
 
 def test_mint_callback_data_hash_fallback_on_index_collision():
@@ -351,7 +352,7 @@ def test_mint_callback_data_hash_fallback_on_index_collision():
     assert token not in used
 
 
-async def test_notify_header_caption_cap_counts_utf16_units(http_recorder, fake_redis):
+async def test_notify_header_caption_cap_counts_utf16_units(http_recorder, fake_redis, media_fetch):
     # Telegram caps captions at 1024 UTF-16 code units, not code points: emoji count
     # double. A 600-emoji body (600 code points, 1200 UTF-16 units) must take the
     # SPLIT path (media alone, then text+keyboard), never the caption path.
@@ -360,12 +361,14 @@ async def test_notify_header_caption_cap_counts_utf16_units(http_recorder, fake_
     body = "\U0001f389" * 600
     await TelegramChannel().notify(ChannelNotification(message=body, options=options, header=header))
 
-    methods = [str(r.url).rsplit("/", 1)[-1] for r in http_recorder.requests]
+    methods = sent_methods(http_recorder.requests)
     assert methods == ["sendVideo", "sendMessage"]
-    assert "caption" not in json.loads(http_recorder.requests[0].content)
+    assert "caption" not in multipart_parts(http_recorder.requests[0])
 
 
-async def test_notify_header_media_degrades_to_separate_message_when_body_too_long(http_recorder, fake_redis):
+async def test_notify_header_media_degrades_to_separate_message_when_body_too_long(
+    http_recorder, fake_redis, media_fetch
+):
     # A body past Telegram's caption cap cannot ride as a caption: the header media is sent
     # alone, then the text-plus-keyboard message (which anchors the option record).
     header = MediaItem(kind=MediaKind.VIDEO, url="https://cdn.test/h.mp4")
@@ -373,17 +376,16 @@ async def test_notify_header_media_degrades_to_separate_message_when_body_too_lo
     long_message = "m" * 1025  # over the 1024-char caption cap
     result = await TelegramChannel().notify(ChannelNotification(message=long_message, options=options, header=header))
 
-    methods = [str(r.url).rsplit("/", 1)[-1] for r in http_recorder.requests]
+    methods = sent_methods(http_recorder.requests)
     assert methods == ["sendVideo", "sendMessage"]
-    header_body = json.loads(http_recorder.requests[0].content)
-    assert header_body == {"chat_id": "777", "video": "https://cdn.test/h.mp4"}  # no caption
+    assert set(multipart_parts(http_recorder.requests[0])) == {"chat_id", "video"}  # no caption
     text_body = json.loads(http_recorder.requests[1].content)
     assert text_body["text"] == long_message
     assert text_body["reply_markup"] == {"inline_keyboard": [[{"text": "Go", "callback_data": "go"}]]}
     assert result.message_ids == ["42", "42"]
 
 
-async def test_notify_document_video_audio_send_by_kind(http_recorder, fake_redis):
+async def test_notify_document_video_audio_send_by_kind(http_recorder, fake_redis, media_fetch):
     # A document/video/audio media item is sent via its matching Bot API method (caption
     # included when set), not only images.
     media = [
@@ -393,19 +395,14 @@ async def test_notify_document_video_audio_send_by_kind(http_recorder, fake_redi
     ]
     result = await TelegramChannel().notify(ChannelNotification(message="Files:", media=media))
 
-    methods = [str(r.url).rsplit("/", 1)[-1] for r in http_recorder.requests]
+    methods = sent_methods(http_recorder.requests)
     assert methods == ["sendMessage", "sendDocument", "sendVideo", "sendAudio"]
-    assert json.loads(http_recorder.requests[1].content) == {
-        "chat_id": "777",
-        "document": "https://cdn.test/a.pdf",
-        "caption": "the report",
-    }
-    assert json.loads(http_recorder.requests[2].content) == {"chat_id": "777", "video": "https://cdn.test/b.mp4"}
-    assert json.loads(http_recorder.requests[3].content) == {
-        "chat_id": "777",
-        "audio": "https://cdn.test/c.mp3",
-        "caption": "a clip",
-    }
+    document, video, audio = (multipart_parts(request) for request in http_recorder.requests[1:])
+    assert document["document"].filename == "report.pdf"
+    assert document["caption"].content == b"the report"
+    assert set(video) == {"chat_id", "video"}
+    assert audio["audio"].filename == "c.mp3"
+    assert audio["caption"].content == b"a clip"
     assert result.message_ids == ["42", "42", "42", "42"]
 
 
@@ -414,7 +411,7 @@ async def test_notify_location_sends_send_location(http_recorder, fake_redis):
     location = LocationElement(latitude=51.5, longitude=-0.12)
     result = await TelegramChannel().notify(ChannelNotification(message="Here:", location=location))
 
-    methods = [str(r.url).rsplit("/", 1)[-1] for r in http_recorder.requests]
+    methods = sent_methods(http_recorder.requests)
     assert methods == ["sendMessage", "sendLocation"]
     assert json.loads(http_recorder.requests[1].content) == {"chat_id": "777", "latitude": 51.5, "longitude": -0.12}
     assert result.message_ids == ["42", "42"]
@@ -426,7 +423,7 @@ async def test_notify_location_with_name_and_address_sends_venue(http_recorder, 
     location = LocationElement(latitude=51.5, longitude=-0.12, name="The Office", address="1 High St")
     await TelegramChannel().notify(ChannelNotification(message="", location=location))
 
-    methods = [str(r.url).rsplit("/", 1)[-1] for r in http_recorder.requests]
+    methods = sent_methods(http_recorder.requests)
     assert methods == ["sendVenue"]  # blank message -> no sendMessage
     assert json.loads(http_recorder.requests[0].content) == {
         "chat_id": "777",
@@ -438,15 +435,13 @@ async def test_notify_location_with_name_and_address_sends_venue(http_recorder, 
 
 
 async def test_notify_data_uri_image_is_refused_before_any_send(http_recorder, fake_redis):
-    from tai42_contract.channels import ChannelInputError
-
     media = [MediaItem(kind=MediaKind.IMAGE, url="data:image/png;base64,AAAA", caption=None)]
     with pytest.raises(ChannelInputError, match="data: image"):
         await TelegramChannel().notify(ChannelNotification(message="hi", media=media))
     assert http_recorder.requests == []
 
 
-async def test_notify_photo_failure_after_body_names_delivered_ids(http_recorder, fake_redis):
+async def test_notify_photo_failure_after_body_names_delivered_ids(http_recorder, fake_redis, media_fetch):
     # A photo that fails mid-send raises naming the ids already delivered (the body),
     # so a partial multi-part send stays visible.
     def responder(request: httpx.Request) -> httpx.Response:
@@ -458,39 +453,6 @@ async def test_notify_photo_failure_after_body_names_delivered_ids(http_recorder
     media = [MediaItem(kind=MediaKind.IMAGE, url="https://cdn.test/a.png", caption=None)]
     with pytest.raises(ChannelDeliveryError, match=r"after delivering \['42'\]"):
         await TelegramChannel().notify(ChannelNotification(message="hi", media=media))
-
-
-async def test_send_chat_action_posts_exact_body(http_recorder, fake_redis):
-    from tai42_channel_telegram.client import send_chat_action
-
-    await send_chat_action(555, "typing")
-    assert len(http_recorder.requests) == 1
-    request = http_recorder.requests[0]
-    assert request.method == "POST"
-    assert str(request.url) == f"https://api.telegram.org/bot{_TOKEN}/sendChatAction"
-    assert json.loads(request.content) == {"chat_id": 555, "action": "typing"}
-
-
-async def test_send_chat_action_ok_false_raises(http_recorder, fake_redis):
-    from tai42_channel_telegram.client import send_chat_action
-
-    http_recorder.responder = lambda request: httpx.Response(200, json={"ok": False, "description": "no"})
-    with pytest.raises(ChannelDeliveryError, match="sendChatAction rejected"):
-        await send_chat_action(555, "typing")
-
-
-async def test_send_chat_action_unset_token_raises_delivery_error(
-    http_recorder, fake_redis, monkeypatch: pytest.MonkeyPatch
-):
-    # An unset token is a ChannelDeliveryError (not a raw ValueError) so a caller that
-    # tolerates a transient send fault (the working-signal loop) catches it uniformly.
-    monkeypatch.delenv("CHANNEL_TELEGRAM_BOT_TOKEN")
-    reset_all_settings()
-    from tai42_channel_telegram.client import send_chat_action
-
-    with pytest.raises(ChannelDeliveryError, match="CHANNEL_TELEGRAM_BOT_TOKEN"):
-        await send_chat_action(555, "typing")
-    assert http_recorder.requests == []
 
 
 def test_working_signal_expiry_seconds_is_the_chat_action_lifetime():
@@ -519,3 +481,69 @@ async def test_signal_working_raises_channel_delivery_error_on_rejection(http_re
     http_recorder.responder = lambda request: httpx.Response(200, json={"ok": False, "description": "no"})
     with pytest.raises(ChannelDeliveryError, match="sendChatAction rejected"):
         await TelegramChannel().signal_working(recipient="777")
+
+
+@pytest.mark.parametrize(
+    ("filename", "mime"),
+    [
+        ("terms.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        ("figures.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        ("rows.csv", "text/csv"),
+    ],
+)
+async def test_an_office_document_arrives_by_upload_under_its_name(
+    http_recorder, fake_redis, media, filename: str, mime: str
+):
+    media.stored[_MEDIA_ID] = StoredMedia(mime=mime, data=b"file-bytes")
+    item = MediaItem(kind=MediaKind.DOCUMENT, url=_SERVED_URL, caption="as asked", filename=filename)
+
+    await TelegramChannel().notify(ChannelNotification(message="Here it is.", media=[item]))
+
+    assert sent_methods(http_recorder.requests) == ["sendMessage", "sendDocument"]
+    parts = multipart_parts(http_recorder.requests[1])
+    assert parts["document"] == (filename, mime, b"file-bytes")
+    assert parts["chat_id"].content == b"777"
+    assert parts["caption"].content == b"as asked"
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        LocationElement(latitude=51.5, longitude=-0.12, name="The Office"),
+        LocationElement(latitude=51.5, longitude=-0.12, address="The Office"),
+    ],
+    ids=["name", "address"],
+)
+async def test_a_place_with_one_label_sends_the_pin_then_the_label(http_recorder, fake_redis, location):
+    result = await TelegramChannel().notify(ChannelNotification(message="", location=location))
+
+    assert sent_methods(http_recorder.requests) == ["sendLocation", "sendMessage"]
+    pin, label = (json.loads(request.content) for request in http_recorder.requests)
+    assert pin == {"chat_id": "777", "latitude": 51.5, "longitude": -0.12}
+    assert label == {"chat_id": "777", "text": "The Office"}
+    assert result.message_ids == ["42", "42"]
+
+
+async def test_a_data_uri_header_is_refused_before_any_send(http_recorder, fake_redis):
+    header = MediaItem(kind=MediaKind.IMAGE, url="data:image/png;base64,AAAA")
+    options: list[Option] = [ReplyOption(text="Go")]
+    with pytest.raises(ChannelInputError, match="data: image"):
+        await TelegramChannel().notify(ChannelNotification(message="Look:", options=options, header=header))
+    assert http_recorder.requests == []
+
+
+async def test_a_file_that_cannot_be_read_stops_the_send_there(http_recorder, fake_redis, media):
+    media.stored[_MEDIA_ID] = StoredMedia(mime="text/csv", data=b"a,b")
+    gone = MediaItem(kind=MediaKind.DOCUMENT, url=f"https://example.test{MEDIA_ROUTE_PREFIX}{'z' * 43}")
+    held = MediaItem(kind=MediaKind.DOCUMENT, url=_SERVED_URL)
+
+    with pytest.raises(ChannelDeliveryError, match=r"after delivering \['42'\]"):
+        await TelegramChannel().notify(ChannelNotification(message="hi", media=[gone, held]))
+
+    assert sent_methods(http_recorder.requests) == ["sendMessage"]
+
+
+async def test_the_working_signal_goes_out_as_the_conversations_bot(http_recorder, fake_redis, connectors):
+    connectors.connect("222", "222:other-token", "0b7e4b5e-1111-4a6b-9c55-000000000002")
+    await TelegramChannel().signal_working(recipient="777", sender_identity="222")
+    assert str(http_recorder.requests[0].url) == "https://api.telegram.org/bot222:other-token/sendChatAction"

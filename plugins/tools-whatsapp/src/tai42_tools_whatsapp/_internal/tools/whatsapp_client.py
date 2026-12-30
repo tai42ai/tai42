@@ -2,9 +2,9 @@
 
 Speaks the Graph API through tai42-kit's curl client (no vendor SDK): registers, lists and deletes
 WhatsApp message templates on a WhatsApp Business Account and subscribes the app to that account's
-webhooks. The Graph host and pinned API version ride ``CHANNEL_WHATSAPP_API_BASE_URL`` (default
-``https://graph.facebook.com/v23.0``); credentials ride ``CHANNEL_WHATSAPP_ACCESS_TOKEN`` and
-``CHANNEL_WHATSAPP_WABA_ID``.
+webhooks. The token and the account are those of the connection each call is handed. The Graph host
+and pinned API version ride ``CHANNEL_WHATSAPP_API_BASE_URL`` (default
+``https://graph.facebook.com/v23.0``).
 
 Every non-2xx raises ``ValueError`` loudly carrying Graph's status and body, never caught or
 remapped, and no request-header content — the Bearer token above all — is ever echoed into the
@@ -17,9 +17,10 @@ import json
 from typing import Any, cast
 from urllib.parse import quote
 
-from pydantic import Field, SecretStr
+from pydantic import Field
 from pydantic_settings import SettingsConfigDict
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors import ResolvedConnection
 from tai42_kit.clients.impl.curl import CurlClient
 from tai42_kit.settings import TaiBaseSettings, settings_cache
 
@@ -30,25 +31,13 @@ _LIST_PAGE_CEILING = 100
 
 
 class WhatsAppToolsSettings(TaiBaseSettings):
-    """Provisioning-tool configuration, read from the ``CHANNEL_WHATSAPP_`` env group.
+    """Where the Graph API is and how long a call may take, read from the ``CHANNEL_WHATSAPP_`` env group.
 
-    Shared with the rest of the WhatsApp deployment. The access token is
-    ``SecretStr`` (never in a repr/log/traceback); its plaintext is read only at
-    the Bearer-auth seam.
+    Shared with the rest of the WhatsApp deployment.
     """
 
     model_config = SettingsConfigDict(env_prefix="CHANNEL_WHATSAPP_")
 
-    access_token: SecretStr | None = Field(
-        default=None,
-        description=(
-            "Meta Graph API access token the WhatsApp tools call the API with; shared with the WhatsApp channel."
-        ),
-    )
-    waba_id: str | None = Field(
-        default=None,
-        description="WhatsApp Business Account id the message templates and webhook subscription belong to.",
-    )
     api_base_url: str = Field(
         default="https://graph.facebook.com/v23.0",
         description="Origin of the Meta Graph API, with its version; change it only to point at a test stand-in.",
@@ -63,34 +52,13 @@ def whatsapp_settings() -> WhatsAppToolsSettings:
     return WhatsAppToolsSettings()
 
 
-def _access_token() -> str:
-    """The configured Graph access token, revealed.
-
-    Missing and EMPTY are the same failure and both raise naming
-    ``CHANNEL_WHATSAPP_ACCESS_TOKEN``: the settings layer reads an empty env var as
-    unset, and the empty-value check refuses an empty token from any other source, so
-    ``Authorization: Bearer`` with no token never reaches Graph.
-    """
-    token = whatsapp_settings().access_token
-    if not (token and token.get_secret_value()):
-        raise ValueError("CHANNEL_WHATSAPP_ACCESS_TOKEN is not set (missing or empty)")
-    return token.get_secret_value()
+def _auth_headers(connection: ResolvedConnection) -> dict[str, str]:
+    return {"Authorization": f"Bearer {connection.credential.fields['access_token'].get_secret_value()}"}
 
 
-def _waba_id() -> str:
-    """The configured WhatsApp Business Account id.
-
-    Missing and empty both raise naming ``CHANNEL_WHATSAPP_WABA_ID``; the value is
-    path-interpolated only after passing this gate.
-    """
-    waba_id = whatsapp_settings().waba_id
-    if not waba_id:
-        raise ValueError("CHANNEL_WHATSAPP_WABA_ID is not set (missing or empty)")
-    return waba_id
-
-
-def _auth_headers() -> dict[str, str]:
-    return {"Authorization": f"Bearer {_access_token()}"}
+def _account_url(connection: ResolvedConnection, edge: str) -> str:
+    """The URL of ``edge`` on the WhatsApp Business Account ``connection``'s number belongs to."""
+    return f"{whatsapp_settings().api_base_url}/{quote(connection.details['waba_id'], safe='')}/{edge}"
 
 
 async def _http_request(
@@ -122,33 +90,35 @@ async def _http_request(
         return resp.status_code, resp_headers, resp.text
 
 
-def _templates_url() -> str:
-    return f"{whatsapp_settings().api_base_url}/{quote(_waba_id(), safe='')}/message_templates"
+def _templates_url(connection: ResolvedConnection) -> str:
+    return _account_url(connection, "message_templates")
 
 
-async def register_template(name: str, language: str, category: str, components: list[Any]) -> dict[str, Any]:
+async def register_template(
+    connection: ResolvedConnection, name: str, language: str, category: str, components: list[Any]
+) -> dict[str, Any]:
     """POST ``/{waba_id}/message_templates`` with a JSON body and return the response JSON whole.
 
     ``components`` is the Graph-shaped component list passed through unchanged. A non-2xx raises
     loudly with Graph's status and body; no request-header content is echoed into the raised text.
     """
     body = json.dumps({"name": name, "language": language, "category": category, "components": components})
-    headers = {**_auth_headers(), "Content-Type": "application/json"}
-    status, _resp_headers, text = await _http_request("POST", _templates_url(), headers=headers, data=body)
+    headers = {**_auth_headers(connection), "Content-Type": "application/json"}
+    status, _resp_headers, text = await _http_request("POST", _templates_url(connection), headers=headers, data=body)
     if not 200 <= status < 300:
         raise ValueError(f"WhatsApp template register failed: HTTP {status} {text}")
     return json.loads(text)
 
 
-async def list_templates() -> list[dict[str, Any]]:
+async def list_templates(connection: ResolvedConnection) -> list[dict[str, Any]]:
     """GET ``/{waba_id}/message_templates`` and follow Graph's ``paging.next`` cursor across pages.
 
     Each page's ``data`` accumulates; the loop ends when Graph stops sending a ``paging.next`` URL,
     and RAISES a named-ceiling error at ``_LIST_PAGE_CEILING`` pages rather than following a cursor
     forever. A non-2xx on any page raises loudly with Graph's status and body.
     """
-    url: str | None = _templates_url()
-    headers = _auth_headers()
+    url: str | None = _templates_url(connection)
+    headers = _auth_headers(connection)
     templates: list[dict[str, Any]] = []
     pages = 0
     while url is not None:
@@ -164,7 +134,7 @@ async def list_templates() -> list[dict[str, Any]]:
     return templates
 
 
-async def delete_template(name: str) -> dict[str, Any]:
+async def delete_template(connection: ResolvedConnection, name: str) -> dict[str, Any]:
     """DELETE ``/{waba_id}/message_templates?name=...`` and return the response JSON whole.
 
     ``name`` is the sole query-interpolated caller value; it rides ``params`` so the curl client
@@ -172,14 +142,16 @@ async def delete_template(name: str) -> dict[str, Any]:
     Graph's status and body.
     """
     status, _resp_headers, text = await _http_request(
-        "DELETE", _templates_url(), headers=_auth_headers(), params={"name": name}
+        "DELETE", _templates_url(connection), headers=_auth_headers(connection), params={"name": name}
     )
     if not 200 <= status < 300:
         raise ValueError(f"WhatsApp template delete failed: HTTP {status} {text}")
     return json.loads(text)
 
 
-async def subscribe_app(callback_uri: str | None, verify_token: str | None) -> dict[str, Any]:
+async def subscribe_app(
+    connection: ResolvedConnection, callback_uri: str | None, verify_token: str | None
+) -> dict[str, Any]:
     """POST ``/{waba_id}/subscribed_apps`` and return the response JSON whole.
 
     With both ``callback_uri`` and ``verify_token`` supplied, sends Meta's
@@ -189,8 +161,8 @@ async def subscribe_app(callback_uri: str | None, verify_token: str | None) -> d
     """
     if (callback_uri is None) != (verify_token is None):
         raise ValueError("callback_uri and verify_token must be given together or both omitted")
-    url = f"{whatsapp_settings().api_base_url}/{quote(_waba_id(), safe='')}/subscribed_apps"
-    headers = _auth_headers()
+    url = _account_url(connection, "subscribed_apps")
+    headers = _auth_headers(connection)
     data: str | None = None
     if callback_uri is not None and verify_token is not None:
         headers = {**headers, "Content-Type": "application/json"}

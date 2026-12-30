@@ -12,18 +12,18 @@ from tai42_skeleton.states.template_install import install_template, uninstall_t
 from .base import _Facet
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Mapping, Sequence
+    from collections.abc import Collection, Iterable, Mapping, Sequence
     from contextlib import AbstractAsyncContextManager
     from typing import Any, Literal
 
     from tai42_contract.jq_library import FunctionText
+    from tai42_contract.ownership import PrincipalId
     from tai42_contract.states import (
         ApplyResult,
         AttachBody,
         AttachReconciler,
         AttachValidator,
         ConsumerLister,
-        ConsumerRow,
         HeldPendingSave,
         PruneResult,
         RecordCheckPage,
@@ -50,10 +50,13 @@ if TYPE_CHECKING:
         WriteOrigin,
         WritesPage,
     )
+    from tai42_contract.states.ownership import StateOwnership, StateTemplateOwnership
+    from tai42_contract.tools import ReferenceHolder
 
     from tai42_skeleton.states.outbox.models import OutboxRow, PendingSavesFilter
     from tai42_skeleton.states.service.pending_saves import RetryOutcome
     from tai42_skeleton.states.service.template_jq import ResolvedProgram
+    from tai42_skeleton.states.service.templates import OwnedTemplate
     from tai42_skeleton.states.service.unit import _StateUnit
     from tai42_skeleton.states.store.restore import RestoreOutcome
 
@@ -70,18 +73,33 @@ class StatesFacet(_Facet):
 
     # -- declarations --
     async def list_declarations(self) -> list[StateDeclaration]:
-        """List every registered state declaration."""
-        return await self._app._states_service.list_declarations()
+        """List the state declarations the acting principal reads."""
+        return await self._app._states_service.declarations_in_reach()
 
-    async def get_declaration(self, name: str) -> StateDeclaration | None:
-        """The state declaration named ``name``, or ``None`` when none is registered."""
+    async def served_declarations(self) -> list[dict[str, Any]]:
+        """The state declarations the acting principal reads, each with its ownership fields.
+
+        Skeleton-only (the ``GET /api/states`` list), off the ``AppStates`` protocol, as
+        :meth:`served_declaration` is.
+        """
+        return await self._app._states_service.served_declarations()
+
+    async def ownership_of_state(self, name: str) -> StateOwnership:
+        """The ownership of the state ``name``, whoever asks; an undeclared one is refused as one out of reach.
+
+        Skeleton-only (the owner's share), off the ``AppStates`` protocol.
+        """
+        return await self._app._states_service.ownership_of_state(name)
+
+    async def get_declaration(self, name: str) -> StateDeclaration:
+        """The state declaration named ``name``; refuses one out of reach as one that does not exist."""
         return await self._app._states_service.get_declaration(name)
 
     async def served_declaration(self, name: str) -> dict[str, Any]:
         """The composed declaration read the ``GET /api/states/{name}`` route serves.
 
         Carries base ``schema``, composed ``effective_schema``, ``subject_kinds``,
-        ``default_subject_kind``, the state's ``attachments`` and computed ``regimes``.
+        ``default_subject_kind``, the state's ``attachments``, computed ``regimes`` and its ownership fields.
         Skeleton-only (the HTTP composed view), so it is off the ``AppStates`` protocol — a
         consumer reads the typed :meth:`get_declaration` + :meth:`list_attachments` — the
         ``target_validator`` precedent.
@@ -93,6 +111,14 @@ class StatesFacet(_Facet):
     ) -> StateDeclarationSaved:
         """Register or replace ``decl``, rewriting the stored documents through ``migration`` when one is given."""
         return await self._app._states_service.put_declaration(decl, migration=migration, origin=origin)
+
+    async def assert_usable(self, states: Iterable[str]) -> None:
+        """Assert the acting principal may use each of ``states``, as the save of a binding naming them does."""
+        await self._app._states_service.assert_states_usable(states)
+
+    async def assert_templates_usable(self, state: str, templates: Collection[str]) -> None:
+        """Assert the owner of ``state`` may use each of ``templates`` attached on it, whoever asks."""
+        await self._app._states_service.assert_templates_usable(state, templates)
 
     async def list_migrations(self, name: str) -> list[StateMigrationEntry]:
         """The migrations applied to the state named ``name``, newest first.
@@ -112,22 +138,38 @@ class StatesFacet(_Facet):
 
     # -- templates --
     async def list_templates(self) -> list[StateTemplateDocument]:
-        """List every stored state-template document."""
-        return await self._app._states_service.list_templates()
+        """List the stored state-template documents the acting principal reads."""
+        return await self._app._states_service.templates_in_reach()
 
     async def list_templates_catalog(self) -> list[dict[str, Any]]:
         """The template-catalog projection the ``GET /api/state-templates`` list route serves.
 
-        Each stored document plus ``attached_to`` (the number of states it is attached on) and
-        ``shipped_default`` (whether it is an unedited shipped default). Skeleton-only (the HTTP
-        catalog view), so it is off the ``AppStates`` protocol — a consumer reads the typed
+        Each stored document in the acting principal's reach plus ``attached_to_own`` and ``attached_to_others`` (the
+        number of the principal's states and of others' states it is attached on), ``delete_refusal`` (why the
+        principal's delete of it is refused: it is not theirs, or it is attached; else ``None``), ``shipped_default``
+        (whether it is an unedited shipped default) and its ownership fields.
+        Skeleton-only (the HTTP catalog view), so it is off the ``AppStates`` protocol — a consumer reads the typed
         :meth:`list_templates` — the ``served_declaration`` precedent.
         """
         return await self._app._states_service.list_templates_catalog()
 
-    async def get_template(self, name: str) -> StateTemplateDocument | None:
-        """The state-template document named ``name``, or ``None`` when absent."""
+    async def get_template(self, name: str) -> StateTemplateDocument:
+        """The state-template document named ``name``; refuses one out of reach as one that does not exist."""
         return await self._app._states_service.get_template(name)
+
+    async def owned_template(self, name: str) -> OwnedTemplate:
+        """The template ``name`` with its ownership and its jq file as typed; refused as :meth:`get_template` is.
+
+        Skeleton-only (the ``GET /api/state-templates/{name}`` read), off the ``AppStates`` protocol.
+        """
+        return await self._app._states_service.owned_template(name)
+
+    async def ownership_of_template(self, name: str) -> StateTemplateOwnership:
+        """The ownership of the template ``name``, whoever asks; an absent one is refused as one out of reach.
+
+        Skeleton-only (the owner's share), off the ``AppStates`` protocol.
+        """
+        return await self._app._states_service.ownership_of_template(name)
 
     async def put_template(
         self,
@@ -142,19 +184,22 @@ class StatesFacet(_Facet):
 
         The one write path of a template document: the jq file is a checked jq library write
         (:func:`~tai42_skeleton.states.template_install.install_template`). ``migration`` rewrites the stored
-        documents of every state the template is attached to.
+        documents of every state the template is attached to. The template is held for its owner's write.
         """
-        return await install_template(
-            self._app._states_service, doc, jq, replace=replace, migration=migration, origin=origin
-        )
+        service = self._app._states_service
+        async with service.template_write_held(doc.name):
+            return await install_template(service, doc, jq, replace=replace, migration=migration, origin=origin)
 
     async def delete_template(self, name: str) -> None:
         """Remove the state-template document named ``name`` and its jq file.
 
         The one delete path of a template document
-        (:func:`~tai42_skeleton.states.template_install.uninstall_template`).
+        (:func:`~tai42_skeleton.states.template_install.uninstall_template`). The template is held for its
+        owner's delete.
         """
-        await uninstall_template(self._app._states_service, name)
+        service = self._app._states_service
+        async with service.template_delete_held(name):
+            await uninstall_template(service, name)
 
     async def get_rendered_template(self, name: str) -> RenderedStateTemplate | None:
         """The stored template ``name`` rendered (every body as jq text, input programs ordered), or ``None``."""
@@ -196,14 +241,24 @@ class StatesFacet(_Facet):
             for ref, result in zip(refs, results, strict=True)
         ]
 
-    async def resolve_subject(self, state: str, ref: str | Mapping[str, Any] | None) -> StateSubject:
+    async def resolve_subject(
+        self, state: str, ref: str | Mapping[str, Any] | None, *, principal: PrincipalId | None = None
+    ) -> StateSubject:
         """Resolve the subject reference ``ref`` for ``state``: a full mapping, ``{kind, key}``, a key or ``None``."""
-        return await self._app._states_service.resolve_subject(state, ref)
+        return await self._app._states_service.resolve_subject(state, ref, principal=principal)
 
     # -- attachments --
     async def list_attachments(self, state: str | None = None, *, template: str | None = None) -> list[dict[str, Any]]:
-        """List template attachments, optionally filtered by ``state`` and/or ``template``."""
+        """List template attachments, optionally filtered by ``state`` and/or ``template``; asks nothing."""
         return await self._app._states_service.list_attachments(state, template=template)
+
+    async def served_attachments(self, state: str, *, template: str | None = None) -> list[dict[str, Any]]:
+        """The attachments of ``state``, or its one of ``template``, once the state's READ is asked.
+
+        Skeleton-only (the ``GET /api/states/{name}/attachments`` reads), off the ``AppStates`` protocol, as
+        :meth:`served_declaration` is.
+        """
+        return await self._app._states_service.served_attachments(state, template=template)
 
     async def attach(
         self,
@@ -343,9 +398,11 @@ class StatesFacet(_Facet):
         return await self._app._states_service.restore_records(state, rows, origin=origin, overwrite=overwrite)
 
     # -- records --
-    async def read(self, state: str, subject: StateSubject) -> StateRecord | None:
+    async def read(
+        self, state: str, subject: StateSubject, *, principal: PrincipalId | None = None
+    ) -> StateRecord | None:
         """The stored record for ``subject`` under ``state``, or ``None`` when absent."""
-        return await self._app._states_service.read(state, subject)
+        return await self._app._states_service.read(state, subject, principal=principal)
 
     async def replace(
         self, state: str, subject: StateSubject, data: dict[str, Any], *, origin: WriteOrigin
@@ -507,11 +564,11 @@ class StatesFacet(_Facet):
 
     # -- consumers --
     def register_consumer_lister(self, kind: str, lister: ConsumerLister) -> None:
-        """Register ``lister`` as the consumer source for subjects of ``kind``."""
+        """Register ``lister`` as the answer for the state holders of ``kind``."""
         return self._app._states_service.register_consumer_lister(kind, lister)
 
-    async def consumers(self, state: str) -> list[ConsumerRow]:
-        """List the consumers referencing the state named ``state``."""
+    async def consumers(self, state: str) -> list[ReferenceHolder]:
+        """Every holder of the state named ``state``, once its READ is asked."""
         return await self._app._states_service.consumers(state)
 
     # -- seeds --
@@ -531,8 +588,8 @@ class StatesFacet(_Facet):
 
 def _served_resolution(program: ResolvedProgram, purpose: Literal["input", "update"]) -> ResolvedTemplateJq:
     """The served model of a resolved ``template_jq`` program."""
-    document, _version, _body, _programs, path, _parameters, _declarations, name = program
-    programs = dict(document.template_jq or {})
+    document = program.document
+    params = dict(document.template_jq or {})[program.name].params
     return ResolvedTemplateJq(
-        template=document.name, program=name, purpose=purpose, params=list(programs[name].params), path=path
+        template=document.name, program=program.name, purpose=purpose, params=list(params), path=program.path
     )

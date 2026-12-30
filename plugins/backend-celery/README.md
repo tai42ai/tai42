@@ -215,7 +215,8 @@ queue label; see below), `countdown`, `priority`, `retry`,
 `expires`, `eta`, and `callback_kwargs` — a callback schema chained via a
 Celery `link` that runs `celery.callback_task` on the result (jq condition
 gate, jq expression transform, optional follow-up tool). The callback runs only
-when the task succeeds; a failed task chains none.
+when the task succeeds; a failed task chains none. A task that pauses to ask runs its
+callback once the paused run ends well, over that end, as a task of its own.
 
 `queue` sends the task, and its callback, to the worker started with `--queue <label>`: a label of
 letters, digits, `_` and `-` derives the queue `<CELERY_QUEUE_NAME>.<label>`,
@@ -301,7 +302,9 @@ reads `REVOKED` from the moment any worker has heard the revoke, whether or not
 the task has ended; the reply names what was done — `revoked`, `revoked and
 stopped`, `cannot be canceled (status: …)`, `cannot be stopped (status: …)`,
 `revoke requested but not confirmed (status: …)` or `stop requested but not
-confirmed (status: …)`), `backend_active_tasks`,
+confirmed (status: …)`; a task canceled before it started does not run on a
+later worker either, for as long as the result backend keeps its state, Celery's
+`result_expires`, one day), `backend_active_tasks`,
 `backend_reserved_tasks`, `backend_scheduled_tasks`, `backend_registered_tasks`,
 `backend_worker_stats`, `backend_worker_queues`. The fleet-view tools return
 Celery's inspect shape — a mapping of worker name to that worker's entries —
@@ -312,6 +315,17 @@ keyed by task id, each carrying its due time as `next_run_at_ts` and
 `backend_worker_stats` and `backend_worker_queues` take a `worker_name` that
 narrows the call to one worker. `backend_list_failed_tasks` raises
 `UnsupportedBackendTool` — Celery keeps no queryable failed-task index.
+
+A job runs with its tool's arguments as they were given. What shows them reads
+`[secret]` for each argument the tool's schema marks a secret (`writeOnly` or
+`format: password`) and the others as given: the entries of `backend_active_tasks`
+and `backend_reserved_tasks`, and the text of the keyword arguments in the job's
+message (Celery's `kwargsrepr`), which a worker's log records and task events carry.
+Where the server does not hold the job's tool as the text or the entry is made, every
+argument reads `[secret]`. The text a schedule's fires carry is written with the
+schedule and again with a change of its ownership, so one restored before its tool is
+loaded shows no argument until then; a new cadence keeps the text, and a run now makes
+its own.
 
 Entries the beat keeps for itself, Celery's `celery.backend_cleanup` and those of a
 `beat_schedule` setting, fire as Celery fires them; the schedule tools neither list
@@ -502,8 +516,7 @@ reads ready when it withdraws a stored key, leaves the running worker whole.
 ## Development
 
 ```bash
-uv venv --python 3.13
-uv pip install --no-sources --group dev --editable .
+uv sync --locked
 uv run --no-sync pytest --cov --cov-report=term-missing
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .

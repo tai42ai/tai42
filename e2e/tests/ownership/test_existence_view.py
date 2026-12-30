@@ -36,11 +36,11 @@ from ._ownership_support import (
     PRESETS,
     SCHEDULES,
     TEAM_THING_KEYS,
-    as_key,
     create_owned,
     create_plugin_record,
     create_team_thing,
     seed_principal,
+    seed_team_thing_maker,
     sign_in_person,
     slug,
     two_principals_of_a_member,
@@ -57,9 +57,8 @@ async def test_another_maker_s_private_record_of_every_team_thing_kind_is_one_ro
 ) -> None:
     stack = ownership_stack
     admin = await sign_in_person(stack, uniq, role="admin")
-    maker = seed_principal(stack, uniq)
-    name = slug(uniq, "private")
-    await create_team_thing(stack, kind_key, maker, name)
+    maker = seed_team_thing_maker(stack, uniq, kind_key)
+    name = await create_team_thing(stack, kind_key, maker, slug(uniq, "private"))
 
     rows = await team_things_rows(admin.key, owners=[maker.owner_id], kind=kind_key)
 
@@ -72,10 +71,10 @@ async def test_shared_enabled_own_enabled_and_personal_records_are_absent_and_th
 ) -> None:
     stack = ownership_stack
     admin = await sign_in_person(stack, uniq, role="admin")
-    maker = seed_principal(stack, uniq)
+    maker = await sign_in_person(stack, uniq, role="editor")
     shared, notebook = slug(uniq, "shared"), slug(uniq, "notebook")
-    await create_owned(stack, PRESETS, maker, shared)
-    await PRESETS.share(as_key(stack, maker), shared, "*")
+    await PRESETS.create(maker.account, shared, None, {}, 200)
+    await PRESETS.share(maker.account, shared, "*")
     await create_plugin_record(stack, maker.token, "notebook", notebook)
     own_enabled, own_disabled = slug(uniq, "own-enabled"), slug(uniq, "own-disabled")
     await PRESETS.create(admin.key, own_enabled, None, {}, 200)
@@ -84,7 +83,7 @@ async def test_shared_enabled_own_enabled_and_personal_records_are_absent_and_th
     other_admin = await sign_in_person(stack, uniq, role="admin")
     await act_on_team_thing(other_admin.key, PRESETS.kind_key, own_disabled, "disable")
 
-    maker_rows = await team_things_rows(admin.key, owners=[maker.owner_id])
+    maker_rows = await team_things_rows(admin.key, owners=[maker.principal])
     assert shared not in {row["name"] for row in maker_rows}
     assert notebook not in {row["name"] for row in maker_rows}
     assert NOTEBOOK_KIND_KEY not in {row["kind"] for row in maker_rows}

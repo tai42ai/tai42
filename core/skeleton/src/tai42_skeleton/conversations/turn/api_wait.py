@@ -49,7 +49,7 @@ async def _api_wait_or_callback(
         done, _pending = await asyncio.wait({completed}, timeout=wait_seconds)
         if completed in done and completed.exception() is None:
             record = completed.result()
-            if await client_connected() and await mark_wait_delivered(message_id):
+            if await client_connected() and await mark_wait_delivered(message_id, record.route_name):
                 return ApiSubmitResult(message_id=message_id, thread_id=thread_id, answer=record.answer_payload())
             # Client gone before the claim, or lost the claim to a racing delivery — fall through
             # to the async shape.

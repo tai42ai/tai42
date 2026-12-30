@@ -205,6 +205,16 @@ async def test_attach_login_invite_mint_failure_rolls_back_login(wire, monkeypat
     assert wire.users.rows == {}
 
 
+@pytest.mark.parametrize(
+    "credential",
+    [InviteCredential(email=" "), PasswordCredential(email=" ", password="owner-password")],
+)
+async def test_attach_login_blank_email_raises(wire, credential):
+    with pytest.raises(LoginAttachError, match="email is blank"):
+        await _provider().attach_login("usr-owner", credential=credential)
+    assert wire.users.rows == {}
+
+
 # -- has_login ------------------------------------------------------------------
 
 
@@ -355,6 +365,37 @@ def test_password_route_declares_self_service():
     from .conftest import _FakeHttp
 
     assert _FakeHttp.registrations["/users/me/password"]["self_service"] is True
+
+
+# -- without the accounts database ----------------------------------------------
+
+
+@pytest.fixture
+def no_database(monkeypatch):
+    """The accounts database has no password, and the stores are the plugin's own."""
+    monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD")
+
+
+async def test_without_a_database_no_login_method_is_offered_and_the_listing_is_empty(no_database):
+    provider = _provider()
+    assert provider.login_methods() == []
+    listing = await provider.list_members()
+    assert (listing.members, listing.invites) == ([], [])
+
+
+async def test_without_a_database_the_provider_claims_nobody_and_no_session(no_database):
+    provider = _provider()
+    token = new_session_token()
+    assert await provider.member_of("usr-1") is None
+    assert await provider.has_login("usr-1") is False
+    assert await provider.validate_token(token) is None
+    assert await provider.revoke_session(token) is None
+    assert provider.readiness_targets() == ()
+
+
+async def test_without_a_database_attaching_a_login_is_refused(no_database):
+    with pytest.raises(LoginAttachError, match="accounts database is not configured"):
+        await _provider().attach_login("usr-owner", credential=InviteCredential(email="owner@x.y"))
 
 
 def test_readiness_targets_names_both_stores(monkeypatch):

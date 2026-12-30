@@ -42,6 +42,7 @@ def _routes_imported() -> Iterator[None]:
 
     with tai42_app.bound(instance.build_app()):
         import tai42_skeleton.routers.login
+        import tai42_skeleton.routers.manifest
         import tai42_skeleton.routers.sessions
         import tai42_skeleton.routers.states
         import tai42_skeleton.routers.storage  # noqa: F401 - registers the doors the tests resolve
@@ -61,6 +62,25 @@ def test_a_plain_key_resolves_to_the_same_record_route():
     meta = resolve_route_meta("/api/states/s/records/agent/a-42/thread/plainkey", "GET")
     assert meta is not None
     assert meta.name == "read_state_record"
+
+
+@pytest.mark.parametrize(
+    ("path", "method", "name"),
+    [
+        ("/api/mcp-config/entries/{}", "DELETE", "remove_mcp_entry"),
+        ("/api/mcp-config/entries/{}/tool-filter", "PUT", "set_mcp_tool_filter"),
+        ("/api/mcp-config/entries/{}/settings", "PUT", "set_mcp_server_settings"),
+        ("/api/tools-config/entries/{}", "DELETE", "remove_tools_entry"),
+        ("/api/agents-config/entries/{}", "DELETE", "remove_agents_entry"),
+        ("/api/mcp-status/{}/reload", "POST", "reload_mcp"),
+        ("/api/mcp-status/{}/advertised-tools", "GET", "list_mcp_advertised_tools"),
+        ("/api/mcp-status/{}/deregister", "POST", "deregister_mcp"),
+    ],
+)
+def test_a_slashed_title_resolves_to_its_entrys_door(path: str, method: str, name: str):
+    meta = resolve_route_meta(path.format("io.github.acme%2Fsearch"), method)
+    assert meta is not None
+    assert meta.name == name
 
 
 def test_double_encoded_slash_stays_distinct_and_still_resolves():

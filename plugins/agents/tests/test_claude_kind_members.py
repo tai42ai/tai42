@@ -9,7 +9,6 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from pydantic import SecretStr
 from tai42_contract.agent_kinds import (
     Acknowledged,
     AcknowledgedTurn,
@@ -18,7 +17,6 @@ from tai42_contract.agent_kinds import (
     RewindResult,
     ShutdownResult,
 )
-from tai42_contract.connectors.models import ConnectionCredential, ResolvedConnection
 from tai42_contract.sandbox import ExecResult, SandboxError, SandboxExecTimeoutError
 
 from tai42_agents.claude_code import ClaudeCodeKind
@@ -37,6 +35,7 @@ from tai42_agents.claude_code.kind.credentials import CredentialPlacementError
 from tai42_agents.claude_code.kind.delivery import ENGINE_ENDED, RELAY_KILLED, DeliveryEndedError
 from tai42_agents.claude_code.kind.rewind import RewindRefusedError
 
+from ._credential_ways import connection
 from ._kind_engine import HELLO, REFUSED, next_relay, read, send, started, usage
 from ._session_runtime_fake import (
     HOME_READ,
@@ -53,14 +52,7 @@ from ._waits import DEADLINE_SECONDS, let_run, until
 pytestmark = pytest.mark.usefixtures("claude_deployment")
 
 SIGNED_IN = {
-    "claude_code": ResolvedConnection(
-        id="c-1",
-        connector_id="claude_code",
-        shared=False,
-        way="api_key",
-        enabled_sub_services=[],
-        credential=ConnectionCredential(access_token=None, fields={"anthropic_api_key": SecretStr("s")}),
-    )
+    "claude_code": connection("api_key", {"anthropic_api_key": "s"}),
 }
 
 

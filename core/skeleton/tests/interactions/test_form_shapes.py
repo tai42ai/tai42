@@ -312,6 +312,65 @@ def test_a_hidden_field_is_neither_demanded_nor_checked():
     assert [error.kind for error in form_shape_errors(_form(schema), {"mode": "mail"})] == [FormShapeKind.REQUIRED]
 
 
+@pytest.mark.parametrize("grouped", [False, True])
+def test_a_field_whose_controller_is_hidden_is_neither_demanded_nor_kept(grouped: bool):
+    text = {"type": "string"}
+    fields = {
+        "type": "object",
+        "properties": {
+            "m": text,
+            "k": {**text, "visibleWhen": {"field": "m", "equals": "a"}},
+            "d": {**text, "maxLength": 3, "visibleWhen": {"field": "k", "equals": "x"}},
+        },
+        "required": ["d"],
+    }
+    question = _form({"type": "object", "properties": {"g": fields}} if grouped else fields)
+
+    def sent(**values: str) -> dict[str, Any]:
+        return {"g": values} if grouped else values
+
+    assert form_shape_errors(question, sent(m="b", k="x")) == []
+    assert form_shape_errors(question, sent(m="b", k="x", d="too long")) == []
+    assert check_answer(question, sent(m="b", k="x", d="y")) == sent(m="b")
+    assert len(form_shape_errors(question, sent(m="a", k="x"))) == 1
+    assert len(form_shape_errors(question, sent(m="a", k="x", d="too long"))) == 1
+
+
+def _fields(*required: str, **properties: Any) -> dict[str, Any]:
+    return {"type": "object", "properties": properties, "required": list(required)}
+
+
+def _shown_by(field: str, value: str) -> dict[str, Any]:
+    return {"type": "string", "visibleWhen": {"field": field, "equals": value}}
+
+
+def test_an_absent_field_is_not_demanded_where_any_part_the_form_joins_hides_it():
+    text = {"type": "string"}
+    parts = {
+        "the field": [_fields(m=text, d=text), _fields("d", d=_shown_by("m", "a"))],
+        "its controller": [
+            _fields(m=text, k=text),
+            _fields(k=_shown_by("m", "a")),
+            _fields("d", d=_shown_by("k", "x")),
+        ],
+    }
+    for joined in parts.values():
+        question = _form({"type": "object", "allOf": joined})
+        assert form_shape_errors(question, {"m": "b", "k": "x"}) == []
+        assert [error.field for error in form_shape_errors(question, {"m": "a", "k": "x"})] == ["d"]
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_an_absent_field_is_demanded_by_the_shape_the_answer_has(order: int):
+    text = {"type": "string"}
+    hiding = _fields("kind", kind={"const": "a"}, k=_shown_by("m", "1"))
+    showing = _fields("kind", kind={"const": "b"}, k=text, d=_shown_by("k", "x"))
+    question = _form({**_fields("d", m=text, kind=text), "anyOf": [hiding, showing][::order]})
+    answer = {"kind": "b", "m": "2", "k": "x"}
+    assert [error.field for error in form_shape_errors(question, answer)] == ["d"]
+    assert form_shape_errors(question, {**answer, "d": "y"}) == []
+
+
 def test_per_send_options_and_reaction_fed_choices():
     schema = {
         "type": "object",

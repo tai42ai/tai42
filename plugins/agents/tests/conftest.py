@@ -8,6 +8,7 @@ recording facets mirror the contract app protocols the kind reaches through the 
   returns it, or ``None``.
 * ``storage`` (``AppStorage``) — holds the ``resource_manager`` a test sets for the stored
   files it serves; none is set by default, so an unset read fails loudly.
+* ``tools`` (``AppTools``) — the tools a test holds by name; none by default.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -46,9 +48,23 @@ class RecordingStorage:
     resource_manager: Any = None
 
 
+class RecordingTools:
+    """An ``AppTools`` impl that answers for the tools a test ``held`` by name, each its input schema."""
+
+    def __init__(self) -> None:
+        self.held: dict[str, dict[str, Any]] = {}
+
+    async def has_tool(self, key: str) -> bool:
+        return key in self.held
+
+    async def get_tool(self, key: str) -> Any:
+        return SimpleNamespace(name=key, parameters=self.held[key])
+
+
 class RecordingApp:
     agent_kinds = RecordingAgentKinds()
     storage = RecordingStorage()
+    tools = RecordingTools()
 
 
 #: The base image the ``claude_deployment`` fixture sets.

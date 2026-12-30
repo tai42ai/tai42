@@ -18,7 +18,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-import re
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
@@ -27,6 +26,7 @@ import pytest
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.asks import ask_over
+from tai42_e2e.media_references import MEDIA_REFERENCE
 from tai42_e2e.pending_asks import visible_pending
 from tai42_e2e.sse import sse_frames
 from tai42_e2e.stack import TaiStack
@@ -47,8 +47,6 @@ _MEDIA: list[dict[str, object]] = [
     {"kind": "link", "url": "https://example.com/red-mug"},
 ]
 
-_MEDIA_REF_RE = re.compile(r"/api/interactions/media/[A-Za-z0-9_-]{43}")
-
 
 def _assert_media_stored_by_reference(media: list[dict[str, Any]]) -> str:
     """Assert the frame's media list EXACTLY: the https image and the link pass through
@@ -57,7 +55,7 @@ def _assert_media_stored_by_reference(media: list[dict[str, Any]]) -> str:
     assert media[0] == {"kind": "image", "url": "https://example.com/red-mug.png", "caption": "Red mug photo"}
     assert media[1]["kind"] == "image"
     assert media[1]["caption"] == "Red mug chart"
-    assert _MEDIA_REF_RE.fullmatch(media[1]["url"]), media[1]["url"]
+    assert MEDIA_REFERENCE.fullmatch(media[1]["url"]), media[1]["url"]
     assert media[2] == {"kind": "link", "url": "https://example.com/red-mug"}
     return media[1]["url"]
 

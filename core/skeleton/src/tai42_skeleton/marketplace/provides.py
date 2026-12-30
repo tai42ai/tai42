@@ -41,13 +41,13 @@ def env_selected_items(spec: PluginSpec) -> list[PluginItem]:
 def mcp_entry_items(spec: PluginSpec) -> list[PluginItem]:
     """The spec's provides items that write an ``mcp`` entry (an mcp-server item carrying transport config, no module).
 
-    A spec never mixes mcp-server with any other kind, so a non-empty result means this
-    whole install is an mcp-server one.
+    An mcp-server item that serves its connector carries none and writes none. A spec never mixes
+    mcp-server with any other kind, so a non-empty result means this whole install is an mcp-server one.
     """
     items: list[PluginItem] = []
     for item in spec.provides:
         binding = KIND_MANIFEST_BINDINGS.get(item.kind)
-        if binding is not None and binding.mode == "mcp_entry":
+        if binding is not None and binding.mode == "mcp_entry" and item.mcp is not None:
             items.append(item)
     return items
 
@@ -60,6 +60,11 @@ def declared_connector_id(item: PluginItem) -> str | None:
 def shipped_connector_ids(spec: PluginSpec) -> list[str]:
     """The ids of the connectors the spec's items ship, in order."""
     return [item.connector.id for item in spec.provides if item.connector is not None]
+
+
+def connector_display_name(spec: PluginSpec, item: PluginItem) -> str:
+    """The name the connector ``item`` ships is shown under: its plugin's, or the item's where the plugin has none."""
+    return spec.display_name or item.name
 
 
 def env_manifest_pointer(spec: PluginSpec) -> str:

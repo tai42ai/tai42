@@ -20,13 +20,14 @@ from typing import Any
 
 import pytest
 
+from tai42_e2e.channel_doors import WHATSAPP_INBOUND_PATH, post_inbound
 from tai42_e2e.manifests import BRIDGE_WHATSAPP_PHONE_ID
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.provider_stub import SignedInbound
 from tai42_e2e.route_reply_texts import UNSUPPORTED_TEXT
 from tai42_e2e.waiting import wait_for_async
 
-from ._bridge_support import TELEGRAM_INBOUND_PATH, WHATSAPP_INBOUND_PATH, BridgeHarness, post_inbound
+from ._bridge_support import TELEGRAM_INBOUND_PATH, BridgeHarness
 
 pytestmark = [
     pytest.mark.needs(
@@ -38,6 +39,7 @@ pytestmark = [
         "store:redis",
     ),
     pytest.mark.leg("mock", "telegram", "slack", "twilio", "whatsapp"),
+    pytest.mark.usefixtures("media_bridge_default_accounts"),
 ]
 
 _WHATSAPP = pytest.mark.needs("kind:channels:whatsapp", "helper:channel-fake:whatsapp")

@@ -145,13 +145,13 @@ _TARGET_HELP = "A worker to restrict the fan-out to (repeatable)."
 @covers(("POST", "/api/tools/reload"))
 def reload_tool(
     ctx: typer.Context,
-    kind: Annotated[str, typer.Argument(help='Tool kind (e.g. "example_tool").')],
+    kind: Annotated[str, typer.Argument(help='Tool kind (e.g. "preset").')],
     name: Annotated[str, typer.Argument(help="Tool name.")],
     target: Annotated[list[str] | None, typer.Option("--target", help=_TARGET_HELP)] = None,
 ) -> None:
     """Re-register one app tool from its stored definition, fanning out to the fleet.
 
-    Example: ``tai tools reload example_tool my_tool``
+    Example: ``tai tools reload preset my_tool``
     """
     ctx_obj = app_context(ctx)
     targets = list(target) if target else None
@@ -164,13 +164,13 @@ def reload_tool(
 @covers(("POST", "/api/tools/remove"))
 def remove_tool(
     ctx: typer.Context,
-    kind: Annotated[str, typer.Argument(help='Tool kind (e.g. "example_tool").')],
+    kind: Annotated[str, typer.Argument(help='Tool kind (e.g. "preset").')],
     name: Annotated[str, typer.Argument(help="Tool name.")],
     target: Annotated[list[str] | None, typer.Option("--target", help=_TARGET_HELP)] = None,
 ) -> None:
     """Remove one app tool from the live registry, fanning out to the fleet.
 
-    Example: ``tai tools remove example_tool my_tool``
+    Example: ``tai tools remove preset my_tool``
     """
     ctx_obj = app_context(ctx)
     targets = list(target) if target else None
@@ -210,7 +210,7 @@ def apply_extensions(
         ),
     ] = None,
 ) -> None:
-    """Set a tool's full list of extension combos (lossless multi-combo write).
+    r"""Set a tool's full list of extension combos (lossless multi-combo write).
 
     Each ``--combo`` is one combo, written as a JSON array of extension elements;
     repeat it to author several combos at once. An element is a bare extension
@@ -218,7 +218,8 @@ def apply_extensions(
     config (e.g. an ``output_schema`` combo's schema) round-trips losslessly.
     Passing no ``--combo`` clears every combo.
 
-    Example: ``tai tools apply my_tool --combo '["chain","batch"]' --combo '["chain"]'``
+    Example: ``tai tools apply my_tool --combo '["chain","batch"]' \
+    --combo '["chain"]'``
     """
     ctx_obj = app_context(ctx)
     combos = [parse_extension_combo(raw, param_hint="--combo") for raw in (combo or [])]

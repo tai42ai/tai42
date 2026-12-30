@@ -7,15 +7,19 @@ of every step, the cache, and the URL guard on every URL a remote names.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from tai42_contract.errors import ErrorKind, error_kind
 
 from tai42_skeleton.connectors.oauth import discovery
 from tai42_skeleton.connectors.oauth.discovery import (
     OAuthDiscoveryError,
+    ServerProbe,
     discover,
     forget,
     parse_www_authenticate,
+    probe_server,
     same_issuer,
 )
 
@@ -179,14 +183,6 @@ async def test_an_openid_document_only(fake: FakeOAuthServer):
     ]
 
 
-async def test_a_resource_document_with_the_name_returns_it(fake: FakeOAuthServer):
-    mcp = f"{fake.base}/mcp"
-    fake.protected_mcp("/mcp", pointer=f"{fake.base}/prm")
-    _prm(fake, "/prm", mcp, [fake.base], resource_name="Files")
-    fake.authorization_server("")
-    assert (await discover(mcp)).resource_name == "Files"
-
-
 # -- negatives -------------------------------------------------------------------------
 
 
@@ -198,7 +194,7 @@ async def test_metadata_whose_issuer_differs_by_one_trailing_slash_is_rejected(f
     fake.authorization_server("/as", issuer=f"{issuer}/")
     with pytest.raises(OAuthDiscoveryError) as info:
         await discover(mcp)
-    assert info.value.step == "issuer-mismatch"
+    assert info.value.step == "authorization-server-metadata"
 
 
 @pytest.mark.parametrize("pkce", [None, ["plain"]])
@@ -299,6 +295,74 @@ async def test_an_unreachable_mcp_server_fails_the_challenge(fake: FakeOAuthServ
     with pytest.raises(OAuthDiscoveryError) as info:
         await discover(f"http://127.0.0.1:{port}/mcp")
     assert info.value.step == "challenge"
+
+
+# -- the probe -------------------------------------------------------------------------
+
+_INITIALIZED = {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "acme", "version": "3"}},
+}
+_EVENTS = {"Content-Type": "text/event-stream"}
+
+
+def _events(newline: str) -> bytes:
+    """The answer to ``initialize`` behind a notification, its event's data on two lines."""
+    head, tail = json.dumps(_INITIALIZED).split(", ", 1)
+    note = json.dumps({"jsonrpc": "2.0", "method": "notifications/message", "params": {}})
+    lines = [": hello", "", "event: message", f"data: {note}", "", "event: message", f"data: {head},", f"data: {tail}"]
+    return newline.join([*lines, "", ""]).encode()
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        Reply(body=_INITIALIZED),
+        Reply(raw=_events("\n"), headers=_EVENTS),
+        Reply(raw=_events("\r\n"), headers=_EVENTS),
+    ],
+    ids=["json", "events", "events-crlf"],
+)
+async def test_a_probe_reads_the_name_of_a_server_with_no_sign_in_in_one_request(fake: FakeOAuthServer, answer: Reply):
+    fake.route("POST", "/mcp", answer)
+    assert await probe_server(f"{fake.base}/mcp") == ServerProbe(name="acme", resource=None)
+    assert len(fake.requests_to("/mcp")) == 1
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        Reply(raw=b"<html>", headers={"Content-Type": "text/html"}),
+        Reply(body={"jsonrpc": "2.0", "id": 1, "error": {"code": -32600, "message": "no"}}),
+        Reply(status=404, body=_INITIALIZED),
+        Reply(raw=b"", headers=_EVENTS),
+    ],
+    ids=["no-json", "error", "refused", "no-event"],
+)
+async def test_a_probe_of_a_server_that_gives_no_name_has_none(fake: FakeOAuthServer, answer: Reply):
+    fake.route("POST", "/mcp", answer)
+    assert await probe_server(f"{fake.base}/mcp") == ServerProbe(name=None, resource=None)
+
+
+async def test_a_probe_of_a_server_that_asks_for_a_sign_in_reads_the_services_it_lists(fake: FakeOAuthServer):
+    mcp = f"{fake.base}/mcp"
+    fake.protected_mcp("/mcp", pointer=f"{fake.base}/prm", scope="a")
+    _prm(fake, "/prm", mcp, [fake.base])
+    probe = await probe_server(mcp)
+    assert probe.name is None
+    assert probe.resource is not None
+    assert probe.resource.authorization_servers == (fake.base,)
+    assert probe.resource.challenge_scopes == ("a",)
+    assert [r.path for r in fake.received] == ["/mcp", "/prm"]
+
+
+async def test_a_probe_of_a_server_whose_document_names_another_resource_fails(fake: FakeOAuthServer):
+    fake.protected_mcp("/mcp", pointer=f"{fake.base}/prm")
+    _prm(fake, "/prm", "https://other.example.com/mcp", [fake.base])
+    with pytest.raises(OAuthDiscoveryError) as info:
+        await probe_server(f"{fake.base}/mcp")
+    assert info.value.step == "resource-mismatch"
 
 
 # -- the cache -------------------------------------------------------------------------

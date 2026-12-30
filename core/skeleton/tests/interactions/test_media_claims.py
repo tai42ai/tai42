@@ -29,13 +29,15 @@ from tai42_skeleton.interactions.media_claims import (
     MediaClaimed,
     claim_media,
     drop_media_claim,
+    keep_named_media,
+    let_go_owned_media,
     register_claiming_kind,
     release_owned_media,
     settle_media_claim,
 )
 from tai42_skeleton.interactions.served_media import held_media_ids
 from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.settings.media_ingest import media_ingest_settings
+from tai42_skeleton.settings.media_ingest import media_retention_settings
 
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.template_holders import fresh_referees
@@ -72,9 +74,9 @@ class _Clock:
 def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     monkeypatch.setenv("MEDIA_INGEST_PENDING_TTL_SECONDS", str(_TTL))
-    media_ingest_settings.cache_clear()
+    media_retention_settings.cache_clear()
     yield
-    media_ingest_settings.cache_clear()
+    media_retention_settings.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -476,6 +478,84 @@ async def test_a_kind_with_a_retention_gives_its_settled_media_that_horizon(stor
     assert await _claim(media_id, "n-1") is MediaClaimed.MADE
     await settle_media_claim(media_id, kind=_NOTE, record_id="n-1")
     assert await store.score(media_id) == clock.now + 90
+
+
+# -- a media its record's write lets go --------------------------------------------------------------
+
+
+async def _owned_by_a_note(notes: _Notes) -> str:
+    media_id = await _upload()
+    await _written(notes, "n-1", media_id)
+    await settle_media_claim(media_id, kind=_NOTE, record_id="n-1")
+    notes.asked.clear()
+    return media_id
+
+
+async def test_a_media_let_go_whose_release_never_ran_is_removed_once_its_mark_is_due(store, notes, storage, clock):
+    media_id = await _owned_by_a_note(notes)
+    await let_go_owned_media(media_id, kind=_NOTE, record_id="n-1")
+    notes.written.clear()
+
+    assert await _reap(clock, at=clock.now + _TTL - 1) == 0
+    assert await _reap(clock, at=clock.now + 2) == 1
+
+    assert notes.asked == [("n-1", media_id)]
+    assert await store.get(media_id) is None
+    assert storage.items == {}
+
+
+async def test_a_media_let_go_and_released_is_removed_at_the_next_pass(store, notes, storage, clock):
+    media_id = await _owned_by_a_note(notes)
+    await let_go_owned_media(media_id, kind=_NOTE, record_id="n-1")
+    notes.written.clear()
+    await release_owned_media(media_id, kind=_NOTE, record_id="n-1")
+    assert await _reap(clock, at=clock.now) == 1
+    assert storage.items == {}
+
+
+@pytest.mark.parametrize("by", ["the failed write", "the reaper"])
+async def test_a_media_let_go_that_its_record_still_names_goes_back_to_its_record_s_life(
+    store, notes, storage, clock, by
+):
+    media_id = await _owned_by_a_note(notes)
+    await let_go_owned_media(media_id, kind=_NOTE, record_id="n-1")
+    if by == "the failed write":
+        await keep_named_media(media_id)
+    else:
+        assert await _reap(clock, at=clock.now + _TTL + 1) == 0
+    assert await store.score(media_id) is None
+    meta = await store.get(media_id)
+    assert meta is not None
+    assert meta.let_go is False
+    assert await _claim(media_id, "n-2", principal="bob") is MediaClaimed.HELD
+    assert await _reap(clock, at=clock.now + _TTL * 3) == 0
+    assert list(storage.items) == [f"inbound-media/{media_id}"]
+
+
+async def test_only_the_record_that_owns_a_media_lets_it_go(store, notes):
+    media_id = await _owned_by_a_note(notes)
+    await let_go_owned_media(media_id, kind=_NOTE, record_id="n-2")
+    pending = await _upload()
+    horizon = await store.score(pending)
+    await let_go_owned_media(pending, kind=_NOTE, record_id="n-1")
+    assert (await store.score(media_id), await store.score(pending)) == (None, horizon)
+
+
+async def test_a_mark_made_while_the_record_is_asked_stands(store, notes, storage, monkeypatch, clock):
+    media_id = await _owned_by_a_note(notes)
+    await let_go_owned_media(media_id, kind=_NOTE, record_id="n-1")
+
+    async def marked_again_while_asked(record_id: str, asked_media_id: str) -> bool:
+        await let_go_owned_media(asked_media_id, kind=_NOTE, record_id=record_id)
+        return True
+
+    monkeypatch.setattr(media_claims, "_KINDS", {})
+    register_claiming_kind(ClaimingKind(name=_NOTE, names_media=marked_again_while_asked, retention_seconds=None))
+    due = clock.now + _TTL + 1
+    assert await _reap(clock, at=due) == 0
+    meta = await store.get(media_id)
+    assert meta is not None
+    assert (meta.let_go, await store.score(media_id)) == (True, due + _TTL)
 
 
 # -- the settle's cost on the success path -----------------------------------------------------------

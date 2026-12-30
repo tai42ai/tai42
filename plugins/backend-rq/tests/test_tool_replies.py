@@ -58,7 +58,8 @@ async def test_update_next_run_in_ms_wins_over_next_run_at_ts(store):
     at_ts = datetime(2031, 5, 1, tzinfo=UTC).timestamp()
     before = datetime.now(UTC).timestamp()
     out = await _tool("backend_update_schedule")("sched-1", next_run_in_ms=60_000, next_run_at_ts=at_ts)
-    assert before + 60 <= zset["sched-1"] < at_ts
+    # The scheduler holds a next run to the second.
+    assert int(before) + 60 <= zset["sched-1"] < at_ts
     assert out["next_run_at_ts"] == zset["sched-1"]
 
 

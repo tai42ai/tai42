@@ -113,7 +113,7 @@ async def test_concurrent_connects_both_persist(fresh_stack: Callable[..., TaiSt
 
     async def connect(connector_id: str) -> dict:
         return await api.post(
-            "/api/connections/start", json={"connector_id": connector_id}, timeout=_CONNECT_READ_TIMEOUT
+            "/api/connections/start", json={"connector_id": connector_id, "way": "open"}, timeout=_CONNECT_READ_TIMEOUT
         )
 
     alpha, beta = await asyncio.gather(connect("e2e_noauth_alpha"), connect("e2e_noauth_beta"))

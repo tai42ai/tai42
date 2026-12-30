@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import NamedTuple
 
 from tai42_contract.interactions import RunDoor, get_chained_resume
@@ -31,13 +31,19 @@ class TakenRun(NamedTuple):
 
 @dataclass
 class ReceivedRun:
-    """What the receiver of the answer to ``interaction_id`` is to read of the runs it is nested in, the latest taken.
+    """What the runs the answer to ``interaction_id`` is nested in came to, taken for its receiver in the order told.
 
-    ``None`` where none of them came to anything.
+    ``read`` is the one the receiver reads, ``None`` while it read none.
     """
 
     interaction_id: str
-    taken: TakenRun | None = None
+    all_taken: list[TakenRun] = field(default_factory=list)
+    read: TakenRun | None = None
+
+    @property
+    def taken(self) -> TakenRun | None:
+        """The one for the receiver to read, the latest taken; ``None`` where no run came to anything."""
+        return self.all_taken[-1] if self.all_taken else None
 
 
 _received_run: ContextVar[ReceivedRun | None] = ContextVar("tai42_received_run", default=None)

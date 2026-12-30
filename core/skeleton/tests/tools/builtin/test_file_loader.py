@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 from fastmcp.utilities.types import Image
 
+from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.operations import NotSupportedError
 from tai42_skeleton.template import ContentNotLoadableError
 from tai42_skeleton.tools.builtin import file_loader as builtin_file_loader
@@ -76,6 +77,7 @@ async def test_file_loader_rejects_traversal_id(bind_app) -> None:
         registry.provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
     bind_app(SimpleNamespace(storage=SimpleNamespace(resource_manager=real_manager)))
@@ -92,6 +94,7 @@ def _bind_recording(bind_app, objects: dict[str, bytes]) -> InMemoryBytesStorage
         provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
     bind_app(SimpleNamespace(storage=SimpleNamespace(resource_manager=manager)))

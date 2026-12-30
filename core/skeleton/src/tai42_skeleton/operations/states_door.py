@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from tai42_contract.errors import UnavailableError
+from tai42_contract.ownership import HeldNameGoneError
 from tai42_contract.states import StateMigration
 from tai42_contract.states.errors import (
     AttachConflictError,
@@ -37,6 +38,7 @@ from tai42_contract.states.errors import (
     TemplateValidationError,
     ValueValidationError,
 )
+from tai42_kit.utils.render import SchemaBodyError
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations import ConflictError, NotFoundError, NotSupportedError, ValidationRejectedError
@@ -89,12 +91,19 @@ _ERROR_CODES: dict[type[StatesError], str] = {
 
 @contextmanager
 def states_door() -> Iterator[None]:
-    """Translate the store's typed errors into the operation error the adapter maps to a status."""
+    """Translate the store's typed errors into the operation error the adapter maps to a status.
+
+    A stored schema that does not read is a ``422``, and a name a record holds that is gone a ``404``.
+    """
     try:
         with cursor_refusal():
             yield
     except StatesNotConfiguredError as exc:
         raise NotSupportedError(str(exc), extra={"code": NOT_CONFIGURED_CODE}) from exc
+    except SchemaBodyError as exc:
+        raise ValidationRejectedError(str(exc)) from exc
+    except HeldNameGoneError as exc:
+        raise NotFoundError(str(exc)) from exc
     except StatesError as exc:
         mapped = _ERROR_MAP.get(type(exc))
         if mapped is None:

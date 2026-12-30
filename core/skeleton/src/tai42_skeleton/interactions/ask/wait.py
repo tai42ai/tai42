@@ -90,11 +90,6 @@ async def await_answer(
                 f"ask timed out after {window.budget}s; an answer was recorded after the budget "
                 f"and was not returned (interaction {interaction_id})"
             )
-        if result == "withdrawn":
-            raise InteractionTimeoutError(
-                f"ask timed out after {window.budget}s; the question was withdrawn after the budget "
-                f"(interaction {interaction_id})"
-            )
         raise InteractionTimeoutError(
             f"ask timed out after {window.budget}s; the question record was already gone "
             f"(expired or pruned elsewhere) and no answer was returned (interaction {interaction_id})"

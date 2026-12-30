@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from tai42_skeleton.app.recycle import RecycleReport
     from tai42_skeleton.config.recycle_policy import RecycleDecision
     from tai42_skeleton.config.recycle_roll import RollOutcome
+    from tai42_skeleton.manifest.curated_operation import CuratedOperation
 
 
 def joined_span_release_errors(*errors: str | None) -> str | None:
@@ -73,7 +74,9 @@ class _LiveSurfaceChecks(Protocol):
     from it (``None`` for a tool the generation does not serve) and raises
     :class:`~tai42_skeleton.tools.binding.errors.ExtensionComboRefusedError` on a refusal;
     ``check_curation`` checks the ``api_tools`` curation against the live operation faces and
-    raises ``ValueError`` on a name no face carries.
+    raises ``ValueError`` on a name no face carries; ``curated_operation`` is what a curation
+    makes of the live operation of a name, ``None`` where none has it; ``name_holder`` is who
+    holds a name in the one list of tools' and connectors' names, less the ``mcp`` titles the manifest itself gives.
     """
 
     async def served_bases(self) -> Mapping[str, Tool]: ...
@@ -81,6 +84,10 @@ class _LiveSurfaceChecks(Protocol):
     def check_combo(self, tool: str, combo: Sequence[ExtensionElement], *, base: Tool | None) -> None: ...
 
     def check_curation(self, config: ApiToolsConfig) -> None: ...
+
+    def curated_operation(self, name: str, config: ApiToolsConfig) -> CuratedOperation | None: ...
+
+    async def name_holder(self, name: str) -> str | None: ...
 
 
 class _FleetPublisher(Protocol):
@@ -124,9 +131,8 @@ class ApplyResult:
     """The structured outcome of one pipeline run.
 
     ``document`` is the persisted PRESERVED-view manifest (``!ENV`` markers intact)
-    for :meth:`ConfigService.apply_change` / :meth:`ConfigService.reapply_manifest` /
-    :meth:`ConfigService.apply_replace`, and ``None`` for :meth:`ConfigService.apply_env_change`
-    (no manifest document changed).
+    for :meth:`ConfigService.apply_change` and :meth:`ConfigService.apply_replace`, and ``None``
+    for :meth:`ConfigService.apply_env_change` (no manifest document changed).
     ``local`` is this worker's local reload result. ``fleet`` is the awaited per-worker
     broadcast report, which carries the two honest failure shapes itself — a reachable
     bus with an unconfirmed worker named in ``fleet.results`` (``fleet.ok`` is then

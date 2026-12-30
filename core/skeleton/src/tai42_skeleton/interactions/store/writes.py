@@ -29,7 +29,7 @@ from .writes_base import AskTo, _StoreWritesBase
 # The three end states ``prune_pending`` distinguishes: ``"pruned"`` deleted a
 # still-pending question; ``"answered"`` found an answered status (no writes);
 # ``"gone"`` found no state key at all (missing/expired, no writes).
-PruneResult = Literal["pruned", "answered", "withdrawn", "gone"]
+PruneResult = Literal["pruned", "answered", "gone"]
 
 
 def _settle_fields(request: InteractionRequest) -> dict[str, str]:
@@ -305,7 +305,8 @@ class _StoreWrites(_StoreWritesBase):
         of any park of the run reaches every other.
         ``deferred_binding`` (the door's state binding with what its updates read, JSON) is copied the
         same way, so the reaper's redelivery applies the deferred UPDATES at the run's real terminal, and
-        ``deferred_output_stages`` (JSON) so it applies the captured preset output stages. ``session``
+        ``deferred_output_stages`` (JSON) so it applies the captured preset output stages, ``record_frames``
+        (JSON) so it runs under the same records and ``follow_up`` (JSON) so it starts it. ``session``
         (a session's ask) is copied the same way, so every drive of its continuation knows the park
         names a session, not a run.
         """
@@ -327,10 +328,13 @@ class _StoreWrites(_StoreWritesBase):
                 json.dumps(request.deferred_binding.model_dump()) if request.deferred_binding is not None else None
             ),
             "session": request.session,
+            "follow_up": request.follow_up.model_dump_json() if request.follow_up is not None else None,
             "deferred_output_stages": (
                 request.deferred_output_stages.model_dump_json() if request.deferred_output_stages is not None else None
             ),
         }
+        if request.record_frames:
+            optional["record_frames"] = records.dump_record_frames(request.record_frames)
         state_mapping.update({field: value for field, value in optional.items() if value is not None})
 
     def _queue_record_writes(
@@ -541,9 +545,9 @@ class _StoreWrites(_StoreWritesBase):
         a just-added sibling is still open.
 
         Returns the end state, distinguishing the no-op cases the caller must tell apart:
-        ``"answered"`` or ``"withdrawn"`` when the question was resolved so, and ``"gone"`` when
+        ``"answered"`` when an answer was recorded, and ``"gone"`` when
         the state key is missing/expired — each a no-op with NO writes. When
-        still ``pending``, in one MULTI: the shared prune (the state, every pending index,
+        still ``pending``, in one MULTI: the shared prune (the state, its group's entry, every pending index,
         the group count and, at zero, the group's index members, the ``interaction.removed``
         event, and the ``withdrawn`` settle a channel-delivered question owes before its
         deadline) and the leave of its run's index; then return ``"pruned"``.
@@ -563,10 +567,10 @@ class _StoreWrites(_StoreWritesBase):
                     if status is None:
                         await pipe.reset()
                         return "gone"
-                    if status in ("answered", "withdrawn"):
+                    if status == "answered":
                         await pipe.reset()
-                        return status
-                    prune = await self._read_prune_fields(pipe, state_key, group_id, current)
+                        return "answered"
+                    prune = await self._read_prune_fields(pipe, interaction_id, group_id, current)
                     pipe.multi()
                     self._queue_prune(pipe, interaction_id, group_id, prune, reason=reason)
                     self._queue_run_leave(pipe, prune.run_delivery_id, interaction_id)

@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from tai42_contract.backend import IntervalCadence, ScheduleOwnership, StoredSchedule
 from tai42_contract.interactions import SuspendedInteraction
+from tai42_contract.ownership import RecordFrame
 from tai42_contract.states import StateContext
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
 
@@ -68,7 +69,14 @@ async def test_a_visit_runs_its_start_and_a_set_sentinel_parks_it() -> None:
     async def start(extras: dict[str, Any]) -> str:
         return "ran"
 
-    visit = {"cancel": [], "resume": [], "extras": {}, "state_binding": None, "receives_outcome": False}
+    visit = {
+        "cancel": [],
+        "resume": [],
+        "extras": {},
+        "state_binding": None,
+        "binding_owner": None,
+        "receives_outcome": False,
+    }
     outcome = await interactions.visit(target_name="t", start=start, **visit)
     assert (outcome.kind, outcome.result, interactions.visit_calls[0].started) == ("result", "ran", True)
     interactions.park_sentinel = sentinel = SuspendedInteraction(interaction_id="i1", resume_owner=None)
@@ -89,6 +97,27 @@ async def test_the_fire_binds_record_their_door_and_the_continuation_deposits_it
     assert deposited == context.model_copy(update={"door": "continuation"})
 
 
+async def test_the_record_frames_are_in_force_for_the_block_and_a_follow_up_is_claimed_once() -> None:
+    interactions = RecordingFireInteractions()
+    outer, inner = (RecordFrame(kind="preset", name="outer"),), (RecordFrame(kind="preset", name="inner"),)
+    interactions.record_frames = outer
+    with interactions.record_frames_bound(inner):
+        assert interactions.current_record_frames() == inner
+    assert interactions.current_record_frames() == outer
+    assert [await interactions.claim_follow_up(end) for end in ("a", "a", "b")] == [True, False, True]
+    assert interactions.follow_ups_claimed == ["a", "b"]
+
+
+def test_a_delivery_is_authorized_for_the_one_being_made_alone() -> None:
+    interactions = RecordingFireInteractions()
+    with pytest.raises(PermissionError):
+        interactions.assert_delivery_authorized(None)
+    interactions.delivering = "a"
+    interactions.assert_delivery_authorized("a")
+    with pytest.raises(PermissionError):
+        interactions.assert_delivery_authorized("b")
+
+
 async def test_a_templated_text_renders_inline_or_from_its_stored_template() -> None:
     templates = StoredTemplates()
     templates.templates["greeting"] = "hello"
@@ -104,7 +133,7 @@ async def test_the_fire_store_answers_its_row_and_records_errors_while_it_is_the
     with fire_store_on(store):
         assert worker_fire._schedule_fire_store() is store
         assert (await store.read("nightly")).name == "nightly"
-        assert await store.set_fire_error("nightly", "refused") is True
+        assert await store.set_fire_outcome("nightly", "refused", read=None) is True
     assert worker_fire._FIRE_STORE.store is kept
     assert store.fire_errors == [("nightly", "refused")]
 

@@ -29,7 +29,7 @@ from tai42_kit.interactions.form_fields import (
     with_words,
 )
 from tai42_kit.interactions.form_values import FormValues
-from tai42_kit.interactions.form_vocabulary import DATE_CONSTRAINT_KEYS, FORM_WEEKDAYS, FORMAT_PATTERNS, hidden_fields
+from tai42_kit.interactions.form_vocabulary import DATE_CONSTRAINT_KEYS, FORM_WEEKDAYS, FORMAT_PATTERNS, hidden_in_group
 
 from tai42_skeleton.interactions.form_schema import form_schema_validator, paired_time
 from tai42_skeleton.interactions.form_shape_words import shape_sentence
@@ -218,8 +218,7 @@ class _DateRules:
     def _refuse(self, value: Any, came: Any, shape: Shape) -> list[_Refusal]:
         if isinstance(value, dict):
             # A field hidden under any shape the group may have is not asked, so none judges it.
-            described = [*shape.nodes, *shape.beside]
-            hidden = {name for node in described for name in hidden_fields(fields_of(node), came)} if came else set()
+            hidden = hidden_in_group([*shape.nodes, *shape.beside], came) if came else set()
             return self._group_errors({name: value[name] for name in value if name not in hidden}, came, shape)
         if isinstance(value, list):
             items = (

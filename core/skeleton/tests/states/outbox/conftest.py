@@ -42,6 +42,7 @@ from tai42_skeleton.states.outbox.apply import run_calls
 from tai42_skeleton.states.service import StatesService
 
 from ..._env_gated_tiers import require_real_pg
+from ..._fakes.caller_identity import deployment_caller
 from ..._fakes.mcp_surface import remove_every_surface_tool
 from ..._held_door import held_door
 from ..._platform_chains import apply_platform_chains
@@ -107,14 +108,15 @@ class OutboxBed:
         """A save its apply refuses: the state narrows while the write is still staged, then the unit commits."""
         async with self.svc.open_unit() as unit:
             await unit.stage([self.write(self.subject(key), [{"op": "set", "path": ["n"], "value": 1}])])
-            await self.svc.put_declaration(
-                StateDeclaration(
-                    name=self.state,
-                    schema={"type": "object", "properties": {"n": {"type": "string"}}},
-                    subject_kinds=["thread"],
-                    default_subject_kind="thread",
+            with deployment_caller():
+                await self.svc.put_declaration(
+                    StateDeclaration(
+                        name=self.state,
+                        schema={"type": "object", "properties": {"n": {"type": "string"}}},
+                        subject_kinds=["thread"],
+                        default_subject_kind="thread",
+                    )
                 )
-            )
             result = await unit.commit()
         return int(result.outbox_id or 0)
 
@@ -155,9 +157,10 @@ async def bed(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[OutboxBed]:
         test_bed.held.append((row_id, has_records, has_calls))
 
     monkeypatch.setattr(enqueue_mod, "dispatch_pending_save", _hold)
-    await svc.put_declaration(
-        StateDeclaration(name=state, schema=SCHEMA, subject_kinds=["thread"], default_subject_kind="thread")
-    )
+    with deployment_caller():
+        await svc.put_declaration(
+            StateDeclaration(name=state, schema=SCHEMA, subject_kinds=["thread"], default_subject_kind="thread")
+        )
     yield test_bed
     await execute("DELETE FROM state_outbox WHERE states @> ARRAY[%s]::text[] OR run_id = %s", (state, state))
     await execute("DELETE FROM state_writes WHERE state = %s", (state,))
@@ -196,26 +199,27 @@ async def marks(
     :func:`on_turn` enters by is declared while the bed stands."""
     monkeypatch.setattr(outcome_mod, "live_states_service", lambda: bed.svc)
     template = f"tp-{uuid.uuid4().hex[:12]}"
-    await bed.svc.put_template(
-        StateTemplateDocument.model_validate(
-            {
-                "name": template,
-                "schema": {"type": "object", "properties": {"n": {"type": "integer"}, "note": {"type": "string"}}},
-                "template_jq": {
-                    "mark": {
-                        "purpose": "update",
-                        "params": ["label", "status"],
-                        "writes": [["note"], ["n"]],
-                        "jq": {
-                            "content": '[{op: "set", path: ["note"], value: ($input.label + ":" + $input.status)},'
-                            ' {op: "set", path: ["n"], value: ((.n // 0) + 1)}]'
+    with deployment_caller():
+        await bed.svc.put_template(
+            StateTemplateDocument.model_validate(
+                {
+                    "name": template,
+                    "schema": {"type": "object", "properties": {"n": {"type": "integer"}, "note": {"type": "string"}}},
+                    "template_jq": {
+                        "mark": {
+                            "purpose": "update",
+                            "params": ["label", "status"],
+                            "writes": [["note"], ["n"]],
+                            "jq": {
+                                "content": '[{op: "set", path: ["note"], value: ($input.label + ":" + $input.status)},'
+                                ' {op: "set", path: ["n"], value: ((.n // 0) + 1)}]'
+                            },
                         },
                     },
-                },
-            }
-        ),
-        replace=False,
-    )
+                }
+            ),
+            replace=False,
+        )
     await bed.svc.attach(bed.state, template, AttachBody(path=["m"]))
     with held_door(_TURN_DOOR):
         yield bed

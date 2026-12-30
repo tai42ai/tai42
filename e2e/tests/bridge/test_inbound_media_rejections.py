@@ -27,6 +27,7 @@ from contextlib import asynccontextmanager
 
 import pytest
 
+from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, WHATSAPP_INBOUND_PATH, post_inbound
 from tai42_e2e.channel_stubs import HTML_BODY, TINY_PNG, MediaBlob
 from tai42_e2e.manifests import (
     BRIDGE_MEDIA_INGEST_MAX_IMAGE_BYTES,
@@ -38,14 +39,7 @@ from tai42_e2e.manifests import (
 from tai42_e2e.probe_records import record_values, wait_decoded_records
 from tai42_e2e.provider_stub import SignedInbound
 
-from ._bridge_support import (
-    TELEGRAM_INBOUND_PATH,
-    TWILIO_INBOUND_PATH,
-    WHATSAPP_INBOUND_PATH,
-    BridgeHarness,
-    post_inbound,
-    wait_channel_send_count,
-)
+from ._bridge_support import TELEGRAM_INBOUND_PATH, BridgeHarness, wait_channel_send_count
 from ._rejection_support import assert_rejected
 
 pytestmark = [

@@ -19,6 +19,7 @@ import {
 } from '@tai42/studio-sdk';
 import type { ReactElement } from 'react';
 
+import { servedMediaSrc } from '@/api';
 import { isRecord } from '@/guards';
 import type { DisplayBlock, DisplayText, FieldWording } from '@/transcript-model';
 
@@ -30,15 +31,15 @@ function renderDisplayImage(
 ): ReactElement | null {
   const alt = block.alt !== null && block.alt.trim() !== '' ? block.alt : undefined;
   // Both sources were vetted by a parser (an absolute https URL or the same-origin
-  // served-media reference), so `src` is set as an attribute without re-checking; the page
-  // CSP's `img-src` gate is the backstop. No source degrades to the alt text as body,
+  // served-media reference), so it is drawn without re-checking; the page CSP's
+  // `img-src` gate is the backstop. No source degrades to the alt text as body,
   // never a broken image.
   const src = reactionSource === undefined ? block.src : reactionSource;
   if (src !== null) {
     return (
       <img
         className="tcw-form-display-image"
-        src={src}
+        src={servedMediaSrc(src)}
         alt={alt ?? ''}
         data-testid={block.slot !== null ? `form-slot-${block.slot}` : undefined}
       />
@@ -80,8 +81,9 @@ export function DisplayBlockView({
 
 /**
  * A review step's generic readback: each VISIBLE top-level field's label and the value
- * entered for it, in drawing order (each `timeOf` time right after its date). A field hidden by its `visibleWhen` predicate is absent — it is absent
- * from the answer the consumer receives.
+ * entered for it, in drawing order (each `timeOf` time right after its date). A field its
+ * `visibleWhen` predicate or a hidden controller hides is absent, as it is from the answer the
+ * consumer receives.
  */
 export function ReviewReadback({
   schema,
@@ -97,7 +99,7 @@ export function ReviewReadback({
     .map((name) => [name, properties[name]] as const)
     .filter(
       (row): row is readonly [string, JsonSchema] =>
-        isRecord(row[1]) && isFieldVisible(row[1], value),
+        isRecord(row[1]) && isFieldVisible(row[0], properties, value),
     );
   if (rows.length === 0) return null;
   return (

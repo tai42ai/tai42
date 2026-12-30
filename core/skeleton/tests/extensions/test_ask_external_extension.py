@@ -7,14 +7,18 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import threading
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from fastmcp.exceptions import ValidationError
+from fastmcp.tools.function_tool import FunctionTool
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import AskAnswer, InteractionResponse
 from tai42_contract.template import TemplatedText
+from tai42_contract.tools import ComposedToolRef
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils.render import SchemaBodyError
 
@@ -175,7 +179,6 @@ def test_composed_signature_is_concrete_without_callback_url():
     assert "verifier" not in params
     # Concrete, not a bare (*args, **kwargs) passthrough.
     assert not all(p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD) for p in params.values())
-    assert composed.__name__ == "tool_ask_external"
 
 
 # -- apply-site bind ---------------------------------------------------------
@@ -258,6 +261,35 @@ def test_factory_accepts_config_detects_config_param():
     assert factory_accepts_config(fourth_not_config) is False
 
 
+def test_a_branch_names_the_wrapped_tool_with_its_own_arguments():
+    from tai42_skeleton.app.instance import app
+    from tai42_skeleton.manifest import Manifest
+
+    manifest = Manifest.model_validate(
+        {
+            "extensions_modules": [_BUILTIN_MODULE],
+            "tools": [
+                {
+                    "title": "fxt",
+                    "module": "tests.extensions._fixtures.tools_external",
+                    "include": ["make_signature"],
+                    "extensions": {"make_signature": [["ask_external"]]},
+                }
+            ],
+        }
+    )
+
+    async def run() -> None:
+        async with app.app_context(manifest):
+            reads = app.tools.tool_refs_extractor("make_signature_ask_external")
+            assert reads is not None
+            assert list(reads({"question": "ready?", "timeout": 5, "doc": "a"})) == [
+                ComposedToolRef(name="make_signature", site="the wrapped tool", tool_kwargs={"doc": "a"})
+            ]
+
+    asyncio.run(run())
+
+
 def test_config_on_config_agnostic_extension_rejected_at_apply_site():
     # A three-argument (config-agnostic) factory is called without config; binding a
     # non-empty config to it would silently drop the author's intent, so the apply
@@ -327,6 +359,32 @@ async def test_sync_wrapped_tool_works(monkeypatch, fake_redis, fake_client_ctx)
     result = await composed(question="Approve?", timeout=WAIT_TIMEOUT_S)
     await task
     assert result == "ok"
+
+
+async def test_a_refused_argument_is_told_under_the_tools_name() -> None:
+    async def tool(*, count: int, callback_url: str) -> str:
+        return callback_url
+
+    branch = FunctionTool.from_function(ask_external(tool, "some-tool", "desc"))
+    with pytest.raises(ValidationError, match=r"call\[some_tool\]"):
+        await branch.run({"count": "many", "question": "Approve?"})
+
+
+async def test_a_blocking_tool_leaves_the_event_loop_serving(monkeypatch) -> None:
+    async def _fake_ask(question, *, answer_format, schema, timeout, link, verifier):
+        return AskAnswer(answer=await link("https://callback.example/cb"), reply_to=None, params=None)
+
+    monkeypatch.setitem(ask_external.__globals__, "ask", _fake_ask)
+    loop_served = threading.Event()
+
+    def make_url(*, callback_url: str) -> str:
+        # Only the event loop sets this, so a body that holds the loop never sees it set.
+        return "served" if loop_served.wait(WAIT_TIMEOUT_S) else "starved"
+
+    composed = ask_external(make_url, "make_url", "desc")
+    asyncio.get_running_loop().call_soon(loop_served.set)
+    with tai42_app.bound(_AnswerApp()):
+        assert await composed(question="Approve?") == "served"
 
 
 async def test_author_bound_verifier_lands_in_format_payload(monkeypatch, fake_redis, fake_client_ctx):

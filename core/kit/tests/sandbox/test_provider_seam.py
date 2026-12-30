@@ -16,7 +16,7 @@ from tai42_contract.sandbox import (
     SandboxVerbNotSupportedError,
 )
 
-from tai42_kit.sandbox import ManagedSandbox, SandboxDiskGoneError, permissive_policy
+from tai42_kit.sandbox import ManagedSandbox, ReadyEnvironment, SandboxDiskGoneError, permissive_policy
 from tai42_kit.sandbox.conformance_harness import no_claim_to_lose, with_permissive_policy
 from tai42_kit.sandbox.create_checks import check_offered, resolve_spec
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
@@ -51,9 +51,13 @@ def test_a_provider_without_an_act_every_provider_has_cannot_be_built(act: str) 
                 _DEFINITION, _DEFINITION.cache_key, no_claim_to_lose, isolation="none"
             ),
         ),
+        (
+            "the check of a prepared environment",
+            lambda sandbox: sandbox._environment_stands("sha256:abc", ReadyEnvironment(mount=None, provider_ref={})),
+        ),
         ("the removal of a prepared environment", lambda sandbox: sandbox._remove_environment("sha256:abc")),
     ],
-    ids=["ensure-disks", "remove-disks", "prepare-environment", "remove-environment"],
+    ids=["ensure-disks", "remove-disks", "prepare-environment", "environment-stands", "remove-environment"],
 )
 async def test_an_act_a_provider_does_not_implement_is_refused_naming_it(
     verb: str, act: Callable[[ManagedSandbox], Awaitable[object]]

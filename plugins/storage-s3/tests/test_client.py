@@ -233,6 +233,10 @@ async def test_a_read_timeout_leaves_the_shared_client_and_a_lost_connection_evi
     await pool.close()
 
 
+def test_one_client_serves_every_connection_scope() -> None:
+    assert S3Client()._per_scope() is False
+
+
 async def test_close_closes_the_client_it_is_handed() -> None:
     # A fresh S3Client must close any client it is handed, keeping no per-instance state.
     client = AsyncMock()

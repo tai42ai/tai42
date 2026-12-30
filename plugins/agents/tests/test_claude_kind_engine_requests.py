@@ -16,8 +16,9 @@ from tai42_contract.agent_kinds import (
     TurnRuntime,
 )
 from tai42_contract.interactions.models.formats import AnswerFormat
+from tai42_contract.secrets import SECRET_MARK
 
-from tai42_agents.claude_code.engine.protocol import AskFrame, CallFrame, DescribeFrame, UpFrame
+from tai42_agents.claude_code.engine.protocol import AskFrame, CallFrame, DescribeFrame, ToolPermission, UpFrame
 from tai42_agents.claude_code.kind.delivery import Delivery, DeliveryActs, HoldDroppedError
 from tai42_agents.claude_code.kind.engine_requests import EngineRequests
 from tai42_agents.claude_code.kind.relay import RelaySettings
@@ -34,6 +35,7 @@ from ._session_runtime_fake import (
     RaisedAsk,
 )
 from ._waits import DEADLINE_SECONDS, let_run, until
+from .conftest import APP
 
 SETTINGS = RelaySettings(frame_max_bytes=10_000, exec_output_bytes=50_000, exec_timeout_seconds=60)
 SCHEMA = {"type": "object", "properties": {"decision": {"type": "string"}}}
@@ -178,6 +180,24 @@ def test_an_ask_is_raised_by_its_turn_or_by_its_work_under_its_frames_id() -> No
             RaisedAsk("session-ask-1", "Go on?", AnswerFormat.FORM, None, SCHEMA, None, "resume", "life/1"),
             RaisedAsk("turn-2-ask-1", "Go on?", AnswerFormat.SELECT, ["yes", "no"], None, None, "resume", "life/2"),
             RaisedAsk("w-ask-1", "Go on?", AnswerFormat.TEXT, None, None, None, "resume", "life/3"),
+        ]
+
+    run(scenario)
+
+
+def test_a_permission_ask_is_raised_with_the_platforms_text_of_the_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    marked = {"type": "object", "properties": {"key": {"type": "string", **SECRET_MARK}}}
+    monkeypatch.setitem(APP.tools.held, "store", marked)
+    permission = ToolPermission(
+        tool_name="mcp__tai42__store", platform_tool="store", tool_input={"key": "k"}, reason=None, blocked_path=None
+    )
+
+    async def scenario(hold: Hold) -> None:
+        answer = await hold.answer_to(ask(1, question=permission, answer_format="form", schema=SCHEMA))
+        assert answer == {"type": "ask_raised", "seq": 1, "ask_id": "session-ask-1"}
+        question = 'mcp__tai42__store\n{\n  "key": "[secret]"\n}'
+        assert hold.runtime.asks == [
+            RaisedAsk("session-ask-1", question, AnswerFormat.FORM, None, SCHEMA, None, "resume", "life/1")
         ]
 
     run(scenario)

@@ -128,6 +128,7 @@ async def test_a_session_s_is_withdrawn_too(wired, caplog) -> None:
     await _add(wired, "bad", session="s-1")
     await _make_unreadable(wired, "bad")
     assert await ops.cancel_interaction("bad") == {"interaction_id": "bad", "status": "cancelled"}
-    assert await wired.fake.hget(wired.store.state_key("bad"), "status") == "withdrawn"
+    assert await wired.fake.hgetall(wired.store.state_key("bad")) == {}
+    assert await wired.store.withdrawn_mark(wired.fake, "bad") == "cancelled"
     assert await wired.store._record_present(wired.fake, wired.store.continuation_due_key("bad"))
     assert "bad" in caplog.text

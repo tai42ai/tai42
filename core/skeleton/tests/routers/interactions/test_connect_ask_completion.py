@@ -1,6 +1,7 @@
 """The connect-ask completion: a connect flow reads a session's connect ask through the answer door's gates, runs the
 connect-ask steps, and answers the ask with the connection through the door's one admission past its ``external``
-refusal — held where a step holds, closed where the ask ended, the request failed where a step faults."""
+refusal — held where a step holds, open where a step asks the person's word until they say yes, closed where the ask
+ended, the request failed where a step faults."""
 
 from __future__ import annotations
 
@@ -9,11 +10,13 @@ from typing import Any
 
 import pytest
 from tai42_contract.access_control import acting_principal
-from tai42_contract.connectors import ConnectAsk, ConnectAskHold, ConnectionRecord
+from tai42_contract.connectors import ConnectAsk, ConnectAskConfirm, ConnectAskHold, ConnectionRecord
+from tai42_contract.connectors.errors import ConnectorOutOfReachError
 from tai42_contract.interactions import AnswerFormat, InteractionRequest
 
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.connectors import connect_ask_steps
+from tai42_skeleton.connectors.providers import connectable, registry
 from tai42_skeleton.connectors.service.connection_service import connect_ask as completion
 from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions import withdrawal as withdrawal_module
@@ -28,7 +31,7 @@ from tai42_skeleton.operations import (
 from tai42_skeleton.operations import interactions as ops
 
 from ..._fakes.caller_identity import caller_identity
-from ...connectors.conftest import CID, make_form_record
+from ...connectors.conftest import CID, install, make_form_record, make_form_stdio_descriptor
 from ._harness import _async_park, _identity, _seed_addressed
 
 ASK = "ca1"
@@ -47,7 +50,7 @@ def _connect_ask(store: Any, *, iid: str = ASK, connector_id: str = CONNECTOR) -
         session="s-1",
         audience=PERSON,
     )
-    link = f"https://cb.example/connections/connect/{connector_id}?ask={iid}"
+    link = f"https://cb.example/connectors/{connector_id}?connect=1&ask={iid}"
     return asked.model_copy(update={"answer_format": AnswerFormat.EXTERNAL, "format_payload": {"url": link}})
 
 
@@ -59,9 +62,12 @@ def fired(wired: Any) -> list[tuple[str, Any]]:
     async def fire(r: Any, store: Any, request: InteractionRequest, response: Any) -> None:
         fires.append((request.interaction_id, response.answer))
 
+    def dispatch(store: Any, request: InteractionRequest, fingerprint: str | None, response: Any) -> None:
+        fires.append((request.interaction_id, response.answer))
+
     settings = wired.settings
     wired.monkeypatch.setattr(ops, "fire_continuation_after_claim", fire)
-    wired.monkeypatch.setattr(withdrawal_module, "fire_continuation_after_claim", fire)
+    wired.monkeypatch.setattr(withdrawal_module, "dispatch_continuation", dispatch)
     wired.monkeypatch.setattr(withdrawal_module, "interactions_settings", lambda: settings)
     return fires
 
@@ -100,12 +106,12 @@ async def _status(wired: Any, iid: str = ASK) -> str:
     return state.status
 
 
-async def test_with_no_step_the_ask_is_answered_with_the_connection_and_the_outcome_is_empty(
+async def test_with_no_step_the_ask_is_answered_with_the_connection_and_the_outcome_names_it_alone(
     wired: Any, fired: list[tuple[str, Any]], as_the_person: None
 ) -> None:
     await _seeded(wired, _connect_ask(wired.store))
     outcome = await completion.complete_connect_ask(_record(), ASK)
-    assert outcome.model_dump(exclude_none=True) == {}
+    assert outcome.model_dump(exclude_none=True) == {"ask": ASK}
     state = await wired.store.get_state(wired.fake, ASK)
     assert state is not None
     assert state.status == "answered"
@@ -127,7 +133,7 @@ async def test_a_completion_called_under_another_identity_runs_the_steps_and_ans
     with _identity(user_id="bob"):
         outcome = await completion.complete_connect_ask(_record(), ASK)
         assert acting_principal() == "bob"
-    assert outcome.model_dump(exclude_none=True) == {}
+    assert outcome.model_dump(exclude_none=True) == {"ask": ASK}
     assert owners_rebuilt == [PERSON]
     assert stepped_as == [PERSON]
     state = await wired.store.get_state(wired.fake, ASK)
@@ -195,10 +201,122 @@ async def test_the_first_hold_ends_the_steps_and_leaves_the_ask_open_with_its_te
     connect_ask_steps.register_connect_ask_step(after)
     await _seeded(wired, _connect_ask(wired.store))
     outcome = await completion.complete_connect_ask(_record(), ASK)
-    assert outcome.model_dump(exclude_none=True) == {"ask_held": "bind the account to the session first"}
+    assert outcome.model_dump(exclude_none=True) == {"ask": ASK, "ask_held": "bind the account to the session first"}
     assert ran == ["holding"]
     assert await _status(wired) == "pending"
     assert fired == []
+
+
+QUESTION = "bind the account to this session?"
+
+
+async def _asking(record: ConnectionRecord, ask: ConnectAsk) -> None:
+    if not ask.confirm:
+        raise ConnectAskConfirm(QUESTION)
+
+
+@pytest.fixture
+def widgets_installed() -> Iterator[None]:
+    install(make_form_stdio_descriptor(connector_id=CONNECTOR))
+    yield
+    registry.reset_registry()
+
+
+async def test_the_first_question_ends_the_steps_and_leaves_the_ask_open_with_its_text(
+    wired: Any, fired: list[tuple[str, Any]], as_the_person: None
+) -> None:
+    async def after(record: ConnectionRecord, ask: ConnectAsk) -> None:
+        raise AssertionError("no step runs after a question")
+
+    connect_ask_steps.register_connect_ask_step(_asking)
+    connect_ask_steps.register_connect_ask_step(after)
+    await _seeded(wired, _connect_ask(wired.store))
+    outcome = await completion.complete_connect_ask(_record(), ASK)
+    assert outcome.model_dump(exclude_none=True) == {"ask": ASK, "ask_confirm": QUESTION}
+    assert await _status(wired) == "pending"
+    assert fired == []
+
+
+async def test_the_person_s_yes_runs_every_step_again_with_confirm_set_and_answers_the_ask(
+    wired: Any, fired: list[tuple[str, Any]], as_the_person: None, widgets_installed: None, owners_rebuilt: list[str]
+) -> None:
+    seen: list[tuple[str, ConnectAsk]] = []
+
+    async def first(record: ConnectionRecord, ask: ConnectAsk) -> None:
+        seen.append((record.connection_id, ask))
+
+    connect_ask_steps.register_connect_ask_step(first)
+    connect_ask_steps.register_connect_ask_step(_asking)
+    await _seeded(wired, _connect_ask(wired.store))
+    await completion.complete_connect_ask(_record(), ASK)
+    outcome = await completion.confirm_connect_ask(_record(), ASK)
+    assert outcome.model_dump(exclude_none=True) == {"ask": ASK}
+    unsaid = ConnectAsk(ask_id=ASK, session_id="s-1", addressee=PERSON)
+    said = ConnectAsk(ask_id=ASK, session_id="s-1", addressee=PERSON, confirm=True)
+    assert seen == [(CID, unsaid), (CID, said)]
+    assert owners_rebuilt == [PERSON, PERSON]
+    assert await _status(wired) == "answered"
+    assert fired == [(ASK, {"connection_id": CID})]
+
+
+async def test_a_step_may_still_hold_the_ask_after_the_person_s_yes(
+    wired: Any, as_the_person: None, widgets_installed: None
+) -> None:
+    async def holding(record: ConnectionRecord, ask: ConnectAsk) -> None:
+        raise ConnectAskHold("the account is bound elsewhere")
+
+    connect_ask_steps.register_connect_ask_step(_asking)
+    connect_ask_steps.register_connect_ask_step(holding)
+    await _seeded(wired, _connect_ask(wired.store))
+    outcome = await completion.confirm_connect_ask(_record(), ASK)
+    assert outcome.model_dump(exclude_none=True) == {"ask": ASK, "ask_held": "the account is bound elsewhere"}
+    assert await _status(wired) == "pending"
+
+
+async def test_a_yes_from_someone_the_ask_is_not_addressed_to_is_refused_and_no_step_runs(
+    wired: Any, as_the_person: None, widgets_installed: None, owners_rebuilt: list[str]
+) -> None:
+    await _seeded(wired, _connect_ask(wired.store))
+    with _identity(user_id="bob"), pytest.raises(ForbiddenError, match="interaction is addressed to another identity"):
+        await completion.confirm_connect_ask(_record(), ASK)
+    assert owners_rebuilt == []
+    assert await _status(wired) == "pending"
+
+
+async def test_a_yes_to_an_ask_of_another_connector_or_to_an_ended_one_is_refused(
+    wired: Any, as_the_person: None, widgets_installed: None
+) -> None:
+    await _seeded(wired, _connect_ask(wired.store, connector_id="other"))
+    with pytest.raises(BadRequestError) as refused:
+        await completion.confirm_connect_ask(_record(), ASK)
+    assert refused.value.message == f"ask {ASK} is not a connect ask of {CONNECTOR}"
+    await _seeded(wired, _connect_ask(wired.store, iid="ca2"))
+    await ops.cancel_interaction("ca2")
+    with pytest.raises(ConflictError, match="ask ca2 was withdrawn"):
+        await completion.confirm_connect_ask(_record(), "ca2")
+
+
+async def test_a_yes_over_a_connector_the_person_may_not_use_is_refused_before_the_ask_is_read(
+    wired: Any, as_the_person: None, widgets_installed: None
+) -> None:
+    asked_for: list[str | None] = []
+
+    async def usable(principal: str | None) -> dict[str, registry.ConnectorEntry]:
+        asked_for.append(principal)
+        return {}
+
+    async def through_nothing(*_args: Any) -> set[str]:
+        return set()
+
+    wired.monkeypatch.setattr(registry, "everyones_connectors", dict)
+    wired.monkeypatch.setattr(registry, "connectors_usable", usable)
+    wired.monkeypatch.setattr(connectable, "connectors_through_things", through_nothing)
+    reads = _counting_reads(wired)
+    await _seeded(wired, _connect_ask(wired.store))
+    with pytest.raises(ConnectorOutOfReachError):
+        await completion.confirm_connect_ask(_record(), ASK)
+    assert asked_for == [PERSON]
+    assert reads == []
 
 
 @pytest.mark.parametrize("raised", [ValueError("boom"), ConflictError("a step's own words")], ids=["fault", "typed"])
@@ -226,7 +344,7 @@ async def test_an_ask_withdrawn_before_the_completion_s_read_is_closed_with_the_
     await _seeded(wired, _connect_ask(wired.store))
     await ops.cancel_interaction(ASK)
     outcome = await completion.complete_connect_ask(_record(), ASK)
-    assert outcome.model_dump(exclude_none=True) == {"ask_closed": f"ask {ASK} was withdrawn (cancelled)"}
+    assert outcome.model_dump(exclude_none=True) == {"ask": ASK, "ask_closed": f"ask {ASK} was withdrawn (cancelled)"}
 
 
 async def test_an_ask_withdrawn_between_the_read_and_the_answer_is_closed_with_the_door_s_text(
@@ -238,12 +356,12 @@ async def test_an_ask_withdrawn_between_the_read_and_the_answer_is_closed_with_t
     connect_ask_steps.register_connect_ask_step(withdrawing)
     await _seeded(wired, _connect_ask(wired.store))
     outcome = await completion.complete_connect_ask(_record(), ASK)
-    assert outcome.model_dump(exclude_none=True) == {"ask_closed": f"ask {ASK} was withdrawn (cancelled)"}
+    assert outcome.model_dump(exclude_none=True) == {"ask": ASK, "ask_closed": f"ask {ASK} was withdrawn (cancelled)"}
 
 
 async def test_an_ask_gone_is_closed_with_the_door_s_text(wired: Any, as_the_person: None) -> None:
     outcome = await completion.complete_connect_ask(_record(), "ghost")
-    assert outcome.model_dump(exclude_none=True) == {"ask_closed": "Interaction not found"}
+    assert outcome.model_dump(exclude_none=True) == {"ask": "ghost", "ask_closed": "Interaction not found"}
 
 
 async def test_the_read_answers_the_ask_its_session_and_its_addressee_and_answers_nothing(

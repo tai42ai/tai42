@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import pytest
+from pydantic import SecretStr
 from tai42_contract.connectors.service import FlowOperation
 from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.connectors.oauth.state as state_mod
 from tai42_skeleton.connectors.oauth import state
-from tai42_skeleton.connectors.oauth.state import OAuthFlowState, StateInvalidError
+from tai42_skeleton.connectors.oauth.crypto import ConnectorBlobUnreadableError, ConnectorStateKeyConfigError
+from tai42_skeleton.connectors.oauth.state import ExternalFlowState, OAuthFlowState, StateInvalidError
 
 FLOW_ID = "33333333-3333-4333-8333-333333333333"
 ORIGIN = "https://studio.example.com"
@@ -203,10 +206,19 @@ async def test_put_writes_with_ttl(fake_redis):
     assert "acme" in value
 
 
+async def test_the_key_starts_with_the_configured_prefix(fake_redis, monkeypatch):
+    monkeypatch.setenv("CONNECTOR_STORE_KEY_PREFIX", "blue:")
+    reset_all_settings()
+    await state.put(_flow_state())
+    assert list(fake_redis.store) == [f"blue:flow:{FLOW_ID}"]
+    assert await state.get_and_delete(FLOW_ID) is not None
+    assert fake_redis.store == {}
+
+
 async def test_get_and_delete_round_trip(fake_redis):
     await state.put(_flow_state())
     loaded = await state.get_and_delete(FLOW_ID)
-    assert loaded is not None
+    assert isinstance(loaded, OAuthFlowState)
     assert loaded.flow_id == FLOW_ID
     assert (loaded.connector_id, loaded.owner, loaded.way) == ("acme", "user:alice", "signin")
     # The authorize-time redirect_uri survives the round-trip so the token
@@ -234,3 +246,44 @@ async def test_get_and_delete_decodes_bytes(fake_redis, monkeypatch):
     loaded = await state.get_and_delete(FLOW_ID)
     assert loaded is not None
     assert loaded.flow_id == FLOW_ID
+
+
+def _external_flow_state(flow_id: str = FLOW_ID) -> ExternalFlowState:
+    return ExternalFlowState(
+        flow_id=flow_id,
+        connector_id="acme",
+        owner="user:alice",
+        way="page",
+        enabled_sub_services=[],
+        return_url="/connections",
+        operation=FlowOperation.CONNECT,
+        sealed_fields=state.seal_fields(FLOW_ID, {"token": SecretStr("s3cret-value")}),
+    )
+
+
+async def test_an_external_ways_field_values_are_sealed_in_the_flow_and_open_from_it(fake_redis):
+    await state.put(_external_flow_state())
+    assert "s3cret-value" not in fake_redis.set_calls[-1][1]
+    loaded = await state.get_and_delete(FLOW_ID)
+    assert isinstance(loaded, ExternalFlowState)
+    assert {key: value.get_secret_value() for key, value in loaded.fields().items()} == {"token": "s3cret-value"}
+
+
+def test_field_values_sealed_to_one_flow_do_not_open_in_another():
+    with pytest.raises(ConnectorBlobUnreadableError):
+        _external_flow_state("44444444-4444-4444-8444-444444444444").fields()
+
+
+@pytest.mark.parametrize("value", [None, "not-base64!", "c2hvcnQ="], ids=["missing", "malformed", "short"])
+def test_a_state_key_that_cannot_sign_is_refused_by_the_name_of_its_setting(monkeypatch, value):
+    envelope = state.encode(flow_id=FLOW_ID, origin=ORIGIN)
+    if value is None:
+        monkeypatch.delenv("CONNECTORS_STATE_HMAC_KEY")
+    else:
+        monkeypatch.setenv("CONNECTORS_STATE_HMAC_KEY", value)
+    reset_all_settings()
+    with pytest.raises(ConnectorStateKeyConfigError, match="CONNECTORS_STATE_HMAC_KEY") as info:
+        state.encode(flow_id=FLOW_ID, origin=ORIGIN)
+    assert info.value.code == "connectors-state-key-misconfigured"
+    with pytest.raises(ConnectorStateKeyConfigError):
+        state.decode(envelope)

@@ -28,7 +28,7 @@ has paused.
 
 Both need ``sh`` in the image, with the ``setsid``, ``mkfifo``, ``mv``, ``rm``, ``cat``,
 ``kill``, ``readlink``, ``ls`` and ``sleep`` (with a fractional time) commands the wrapper and
-the kill call, ``/proc``, and a writable ``/tmp``.
+the kill call, and ``/proc``.
 """
 
 from __future__ import annotations
@@ -64,8 +64,9 @@ from tai42_sandbox_docker.exec_status import (
 if TYPE_CHECKING:
     from tai42_sandbox_docker.attach import ExecAttacher
 
-# The container's own private directory, where every exec's pidfile, kill mark and output identity live.
-PRIVATE_DIR_PATH = "/tmp"  # noqa: S108 — an in-container path, not a host temp write
+# The container's own private directory, a ``tmpfs`` of its own, where every exec's pidfile, kill mark and output
+# identity live: a command that empties ``/tmp`` leaves them.
+PRIVATE_DIR_PATH = "/run/tai42"
 
 # Every exec runs under this wrapper, ``sh -c WRAPPER <exec_id> <argv...>``: it runs the argv in
 # a process group of its own and waits for it, reaping it, and records the argv's status for a
@@ -93,7 +94,7 @@ EXEC_WRAPPER = (
 # command's own. A kill whose exec never runs its wrapper, as for an exec the engine never
 # started, a kill that finds nothing running or comes after the wrapper has ended, and a kill
 # that read the recorded status just as the wrapper was writing the mark leave the mark in
-# ``/tmp``.
+# :data:`PRIVATE_DIR_PATH`.
 KILL_WRAPPER = signal_own_group(PRIVATE_DIR_PATH) + report_argv_status(PRIVATE_DIR_PATH) + report_signalled()
 
 

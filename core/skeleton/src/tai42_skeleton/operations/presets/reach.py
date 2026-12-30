@@ -35,8 +35,8 @@ async def presets_read_in_reach() -> dict[str, ReachedPreset]:
     ownership = dict(await instance.app.presets.store.list_preset_ownership())
     reached = await presets_in_reach(ownership)
     return {
-        name: ReachedPreset(ownership=ownership[name], active_version=version, body=body)
-        for name, (version, body) in versioned.items()
+        name: ReachedPreset(ownership=ownership[name], active_version=active.version, body=active.body)
+        for name, active in versioned.items()
         if name in reached
     }
 

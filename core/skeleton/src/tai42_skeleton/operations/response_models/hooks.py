@@ -120,7 +120,7 @@ class HookRunView(BaseModel):
 
 
 class HookRunsPage(BaseModel):
-    """One page of hook runs with the totals of every outstanding and every failed run.
+    """One page of the hook runs the caller reaches, with how many of those are outstanding and how many failed.
 
     Outstanding runs come first, the soonest due first; failed runs follow, the most recently
     failed first. ``next_cursor`` is the cursor the next page reads from, ``null`` on the last page.

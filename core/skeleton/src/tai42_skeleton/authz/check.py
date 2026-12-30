@@ -28,7 +28,7 @@ from tai42_contract.template import TemplatedText, TemplateRenderError
 from tai42_kit.settings import register_settings_reset
 
 from tai42_skeleton.access_control.coverage import is_public_only, scopes_cover
-from tai42_skeleton.access_control.path_canon import MalformedPathError, canonicalize_path
+from tai42_skeleton.access_control.path_canon import MalformedPathError, canonicalize_path, routed_path
 from tai42_skeleton.access_control.policy import PolicyEnforcer, RenderedCondition, policy_enforcer, render_condition
 from tai42_skeleton.access_control.role_gate import resolve_route_meta
 from tai42_skeleton.access_control.role_grants import role_level_decision_for_route
@@ -42,6 +42,7 @@ from tai42_skeleton.access_control.standing import (
     resolve_standing,
 )
 from tai42_skeleton.access_control.verifier import AccessControlVerifier, is_always_public_prefix
+from tai42_skeleton.authz.condition_view import bound_conditions_view
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.authz.token_free import TokenFreeConditionError, assert_token_free_evaluable
 from tai42_skeleton.operations.errors import PermissionDeniedError
@@ -110,15 +111,14 @@ def _own_route(op: OperationMetadata, path: str, method: str) -> RouteMetadata:
     if template is None:
         raise AssertionError
     try:
-        canonical = canonicalize_path(path)
         # A raise here (an encoded slash resolving to a non-raw route) is a fail-closed
         # deny, not a route: authz would otherwise reason on a form the router never serves.
-        meta = resolve_route_meta(canonical, method)
+        meta = resolve_route_meta(path, method)
     except MalformedPathError as exc:
         raise PermissionDeniedError(
             f"access denied: {method} {path} is not a well-formed path for {op.name!r}"
         ) from exc
-    if meta is None or canonicalize_path(meta.path) != canonicalize_path(template):
+    if meta is None or routed_path(meta.path) != routed_path(template):
         raise PermissionDeniedError(
             f"access denied: {method} {path} does not resolve to the route {op.name!r} is registered at"
         )
@@ -245,14 +245,13 @@ async def check(
     # rather than the request-scope caller; keys several terms of the shared tail.
     is_built = caller_identity.key_fingerprint is not None
 
-    # The one target every layer of the tail keys on — its canonical form, the SAME
-    # ``.request.path`` the HTTP edge's jq reads — pinned to the operation's OWN registered
-    # route before ANY layer, the always-public short-circuit included, reads it. Method
-    # defaults to POST for a route that declares none.
+    # The one target every layer of the tail keys on, its closing slash kept as the router reads
+    # it, pinned to the operation's OWN registered route before ANY layer, the always-public
+    # short-circuit included, reads it. Method defaults to POST for a route that declares none.
     method = operation_metadata.http_method or "POST"
     synthesized = synthesize_path(operation_metadata, call_arguments)
     try:
-        path = canonicalize_path(synthesized)
+        path = routed_path(synthesized)
     except MalformedPathError as exc:
         raise PermissionDeniedError(
             f"access denied: {method} {synthesized} is not a well-formed path for {operation_metadata.name!r}"
@@ -282,7 +281,7 @@ async def _authorize_pinned_route(
 ) -> None:
     """Run the post-pin authorization tail over a target already resolved to ``path``, ``method`` and ``route``.
 
-    ``path`` is the canonical target. The ONE spelling of the HTTP edge's decision
+    ``path`` is the routed target. The ONE spelling of the HTTP edge's decision
     downstream of the route pin. ``is_built`` is the caller's to decide; it keys the
     fingerprint re-assert and the live effective-scope derivation, and, for an identity no
     request bound, the token-free-evaluable re-assert. Returns on an allow; raises
@@ -473,13 +472,14 @@ async def _enforce_pinned_conditions(
         now=time.time(),
     )
     try:
-        for jq_pass in passes:
-            rendered = await _render_condition(jq_pass.condition, principal=jq_pass.principal)
-            if token_free and rendered.text and jq_pass.condition is not None:
-                await _assert_execution_condition_evaluable(
-                    rendered.text, principal=jq_pass.principal, template_id=jq_pass.condition.id
-                )
-            await enforcer.enforce(jq_pass.context_for(method, path, route), rendered)
+        async with bound_conditions_view(principal.standing):
+            for jq_pass in passes:
+                rendered = await _render_condition(jq_pass.condition, principal=jq_pass.principal)
+                if token_free and rendered.text and jq_pass.condition is not None:
+                    await _assert_execution_condition_evaluable(
+                        rendered.text, principal=jq_pass.principal, template_id=jq_pass.condition.id
+                    )
+                await enforcer.enforce(jq_pass.context_for(method, canonicalize_path(path), route), rendered)
     except AuthenticationError as exc:
         raise PermissionDeniedError("access denied: policy condition rejected") from exc
     except PermissionDeniedError:

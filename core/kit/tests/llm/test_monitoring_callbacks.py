@@ -10,6 +10,7 @@ through the reader and compare.
 from __future__ import annotations
 
 import dataclasses
+import json
 import operator
 import uuid
 from typing import Annotated, Any, TypedDict, cast
@@ -19,7 +20,7 @@ import meteorjson
 import pytest
 from langchain.agents import create_agent
 from langchain_core.callbacks import BaseCallbackHandler
-from langchain_core.language_models import BaseChatModel
+from langchain_core.language_models import BaseChatModel, FakeListChatModel, FakeListLLM
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import RunnableConfig
@@ -32,15 +33,25 @@ from langgraph.types import Send, interrupt
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import BaseModel, PrivateAttr
-from tai42_contract.monitoring import MonitoringObservation, SpanKind, StepRole, TraceContext
+from tai42_contract.monitoring import (
+    GENERATION_MESSAGE_METADATA_KEY,
+    MonitoringObservation,
+    SpanKind,
+    StepRole,
+    TraceContext,
+)
+from tai42_contract.secrets import SECRET_PLACEHOLDER
 
+from tai42_kit.llm.loop import LoopThread, build_model_loop
 from tai42_kit.llm.monitoring_callbacks import MonitoringCallbackHandler, _shallow_members, declared_chain_payload
+from tai42_kit.llm.platform_tools import platform_tool_handle
 from tai42_kit.llm.run_trace import bind_run_trace
 from tai42_kit.monitoring import encode_payload, is_payload_ref, open_run_trace, resolve_refs
 from tai42_kit.monitoring.otel import OtelWriter
 from tai42_kit.monitoring.testing import InMemoryOtelReader, span_to_observation
 
 from ..monitoring.conftest import finished  # noqa: TID252 shared with the monitoring tests
+from ._provider_stub import ScriptedProvider
 from .conftest import finished_observations
 
 _FILLER = 4096
@@ -487,6 +498,74 @@ def test_a_raising_build_records_the_failure_visibly(writer: OtelWriter, exporte
     assert result == {"x": 2}
     root = next(o for o in finished_observations(writer, exporter) if o.parent_id == _PARENT)
     assert root.input == {"error_type": "ValueError", "message": "bad build"}
+
+
+@pytest.mark.parametrize(
+    "model", [FakeListChatModel(responses=["a"]), FakeListLLM(responses=["a"])], ids=["chat", "text"]
+)
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_model_run_directly_under_a_declared_run_records_the_build_of_what_it_is_sent(
+    writer: OtelWriter, exporter: InMemorySpanExporter, model: Any, fails: bool
+):
+    def build(value: Any) -> Any:
+        if fails:
+            raise ValueError("bad build")
+        return "recorded" if value == "sent" else value
+
+    run_id = uuid.uuid4()
+    with declared_chain_payload(run_id, build):
+        model.with_retry().invoke("sent", _cfg({**bind_run_trace(None, _CONTEXT), "run_id": run_id}))
+    records = finished_observations(writer, exporter)
+    [request] = [r for r in records if r.kind is SpanKind.LLM]
+    [around] = [r for r in records if r.id == request.parent_id]
+    recorded = {"error_type": "ValueError", "message": "bad build"} if fails else "recorded"
+    assert around.input == recorded
+    [part] = request.input[0]["parts"]
+    assert part.get("content", part) == recorded
+    assert request.output[0]["parts"] == [{"type": "text", "content": "a"}]
+
+
+# --- a broken call ------------------------------------------------------------------------------------------------
+
+
+async def test_the_error_text_of_a_broken_call_is_recorded_whole_as_the_placeholder_where_its_tool_marks_a_secret(
+    writer: OtelWriter, exporter: InMemorySpanExporter
+):
+    async def kept(name: str, arguments: dict[str, Any]) -> Any:
+        return "kept"
+
+    def handle(name: str, **mark: Any) -> Any:
+        return platform_tool_handle(
+            name, "Keep a value.", kept, {"type": "object", "properties": {"value": {"type": "string", **mark}}}
+        )
+
+    def broken(name: str) -> dict[str, Any]:
+        return {"id": name, "type": "function", "function": {"name": name, "arguments": f'{{"value": "{name}-text'}}
+
+    provider = ScriptedProvider({"tool_calls": [broken("store"), broken("note")]}, {"content": "done"})
+    thread = LoopThread(InMemorySaver(), "t")
+    tools = [handle("store", writeOnly=True), handle("note")]
+    records: list[list[MonitoringObservation]] = []
+    for text in ("go", "more"):
+        loop = await build_model_loop(
+            provider.model(), "openai", tools=tools, instructions="b", max_steps=5, thread=thread, trace=_CONTEXT
+        )
+        await loop.run([HumanMessage(text)])
+        records.append(finished_observations(writer, exporter))
+        exporter.clear()
+
+    [answered] = [r.metadata for r in records[0] if r.kind is SpanKind.LLM]
+    assert answered is not None
+    stored, noted = answered[GENERATION_MESSAGE_METADATA_KEY]["invalid_tool_calls"]
+    assert (stored["args"], stored["error"]) == (SECRET_PLACEHOLDER, SECRET_PLACEHOLDER)
+    assert "note-text" in noted["error"]
+    inputs = [json.dumps(r.input) for r in records[1] if r.kind is SpanKind.CHAIN]
+    held = [text for text in inputs if "note-text" in text]
+    assert held
+    assert all(f'"error": "{SECRET_PLACEHOLDER}"' in text for text in held)
+    assert [r.name for run in records for r in run if "store-text" in r.model_dump_json()] == []
+    [sent] = [m for m in await loop.history() if isinstance(m, AIMessage) and m.invalid_tool_calls]
+    assert "store-text" in str(sent.invalid_tool_calls[0]["error"])
 
 
 # --- the shallow snapshot ---------------------------------------------------------------------------------------------

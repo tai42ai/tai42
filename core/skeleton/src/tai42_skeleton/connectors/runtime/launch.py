@@ -14,7 +14,8 @@ For the pkg-launched case the command is synthesized from the connector-level
 (:func:`reject_leading_dash`) so a value can't be parsed as a launcher flag.
 
 :func:`mcp_config_for` turns the resolved server into the manifest ``MCPConfig``
-every connector-built entry (managed entry, liveness probe) dispatches on.
+every connector-built entry (managed entry, liveness probe) dispatches on. A ``sandbox``
+server has none: it is no manifest transport.
 """
 
 from __future__ import annotations
@@ -73,7 +74,13 @@ def resolve_mcp_server(descriptor: ConnectorDescriptor, sub_service_id: str) -> 
 
 
 def mcp_config_for(server: McpServerDescriptor) -> MCPConfig:
-    """Return the manifest ``MCPConfig`` for ``server``: ``command`` for stdio, ``url`` for http."""
+    """Return the manifest ``MCPConfig`` for ``server``: ``command`` for stdio, ``url`` for http.
+
+    A ``sandbox`` server raises ``ValueError``: its process runs in a person's sandbox session, never
+    over a manifest's transport.
+    """
+    if server.type == "sandbox":
+        raise ValueError("a sandbox MCP server runs in a person's sandbox session: no manifest transport reaches it")
     if server.type == "stdio":
         # env carries static transport config only; the access token is injected
         # per-call via JSON-RPC _meta, never via env.

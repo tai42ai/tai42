@@ -237,6 +237,22 @@ def test_probe_redis_prints_no_address_whose_password_reads_as_a_port(monkeypatc
 
 
 @pytest.mark.usefixtures("redis_env")
+def test_probe_redis_prints_no_socket_path_that_starts_in_the_password(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CONNECTOR_STORE_REDIS_URL", "unix://:pa/tail@/run/redis.sock")
+    monkeypatch.setattr(
+        doctor_checks,
+        "client_ctx",
+        client_ctx_raising(RedisConnectionError, "Error 2 connecting to unix:/tail@/run/redis.sock"),
+    )
+
+    check = asyncio.run(doctor_checks._probe_redis())
+
+    assert check.status == doctor_checks.FAIL
+    assert "CONNECTOR_STORE_REDIS_URL" in check.detail
+    assert "tail" not in check.detail
+
+
+@pytest.mark.usefixtures("redis_env")
 def test_probe_redis_names_a_malformed_setting(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CONNECTOR_STORE_REDIS_URL", "redis://cache:6379/0")
     monkeypatch.setenv("CONNECTOR_STORE_REDIS_MAX_CONNECTIONS", "plenty")

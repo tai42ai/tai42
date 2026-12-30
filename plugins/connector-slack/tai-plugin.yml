@@ -39,13 +39,21 @@ provides:
                 authorize: https://slack.com/oauth/v2_user/authorize
                 token: https://slack.com/api/oauth.v2.user.access
               issuer: https://slack.com
+              dead_grant_errors:
+                - invalid_refresh_token
+                - token_revoked
       sub_services:
         slack:
           id: slack
           display_name: Slack
           description: Read and post across channels, DMs, and search.
           scopes:
-            - search:read
+            - search:read.public
+            - search:read.private
+            - search:read.mpim
+            - search:read.im
+            - search:read.files
+            - search:read.users
             - channels:read
             - channels:history
             - groups:read

@@ -29,6 +29,7 @@ if TYPE_CHECKING:
         Visit,
         VisitOutcome,
     )
+    from tai42_contract.ownership import RecordFrame
     from tai42_contract.sessions import HandedInput, RecordInputFire
     from tai42_contract.states import StateContext
 
@@ -169,6 +170,15 @@ class InteractionsFacet(_Facet):
 
         return await abort_parked_step(interaction_id, reason=reason)
 
+    async def withdraw_question(self, interaction_id: str) -> bool:
+        """Withdraw the question ``interaction_id``, which no run waits on or will; whether there was one to withdraw.
+
+        Delegates to :func:`tai42_skeleton.interactions.parked_runs.withdraw_left_question`.
+        """
+        from tai42_skeleton.interactions.parked_runs import withdraw_left_question
+
+        return await withdraw_left_question(interaction_id) == "pruned"
+
     async def record_waiter(self, chain_key: str, door: RunDoor, *, until: datetime | None) -> None:
         """Keep ``door``, that of the run that waits under ``chain_key``, for as long as a wait to ``until`` may last.
 
@@ -274,6 +284,12 @@ class InteractionsFacet(_Facet):
 
         assert_delivery_authorized(completion_id)
 
+    async def claim_follow_up(self, completion_id: str) -> bool:
+        """Claim the start of what follows the run's end ``completion_id``: ``True`` for the first claim alone."""
+        from tai42_skeleton.interactions.follow_up_claim import claim_follow_up
+
+        return await claim_follow_up(completion_id)
+
     def redelivery_horizon_seconds(self) -> int:
         """The platform's redelivery retention horizon in seconds (the idle retention TTL)."""
         from tai42_skeleton.interactions.authorization import redelivery_horizon_seconds
@@ -364,6 +380,24 @@ class InteractionsFacet(_Facet):
 
         runs_as, fingerprint = capture_fire_identity()
         return None if runs_as is None else (runs_as, fingerprint)
+
+    def current_record_frames(self) -> tuple[RecordFrame, ...]:
+        """The records every dispatch in flight here runs under, outermost first."""
+        from tai42_skeleton.tools.stage_frames import current_record_frames
+
+        return current_record_frames()
+
+    def run_record_frames(self) -> tuple[RecordFrame, ...]:
+        """The records the run in force is itself dispatched under, outermost first."""
+        from tai42_skeleton.tools.stage_frames import run_record_frames
+
+        return run_record_frames()
+
+    def record_frames_bound(self, frames: Sequence[RecordFrame]) -> AbstractContextManager[None]:
+        """Run a stored run or a worker job under ``frames``, in place of those around it."""
+        from tai42_skeleton.tools.stage_frames import record_frames_bound
+
+        return record_frames_bound(frames)
 
     def bound_execution_identity_for_fire(
         self, runs_as: str | None, fingerprint: str | None, *, owner: str

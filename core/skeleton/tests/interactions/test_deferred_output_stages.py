@@ -27,11 +27,15 @@ from tai42_contract.interactions import (
     InteractionRequest,
     InteractionResponse,
     RunFailed,
+    RunFollowUp,
     RunTerminalFailed,
     SuspendedInteraction,
+    current_follow_up,
+    follow_up_scope,
     reset_resume_continuation_tool,
     set_resume_continuation_tool,
 )
+from tai42_contract.ownership import RecordFrame
 from tai42_contract.presets import PresetOutputStage, PresetParkStages, preset_output_failed_outcome
 from tai42_contract.tools import RunDelivery, run_delivery, tool_call_frame
 from tai42_kit.interactions.park_drivers import ParkGiveUpFailure
@@ -42,15 +46,20 @@ from tai42_skeleton.interactions import ask, giveup_delivery
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
+from tai42_skeleton.interactions.run_completion import run_completion_id
 from tai42_skeleton.interactions.store import ContinuationDue
 from tai42_skeleton.tools.run_value import ToolResultEncodingError
 from tai42_skeleton.tools.stage_frames import (
+    current_record_frames,
     drive_output_stages,
+    record_frames_bound,
     run_stage_scope,
     settle_chained_terminal,
     stage_frame,
 )
 
+from .._fakes.preset_ownership import deployment_presets
+from .._fakes.settled_attaches import settled
 from .._interactions_store import configure_interactions_store
 from ._continuation_support import (
     await_continuation_tasks,
@@ -113,7 +122,11 @@ class _Tools:
 
 def _wire_tools(monkeypatch: pytest.MonkeyPatch, handlers: dict[str, Any]) -> _Tools:
     tools = _Tools({"deliver_tool": lambda _a: None, **handlers})
-    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=tools, interactions=park_seams()))
+    monkeypatch.setattr(
+        tai42_app,
+        "_impl",
+        SimpleNamespace(tools=tools, interactions=park_seams(), presets=deployment_presets("p", "door")),
+    )
     return tools
 
 
@@ -135,6 +148,7 @@ async def _drive(
     *,
     answer: Any = {"a": 1},  # noqa: B006 (never mutated)
     receives_outcome: bool = False,
+    follow_up: RunFollowUp | None = None,
 ) -> Any:
     if not receives_outcome:
         await seed_due(wired.store, wired.fake, "iid-1")
@@ -157,6 +171,7 @@ async def _drive(
         receives_outcome=receives_outcome,
         deferred_binding=None,
         output_stages=stages,
+        follow_up=follow_up,
     )
 
 
@@ -328,7 +343,7 @@ async def test_a_mapped_terminal_reaches_the_deferred_binding_and_the_delivery(w
         candidates=None,
         receives_outcome=False,
         deferred_binding=DeferredBinding(
-            binding=binding, run_input={"k": "v"}, door_id="door-1", run_delivery_id="rd-1"
+            attaches=settled(binding), run_input={"k": "v"}, door_id="door-1", run_delivery_id="rd-1"
         ),
         output_stages=PresetParkStages(terminal=[_mapping("{mapped: .raw}")]),
     )
@@ -441,7 +456,9 @@ async def test_a_chained_fire_inside_a_drive_is_settled_by_that_drives_stages(wi
             return "done"
         return None
 
-    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=SimpleNamespace(run_tool=_run_tool)))
+    monkeypatch.setattr(
+        tai42_app, "_impl", SimpleNamespace(tools=SimpleNamespace(run_tool=_run_tool), presets=deployment_presets("p"))
+    )
     await _drive(wired, PresetParkStages(chained={KEY: [_mapping(". * 10")]}))
     assert seen == [10]
 
@@ -600,3 +617,76 @@ async def test_the_reapers_redelivery_applies_the_stage_once(wired, monkeypatch)
     await await_continuation_tasks()
     assert [call["ask_result"]["answer"] for call in tools.arguments_of("resume_tool")] == [1]
     assert [call["result"] for call in tools.arguments_of("deliver_tool")] == [2]
+
+
+# --- the records a run is dispatched under, and what follows it -------------------------------------
+
+_NEXT = RunFollowUp(tool="next_tool", context={"to": "there"}, run_delivery_id="rd-1")
+_FRAMES = (RecordFrame(kind="presets", name="outer"), RecordFrame(kind="agents", name="template"))
+
+
+async def test_a_park_keeps_its_runs_records_and_follow_up_and_goes_on_under_them(wired, monkeypatch) -> None:
+    seen: list[Any] = []
+
+    def _resumed(_arguments: dict[str, Any]) -> str:
+        seen.append((current_record_frames(), current_follow_up()))
+        return "done"
+
+    tools = _wire_tools(monkeypatch, {"resume_tool": _resumed})
+    with record_frames_bound(_FRAMES), follow_up_scope(RunFollowUp(tool="next_tool", context={"to": "there"})):
+        parked = await _park_under(wired, _mapping("."))
+    kept = _NEXT.model_copy(update={"run_delivery_id": "rd-p"})
+    state = await wired.store.get_state(wired.fake, parked.interaction_id)
+    assert state is not None
+    assert (state.request.record_frames, state.request.follow_up) == (_FRAMES, kept)
+
+    await _answer(wired, parked.interaction_id, state.group_id)
+    due = await wired.store.claim_continuation_retry(
+        wired.fake, parked.interaction_id, datetime.now(UTC) + timedelta(hours=2), 1000, 60000
+    )
+    assert isinstance(due, ContinuationDue)
+    assert (due.record_frames, due.follow_up) == (_FRAMES, kept)
+
+    continuation_dispatch_module.redeliver_continuation(wired.store, due)
+    await await_continuation_tasks()
+
+    assert seen == [(_FRAMES, kept)]
+    assert tools.arguments_of("next_tool") == [
+        {"to": "there", "result": "done", "completion_id": run_completion_id("rd-p")}
+    ]
+
+
+@pytest.mark.parametrize("receives_outcome", [False, True], ids=["receiver-less", "live receiver"])
+async def test_what_follows_a_run_starts_once_over_its_shaped_end(wired, monkeypatch, receives_outcome) -> None:
+    tools = _wire_tools(monkeypatch, {"resume_tool": lambda _a: 3, "next_tool": lambda _a: current_follow_up()})
+    await _drive(
+        wired, PresetParkStages(terminal=[_mapping("{v: .}")]), receives_outcome=receives_outcome, follow_up=_NEXT
+    )
+    assert tools.arguments_of("next_tool") == [
+        {"to": "there", "result": {"v": 3}, "completion_id": run_completion_id("rd-1")}
+    ]
+
+
+def _fails(_arguments: dict[str, Any]) -> Any:
+    raise RunTerminalFailed({"why": "no"})
+
+
+def _asks_again(_arguments: dict[str, Any]) -> SuspendedInteraction:
+    return SuspendedInteraction(interaction_id="again", interaction_ids=["again"])
+
+
+@pytest.mark.parametrize("resumed", [_fails, _asks_again], ids=["a failure", "a question"])
+async def test_what_follows_a_run_does_not_start_where_it_failed_or_asked_again(wired, monkeypatch, resumed) -> None:
+    tools = _wire_tools(monkeypatch, {"resume_tool": resumed})
+    await _drive(wired, None, follow_up=_NEXT)
+    assert tools.arguments_of("next_tool") == []
+
+
+async def test_a_run_whose_follow_up_could_not_start_keeps_its_due_record(wired, monkeypatch) -> None:
+    def _out_of_reach(_arguments: dict[str, Any]) -> Any:
+        raise ConnectionError("the queue is out of reach")
+
+    _wire_tools(monkeypatch, {"resume_tool": lambda _a: 3, "next_tool": _out_of_reach})
+    with pytest.raises(ConnectionError, match="the queue is out of reach"):
+        await _drive(wired, None, follow_up=_NEXT)
+    assert await wired.store.continuation_due_present(wired.fake, "iid-1")

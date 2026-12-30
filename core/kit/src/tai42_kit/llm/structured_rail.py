@@ -10,8 +10,8 @@ with the library's own retry off so the rail is the one judge.
 The rail judges every answer that ends the loop: a structured answer is validated against the
 authored schema (:func:`~tai42_kit.llm.runtime.validate_structured_output`) and stored as
 validated; a structured answer that does not parse or does not validate, and a final answer
-with none, is fed back to the model and re-asked, up to ``LLM_LOOP_STRUCTURED_OUTPUT_RETRIES``
-re-prompts over the whole run. A structured answer that validates raises
+with none, is fed back to the model and re-asked, up to ``retries`` re-prompts over the whole
+run. A structured answer that validates raises
 :class:`CutOffStructuredAnswerError` where the provider says its length cut it off. An answer
 that calls tools continues the loop unjudged. A failed attempt and its feedback stay inside the
 model step and never reach the loop's messages nor its stream: the rail's model calls stream no
@@ -35,7 +35,6 @@ from langgraph.constants import TAG_NOSTREAM
 from tai42_kit.llm.model_requests import cut_by_length
 from tai42_kit.llm.models import native_structured_output_kwargs
 from tai42_kit.llm.runtime import validate_structured_output
-from tai42_kit.llm.settings import llm_loop_settings
 from tai42_kit.llm.structured import StructuredOutputPlan, plan_structured_output
 from tai42_kit.utils.data.json_schema_util import JsonSchemaValidationError
 
@@ -218,14 +217,14 @@ class StructuredOutputRailMiddleware(AgentMiddleware):
 
 
 def structured_output_rail(
-    llm: BaseChatModel, provider: str, response_format: Any, *, binds_tools: bool
+    llm: BaseChatModel, provider: str, response_format: Any, *, binds_tools: bool, retries: int
 ) -> StructuredOutputRailMiddleware:
     """The rail for ``response_format`` on ``llm`` of ``provider``, in a loop that binds tools of its own or none.
 
-    It re-prompts up to ``LLM_LOOP_STRUCTURED_OUTPUT_RETRIES`` times over the run.
+    It re-prompts up to ``retries`` times over the run.
 
     ``response_format`` is a JSON-Schema dict or a pydantic class. What the plan refuses raises
     as :func:`~tai42_kit.llm.structured.plan_structured_output` raises it.
     """
     plan = plan_structured_output(llm, provider, response_format, binds_tools=binds_tools)
-    return StructuredOutputRailMiddleware(plan, llm_loop_settings().structured_output_retries)
+    return StructuredOutputRailMiddleware(plan, retries)

@@ -19,6 +19,7 @@ from psycopg.types.json import Json
 from tai42_contract.states.pending import HeldPendingSave
 
 from .base import _StoreBase
+from .configuration_write import library_changed
 from .held_saves import HeldUnderLock, held_under_lock
 from .migrations import RecordMigration
 
@@ -53,7 +54,7 @@ class _SchemaChangeStore(_StoreBase):
         *,
         effective_schema: dict[str, Any],
         decide: Decide,
-        write_row: WriteRow,
+        write_row: WriteRow | None = None,
         held_saves: Sequence[HeldPendingSave] = (),
         migration: RecordMigration | None = None,
         conn: AsyncConnection[Any] | None = None,
@@ -64,10 +65,10 @@ class _SchemaChangeStore(_StoreBase):
         record lands mid-guard), reads it, the per-kind record counts and the state's held saves
         (``held_saves``, counted by the caller's drain) under that lock, then awaits ``decide``, which raises
         to refuse: the transaction aborts. Its record stream is read only when iterated. ``write_row`` then
-        writes the door's own row, which must leave the declaration stored, and the new schema and a new
-        ``version`` are stamped on it. With ``migration`` every record is rewritten through it, and the history
-        row written, once the version it leads to is known. With ``conn`` all of it joins the caller's
-        transaction.
+        writes the door's own row, which must leave the declaration stored (``None`` where ``conn`` wrote the
+        row the change comes of, an attached template's), and the new schema and a new ``version`` are stamped
+        on it. With ``migration`` every record is rewritten through it, and the history row written, once the
+        version it leads to is known. With ``conn`` all of it joins the caller's transaction.
         """
         async with self._write_cursor(conn) as cur:
             await cur.execute(
@@ -85,7 +86,10 @@ class _SchemaChangeStore(_StoreBase):
             held = await held_under_lock(cur, name, held_saves)
             async with aclosing(self.stream_state_records(cur.connection, name)) as records:
                 await decide(existing, per_kind, held, records)
-            await write_row(cur.connection)
+            if write_row is None:
+                library_changed()
+            else:
+                await write_row(cur.connection)
             await cur.execute(
                 "UPDATE state_declarations SET effective_schema = %s, updated_at = now(), "
                 "version = nextval('state_catalog_versions') WHERE name = %s RETURNING version",

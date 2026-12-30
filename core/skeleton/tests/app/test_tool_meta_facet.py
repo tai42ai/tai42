@@ -15,12 +15,17 @@ from typing import Any
 import pytest
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.operations import BadRequestError, NotFoundError
 from tai42_skeleton.routers import tool_meta as router
 
+from .._fakes.mcp_surface import clean_server
 from .._http_requests import json_request
 from .._http_responses import response_data
-from ..tool_meta.conftest import FakeToolMetaPg, serve_fake_tool_meta_pg
+from ..tool_meta.conftest import FakeToolMetaPg, serve_fake_tool_meta_pg, weather_and_echo_bound
+
+__all__ = ["clean_server", "weather_and_echo_bound"]
+
+pytestmark = pytest.mark.usefixtures("access_control_off", weather_and_echo_bound.__name__)
 
 
 @pytest.fixture(autouse=True)
@@ -78,6 +83,15 @@ def test_patch_unknown_folder_raises_like_http_door(pg: FakeToolMetaPg) -> None:
         with pytest.raises(BadRequestError) as exc_info:
             await instance.app.tool_meta.patch("weather", folder_id="nope")
         assert "does not exist" in exc_info.value.message
+
+    _run(run)
+
+
+def test_patch_of_a_name_no_tool_holds_is_not_found(pg: FakeToolMetaPg) -> None:
+    async def run() -> None:
+        with pytest.raises(NotFoundError, match=r"^unknown tool: absent$"):
+            await instance.app.tool_meta.patch("absent", tags=["a"])
+        assert pg.meta == {}
 
     _run(run)
 

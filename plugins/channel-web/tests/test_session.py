@@ -5,6 +5,8 @@ mint path."""
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from starlette.responses import JSONResponse
 
@@ -20,7 +22,16 @@ from tai42_channel_web.session import (
 )
 from tai42_channel_web.settings import WebSettings
 
-from .conftest import ORIGIN, PLAIN_COOKIE, SECURE_COOKIE, SESSION_TOKEN, build_request
+from .conftest import (
+    IDENTITY,
+    ORIGIN,
+    OTHER_COOKIE,
+    OTHER_IDENTITY,
+    PLAIN_COOKIE,
+    SECURE_COOKIE,
+    SESSION_TOKEN,
+    build_request,
+)
 
 
 def test_minted_tokens_are_unguessable_and_unique():
@@ -50,16 +61,16 @@ def _plain(monkeypatch: pytest.MonkeyPatch) -> WebSettings:
 
 
 def test_session_token_reads_the_cookie(no_web_env):
-    assert session_token(build_request(token=SESSION_TOKEN), WebSettings()) == SESSION_TOKEN
+    assert session_token(build_request(token=SESSION_TOKEN), WebSettings(), IDENTITY) == SESSION_TOKEN
 
 
 def test_session_token_accepts_a_freshly_minted_value(no_web_env):
     minted = mint_session_token()
-    assert session_token(build_request(token=minted), WebSettings()) == minted
+    assert session_token(build_request(token=minted), WebSettings(), IDENTITY) == minted
 
 
 def test_session_token_without_a_cookie_is_none(no_web_env):
-    assert session_token(build_request(), WebSettings()) is None
+    assert session_token(build_request(), WebSettings(), IDENTITY) is None
 
 
 @pytest.mark.parametrize(
@@ -74,16 +85,34 @@ def test_session_token_without_a_cookie_is_none(no_web_env):
     ],
 )
 def test_session_token_rejects_a_non_minted_value(no_web_env, value: str):
-    assert session_token(build_request(cookie=f"{SECURE_COOKIE}={value}"), WebSettings()) is None
+    assert session_token(build_request(cookie=f"{SECURE_COOKIE}={value}"), WebSettings(), IDENTITY) is None
+
+
+def test_the_cookie_of_one_chat_is_not_read_for_another(no_web_env):
+    settings = WebSettings()
+    both = build_request(cookie=f"{SECURE_COOKIE}={SESSION_TOKEN}; {OTHER_COOKIE}={'b' * 43}")
+    assert session_token(both, settings, IDENTITY) == SESSION_TOKEN
+    assert session_token(both, settings, OTHER_IDENTITY) == "b" * 43
+    assert session_token(build_request(token=SESSION_TOKEN), settings, OTHER_IDENTITY) is None
+
+
+@pytest.mark.parametrize("identity", ["alerts/eu", "a b;c=d", "התראות", "\ud800"])
+def test_every_chat_name_makes_a_plain_cookie_name(identity: str):
+    # A name is any text, a JSON body's lone surrogate included; the cookie name is always a token.
+    assert re.fullmatch(r"tai_web_session\.[0-9a-f]{16}", session_cookie_name(False, identity))
+
+
+# The first sixteen hex characters of the SHA-256 of "site-alpha".
+_SITE_ALPHA_ID = "b4aa287ffe6300c0"
 
 
 def test_the_cookie_name_and_path_follow_the_secure_flag():
     # ``__Host-`` is honored by a browser only on a Secure, Domain-less cookie at the
     # root path, and then no sibling host of this origin can plant one. All three go
     # together or none does.
-    assert session_cookie_name(True) == "__Host-tai_web_session"
+    assert session_cookie_name(True, "site-alpha") == f"__Host-tai_web_session.{_SITE_ALPHA_ID}"
     assert session_cookie_path(True, "/api/channels/web") == "/"
-    assert session_cookie_name(False) == "tai_web_session"
+    assert session_cookie_name(False, "site-alpha") == f"tai_web_session.{_SITE_ALPHA_ID}"
     # A plain-http deployment scopes the cookie to the mount base it is served on, so
     # a remapped base moves the scope with it.
     assert session_cookie_path(False, "/api/channels/web") == "/api/channels/web"
@@ -94,21 +123,26 @@ def test_a_secure_deployment_reads_only_the_host_prefixed_cookie(no_web_env):
     # Only ONE name is this deployment's: an unprefixed cookie is another
     # deployment's (or an attacker's) and is not read back as a session.
     settings = WebSettings()
-    assert session_token(build_request(token=SESSION_TOKEN, cookie_name=PLAIN_COOKIE), settings) is None
-    assert session_token(build_request(token=SESSION_TOKEN, cookie_name=SECURE_COOKIE), settings) == SESSION_TOKEN
+    assert session_token(build_request(token=SESSION_TOKEN, cookie_name=PLAIN_COOKIE), settings, IDENTITY) is None
+    assert (
+        session_token(build_request(token=SESSION_TOKEN, cookie_name=SECURE_COOKIE), settings, IDENTITY)
+        == SESSION_TOKEN
+    )
 
 
 def test_a_plain_http_deployment_reads_only_the_unprefixed_cookie(no_web_env, monkeypatch: pytest.MonkeyPatch):
     # A browser would never have stored a ``__Host-`` cookie over plain http, so the
     # prefixed name there can only be a hand-set one.
     settings = _plain(monkeypatch)
-    assert session_token(build_request(token=SESSION_TOKEN, cookie_name=SECURE_COOKIE), settings) is None
-    assert session_token(build_request(token=SESSION_TOKEN, cookie_name=PLAIN_COOKIE), settings) == SESSION_TOKEN
+    assert session_token(build_request(token=SESSION_TOKEN, cookie_name=SECURE_COOKIE), settings, IDENTITY) is None
+    assert (
+        session_token(build_request(token=SESSION_TOKEN, cookie_name=PLAIN_COOKIE), settings, IDENTITY) == SESSION_TOKEN
+    )
 
 
 def test_set_session_cookie_carries_the_full_attribute_set(no_web_env):
     response = JSONResponse({})
-    set_session_cookie(response, SESSION_TOKEN, WebSettings(), "/api/channels/web")
+    set_session_cookie(response, SESSION_TOKEN, WebSettings(), "/api/channels/web", IDENTITY)
     header = response.headers["set-cookie"]
     # The three attributes a browser demands before it accepts the ``__Host-`` prefix:
     # Secure, Path=/, and no Domain.
@@ -127,7 +161,7 @@ def test_set_session_cookie_drops_secure_and_the_prefix_for_a_plain_http_deploym
     # A ``__Host-`` cookie is REFUSED by the browser without Secure, so a plain-http
     # stack would hand every visitor a session it can never store.
     response = JSONResponse({})
-    set_session_cookie(response, SESSION_TOKEN, _plain(monkeypatch), "/api/channels/web")
+    set_session_cookie(response, SESSION_TOKEN, _plain(monkeypatch), "/api/channels/web", IDENTITY)
     header = response.headers["set-cookie"]
     assert header.startswith(f"{PLAIN_COOKIE}={SESSION_TOKEN}")
     assert "Secure" not in header

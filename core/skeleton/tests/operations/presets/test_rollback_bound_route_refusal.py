@@ -70,10 +70,6 @@ async def _p_with_good_version_2_active() -> None:
     await preset_ops.save_version(
         name="p",
         fixed_kwargs={"units": "good"},
-        extensions=None,
-        output_schema=None,
-        output_schema_provided=False,
-        description=None,
     )
 
 

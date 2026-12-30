@@ -52,9 +52,9 @@ async def _schedule_turn(
 
     The seam EVERY door schedules a turn through, so the overlap-cancel marker is set here, at
     accept time (never inside the queued task, which a running turn's watcher would never see):
-    on a ``running="cancel"`` route, every participant message accept refreshes the thread's
-    marker so a turn already in flight learns a newer message is waiting. Set unconditionally —
-    the watcher decides relevance.
+    on a ``running="cancel"`` route, every accept of a message the overlap policy governs refreshes
+    the thread's marker so a turn already in flight learns a newer message is waiting. Set
+    unconditionally — the watcher decides relevance.
 
     The intake lease is refreshed OUTSIDE the caps, so a turn queued behind the FIFO reads
     as live too; it ends when the record leaves intake. A message a session took as its input leaves intake at
@@ -251,11 +251,14 @@ def _turn_task_done(task: asyncio.Task[None], completed: asyncio.Future[Conversa
 
 
 def _spawn_delivery_on_success(task: asyncio.Future[ConversationRecord], message_id: str) -> None:
-    # The turn is over on every branch below, so its indicator stops here; a reply's send stops it too.
-    working_signal.stop(message_id)
+    # The turn is over on every branch below, so its indicator stops here, but where a session took the
+    # message: the indicator is then the session's turn's.
     if task.cancelled():
+        working_signal.stop(message_id)
         return
     exc = task.exception()
+    if exc is not None or session_turn.delivered_input(task.result()) is None:
+        working_signal.stop(message_id)
     if exc is not None:
         logger.error(
             "conversations: turn task for record %s failed before it wrote an outcome; the record is given an "

@@ -20,15 +20,17 @@ from tai42_skeleton.operations import (
 from tai42_skeleton.operations._paging import page_limit, read_cursor
 from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.response_models.states_outbox import (
+    DEFAULT_PENDING_SAVES_PAGE_SIZE,
     StatePendingSave,
     StatePendingSaveCall,
     StatePendingSaveDiscarded,
     StatePendingSaveRetried,
     StatePendingSavesPage,
+    StatePendingSavesQuery,
     StatePendingSaveSubject,
 )
 from tai42_skeleton.operations.states_door import states_door, states_facet
-from tai42_skeleton.states.outbox.models import PENDING_SAVES_FILTERS, OutboxRow, PendingSavesFilter
+from tai42_skeleton.states.outbox.models import OutboxRow, PendingSavesFilter
 from tai42_skeleton.states.store import make_row_cursor, split_row_cursor
 
 _MAX_PAGE_SIZE = 200
@@ -78,11 +80,14 @@ async def _failed_or_raise(row_id: int) -> NoReturn:
 @operation(
     summary="List pending state saves",
     tags=["states"],
-    errors=[BadRequestError, NotSupportedError, ValidationRejectedError],
+    errors=[BadRequestError, NotSupportedError],
+    request_model=StatePendingSavesQuery,
     response_model=StatePendingSavesPage,
 )
 async def list_state_pending_saves(
-    status: PendingSavesFilter | None = None, page_size: int = 50, cursor: str | None = None
+    status: PendingSavesFilter | None = None,
+    page_size: int = DEFAULT_PENDING_SAVES_PAGE_SIZE,
+    cursor: str | None = None,
 ) -> dict[str, Any]:
     """Outstanding pending state saves newest first, with the outstanding, failed, awaiting-outcome and parked totals.
 
@@ -93,9 +98,6 @@ async def list_state_pending_saves(
     holds at most ``page_size`` saves, capped at the door's largest page, never refused above it; a
     ``page_size`` below 1 is a 400. ``cursor`` continues from a page's ``next_cursor``.
     """
-    if status is not None and status not in PENDING_SAVES_FILTERS:
-        *head, last = (repr(name) for name in PENDING_SAVES_FILTERS)
-        raise ValidationRejectedError(f"status is {', '.join(head)} or {last}, got {status!r}")
     limit = page_limit(page_size, max_page_size=_MAX_PAGE_SIZE)
     before = read_cursor(cursor, split_row_cursor)
     with states_door():

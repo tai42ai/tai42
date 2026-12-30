@@ -15,9 +15,9 @@ from typing import TYPE_CHECKING
 
 from tai42_contract.agent_kinds import WithdrawCause
 from tai42_contract.sessions import SESSION_KIND
+from tai42_kit.utils.error_text import error_text, failure_text
 
 from tai42_skeleton.channels.notifications_sink import NotificationSubject, record_notification
-from tai42_skeleton.runs.recorded_values import error_text, failure_text
 from tai42_skeleton.sessions.actor.compute import end_compute, running_handle, sleep_compute
 from tai42_skeleton.sessions.actor.engine import shutdown_engine
 from tai42_skeleton.sessions.actor.failure import (
@@ -28,14 +28,15 @@ from tai42_skeleton.sessions.actor.failure import (
     write_error,
     write_kind_failure,
 )
+from tai42_skeleton.sessions.actor.input_drop import dropping
 from tai42_skeleton.sessions.actor.turn_stop import stop_turn
 from tai42_skeleton.sessions.ended import ENDED_STATES
 from tai42_skeleton.sessions.idle import is_idle
-from tai42_skeleton.sessions.inputs import inputs_with_attachments, read_input, release_input_media
+from tai42_skeleton.sessions.inputs import inputs_with_attachments, release_input_media
 from tai42_skeleton.sessions.log import newest_event
 from tai42_skeleton.sessions.open_work import CLOSE_REFUSED, open_work_refusal
 from tai42_skeleton.sessions.queue import Command, pending_commands
-from tai42_skeleton.sessions.settings import sessions_settings
+from tai42_skeleton.sessions.retention import retention_seconds
 from tai42_skeleton.sessions.streams import delete_session_streams
 from tai42_skeleton.sessions.writes import SessionWrite
 
@@ -47,9 +48,17 @@ if TYPE_CHECKING:
 _NOTIFICATION_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "tai42:sessions")
 
 
-def _removal_after(ended_at: datetime) -> datetime:
-    """When a session that ended at ``ended_at`` is removed."""
-    return ended_at + timedelta(seconds=sessions_settings().retention_seconds)
+def _removal_after(held: HeldSession, ended_at: datetime) -> datetime:
+    """When the held session, ended at ``ended_at``, is removed."""
+    return ended_at + timedelta(seconds=retention_seconds(held))
+
+
+def _removal_at_end(held: HeldSession, now: datetime, ended_at: datetime) -> datetime:
+    """When the held session, ending at ``ended_at``, is removed: at a removal already due, else past its retention."""
+    removal_at = held.record.removal_at
+    if removal_at is not None and removal_at <= now:
+        return removal_at
+    return _removal_after(held, ended_at)
 
 
 async def _owner_notified(holder: Holder, end: str, failure: str) -> None:
@@ -59,7 +68,7 @@ async def _owner_notified(holder: Holder, end: str, failure: str) -> None:
     if end == "closed":
         text = f"Your session {record.id} ({record.agent}) was closed; its engine's shutdown failed: {cause}."
     else:
-        removal = record.removal_at or _removal_after(record.expires_at)
+        removal = record.removal_at or _removal_after(holder.held, record.expires_at)
         text = (
             f"Your session {record.id} ({record.agent}) has ended; its engine's shutdown failed: {cause}. "
             f"Its disks are kept as they are until {removal.isoformat()}, or until you close it."
@@ -112,11 +121,7 @@ async def _shutdown_at_end(holder: Holder, end: str, *, taken_at: datetime | Non
 async def _drop_queued_inputs(holder: Holder, write: SessionWrite, cause: str) -> None:
     for queued in await pending_commands(holder.held.session_id):
         if queued.kind == "input" and queued.taken_at is None:
-            row = await read_input(queued.payload["input_id"])
-            await write.take(queued.id, holder.held.token)
-            await write.append(holder.held.session_id, 0, "input.dropped", {**row.echo(), "cause": cause})
-            if row.reply_to is None:
-                await write.done(queued.id)
+            await dropping(holder, queued, cause)(write)
 
 
 async def _stop_running_turn(holder: Holder, cause: WithdrawCause) -> None:
@@ -151,7 +156,7 @@ async def execute_expire(holder: Holder, command: Command) -> None:
         await write.take(command.id, held.token)
         await _drop_queued_inputs(holder, write, "expired")
         await close_open_work(held, write, "expired")
-        removal_at = _removal_after(record.expires_at)
+        removal_at = _removal_at_end(held, await write.now(), record.expires_at)
         await write.append(
             held.session_id,
             0,
@@ -194,9 +199,10 @@ async def execute_close(holder: Holder, command: Command) -> None:
         await write_error(held, 0, "close_failed", error_text(exc))
         return
     async with held.fenced() as write:
+        record = await held.reread(write)
         now = await write.now()
         await _drop_queued_inputs(holder, write, "closed")
-        removal_at = _removal_after(now)
+        removal_at = _removal_at_end(held, now, now)
         await write.append(held.session_id, 0, "session.closed", {"by": record.owner, "forced": force})
         await write.set(held.session_id, state="closed", closed_at=now, removal_at=removal_at)
         await write.done(command.id)
@@ -253,14 +259,17 @@ async def _delete_record(write: SessionWrite, session_id: str) -> bool:
 async def execute_remove(holder: Holder, command: Command) -> None:
     """Remove the session past its ``removal_at``: the kind's remove, the disks, its inputs' media, streams, record.
 
-    The record's delete, its last act, ends the hold with the lease.
+    An expired one is removed once it is idle, or at once with ``force``. The record's delete, its last
+    act, ends the hold with the lease.
     """
     held = holder.held
     async with held.fenced() as write:
         record = await held.reread(write)
         now = await write.now()
         due = record.removal_at is not None and record.removal_at <= now
-        holds = record.state == "closed" or (record.state == "expired" and await is_idle(write, record, now))
+        holds = record.state == "closed" or (
+            record.state == "expired" and (bool(command.payload.get("force")) or await is_idle(write, record, now))
+        )
         await write.take(command.id, held.token)
         if not (due and holds):
             await write.done(command.id)

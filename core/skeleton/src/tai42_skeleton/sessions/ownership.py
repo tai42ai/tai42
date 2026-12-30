@@ -1,20 +1,24 @@
 """The session kind's ownership registration: its records listed by owner and by id from the session table.
 
 A session never changes owner and is enabled for its whole life, so its owner rewrite and its
-``enabled`` write refuse; it goes with no account's removal (the retention removes an ended one).
+``enabled`` write refuse. Its removal with its owner's account is its holder's act, asked for by its
+``remove`` command. It is personal, so it registers no share route, no listing by sharee and no
+sharing write.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection
-from typing import Final
+from collections.abc import Collection, Sequence
+from datetime import UTC
+from typing import Final, cast
 
-from tai42_contract.ownership import ExistenceQuery, OwnedKindRegistration, OwnedRecordRow, OwnerRewrite
+from tai42_contract.ownership import ExistenceQuery, OwnedKindRegistration, OwnedRecord, OwnedRecordRow, OwnerRewrite
 from tai42_contract.sessions import SESSION_KIND, SessionRecord
+from tai42_kit.ownership import records_to_remove
 
-from tai42_skeleton.sessions.store import RECORD_COLUMNS, record_of, sessions_read
-
-_BY_OWNER_SQL: Final = f"SELECT {RECORD_COLUMNS} FROM sessions WHERE owner = %s ORDER BY id"  # noqa: S608 -- constant fragment
+from tai42_skeleton.access_control.user import restricted_identity
+from tai42_skeleton.sessions.expire_now import remove_session_now
+from tai42_skeleton.sessions.store import RECORD_COLUMNS, list_records, record_of, sessions_read
 
 _NAMED_SQL: Final = f"SELECT {RECORD_COLUMNS} FROM sessions WHERE id = ANY(%s) ORDER BY id"  # noqa: S608 -- constant fragment
 
@@ -31,9 +35,10 @@ async def _records(sql: str, params: object) -> list[tuple[str, SessionRecord]]:
 
 
 async def _list_by_owner(owner: str) -> list[OwnedRecordRow]:
+    """``owner``'s sessions; under a restricted key the ones that key opened alone, all it reaches."""
     return [
-        OwnedRecordRow(name=name, owner=record.owner, enabled=record.enabled)
-        for name, record in await _records(_BY_OWNER_SQL, (owner,))
+        OwnedRecordRow(name=record.id, owner=record.owner, enabled=record.enabled)
+        for record in await list_records(owner, key=restricted_identity(), state=None, agent=None)
     ]
 
 
@@ -42,16 +47,33 @@ async def _list_for_existence(query: ExistenceQuery) -> list[OwnedRecordRow]:
     return query.page(await _records(_OF_OWNERS_SQL, {"owners": owners}))
 
 
-async def _rewrite_owner(move: OwnerRewrite) -> None:
+async def _rewrite_owner(move: OwnerRewrite, _record: OwnedRecord) -> None:
     raise ValueError(f"session {move.name}: a session's owner is never rewritten")
 
 
-async def _write_enabled(name: str, enabled: bool) -> None:
+async def _write_enabled(name: str, _record: OwnedRecord, enabled: bool) -> None:
     raise ValueError(f"session {name}: a session is enabled for its whole life")
+
+
+async def _remove_with_owner(owner: str, names: Sequence[str]) -> list[str]:
+    """Have each session of ``names`` that is ``owner``'s removed by its holder, ended ones too; answer their ids.
+
+    One already gone is answered with them.
+    """
+    leaving = records_to_remove(owner, names, await _records_named(names))
+    for name, record in leaving.items():
+        if record is not None:
+            await remove_session_now(name, "account_ended")
+    return list(leaving)
 
 
 async def _records_named(names: Collection[str]) -> list[tuple[str, SessionRecord]]:
     return await _records(_NAMED_SQL, (sorted(set(names)),))
+
+
+def _label(record: OwnedRecord) -> str:
+    session = cast("SessionRecord", record)
+    return f"{session.agent} · {session.opened_at.astimezone(UTC):%Y-%m-%d %H:%M} UTC"
 
 
 def session_registration() -> OwnedKindRegistration:
@@ -63,6 +85,8 @@ def session_registration() -> OwnedKindRegistration:
         rewrite_owner=_rewrite_owner,
         write_enabled=_write_enabled,
         records_named=_records_named,
+        remove_with_owner=_remove_with_owner,
+        label=_label,
     )
 
 

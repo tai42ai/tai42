@@ -1,69 +1,35 @@
-"""State templates installed with their jq files: a document and its file go in and out together.
+"""A state template installed with its jq file: a document and its file go in and out together.
 
 The states facet's template writes (``app.states.put_template`` / ``delete_template``, which every door reaches: the
 HTTP door, a plugin) go through here, the one write path of a template document; a backup restore writes a
 template's document in the ``states`` section and its jq file in the ``jq_library`` section, each proven in its own
-section. A write's jq files are one checked jq library write
+section. A write's jq file is a checked jq library write
 (:func:`~tai42_skeleton.jq_library.checked_library_write`): its library lock is held outer, the states attachments
-lock inner, each file is rendered once as the writer, the library the files make is pinned while the documents'
-programs compile, and the files are written once every check of every document has passed, inside the transaction that
-writes the documents.
+lock inner, the file is rendered once as the writer, the writer's view of the library the file makes is pinned while
+the document's programs compile, and the file is written once every check of the document has passed, inside the
+transaction that writes the document.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
-from tai42_skeleton.jq_library import JqLibraryChanges, checked_library_write, rendered_library_files, template_file_id
+from tai42_kit.utils.data.jq_library import bound_view
+
+from tai42_skeleton.jq_library import (
+    LibraryWrite,
+    checked_library_write,
+    rendered_library_files,
+    template_file_id,
+)
+from tai42_skeleton.ownership.standing import acting_owner
 
 if TYPE_CHECKING:
     from tai42_contract.states import StateMigration, StateTemplateDocument, StateTemplateSaved, WriteOrigin
 
     from tai42_skeleton.states.service import StatesService
-
-
-async def install_templates(
-    service: StatesService,
-    entries: Sequence[tuple[StateTemplateDocument, str | None]],
-    *,
-    replace: bool,
-) -> list[StateTemplateDocument]:
-    """Store every ``(document, jq)`` of ``entries`` through ``service``, each ``jq`` as its document's jq file.
-
-    One checked jq library write: every file's defs, and every document, compile under the library the files make.
-    ``jq`` ``None`` leaves a template with no jq file; a replace removes the one it had. With no entries nothing is
-    read or written.
-
-    An existing name without ``replace`` raises :class:`~tai42_contract.states.errors.TemplateExistsError`; a
-    document that does not validate raises :class:`~tai42_contract.states.errors.TemplateValidationError`; the
-    library the files make refusing raises
-    :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError`; a jq file to remove that a stored object holds raises
-    :class:`~tai42_skeleton.template.errors.StoredObjectHeldError`; nothing is written then.
-    """
-    if not entries:
-        return []
-    # A name conflict answers before the library check; put_templates checks it again under its lock.
-    for doc, _jq in entries:
-        await service.refuse_existing_template(doc.name, replace=replace)
-
-    async with checked_library_write(await _templates_library_changes(entries)) as write:
-        return await service.put_templates([doc for doc, _jq in entries], replace=replace, before_write=write.commit)
-
-
-async def _templates_library_changes(
-    entries: Sequence[tuple[StateTemplateDocument, str | None]],
-) -> Callable[[frozenset[str]], JqLibraryChanges]:
-    """The library changes of installing every ``(document, jq)`` of ``entries``: each ``jq`` as its document's jq file.
-
-    Each ``jq`` is rendered as the acting principal; ``None`` removes the file.
-    """
-    texts = await rendered_library_files({template_file_id(doc.name): jq for doc, jq in entries if jq is not None})
-
-    def changes(_stored: frozenset[str]) -> JqLibraryChanges:
-        return {template_file_id(doc.name): texts.get(template_file_id(doc.name)) for doc, _jq in entries}
-
-    return changes
 
 
 async def install_template(
@@ -75,17 +41,42 @@ async def install_template(
     migration: StateMigration | None = None,
     origin: WriteOrigin | None = None,
 ) -> StateTemplateSaved:
-    """Store ``doc`` through ``service`` with ``jq`` as its jq file, as :func:`install_templates` stores a set.
+    """Store ``doc`` through ``service`` with ``jq``, as typed, as its jq file.
 
-    ``migration`` rewrites the records of every state the template is attached to
-    (:meth:`~tai42_skeleton.states.service.StatesService.put_template`); its program compiles under the library the
-    write makes.
+    The file's defs, and the document, compile under the library the file makes. ``jq`` ``None`` leaves the template
+    with no jq file; a replace removes the one it had. ``migration`` rewrites the records of every state the template
+    is attached to (:meth:`~tai42_skeleton.states.service.StatesService.put_template`); its program compiles under the
+    library the write makes.
+
+    An existing name without ``replace`` raises :class:`~tai42_contract.states.errors.TemplateExistsError`; a
+    document that does not validate raises :class:`~tai42_contract.states.errors.TemplateValidationError`; the
+    library the file makes refusing raises
+    :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError`; a jq file to remove that a stored object holds raises
+    :class:`~tai42_skeleton.template.errors.StoredObjectHeldError`; nothing is written then.
     """
+    # A name conflict answers before the library check; put_template checks it again under its lock.
     await service.refuse_existing_template(doc.name, replace=replace)
-    async with checked_library_write(await _templates_library_changes([(doc, jq)])) as write:
+    async with _file_write(doc.name, jq) as write:
         return await service.put_template(
-            doc, replace=replace, before_write=write.commit, migration=migration, origin=origin
+            doc, replace=replace, jq_source=jq, before_write=write.commit, migration=migration, origin=origin
         )
+
+
+@asynccontextmanager
+async def _file_write(name: str, jq: str | None) -> AsyncIterator[LibraryWrite]:
+    """The checked write of ``jq``, rendered as the acting principal, as template ``name``'s jq file, ``None`` for none.
+
+    The principal's view of the library it makes is bound for the block.
+    """
+    file_id = template_file_id(name)
+    copies = {} if jq is None else await rendered_library_files({file_id: jq})
+    async with checked_library_write(lambda _stored: {file_id: copies.get(file_id)}) as write:
+        if write.changes:
+            yield write
+            return
+        # A write that leaves the stored library as it is pins none.
+        async with bound_view(acting_owner()):
+            yield write
 
 
 async def uninstall_template(service: StatesService, name: str) -> None:
@@ -97,8 +88,4 @@ async def uninstall_template(service: StatesService, name: str) -> None:
         await service.delete_template(name, before_delete=write.commit)
 
 
-__all__ = [
-    "install_template",
-    "install_templates",
-    "uninstall_template",
-]
+__all__ = ["install_template", "uninstall_template"]

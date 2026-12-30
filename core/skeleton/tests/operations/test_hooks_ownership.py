@@ -127,7 +127,7 @@ async def test_a_share_reaches_the_principals_named_or_everyone_and_an_unshare_t
         assert await _listed_names() == ["h1"]
     with bound_caller_identity("k-carol", owner="carol"):
         assert await _listed_names() == []
-    with bound_caller_identity("k-alice", owner="alice"):
+    with bound_caller_identity("alice"):
         await hooks_ops.share_hook("h1", "*")
     with bound_caller_identity("k-carol", owner="carol"):
         assert await _listed_names() == ["h1"]
@@ -159,8 +159,9 @@ async def test_a_disabled_shared_hook_leaves_a_sharee_s_list_and_stays_in_its_ow
 ) -> None:
     with bound_caller_identity("k-alice", owner="alice"):
         await _register("h1", "k-alice")
+    with bound_caller_identity("alice"):
         await hooks_ops.share_hook("h1", "*")
-    await hooks_ops.hook_registration().write_enabled("h1", False)
+    await hooks_ops.hook_registration().write_enabled("h1", (await hooks_manager.list_hooks())["h1"], False)
     with bound_caller_identity("k-bob", owner="bob"):
         assert await _listed_names() == []
     with bound_caller_identity("k-alice", owner="alice"):
@@ -194,9 +195,11 @@ async def test_the_registration_rewrites_the_owner_and_lists_by_owner(hooks_mana
     assert [row.name for row in page] == ["h1"]
     moved_at = datetime(2026, 1, 1, tzinfo=UTC)
     await registration.rewrite_owner(
-        OwnerRewrite(name="h1", owner="bob", transferred_by="root", transferred_at=moved_at)
+        OwnerRewrite(name="h1", owner="bob", transferred_by="root", transferred_at=moved_at),
+        (await hooks_manager.list_hooks())["h1"],
     )
     hook = (await hooks_manager.list_hooks())["h1"]
-    assert (hook.owner, hook.transferred_by, hook.transferred_at, hook.runs_as) == ("bob", "root", moved_at, "k-alice")
+    assert (hook.owner, hook.transferred_by, hook.transferred_at) == ("bob", "root", moved_at)
+    assert (hook.runs_as, hook.runs_as_fingerprint) == (None, None)
     with pytest.raises(RecordOutOfReachError):
-        await registration.write_enabled("gone", False)
+        await registration.write_enabled("gone", hook.model_copy(update={"name": "gone"}), False)

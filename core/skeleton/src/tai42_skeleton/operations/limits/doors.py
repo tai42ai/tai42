@@ -21,14 +21,12 @@ from tai42_skeleton.operations.limits.defaults import (
     EnvironmentReach,
     NetworkReach,
     PersonSettingsDefaults,
-    idle_shutdown_exceeds_lifetime,
     person_settings_defaults,
 )
 from tai42_skeleton.operations.limits.effective import effective_limits, override_of, values_in_effect
 from tai42_skeleton.operations.limits.models import CountedLimitFigure, MyLimits, PersonLimits
 from tai42_skeleton.operations.limits.person import Person, person_named
 from tai42_skeleton.operations.limits.store import (
-    LIMIT_VALUE_MAX,
     OVERRIDE_FIELDS,
     PersonLimitsOverride,
     person_limits_store,
@@ -44,13 +42,13 @@ _LITERAL_FIELDS: Final[dict[str, tuple[str, ...]]] = {
     "environment_reach": get_args(EnvironmentReach),
 }
 
-#: The override's field whose value is a name the platform never reads.
-_NAME_FIELD: Final = "disk_class"
-
-#: The override's fields whose value is a positive integer a limit's column holds.
-_COUNT_FIELDS: Final = tuple(
-    field for field in OVERRIDE_FIELDS if field not in _LITERAL_FIELDS and field != _NAME_FIELD
-)
+#: The override's fields whose value is a positive integer, each with the largest it admits.
+_COUNT_FIELDS: Final[dict[str, int]] = {
+    field: bound.le
+    for field, declared in PersonLimitsOverride.model_fields.items()
+    for bound in declared.metadata
+    if hasattr(bound, "le")
+}
 
 
 def _person_limits(person: Person, override: PersonLimitsOverride, defaults: PersonSettingsDefaults) -> dict[str, Any]:
@@ -64,25 +62,32 @@ def _person_limits(person: Person, override: PersonLimitsOverride, defaults: Per
     }
 
 
+def _require_count(field: str, value: Any) -> None:
+    if not is_json_integer(value) or value <= 0:
+        raise BadRequestError(f"{field} must be a positive integer")
+    if value > _COUNT_FIELDS[field]:
+        raise BadRequestError(f"{field} must be at most {_COUNT_FIELDS[field]}")
+
+
+def _require_admitted(field: str, value: Any) -> None:
+    """Refuse a ``value`` the setting ``field`` does not admit."""
+    if field in _COUNT_FIELDS:
+        _require_count(field, value)
+    elif field in _LITERAL_FIELDS:
+        admitted = _LITERAL_FIELDS[field]
+        if value not in admitted:
+            raise BadRequestError(f"{field} must be {' or '.join(admitted)}")
+    elif not isinstance(value, bool):
+        raise BadRequestError(f"{field} must be true or false")
+
+
 def _checked_patch(patch: dict[str, Any]) -> dict[str, Any]:
     """``patch`` once every field it names is a setting and holds a value that setting admits, or ``null``."""
     for field, value in patch.items():
-        if field in _COUNT_FIELDS:
-            if value is None:
-                continue
-            if not is_json_integer(value) or value <= 0:
-                raise BadRequestError(f"{field} must be a positive integer")
-            if value > LIMIT_VALUE_MAX:
-                raise BadRequestError(f"{field} must be at most {LIMIT_VALUE_MAX}")
-        elif field in _LITERAL_FIELDS:
-            admitted = _LITERAL_FIELDS[field]
-            if value is not None and value not in admitted:
-                raise BadRequestError(f"{field} must be {' or '.join(admitted)}")
-        elif field == _NAME_FIELD:
-            if value is not None and (not isinstance(value, str) or not value):
-                raise BadRequestError(f"{field} must be a non-empty string")
-        else:
+        if field not in OVERRIDE_FIELDS:
             raise BadRequestError(f"{field} is not a per-person setting")
+        if value is not None:
+            _require_admitted(field, value)
     return patch
 
 
@@ -109,10 +114,9 @@ async def get_my_limits() -> MyLimits:
         ),
         max_agents=CountedLimitFigure(limit=values.max_agents, used=await usage_of("max_agents", principals)),
         max_lifetime_seconds=values.max_lifetime_seconds,
-        idle_shutdown_seconds=values.idle_shutdown_seconds,
         network_reach=values.network_reach,
         environment_reach=values.environment_reach,
-        disk_class=values.disk_class,
+        share_with_everyone=values.share_with_everyone,
     )
 
 
@@ -143,10 +147,9 @@ async def get_person_limits(person: str) -> dict[str, Any]:
 async def set_person_limits(person: str, patch: dict[str, Any]) -> dict[str, Any]:
     """Write a person's override (admin only): a field present sets it, ``null`` clears it, an absent one stays.
 
-    Each limit is a positive integer of at most 9223372036854775807, the network reach ``open``
-    or ``tools-only``, the environment reach ``base`` or ``custom`` and the disk class a non-empty
-    name; the idle shutdown in effect may not exceed the lifetime in effect.
-    Two writes of one person land one after the other, each checked against the override the
+    Each limit is a positive integer up to its field's maximum, the network reach ``open`` or
+    ``tools-only``, the environment reach ``base`` or ``custom`` and sharing with everyone ``true``
+    or ``false``. Two writes of one person land one after the other, each over the override the
     other left. The answer is the read's.
     """
     require_admin(await resolve_caller())
@@ -156,9 +159,6 @@ async def set_person_limits(person: str, patch: dict[str, Any]) -> dict[str, Any
     defaults = person_settings_defaults()
     async with person_limits_store().held(resolved.key) as held:
         written = held.override.model_copy(update=checked)
-        values = values_in_effect(written, defaults)
-        if idle_shutdown_exceeds_lifetime(values.idle_shutdown_seconds, values.max_lifetime_seconds):
-            raise BadRequestError("idle_shutdown_seconds cannot exceed max_lifetime_seconds")
         await held.put(written)
     return _person_limits(resolved, written, defaults)
 

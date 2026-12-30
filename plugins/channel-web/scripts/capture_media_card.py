@@ -21,7 +21,7 @@ What the media-card capture does, all through the plugin's own public routes and
   profile the channel e2e suite runs on), so the web chat page, the SSE stream, and the
   ``/api/notifications`` send door are live.
 * Opens the visitor chat page in a real Chromium via Playwright — the page bundle mints
-  and registers its own ``tai_web_session`` cookie on load, exactly as a first-time
+  and registers its chat's own session cookie on load, exactly as a first-time
   visitor's browser does.
 * Reads the session cookie back out of the browser, resolves the server-side visitor id
   it is registered against (the conversation address the doors never disclose), and
@@ -60,7 +60,7 @@ import httpx
 import trustme
 from playwright.sync_api import Page, sync_playwright
 from tai42_e2e import Infra, diagnostics, manifests
-from tai42_e2e.booting import allocate_and_build
+from tai42_e2e.booting import allocate_and_build, connector_keys
 from tai42_e2e.channel_stubs import TINY_PDF, TINY_PNG, FakeSlack, FakeTelegram, FakeTwilio, FakeWhatsApp
 from tai42_e2e.harness import connect_infra
 from tai42_e2e.llmstub import LlmStub
@@ -68,7 +68,7 @@ from tai42_e2e.manifests import build_channel_stack, build_web_media_stack
 from tai42_e2e.seeding import seed_bridge_authz
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.webchat import SESSION_COOKIE, registered_visitor_id
+from tai42_e2e.webchat import registered_visitor_id, session_cookie_name
 
 # The monorepo root, four levels up from this file (plugins/channel-web/scripts/).
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -153,6 +153,7 @@ def _channel_stack(infra: Infra, root: Path):
         "telegram_api_base_url": fake_telegram.api_base_url,
         "slack_api_base_url": fake_slack.api_base_url,
         "twilio_api_base_url": fake_twilio.api_base_url,
+        **connector_keys(),
     }
     try:
         resources, config = allocate_and_build(infra, root, build_channel_stack, resource_kwargs, False)
@@ -186,9 +187,10 @@ def _capture(stack: TaiStack, image_url: str, out_path: Path, *, headed: bool) -
             # its presence is the "page is ready, cookie is set" barrier.
             page.wait_for_selector(".tcw-composer", timeout=20000)
 
-            token = next((c.get("value") for c in context.cookies() if c.get("name") == SESSION_COOKIE), None)
+            cookie = session_cookie_name(identity)
+            token = next((c.get("value") for c in context.cookies() if c.get("name") == cookie), None)
             if token is None:
-                raise RuntimeError(f"the chat page minted no {SESSION_COOKIE} cookie")
+                raise RuntimeError(f"the chat page minted no {cookie} cookie")
             visitor_id = registered_visitor_id(stack.resources.redis_url, token)
             recipient = f"{identity}:{visitor_id}"
 
@@ -246,6 +248,7 @@ def _web_media_stack(infra: Infra, root: Path) -> Iterator[tuple[TaiStack, str]]
         "llm_base_url": llm.base_url,
         "twilio_api_base_url": fake_twilio.api_base_url,
         "whatsapp_api_base_url": fake_whatsapp.api_base_url,
+        **connector_keys(),
     }
     try:
         resources, config = allocate_and_build(infra, root, build_web_media_stack, resource_kwargs, False)

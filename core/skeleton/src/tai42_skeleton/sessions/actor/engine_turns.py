@@ -7,13 +7,13 @@ turn the holder holds runs or waits, from its ``turn.started`` to the end of its
 cannot be bound; else the holder writes the frame's one command, one after a turn's events ended run behind that turn's
 end, and the call returns when it is executed, or raises where the holder's task ends first: the command lost with its
 worker. The command runs only under the engine the event came from: none brought up or down, no compute woken since its
-write, the session neither ended nor failed, its compute still ``running`` at the ledger; the turn's credentials are
-resolved and placed as before every turn, and the turn is bound as the session's own identity under the ``engine`` door;
-a kind's ``fail`` pending in the write that would start the turn is executed there instead, the command left unapplied,
-and the kind's report of its engine's end during the step leaves it unapplied in the report's write. A command whose
-frame the log holds on a ``turn.started`` at its execution — the event presented again while its first call waited — is
-done with nothing written, its call raising ``turn <n> ended``; every other refusal leaves the command unapplied with
-its ``error`` at turn ``0``.
+write, the session neither ended nor failed, its compute still ``running`` at the ledger, its agent and each tool its
+template names not deleted; the turn's credentials are resolved and placed as before every turn, and the turn is bound
+as the session's own identity under the ``engine`` door; a kind's ``fail`` pending in the write that would start the
+turn is executed there instead, the command left unapplied, and the kind's report of its engine's end during the step
+leaves it unapplied in the report's write. A command whose frame the log holds on a ``turn.started`` at its execution —
+the event presented again while its first call waited — is done with nothing written, its call raising ``turn <n>
+ended``; every other refusal leaves the command unapplied with its ``error`` at turn ``0``.
 """
 
 from __future__ import annotations
@@ -24,9 +24,9 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from tai42_contract.agent_kinds import EngineOrigin, KindEvent
+from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.authz.execution import IdentityBindError
-from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.sessions.act_refusals import ActRefusedError, LeftToNextHolderError
 from tai42_skeleton.sessions.actor.address_replies import origin_address, resend_resumed_finals
 from tai42_skeleton.sessions.actor.compute import compute_state
@@ -45,6 +45,7 @@ from tai42_skeleton.sessions.actor.held import RunningTurn, TurnBind, turn_princ
 from tai42_skeleton.sessions.actor.kind_events import event_refusal, refuse_unrecordable
 from tai42_skeleton.sessions.actor.turn_binds import bound_session_identity, refused_where_unbound
 from tai42_skeleton.sessions.actor.turn_end import logged_failure
+from tai42_skeleton.sessions.actor.turn_names import held_names_for_turn
 from tai42_skeleton.sessions.actor.turns import (
     credentials_for_turn,
     end_turn,
@@ -58,7 +59,7 @@ from tai42_skeleton.sessions.engine_door import ENGINE_DOOR
 from tai42_skeleton.sessions.log import newest_event
 from tai42_skeleton.sessions.queue import Command, pending_engine_turns
 from tai42_skeleton.sessions.tool_reach import compute_tool_reach, keep_tool_reach
-from tai42_skeleton.sessions.turn_rows import turn_account, turn_run_id
+from tai42_skeleton.sessions.turn_rows import turn_run_id, turn_start
 from tai42_skeleton.sessions.writes import SessionWrite
 
 if TYPE_CHECKING:
@@ -211,6 +212,9 @@ async def _step_to_engine_turn(
     if refusal is not None:
         await step.end(held, _refused(holder, command, refusal))
         return None, refusal
+    refusal = await held_names_for_turn(held, command, step)
+    if refusal is not None:
+        return None, refusal
     refusal = await credentials_for_turn(
         holder, command, identity, step, step.ending(_refused_by_failure(holder, command))
     )
@@ -236,7 +240,7 @@ async def _start_engine_turn(holder: Holder, command: Command, identity: object,
     A step the kind's report of its engine's end ended has left it unapplied already.
     """
     held = holder.held
-    reach = await compute_tool_reach(held.template.tools, identity)
+    reach = await compute_tool_reach(held.template, identity)
     held.read_stop()
     async with held.fenced() as write:
         record = await held.reread(write)
@@ -262,7 +266,7 @@ async def _start_engine_turn(holder: Holder, command: Command, identity: object,
                 origin_kind_unnamed=_origin_kind_unnamed(command),
             )
             step.started(turn)
-            await open_turn_row(write, held.session_id, turn)
+            await open_turn_row(held, write, turn)
             await write.take(command.id, held.token)
             await write.append(
                 held.session_id,
@@ -291,15 +295,16 @@ async def resume_engine_turn(holder: Holder, number: int, frame_id: str) -> None
     ]
     if not taken:
         raise LookupError(f"session {held.session_id}: no engine_turn command opened turn {number}")
+    start = await turn_start(held.session_id, number)
     turn = RunningTurn(
         number=number,
         command_id=taken[0].id,
         input_id=None,
         door=ENGINE_DOOR.name,
-        principal=await turn_account(held.session_id, number),
+        principal=start.account,
         key=held.record.key,
         run_id=turn_run_id(held.session_id, number),
-        started_at=_now(),
+        started_at=start.started_at,
         address=origin_address(held.record),
         origin_kind_unnamed=_origin_kind_unnamed(taken[0]),
         failed_by=await logged_failure(held.session_id, number),

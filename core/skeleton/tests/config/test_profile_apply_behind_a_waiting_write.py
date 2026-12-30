@@ -41,7 +41,7 @@ async def test_a_jobs_profile_apply_does_not_wait_on_a_job_queued_behind_its_wri
 
     async def profile_job() -> Any:
         async with fork_gate.job_span_async(timeout=_JOB_SPAN_WAIT):
-            return await world.apply_profile(world.service(), {"M_PICK": "m_b"}, world.build(entered=build_entered))
+            return await world.apply_profile(world.service(), {"M_PICK": "m__b"}, world.build(entered=build_entered))
 
     write_span_open = asyncio.Event()
 

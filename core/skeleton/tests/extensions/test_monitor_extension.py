@@ -18,6 +18,8 @@ from typing import Any
 
 import meteorjson
 import pytest
+from fastmcp.exceptions import ValidationError
+from fastmcp.tools.function_tool import FunctionTool
 from fastmcp.utilities.types import get_cached_typeadapter
 from tai42_contract.monitoring import (
     Monitoring,
@@ -25,7 +27,7 @@ from tai42_contract.monitoring import (
     SpanKind,
     TraceContext,
 )
-from tai42_contract.secrets import SecretValue
+from tai42_contract.secrets import SecretText, SecretValue, mask_secrets
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.extensions.builtin.monitor import monitor
@@ -88,7 +90,6 @@ def test_monitor_presents_identical_input_schema():
         async with app.app_context(manifest):
             factory = app._extension_registry.get_extension("monitor")
             monitored = factory(base, "base", "desc")
-            assert monitored.__name__ == "base_monitor"
             # Presented signature is byte-identical to the original's.
             assert inspect.signature(monitored) == inspect.signature(base)
             # And so is the derived input JSON schema (the apply-site comparison).
@@ -97,36 +98,7 @@ def test_monitor_presents_identical_input_schema():
     asyncio.run(run())
 
 
-def test_monitor_branch_keeps_raw_hyphenated_name_and_does_not_collide():
-    # The branch loop registers a branch by its ``__name__``; a hyphenated tool
-    # name must survive to registration, not collapse to its makefun identifier
-    # alias (which would rename ``my-tool_monitor`` -> ``my_tool_monitor`` and let
-    # ``a-b`` and ``a_b`` collide onto one branch name).
-    manifest = Manifest.model_validate({"extensions_modules": [_BUILTIN_MODULE]})
-
-    def base(text: str) -> str:
-        return text
-
-    async def run() -> None:
-        async with app.app_context(manifest):
-            factory = app._extension_registry.get_extension("monitor")
-            assert factory(base, "my-tool", "desc").__name__ == "my-tool_monitor"
-            hyphen = factory(base, "a-b", "desc").__name__
-            underscore = factory(base, "a_b", "desc").__name__
-            assert hyphen == "a-b_monitor"
-            assert underscore == "a_b_monitor"
-            assert hyphen != underscore
-
-    asyncio.run(run())
-
-
-def test_monitor_branch_with_non_identifier_name_invokes_over_run_tool():
-    # The name-only test above proves a branch KEEPS its raw non-identifier name;
-    # this proves such a branch RUNS. ``run_tool`` builds a makefun validation
-    # wrapper named after the resolved branch's ``__name__``, so a hyphenated or
-    # leading-digit branch name (``my-tool_monitor`` / ``2fa_monitor``) must be
-    # normalized before makefun emits its ``def`` — an unguarded name compiles a
-    # ``def my-tool_monitor(...)`` and raises a SyntaxError at first invocation.
+def test_monitor_branches_of_non_identifier_and_look_alike_tools_run_under_their_own_names():
     manifest = Manifest.model_validate(
         {
             "extensions_modules": [_BUILTIN_MODULE],
@@ -134,24 +106,32 @@ def test_monitor_branch_with_non_identifier_name_invokes_over_run_tool():
                 {
                     "title": "fxh",
                     "module": "tests.extensions._fixtures.tools_hyphen",
-                    "include": ["my-tool", "2fa"],
-                    "extensions": {"my-tool": [["monitor"]], "2fa": [["monitor"]]},
+                    "include": ["my-tool", "my_tool", "2fa"],
+                    "extensions": {"my-tool": [["monitor"]], "my_tool": [["monitor"]], "2fa": [["monitor"]]},
                 }
             ],
         }
     )
 
-    async def run() -> tuple[str, str]:
+    async def run() -> dict[str, str]:
         async with app.app_context(manifest):
-            tools = await app.tools.get_tools()
-            assert {"my-tool_monitor", "2fa_monitor"} <= set(tools)
-            hyphen = await app.tools.run_tool("my-tool_monitor", {"text": "hi"})
-            leading_digit = await app.tools.run_tool("2fa_monitor", {"text": "yo"})
-            return hyphen, leading_digit
+            branches = ("my-tool_monitor", "my_tool_monitor", "2fa_monitor")
+            return {branch: await app.tools.run_tool(branch, {"text": "hi"}) for branch in branches}
 
-    hyphen, leading_digit = asyncio.run(run())
-    assert hyphen == "hi"
-    assert leading_digit == "yo"
+    assert asyncio.run(run()) == {
+        "my-tool_monitor": "hi",
+        "my_tool_monitor": "underscored hi",
+        "2fa_monitor": "hi",
+    }
+
+
+def test_a_refused_argument_is_told_under_the_tools_name():
+    def tool(count: int) -> int:
+        return count
+
+    branch = FunctionTool.from_function(monitor(tool, "some-tool", "desc"))
+    with pytest.raises(ValidationError, match=r"call\[some_tool\]"):
+        asyncio.run(branch.run({"count": "many"}))
 
 
 def test_monitor_is_config_agnostic_and_rejects_config():
@@ -244,6 +224,22 @@ def test_monitor_passes_the_raw_secret_to_the_writer():
     asyncio.run(_run_secret_roundtrip_monitored())
     (span,) = backend.writer.spans
     assert isinstance(span["input"]["kwargs"]["payload"], SecretValue)
+
+
+@pytest.mark.parametrize("positional", [True, False])
+def test_monitor_records_a_marked_argument_wrapped_and_the_tool_gets_it_as_given(positional: bool):
+    backend = RecordingMonitoring()
+    init_monitoring(backend)
+    got: list[tuple[str, str]] = []
+
+    def seal(name: str, value: SecretText) -> None:
+        got.append((name, value))
+
+    branch = monitor(seal, "seal", "desc")
+    asyncio.run(branch("a", "s3cr3t") if positional else branch(name="a", value="s3cr3t"))
+    (span,) = backend.writer.spans
+    assert mask_secrets(span["input"]["kwargs"]) == {"name": "a", "value": "[secret]"}
+    assert got == [("a", "s3cr3t")]
 
 
 def test_monitor_suppresses_span_when_a_trace_is_active():

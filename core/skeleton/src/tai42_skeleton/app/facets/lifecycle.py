@@ -12,7 +12,7 @@ from tai42_skeleton.app.reload_gate import recorded_wait
 from .base import _Facet
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Iterator
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
     from typing import Any
 
     from tai42_contract.backend import FleetOpApplied
@@ -47,6 +47,10 @@ class LifecycleFacet(_Facet):
         """
         return self._app._on_post_swap(func)
 
+    def register_periodic_loop(self, cancel: Callable[[], Awaitable[None]]) -> None:
+        """Hand the serving generation a background loop, by the ``cancel`` that ends it and waits for its end."""
+        self._app._register_periodic_loop(cancel)
+
     def on_fleet_op_applied(self, func: Callable[[FleetOpApplied], Any]) -> Callable[[FleetOpApplied], Any]:
         """Register ``func`` to run after a fleet op is applied, given the applied op with its effects and budget."""
         return self._app._on_fleet_op_applied(func)
@@ -73,6 +77,10 @@ class LifecycleFacet(_Facet):
         """Admit the enclosed backend job's run on the live serving generation while it runs on the serving loop."""
         with admission.admitted_job():
             yield
+
+    def exempt_current_request_from_drain(self) -> None:
+        """Leave the current request, a stream that runs until its reader leaves, out of its generation's drain."""
+        admission.mark_current_request_drain_exempt()
 
     async def read_boot_manifest(self, *, kind: WorkerKind = WorkerKind.serve) -> ManifestImpl:
         """Build the worker bus, bridge the persisted env store into ``os.environ``, read + validate the boot manifest.
@@ -124,7 +132,8 @@ class AdminFacet(_Facet):
         """List each managed entry of ``titles`` with connection ``connection_id`` as ``principal``; keep the answers.
 
         Returns the titles listed and kept; a failed listing is logged, and recorded failed on this
-        worker where no listing of it is kept.
+        worker where no listing of it is kept. One that outlasts the call's wait goes on, and its answer is
+        kept and bound when it arrives.
         """
         return await self._app._list_entries_with_connection(titles, connection_id, principal)
 
@@ -132,7 +141,7 @@ class AdminFacet(_Facet):
         """List every tool in the listing this worker bound MCP server ``title`` from, before the selection.
 
         Each row says why a selected tool is not bound on this worker (``unbound_reason``). Never
-        starts the server. Raises ``LookupError`` for a title not in the live manifest, and
+        starts the server. Raises ``LookupError`` for a title of no server of the live generation, and
         :class:`~tai42_contract.manifest.errors.McpListingUnavailableError` when this worker holds no
         listing for the title.
         """

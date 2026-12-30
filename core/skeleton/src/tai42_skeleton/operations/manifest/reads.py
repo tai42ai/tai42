@@ -3,22 +3,63 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable
 from typing import Any
 
+from tai42_contract.access_control import acting_principal
 from tai42_contract.app import tai42_app
 from tai42_contract.app.responses import OpaqueJson
 from tai42_contract.manifest import ExtensionElement, ExtensionsConfigMixin
 from tai42_kit.utils.data.env_markers import scan_env_marker_refs
 
 import tai42_skeleton.operations.manifest as _pkg
-from tai42_skeleton.app.bus import FleetResult
+from tai42_skeleton.access_control.management import principal_display_names
+from tai42_skeleton.app import instance
+from tai42_skeleton.app.bus import FleetResult, OpOutcome
 from tai42_skeleton.app.bus.ops import ListFailedMcps
+from tai42_skeleton.connectors.custom.store import custom_connectors_ownership
+from tai42_skeleton.connectors.managed_listing import MountedServer
+from tai42_skeleton.connectors.providers.registry import CustomSource, connectors_in_reach
 from tai42_skeleton.manifest import TaiMCPConfig
 from tai42_skeleton.operations import operation
 from tai42_skeleton.operations._broadcast import broadcast
 from tai42_skeleton.operations.response_models.manifest import McpEnvRefList, McpStatusSnapshot, PreservedManifestView
 
 from .models import FailedMcpsQuery
+
+
+async def titles_out_of_reach() -> set[str]:
+    """The live generation's mounted servers, by title, whose connector the acting principal may not read."""
+    in_reach = await connectors_in_reach(acting_principal())
+    return {title for title, server in instance.app._mounted_servers.items() if server.ref.connector_id not in in_reach}
+
+
+async def mounted_server_in_reach(title: str) -> MountedServer | None:
+    """The live generation's mounted server ``title``, ``None`` where the principal may not read its connector."""
+    server = instance.app._mounted_servers.get(title)
+    return None if server is None or title in await titles_out_of_reach() else server
+
+
+async def custom_connector_names(titles: Iterable[str]) -> dict[str, dict[str, str]]:
+    """The ``display_name`` and ``owner_display_name`` of each custom connector's server among ``titles``, by title.
+
+    An owner with no principal row (access control off, or gone) goes by its id.
+    """
+    mounted = instance.app._mounted_servers
+    custom = {
+        title: mounted[title].connector
+        for title in titles
+        if title in mounted and isinstance(mounted[title].connector.source, CustomSource)
+    }
+    if not custom:
+        return {}
+    owners = {connector_id: ownership.owner for connector_id, ownership in await custom_connectors_ownership()}
+    names = await principal_display_names()
+    return {
+        title: {"display_name": connector.display_name, "owner_display_name": names.get(owner, owner)}
+        for title, connector in custom.items()
+        if (owner := owners.get(connector.descriptor.id)) is not None
+    }
 
 
 def read_preserved_document() -> dict[str, Any]:
@@ -140,8 +181,23 @@ async def get_mcp_config_schema() -> dict:
 
 @operation(summary="Snapshot the live MCP binding status", tags=["manifest"], response_model=McpStatusSnapshot)
 async def get_mcp_status() -> dict:
-    """A snapshot of the live MCP binding status."""
-    return tai42_app.admin.live_mcp_status()
+    """A snapshot of the live MCP binding status.
+
+    A connector's mounted server is listed by its title, as an entry of the manifest is, to a caller
+    whose reach holds its connector. ``custom_connectors`` names, by title, the custom connector of a
+    listed server and its owner.
+    """
+    hidden = await titles_out_of_reach()
+    status = tai42_app.admin.live_mcp_status()
+    failed = [row for row in status["failed"] if row["title"] not in hidden]
+    # Every other block is keyed by title.
+    by_title = {
+        block: {title: record for title, record in records.items() if title not in hidden}
+        for block, records in status.items()
+        if block != "failed"
+    }
+    # The health block holds every bound and failed title.
+    return {**by_title, "failed": failed, "custom_connectors": await custom_connector_names(by_title["health"])}
 
 
 @operation(
@@ -157,11 +213,13 @@ async def list_failed_mcps(targets: list[str] | None = None) -> Any:
 
     Each entry is ``{"title", "status", "category", "message", "http_status"}`` — the
     title plus the coarse status and a credential-free failure detail (``category`` one
-    of ``preset_store`` / ``auth`` / ``unreachable`` / ``starting`` / ``error``, the redacted ``message``, and the
+    of ``auth`` / ``unreachable`` / ``starting`` / ``error``, the redacted ``message``, and the
     ``http_status`` when the failure carried one). A query op rides the same fan-out primitive as a mutation:
     every worker's list arrives as its per-worker ``payload`` in the fleet report
     (this worker's list on its own self entry); ``targets`` optionally restricts the
-    query to specific workers.
+    query to specific workers. A connector's mounted server is listed to a caller whose reach
+    holds its connector; a custom connector's entry also carries its ``display_name`` and
+    ``owner_display_name``.
     """
 
     async def _apply() -> Any:
@@ -169,4 +227,13 @@ async def list_failed_mcps(targets: list[str] | None = None) -> Any:
         # entry as the payload.
         return tai42_app.admin.list_failed_mcps()
 
-    return await broadcast(ListFailedMcps(op="list_failed_mcps"), targets, _apply)
+    report = await broadcast(ListFailedMcps(op="list_failed_mcps"), targets, _apply)
+    hidden = await titles_out_of_reach()
+    # Any other outcome carries no list.
+    listing = [result for result in report["results"] if result["outcome"] == OpOutcome.applied]
+    for result in listing:
+        result["payload"] = [row for row in result["payload"] if row["title"] not in hidden]
+    names = await custom_connector_names({row["title"] for result in listing for row in result["payload"]})
+    for result in listing:
+        result["payload"] = [{**row, **names.get(row["title"], {})} for row in result["payload"]]
+    return report

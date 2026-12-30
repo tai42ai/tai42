@@ -1,17 +1,21 @@
-"""The served-media facet (``app.media``): ingest, bind and read stored media."""
+"""The served-media facet (``app.media``): ingest, bind, read and let go of stored media."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
+from contextlib import AbstractAsyncContextManager
 from typing import Protocol, runtime_checkable
+
+from pydantic import BaseModel
 
 from tai42_contract.conversations import InboundMediaKind
 from tai42_contract.interactions.models.media import IngestedMedia, MediaOrigin, PrincipalMediaOrigin, StoredMedia
+from tai42_contract.sessions import SessionOriginKind
 
 
 @runtime_checkable
 class AppMedia(Protocol):
-    """The served-media seam (ingest, bind, read) — the ``app.media`` namespace.
+    """The served-media seam (ingest, bind, read, let go) — the ``app.media`` namespace.
 
     A channel adapter or the web upload door streams inbound bytes through the ONE
     ``ingest_media`` chokepoint; the platform caps, sniffs, stores, and mints a served
@@ -29,6 +33,7 @@ class AppMedia(Protocol):
         filename: str | None,
         declared_size: int | None,
         origin: MediaOrigin,
+        own: BaseModel | None = None,
     ) -> IngestedMedia:
         """Ingest one streamed inbound media, returning its served reference and metadata.
 
@@ -39,12 +44,16 @@ class AppMedia(Protocol):
         :class:`~tai42_contract.interactions.MediaError` subclass on an over-cap /
         disallowed-type / unfetchable / store-unavailable outcome — never a silent skip.
 
+        ``own`` holds the caps and accepted types the connection or chat the media came in on sets for
+        itself; each one it leaves unset, and all of them where ``own`` is ``None``, are the platform's.
+
         Two-phase (upload-then-attach) support rides ``origin.message_id``: when it is ``None`` the
         item is ingested PENDING (retained only for ``MEDIA_INGEST_PENDING_TTL_SECONDS``, owned by
         ``(origin.channel_id, origin.participant_identity)``) so a door that receives the bytes
         before the owning message exists (the web upload door) can bind it later with
-        :meth:`bind_media`; when it is set the item is bound at ingest to the record's retention
-        horizon (the vendor channels, which know the message id at fetch time).
+        :meth:`bind_media`; when it is set the item is bound at ingest and kept for the
+        installation's answer retention (the vendor channels, which know the message id at fetch
+        time).
         ``IngestedMedia.pending`` reports which state resulted.
         """
         ...
@@ -55,9 +64,10 @@ class AppMedia(Protocol):
         Called when a record finally references a ``media_id`` ingested pending. ``origin`` names the
         item's owner and the record: a :class:`MediaOrigin` a channel's visitor and its message
         (``origin.message_id`` is REQUIRED here), a :class:`PrincipalMediaOrigin` the principal that
-        uploaded the item and the record by its id. A PENDING item of that owner is promoted to the
-        record's retention horizon; a re-bind to the SAME record is idempotent. An item another record
-        already holds stays that record's, its life the holder's, and the record named holds its id.
+        uploaded the item and the record by its id. A PENDING item of that owner is bound and
+        kept for the installation's answer retention; a re-bind to the SAME record is idempotent. An
+        item another record already holds stays that record's, its life unchanged, and the record
+        named holds its id.
         Raises loudly, never silently:
         :class:`~tai42_contract.interactions.MediaNotFoundError` — one uniform error for an unknown,
         an expired-pending, or a pending ``media_id`` NOT owned by the owner ``origin`` names, whether
@@ -84,6 +94,17 @@ class AppMedia(Protocol):
         :class:`~tai42_contract.interactions.MediaTooLargeError` — the stored media is larger than
         ``max_bytes``.
         A fault of the store itself propagates unchanged.
+        """
+        ...
+
+    def record_media_let_go(
+        self, record_kind: SessionOriginKind, record_name: str, held: Sequence[str], named: Sequence[str]
+    ) -> AbstractAsyncContextManager[None]:
+        """Let go of the media of ``held`` that ``named`` no longer holds, while the block writes or deletes the record.
+
+        ``held`` is what the stored input of the record held before the write, ``named`` what the written one
+        names, empty for a delete. The platform removes a media the record let go once the block returned; where
+        the block raises, the record keeps each media it still names. Media another record owns are left.
         """
         ...
 

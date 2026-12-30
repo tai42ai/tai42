@@ -1,14 +1,14 @@
 """The inbound-media retention reaper — the SOLE deleter of an ingested blob + its metadata.
 
 A run-until-cancelled loop that walks the durable ``media-meta:expiry`` index for every ``media_id``
-past its horizon (a PENDING upload no record owns, past its last claim's or its upload's
-``pending_ttl_seconds``, removed only where no claiming record names it; a BOUND record past its
-record's horizon) and, per member, deletes the blob, then the metadata hash, then
-the expiry member — in THAT order, so a crash mid-delete is re-driven on the next pass and never leaves
-an orphan. The blob path is a pure function of the ``media_id`` (``inbound_media_blob_path``), so the
-reaper derives it from the durable index member alone and needs NO metadata hash read — a member whose
-hash is already gone is still reclaimed. Nothing else deletes a blob / meta hash / expiry
-member: the hash carries no Redis TTL, so this loop closes the orphaned-blob gap that an object
+past its horizon — a PENDING upload no record owns, past its last claim's or its upload's
+``pending_ttl_seconds``, removed only where no claiming record names it; a BOUND media past the
+installation's answer retention; a media its record let go, removed only where that record no longer
+names it — and, per member, deletes the blob, then the metadata hash, then the expiry member, in THAT order, so a crash
+mid-delete is re-driven on the next pass and never leaves an orphan. The blob path is a pure function of
+the ``media_id`` (``inbound_media_blob_path``), so the reaper derives it from the durable index member
+alone: a member whose hash is already gone is still reclaimed. Nothing else deletes a blob / meta hash /
+expiry member: the hash carries no Redis TTL, so this loop closes the orphaned-blob gap that an object
 store's lack of TTL would otherwise leave.
 
 A per-member delete fault that is NOT a missing blob is logged loudly AND evented, and the member is
@@ -34,8 +34,8 @@ from tai42_skeleton.authz.execution import bind_internal_identity
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore, inbound_media_blob_path
 from tai42_skeleton.hooks.platform_events import emit_platform_event
-from tai42_skeleton.interactions.media_claims import settle_written_claims
-from tai42_skeleton.settings.media_ingest import media_ingest_settings
+from tai42_skeleton.interactions.media_claims import kept_by_its_record, settle_written_claims
+from tai42_skeleton.settings.media_ingest import media_retention_settings
 from tai42_skeleton.states.context import state_context
 
 if TYPE_CHECKING:
@@ -70,10 +70,11 @@ async def _reap_one_media(manager: ResourceManager, store: InboundMediaMetaStore
 
 
 async def _reap_due_media_member(manager: ResourceManager, store: InboundMediaMetaStore, media_id: str) -> bool:
-    """Reap one due member, a pending one only where no claiming record names it; whether it was reaped.
+    """Reap one due member, a pending or a let-go one only where no record of its own names it; whether it was reaped.
 
     A pending media's claiming records are asked first and the media settled to the first that names it; where none
-    does it is removed only if its horizon is still the one read before they were asked.
+    does it is removed only if its horizon is still the one read before they were asked. A let-go media's owning
+    record is asked, and one it still names is kept.
     """
     score = await store.score(media_id)
     if score is None:
@@ -84,6 +85,8 @@ async def _reap_due_media_member(manager: ResourceManager, store: InboundMediaMe
             return False
         if not await store.retire(media_id, read_score=score):
             return False
+    elif meta is not None and await kept_by_its_record(meta, read_score=score):
+        return False
     await _reap_one_media(manager, store, media_id)
     return True
 
@@ -145,7 +148,7 @@ async def run_media_reaper_loop() -> None:
     while a cancellation (shutdown) propagates for a clean exit.
     """
     while True:
-        await asyncio.sleep(media_ingest_settings().reaper_interval_seconds)
+        await asyncio.sleep(media_retention_settings().reaper_interval_seconds)
         try:
             reaped = await reap_expired_media_once()
             if reaped:

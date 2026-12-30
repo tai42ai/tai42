@@ -15,7 +15,7 @@ which filters are set and a caller never assembles SQL per request.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
@@ -181,11 +181,13 @@ class PostgresRunIndexStore:
         started_at: str,
         session_id: str | None = None,
         turn: int | None = None,
+        connections: Sequence[dict[str, Any]] = (),
     ) -> None:
         """Persist a run's START row in ``conn``'s transaction: ``outcome='running'``, ``ended_at`` NULL.
 
         ``interaction_id`` is the ambient resume origin when this dispatch is a
-        continuation fire (``None`` otherwise); ``session_id`` and ``turn`` name a session turn's row.
+        continuation fire (``None`` otherwise); ``session_id`` and ``turn`` name a session turn's row,
+        ``connections`` the ones it is known to use at its start.
         The ``run_id`` primary key makes a
         re-insert of the same run a loud duplicate — a caller bug, since each dispatch
         mints a fresh id.
@@ -193,8 +195,8 @@ class PostgresRunIndexStore:
         await conn.execute(
             "INSERT INTO run_index "
             "(run_id, kind, door, principal, key, tool_name, preset_name, preset_version, trace_id, "
-            "interaction_id, outcome, started_at, session_id, turn) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'running', %s, %s, %s)",
+            "interaction_id, outcome, started_at, session_id, turn, connections) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'running', %s, %s, %s, %s)",
             (
                 run_id,
                 kind,
@@ -209,6 +211,7 @@ class PostgresRunIndexStore:
                 started_at,
                 session_id,
                 turn,
+                Json(list(connections)),
             ),
         )
 
@@ -303,8 +306,8 @@ class PostgresRunIndexStore:
         recorded, so deeper chains are not walkable by this column). ``resumed_interactions``
         is the parked ids this run resumed or took across its span, ``attempts`` each
         attempt's outcome and ``connections`` the connections it used; a ``None`` argument leaves
-        its column as it stands (the START default ``[]``) via ``COALESCE``, so the terminal write
-        never nulls the NOT NULL column. ``calls`` is nested calls' entries, added as
+        its column as START wrote it via ``COALESCE``, so the terminal write never nulls the NOT NULL
+        column. ``calls`` is nested calls' entries, added as
         ``append_calls_in`` adds them.
         ``usage`` is the run's reported usage, added to ``cost_usd``, ``input_tokens`` and
         ``output_tokens`` as ``add_usage_in`` adds it; a figure no usage reported stays NULL. A run the

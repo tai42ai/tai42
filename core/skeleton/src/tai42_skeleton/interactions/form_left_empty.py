@@ -13,8 +13,8 @@ from collections.abc import Iterable, Mapping
 from typing import Any, NamedTuple
 
 from jsonschema import ValidationError
-from tai42_kit.interactions.form_fields import FormFields
-from tai42_kit.interactions.form_vocabulary import hidden_fields
+from tai42_kit.interactions.form_fields import FormShapes, fields_of
+from tai42_kit.interactions.form_vocabulary import hidden_in_group, is_conditional
 
 
 class _Fields(dict[str, Any]):
@@ -26,12 +26,6 @@ class _Fields(dict[str, Any]):
         self.hidden = hidden
 
 
-def _declared(fault: ValidationError) -> dict[str, Any]:
-    # The fields the schema of ``fault`` declares.
-    schema = fault.schema
-    return (schema.get("properties") or {}) if isinstance(schema, Mapping) else {}
-
-
 def _as_came(fault: ValidationError) -> Mapping[str, Any]:
     # The values the object ``fault`` stands on came with; none where it stands on no object.
     held = fault.instance
@@ -40,13 +34,13 @@ def _as_came(fault: ValidationError) -> Mapping[str, Any]:
     return held if isinstance(held, Mapping) else {}
 
 
-def _shows(fault: ValidationError, name: str) -> bool:
-    # Whether the object a ``required`` fault stands on shows its field ``name``: by the condition of the
-    # schema that demands it, or, where that one does not declare it, of any that describes the object.
-    declared = _declared(fault)
-    if name not in declared and isinstance(fault.instance, _Fields):
+def _shows(fault: ValidationError, name: str, nodes: list[dict[str, Any]]) -> bool:
+    # Whether the object a ``required`` fault stands on, which the ``nodes`` describe, shows its field ``name``:
+    # by them and the schema that demands it, or, where that one does not declare it, by any shape of the object.
+    demanding = [fault.schema] if isinstance(fault.schema, dict) else []
+    if isinstance(fault.instance, _Fields) and not any(name in fields_of(node) for node in demanding):
         return name not in fault.instance.hidden
-    return name not in hidden_fields(declared, _as_came(fault))
+    return name not in hidden_in_group([*nodes, *demanding], _as_came(fault))
 
 
 def asked_faults(
@@ -60,11 +54,13 @@ def asked_faults(
     those refused by nothing but required fields and what stands under hidden ones: the one refusing the fewest
     values, then declaring the most of the fields that came on the object it is chosen for, then missing the
     fewest shown fields, then the first.
-    Whether a missing field is hidden is said by the condition of the schema that demands it; where that one does
-    not declare the field, by any that describes the object. Of a ``prefill``, what a hidden field holds is judged.
+    Whether a missing field is hidden is said by the group the schema that demands it is joined to; where that
+    schema does not declare the field, by any shape of the object. Of a ``prefill``, what a hidden field holds is
+    judged.
     """
-    asking = _Asking(_Reader(schema), prefill=prefill)
-    lacks = ((fault, asking.lack(fault, schema, answer)) for fault in faults)
+    reader = _Reader(schema)
+    asking, nodes = _Asking(reader, prefill=prefill), reader.parts([schema], chosen=False)
+    lacks = ((fault, asking.lack(fault, nodes, answer)) for fault in faults)
     return [fault for fault, lack in lacks if lack is None or lack.asked]
 
 
@@ -91,33 +87,40 @@ class _Asking:
         self._reader = reader
         self._prefill = prefill
 
-    def lack(self, fault: ValidationError, shape: Any, held: Any) -> _Lack | None:
-        # What ``fault`` of the value ``held``, judged by ``shape``, finds missing, or None for a fault of
-        # another kind than a required field not given.
-        found = self._missing(fault)
-        if not self._prefill and self._reader.hides(held, shape, fault.relative_path):
+    def lack(self, fault: ValidationError, nodes: list[dict[str, Any]], held: Any) -> _Lack | None:
+        # What ``fault`` of the value ``held``, which the ``nodes`` describe, finds missing, or None for a fault
+        # of another kind than a required field not given.
+        found = self._missing(fault, self._reader.described(nodes, fault.relative_path))
+        if not self._prefill and self._reader.hides(held, nodes, fault.relative_path):
             return _Lack(1, frozenset()) if found is None else found._replace(missing=frozenset())
         return found
 
-    def told(self, fault: ValidationError) -> ValidationError:
+    def told(self, fault: ValidationError, nodes: list[dict[str, Any]]) -> Told:
+        # ``fault`` of a value the ``nodes`` describe, as :func:`told_fault` gives it.
+        nodes = self._reader.described(nodes, fault.relative_path)
+        own = Told(fault, _place(fault, nodes))
         if fault.validator not in ("oneOf", "anyOf") or not fault.context:
-            return fault
+            return own
         rule: Any = fault.validator_value
         others = {_shape_of(inner) for inner in fault.context if inner.validator == "type" and not inner.relative_path}
         shapes = [index for index in range(len(rule)) if index not in others]
         if len(shapes) != 1:
-            return fault
+            return own
         found = [inner for inner in fault.context if _shape_of(inner) == shapes[0]]
-        lacks = ((inner, self.lack(inner, rule[shapes[0]], fault.instance)) for inner in found)
-        return next((self.told(inner) for inner, lack in lacks if lack is None or lack.asked), fault)
+        shape = self._reader.joined_to(nodes, rule[shapes[0]])
+        lacks = ((inner, self.lack(inner, shape, fault.instance)) for inner in found)
+        return next((self.told(inner, shape) for inner, lack in lacks if lack is None or lack.asked), own)
 
-    def _missing(self, fault: ValidationError) -> _Lack | None:
+    def _missing(self, fault: ValidationError, nodes: list[dict[str, Any]]) -> _Lack | None:
         rule: Any = fault.validator_value
         if fault.validator == "required":
-            # Draft-03's stands on the property, whose name ends its path.
-            names = [n for n in rule if n not in fault.instance] if isinstance(rule, list) else [fault.path[-1]]
             path = tuple(fault.absolute_path)
-            return _Lack(0, frozenset((*path, name) for name in names if _shows(fault, str(name))))
+            if isinstance(rule, list):
+                names = [name for name in rule if name not in fault.instance]
+            else:
+                # Draft-03's stands on the property, whose name ends its path and which the ``nodes`` describe.
+                names, nodes = [fault.path[-1]], []
+            return _Lack(0, frozenset((*path, name) for name in names if _shows(fault, str(name), nodes)))
         if fault.validator not in ("oneOf", "anyOf"):
             return None
         of_shape: dict[int, list[_Lack | None]] = {}
@@ -125,7 +128,8 @@ class _Asking:
             if not inner.relative_schema_path:
                 continue  # the shape ``false``, which nothing fits
             index = int(inner.relative_schema_path[0])
-            of_shape.setdefault(index, []).append(self.lack(inner, rule[index], fault.instance))
+            shape = self._reader.joined_to(nodes, rule[index])
+            of_shape.setdefault(index, []).append(self.lack(inner, shape, fault.instance))
         came = _as_came(fault)
         fitting: list[tuple[tuple[int, int, int], _Lack]] = []
         for index, lacks in of_shape.items():
@@ -138,22 +142,33 @@ class _Asking:
         return min(fitting, key=lambda shape: shape[0])[1] if fitting else None
 
 
-def told_fault(fault: ValidationError, schema: dict[str, Any], *, prefill: bool = False) -> ValidationError:
+class Told(NamedTuple):
+    """The ``fault`` a person is told and the ``place`` in the answer of its field.
+
+    The place of a ``required`` fault is that of the first field shown and missing.
+    """
+
+    fault: ValidationError
+    place: tuple[str | int, ...]
+
+
+def told_fault(fault: ValidationError, schema: dict[str, Any], *, prefill: bool = False) -> Told:
     """The ``fault`` of an answer to a form ``schema`` as a person is told it.
 
     That of a choice is what the one shape of the value's type refuses; where more than one shape is of it, the
     choice's own.
     """
-    return _Asking(_Reader(schema), prefill=prefill).told(fault)
+    reader = _Reader(schema)
+    return _Asking(reader, prefill=prefill).told(fault, reader.parts([schema], chosen=False))
 
 
-def fault_place(fault: ValidationError) -> tuple[str | int, ...]:
-    """Where in the answer the field of a ``fault`` stands, that of a ``required`` one the first shown and missing."""
+def _place(fault: ValidationError, nodes: list[dict[str, Any]]) -> tuple[str | int, ...]:
+    # Where in the answer the field of a ``fault`` stands, whose value the ``nodes`` describe.
     path = tuple(fault.absolute_path)
     names: Any = fault.validator_value
     if fault.validator != "required" or not isinstance(names, list):
         return path
-    return (*path, *[name for name in names if name not in fault.instance and _shows(fault, name)][:1])
+    return (*path, *[name for name in names if name not in fault.instance and _shows(fault, name, nodes)][:1])
 
 
 def filled(
@@ -165,65 +180,91 @@ def filled(
     where that held more than the ``values``. :func:`asked_faults` reads the faults of either.
     """
     reader = _Reader(schema)
-    return reader.fields(values, reader.parts([schema]), values if sent is None else sent)[:2]
+    return reader.fields(values, reader.shapes_of([[schema]]), values if sent is None else sent)[:2]
 
 
-class _Reader(FormFields):
-    # Reads the values of a form ``root``.
+class _Reader(FormShapes):
+    # Reads the values of a form ``root``, each by the shapes that differ in what they hide.
 
-    def hides(self, held: Any, shape: Any, path: Iterable[str | int]) -> bool:
-        # Whether ``path`` of the value ``held`` leads to or through a field hidden by the conditions of
-        # ``shape``. Those of a choice inside it hide nothing here: which of its shapes holds is not known.
-        schemas = [shape]
+    def __init__(self, root: dict[str, Any]) -> None:
+        super().__init__(root, is_conditional)
+        self._read_shapes: dict[tuple[tuple[int, ...], ...], list[list[dict[str, Any]]]] = {}
+
+    def shapes_of(self, ways: list[list[Any]]) -> list[list[dict[str, Any]]]:
+        # The nodes of each shape a value may have that is described in one of several ``ways``, each the schemas
+        # that describe it together. A form's rows ask for the same ones, so each is read once.
+        key = tuple(tuple(map(id, schemas)) for schemas in ways)
+        if key not in self._read_shapes:
+            shapes = [shape.nodes for way in ways for shape in self.shapes(self.parts(way, chosen=False), [])]
+            self._read_shapes[key] = [nodes for nodes in shapes if nodes]
+        return self._read_shapes[key]
+
+    def _ways_within(self, shapes: list[list[dict[str, Any]]], step: str | int) -> list[list[Any]]:
+        # The ways the ``shapes`` of a value describe what stands at ``step`` of it, each once.
+        ways = (self.within(nodes, step) for nodes in shapes)
+        return list({tuple(map(id, way)): way for way in ways if way}.values())
+
+    def joined_to(self, nodes: list[dict[str, Any]], member: Any) -> list[dict[str, Any]]:
+        # The ``nodes`` of a value with those of the ``member`` of a choice it has.
+        return [*nodes, *self.parts([member], chosen=False)]
+
+    def described(self, nodes: list[dict[str, Any]], path: Iterable[str | int]) -> list[dict[str, Any]]:
+        # The nodes that describe what stands at ``path`` of a value the ``nodes`` describe.
         for step in path:
-            parts = self.parts(schemas, chosen=False)
+            nodes = self.parts(self.within(nodes, step), chosen=False)
+        return nodes
+
+    def hides(self, held: Any, nodes: list[dict[str, Any]], path: Iterable[str | int]) -> bool:
+        # Whether ``path`` of the value ``held``, which the ``nodes`` describe, leads to or through a field they
+        # hide. The conditions of a choice inside it hide nothing here: which of its shapes holds is not known.
+        for step in path:
             if isinstance(held, Mapping):
                 came = held.came if isinstance(held, _Fields) else held
-                if any(step in hidden_fields(part.get("properties") or {}, came) for part in parts):
+                if step in hidden_in_group(nodes, came):
                     return True
-            schemas = self.within(parts, step)
-            if not schemas:
+            nodes = self.described(nodes, [step])
+            if not nodes:
                 return False
             # Draft-03's fault of a field not given ends in a name the value does not hold.
             held = held.get(str(step)) if isinstance(held, Mapping) else held[step]
         return False
 
-    def _offers(self, blank: str, parts: list[dict[str, Any]]) -> bool:
-        # Whether ``blank`` is one of the choices the ``parts`` of a schema list.
-        return any(blank in (part.get("enum") or []) or ("const" in part and part["const"] == blank) for part in parts)
+    def _offers(self, blank: str, shapes: list[list[dict[str, Any]]]) -> bool:
+        # Whether ``blank`` is one of the choices a node of the ``shapes`` lists.
+        nodes = (node for shape in shapes for node in self.parts(shape))
+        return any(blank in (node.get("enum") or []) or ("const" in node and node["const"] == blank) for node in nodes)
 
-    def read(self, value: Any, schemas: list[Any]) -> tuple[Any, Any, bool]:
+    def read(self, value: Any, ways: list[list[Any]]) -> tuple[Any, Any, bool]:
         # ``value`` without the fields nothing is filled in, as it came, and whether anything is filled in it.
-        parts = self.parts(schemas)
-        if not parts:
+        shapes = self.shapes_of(ways)
+        if not shapes:
             return value, value, True
         if isinstance(value, Mapping):
-            return self.fields(value, parts, value)
+            return self.fields(value, shapes, value)
         if isinstance(value, list):
-            read = [self.read(item, self.within(parts, place)) for place, item in enumerate(value)]
+            read = [self.read(item, self._ways_within(shapes, place)) for place, item in enumerate(value)]
             return (
                 [item for item, _, _ in read],
                 [came for _, came, _ in read],
                 any(is_filled for _, _, is_filled in read),
             )
         if isinstance(value, str) and not value.strip():
-            return value, value, self._offers(value, parts)
+            return value, value, self._offers(value, shapes)
         return value, value, True
 
     def fields(
-        self, values: Mapping[str, Any], parts: list[dict[str, Any]], sent: Mapping[str, Any]
+        self, values: Mapping[str, Any], shapes: list[list[dict[str, Any]]], sent: Mapping[str, Any]
     ) -> tuple[_Fields, _Fields, bool]:
-        # The ``values`` of an object read, as they came, and whether a field it shows is filled in; its
-        # conditions read what was ``sent``.
-        properties = [part["properties"] for part in parts if isinstance(part.get("properties"), dict)]
-        hidden = {name for declared in properties for name in hidden_fields(declared, sent)}
+        # The ``values`` of an object read, as they came, and whether a field it shows is filled in; a field any
+        # of its ``shapes`` hides is hidden. The conditions read what was ``sent``.
+        hidden = {name for nodes in shapes for name in hidden_in_group(nodes, sent)}
         fields, came = _Fields(sent, hidden), _Fields(sent, hidden)
         any_filled = False
         for name, held in values.items():
             if name in hidden:
                 fields[name] = came[name] = held
                 continue
-            value, came[name], is_filled = self.read(held, self.within(parts, name))
+            value, came[name], is_filled = self.read(held, self._ways_within(shapes, name))
             if is_filled:
                 fields[name] = value
                 any_filled = True

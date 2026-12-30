@@ -6,6 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from tai42_e2e.manifests.connectors import connector_keys_env
 from tai42_e2e.manifests.feature_env import _base_env, _switch
 from tai42_e2e.manifests.sessions import build_sessions_stack
 from tai42_e2e.manifests.tool_entries import _CORE_ROUTERS, _PROJECTED_API_TOOLS, _builtin_entries, _probe_tools_entry
@@ -145,45 +146,32 @@ def build_marketplace_connectors_stack(res: StackResources, variants: Variants) 
     descriptor-only (``source='spec'``) install lifecycle of an item shipping a connector.
 
     Same single-worker marketplace wiring as ``build_marketplace_stack`` (registry
-    client, package index, install door) PLUS the connections router over a live connector
+    client, package index, install door) PLUS the connections and connectors routers over a live connector
     store (bound to the ``default`` database, random per-stack crypto keys) so an installed
-    item's connector is listed at ``GET /api/connections/connectors`` and a ``form`` connect
+    item's connector is listed at ``GET /api/connectors`` and a ``form`` connect
     launches its managed stdio MCP server. The stack's OAuth/MCP stub base
     (``res.idp_base_url``) is the value the seeded iota item's sign-in is rendered against,
     so the installed manifest's connector matches this stack's IdP.
     One worker so an install's manifest patch + reload is observed on a deterministic
     process."""
+    base = build_marketplace_stack(res, variants)
     manifest = {
-        "default_routers": "none",
+        **base.manifest,
         "routers_modules": [
-            *_CORE_ROUTERS,
-            "tai42_skeleton.routers.marketplace",
+            *base.manifest["routers_modules"],
             "tai42_skeleton.routers.connections",
+            "tai42_skeleton.routers.connectors",
         ],
-        # The probe entry attaches a proxy branch, so the proxy extension must load
-        # alongside prometheus or extension validation aborts boot.
-        "extensions_modules": ["tai42_toolbox.extensions.prometheus", "tai42_toolbox.extensions.proxy"],
-        "storage_module": variants.storage.module,
-        "tools": [_probe_tools_entry(with_backend_branches=False), *_builtin_entries()],
-        "api_tools": _PROJECTED_API_TOOLS,
-        "user_tools": ["ask", "reload_config"],
     }
-    env = {**_base_env(res, variants), **marketplace_client_env(res)}
+    env = dict(base.env)
     # The connector store binds to the ``default`` database (skeleton component) _base_env
     # already declares, so it is live; its Redis cache rides the shared feature Redis.
-    if res.connectors_kek is not None:
-        env["CONNECTORS_KEK"] = res.connectors_kek
-    if res.connectors_state_hmac_key is not None:
-        env["CONNECTORS_STATE_HMAC_KEY"] = res.connectors_state_hmac_key
-    return StackConfig(
+    env.update(connector_keys_env(res))
+    return replace(
+        base,
         name="marketplace-connectors",
-        topology=Topology.MULTIWORKER,
         manifest=manifest,
         env=env,
-        workers=1,
-        run_backend=False,
-        run_metrics=False,
-        auth=False,
         # The connect flow signs the deployment origin and validates the request-derived
         # redirect_uri against this allowlist fail-closed; the app port is known only at
         # boot, so the stack fills it with its own origin.
@@ -208,4 +196,8 @@ def build_marketplace_skills_stack(res: StackResources, variants: Variants) -> S
     the install door, the stored files, the agents family and the sessions over the fake sandbox provider serve one
     deployment. Seeded with a root key (``seed_auth=True``): the install door is the root key's."""
     base = build_sessions_stack(res, variants)
-    return replace(base, name="marketplace-skills", env={**base.env, **marketplace_client_env(res)})
+    manifest = {
+        **base.manifest,
+        "routers_modules": [*base.manifest["routers_modules"], "tai42_skeleton.routers.marketplace"],
+    }
+    return replace(base, name="marketplace-skills", manifest=manifest, env={**base.env, **marketplace_client_env(res)})

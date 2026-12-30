@@ -3,15 +3,31 @@
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors.types import CustomConnectorRecord
 
 from tai42_skeleton.app import lifecycle as _lifecycle
+from tai42_skeleton.app.lifecycle.manifest_row import ManifestRow
 from tai42_skeleton.app.lifecycle.state import LifecycleState
 from tai42_skeleton.app.manifest_modules import CORE_SLOT_KINDS, manifest_modules_by_kind
 from tai42_skeleton.app.mount_map import MountBinding, bind_module, route_item_modules
+from tai42_skeleton.connectors.custom import command_record  # noqa: F401 registers a record's read
+from tai42_skeleton.connectors.custom.entry import custom_connector_entry
+from tai42_skeleton.connectors.custom.store import list_custom_connectors, read_custom_connector
+from tai42_skeleton.connectors.managed_listing import MountedServer, mounted_servers_of
+from tai42_skeleton.connectors.providers.registry import (
+    CustomSource,
+    hold_custom_connectors,
+    list_installed_connectors_staged,
+)
+from tai42_skeleton.connectors.store.listing_store import (
+    listing_store_configured,
+    read_all_listings,
+    read_connector_listings,
+)
+from tai42_skeleton.connectors.store.mounted_settings_store import read_mounted_settings
 from tai42_skeleton.operations import reregister_operations
 from tai42_skeleton.operations.projection import project_operations
 from tai42_skeleton.tools import mcp_health
@@ -22,20 +38,54 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-@dataclass(frozen=True)
-class ManifestRow:
-    """One manifest-named module of an import pass, with what its drop and its import both read.
+async def _custom_records(connector_id: str | None) -> list[CustomConnectorRecord]:
+    if connector_id is None:
+        return await list_custom_connectors()
+    record = await read_custom_connector(connector_id)
+    return [] if record is None else [record]
 
-    ``route_siblings`` are the route-registering sibling modules dropped and imported again under
-    ``binding``; ``left_out`` are the route-carrying item modules of its package, which only their
-    own rows import.
+
+async def read_mounted_servers(connector_id: str | None = None) -> dict[str, MountedServer]:
+    """The connectors' mounted servers, or connector ``connector_id``'s, by title, read now.
+
+    The installed items' connectors are those of the generation the caller's work belongs to; the custom
+    ones, the settings and the kept listings are the stored ones. A store that cannot be read raises; with
+    none configured there is no custom connector and no server has either of the others. A custom record
+    its type cannot make a connector of is left out, logged at ERROR: every other connector is served.
     """
+    installed = [
+        connector for connector in list_installed_connectors_staged() if connector_id in (None, connector.descriptor.id)
+    ]
+    records = await _custom_records(connector_id)
+    if not installed and not records:
+        return {}
+    settings, listings = [], []
+    if listing_store_configured():
+        settings = await read_mounted_settings(connector_id)
+        listings = await (read_all_listings() if connector_id is None else read_connector_listings(connector_id))
+    settings_of = {(row.connector_id, row.sub_service): row for row in settings}
+    kept_of = {(kept.connector_id, kept.title): kept for kept in listings}
 
-    module: str
-    kind: str
-    binding: MountBinding | None
-    route_siblings: frozenset[str]
-    left_out: frozenset[str]
+    servers: dict[str, MountedServer] = {}
+    for connector in installed:
+        servers |= mounted_servers_of(connector, settings_of, kept_of)
+    for record in records:
+        try:
+            servers |= mounted_servers_of(custom_connector_entry(record), settings_of, kept_of)
+        except Exception:
+            logger.exception("custom connector %s is not served", record.connector_id)
+    return servers
+
+
+async def take_up_connectors(connector_id: str | None = None) -> dict[str, MountedServer]:
+    """:func:`read_mounted_servers`, the custom connectors read held in the registry in place of those it held."""
+    servers = await read_mounted_servers(connector_id)
+    read = {server.ref.connector_id: server.connector for server in servers.values()}
+    hold_custom_connectors(
+        (connector for connector in read.values() if isinstance(connector.source, CustomSource)),
+        connector_id=connector_id,
+    )
+    return servers
 
 
 @contextmanager
@@ -44,9 +94,8 @@ def _module_failure_aborts_boot(module: str, kind: str) -> Iterator[None]:
 
     A :class:`CrossOwnerRouteCollisionError` keeps its own type: the module imports fine and the
     collision is resolved by remapping the item's mount base, so the marketplace install door (a 409)
-    and the post-record remount reload act on it; at boot, with no remount to follow, it still
-    propagates and aborts boot. Imports are function-local to keep the app import chain free of
-    the marketplace package.
+    answers it; at boot it still propagates and aborts boot. Imports are function-local to keep the
+    app import chain free of the marketplace package.
     """
     from tai42_skeleton.app.route_registry import CrossOwnerRouteCollisionError
     from tai42_skeleton.marketplace.compat import CorePluginBootError
@@ -164,7 +213,10 @@ class ComponentImportMixin(LifecycleState):
         # Importing an agents-module registers its item's agent kind (``app.agent_kinds.register``).
         self._import_role(roles, "agents")
 
-        await self._load_manifest_mcps()
+        self._mounted_servers = await take_up_connectors()
+        await self._load_servers()
+        # Once this generation serves, not now: a build that is refused leaves every history.
+        self._post_swap_handlers.register_for_generation("mcp_health", self._forget_absent_servers_health)
 
         # Project the operation surface into MCP tools. Runs AFTER the router
         # modules registered their operations and AFTER base tools/MCPs bound (so
@@ -194,8 +246,12 @@ class ComponentImportMixin(LifecycleState):
         Each import runs the module's registration side-effect; the registries were reset at the top of
         start(), so every (re)load re-registers cleanly.
         """
-        for row in roles.get(kind, []):
-            self._import_manifest_module(row)
+        self._importing_rows = tuple(row for kind_rows in roles.values() for row in kind_rows)
+        try:
+            for row in roles.get(kind, []):
+                self._import_manifest_module(row)
+        finally:
+            self._importing_rows = ()
 
     def _import_core_slots(self, roles: dict[str, list[ManifestRow]]) -> None:
         """Import the four scalar-slot modules (backend/sandbox/storage/monitoring).
@@ -216,32 +272,22 @@ class ComponentImportMixin(LifecycleState):
         self._import_role(roles, "extensions")
         self._extension_registry.validation()
 
-    async def _load_manifest_mcps(self) -> None:
-        """Probe and bind the manifest's MCP servers, recording the failed ones.
+    async def _load_servers(self) -> None:
+        """List and bind the manifest's MCP servers and the connectors', recording the failed ones."""
+        successes, failures = await self._load_mcps()
 
-        Then prune the passive health store to the CONFIGURED titles.
+        for cfg, tools in successes:
+            self._bind_listing(cfg, tools)
 
-        Health history follows the manifest: a title dropped from config drops its
-        history; surviving titles keep continuity across reloads. Fires on every
-        epoch build against the CONFIGURED titles (a failed/unavailable title keeps
-        its history), so an empty manifest clears the store.
+        for cfg, exc in failures:
+            self._record_failed_mcp(cfg, exc)
+
+    def _forget_absent_servers_health(self) -> None:
+        """Drop the dispatch health of every title this generation neither lists nor mounts.
+
+        A server of it that failed keeps its history.
         """
-        manifest = self._require_manifest()
-        if manifest.mcp:
-
-            async def probe_and_read_preset_names():
-                probed = await self._load_mcps()
-                return probed, await self.preset_manager.stored_preset_names()
-
-            (successes, failures), preset_names = await probe_and_read_preset_names()
-
-            for cfg, tools in successes:
-                self._mcp_tools(cfg, tools, preset_names)
-
-            for cfg, exc in failures:
-                self._record_failed_mcp(cfg, exc)
-
-        mcp_health.retain({cfg.title for cfg in manifest.mcp or []})
+        mcp_health.retain({cfg.title for cfg in self._require_manifest().mcp} | set(self._mounted_servers))
 
     def _validate_tool_registry(self) -> None:
         """Assemble the tool-validation ignore set and run ``_tool_registry.validation``.

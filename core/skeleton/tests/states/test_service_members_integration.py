@@ -48,6 +48,7 @@ from .fake_service_store import counted_begins
 pytestmark = [
     pytest.mark.integration,
     REAL_POSTGRES_FIXTURES,
+    pytest.mark.usefixtures("acting_deployment"),
 ]
 
 

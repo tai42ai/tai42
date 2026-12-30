@@ -223,6 +223,10 @@ class _StoreKeys:
         """
         return f"{self._p}run-parks:{run_delivery_id}"
 
+    def follow_up_claim_key(self, completion_id: str) -> str:
+        """The mark that what follows the run's end ``completion_id`` was started; it stands for its set TTL."""
+        return f"{self._p}follow-up:{completion_id}"
+
     def waiter_door_key(self, chain_key: str) -> str:
         """HASH of the door of the run that waits on the chained call ``chain_key``, as JSON in ``door``."""
         return f"{self._p}waiter:{chain_key}"
@@ -239,8 +243,9 @@ class _StoreKeys:
     def withdrawn_key(self, interaction_id: str) -> str:
         """The mark of an ask withdrawn with no state of it held, holding the cause; it lapses at the ask's expiry.
 
-        A session's withdrawal writes it where its ask is not persisted yet, and while it stands that persist is
-        refused. A kill whose door asks for it writes it as it prunes a pending question.
+        A withdrawal of a session's ask writes it, as it prunes the ask or where the ask is not persisted yet, and
+        while it stands the ask's persist is refused. A kill whose door asks for it writes it as it prunes a pending
+        question.
         """
         return f"{self._p}withdrawn:{interaction_id}"
 

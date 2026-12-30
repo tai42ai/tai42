@@ -17,7 +17,8 @@ from tai42_kit.clients import (
     current_client_epoch,
     drain_epoch,
 )
-from tai42_kit.clients.base import _shutdown_all_clients
+from tai42_kit.clients.base import _shutdown_all_clients, close_retired_clients
+from tai42_kit.clients.epoch_watch import watch_client_epoch
 from tai42_kit.time_testing import in_virtual_time, park_until, wait_reached
 
 from ._counting_pooled_client import CountingPooledClient, FakeConnection, counting_client_class
@@ -234,3 +235,72 @@ async def test_current_epoch_starts_at_zero_by_default():
     # With no advance_client_epoch() caller, the epoch is 0 — the default that
     # must be behaviorally identical to the pre-epoch pooling.
     assert current_client_epoch() == 0
+
+
+async def test_closing_a_retired_epoch_s_clients_closes_the_idle_and_leaves_the_leased_to_their_last_release():
+    cls = counting_client_class()
+    inst = cls()
+    async with inst.current(url="idle") as idle:
+        pass
+    async with inst.current(url="held") as held:
+        retired = advance_client_epoch()
+        await close_retired_clients(retired)
+        assert idle.closed
+        assert not held.closed
+    assert held.closed
+    assert cls.closed == 2
+
+
+async def test_closing_a_retired_epoch_s_clients_leaves_the_current_epoch_s_pooled():
+    cls = counting_client_class()
+    inst = cls()
+    async with inst.current(url="a"):
+        pass
+    retired = advance_client_epoch()
+    async with inst.current(url="a") as current:
+        pass
+    await close_retired_clients(retired)
+    assert cls.closed == 1
+    assert not current.closed
+    await _shutdown_all_clients()
+
+
+async def test_closing_a_retired_epoch_s_clients_tries_each_and_raises_the_failures_together():
+    cls = counting_client_class(close_raises=True)
+    inst = cls()
+    for url in ("a", "b"):
+        async with inst.current(url=url):
+            pass
+    with pytest.raises(ExceptionGroup) as raised:
+        await close_retired_clients(advance_client_epoch())
+    assert cls.closed == 2
+    assert len(raised.value.exceptions) == 2
+
+
+async def test_closing_the_current_epoch_s_clients_is_refused():
+    with pytest.raises(ValueError, match="current client epoch"):
+        await close_retired_clients(current_client_epoch())
+
+
+class _Watcher:
+    """Records the epoch it finds current each time it is told; fails after when ``fails``."""
+
+    def __init__(self, *, fails: bool = False) -> None:
+        self.found: list[int] = []
+        self._fails = fails
+
+    def epoch_retired(self) -> None:
+        self.found.append(current_client_epoch())
+        if self._fails:
+            raise RuntimeError("watcher boom")
+
+
+def test_every_watcher_is_told_once_the_epoch_has_advanced_whatever_another_raises(caplog):
+    watchers = [_Watcher(fails=True), _Watcher(), _Watcher(fails=True)]
+    for watcher in watchers:
+        watch_client_epoch(watcher)
+
+    retired = advance_client_epoch()
+
+    assert [watcher.found for watcher in watchers] == [[retired + 1]] * 3
+    assert [record.exc_info[1].args for record in caplog.records if record.exc_info] == [("watcher boom",)] * 2

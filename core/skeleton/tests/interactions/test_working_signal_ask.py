@@ -97,7 +97,7 @@ def test_another_tools_completion_context_never_names_the_run():
 class _RefusingChannel(DeliverOnlyChannel):
     """Refuses every recipient before anything is sent."""
 
-    def resolve_address(self, recipient: str | None, sender_identity: str | None) -> ChannelAddress:
+    async def resolve_address(self, recipient: str | None, sender_identity: str | None) -> ChannelAddress:
         raise ValueError("no such recipient")
 
     async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:

@@ -15,7 +15,7 @@ from pydantic_core import to_jsonable_python
 from ..._fakes.scripted_chat import answer, call
 from ._rig import RigStores, bind_rig_stores, on_the_platform
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "every_preset_has_an_owner", "door_context")
 
 _PICTURE = b"image-bytes"
 

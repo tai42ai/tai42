@@ -24,6 +24,7 @@ from tai42_contract.interactions.visit import (
     Visit,
     VisitOutcome,
 )
+from tai42_contract.ownership.record_frame import RecordFrame
 from tai42_contract.sessions.record_fire import HandedInput, RecordInputFire
 from tai42_contract.states import StateContext
 
@@ -145,6 +146,14 @@ class AppInteractions(Protocol):
         """
         ...
 
+    async def claim_follow_up(self, completion_id: str) -> bool:
+        """Claim the start of what follows the run's end ``completion_id``: ``True`` for the first claim alone.
+
+        The platform may run a :class:`~tai42_contract.interactions.RunFollowUp` tool again over the same end;
+        the claim stands as long as it may.
+        """
+        ...
+
     def redelivery_horizon_seconds(self) -> int:
         """The platform's redelivery retention horizon in seconds.
 
@@ -261,6 +270,29 @@ class AppInteractions(Protocol):
         """
         ...
 
+    def current_record_frames(self) -> tuple[RecordFrame, ...]:
+        """The records every dispatch in flight here runs under, outermost first; empty under none.
+
+        A backend task enqueued from a run carries them onto its worker job beside
+        :meth:`current_fire_identity`, and a deferred call keeps them, so what runs later runs under the
+        same records (:meth:`record_frames_bound`).
+        """
+        ...
+
+    def run_record_frames(self) -> tuple[RecordFrame, ...]:
+        """Those of :meth:`current_record_frames` the run in force is itself dispatched under, outermost first.
+
+        What a run stored to go on later keeps: a dispatch the run made of its own has returned by then.
+        """
+        ...
+
+    def record_frames_bound(self, frames: Sequence[RecordFrame]) -> AbstractContextManager[None]:
+        """A ``with`` running a stored run or a worker job under ``frames``, in place of those around it.
+
+        Entered inside the frame that binds its identity (:meth:`continuation_job_frame`).
+        """
+        ...
+
     def bound_execution_identity_for_fire(
         self, runs_as: str | None, fingerprint: str | None, *, owner: str
     ) -> AbstractAsyncContextManager[Any]:
@@ -344,6 +376,14 @@ class AppInteractions(Protocol):
         told the call failed and goes on, each run's own end going to its own door. A run the step itself waited on ends
         too, its questions withdrawn, where no other run waits on it. No run's end is delivered for the step itself.
         What cannot end now, or a waiting run that has not parked yet, is seen to by the platform later.
+        """
+        ...
+
+    async def withdraw_question(self, interaction_id: str) -> bool:
+        """Withdraw the question ``interaction_id`` its asker left; whether there was one to withdraw.
+
+        Only for a question no run waits on or will wait on: no run is ended or told of it. A question a run may be
+        parked on, or may yet park on, is ended with :meth:`abort_parked_step`.
         """
         ...
 

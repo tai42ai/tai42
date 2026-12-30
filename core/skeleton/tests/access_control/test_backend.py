@@ -17,6 +17,7 @@ from tai42_skeleton.access_control.role_surface import EDITOR_JQ, VIEWER_JQ
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.user import TaiUser, effective_scopes
 
+from .._fakes.jq_owner_views import serve_broken_library, serve_owner_views
 from ._auth_backend import TokenTableVerifier, auth_backend, authenticate_and_decide, http_connection
 from .conftest import FakeRedis
 
@@ -351,6 +352,39 @@ async def test_owned_key_both_conditions_pass_allows(monkeypatch, bound_app, pg)
     assert creds.scopes == ["a"]
 
 
+async def test_a_key_and_its_owner_compose_in_the_owners_view_bound_once_per_request(monkeypatch, bound_app, pg):
+    asked = serve_owner_views(owner1="def mine: true;", key1="def mine: false;")
+    pg.add_policy("key1", scopes=["a"], policy_data={OWNER_USER_ID_CLAIM: "owner1"}, condition={"content": "mine"})
+    pg.add_policy("owner1", scopes=["a"], condition={"content": "mine"})
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    backend = auth_backend(_OwnedKeyVerifier("key1", "owner1"), AccessControlSettings())
+    creds, _user = await authenticate_and_decide(backend, http_connection({"X-Api-Key": "k"}, path="/x"))
+    assert creds.scopes == ["a"]
+    assert asked == ["owner1"]
+
+
+async def test_a_def_outside_the_holders_view_denies(monkeypatch, bound_app, caplog, pg):
+    serve_owner_views(someone="def theirs: true;")
+    pg.add_policy("u1", scopes=["a"], condition={"content": "theirs"})
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    backend = auth_backend(TokenTableVerifier({"good": "u1"}), AccessControlSettings())
+    with caplog.at_level("ERROR"), pytest.raises(AuthorizationError):
+        await authenticate_and_decide(backend, http_connection({"Authorization": "Bearer good"}))
+    assert "theirs/0 is not defined" in caplog.text
+
+
+async def test_a_library_that_does_not_build_denies_a_conditioned_principal_alone(monkeypatch, bound_app, pg):
+    serve_broken_library()
+    pg.add_policy("plain", scopes=["a"])
+    pg.add_policy("fenced", scopes=["a"], condition={"content": "true"})
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    backend = auth_backend(TokenTableVerifier({"p": "plain", "f": "fenced"}), AccessControlSettings())
+    creds, _user = await authenticate_and_decide(backend, http_connection({"Authorization": "Bearer p"}))
+    assert creds.scopes == ["a"]
+    with pytest.raises(AuthorizationError):
+        await authenticate_and_decide(backend, http_connection({"Authorization": "Bearer f"}))
+
+
 async def test_owned_key_owner_editor_role_reaches_me(monkeypatch, bound_app, pg):
     # An owned key whose OWNER carries the seeded EDITOR_JQ passes GET /api/auth/me: the
     # owner-condition second pass admits the capability-projection route by its self-service declaration,
@@ -530,15 +564,15 @@ async def test_step0_never_admits_a_path_that_only_looks_like_the_pre_auth_surfa
 
     ``authenticate`` canonicalizes the raw target FIRST (malformed → ``None``)
     then asks ``_is_pre_auth_surface`` of that form — the same two steps composed here."""
-    from tai42_skeleton.access_control.path_canon import MalformedPathError, request_canonical_path
+    from tai42_skeleton.access_control.path_canon import MalformedPathError, request_routed_path
 
     settings = AccessControlSettings(always_public_path_prefixes=("/portal",))
     backend = auth_backend(_SpyVerifier(), settings)
     try:
-        canonical = request_canonical_path({"raw_path": path.encode("ascii"), "path": path})
+        routed = request_routed_path({"raw_path": path.encode("ascii"), "path": path})
     except MalformedPathError:
-        canonical = None
-    assert backend._is_pre_auth_surface(canonical, "GET") is False
+        routed = None
+    assert backend._is_pre_auth_surface(routed, "GET") is False
 
 
 async def test_same_credential_on_protected_path_still_verifies(monkeypatch, bound_app, pg):

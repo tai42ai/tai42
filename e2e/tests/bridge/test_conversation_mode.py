@@ -109,7 +109,7 @@ async def test_the_full_mode_loop_over_the_web_visitor_surface(
     await _send_awaiting_out(web, baseline_text, baseline_text)
     thread_id = await route_thread_id(bridge, route_name, web.visitor_id)
     default = await bridge.api().get(f"/api/conversations/{route_name}/thread/mode?thread_id={thread_id}")
-    assert default == {"mode": "agent", "source": "route"}
+    assert default == {"thread_id": thread_id, "mode": "agent", "source": "route"}
 
     # 2. Flip to manual — the client message reaches no target: its record terminalizes ``silent``
     #    and no answer goes out, while the client message itself still shows in the transcript.
@@ -118,7 +118,7 @@ async def test_the_full_mode_loop_over_the_web_visitor_surface(
     )
     assert flipped == {"route_name": route_name, "thread_id": thread_id, "mode": "manual", "source": "thread"}
     read_manual = await bridge.api().get(f"/api/conversations/{route_name}/thread/mode?thread_id={thread_id}")
-    assert read_manual == {"mode": "manual", "source": "thread"}
+    assert read_manual == {"thread_id": thread_id, "mode": "manual", "source": "thread"}
 
     silent_sent = await web.send(manual_text)
     assert silent_sent.status_code == 200, silent_sent.text
@@ -164,7 +164,7 @@ async def test_the_full_mode_loop_over_the_web_visitor_surface(
     )
     assert restored == {"route_name": route_name, "thread_id": thread_id, "mode": "agent", "source": "thread"}
     read_agent = await bridge.api().get(f"/api/conversations/{route_name}/thread/mode?thread_id={thread_id}")
-    assert read_agent == {"mode": "agent", "source": "thread"}
+    assert read_agent == {"thread_id": thread_id, "mode": "agent", "source": "thread"}
 
     handed = f"{resumed_text} [user: {manual_text}] [assistant: {operator_text}]"
     await _send_awaiting_out(web, resumed_text, handed)
@@ -195,7 +195,7 @@ async def test_a_manual_from_the_start_route_is_silent_on_the_first_message(
     # The mode door reads ``manual`` sourced from the ROUTE default, no per-thread override.
     thread_id = await route_thread_id(bridge, route_name, web.visitor_id)
     mode = await bridge.api().get(f"/api/conversations/{route_name}/thread/mode?thread_id={thread_id}")
-    assert mode == {"mode": "manual", "source": "route"}
+    assert mode == {"thread_id": thread_id, "mode": "manual", "source": "route"}
 
 
 async def test_operator_send_guards(bridge: BridgeHarness, uniq: Callable[[str], str]) -> None:

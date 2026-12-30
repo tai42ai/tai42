@@ -390,6 +390,70 @@ def test_redact_url_userinfo(url: str, expected: str):
     assert redact_url_userinfo(url) == expected
 
 
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("http://user:se#cret@h:8080", f"http://{URL_REDACTION}@h:8080"),
+        ("http://user:se/cret@h:8080", f"http://{URL_REDACTION}@h:8080"),
+        ("http://user:se?cret@h:8080", f"http://{URL_REDACTION}@h:8080"),
+        ("http://:se#cret@h:8080", f"http://{URL_REDACTION}@h:8080"),
+        ("http://user:s:1#cret@h:8080", f"http://{URL_REDACTION}@h:8080"),
+        ("http://user:p@s:se#cret@h:8080", f"http://{URL_REDACTION}@h:8080"),
+        ("http://user:se#cr@et@h:8080", f"http://{URL_REDACTION}@h:8080"),
+        ("http://user:99999#cret@h:8080", f"http://{URL_REDACTION}@h:8080"),
+        ("http://user:" + "9" * 5000 + "#cret@h:8080", f"http://{URL_REDACTION}@h:8080"),
+        ("user:se#cret@h:8080", f"{URL_REDACTION}@h:8080"),
+        ("//user:se#cret@h:8080", f"//{URL_REDACTION}@h:8080"),
+        ("http://user:#cret@h", f"http://{URL_REDACTION}@h"),
+        ("http://user:/cret@h", f"http://{URL_REDACTION}@h"),
+        ("http://user:?cret@h", f"http://{URL_REDACTION}@h"),
+        ("http://user:#cret@h:8080", f"http://{URL_REDACTION}@h:8080"),
+        ("http://user:/cret@h:8080", f"http://{URL_REDACTION}@h:8080"),
+        ("http://user:?cret@h:8080", f"http://{URL_REDACTION}@h:8080"),
+        ("http://:#cret@h:8080", f"http://{URL_REDACTION}@h:8080"),
+        ("http://:/cret@h:8080", f"http://{URL_REDACTION}@h:8080"),
+        ("http://:?cret@h:8080", f"http://{URL_REDACTION}@h:8080"),
+        ("http://:#cret@h", f"http://{URL_REDACTION}@h"),
+        ("http://:/cret@h", f"http://{URL_REDACTION}@h"),
+        ("http://:?cret@h", f"http://{URL_REDACTION}@h"),
+        ("http://user://cr/et@h:8080", f"http://{URL_REDACTION}@h:8080"),
+        ("user:#cret@h:8080", f"{URL_REDACTION}@h:8080"),
+        ("//user:/cret@h:8080", f"//{URL_REDACTION}@h:8080"),
+        ("http://u:p@h1:80,http://user:#cret@h2/x", f"http://{URL_REDACTION}@h1:80,http://{URL_REDACTION}@h2/x"),
+        # A colon with no port after it reads as an empty password's start, so the host is masked with it.
+        ("http://h:/p@q", f"http://{URL_REDACTION}@q"),
+        ("http://u:p@h1:80,http://user:se#cret@h2/x", f"http://{URL_REDACTION}@h1:80,http://{URL_REDACTION}@h2/x"),
+        # A port follows the host, or no colon does: an address as it should be, its later "@" no password's end.
+        ("http://h:8080/p@q", "http://h:8080/p@q"),
+        ("http://[::1]:80/p@q", "http://[::1]:80/p@q"),
+        ("http://[::1]/p@q", "http://[::1]/p@q"),
+        ("http://user:12#cret@h", "http://user:12#cret@h"),
+        ("http://h1:80,http://u:p@h2:81", f"http://h1:80,http://{URL_REDACTION}@h2:81"),
+        # No "@" follows: nothing is a password.
+        ("http://h:99999/x", "http://h:99999/x"),
+        ("http://h:/x", "http://h:/x"),
+    ],
+)
+def test_redact_url_userinfo_masks_a_password_that_ends_the_authority(url: str, expected: str):
+    assert redact_url_userinfo(url) == expected
+
+
+@pytest.mark.parametrize("sign", ["#", "/", "?"])
+@pytest.mark.parametrize("user", ["user", ""])
+@pytest.mark.parametrize("port", [":8080", ""])
+def test_redact_urls_in_text_masks_a_password_that_starts_with_a_sign_ending_the_authority(
+    sign: str, user: str, port: str
+):
+    assert redact_urls_in_text(f"tried http://{user}:{sign}cret@h{port} then http://h2/y") == (
+        f"tried http://{URL_REDACTION}@h{port} then http://h2/y"
+    )
+
+
+def test_redact_urls_in_text_masks_a_password_that_ends_the_authority():
+    text = "tried http://user:se?key=cret@h:8080/x?t=tok then http://h2/y"
+    assert redact_urls_in_text(text) == (f"tried http://{URL_REDACTION}@h:8080/x?t={URL_REDACTION} then http://h2/y")
+
+
 def test_redact_urls_in_text_masks_userinfo_and_query_values():
     text = "probe failed: GET https://u:p@h/x?token=abc&flag&k=v#frag then retried http://h2/y"
     assert redact_urls_in_text(text) == (
@@ -444,6 +508,10 @@ def test_redact_urls_in_text_leaves_non_url_text_untouched():
         "a://" + "'" * 200_000,
         "http://h" + "a" * 200_000,
         "a://#" * 40_000,
+        "a://h:x#" * 40_000,
+        "a://h:1" + "-a" * 100_000,
+        "a://h" + "-a" * 100_000 + "://",
+        "a://h:" + "0" * 200_000,
     ],
 )
 def test_redact_urls_in_text_scans_an_adversarial_run_linearly(text: str):

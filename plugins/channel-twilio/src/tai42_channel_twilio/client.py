@@ -1,62 +1,110 @@
-"""Outbound Twilio REST send.
+"""The Twilio REST calls made with a connection's credential: the message send and the account read.
 
-One endpoint: ``POST {api}/Accounts/{AccountSid}/Messages.json``, HTTP Basic auth
-(``AccountSid:AuthToken``), form-encoded body, via the kit's pooled ``HttpxClient``.
-Exactly ONE send attempt per message — the Messages API has no idempotency key, so
-retrying an ambiguous failure risks texting the human twice. Any failure raises
+Each goes under ``{api}/Accounts/{AccountSid}`` with HTTP Basic auth (``AccountSid:AuthToken``) via
+the kit's pooled ``HttpxClient``. A message gets exactly ONE send attempt — the Messages API has no
+idempotency key, so retrying an ambiguous failure risks texting the human twice. Any failure raises
 ``ChannelDeliveryError``.
 """
 
 from __future__ import annotations
 
 import json
+import logging
+from collections.abc import Sequence
 
 import httpx
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDeliveryError
 from tai42_kit.clients.impl.http import HttpxClient
 
-from tai42_channel_twilio.settings import require_delivery_secret, require_delivery_setting, twilio_settings
+from tai42_channel_twilio.connection import TwilioAccount
+from tai42_channel_twilio.settings import twilio_settings
+
+logger = logging.getLogger(__name__)
+
+# Twilio's error code for a refused credential: a wrong or deleted token, a suspended or closed account.
+_CREDENTIAL_REFUSED_CODE = 20003
 
 
-async def send_message(to: str, from_number: str, body: str, media_urls: list[str] | None = None) -> str:
-    """Send one SMS/MMS/WhatsApp message; return its ``MessageSid``.
+async def send_message(
+    account: TwilioAccount, *, to: str, body: str, status_callback: str, media_urls: Sequence[str] = ()
+) -> str:
+    """Send one SMS/MMS/WhatsApp message from ``account``'s number; return its ``MessageSid``.
 
-    ``media_urls`` (when present, non-empty) attach as MMS/WhatsApp media: each is a
-    repeated ``MediaUrl`` form field Twilio fetches and delivers alongside the
-    ``Body``. Twilio requires a publicly fetchable url per item (the channel refuses a
-    ``data:`` image before calling here) and bounds one message's media count — a send
-    past that bound is Twilio's own loud rejection below, never a silent drop.
+    Twilio posts the message's status changes to ``status_callback``. ``media_urls`` attach as
+    MMS/WhatsApp media: each is a repeated ``MediaUrl`` form field Twilio fetches and delivers
+    alongside the ``Body``. Twilio requires a publicly fetchable url per item (the channel refuses a
+    ``data:`` image before calling here) and bounds one message's media count — a send past that
+    bound is Twilio's own loud rejection below, never a silent drop.
 
-    ``body`` may be EMPTY for a media-only send (a caption-less image): the ``Body`` field is
-    then OMITTED and the message is a body-less MMS carrying only its ``MediaUrl`` — Twilio
-    accepts that when media is present. Every text send passes a non-blank ``body``.
+    ``body`` may be EMPTY for a media-only send: the ``Body`` field is then OMITTED, which Twilio
+    accepts when media is present. Every text send passes a non-blank ``body``.
 
-    Raises ``ChannelDeliveryError`` on missing credentials (checked before any
-    network work), transport failure, or a non-2xx response. Never retries.
+    Raises ``ChannelDeliveryError`` on transport failure or a non-2xx response; a refusal of the
+    credential itself is also written on the connection. Never retries.
     """
     settings = twilio_settings()
-    account_sid = require_delivery_setting(settings.account_sid, "CHANNEL_TWILIO_ACCOUNT_SID")
-    auth_token = require_delivery_secret(settings.auth_token, "CHANNEL_TWILIO_AUTH_TOKEN")
-    url = f"{settings.api_base_url}/Accounts/{account_sid}/Messages.json"
-    form: dict[str, str | list[str]] = {"To": to, "From": from_number}
+    form: dict[str, str | list[str]] = {"To": to, "From": account.number, "StatusCallback": status_callback}
     if body:
         form["Body"] = body
     if media_urls:
         # httpx encodes a list value as a repeated ``MediaUrl`` field — Twilio's wire
         # shape for multiple media on one message.
-        form["MediaUrl"] = media_urls
+        form["MediaUrl"] = list(media_urls)
     try:
         async with tai42_app.clients.client_ctx(HttpxClient, timeout=settings.http_timeout_seconds) as client:
-            response = await client.post(url, data=form, auth=(account_sid, auth_token))
+            response = await client.post(f"{_account_url(account)}/Messages.json", data=form, auth=account.basic_auth)
     except httpx.HTTPError as exc:
         raise ChannelDeliveryError(f"Twilio send failed in transport: {exc!r}") from exc
     if response.status_code not in (200, 201):
-        raise ChannelDeliveryError(f"Twilio rejected the send: HTTP {response.status_code}: {_error_detail(response)}")
+        detail = _error_detail(response)
+        if _refuses_credential(response):
+            await _write_refusal(account, detail)
+        raise ChannelDeliveryError(f"Twilio rejected the send: HTTP {response.status_code}: {detail}")
     sid = response.json().get("sid")
     if not sid:
         raise ChannelDeliveryError("Twilio accepted the send but returned no MessageSid")
     return sid
+
+
+async def read_account(account: TwilioAccount) -> str | None:
+    """Ask Twilio whether ``account``'s credential stands: ``None``, or Twilio's text where it is refused.
+
+    Raises ``ChannelDeliveryError`` on any other failure, which says nothing of the credential.
+    """
+    settings = twilio_settings()
+    try:
+        async with tai42_app.clients.client_ctx(HttpxClient, timeout=settings.http_timeout_seconds) as client:
+            response = await client.get(f"{_account_url(account)}.json", auth=account.basic_auth)
+    except httpx.HTTPError as exc:
+        raise ChannelDeliveryError(f"Twilio account read failed in transport: {exc!r}") from exc
+    if response.status_code == 200:
+        return None
+    detail = _error_detail(response)
+    if _refuses_credential(response):
+        return detail
+    raise ChannelDeliveryError(f"Twilio rejected the account read: HTTP {response.status_code}: {detail}")
+
+
+def _account_url(account: TwilioAccount) -> str:
+    return f"{twilio_settings().api_base_url}/Accounts/{account.account_sid}"
+
+
+async def _write_refusal(account: TwilioAccount, detail: str) -> None:
+    """Write the refused credential on its connection; a failing write leaves the send's refusal the answer."""
+    try:
+        await tai42_app.connectors.write_error(account.connection_id, detail)
+    except Exception:
+        logger.exception("twilio: the refused credential of connection %s could not be written", account.connection_id)
+
+
+def _refuses_credential(response: httpx.Response) -> bool:
+    """Whether Twilio's error names the credential itself, by its error code."""
+    try:
+        payload = response.json()
+    except ValueError:
+        return False
+    return isinstance(payload, dict) and payload.get("code") == _CREDENTIAL_REFUSED_CODE
 
 
 # Twilio's REST error object, in the vendor's documented field order.

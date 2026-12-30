@@ -26,17 +26,15 @@ from urllib.parse import urlencode
 import pytest
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
+from tai42_e2e.channel_doors import WHATSAPP_INBOUND_PATH, post_inbound
+from tai42_e2e.echo_routes import ECHO_START, ECHO_TOOL
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT, BRIDGE_TWILIO_FROM, BRIDGE_WHATSAPP_PHONE_ID
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT
 from tai42_e2e.waiting import WaitTimeoutError, wait_for_async
 
 from ._bridge_support import (
-    ECHO_START,
-    ECHO_TOOL,
-    WHATSAPP_INBOUND_PATH,
     BridgeHarness,
-    post_inbound,
     post_twilio_text,
     tool_text,
     transcript_path,
@@ -59,6 +57,7 @@ pytestmark = [
         "setting:tool:notify_user",
     ),
     pytest.mark.leg("mock", "twilio", "whatsapp"),
+    pytest.mark.usefixtures("bridge_default_accounts"),
 ]
 
 # Over the ten-chunk ceiling of a twilio reply (1600 characters a chunk), so the channel refuses it.
@@ -136,8 +135,8 @@ async def _default_route(
 ) -> AsyncIterator[str]:
     """A route on the deployment's own sending identity, deleted on exit.
 
-    An ask and a ``notify_user`` go from that identity (a caller never names the identity a send
-    goes from), and only one route may hold a ``(channel, our_identity)`` pair, so each leg that
+    An ask and a ``notify_user`` made outside a route go from that identity, the default
+    connection's, and only one route may hold a ``(channel, our_identity)`` pair, so each leg that
     needs it takes it in turn. The route serves the echo tool, or with ``tool`` that tool, started
     with ``tool_start`` and answering ``tool_reply``.
     """

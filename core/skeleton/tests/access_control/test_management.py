@@ -239,14 +239,12 @@ async def test_add_url_to_scope_bumps_once(pg: FakeAccessControlPg, bumps: list[
 async def test_remove_url_from_scope_bumps_once_when_it_existed(pg: FakeAccessControlPg, bumps: list[int]) -> None:
     await management.add_url_to_scope("scope-a", "/a")
     bumps.clear()
-    existed, _ = await management.remove_url_from_scope("/a")
-    assert existed is True
+    assert await management.remove_url_from_scope("/a") is not None
     assert bumps == [1]
 
 
 async def test_remove_url_from_scope_does_not_bump_on_a_no_op(pg: FakeAccessControlPg, bumps: list[int]) -> None:
-    existed, _ = await management.remove_url_from_scope("/never-mapped")
-    assert existed is False
+    assert await management.remove_url_from_scope("/never-mapped") is None
     assert bumps == []
 
 
@@ -274,6 +272,40 @@ async def test_pin_route_public_refused_does_not_bump(pg: FakeAccessControlPg, b
     with pytest.raises(ValueError, match="reserved"):
         await management.pin_route_public(f"{reserved}/x")
     assert bumps == []
+
+
+@pytest.mark.parametrize(
+    ("pattern", "reason"),
+    [
+        ("(", "missing ), unterminated subpattern at position 0"),
+        (r"/a/\d+[", "unterminated character set at position 6"),
+        ("a{99999999999999999999}", "the repetition number is too large"),
+    ],
+)
+async def test_a_pattern_that_does_not_compile_is_refused_and_nothing_is_stored(
+    pg: FakeAccessControlPg, bumps: list[int], pattern: str, reason: str
+) -> None:
+    text = "^" + re.escape(f"pattern '{pattern}' does not compile: {reason}") + "$"
+    with pytest.raises(management.RoutePatternError, match=text):
+        await management.add_url_to_scope("scope-a", "/a", pattern)
+    with pytest.raises(management.RoutePatternError, match=text):
+        await management.pin_route_public("/a", pattern)
+    assert pg.routes == []
+    assert bumps == []
+
+
+async def test_a_url_moved_or_pinned_answers_the_scope_it_emptied_and_the_policies_it_rewrote(
+    pg: FakeAccessControlPg, bumps: list[int]
+) -> None:
+    pg.add_route("/a", "scope-a")
+    pg.add_policy("u1", scopes=["scope-a", "scope-b", "keep"])
+    moved = await management.add_url_to_scope("scope-b", "/a")
+    assert moved.emptied_scopes == ("scope-a",)
+    assert moved.rewritten == {"u1": {"scopes": ["scope-b", "keep"], "policy_data": {}, "condition": None}}
+    pinned = await management.pin_route_public("/a")
+    assert pinned.emptied_scopes == ("scope-b",)
+    assert pinned.rewritten == {"u1": {"scopes": ["keep"], "policy_data": {}, "condition": None}}
+    assert bumps == [1, 1]
 
 
 async def test_unpin_public_route_bumps_only_when_it_was_pinned(pg: FakeAccessControlPg, bumps: list[int]) -> None:

@@ -18,9 +18,11 @@ from tai42_contract.interactions import LocationElement, MediaItem, MediaKind
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_kit.clients.testing import client_ctx_yielding
 
+from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import mode as mode_module
 from tai42_skeleton.conversations import persons as persons_module
 from tai42_skeleton.conversations import records as records_module
+from tai42_skeleton.conversations import target_config as target_config_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.mode import ConversationModeStore
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
@@ -61,8 +63,10 @@ def wired(monkeypatch):
     monkeypatch.setattr(mode_module, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(redis_lease_module, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(persons_module, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(target_config_module, "client_ctx", client_ctx_yielding(fake))
     manager = FakeManager(_channel_route())
     monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)
+    monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
 
     async def _caller():
         return _operator("op-1")
@@ -345,6 +349,17 @@ async def test_send_explicit_address_must_match_the_route_keyed_thread(wired, mo
         await ops.send_conversation_thread_message("chat", _ROUTE_THREAD, "on it", address="+15550009999")
 
 
+@pytest.mark.parametrize("address", ["", "  "])
+async def test_a_thread_id_with_no_address_is_a_400_at_every_act(wired, monkeypatch, address):
+    calls = _capture_operator_send(monkeypatch)
+    thread_id = f"bridge:chat:{address}"
+    with pytest.raises(BadRequestError, match="carries no address"):
+        await ops.send_conversation_thread_message("chat", thread_id, "on it")
+    with pytest.raises(BadRequestError, match="carries no address"):
+        await ops.set_conversation_thread_mode("chat", thread_id, "manual")
+    assert calls == []
+
+
 async def test_send_blank_text_is_a_400(wired, monkeypatch):
     _capture_operator_send(monkeypatch)
     with pytest.raises(BadRequestError, match="non-blank message"):
@@ -479,7 +494,7 @@ async def test_send_corrupt_person_row_is_a_500_not_a_400(wired, monkeypatch):
     _capture_operator_send(monkeypatch)
 
     class _CorruptPersonStore:
-        async def get_by_id(self, person_id: str) -> Person:
+        async def get_by_id_or_survivor(self, person_id: str) -> Person:
             return Person.model_validate_json("{")
 
     serve_stores(ops.get_conversations_manager(), persons=_CorruptPersonStore())
@@ -492,12 +507,14 @@ async def test_send_corrupt_person_row_is_a_500_not_a_400(wired, monkeypatch):
 
 
 async def test_get_mode_reads_the_route_default_when_no_override(wired):
-    assert await ops.get_conversation_thread_mode("chat", _ROUTE_THREAD) == {"mode": "agent", "source": "route"}
+    read = await ops.get_conversation_thread_mode("chat", _ROUTE_THREAD)
+    assert read == {"thread_id": _ROUTE_THREAD, "mode": "agent", "source": "route"}
 
 
 async def test_get_mode_reads_the_thread_override(wired):
     await _mode_store().set_mode(_ROUTE_THREAD, "manual")
-    assert await ops.get_conversation_thread_mode("chat", _ROUTE_THREAD) == {"mode": "manual", "source": "thread"}
+    read = await ops.get_conversation_thread_mode("chat", _ROUTE_THREAD)
+    assert read == {"thread_id": _ROUTE_THREAD, "mode": "manual", "source": "thread"}
 
 
 async def test_set_mode_writes_the_override(wired):
@@ -551,7 +568,8 @@ async def test_get_mode_person_thread_defaults_manual_if_any_route_is_manual(wir
     wired.manager._routes["chat"] = _channel_route("chat", initial_mode="agent")
     wired.manager._routes["chat-b"] = _channel_route("chat-b", initial_mode="manual", our_identity="+15550003333")
 
-    assert await ops.get_conversation_thread_mode("chat", _PERSON_THREAD) == {"mode": "manual", "source": "route"}
+    read = await ops.get_conversation_thread_mode("chat", _PERSON_THREAD)
+    assert read == {"thread_id": _PERSON_THREAD, "mode": "manual", "source": "route"}
 
 
 async def test_get_mode_person_thread_defaults_agent_if_every_route_is_agent(wired, monkeypatch):
@@ -559,4 +577,5 @@ async def test_get_mode_person_thread_defaults_agent_if_every_route_is_agent(wir
     wired.manager._routes["chat"] = _channel_route("chat", initial_mode="agent")
     wired.manager._routes["chat-b"] = _channel_route("chat-b", initial_mode="agent", our_identity="+15550003333")
 
-    assert await ops.get_conversation_thread_mode("chat", _PERSON_THREAD) == {"mode": "agent", "source": "route"}
+    read = await ops.get_conversation_thread_mode("chat", _PERSON_THREAD)
+    assert read == {"thread_id": _PERSON_THREAD, "mode": "agent", "source": "route"}

@@ -3,8 +3,8 @@
 An ask delivered into the conversation the running turn answers — the conversation's channel and
 participant — goes from the route's identity, exactly as the turn's reply does: the delivery
 frame, the pre-send address that places the ask's send record and the stored question all carry
-it. Any other ask (outside a conversation turn, to another address, on another channel) carries
-none, so the channel resolves its own default identity as before.
+it, the stored question with the route's name. Any other ask (outside a conversation turn, to
+another address, on another channel) carries none, so the channel resolves its own default identity as before.
 """
 
 from __future__ import annotations
@@ -52,13 +52,13 @@ class _CapturingChannel(DeliverOnlyChannel):
     def __init__(self, interactions: Any) -> None:
         self.interactions = interactions
         self.delivered: list[ChannelDelivery] = []
-        self.stored_identities: list[str | None] = []
+        self.stored_senders: list[tuple[str | None, str | None]] = []
 
     async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:
         self.delivered.append(delivery)
         state = await self.interactions.store.get_state(self.interactions.fake, delivery.interaction_id)
         assert state is not None
-        self.stored_identities.append(state.request.sender_identity)
+        self.stored_senders.append((state.request.route_name, state.request.sender_identity))
         return self.outcome(delivery, ["ask-1"])
 
 
@@ -129,7 +129,7 @@ async def test_an_ask_to_the_turns_participant_goes_from_the_routes_identity(int
     [delivery] = line.delivered
     assert delivery.sender_identity == _ROUTE_IDENTITY
     assert delivery.recipient == _PARTICIPANT
-    assert line.stored_identities == [_ROUTE_IDENTITY]
+    assert line.stored_senders == [(_channel_route().route_name, _ROUTE_IDENTITY)]
     our_identity, thread_id = await _ask_record_identity(lua_env, delivery.interaction_id)
     assert our_identity == _ROUTE_IDENTITY
     assert thread_id == route_thread_id(_channel_route().route_name, _PARTICIPANT)
@@ -143,7 +143,7 @@ async def test_an_ask_to_another_address_in_the_turn_goes_from_the_channels_defa
 
     [delivery] = line.delivered
     assert delivery.sender_identity is None
-    assert line.stored_identities == [None]
+    assert line.stored_senders == [(None, None)]
 
 
 async def test_an_ask_outside_any_conversation_turn_goes_from_the_channels_default(interactions, lua_env, line):
@@ -154,7 +154,7 @@ async def test_an_ask_outside_any_conversation_turn_goes_from_the_channels_defau
 
     [delivery] = line.delivered
     assert delivery.sender_identity is None
-    assert line.stored_identities == [None]
+    assert line.stored_senders == [(None, None)]
 
 
 async def test_an_ask_in_a_turn_whose_route_is_gone_raises(interactions, lua_env, line):

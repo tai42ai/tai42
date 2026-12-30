@@ -23,7 +23,7 @@ from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 
 from tai42_e2e.runs_index import row_of
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.tool_runs import run_result
+from tai42_e2e.tool_runs import run_refused, run_result
 
 from ._runs_scope_support import USAGE, USAGE_PROBE, assert_recorded
 
@@ -72,6 +72,19 @@ async def test_seam_populated_over_backend_dispatch(seams_stack: TaiStack) -> No
     # arms the seam for the DISPATCHED tool, so the probe reads its own name there.
     assert data["inside"] == "e2e_invocation_probe", data
     assert data["outside"] is None, data
+
+
+# -- a tool's own turn timeout ------------------------------------------------
+
+
+@pytest.mark.needs("probe-tools")
+async def test_a_call_is_cut_at_the_turn_timeout_its_tool_declares(seams_stack: TaiStack) -> None:
+    api = seams_stack.api()
+    # The deployment sets no turn timeout, so the same wait in a tool that declares none runs to its end.
+    assert await run_result(api, "e2e_sleep", {"seconds": 3}) == "slept"
+    assert await run_result(api, "e2e_sleep_own_timeout", {"seconds": 0.1}) == "slept"
+    _status, error = await run_refused(api, "e2e_sleep_own_timeout", seconds=20)
+    assert "turn exceeded the 2s turn timeout" in error
 
 
 # -- the four call paths reach the one seam ----------------------------------

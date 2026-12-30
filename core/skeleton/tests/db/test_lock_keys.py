@@ -12,6 +12,7 @@ from tai42_skeleton.db.lock_keys import (
     PERSON_LIMIT_LOCK_NAMESPACE,
     PRESET_LOCK_NAMESPACE,
     STATE_ATTACHMENTS_LOCK_NAMESPACE,
+    TOOL_FOLDER_MOVE_LOCK_KEY,
 )
 
 _INT64_MAX = 2**63 - 1
@@ -19,7 +20,7 @@ _INT32_MAX = 2**31 - 1
 
 
 def test_the_single_key_locks_are_distinct_positive_bigints() -> None:
-    keys = [MARKETPLACE_LOCK_KEY, FIRST_PRINCIPAL_LOCK_KEY, MIGRATION_LOCK_KEY]
+    keys = [MARKETPLACE_LOCK_KEY, FIRST_PRINCIPAL_LOCK_KEY, TOOL_FOLDER_MOVE_LOCK_KEY, MIGRATION_LOCK_KEY]
     assert len(set(keys)) == len(keys)
     assert all(0 < key <= _INT64_MAX for key in keys)
 

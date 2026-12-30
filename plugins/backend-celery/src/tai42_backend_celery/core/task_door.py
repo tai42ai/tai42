@@ -28,6 +28,7 @@ from tai42_backend_celery.core.app import celery_app
 from tai42_backend_celery.core.result_release import released
 from tai42_backend_celery.core.result_waits import wait_off_loop
 from tai42_backend_celery.core.settings import celery_settings
+from tai42_backend_celery.core.shown_arguments import shown_arguments
 from tai42_backend_celery.core.tasks import callback_task, tool_execution
 
 #: Celery's own task options beyond the platform's set, each an ``apply_async`` keyword.
@@ -99,7 +100,7 @@ class CeleryTaskDoor:
         blocks on the broker, and the hold on the store, so each runs off the loop.
         """
         queue = derived_queue(celery_settings().queue_name, options.get("queue"))
-        send_options = {**options, "queue": queue}
+        send_options = {**options, "queue": queue, **await shown_arguments(kwargs)}
         if callback is not None:
             send_options["link"] = callback_task.s(callback).set(queue=queue)
         now = celery_app.now()

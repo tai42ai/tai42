@@ -164,7 +164,8 @@ async def send_conversation_message(request: Request) -> Response:
     answer is then delivered later by signed callback when the route declares a
     ``callback_url``, and otherwise read back from the poll door
     (``GET .../messages/{message_id}``). With a ``wait_seconds`` body field (clamped to
-    ``sync_wait_max_seconds``) a turn finishing in time answers ``200`` inline — an
+    the route's own ``sync_wait_max_seconds``, else the installation's) a turn
+    finishing in time answers ``200`` inline — an
     answered/error turn with the answer, a silent turn with the silent marker (status
     ``silent``, no answer text) — and any callback (which otherwise carries
     answered/error/silent) is suppressed the same way, so it never double-fires; a turn
@@ -196,7 +197,7 @@ async def send_conversation_message(request: Request) -> Response:
             location=message.location,
             locale=message.locale,
             form_tag=message.form_tag,
-            reply_to_message_id=None if message.reply_to_message_id is None else str(message.reply_to_message_id),
+            reply_to_message_id=message.reply_to_message_id,
             client_connected=_client_connected(request),
         )
     except Exception as exc:
@@ -236,7 +237,8 @@ async def send_conversation_event(request: Request) -> Response:
 
     The answer is delivered by the TARGET route's door — a channel route texts the thread's
     address, an api route POSTs the route's signed callback (a ``wait_seconds`` body field,
-    clamped to ``sync_wait_max_seconds``, returns a finished turn's answer inline in the
+    clamped to the route's own ``sync_wait_max_seconds``, else the installation's,
+    returns a finished turn's answer inline in the
     ``200`` and suppresses the callback, but only while the client is still connected — a
     hung-up caller's answer falls to the callback or its terminal poll record). Default is
     ``202 {message_id, thread_id}``.

@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from tai42_contract.access_control.models import PrincipalKind
 from tai42_contract.interactions.caller_ask_landing import CallerAskLanding
 from tai42_contract.interactions.continuation import DeliveryAddress
+from tai42_contract.interactions.follow_up import RunFollowUp
 from tai42_contract.interactions.models.deferred_binding import DeferredBinding
 from tai42_contract.interactions.models.form_dates import check_form_date_rules
 from tai42_contract.interactions.models.form_reactions import FormReactions
@@ -29,6 +30,7 @@ from tai42_contract.interactions.models.forms import (
 )
 from tai42_contract.interactions.models.media import MediaItem, check_media_list
 from tai42_contract.interactions.models.wording import Wording, check_wording_for_ask
+from tai42_contract.ownership.record_frame import RecordFrame
 from tai42_contract.preset_stages import PresetParkStages
 from tai42_contract.states import StateContext
 from tai42_contract.time_zone import normalize_optional_time_zone
@@ -239,7 +241,7 @@ class InteractionRequest(BaseModel):
     # ``kill`` (the default) tears the whole run chain down; ``resume`` resumes the
     # continuation with the expiry marker. Read only for an async park.
     on_expiry: Literal["kill", "resume"] = "kill"
-    # What a channel-delivered ask does with a participant reply the answer door REJECTS: ``retry``
+    # What a channel-delivered ask does with a participant reply it REFUSES: ``retry``
     # (default — keep the ask parked and tell the participant what's expected) or ``bridge`` (treat an
     # unmatched reply as a digression — keep the ask parked with no notice and hand the reply to
     # the conversation as a fresh routed turn). Set per ask by the tool author; the default is a
@@ -278,6 +280,10 @@ class InteractionRequest(BaseModel):
     # address from it and ``recipient`` exactly as the delivery did. None -> the channel's
     # own default identity; a set value is a non-blank string.
     sender_identity: str | None = None
+    # The conversation route the delivery is made on, set by the asking side together with
+    # ``sender_identity``; the delivery uses that route's connection. None -> no route, the
+    # channel's default connection; a set value is a non-blank string.
+    route_name: str | None = None
     # The run/thread that raised this question — the background tool-run id
     # stamped when the question is asked inside a tool run, None outside one. It
     # attributes a pending question and lets programmatic answering bind it to
@@ -373,6 +379,11 @@ class InteractionRequest(BaseModel):
     # applied where each preset's result reappears after the resume: the answer, the resumed
     # drive's terminal, or a chained run's terminal. None when the park sits under no preset stage.
     deferred_output_stages: PresetParkStages | None = None
+    # The records the asking run is dispatched under, outermost first, captured at park time and in force
+    # again wherever the run goes on, so what it names is asked of the same owners. Empty for a run under none.
+    record_frames: tuple[RecordFrame, ...] = ()
+    # What follows the run's own end once it ends well, carried by every ask of the run. None when nothing does.
+    follow_up: RunFollowUp | None = None
     # When the parked question expires. Distinct from ``timeout_at`` (the sync
     # wait budget) and mutually exclusive with a sync ``timeout`` at the ask
     # surface (see ``check_ask_timing``). Required for async (a park always carries

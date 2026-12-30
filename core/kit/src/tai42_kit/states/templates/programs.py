@@ -2,10 +2,11 @@
 
 Every ``check`` / ``template_jq`` / ``reconcile`` body, by id or inline, is rendered as the runtime
 renders it before it runs, then compiled with the named jq variables its evaluator binds
-(:data:`DECLARATIONS_CHECK_VARIABLES`, :data:`RECONCILE_JQ_VARIABLES`). The template save renders
-each body as stored; a stored-text write renders each body with its new content standing in for
-the text wherever the body reads it, so both judge a body by the one rule. A restore compiles only
-the bodies that read no stored text: a body that reads one is rendered and compiled where it runs.
+(:data:`DECLARATIONS_CHECK_VARIABLES`, :data:`RECONCILE_JQ_VARIABLES`), in the view of the jq library
+its caller binds. The template save renders each body as stored; a stored-text write renders each body
+with its new content standing in for the text wherever the body reads it, so both judge a body by the
+one rule. A restore compiles only the bodies that read no stored text: a body that reads one is
+rendered and compiled where it runs.
 Needs the kit's ``jq`` extra.
 """
 

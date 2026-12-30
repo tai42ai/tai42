@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from tai42_contract.access_control import reset_acting_principal, set_acting_principal
 from tai42_contract.app import tai42_app
 
 from tai42_kit.backend.reshaped_threads import bind_future_chaining
@@ -35,6 +36,16 @@ def app() -> Iterator[FakeApp]:
     fake = FakeApp()
     with tai42_app.bound(fake):
         yield fake
+
+
+@pytest.fixture
+def acting_bob() -> Iterator[None]:
+    """The account ``bob`` acts for the test."""
+    token = set_acting_principal("bob")
+    try:
+        yield
+    finally:
+        reset_acting_principal(token)
 
 
 #: The standard library's own future chaining, taken when the suite loads, before any test binds it.

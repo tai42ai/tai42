@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import tarfile
+import time
 from datetime import UTC, datetime
 
 import pytest
@@ -47,6 +48,56 @@ def _members(stream: bytes) -> list[tuple[str, str, bytes | str | None]]:
                 assert extracted is not None
                 members.append(("file", member.name, extracted.read()))
     return sorted(members, key=lambda member: member[1])
+
+
+async def test_a_file_put_and_the_directories_made_on_its_way_carry_the_time_of_the_put() -> None:
+    container = bare_container()
+    container.files["/workspace"] = None
+    archives = _recorded_archives(container)
+    before = int(time.time())
+    await container_session(container)._put_file("/workspace/a/b/c.txt", b"c", existing_directory="/workspace")
+    after = time.time()
+    times = _modified_times(archives[0])
+    assert list(times) == ["a", "a/b", "a/b/c.txt"]
+    assert all(before <= modified <= after for modified in times.values())
+
+
+async def test_the_directories_made_for_a_directory_put_carry_its_time_and_its_own_entry_keeps_the_stream_s() -> None:
+    container = bare_container()
+    container.files["/workspace"] = None
+    archives = _recorded_archives(container)
+    own = tarfile.TarInfo(".")
+    own.type = tarfile.DIRTYPE
+    own.mtime = 1700000000
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w") as tar:
+        tar.addfile(own)
+    session = container_session(container)
+    before = int(time.time())
+    await session._put_directory("/workspace/x/y", stream.getvalue(), existing_directory="/workspace")
+    await session._put_directory("/workspace/z", tar_of(("file", "./c.txt", b"c")), existing_directory="/workspace")
+    after = time.time()
+    made = _modified_times(archives[0])
+    assert before <= made["x"] <= after
+    assert made["x/y"] == 1700000000
+    assert before <= _modified_times(archives[2])["z"] <= after
+
+
+def _modified_times(archive: bytes) -> dict[str, float]:
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        return {member.name: member.mtime for member in tar.getmembers()}
+
+
+def _recorded_archives(container: FakeContainer) -> list[bytes]:
+    archives: list[bytes] = []
+    extract = container.put_archive
+
+    async def recording(path: str, data: bytes) -> None:
+        archives.append(data)
+        await extract(path, data)
+
+    container.put_archive = recording  # type: ignore[method-assign]
+    return archives
 
 
 def _recorded_extracts(container: FakeContainer) -> list[tuple[str, list[str]]]:
@@ -107,14 +158,7 @@ async def test_a_directory_put_at_a_missing_path_makes_it_under_its_existing_dir
 async def test_a_directory_put_at_a_missing_path_makes_it_as_the_stream_s_own_entry_has_it() -> None:
     container = bare_container()
     container.files["/workspace/dir"] = None
-    archives: list[bytes] = []
-    extract = container.put_archive
-
-    async def recording(path: str, data: bytes) -> None:
-        archives.append(data)
-        await extract(path, data)
-
-    container.put_archive = recording  # type: ignore[method-assign]
+    archives = _recorded_archives(container)
     own = tarfile.TarInfo(".")
     own.type = tarfile.DIRTYPE
     own.mode = 0o700

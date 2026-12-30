@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import ScheduledTask
+from tai42_contract.interactions import ParkSignal, ResumeBuffered, ResumeHandedOff, SuspendedInteraction
 
 from tai42_kit.backend import INSPECTION_TOOLS, BackendInspection, UnsupportedBackendTool, register_inspection_tools
 from tai42_kit.backend.job_context import running_job
@@ -212,3 +213,13 @@ async def test_a_job_reads_a_result_at_once_but_never_waits_for_one() -> None:
         with pytest.raises(RuntimeError, match=r"^backend_task_result cannot wait"):
             await tools["backend_task_result"]("t1", 1.0)
     assert inspection.result_timeouts == [None]
+
+
+@pytest.mark.parametrize("signal", [SuspendedInteraction(interaction_id="i-1"), ResumeBuffered(), ResumeHandedOff()])
+async def test_the_result_of_a_task_that_stopped_to_ask_is_a_record_never_the_reader_s_own_pause(
+    signal: ParkSignal,
+) -> None:
+    # A park signal a tool returns is that tool's own pause; reading a task's result pauses nothing.
+    inspection = _Inspection()
+    inspection.result = (True, "complete", signal)
+    assert await _register(inspection)["backend_task_result"]("t1") == signal.model_dump(mode="json")

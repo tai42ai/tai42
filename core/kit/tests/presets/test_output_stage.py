@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from tai42_contract.app import tai42_app
 from tai42_contract.interactions import RunFailed
 from tai42_contract.presets import PresetOutputStage
 from tai42_contract.secrets import SecretValue
@@ -13,12 +16,24 @@ from tai42_contract.secrets import SecretValue
 from tai42_kit.compute.errors import ComputeWorkerLostError
 from tai42_kit.presets import output_stage
 from tai42_kit.presets.output_stage import PresetOutputError, run_output_stage, run_output_stages
+from tai42_kit.presets.testing import StoredPresets
 from tai42_kit.utils.data.jq_errors import JqBudgetExceededError
+from tai42_kit.utils.data.jq_library_testing import BrokenLibrary, OwnerViews, provider_bound
 
 _TOKEN_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {"token": {"type": "string", "minLength": 6}},
 }
+
+
+@pytest.fixture(autouse=True)
+def presets() -> Iterator[StoredPresets]:
+    """The stored presets whose stages the tests run, each alice's."""
+    stored = StoredPresets()
+    for name in ("p", "inner", "outer"):
+        stored.put(name, owner="alice")
+    with tai42_app.bound(SimpleNamespace(presets=stored)):
+        yield stored
 
 
 async def test_a_failed_run_passes_untouched() -> None:
@@ -178,3 +193,26 @@ async def test_a_tuple_is_checked_as_an_array() -> None:
         await run_output_stage(
             PresetOutputStage(preset="p", output_schema={"properties": {"a": numbers}}), {"a": ("x",)}
         )
+
+
+async def test_the_map_composes_in_the_view_of_the_preset_s_owner_as_the_preset_stands(presets: StoredPresets) -> None:
+    stage = PresetOutputStage(preset="p", output_map="whose")
+    with provider_bound(OwnerViews(alice='def whose: "alice";', bob='def whose: "bob";')):
+        assert await run_output_stage(stage, None) == "alice"
+        presets.put("p", owner="bob")
+        assert await run_output_stage(stage, None) == "bob"
+
+
+async def test_a_map_of_a_preset_that_is_gone_refuses_the_result(presets: StoredPresets) -> None:
+    presets.remove("p")
+    with pytest.raises(PresetOutputError, match=r"^preset p does not exist \(deleted\)$") as caught:
+        await run_output_stage(PresetOutputStage(preset="p", output_map="."), {"a": 1})
+    assert caught.value.preset == "p"
+    assert caught.value.__suppress_context__
+
+
+async def test_a_library_that_does_not_build_fails_the_map_and_no_stage_without_one() -> None:
+    with provider_bound(BrokenLibrary()):
+        assert await run_output_stage(PresetOutputStage(preset="p", output_schema={"type": "object"}), {}) == {}
+        with pytest.raises(PresetOutputError, match=r"^preset 'p' output map failed$"):
+            await run_output_stage(PresetOutputStage(preset="p", output_map="."), {})

@@ -21,7 +21,6 @@ from tai42_contract.states import (
     AttachReconcileContext,
     AttachReconcileRecords,
     CompletedOrigin,
-    ConsumerRow,
     DeclarationInUseError,
     HeldPendingSave,
     RecordCheckItem,
@@ -42,6 +41,7 @@ from tai42_contract.states import (
     SubjectCandidates,
     SubjectRefusedError,
     TemplateJqApplyResult,
+    TemplateJqCall,
     TemplateJqResult,
     TemplateValidationError,
     ValidationReason,
@@ -308,6 +308,24 @@ def test_write_origin_meta_is_bounded_and_must_be_a_json_object():
         WriteOrigin(meta={"bad": {1, 2}})
 
 
+@pytest.mark.parametrize("letter", ["ש", "ж", "😀"])
+def test_write_origin_meta_is_counted_in_the_bytes_of_its_text(letter: str):
+    from tai42_contract.states.models import MAX_ORIGIN_META_BYTES
+
+    room = MAX_ORIGIN_META_BYTES - len(b'{"note":""}')
+    size = len(letter.encode())
+    full = {"note": letter * (room // size) + "x" * (room % size)}
+
+    assert WriteOrigin(meta=full).meta == full
+    with pytest.raises(ValidationError, match=f"origin meta is {MAX_ORIGIN_META_BYTES + 1} bytes serialized"):
+        WriteOrigin(meta={"note": full["note"] + "x"})
+
+
+def test_write_origin_meta_refuses_a_number_that_is_not_finite():
+    with pytest.raises(ValidationError, match="origin meta must be a JSON object"):
+        WriteOrigin(meta={"ratio": float("nan")})
+
+
 def test_completed_origin_adds_the_platform_stamped_fields():
     completed = CompletedOrigin(consumer="planner", door="hook", actor="k-fire", turn_id="t9", inbound_id="in-1")
     assert (completed.door, completed.actor, completed.turn_id, completed.inbound_id) == (
@@ -460,6 +478,20 @@ def test_state_batch_write_refuses_input_without_template_jq():
         )
 
 
+def test_a_batch_item_and_a_program_call_name_the_principal_use_is_asked_of():
+    subject = StateSubject(target_kind="tool", target_name="relay", kind="thread", key="t1")
+    write = StateBatchWrite(state="alerts", subject=subject, ops=[], origin=WriteOrigin())
+
+    assert write.principal is None
+    assert TemplateJqCall(name="open_items").principal is None
+    named = StateBatchWrite(state="alerts", subject=subject, ops=[], origin=WriteOrigin(), principal="alice")
+    assert StateBatchWrite.model_validate(named.model_dump(mode="json")) == named
+    assert named.principal == "alice"
+    assert TemplateJqCall(name="open_items", principal="alice").principal == "alice"
+    with pytest.raises(ValidationError, match="principal"):
+        TemplateJqCall(name="open_items", principal="")
+
+
 def test_state_batch_write_forbids_extra_keys():
     subject = StateSubject.model_validate(_subject())
     with pytest.raises(ValidationError):
@@ -495,18 +527,6 @@ def test_declaration_served_updated_at_is_optional_and_refused_shape_stays_forbi
         updated_at="2026-09-06T00:00:00Z",  # type: ignore[arg-type]
     )
     assert served.updated_at is not None
-
-
-def test_consumer_row_allows_an_unavailable_marker():
-    assert ConsumerRow(kind="plugin_consumer", name="planner", detail="binds thread").name == "planner"
-    assert ConsumerRow(kind="schedule", unavailable="no scheduling backend").unavailable
-
-
-def test_consumer_row_names_its_record_s_owned_kind_or_counts_the_withheld():
-    assert ConsumerRow(kind="plugin_consumer", name="planner", owned_kind="presets").owned_kind == "presets"
-    assert ConsumerRow(kind="preset", detail="2 you may not read", withheld=2).withheld == 2
-    with pytest.raises(ValidationError):
-        ConsumerRow(kind="preset", withheld=0)
 
 
 # --------------------------------------------------------------------------- #
@@ -639,6 +659,8 @@ def test_appstates_enumerates_its_members():
         "put_template",
         "delete_template",
         "get_rendered_template",
+        "assert_usable",
+        "assert_templates_usable",
         "rendered_attachments",
         "render_template",
         "resolve_template_jq",

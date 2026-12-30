@@ -1,114 +1,174 @@
-"""``SubMcpAppRouter`` coverage: route register/reload/unregister + exit-stack
-teardown, the build/cache seam, and the ASGI ``__call__`` dispatch (slug parse,
-404s, http/sse scope rewriting, and the auth-middleware gate).
+"""``SubMcpAppRouter`` coverage: a mount's registration and what a serve makes of the stored one, the
+build and the close of its sub-app, the mounts of each serving generation, and the ASGI ``__call__``
+dispatch (slug parse, 404s, scope rewriting, and the auth-middleware gate).
 
-The per-slug sub-server build is the FastMCP seam — for the dispatch tests it is
-replaced with a recording fake ASGI app, so the router's routing logic is
-exercised without standing up a real FastMCP server. Auth is enforced app-level
-upstream (fastmcp wraps the whole app including this mount), so an integration
-test pins the denial through the real ``ResourceGuardMiddleware`` wrapping a
-finalized, mounted app — the app-level chain that guards the mount.
+The dispatch and lifecycle tests replace the sub-app build with a recording fake, so the router's
+own logic is exercised without a real FastMCP server; what a mount serves of the live tools is read
+from the server a real build makes. Auth is enforced app-level upstream (fastmcp wraps the whole app
+including this mount), so an integration test pins the denial through the real
+``ResourceGuardMiddleware`` wrapping a finalized, mounted app.
 """
 
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import logging
 import re
 import threading
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from fastmcp import Client, FastMCP
+from fastmcp.exceptions import ToolError
 from starlette.applications import Starlette
-from starlette.types import ASGIApp
 from tai42_contract.sub_mcp import RouteConfig
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, poll_until_blocking, wait_reached
 
-from tai42_skeleton.app import admission as admission_mod
-from tai42_skeleton.app import sub_mcp_app as sub_mcp_app_module
+from tai42_skeleton.app.boot_rules import SERVE_WORKERS_VAR
+from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.sub_mcp_app import (
     ROOT_PREFIX,
-    SubAppLifespan,
     SubMcpAppRouter,
     sub_mcp_access_pattern,
+    sub_mcp_endpoint_url,
     sub_mcp_mount_url,
 )
-from tai42_skeleton.config.deployment_env import DeploymentOwnership
+from tai42_skeleton.app.sub_mcp_lifespan import OpenSubApp, RunningCalls, SubAppLifespan
+from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.sub_mcp import store as store_mod
+from tai42_skeleton.sub_mcp.store import InMemorySubMcpStore
 
-from ._deferred_retire_tail import deferred_tails_finished
+from .._fakes.access_control_gate import set_access_control
+
+_NO_APP = cast("Starlette", None)
+
+
+@pytest.fixture(autouse=True)
+def store(monkeypatch: pytest.MonkeyPatch) -> InMemorySubMcpStore:
+    """The registration store of this test alone."""
+    fresh = InMemorySubMcpStore()
+    monkeypatch.setattr(store_mod, "_IN_MEMORY_STORE", fresh)
+    return fresh
+
+
+class _Core:
+    """A serving core stand-in: one generation's identity."""
+
+
+class _FakeTools:
+    """A live registry serving every name."""
+
+    async def has_tool(self, _name: str) -> bool:
+        return True
+
+
+class _FakeApp:
+    """A minimal owning-app stand-in: the generation the work belongs to, and the live one."""
+
+    def __init__(self) -> None:
+        self.tools = _FakeTools()
+        self._live_serving_core = self._serving_core = _Core()
 
 
 class _FakeLifespan(SubAppLifespan):
-    """A ``SubAppLifespan`` stand-in for the teardown tests.
+    """A ``SubAppLifespan`` whose close records the loop it ran on, then raises ``error`` when one is given."""
 
-    The router stores a real ``SubAppLifespan`` per built slug and, on
-    unregister/reset/shutdown, invokes only its ``aclose()``. This fake skips the
-    real sub-app + dedicated-task machinery and drives just that one method: its
-    ``aclose()`` runs an optional async callback (to record that — and on which
-    loop — teardown ran) and then optionally re-raises, so a failing teardown can
-    be exercised. It is genuinely a ``SubAppLifespan`` (subclass), so it satisfies
-    the ``dict[str, SubAppLifespan]`` registry contract without weakening it.
-    """
-
-    def __init__(
-        self,
-        *,
-        on_close: Callable[[], Awaitable[None]] | None = None,
-        error: BaseException | None = None,
-    ) -> None:
-        self._on_close = on_close
+    def __init__(self, error: Exception | None = None) -> None:
         self._error_to_raise = error
+        self.closed_on: asyncio.AbstractEventLoop | None = None
 
     async def aclose(self) -> None:
-        if self._on_close is not None:
-            await self._on_close()
+        self.closed_on = asyncio.get_running_loop()
         if self._error_to_raise is not None:
             raise self._error_to_raise
 
 
-class _FakeApp:
-    """A minimal owning-app stand-in for the router. It carries a ``fastmcp``
-    escape hatch (unused by dispatch — auth is enforced app-level upstream) and,
-    for the real-build tests, the process app supplies ``tools``."""
-
-    def __init__(self):
-        self.fastmcp = SimpleNamespace()
-
-
 class _FakeSub:
-    """A recording ASGI sub-server stand-in."""
+    """A recording ASGI sub-server serving ``tools``; with ``gate`` set, a request answers once it opens."""
 
-    def __init__(self):
-        self.scopes: list = []
+    def __init__(self, tools: list[str], error: Exception | None = None) -> None:
+        self.tools = tools
+        self.lifespan = _FakeLifespan(error)
+        self.scopes: list[Any] = []
+        self.gate: asyncio.Event | None = None
+        self.entered = asyncio.Event()
 
-    async def __call__(self, scope, receive, send):
+    @property
+    def closed(self) -> bool:
+        return self.lifespan.closed_on is not None
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         self.scopes.append(scope)
+        self.entered.set()
+        if self.gate is not None:
+            await park_until(self.gate)
         await send({"type": "http.response.start", "status": 200, "headers": []})
-        await send({"type": "http.response.body", "body": b"ok"})
+        await send({"type": "http.response.body", "body": "|".join(self.tools).encode()})
 
 
-async def _drive(asgi, scope):
-    sent: list = []
+class _Builds:
+    """The fake build of a router: every sub-app it made, and a gate a build parks on when set."""
 
-    async def receive():
+    def __init__(self, router: SubMcpAppRouter) -> None:
+        self.made: list[_FakeSub] = []
+        self.gate: asyncio.Event | None = None
+        self.parked = asyncio.Event()
+        self.close_error: Exception | None = None
+        router._build_sub_app = self._build  # type: ignore[method-assign]
+
+    async def _build(self, _slug: str, config: RouteConfig) -> OpenSubApp:
+        sub = _FakeSub(config.tools, self.close_error)
+        self.made.append(sub)
+        if self.gate is not None:
+            self.parked.set()
+            await park_until(self.gate)
+        return OpenSubApp(sub, sub.lifespan, RunningCalls())
+
+
+def _router() -> tuple[SubMcpAppRouter, _Builds]:
+    router = SubMcpAppRouter(app=cast("Any", _FakeApp()))
+    return router, _Builds(router)
+
+
+def _mounted_scope(path: str, *, host_prefix: str = "", method: str = "POST") -> dict[str, Any]:
+    """The scope a real Starlette mount of the router hands it: the full path, raw target
+    included, and a ``root_path`` carrying every mount up to and including the router's own."""
+    full = f"{host_prefix}{path}"
+    return {
+        "type": "http",
+        "method": method,
+        "path": full,
+        "raw_path": full.encode(),
+        "root_path": f"{host_prefix}{ROOT_PREFIX}",
+    }
+
+
+async def _drive(asgi: Any, scope: dict[str, Any]) -> list[Any]:
+    sent: list[Any] = []
+
+    async def receive() -> dict[str, Any]:
         return {"type": "http.request", "body": b"", "more_body": False}
 
-    async def send(message):
+    async def send(message: Any) -> None:
         sent.append(message)
 
     await asgi(scope, receive, send)
     return sent
 
 
-def _router() -> SubMcpAppRouter:
-    return SubMcpAppRouter(app=_FakeApp())
+async def _served_by(router: SubMcpAppRouter, slug: str = "svc") -> tuple[int, bytes]:
+    """The status and body a request to ``slug`` answers: a fake sub-app's body is its tools."""
+    start, body = await _drive(router, _mounted_scope(f"/app/{slug}/x"))
+    return start["status"], body["body"]
 
 
-# -- route management ---------------------------------------------------------
+NOT_FOUND = (404, b"Unknown Route")
+
+
+# -- a registration -----------------------------------------------------------
 
 
 def test_mount_url_and_access_pattern_are_served_per_slug():
@@ -122,352 +182,481 @@ def test_mount_url_and_access_pattern_are_served_per_slug():
     assert pattern.fullmatch("/app/chat-linex/mcp") is None
 
 
+@pytest.mark.parametrize("transport", ["http", "sse"])
+async def test_the_endpoint_url_is_where_the_mount_answers_a_client(transport: str) -> None:
+    async with _live_router() as router:
+        await router.register_sub_mcp_app("svc", ["greet"], transport=transport)
+        built = await router._get_or_build_app("svc")
+        assert built is not None
+        stream_path = cast("Starlette", built.asgi_app).state.path
+    assert sub_mcp_endpoint_url("svc", transport) == f"{sub_mcp_mount_url('svc')}{stream_path}".rstrip("/")
+
+
 async def test_root_prefix_and_routes_properties():
-    r = _router()
-    assert r.root_prefix == ROOT_PREFIX
-    assert r.routes == {}
-    await r.bind_route("svc", ["t1"], transport="http")
-    assert r.routes["svc"] == RouteConfig(tools=["t1"], transport="http")
+    router, _ = _router()
+    assert router.root_prefix == ROOT_PREFIX
+    assert router.routes == {}
+    await router.bind_route("svc", ["t1"], transport="http")
+    assert router.routes == {"svc": RouteConfig(tools=["t1"], transport="http")}
 
 
-_ECHO_MANIFEST = {"tools": [{"title": "fx", "module": "tests.presets._fixtures", "include": ["echo"]}]}
+_TOOLS_MANIFEST = {"tools": [{"title": "fx", "module": "tests.app._fixtures.plain_tools", "include": ["greet"]}]}
+
+
+@asynccontextmanager
+async def _live_router() -> AsyncIterator[SubMcpAppRouter]:
+    """The process app's router, the app serving ``greet``."""
+    async with app.app_context(Manifest.model_validate(_TOOLS_MANIFEST)):
+        router = cast("SubMcpAppRouter", app.sub_app.mcp_sub_app_router)
+        async with router.lifespan(_NO_APP):
+            yield router
 
 
 async def test_router_register_refuses_unknown_tool():
-    from tai42_skeleton.app.instance import app
-    from tai42_skeleton.manifest import Manifest
     from tai42_skeleton.operations.errors import BadRequestError
 
-    async with app.app_context(Manifest.model_validate(_ECHO_MANIFEST)):
-        router = cast(SubMcpAppRouter, app.sub_app.mcp_sub_app_router)
+    async with _live_router() as router:
         with pytest.raises(BadRequestError) as refused:
-            await router.register_sub_mcp_app("ops", ["echo", "ghost", "phantom"])
+            await router.register_sub_mcp_app("ops", ["greet", "ghost", "phantom"])
         assert refused.value.message == (
             "served tool 'ghost' is not a registered tool\nserved tool 'phantom' is not a registered tool"
         )
         assert "ops" not in router.routes
 
-        await router.register_sub_mcp_app("ops", ["echo"])
-        assert router.routes["ops"] == RouteConfig(tools=["echo"], transport="http")
+        await router.register_sub_mcp_app("ops", ["greet"])
+        assert router.routes["ops"] == RouteConfig(tools=["greet"], transport="http")
 
 
 async def test_bind_route_binds_a_tool_no_registry_serves():
-    r = _router()
-    await r.bind_route("ops", ["ghost"])
-    assert r.routes["ops"] == RouteConfig(tools=["ghost"], transport="http")
-
-
-async def test_register_existing_slug_reloads():
-    r = _router()
-    await r.bind_route("svc", ["a"])
-    await r.bind_route("svc", ["b"])  # reload path -> unregister first
-    assert r.routes["svc"].tools == ["b"]
+    router, _ = _router()
+    await router.bind_route("ops", ["ghost"])
+    assert router.routes["ops"] == RouteConfig(tools=["ghost"], transport="http")
 
 
 @pytest.mark.parametrize("bad", ["bad/slug", "Bad", "svc\n", "-lead", "", "café"])
-async def test_register_rejects_malformed_slug(bad):
-    # The slug is validated at the core, so EVERY caller (the HTTP router AND the
-    # backup-restore path) is guarded: a malformed slug — one that would mint an
-    # unreachable, undeletable route — is rejected loudly here, not silently minted.
-    r = _router()
+async def test_register_rejects_malformed_slug(bad: str):
+    router, _ = _router()
     with pytest.raises(ValueError, match="must match"):
-        await r.register_sub_mcp_app(bad, ["t1"])
-    assert r.routes == {}
+        await router.register_sub_mcp_app(bad, ["t1"])
+    assert router.routes == {}
 
 
-@pytest.mark.parametrize("bad", ["ws", "grpc", "HTTP", ""])
-async def test_register_rejects_unknown_transport(bad):
-    # Transport is validated at the core so an unknown transport is rejected
-    # loudly instead of silently built as ``http``, guarding the backup-restore
-    # path as well as the HTTP router.
-    r = _router()
-    with pytest.raises(ValueError, match="transport"):
-        await r.register_sub_mcp_app("svc", ["t1"], transport=bad)
-    assert r.routes == {}
+@pytest.mark.parametrize("bad", ["ws", "grpc", "HTTP", "", "stdio"])
+async def test_register_refuses_a_transport_that_serves_nothing_over_http(bad: str):
+    router, _ = _router()
+    with pytest.raises(ValueError, match=re.escape("must be one of ('http', 'sse')")):
+        await router.register_sub_mcp_app("svc", ["t1"], transport=bad)
+    assert router.routes == {}
 
 
-async def test_unregister_clears_route_cache_and_exit_stack():
-    r = _router()
-    await r.register_sub_mcp_app("svc", [])
-    r._server_cache["svc"] = None
+@pytest.mark.parametrize("bind", ["register_sub_mcp_app", "bind_route"])
+async def test_an_sse_mount_is_refused_on_a_server_with_several_workers(monkeypatch: pytest.MonkeyPatch, bind: str):
+    router, _ = _router()
+    monkeypatch.setenv(SERVE_WORKERS_VAR, "2")
+    with pytest.raises(ValueError, match="'svc' is not supported on a server with 2 workers: each SSE session"):
+        await getattr(router, bind)("svc", [], transport="sse")
+    assert router.routes == {}
+    await getattr(router, bind)("svc", [], transport="http")
 
-    closed = {"ok": False}
-
-    async def _mark() -> None:
-        closed["ok"] = True
-
-    r._app_exit_stacks["svc"] = _FakeLifespan(on_close=_mark)
-    await r.unregister_sub_mcp_app("svc")
-    assert "svc" not in r.routes
-    assert "svc" not in r._server_cache
-    assert "svc" not in r._app_exit_stacks
-    assert closed["ok"] is True
+    monkeypatch.setenv(SERVE_WORKERS_VAR, "1")
+    await getattr(router, bind)("svc", [], transport="sse")
+    assert router.routes["svc"].transport == "sse"
 
 
-async def test_unregister_reraises_exit_stack_error_after_cleanup():
-    r = _router()
+async def test_route_mutation_and_the_close_it_causes_run_from_another_loop(store: InMemorySubMcpStore):
+    # A register or unregister an in-process backend job drives on its own loop changes the
+    # mounts at once; the sub-app closes on the loop that serves it.
+    router, builds = _router()
+    await router.bind_route("a", [])
+    await store.save_route("a", RouteConfig(tools=[]))
+    assert await _served_by(router, "a") == (200, b"")
 
-    r._app_exit_stacks["svc"] = _FakeLifespan(error=RuntimeError("teardown boom"))
-    # A failing close must surface loudly — never report the sub-app removed
-    # while it leaked...
-    with pytest.raises(RuntimeError, match="teardown boom"):
-        await r.unregister_sub_mcp_app("svc")
-    # ...but the entry is still dropped, so a retry cannot re-close it.
-    assert "svc" not in r._app_exit_stacks
+    raised: list[BaseException] = []
 
-
-async def test_reset_clears_routes_cache_and_closes_stacks(monkeypatch: pytest.MonkeyPatch):
-    from tai42_skeleton.app import epoch as epoch_mod
-
-    monkeypatch.setattr(epoch_mod, "_current", None)  # no live generation: a cold start
-    r = _router()
-    await r.register_sub_mcp_app("svc", [])
-    r._server_cache["svc"] = cast(ASGIApp, _FakeSub())
-
-    closed = {"fired": False}
-
-    async def _on_close() -> None:
-        closed["fired"] = True
-
-    r._app_exit_stacks["svc"] = _FakeLifespan(on_close=_on_close)
-
-    r.reset()
-
-    # Routes + cache + stack registry are cleared so stale sub-apps stop serving.
-    assert r.routes == {}
-    assert r._server_cache == {}
-    assert r._app_exit_stacks == {}
-    # The stale sub-app's lifespan teardown was scheduled on the running loop.
-    await asyncio.sleep(0)
-    assert closed["fired"] is True
-
-
-async def test_reset_hands_the_stale_lifespans_to_the_live_generation(monkeypatch: pytest.MonkeyPatch):
-    """While a generation serves (a rebuild runs under it) the dropped sub-apps' lifespans are
-    that generation's: reset leaves them open, and the generation closes them with its own
-    transports."""
-    from tai42_skeleton.app import epoch as epoch_mod
-
-    live = epoch_mod.Epoch(number=0)
-    monkeypatch.setattr(epoch_mod, "_current", live)
-    r = _router()
-    await r.register_sub_mcp_app("svc", [])
-    closed: list[str] = []
-
-    async def _on_close() -> None:
-        closed.append("svc")
-
-    r._app_exit_stacks["svc"] = _FakeLifespan(on_close=_on_close)
-
-    r.reset()
-
-    assert (r.routes, r._server_cache, r._app_exit_stacks) == ({}, {}, {})
-    await asyncio.sleep(0)
-    assert closed == [], "reset closed a lifespan the live generation still serves"
-    await live.close_transports()
-    assert closed == ["svc"]
-
-
-async def test_a_mount_session_driving_a_reload_keeps_its_lifespan_until_it_answers(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    """A tool call over ``/app/{slug}`` that drives a reload: the rebuild drops the cached
-    mount, and the mount's lifespan — the transport carrying the call's reply — closes only
-    after the call has answered, with the retired generation's other transports."""
-    from tai42_skeleton.app import epoch as epoch_mod
-    from tai42_skeleton.app.instance import app
-    from tai42_skeleton.app.reload_gate import reload_gate
-
-    boot = epoch_mod.Epoch(number=0, core=app._build_serving_core())
-    monkeypatch.setattr(epoch_mod, "_current", boot)
-    monkeypatch.setattr(epoch_mod, "_serving_slot", {})
-    r = _router()
-    await r.bind_route("svc", ["reload_config"])
-    order: list[str] = []
-
-    async def _mount_closed() -> None:
-        order.append("mount closed")
-
-    r._app_exit_stacks["svc"] = _FakeLifespan(on_close=_mount_closed)
-
-    async def _build(_epoch: Any) -> Any:
-        return _FakeSub()
-
-    async def _reset_router(epoch: epoch_mod.Epoch) -> None:
-        epoch.core = app._build_serving_core()
-        r.reset()
-
-    async def _driver() -> None:
-        async with reload_gate.driving():
-            # The rebuild installs a fresh serving core and resets the sub-MCP router, as ``start()`` does.
-            await epoch_mod.build_and_swap_epoch(
-                {},
-                rebuild=_reset_router,
-                build_serving_app=_build,
-                drain_deadline=0.05,
-                ownership=DeploymentOwnership(),
-            )
-        await asyncio.sleep(0.2)  # the reload's fleet wait, past the drain budget
-        order.append("driver answered")
-
-    async def _app(scope: Any, receive: Any, send: Any) -> None:
-        await _driver()
-
-    await admission_mod.EpochAdmissionApp(_app, boot)({"type": "http"}, None, None)  # type: ignore[arg-type]
-    await deferred_tails_finished()
-    assert order == ["driver answered", "mount closed"]
-
-
-async def test_start_resets_stale_sub_app_routes():
-    # start()/update() must reset the router so a sub-app from the previous
-    # generation stops serving after a re-init.
-    from tai42_skeleton.app.instance import app
-    from tai42_skeleton.manifest import Manifest
-
-    from ._fixtures.reload import reload_with
-
-    manifest = Manifest.model_validate({})
-
-    async def run():
-        async with app.app_context(manifest):
-            router = cast(SubMcpAppRouter, app.sub_app.mcp_sub_app_router)
-            await router.register_sub_mcp_app("svc", [], transport="stdio")
-            assert "svc" in router.routes
-            await reload_with(app, manifest)
-            assert "svc" not in router.routes
-
-    await run()
-
-
-async def test_route_mutation_runs_on_a_backend_job_loop():
-    # register/unregister mutate state under a loop-agnostic threading.Lock, not
-    # the loop-bound _build_lock, so a register or unregister an in-process backend job
-    # drives on its own loop can't raise "asyncio.Lock ... is bound to a different event loop".
-    r = _router()
-    await r.register_sub_mcp_app("a", [], transport="stdio")
-    # Build "a" on THIS loop so _build_lock binds to it.
-    assert await r._get_or_build_app("a") is None
-
-    captured: list[BaseException] = []
-
-    def on_job_loop():
-        async def ops():
-            await r.register_sub_mcp_app("b", [], transport="stdio")
-            await r.unregister_sub_mcp_app("a")
+    def on_job_loop() -> None:
+        async def ops() -> None:
+            await router.bind_route("b", [])
+            await router.unregister_sub_mcp_app("a")
 
         try:
             asyncio.run(ops())
-        except BaseException as exc:  # a cross-loop _build_lock acquire would land here
-            captured.append(exc)
+        except BaseException as exc:
+            raised.append(exc)
 
     thread = threading.Thread(target=on_job_loop)
     thread.start()
     await poll_until(lambda: not thread.is_alive())
 
-    assert not captured, f"route mutation raised on a backend job loop: {captured}"
-    assert "b" in r.routes
-    assert "a" not in r.routes
+    assert raised == []
+    assert list(router.routes) == ["b"]
+    await poll_until(lambda: builds.made[0].closed)
+    assert builds.made[0].lifespan.closed_on is asyncio.get_running_loop()
 
 
-async def test_build_stdio_returns_none_and_caches():
-    r = _router()
-    await r.register_sub_mcp_app("stdio_svc", [], transport="stdio")
-    built = await r._get_or_build_app("stdio_svc")
-    assert built is None
-    assert r._server_cache["stdio_svc"] is None
+# -- what a serve makes of the stored registration ----------------------------
 
 
-async def test_get_or_build_unknown_slug_is_none():
-    r = _router()
-    assert await r._get_or_build_app("nope") is None
+async def test_a_registration_changed_in_the_store_is_served_with_its_new_tools(store: InMemorySubMcpStore):
+    # Another worker's edit reaches this one through the store alone.
+    router, builds = _router()
+    await store.save_route("svc", RouteConfig(tools=["old"]))
+    assert await _served_by(router) == (200, b"old")
+
+    await store.save_route("svc", RouteConfig(tools=["new"]))
+    assert await _served_by(router) == (200, b"new")
+    assert router.routes["svc"].tools == ["new"]
+    await poll_until(lambda: builds.made[0].closed)
+    assert not builds.made[1].closed
+
+
+async def test_a_registration_deleted_from_the_store_is_served_no_more(store: InMemorySubMcpStore):
+    router, builds = _router()
+    await router.bind_route("svc", ["t"])
+    await store.save_route("svc", RouteConfig(tools=["t"]))
+    assert await _served_by(router) == (200, b"t")
+
+    await store.delete_route("svc")
+    assert await _served_by(router) == NOT_FOUND
+    assert router.routes == {}
+    await poll_until(lambda: builds.made[0].closed)
+
+
+async def test_a_registration_made_at_the_router_is_served_with_nothing_stored(store: InMemorySubMcpStore):
+    router, builds = _router()
+    await router.register_sub_mcp_app("svc", [])
+    assert await _served_by(router) == (200, b"")
+    assert await _served_by(router) == (200, b"")
+    assert len(builds.made) == 1
+    assert await store.list_routes() == {}
+
+
+async def test_an_unchanged_registration_keeps_its_built_app(store: InMemorySubMcpStore):
+    router, builds = _router()
+    await store.save_route("svc", RouteConfig(tools=["t"]))
+    await _served_by(router)
+    await router.bind_route("svc", ["t"])
+    await _served_by(router)
+    assert len(builds.made) == 1
+    assert not builds.made[0].closed
+
+
+@pytest.mark.parametrize(("change", "served"), [("replace", (200, b"new")), ("delete", NOT_FOUND)])
+async def test_a_registration_changed_during_its_first_build_is_never_served_as_it_was(
+    store: InMemorySubMcpStore, change: str, served: tuple[int, bytes]
+):
+    router, builds = _router()
+    builds.gate = asyncio.Event()
+    await store.save_route("svc", RouteConfig(tools=["old"]))
+    first = asyncio.create_task(_served_by(router))
+    await wait_reached(builds.parked, "the first build parked")
+
+    if change == "replace":
+        await store.save_route("svc", RouteConfig(tools=["new"]))
+        await router.bind_route("svc", ["new"])
+    else:
+        await store.delete_route("svc")
+        await router.unregister_sub_mcp_app("svc")
+    builds.gate.set()
+
+    assert await first == served
+    assert await _served_by(router) == served
+    await poll_until(lambda: builds.made[0].closed)
+
+
+async def test_a_delete_during_the_first_requests_store_read_holds_from_the_next_request(
+    monkeypatch: pytest.MonkeyPatch, store: InMemorySubMcpStore
+):
+    router, _ = _router()
+    await store.save_route("svc", RouteConfig(tools=["old"]))
+    read, resume = asyncio.Event(), asyncio.Event()
+    get_route = store.get_route
+
+    async def slow_get_route(slug: str) -> RouteConfig | None:
+        stored = await get_route(slug)
+        read.set()
+        await park_until(resume)
+        return stored
+
+    monkeypatch.setattr(store, "get_route", slow_get_route)
+    first = asyncio.create_task(_served_by(router))
+    await wait_reached(read, "the first request's store read")
+    await store.delete_route("svc")
+    await router.unregister_sub_mcp_app("svc")
+    resume.set()
+    await first
+    assert await _served_by(router) == NOT_FOUND
+
+
+async def test_first_requests_arriving_together_are_served_by_one_app(
+    monkeypatch: pytest.MonkeyPatch, store: InMemorySubMcpStore
+):
+    # The second request reads the store before the first bound the mount, and goes on only
+    # once the first one's call runs on the built app.
+    router, builds = _router()
+    await store.save_route("svc", RouteConfig(tools=["t"]))
+    resumes = [asyncio.Event(), asyncio.Event()]
+    reads: list[None] = []
+    get_route = store.get_route
+
+    async def staggered_get_route(slug: str) -> RouteConfig | None:
+        stored = await get_route(slug)
+        reads.append(None)
+        await park_until(resumes[len(reads) - 1])
+        return stored
+
+    monkeypatch.setattr(store, "get_route", staggered_get_route)
+    first = asyncio.create_task(_served_by(router))
+    second = asyncio.create_task(_served_by(router))
+    await poll_until(lambda: len(reads) == 2)
+    resumes[0].set()
+    await poll_until(lambda: len(builds.made) == 1)
+    resumes[1].set()
+
+    assert await asyncio.gather(first, second) == [(200, b"t"), (200, b"t")]
+    assert len(builds.made) == 1
+    assert not builds.made[0].closed
+
+
+async def test_requests_waiting_on_one_build_share_it(store: InMemorySubMcpStore):
+    router, builds = _router()
+    builds.gate = asyncio.Event()
+    await store.save_route("svc", RouteConfig(tools=["t"]))
+    requests = [asyncio.create_task(_served_by(router)) for _ in range(3)]
+    await wait_reached(builds.parked, "the first build parked")
+    builds.gate.set()
+    assert await asyncio.gather(*requests) == [(200, b"t")] * 3
+    assert len(builds.made) == 1
+
+
+# -- the close of a replaced or removed app -----------------------------------
+
+
+@pytest.mark.parametrize("change", ["replace", "remove"])
+async def test_a_running_call_answers_before_its_app_closes(store: InMemorySubMcpStore, change: str):
+    router, builds = _router()
+    await store.save_route("svc", RouteConfig(tools=["old"]))
+    await _served_by(router)
+    [old] = builds.made
+    old.gate = asyncio.Event()
+    old.entered.clear()
+    running = asyncio.create_task(_served_by(router))
+    await wait_reached(old.entered, "the call running on the mount")
+
+    if change == "replace":
+        await store.save_route("svc", RouteConfig(tools=["new"]))
+        await router.bind_route("svc", ["new"])
+        assert await _served_by(router) == (200, b"new")
+    else:
+        await store.delete_route("svc")
+        await router.unregister_sub_mcp_app("svc")
+        assert await _served_by(router) == NOT_FOUND
+    assert not old.closed, "the app closed under its running call"
+
+    old.gate.set()
+    assert await running == (200, b"old")
+    await poll_until(lambda: old.closed)
+
+
+async def test_an_open_server_to_client_stream_holds_no_close(store: InMemorySubMcpStore):
+    router, builds = _router()
+    await store.save_route("svc", RouteConfig(tools=["t"]))
+    await _served_by(router)
+    [sub] = builds.made
+    sub.gate = asyncio.Event()
+    sub.entered.clear()
+    stream = asyncio.create_task(_drive(router, _mounted_scope("/app/svc/x", method="GET")))
+    await wait_reached(sub.entered, "the stream open on the mount")
+
+    await store.delete_route("svc")
+    await router.unregister_sub_mcp_app("svc")
+    await poll_until(lambda: sub.closed)
+    sub.gate.set()
+    await stream
+
+
+async def test_a_failed_close_is_logged_with_the_mount_gone(
+    store: InMemorySubMcpStore, caplog: pytest.LogCaptureFixture
+):
+    router, builds = _router()
+    builds.close_error = RuntimeError("teardown boom")
+    await store.save_route("svc", RouteConfig(tools=["t"]))
+    await _served_by(router)
+    with caplog.at_level(logging.ERROR, logger="tai42_skeleton.app.sub_mcp_app"):
+        await store.delete_route("svc")
+        await router.unregister_sub_mcp_app("svc")
+        assert router.routes == {}
+        await poll_until(lambda: "Error shutting down MCP app svc" in caplog.text)
+    assert "teardown boom" in caplog.text
+
+
+def test_a_change_never_waits_for_the_loop_that_serves_the_app(store: InMemorySubMcpStore):
+    # The serving loop is held while another thread drops the mounts: the drop returns, and the
+    # app closes on the serving loop once that loop runs again.
+    router, builds = _router()
+    serving = asyncio.new_event_loop()
+    thread = threading.Thread(target=serving.run_forever, daemon=True)
+    thread.start()
+    asyncio.run_coroutine_threadsafe(store.save_route("svc", RouteConfig(tools=["t"])), serving).result(WAIT_TIMEOUT_S)
+    asyncio.run_coroutine_threadsafe(_served_by(router), serving).result(WAIT_TIMEOUT_S)
+
+    held, release = threading.Event(), threading.Event()
+
+    def _hold() -> None:
+        held.set()
+        release.wait(WAIT_TIMEOUT_S)
+
+    serving.call_soon_threadsafe(_hold)
+    poll_until_blocking(held.is_set)
+    router.reset()
+    assert router.routes == {}
+    assert not builds.made[0].closed
+    release.set()
+    poll_until_blocking(lambda: builds.made[0].closed)
+    assert builds.made[0].lifespan.closed_on is serving
+
+    serving.call_soon_threadsafe(serving.stop)
+    poll_until_blocking(lambda: not thread.is_alive())
+    serving.close()
+
+
+# -- the mounts of each serving generation ------------------------------------
+
+
+async def test_a_builds_registrations_are_served_once_its_generation_is_live(store: InMemorySubMcpStore):
+    router, builds = _router()
+    owner = cast("_FakeApp", router._app)
+    live = owner._live_serving_core
+    await router.register_sub_mcp_app("live", [])
+    assert await _served_by(router, "live") == (200, b"")
+
+    owner._serving_core = built = _Core()
+    router.reset()
+    await router.register_sub_mcp_app("built", [])
+    assert list(router.routes) == ["built"]
+    assert await _served_by(router, "live") == (200, b"")
+    assert await _served_by(router, "built") == NOT_FOUND
+    assert not builds.made[0].closed, "the build closed a mount of the live generation"
+
+    # A refused build: its core is dropped, the live generation's mounts stand.
+    owner._serving_core = live
+    assert list(router.routes) == ["live"]
+
+    owner._serving_core = owner._live_serving_core = built
+    assert await _served_by(router, "built") == (200, b"")
+    assert await _served_by(router, "live") == NOT_FOUND
+
+
+async def test_a_generations_lifespan_closes_its_own_apps_alone(store: InMemorySubMcpStore):
+    router, builds = _router()
+    owner = cast("_FakeApp", router._app)
+    old_generation = router.lifespan(_NO_APP)
+    await old_generation.__aenter__()
+    await router.register_sub_mcp_app("svc", [])
+    await _served_by(router)
+
+    owner._serving_core = owner._live_serving_core = _Core()
+    async with router.lifespan(_NO_APP):
+        await router.register_sub_mcp_app("svc", [])
+        await _served_by(router)
+        old, new = builds.made
+        await old_generation.__aexit__(None, None, None)
+        assert (old.closed, new.closed) == (True, False)
+        assert await _served_by(router) == (200, b"")
+    assert new.closed
+
+
+async def test_a_generations_end_closes_a_dropped_app_whose_call_still_runs(store: InMemorySubMcpStore):
+    router, builds = _router()
+    async with router.lifespan(_NO_APP):
+        await router.register_sub_mcp_app("svc", [])
+        await _served_by(router)
+        [sub] = builds.made
+        sub.gate = asyncio.Event()
+        sub.entered.clear()
+        running = asyncio.create_task(_served_by(router))
+        await wait_reached(sub.entered, "the call running on the mount")
+        await router.unregister_sub_mcp_app("svc")
+        assert not sub.closed
+    assert sub.closed
+    sub.gate.set()
+    await running
+
+
+async def test_every_app_of_an_ending_generation_is_closed_and_the_failures_raised():
+    router, builds = _router()
+    builds.close_error = RuntimeError("teardown boom")
+    generation = router.lifespan(_NO_APP)
+    await generation.__aenter__()
+    for slug in ("a", "b"):
+        await router.register_sub_mcp_app(slug, [])
+        await _served_by(router, slug)
+    with pytest.raises(ExceptionGroup, match="sub-MCP app shutdown failures") as failed:
+        await generation.__aexit__(None, None, None)
+    assert len(failed.value.exceptions) == 2
+    assert [sub.closed for sub in builds.made] == [True, True]
 
 
 # -- ASGI dispatch ------------------------------------------------------------
 
 
 async def test_websocket_scope_is_closed_explicitly():
-    r = _router()
+    router, _ = _router()
     # A websocket routed under the mount is closed with policy code 1008 (a log
     # line accompanies it), never left hanging with no ASGI message.
-    sent = await _drive(r, {"type": "websocket", "path": "/app/svc"})
+    sent = await _drive(router, {"type": "websocket", "path": "/app/svc"})
     assert sent == [{"type": "websocket.close", "code": 1008}]
 
 
 async def test_lifespan_scope_is_ignored():
-    r = _router()
-    # An unrouteable non-http, non-websocket scope is ignored (no send calls).
-    sent = await _drive(r, {"type": "lifespan"})
-    assert sent == []
-
-
-def _mounted_scope(path: str, *, host_prefix: str = "") -> dict:
-    """The scope a real Starlette mount of the router hands it: the full path, raw target
-    included, and a ``root_path`` carrying every mount up to and including the router's own."""
-    full = f"{host_prefix}{path}"
-    return {"type": "http", "path": full, "raw_path": full.encode(), "root_path": f"{host_prefix}{ROOT_PREFIX}"}
+    router, _ = _router()
+    assert await _drive(router, {"type": "lifespan"}) == []
 
 
 async def test_missing_slug_is_404():
-    r = _router()
-    sent = await _drive(r, _mounted_scope("/app/"))
-    assert sent[0]["status"] == 404
-    assert sent[1]["body"] == b"Missing Slug"
+    router, _ = _router()
+    sent = await _drive(router, _mounted_scope("/app/"))
+    assert (sent[0]["status"], sent[1]["body"]) == (404, b"Missing Slug")
 
 
 async def test_unknown_route_is_404():
-    r = _router()
-    sent = await _drive(r, _mounted_scope("/app/ghost/x"))
-    assert sent[0]["status"] == 404
-    assert sent[1]["body"] == b"Unknown Route"
-
-
-async def _register_with_fake_sub(r, slug, transport):
-    fake = _FakeSub()
-
-    async def _build(s, config):
-        return fake, _FakeLifespan()
-
-    r._build_sub_app = _build
-    await r.register_sub_mcp_app(slug, [], transport=transport)
-    return fake
+    router, _ = _router()
+    assert await _served_by(router, "ghost") == NOT_FOUND
 
 
 @pytest.mark.parametrize("host_prefix", ["", "/host"], ids=["direct", "host-prefix"])
 @pytest.mark.parametrize("transport", ["http", "sse"])
-async def test_dispatch_hands_the_sub_app_the_path_relative_to_its_slug_mount(transport, host_prefix):
-    r = _router()
-    fake = await _register_with_fake_sub(r, "svc", transport)
+async def test_dispatch_hands_the_sub_app_the_path_relative_to_its_slug_mount(transport: str, host_prefix: str):
+    router, builds = _router()
+    await router.register_sub_mcp_app("svc", [], transport=transport)
     # The slug is read from the path relative to the router's own mount, whatever host
     # prefix the request arrived under; the sub-app is mounted at "<root_path>/<slug>"
     # and serves the remainder, so an SSE sub-app announces a message address carrying
     # every prefix.
-    sent = await _drive(r, _mounted_scope("/app/svc/foo", host_prefix=host_prefix))
+    sent = await _drive(router, _mounted_scope("/app/svc/foo", host_prefix=host_prefix))
     assert sent[0]["status"] == 200
-    assert fake.scopes[0]["path"] == "/foo"
-    assert fake.scopes[0]["root_path"] == f"{host_prefix}/app/svc"
+    [scope] = builds.made[0].scopes
+    assert (scope["path"], scope["root_path"]) == ("/foo", f"{host_prefix}/app/svc")
 
 
 @pytest.mark.parametrize("path", ["/app/svc", "/app/svc/"])
-async def test_dispatch_serves_the_slug_mount_itself_as_the_sub_app_root(path):
-    r = _router()
-    fake = await _register_with_fake_sub(r, "svc", "http")
-    await _drive(r, _mounted_scope(path))
-    assert fake.scopes[0]["path"] == "/"
-    assert fake.scopes[0]["root_path"] == "/app/svc"
+async def test_dispatch_serves_the_slug_mount_itself_as_the_sub_app_root(path: str):
+    router, builds = _router()
+    await router.register_sub_mcp_app("svc", [])
+    await _drive(router, _mounted_scope(path))
+    [scope] = builds.made[0].scopes
+    assert (scope["path"], scope["root_path"]) == ("/", "/app/svc")
 
 
 @pytest.mark.parametrize(
     "path",
     ["/app//svc", "/app//svc/../../../api/login/claim", "/app/svc/./x", "/app/%73vc", "/app/svc/x/.."],
 )
-async def test_dispatch_answers_a_non_canonical_path_404_without_looking_up_the_slug(path):
-    r = _router()
-    fake = await _register_with_fake_sub(r, "svc", "http")
-    sent = await _drive(r, _mounted_scope(path))
-    assert sent[0]["status"] == 404
-    assert sent[1]["body"] == b"Unknown Route"
-    assert fake.scopes == []
-    assert "svc" not in r._server_cache
+async def test_dispatch_answers_a_non_canonical_path_404_without_looking_up_the_slug(path: str):
+    router, builds = _router()
+    await router.register_sub_mcp_app("svc", [])
+    sent = await _drive(router, _mounted_scope(path))
+    assert (sent[0]["status"], sent[1]["body"]) == NOT_FOUND
+    assert builds.made == []
 
 
 async def test_unauthenticated_request_is_denied_by_the_real_resource_guard():
@@ -484,8 +673,8 @@ async def test_unauthenticated_request_is_denied_by_the_real_resource_guard():
 
     from tai42_skeleton.access_control.middleware import ResourceGuardMiddleware
 
-    r = _router()
-    await _register_with_fake_sub(r, "svc", "http")
+    router, _ = _router()
+    await router.register_sub_mcp_app("svc", [])
 
     class _FakeVerifier:
         # Every /app route resolves to a protected resource, so the guard's auth
@@ -513,8 +702,8 @@ async def test_unauthenticated_request_is_denied_by_the_real_resource_guard():
     # Mount the router the way HttpSurface.finalize does, then wrap the app-level
     # auth chain (identity shim → real resource guard) around the whole mount.
     inner = Starlette()
-    inner.mount(ROOT_PREFIX, r)
-    guarded = ResourceGuardMiddleware(inner, verifier=cast(Any, _FakeVerifier()), public_resource_id="public-res")
+    inner.mount(ROOT_PREFIX, router)
+    guarded = ResourceGuardMiddleware(inner, verifier=cast("Any", _FakeVerifier()), public_resource_id="public-res")
     client = TestClient(_Authenticate(guarded))
 
     # No credential: the real ResourceGuardMiddleware denies (401) before the
@@ -524,587 +713,90 @@ async def test_unauthenticated_request_is_denied_by_the_real_resource_guard():
     assert client.get("/app/svc/foo", headers={"Authorization": "Bearer t"}).status_code == 200
 
 
-async def test_router_lifespan_enters_and_exits():
-    r = _router()
-    # A callback on a registered per-slug stack fires only when the lifespan
-    # exits, so its flag makes setup-open / teardown-closed observable.
-    closed = {"fired": False}
-
-    async def _on_close() -> None:
-        closed["fired"] = True
-
-    r._app_exit_stacks["slug-a"] = _FakeLifespan(on_close=_on_close)
-
-    # lifespan ignores its app argument; _FakeApp cannot structurally match Starlette.
-    async with r.lifespan(cast("Starlette", _FakeApp())):
-        assert closed["fired"] is False  # still open inside the context
-    assert closed["fired"] is True  # exit closed the registered sub-app stack
-    assert r._app_exit_stacks == {}
+# -- the real build -----------------------------------------------------------
 
 
-async def test_a_retiring_generations_lifespan_exit_leaves_the_serving_generations_sub_apps_open():
-    """Every serving generation's FastMCP lifespan enters the one process router's lifespan,
-    and two generations overlap while the old one retires. The old generation's exit closes
-    nothing the router holds — a sub-app built for the generation that now serves keeps
-    serving, and the router keeps its owner loop; the last exit closes every sub-app."""
-    r = _router()
-    closed: list[str] = []
-
-    async def _on_close() -> None:
-        closed.append("slug-a")
-
-    old_generation = r.lifespan(cast("Starlette", _FakeApp()))
-    await old_generation.__aenter__()
-    async with r.lifespan(cast("Starlette", _FakeApp())):  # the generation swapped in
-        r._app_exit_stacks["slug-a"] = _FakeLifespan(on_close=_on_close)  # built after the swap
-        await old_generation.__aexit__(None, None, None)  # the old generation retires
-        assert closed == [], "the retiring generation closed a sub-app the serving one built"
-        assert r._owner_loop is asyncio.get_running_loop()
-    assert closed == ["slug-a"]
-    assert r._owner_loop is None
+async def _tools_of(server: FastMCP) -> dict[str, str | None]:
+    """The tools a client of ``server`` is listed, each with its description."""
+    async with Client(server) as client:
+        return {tool.name: tool.description for tool in await client.list_tools()}
 
 
-async def test_real_build_http_sse_stdio_and_cache():
-    # Drive the real ``_build_sub_app`` against the process app so ``get_tool``
-    # returns a genuine FastMCP tool, covering the http/sse/stdio build branches
-    # and the build-cache reuse path.
-    from tai42_skeleton.app.instance import app
-    from tai42_skeleton.manifest import Manifest
+async def test_a_mount_lists_and_calls_the_live_tool(
+    monkeypatch: pytest.MonkeyPatch, built_sub_mcp_servers: list[FastMCP]
+):
+    set_access_control(monkeypatch, enable=False)
+    async with _live_router() as router:
+        await router.register_sub_mcp_app("svc", ["greet"])
+        await router._get_or_build_app("svc")
+        [mount] = built_sub_mcp_servers
+        assert list(await _tools_of(mount)) == ["greet"]
 
-    manifest = Manifest.model_validate(
-        {"tools": [{"title": "fxt", "module": "tests.app._fixtures.plain_tools", "include": ["greet"]}]}
-    )
+        def greet(first: str, last: str) -> str:
+            """The new form."""
+            return f"{first} {last}"
 
-    async def run():
-        async with app.app_context(manifest):
-            router = cast(SubMcpAppRouter, app.sub_app.mcp_sub_app_router)
-            async with router.lifespan(cast("Starlette", None)):
-                await router.register_sub_mcp_app("http_svc", ["greet"], transport="http")
-                built = await router._get_or_build_app("http_svc")
-                assert built is not None
-                # Second fetch reuses the cached build (no rebuild).
-                assert await router._get_or_build_app("http_svc") is built
+        app.tools.remove_tool("greet")
+        app.tools.tool(greet, force=True)
+        assert await _tools_of(mount) == {"greet": "The new form."}
+        async with Client(mount) as client:
+            result = await client.call_tool("greet", {"first": "a", "last": "b"})
+        assert result.data == "a b"
 
-                await router.register_sub_mcp_app("sse_svc", ["greet"], transport="sse")
-                assert await router._get_or_build_app("sse_svc") is not None
 
-                await router.register_sub_mcp_app("stdio_svc", ["greet"], transport="stdio")
-                assert await router._get_or_build_app("stdio_svc") is None
+async def test_a_mount_serves_its_live_tools_and_names_the_missing_ones(
+    monkeypatch: pytest.MonkeyPatch,
+    built_sub_mcp_servers: list[FastMCP],
+    caplog: pytest.LogCaptureFixture,
+    store: InMemorySubMcpStore,
+):
+    set_access_control(monkeypatch, enable=False)
 
-    await run()
+    def farewell() -> str:
+        """Served by the app, not named by the mount."""
+        return "bye"
+
+    async with _live_router() as router:
+        app.tools.tool(farewell, force=True)
+        await store.save_route("svc", RouteConfig(tools=["greet", "ghost"]))
+        with caplog.at_level(logging.WARNING, logger="tai42_skeleton.app.sub_mcp_app"):
+            await router._get_or_build_app("svc")
+            await router._get_or_build_app("svc")
+        [mount] = built_sub_mcp_servers
+        assert [record.message for record in caplog.records if record.name == "tai42_skeleton.app.sub_mcp_app"] == [
+            "sub-MCP app 'svc' serves no tool under ['ghost']: not a registered tool"
+        ]
+        assert list(await _tools_of(mount)) == ["greet"]
+        async with Client(mount) as client:
+            for unserved in ("ghost", "farewell"):
+                with pytest.raises(ToolError, match=f"^unknown tool: {unserved}$"):
+                    await client.call_tool(unserved, {})
 
 
 async def test_sub_app_carries_the_body_size_cap_inside_its_own_error_handler():
     # Each sub-app is a full Starlette app with its OWN ServerErrorMiddleware, so the
     # base app's body-size cap (outside the mount) cannot convert an over-cap escape on
     # a sub-MCP route into a 413 — that inner error handler would commit a 500 first.
-    # _build_sub_app injects BodyLimitMiddleware into each sub-app's own Starlette stack
-    # (inside its ServerErrorMiddleware), so /app/{slug}/... answers 413 too. Reverting
-    # that injection leaves the cap absent from the sub-app's user middleware here. No
-    # tools are needed — the build produces a real Starlette app regardless.
-    from tai42_skeleton.app.instance import app
-    from tai42_skeleton.manifest import Manifest
     from tai42_skeleton.middleware.body_limit import BodyLimitMiddleware
 
-    async def run():
-        async with app.app_context(Manifest.model_validate({})):
-            router = cast(SubMcpAppRouter, app.sub_app.mcp_sub_app_router)
-            async with router.lifespan(cast("Starlette", None)):
-                for transport in ("http", "sse"):
-                    slug = f"{transport}_svc"
-                    await router.register_sub_mcp_app(slug, [], transport=transport)
-                    sub_app = await router._get_or_build_app(slug)
-                    assert sub_app is not None
-                    assert any(m.cls is BodyLimitMiddleware for m in sub_app.user_middleware), transport
-
-    await run()
-
-
-# -- generation-token build race + cross-worker store fallback -----------------
-
-
-class _FakeBuiltApp:
-    """A marked fake ASGI app remembering which tools it was built from and whether
-    its recording lifespan is currently open."""
-
-    def __init__(self, tools: list[str]) -> None:
-        self.tools = list(tools)
-        self.lifespan_open = False
-        self.lifespan_entered = False
-        # Records the ``path`` the builder passed to ``http_app`` (the fake FastMCP
-        # stamps it after construction), so a test can pin that the builder mounts
-        # the streamable-HTTP endpoint at the sub-app root ("/").
-        self.http_path: str | None = None
-        # The middleware of the server the app was built from (stamped by the fake FastMCP).
-        self.server_middleware: list[object] = []
-
-    def lifespan(self, app):
-        @asynccontextmanager
-        async def _cm(_a):
-            self.lifespan_open = True
-            self.lifespan_entered = True
-            try:
-                yield
-            finally:
-                self.lifespan_open = False
-
-        return _cm(app)
-
-    async def __call__(self, scope, receive, send):
-        await send({"type": "http.response.start", "status": 200, "headers": []})
-        await send({"type": "http.response.body", "body": "|".join(self.tools).encode()})
-
-
-def _install_fake_fastmcp(monkeypatch) -> list[_FakeBuiltApp]:
-    """Swap the FastMCP seam for a recording fake and return the list of every
-    ASGI app it builds (in build order), so a test can assert the stale build's
-    lifespan was closed."""
-    built: list[_FakeBuiltApp] = []
-
-    class _FakeFastMCP:
-        def __init__(self, name: str) -> None:
-            self.name = name
-            self._tools: list[str] = []
-            self._middleware: list[object] = []
-
-        def add_tool(self, tool) -> None:
-            self._tools.append(tool)
-
-        def add_middleware(self, middleware) -> None:
-            self._middleware.append(middleware)
-
-        def http_app(self, path=None, middleware=None, stateless_http=None):
-            # Mirror FastMCP.http_app's signature: the builder passes ``path="/"``
-            # so the streamable-HTTP endpoint sits at the sub-app root (matching the
-            # dispatcher's ``/`` rewrite), and the boot's stateless mode.
-            app = _FakeBuiltApp(self._tools)
-            app.http_path = path
-            app.server_middleware = list(self._middleware)
-            built.append(app)
-            return app
-
-    monkeypatch.setattr(sub_mcp_app_module, "FastMCP", _FakeFastMCP)
-    return built
-
-
-def _gated_tools(gate: asyncio.Event, gated_name: str):
-    """A fake ``tools`` whose ``get_tool`` parks on ``gate`` for one tool name (the
-    build that must be superseded), passing every other name straight through."""
-
-    tools = SimpleNamespace(parked=asyncio.Event())
-
-    async def get_tool(name: str) -> str:
-        if name == gated_name:
-            tools.parked.set()
-            await park_until(gate)
-        return name
-
-    tools.get_tool = get_tool
-    return tools
-
-
-class _PublishingLock(asyncio.Lock):
-    """An ``asyncio.Lock`` publishing its first contended acquire: ``waiting`` is set as a holder parks behind it."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.waiting = asyncio.Event()
-
-    async def acquire(self) -> bool:
-        if self.locked():
-            self.waiting.set()
-        return await super().acquire()
-
-
-async def test_replace_during_build_serves_newest_and_closes_stale(monkeypatch):
-    # A REPLACE that lands while a build is parked must make the build discard the
-    # stale app (its lifespan closed) and retry, serving the NEWEST config — never
-    # cache the app built from the superseded config.
-    built_apps = _install_fake_fastmcp(monkeypatch)
-    gate = asyncio.Event()
-    r = _router()
-    r._owner_loop = asyncio.get_running_loop()
-    r._app.tools = _gated_tools(gate, "old")
-
-    await r.bind_route("svc", ["old"], transport="http")
-    build_task = asyncio.create_task(r._get_or_build_app("svc"))
-    # Let the build reach the parked get_tool("old").
-    await wait_reached(r._app.tools.parked, "the first build parked in its tool listing")
-
-    # REPLACE the live slug while the build is parked.
-    await r.bind_route("svc", ["new"], transport="http")
-    gate.set()
-    built = await build_task
-
-    assert isinstance(built, _FakeBuiltApp)
-    assert built.tools == ["new"]  # serves the NEWEST config, not ["old"]
-    assert r._server_cache["svc"] is built
-    assert built.lifespan_open is True  # the served app's lifespan is live
-    # Two apps were built (stale ["old"], then ["new"]); the stale one's lifespan was
-    # entered and then CLOSED rather than cached.
-    stale = built_apps[0]
-    assert stale.tools == ["old"]
-    assert stale.lifespan_entered is True
-    assert stale.lifespan_open is False
-    # Dispatch agrees with GET-visible routes: the new app serves.
-    sent = await _drive(r, _mounted_scope("/app/svc/x"))
-    assert sent[1]["body"] == b"new"
-    assert r.routes["svc"].tools == ["new"]
-
-
-async def test_unregister_during_build_returns_none_and_closes_orphan(monkeypatch):
-    # A slug unregistered mid-build yields None (a 404) and the just-built orphan
-    # stack is torn down, driven by the generation token.
-    _install_fake_fastmcp(monkeypatch)
-    gate = asyncio.Event()
-    r = _router()
-    r._owner_loop = asyncio.get_running_loop()
-    r._app.tools = _gated_tools(gate, "old")
-
-    await r.bind_route("svc", ["old"], transport="http")
-    build_task = asyncio.create_task(r._get_or_build_app("svc"))
-    await wait_reached(r._app.tools.parked, "the first build parked in its tool listing")
-
-    await r.unregister_sub_mcp_app("svc")
-    gate.set()
-    built = await build_task
-
-    assert built is None
-    assert "svc" not in r._server_cache
-    assert "svc" not in r._app_exit_stacks
-
-
-async def test_reset_then_reregister_during_build_does_not_cache_stale(monkeypatch):
-    # The global-monotonic property: a reset()-then-re-register while a build is
-    # parked must NOT let the stale build cache. A plain per-slug counter would
-    # reset to the same token and wrongly match here.
-    _install_fake_fastmcp(monkeypatch)
-    gate = asyncio.Event()
-    r = _router()
-    r._owner_loop = asyncio.get_running_loop()
-    r._app.tools = _gated_tools(gate, "old")
-
-    await r.bind_route("svc", ["old"], transport="http")
-    build_task = asyncio.create_task(r._get_or_build_app("svc"))
-    await wait_reached(r._app.tools.parked, "the first build parked in its tool listing")
-
-    r.reset()
-    await r.bind_route("svc", ["new"], transport="http")
-    gate.set()
-    built = await build_task
-
-    assert isinstance(built, _FakeBuiltApp)
-    assert built.tools == ["new"]
-    assert r._server_cache["svc"] is built
-
-
-async def test_known_slug_fast_path_never_touches_the_store(monkeypatch):
-    # The store fallback must fire ONLY for an unknown slug; the known-slug fast
-    # path serves entirely from the local cache without a store read.
-    _install_fake_fastmcp(monkeypatch)
-    r = _router()
-    r._owner_loop = asyncio.get_running_loop()
-    r._app.tools = SimpleNamespace(get_tool=_passthrough_get_tool)
-
-    class _CountingStore:
-        def __init__(self) -> None:
-            self.get_calls = 0
-
-        async def get_route(self, slug):
-            self.get_calls += 1
-            return None
-
-    counting = _CountingStore()
-    monkeypatch.setattr(sub_mcp_app_module, "get_sub_mcp_store", lambda: counting)
-
-    await r.bind_route("svc", ["t"], transport="http")
-    built = await r._get_or_build_app("svc")  # build + cache
-    assert built is not None
-    assert await r._get_or_build_app("svc") is built  # cached fetch
-    assert counting.get_calls == 0  # never consulted the store for a known slug
-
-
-async def test_unknown_slug_hydrates_from_the_store(monkeypatch):
-    # A slug this worker never registered but a sibling persisted is served by
-    # consulting the store on the owner loop, then binding + building it locally.
-    _install_fake_fastmcp(monkeypatch)
-    r = _router()
-    r._owner_loop = asyncio.get_running_loop()
-    r._app.tools = SimpleNamespace(get_tool=_passthrough_get_tool)
-
-    class _Store:
-        def __init__(self) -> None:
-            self.get_calls = 0
-
-        async def get_route(self, slug):
-            self.get_calls += 1
-            return RouteConfig(tools=["remote"], transport="http") if slug == "remote" else None
-
-    store = _Store()
-    monkeypatch.setattr(sub_mcp_app_module, "get_sub_mcp_store", lambda: store)
-
-    built = await r._get_or_build_app("remote")
-    assert isinstance(built, _FakeBuiltApp)
-    assert built.tools == ["remote"]
-    assert r.routes["remote"].tools == ["remote"]  # bound into the local router
-    assert store.get_calls == 1
-
-    # An unknown slug missing from the store is a clean None (404), one store read.
-    assert await r._get_or_build_app("ghost") is None
-    assert store.get_calls == 2
-
-
-async def _passthrough_get_tool(name: str) -> str:
-    return name
-
-
-async def test_concurrent_build_waiter_returns_the_cached_app(monkeypatch):
-    # Two owner-loop requests build the same slug: the first builds under _build_lock
-    # while the second waits; when the second acquires the lock it sees the cache hit
-    # (the loop-top double-check) and returns the SAME app rather than rebuilding.
-    built_apps = _install_fake_fastmcp(monkeypatch)
-    gate = asyncio.Event()
-    r = _router()
-    r._owner_loop = asyncio.get_running_loop()
-    r._build_lock = _PublishingLock()
-    r._app.tools = _gated_tools(gate, "t")
-
-    await r.bind_route("svc", ["t"], transport="http")
-    first = asyncio.create_task(r._get_or_build_app("svc"))
-    await wait_reached(r._app.tools.parked, "the first build parked in its tool listing")
-    second = asyncio.create_task(r._get_or_build_app("svc"))
-    await wait_reached(r._build_lock.waiting, "the second build parked on the build lock")
-
-    gate.set()
-    a, b = await asyncio.gather(first, second)
-    assert a is b  # the waiter returned the cached build
-    assert len(built_apps) == 1  # only one app was ever built
-
-
-async def test_build_lock_waiter_returns_none_when_slug_unregistered(monkeypatch):
-    # A slug unregistered while a build holds _build_lock: the waiting request, on
-    # acquiring the lock, finds no config at the loop top and returns None (404).
-    _install_fake_fastmcp(monkeypatch)
-    gate = asyncio.Event()
-    r = _router()
-    r._owner_loop = asyncio.get_running_loop()
-    r._build_lock = _PublishingLock()
-    r._app.tools = _gated_tools(gate, "t")
-
-    await r.bind_route("svc", ["t"], transport="http")
-    first = asyncio.create_task(r._get_or_build_app("svc"))
-    await wait_reached(r._app.tools.parked, "the first build parked in its tool listing")
-    second = asyncio.create_task(r._get_or_build_app("svc"))
-    await wait_reached(r._build_lock.waiting, "the second build parked on the build lock")
-
-    await r.unregister_sub_mcp_app("svc")
-    gate.set()
-    a, b = await asyncio.gather(first, second)
-    assert a is None  # the build's slug vanished
-    assert b is None  # the waiter found no config on acquiring the lock
-
-
-async def test_build_propagates_a_lifespan_enter_failure(monkeypatch):
-    # A lifespan-enter failure during the build is raised loudly (never a silently
-    # half-built app), and the just-opened stack is closed.
-    class _BadLifespanApp(_FakeBuiltApp):
-        def lifespan(self, app):
-            @asynccontextmanager
-            async def _cm(_a):
-                raise RuntimeError("lifespan boom")
-                yield  # pragma: no cover
-
-            return _cm(app)
-
-    class _BadFastMCP:
-        def __init__(self, name: str) -> None:
-            self._tools: list[str] = []
-
-        def add_tool(self, tool) -> None:
-            self._tools.append(tool)
-
-        def add_middleware(self, middleware) -> None:
-            pass
-
-        def http_app(self, path=None, middleware=None, stateless_http=None):
-            return _BadLifespanApp(self._tools)
-
-    monkeypatch.setattr(sub_mcp_app_module, "FastMCP", _BadFastMCP)
-    r = _router()
-    r._owner_loop = asyncio.get_running_loop()
-    r._app.tools = SimpleNamespace(get_tool=_passthrough_get_tool)
-
-    await r.bind_route("svc", ["t"], transport="http")
+    async with _live_router() as router:
+        for transport in ("http", "sse"):
+            slug = f"{transport}-svc"
+            await router.register_sub_mcp_app(slug, ["greet"], transport=transport)
+            built = await router._get_or_build_app(slug)
+            assert built is not None
+            assert await router._get_or_build_app(slug) is built
+            assert any(m.cls is BodyLimitMiddleware for m in cast("Starlette", built.asgi_app).user_middleware)
+
+
+async def test_build_propagates_a_lifespan_enter_failure(monkeypatch: pytest.MonkeyPatch):
+    @asynccontextmanager
+    async def _boom(_server: FastMCP) -> AsyncIterator[None]:
+        raise RuntimeError("lifespan boom")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(FastMCP, "_lifespan_manager", _boom)
+    router = SubMcpAppRouter(app=cast("Any", _FakeApp()))
+    await router.register_sub_mcp_app("svc", [])
     with pytest.raises(RuntimeError, match="lifespan boom"):
-        await r._get_or_build_app("svc")
-
-
-async def test_every_built_sub_mcp_server_carries_the_mcp_tool_edge_middleware(monkeypatch):
-    # Each sub-MCP mount builds its own FastMCP; the MCP tool edge middleware rides every one, so
-    # the mount reads the park marker on ``tools/call`` and advertises it on ``tools/list`` exactly
-    # as the main server does.
-    from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
-
-    built_apps = _install_fake_fastmcp(monkeypatch)
-    r = _router()
-    r._owner_loop = asyncio.get_running_loop()
-    r._app.tools = SimpleNamespace(get_tool=_passthrough_get_tool)
-
-    await r.bind_route("svc", ["t"], transport="http")
-    await r._get_or_build_app("svc")
-
-    assert [type(m) for m in built_apps[0].server_middleware if isinstance(m, McpToolEdgeMiddleware)] == [
-        McpToolEdgeMiddleware
-    ]
-
-
-def test_log_teardown_result_ignores_a_cancelled_future():
-    # A cancelled scheduled teardown must not raise inside the done-callback (its
-    # ``exception()`` would raise ``CancelledError``) — it is a no-op, no log.
-    fut: concurrent.futures.Future = concurrent.futures.Future()
-    assert fut.cancel()
-    # Does not raise.
-    SubMcpAppRouter._log_teardown_result("svc", fut)
-
-
-async def test_log_teardown_result_ignores_a_cancelled_task(caplog):
-    # The reset same-loop branch schedules via ``create_task``, so the done-callback
-    # also fires on an ``asyncio.Task``. A cancelled Task's ``exception()`` raises
-    # ``asyncio.CancelledError`` — an UNRELATED class to the Future's
-    # ``concurrent.futures.CancelledError`` (``issubclass`` is False), so it must be
-    # caught in its own right or it escapes the callback.
-    async def _park() -> None:
-        await asyncio.Event().wait()
-
-    task = asyncio.create_task(_park())
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert task.cancelled()
-
-    with caplog.at_level(logging.ERROR, logger="tai42_skeleton.app.sub_mcp_app"):
-        # Does not raise ``asyncio.CancelledError`` out of the callback.
-        SubMcpAppRouter._log_teardown_result("svc", task)
-    assert caplog.text == ""  # a cancelled teardown returns quietly, no ERROR
-
-
-# -- a cross-loop teardown runs on the owner loop ------------------------------
-
-
-def test_a_replace_register_from_another_loop_awaits_the_close_on_the_owner_loop_and_raises_its_failure(caplog):
-    # A replace-register driven from another loop (an in-process backend job's own loop)
-    # closes the stale stack on the owner loop that entered it and waits for that close:
-    # its failure raises in the caller, so the replace is never reported as clean.
-    r = SubMcpAppRouter(app=_FakeApp())
-
-    owner_loop = asyncio.new_event_loop()
-    owner_thread = threading.Thread(target=owner_loop.run_forever, daemon=True)
-    owner_thread.start()
-    r._owner_loop = owner_loop
-
-    asyncio.run_coroutine_threadsafe(r.register_sub_mcp_app("svc", [], transport="stdio"), owner_loop).result(
-        WAIT_TIMEOUT_S
-    )
-    closed_on: dict[str, Any] = {}
-
-    async def _record() -> None:
-        closed_on["loop"] = asyncio.get_running_loop()
-
-    r._app_exit_stacks["svc"] = _FakeLifespan(on_close=_record, error=RuntimeError("teardown boom"))
-
-    try:
-        with (
-            caplog.at_level(logging.ERROR, logger="tai42_skeleton.app.sub_mcp_app"),
-            pytest.raises(RuntimeError, match=r"^teardown boom$"),
-        ):
-            asyncio.run(r.register_sub_mcp_app("svc", [], transport="stdio"))
-        assert closed_on["loop"] is owner_loop  # closed on the loop that entered it
-        assert "Error shutting down MCP app svc" in caplog.text
-    finally:
-        owner_loop.call_soon_threadsafe(owner_loop.stop)
-        poll_until_blocking(lambda: not owner_thread.is_alive())
-        owner_loop.close()
-
-
-def test_reset_does_not_deadlock_on_a_parked_owner_loop(caplog):
-    # reset() driven from a FOREIGN thread while the owner loop's
-    # thread is PARKED must SCHEDULE each stale stack's close onto the owner loop and
-    # never block-wait on it. A cross-loop .result() here would deadlock — the parked
-    # owner loop can never run the scheduled close. reset() returns promptly; the
-    # close lands once the owner loop unparks, and a failure surfaces via the logged
-    # done-callback.
-    r = SubMcpAppRouter(app=_FakeApp())
-
-    owner_loop = asyncio.new_event_loop()
-    owner_ready = threading.Event()
-
-    def _run_owner():
-        asyncio.set_event_loop(owner_loop)
-        owner_loop.call_soon(owner_ready.set)
-        owner_loop.run_forever()
-
-    owner_thread = threading.Thread(target=_run_owner, daemon=True)
-    owner_thread.start()
-    poll_until_blocking(owner_ready.is_set)
-    r._owner_loop = owner_loop
-
-    # Register the slug on the owner loop, then record a stale stack whose close
-    # RAISES (so the done-callback's error path is exercised) and which records the
-    # loop it ran on.
-    asyncio.run_coroutine_threadsafe(r.register_sub_mcp_app("svc", [], transport="stdio"), owner_loop).result()
-    closed_on: dict[str, Any] = {}
-    close_ran = threading.Event()
-
-    async def _record_and_raise() -> None:
-        closed_on["loop"] = asyncio.get_running_loop()
-        close_ran.set()
-
-    r._app_exit_stacks["svc"] = _FakeLifespan(on_close=_record_and_raise, error=RuntimeError("teardown boom"))
-
-    # Park the owner loop's thread inside a call_soon callback blocked on a
-    # concurrent.futures result.
-    unpark = concurrent.futures.Future()
-    parked = threading.Event()
-
-    def _park() -> None:
-        parked.set()
-        unpark.result()
-
-    owner_loop.call_soon_threadsafe(_park)
-    poll_until_blocking(parked.is_set)
-
-    # From a foreign thread, drive reset(): the stale stack's close must be SCHEDULED
-    # onto the owner loop, not block-waited.
-    reset_done = threading.Event()
-    reset_err: dict[str, BaseException] = {}
-
-    def _foreign() -> None:
-        try:
-            r.reset()
-        except BaseException as exc:  # a cross-loop block-wait would hang, not raise
-            reset_err["exc"] = exc
-        finally:
-            reset_done.set()
-
-    foreign_thread = threading.Thread(target=_foreign, daemon=True)
-    foreign_thread.start()
-
-    assert reset_done.wait(timeout=WAIT_TIMEOUT_S), "reset() block-waited on the parked owner loop (deadlock)"
-    assert "exc" not in reset_err
-    # The close cannot have run yet — the owner loop is still parked.
-    assert not close_ran.is_set()
-
-    with caplog.at_level(logging.ERROR, logger="tai42_skeleton.app.sub_mcp_app"):
-        unpark.set_result(None)  # release the owner loop
-        assert close_ran.wait(timeout=WAIT_TIMEOUT_S)
-        # Let the done-callback fire on the owner loop.
-        drained = threading.Event()
-        owner_loop.call_soon_threadsafe(drained.set)
-        poll_until_blocking(drained.is_set)
-
-    assert closed_on["loop"] is owner_loop  # closed on the loop that entered it
-    assert "teardown boom" in caplog.text  # the failure was surfaced, not lost
-
-    owner_loop.call_soon_threadsafe(owner_loop.stop)
-    poll_until_blocking(lambda: not owner_thread.is_alive())
-    owner_loop.close()
+        await router._get_or_build_app("svc")

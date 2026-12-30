@@ -1,6 +1,7 @@
-"""The transaction of an attachment write, which evicts the jq library once it is committed.
+"""The transaction of a write the jq library depends on, which evicts the library once it is committed.
 
-The jq library holds a function of every attachment, so it is stale in every process once an attachment changed.
+The library holds a function of every attachment, and who may call one is read from the ownership of its state and of
+its template: it is stale in every process once an attachment or one of those ownerships changed.
 """
 
 from __future__ import annotations
@@ -11,9 +12,9 @@ from contextvars import ContextVar
 
 
 class _Transaction:
-    """One open transaction; ``attachments_changed`` once a statement of it wrote an attachment."""
+    """One open transaction; ``library_changed`` once a statement of it wrote what the jq library depends on."""
 
-    attachments_changed = False
+    library_changed = False
 
 
 _open: ContextVar[_Transaction | None] = ContextVar("tai42_states_store_transaction", default=None)
@@ -21,22 +22,22 @@ _open: ContextVar[_Transaction | None] = ContextVar("tai42_states_store_transact
 
 @asynccontextmanager
 async def configuration_write() -> AsyncIterator[None]:
-    """Hold one transaction, opened and ended inside the block; evict the library after it if it wrote an attachment."""
+    """Hold one transaction, opened and ended inside the block; evict the jq library after it if it changed it."""
     transaction = _Transaction()
     token = _open.set(transaction)
     try:
         yield
     finally:
         _open.reset(token)
-    if transaction.attachments_changed:
+    if transaction.library_changed:
         from tai42_skeleton.jq_library.evictions import evict_library
 
         await evict_library()
 
 
-def attachments_changed() -> None:
-    """Mark the open transaction as one that wrote an attachment."""
+def library_changed() -> None:
+    """Mark the open transaction as one that wrote what the jq library depends on."""
     transaction = _open.get()
     if transaction is None:
-        raise AssertionError("an attachment is written inside a store transaction")
-    transaction.attachments_changed = True
+        raise AssertionError("what the jq library depends on is written inside a store transaction")
+    transaction.library_changed = True

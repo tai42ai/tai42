@@ -18,10 +18,10 @@ from enum import StrEnum
 class ExtensionKind(StrEnum):
     """The three tool-extension kinds and their per-kind properties.
 
-    Every kind branches by rename: an extension mints a NEW-named variant tool
-    bound alongside the original, and a stacked combo (``[a, b]``) binds one
-    variant per prefix (``tool``, ``tool_a``, ``tool_a_b``). No kind replaces a
-    tool in place.
+    Every kind branches: the platform binds an extension's variant alongside the
+    original under the name it composes, ``<tool>_<extension>``, and a stacked
+    combo (``[a, b]``) binds one variant per prefix (``tool``, ``tool_a``,
+    ``tool_a_b``). No kind replaces a tool in place.
 
     * ``WRAPPER`` — presents the wrapped tool's input schema unchanged (minus its
       own declared ``reserved_params``); stackable.
@@ -45,8 +45,8 @@ class ExtensionKind(StrEnum):
     def preserves_schema(self) -> bool:
         """Whether an extension of this kind must present the extended tool's input schema unchanged.
 
-        Parameter names/types stay identical; the tool NAME always changes —
-        every extension branches to a new-named tool.
+        Parameter names/types stay identical; the branch is bound under a name of
+        its own, which the platform composes.
         """
         return _PRESERVES_SCHEMA[self]
 

@@ -18,6 +18,7 @@ from tai42_contract.template import TemplateBodyError
 from tests._fakes.served_routes import routes_serving_every_operation_of
 
 import tai42_skeleton.operations.resources as resources_ops
+from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.operations import (
     BadRequestError,
     NotFoundError,
@@ -109,6 +110,7 @@ async def test_rejects_traversal_id(monkeypatch: pytest.MonkeyPatch) -> None:
         registry.provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(
@@ -160,6 +162,7 @@ def _bind_real(monkeypatch: pytest.MonkeyPatch) -> None:
         registry.provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(resources_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=manager)))
@@ -212,6 +215,7 @@ def _bind_recording(monkeypatch: pytest.MonkeyPatch, objects: dict[str, bytes]) 
         provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(resources_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=manager)))

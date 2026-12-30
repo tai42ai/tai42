@@ -15,6 +15,7 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.operations import operation
 from tai42_skeleton.operations.registry import operation_registry
 
+from .._deployment_env import recapture_deployment_env
 from .._fakes.bus import FakeBus
 from .._fakes.mcp_listing import no_mcp_listing
 from .._fakes.write_span import ExclusiveWriteStore
@@ -82,7 +83,7 @@ def fake(monkeypatch):
 
     admin = SimpleNamespace(
         live_manifest=live,
-        live_mcp_status=lambda: {"bound": {"gh": ["t1"]}, "failed": []},
+        live_mcp_status=lambda: {"bound": {"gh": ["t1"]}, "failed": [], "skipped": {}, "health": {}},
         reload_config=reload_config,
         served_mcp_names=no_mcp_listing,
         reload_mcp=reload_mcp,
@@ -408,6 +409,31 @@ async def test_secret_env_generated_key_never_lands_under_an_owned_prefix(fake, 
     assert fake.cm._manifest["mcp"][0]["config"]["headers"]["Authorization"] == f"!ENV ${{{minted}}}"
 
 
+@pytest.mark.parametrize("deployed_on", ["this-worker", "another-worker"])
+async def test_secret_env_generated_key_passes_a_name_the_deployment_sets(fake, monkeypatch, deployed_on):
+    if deployed_on == "this-worker":
+        monkeypatch.setenv("RELAY_TOKEN", "from-deployment")
+        recapture_deployment_env()
+    else:
+        bus = FakeBus(origin="serve-x", remotes=["serve-y"])
+        bus.rows[1].deployment_keys = ["RELAY_TOKEN"]
+        monkeypatch.setattr(instance.app, "_bus", bus)
+    fake.cm._manifest = {"mcp": [{"title": "gh", "config": {"url": "https://x", "headers": {}}}]}
+    resp = await router.set_mcp_secret_env(
+        json_body_stand_in(
+            {
+                "value": "fresh-secret",
+                "key_hint": "relay token",
+                "manifest_pointer": "mcp/0/config/headers/Authorization",
+            }
+        )
+    )
+    assert resp.status_code == 200, resp.body
+    assert fake.cm._env["RELAY_TOKEN_2"] == "fresh-secret"
+    assert "RELAY_TOKEN" not in fake.cm._env
+    assert fake.cm._manifest["mcp"][0]["config"]["headers"]["Authorization"] == "!ENV ${RELAY_TOKEN_2}"
+
+
 async def test_secret_env_generated_key_refuses_when_its_root_is_owned(fake):
     # With ``SECRET_`` itself owned no generated name can be written: a loud 400 asks for an
     # explicit key instead of minting a name the env write refuses.
@@ -718,7 +744,7 @@ async def test_update_manifest_unknown_nested_key_400_naming_the_section(fake_fu
         json_body_stand_in({"manifest_text": "api_tools:\n  expose_destrutive: false\n"})
     )
     assert resp.status_code == 400
-    assert response_error(resp) == "invalid manifest: api_tools: Extra inputs are not permitted"
+    assert response_error(resp) == "invalid manifest: unknown field api_tools.expose_destrutive"
     assert fake_full.cm.written is None
 
 

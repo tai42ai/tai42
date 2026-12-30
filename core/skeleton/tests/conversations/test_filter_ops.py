@@ -115,6 +115,8 @@ async def test_the_thread_envelope_carries_the_truncated_field(routed_record_sto
     listed = await ops.list_conversation_threads("chat", status="failed")
 
     assert listed["truncated"] is True
+    assert listed["examined"] == 1
+    assert listed["next_cursor"] is not None
 
 
 @pytest.mark.usefixtures(the_route_owner_reading.__name__)
@@ -158,6 +160,7 @@ async def test_the_transcript_q_filters_and_carries_truncated(routed_record_stor
     assert [item["message_id"] for item in read["items"]] == ["t0"]
     assert read["total"] == 1
     assert read["truncated"] is False
+    assert read["examined"] == 2
 
 
 @pytest.mark.usefixtures(the_route_owner_reading.__name__)
@@ -216,6 +219,7 @@ async def test_the_route_owner_searches_whole_records_across_threads(routed_reco
     assert {item["message_id"] for item in found["items"]} == {"a0", "b0"}
     assert found["total"] == 2
     assert found["truncated"] is False
+    assert found["examined"] == 2
     # The whole record, its internal ``error`` the failed turn's cause, as the transcript serves the owner.
     boom = next(item for item in found["items"] if item["message_id"] == "b0")
     assert boom["error"] == "boom"

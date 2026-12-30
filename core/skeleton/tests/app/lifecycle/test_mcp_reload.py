@@ -6,15 +6,16 @@ from __future__ import annotations
 import asyncio
 import functools
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import httpx
+import mcp.types
 import pytest
 from mcp.types import TextContent
 from tai42_kit.clients.impl.mcp import FastMCPClient
 from tai42_kit.loop_bound import release_loop_bound_resources
-from tai42_kit.time_testing import poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, wait_reached
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app import lifecycle as lifecycle_module
@@ -23,6 +24,7 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools import mcp_health
 from tai42_skeleton.tools.adapters.mcp_tool_to_func import _dispatch_with_reconnect
 
+from ..._fakes.client_sessions import StalledSession, notices_sent
 from ...connectors.credential_path import bind_as_serving, job_loop, owner_loop
 from ._doubles import _cfg, _failed_row, _FakeMcpTool, _Mixin
 from ._stdio_servers import StdioServers
@@ -44,7 +46,7 @@ async def test_reload_mcp_success_binds_and_clears_failed():
     m._probe_mcp = AsyncMock(return_value=[_FakeMcpTool()])
     out = await m._reload_mcp("svc")
     assert out["status"] == "ok"
-    assert out["tools"] == ["svc_t"]
+    assert out["tools"] == ["svc__t"]
     assert "svc" not in m._failed_mcps
 
 
@@ -187,9 +189,9 @@ async def test_deregister_mcp_absent_is_idempotent():
 
 async def test_deregister_mcp_bound_removes_and_reports():
     m = _Mixin()
-    m._mcp_bound_tools = {"svc": {"svc_t"}}
+    m._mcp_bound_tools = {"svc": {"svc__t"}}
     out = await m._deregister_mcp("svc")
-    assert out == {"title": "svc", "status": "ok", "removed": ["svc_t"]}
+    assert out == {"title": "svc", "status": "ok", "removed": ["svc__t"]}
     assert "svc" not in m._mcp_bound_tools
 
 
@@ -198,7 +200,7 @@ async def test_deregister_mcp_forgets_health():
     so it leaves no residue in the process-wide health store."""
     mcp_health._HEALTH.clear()
     m = _Mixin()
-    m._mcp_bound_tools = {"svc": {"svc_t"}}
+    m._mcp_bound_tools = {"svc": {"svc__t"}}
     mcp_health.record_failure("svc", RuntimeError("down"))
     assert "svc" in mcp_health._HEALTH
 
@@ -224,7 +226,7 @@ def _recording_client(closed: list[dict[str, Any]], failure: Exception | None = 
 
 async def test_deregister_closes_every_pooled_session_of_the_title_and_no_others(monkeypatch):
     m = _Mixin()
-    m._mcp_bound_tools = {"svc": {"svc_t"}}
+    m._mcp_bound_tools = {"svc": {"svc__t"}}
     closed: list[dict[str, Any]] = []
     client = _recording_client(closed)
     monkeypatch.setattr(lifecycle_module, "FastMCPClient", client)
@@ -236,7 +238,7 @@ async def test_deregister_closes_every_pooled_session_of_the_title_and_no_others
 
     out = await m._deregister_mcp("svc")
 
-    assert out == {"title": "svc", "status": "ok", "removed": ["svc_t"]}
+    assert out == {"title": "svc", "status": "ok", "removed": ["svc__t"]}
     assert closed == [alice, bob]
     await client().close(config=other)
 
@@ -255,7 +257,7 @@ async def test_a_tool_call_in_flight_ends_on_its_own_session_and_is_sent_once(do
     entry = stdio_servers.entry()
     m = _Mixin()
     m._manifest = Manifest.model_validate({"mcp": [entry.model_dump()]})
-    m._mcp_bound_tools = {"srv": {"srv_t"}}
+    m._mcp_bound_tools = {"srv": {"srv__t"}}
     m._probe_mcp = AsyncMock(return_value=[_FakeMcpTool()])
     call = asyncio.create_task(_dispatch_with_reconnect(entry, "stdio", "ping", {}, FastMCPClient(), None))
     await poll_until(lambda: stdio_servers.calls > 0)
@@ -275,7 +277,7 @@ async def test_a_tool_call_in_flight_ends_on_its_own_session_and_is_sent_once(do
 
 async def test_deregister_raises_a_failed_close_with_the_tools_already_gone(monkeypatch):
     m = _Mixin()
-    m._mcp_bound_tools = {"svc": {"svc_t"}}
+    m._mcp_bound_tools = {"svc": {"svc__t"}}
     unregistered: list[str] = []
     m._tool_registry.unregister_tool_base = lambda name: (unregistered.append(name), [])[1]  # type: ignore[method-assign]
     client = _recording_client([], httpx.ConnectError("no route to host"))
@@ -288,8 +290,8 @@ async def test_deregister_raises_a_failed_close_with_the_tools_already_gone(monk
 
     assert [str(error) for error in raised.value.exceptions] == ["no route to host"]
     assert "svc" not in m._mcp_bound_tools
-    assert unregistered == ["svc_t"]
-    assert m.preset_manager.reconciled == [{"svc_t"}]  # pyright: ignore[reportAttributeAccessIssue]
+    assert unregistered == ["svc__t"]
+    assert m.preset_manager.reconciled == [{"svc__t"}]  # pyright: ignore[reportAttributeAccessIssue]
 
 
 async def test_deregister_driven_from_a_job_loop_reconciles_on_the_serving_loop(monkeypatch):
@@ -298,7 +300,7 @@ async def test_deregister_driven_from_a_job_loop_reconciles_on_the_serving_loop(
     body runs there (``reload_gate.run``) — so it never contends cross-loop with a
     serving-loop preset route on the same name."""
     m = _Mixin()
-    m._mcp_bound_tools = {"svc": {"svc_t"}}
+    m._mcp_bound_tools = {"svc": {"svc__t"}}
     recorded: list[asyncio.AbstractEventLoop] = []
 
     async def record_reconcile(affected_bases: set[str]) -> None:
@@ -311,7 +313,7 @@ async def test_deregister_driven_from_a_job_loop_reconciles_on_the_serving_loop(
         bind_as_serving(m, serving_loop)
         out = await job.run_awaited(reload_gate.run(functools.partial(m._deregister_mcp, "svc"), reimports=False))
 
-    assert out == {"title": "svc", "status": "ok", "removed": ["svc_t"]}
+    assert out == {"title": "svc", "status": "ok", "removed": ["svc__t"]}
     assert recorded == [serving_loop]
 
 
@@ -319,7 +321,7 @@ async def test_deregister_reconcile_runs_on_the_calling_loop_without_serving_loo
     """With no serving loop bound (a boot outside ``app_context``) nothing contends, so
     the deregister reconcile runs on the loop that awaits the door and still completes."""
     m = _Mixin()
-    m._mcp_bound_tools = {"svc": {"svc_t"}}
+    m._mcp_bound_tools = {"svc": {"svc__t"}}
     recorded: list[asyncio.AbstractEventLoop] = []
 
     async def record_reconcile(affected_bases: set[str]) -> None:
@@ -329,7 +331,7 @@ async def test_deregister_reconcile_runs_on_the_calling_loop_without_serving_loo
 
     assert m.serving_loop() is None
     out = await m._deregister_mcp("svc")
-    assert out == {"title": "svc", "status": "ok", "removed": ["svc_t"]}
+    assert out == {"title": "svc", "status": "ok", "removed": ["svc__t"]}
     # Ran on the calling loop — there is no serving loop to marshal onto.
     assert recorded == [asyncio.get_running_loop()]
 
@@ -362,9 +364,9 @@ def test_the_mcp_doors_are_coroutines_that_run_on_the_serving_loop():
         return loop, [failed, reloaded, deregistered]
 
     loop, (failed, reloaded, deregistered) = asyncio.run(drive())
-    assert failed == [{"title": "svc", "status": "ok", "tools": ["svc_t"]}]
+    assert failed == [{"title": "svc", "status": "ok", "tools": ["svc__t"]}]
     assert reloaded["status"] == "ok"
-    assert deregistered == {"title": "svc", "status": "ok", "removed": ["svc_t"]}
+    assert deregistered == {"title": "svc", "status": "ok", "removed": ["svc__t"]}
     assert probed_on == [loop, loop]
     assert reconciled_on
     assert set(reconciled_on) == {loop}
@@ -377,14 +379,142 @@ async def test_reload_mcp_unregisters_vanished_tool():
     m = _Mixin()
     m._manifest = Manifest.model_validate({"mcp": [_cfg("svc").model_dump()]})
     m._probe_mcp = AsyncMock(return_value=[_FakeMcpTool()])
-    # Two tools bound before; _Mixin._mcp_tools rebinds only ``svc_t`` on reload,
-    # so ``svc_old`` vanished.
-    m._mcp_bound_tools = {"svc": {"svc_old", "svc_t"}}
+    # Two tools bound before; _Mixin._mcp_tools rebinds only ``svc__t`` on reload,
+    # so ``svc__old`` vanished.
+    m._mcp_bound_tools = {"svc": {"svc__old", "svc__t"}}
     unregistered: list[str] = []
     m._tool_registry.unregister_tool_base = lambda name: (unregistered.append(name), [])[1]  # type: ignore[method-assign]
 
     out = await m._reload_mcp("svc")
 
     assert out["status"] == "ok"
-    assert out["tools"] == ["svc_t"]
-    assert unregistered == ["svc_old"]
+    assert out["tools"] == ["svc__t"]
+    assert unregistered == ["svc__old"]
+
+
+class _Session:
+    """A connected client's session that keeps the count of the tool-list notices it is sent."""
+
+    def __init__(self) -> None:
+        self.told = 0
+
+    async def send_tool_list_changed(self) -> None:
+        self.told += 1
+
+
+def _served(name: str, description: str = "ping") -> mcp.types.Tool:
+    return mcp.types.Tool(name=name, description=description, inputSchema={"type": "object", "properties": {}})
+
+
+@pytest.mark.parametrize(
+    ("listed", "told"),
+    [
+        ([_served("ping")], 0),
+        ([_served("ping"), _served("more")], 1),
+        ([_served("other")], 1),
+        ([_served("ping", "what it does now")], 1),
+    ],
+    ids=["unchanged", "a-tool-more", "another-tool", "the-same-tool-changed"],
+)
+def test_a_reload_tells_the_connected_clients_where_it_changes_the_tools(monkeypatch, listed, told):
+    probe = AsyncMock(return_value=[_served("ping")])
+    monkeypatch.setattr(instance.app, "_probe_mcp", probe)
+    session = _Session()
+
+    async def run():
+        async with instance.app.app_context(Manifest.model_validate({"mcp": [_cfg("svc").model_dump()]})):
+            instance.app._session_registry.track(cast("Any", session))
+            probe.return_value = listed
+            await reload_gate.run(lambda: instance.app.admin.reload_mcp("svc"), reimports=False)
+            await notices_sent(instance.app._session_registry)
+            assert session.told == told
+
+    asyncio.run(run())
+
+
+def test_a_recovery_and_a_removal_tell_the_connected_clients(monkeypatch):
+    probe = AsyncMock(side_effect=TimeoutError("down"))
+    monkeypatch.setattr(instance.app, "_probe_mcp", probe)
+    session = _Session()
+
+    async def run():
+        async with instance.app.app_context(Manifest.model_validate({"mcp": [_cfg("svc").model_dump()]})):
+            instance.app._session_registry.track(cast("Any", session))
+            await reload_gate.run(lambda: instance.app.admin.reload_failed_mcps(), reimports=False)
+            await notices_sent(instance.app._session_registry)
+            assert session.told == 0
+
+            probe.side_effect = None
+            probe.return_value = [_served("ping")]
+            await reload_gate.run(lambda: instance.app.admin.reload_failed_mcps(), reimports=False)
+            await notices_sent(instance.app._session_registry)
+            assert session.told == 1
+
+            await reload_gate.run(lambda: instance.app.admin.deregister_mcp("svc"), reimports=False)
+            await notices_sent(instance.app._session_registry)
+            assert session.told == 2
+
+            await reload_gate.run(lambda: instance.app.admin.deregister_mcp("svc"), reimports=False)
+            await notices_sent(instance.app._session_registry)
+            assert session.told == 2
+
+    asyncio.run(run())
+
+
+def test_a_rebind_that_fails_part_way_tells_the_connected_clients(monkeypatch):
+    monkeypatch.setattr(instance.app, "_probe_mcp", AsyncMock(return_value=[_served("ping")]))
+    session = _Session()
+
+    async def run():
+        async with instance.app.app_context(Manifest.model_validate({"mcp": [_cfg("svc").model_dump()]})):
+            instance.app._session_registry.track(cast("Any", session))
+
+            def broken(*_args: Any, **_kwargs: Any) -> Any:
+                raise RuntimeError("the bind failed")
+
+            monkeypatch.setattr(instance.app._tool_binding, "bind_tool_func", broken)
+            with pytest.raises(RuntimeError, match="the bind failed"):
+                await reload_gate.run(lambda: instance.app.admin.reload_mcp("svc"), reimports=False)
+            await notices_sent(instance.app._session_registry)
+            assert session.told == 1
+
+    asyncio.run(run())
+
+
+def test_a_client_that_reads_nothing_holds_no_reload(monkeypatch):
+    probe = AsyncMock(return_value=[_served("ping")])
+    monkeypatch.setattr(instance.app, "_probe_mcp", probe)
+
+    async def run():
+        async with instance.app.app_context(Manifest.model_validate({"mcp": [_cfg("svc").model_dump()]})):
+            stalled = StalledSession()
+            instance.app._session_registry.track(cast("Any", stalled))
+            probe.return_value = [_served("other")]
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
+                await reload_gate.run(lambda: instance.app.admin.reload_mcp("svc"), reimports=False)
+                await wait_reached(stalled.asked, "the notice to the client that reads nothing")
+            assert stalled.told == 0
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("away", ["removed", "unlisted"])
+def test_a_tool_that_comes_back_is_bound_with_its_extensions(monkeypatch, away):
+    probe = AsyncMock(return_value=[_served("ping")])
+    monkeypatch.setattr(instance.app, "_probe_mcp", probe)
+    entry = {**_cfg("svc").model_dump(), "extensions": {"svc__ping": [["plainwrap"]]}}
+    manifest = Manifest.model_validate({"extensions_modules": ["tests.app._fixtures.pause_extensions"], "mcp": [entry]})
+
+    async def run():
+        async with instance.app.app_context(manifest):
+            reload = functools.partial(instance.app.admin.reload_mcp, "svc")
+            if away == "removed":
+                await reload_gate.run(lambda: instance.app.admin.deregister_mcp("svc"), reimports=False)
+            else:
+                probe.return_value = []
+                assert (await reload_gate.run(reload, reimports=False))["tools"] == []
+                probe.return_value = [_served("ping")]
+            result = await reload_gate.run(reload, reimports=False)
+            assert result["tools"] == ["svc__ping", "svc__ping_plainwrap"]
+
+    asyncio.run(run())

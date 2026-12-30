@@ -16,35 +16,36 @@ export interface AnswerSubmit {
 }
 
 export function useAnswerSubmit(params: {
+  identity: string;
   generationRef: RefObject<number>;
   onSessionEnded: () => void;
 }): AnswerSubmit {
-  const { generationRef, onSessionEnded } = params;
+  const { identity, generationRef, onSessionEnded } = params;
 
   const onAnswer = useCallback(
     async (interactionId: string, answer: unknown): Promise<void> => {
       const generation = generationRef.current;
       try {
-        await answerQuestion(interactionId, answer);
+        await answerQuestion(identity, interactionId, answer);
       } catch (err) {
         if (generationRef.current === generation && isSessionMissing(err)) onSessionEnded();
         throw err;
       }
     },
-    [generationRef, onSessionEnded],
+    [identity, generationRef, onSessionEnded],
   );
 
   const onSubmitForm = useCallback(
     async (token: string, values: Record<string, unknown>): Promise<void> => {
       const generation = generationRef.current;
       try {
-        await submitForm(token, values);
+        await submitForm(identity, token, values);
       } catch (err) {
         if (generationRef.current === generation && isSessionMissing(err)) onSessionEnded();
         throw err;
       }
     },
-    [generationRef, onSessionEnded],
+    [identity, generationRef, onSessionEnded],
   );
 
   return { onAnswer, onSubmitForm };

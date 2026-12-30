@@ -247,8 +247,12 @@ class _TaiWorkerMixin:
         recurring schedule the budget of its first fire, kept for every later fire. rq's worker
         reads ``job.timeout`` for the horse monitor and the death penalty, so it is set here, where
         both worker classes prepare every job before running it (the forked horse inherits it).
+
+        The job is told how long this worker keeps a result, which a callback job gives the result
+        it has read.
         """
         job.timeout = rq_settings().task_timeout
+        job.worker_result_ttl = self.default_result_ttl  # pyright: ignore[reportAttributeAccessIssue]
         return super().prepare_execution(job)  # pyright: ignore[reportAttributeAccessIssue]
 
     def perform_job(self, job: Any, queue: Any) -> bool:

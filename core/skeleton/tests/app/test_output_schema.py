@@ -9,8 +9,11 @@ own output schema keeps its own.
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
+from fastmcp import Client
+from mcp.types import TextContent
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
@@ -34,7 +37,7 @@ def _manifest(*combos: str | list[str]) -> Manifest:
     normalized = [[c] if isinstance(c, str) else c for c in combos]
     return Manifest.model_validate(
         {
-            "extensions_modules": ["tests.app._fixtures.ext_output"],
+            "extensions_modules": ["tests.app._fixtures.ext_output", "tests.app._fixtures.pause_extensions"],
             "tools": [
                 {
                     "title": "fxt",
@@ -106,5 +109,39 @@ def test_stacked_wrapper_then_transformer_branch_does_not_inherit():
             # The full stack includes a transformer -> no inheritance.
             full = await app.tools.get_tool("report_passw_listtf")
             assert full.output_schema != _BASE_SCHEMA
+
+    asyncio.run(run())
+
+
+_LISTED = {
+    "type": "object",
+    "properties": {"answer": {"type": "string"}},
+    "required": ["answer"],
+}
+
+
+@pytest.mark.usefixtures("door_context", "as_the_platform")
+def test_a_pinned_output_schema_stays_with_the_shape_it_describes():
+    """A branch that keeps its tool's shape answers under the pinned schema; one that reshapes it, under its own."""
+
+    def report(text: str) -> dict[str, str]:
+        return {"answer": text}
+
+    async def run() -> None:
+        async with app.app_context(_manifest("passw", "plainwrap", "listtf", "ownw")):
+            for name in ("report", "report_passw", "report_plainwrap", "report_listtf", "report_ownw"):
+                app.tools.remove_tool(name)
+            app.tools.tool(force=True, output_schema=_LISTED)(report)
+
+            assert (await app.tools.get_tool("report")).output_schema == _LISTED
+            assert (await app.tools.get_tool("report_passw")).output_schema == _LISTED
+            assert (await app.tools.get_tool("report_plainwrap")).output_schema == _LISTED
+            assert (await app.tools.get_tool("report_listtf")).output_schema != _LISTED
+            assert "kept" in ((await app.tools.get_tool("report_ownw")).output_schema or {})["properties"]
+            async with Client(app._fast_mcp) as client:
+                answer = await client.call_tool("report_listtf", {"text": "hi"})
+            (content,) = answer.content
+            assert isinstance(content, TextContent)
+            assert json.loads(content.text) == [{"answer": "hi"}]
 
     asyncio.run(run())

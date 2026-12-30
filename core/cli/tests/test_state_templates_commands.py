@@ -28,6 +28,18 @@ def test_list_gets_the_collection(monkeypatch: pytest.MonkeyPatch) -> None:
     assert json.loads(result.output) == [{"name": "counters"}]
 
 
+def test_list_prints_one_row_per_template(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = [
+        {"owner": "usr-1", "owner_display_name": "Alice", "name": "counters", "attached_to_own": 2},
+        {"owner": "usr-2", "owner_display_name": "Bob", "name": "labels", "attached_to_own": 0},
+    ]
+    result = run_cli(monkeypatch, lambda _request: data_response(rows), ["state-templates", "list"])
+    assert result.exit_code == 0, result.output
+    header, _separator, *printed = result.output.splitlines()
+    assert header.split()[:2] == ["owner", "owner_display_name"]
+    assert [row.split() for row in printed] == [["usr-1", "Alice", "counters", "2"], ["usr-2", "Bob", "labels", "0"]]
+
+
 def test_get_reads_one_template(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"

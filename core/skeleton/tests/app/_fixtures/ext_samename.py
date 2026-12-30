@@ -1,6 +1,4 @@
-"""Fixture extension that returns the tool unchanged (same ``__name__``). The
-binder must reject this: an extension has to rename the tool to create a branch,
-so a same-name return raises ValueError."""
+"""Fixture extension that returns the tool it is handed under the name it has: the binder names its branch."""
 
 from tai42_contract.app import tai42_app
 from tai42_contract.extensions import ExtensionKind

@@ -116,8 +116,9 @@ class Ask(Protocol):
         open (forbidden on every other format). ``reaction_tool`` names a registered
         tool run — under the park's rebound identity and state context — whenever a
         declared trigger fires; ``reactions`` (a :class:`FormReactions` or its dict)
-        declares those triggers (``field_changed``, ``page_advanced``, ``submitted``)
-        and the ``choices`` fields a reaction may re-supply. Each requires the other, a
+        declares those triggers (``field_changed``, ``page_advanced``, ``submitted``),
+        the ``choices`` fields a reaction may re-supply and the ``deadline_seconds`` one
+        reaction may take (absent, the installation's). Each requires the other, a
         reacting form must be ``mode="async"``, and any ``choices`` field requires the
         ``submitted`` trigger. A reacting form over a ``channel`` needs that channel to
         advertise ``supports_form_reaction``; a ``channel=None`` reacting form is served
@@ -142,9 +143,9 @@ class Ask(Protocol):
         when ``channel`` is ``None`` (an address is meaningless without a
         channel to send on).
 
-        ``on_mismatch`` is the digression policy for a participant reply the answer
-        door REJECTS on a LIVE channel-delivered ask (a 400 — the reply did not
-        fit the question's format). ``AnswerMismatchPolicy.RETRY`` (the default,
+        ``on_mismatch`` is the digression policy for a participant reply a LIVE
+        channel-delivered ask REFUSES (the reply did not fit the question's
+        format). ``AnswerMismatchPolicy.RETRY`` (the default,
         today's behavior) keeps the ask parked and tells the participant what is
         expected so they answer again in place; ``AnswerMismatchPolicy.BRIDGE``
         treats an unmatched reply as a DIGRESSION — it keeps the ask parked with

@@ -19,6 +19,7 @@ from tai42_contract.monitoring import TraceContext
 
 from tai42_kit.llm.model_call_usage import DispatchUsageCallbackHandler
 from tai42_kit.llm.monitoring_callbacks import ChainPayloads, MonitoringCallbackHandler
+from tai42_kit.llm.recorded_calls import RecordedToolCalls
 
 # One reporter for every run: a run inside another inherits the outer run's callbacks, and LangChain adds one
 # handler once, so a request reports its usage once at any depth.
@@ -39,6 +40,7 @@ def bind_run_trace(
     *,
     grouping_nodes: frozenset[str] = frozenset(),
     chain_payloads: ChainPayloads = "references",
+    tool_calls: RecordedToolCalls | None = None,
 ) -> dict[str, Any]:
     """``config`` copied by value, with the recording callbacks appended after the caller's own.
 
@@ -51,8 +53,9 @@ def bind_run_trace(
     ``chain_payloads='references'`` (default) — each chain run records a manifest that
     references the record where each value first appeared, by identity; ``'producer'`` —
     the producer records chain-run inputs/outputs itself. A run declared through
-    ``declared_chain_payload`` records the producer's ``build`` result in either mode. Model
-    and tool runs are recorded in full either way.
+    ``declared_chain_payload`` records the producer's ``build`` result in either mode, as does a
+    model run directly under it. Every other model run and each tool run is recorded in full either
+    way, ``tool_calls`` giving the form a call of the run's tools is recorded in.
 
     A run bound inside another recorded run, in a tool of it, is recorded by its own handler alone, under
     ``context``: its config names its run id, which the outer run's handler leaves out, so it serves one run at a time.
@@ -68,7 +71,13 @@ def bind_run_trace(
             for handler in _handlers_of_the_run_around():
                 handler.leave_run(bound.setdefault("run_id", uuid4()))
             callbacks.append(
-                MonitoringCallbackHandler(writer, context, grouping_nodes=grouping_nodes, chain_payloads=chain_payloads)
+                MonitoringCallbackHandler(
+                    writer,
+                    context,
+                    grouping_nodes=grouping_nodes,
+                    chain_payloads=chain_payloads,
+                    tool_calls=tool_calls,
+                )
             )
     bound["configurable"] = dict(source.get("configurable", {}))
     bound["callbacks"] = callbacks

@@ -1,10 +1,13 @@
-"""Client-input validators and account-identity extraction (pure unit tests)."""
+"""Client-input validators and the id token's claims (pure unit tests)."""
 
 from __future__ import annotations
 
+import base64
+import json
+
 import pytest
 
-from tai42_skeleton.connectors.service.connection_service.complete import _extract_account_identity
+from tai42_skeleton.connectors.service.connection_service.complete import _id_token_claims
 from tai42_skeleton.connectors.service.connection_service.validation import (
     MissingWayFieldError,
     UnknownWayFieldError,
@@ -33,22 +36,13 @@ def test_validate_sub_services_unknown_raises():
         _validate_sub_services(make_oauth_descriptor(), ["bogus"])
 
 
-def test_resolve_way_takes_the_one_way_when_none_is_named():
-    assert resolve_way(make_form_stdio_descriptor(), None).id == "key"
-
-
 def test_resolve_way_takes_the_named_way():
     assert resolve_way(two_way_descriptor(), "token").id == "token"
 
 
 def test_resolve_way_refuses_a_way_the_connector_does_not_declare():
-    with pytest.raises(ValueError, match="connector acme declares no way nope"):
+    with pytest.raises(ValueError, match=r"^nope is not a way of connector acme$"):
         resolve_way(two_way_descriptor(), "nope")
-
-
-def test_resolve_way_refuses_no_way_named_where_several_are_declared():
-    with pytest.raises(ValueError, match=r"connector acme declares 2 ways; name one in way: signin \(Sign in\), token"):
-        resolve_way(two_way_descriptor(), None)
 
 
 def test_validate_fields_refuses_a_key_the_way_does_not_declare():
@@ -71,26 +65,25 @@ def test_validate_fields_refuses_any_field_on_an_oauth_way():
         validate_fields(way, {"api_key": "k"})
 
 
-def test_validate_fields_accepts_the_way_whole():
-    validate_fields(make_form_stdio_descriptor().ways[0], {"api_key": "k"})
+def test_validate_fields_answers_the_values_of_a_way_whole():
+    assert validate_fields(make_form_stdio_descriptor().ways[0], {"api_key": "k"}) == {"api_key": "k"}
 
 
-def test_extract_account_identity_none_without_id_token():
-    assert _extract_account_identity({}) is None
+def test_validate_fields_counts_an_empty_required_value_as_missing():
+    with pytest.raises(MissingWayFieldError, match=r"^api_key is required$"):
+        validate_fields(make_form_stdio_descriptor().ways[0], {"api_key": ""})
 
 
-def test_extract_account_identity_from_id_token():
-    import base64
-    import json
-
-    claims = base64.urlsafe_b64encode(json.dumps({"email": "u@x.test"}).encode()).rstrip(b"=").decode()
-    id_token = f"header.{claims}.sig"
-    assert _extract_account_identity({"id_token": id_token}) == "u@x.test"
+def _id_token(payload: str) -> dict[str, str]:
+    return {"id_token": f"header.{payload}.signature"}
 
 
-def test_extract_account_identity_wrong_part_count():
-    assert _extract_account_identity({"id_token": "only.two"}) is None
+def test_id_token_claims_are_the_token_s_payload():
+    claims = {"sub": "u-1", "email": "u@x.test"}
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).rstrip(b"=").decode()
+    assert _id_token_claims(_id_token(payload)) == claims
 
 
-def test_extract_account_identity_bad_payload():
-    assert _extract_account_identity({"id_token": "h.!!!notb64json!!!.s"}) is None
+@pytest.mark.parametrize("answer", [{}, {"id_token": "only.two"}, _id_token("!!!notb64json!!!")])
+def test_an_answer_with_no_readable_id_token_names_no_account(answer):
+    assert _id_token_claims(answer) == {}

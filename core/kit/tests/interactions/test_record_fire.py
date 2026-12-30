@@ -15,6 +15,8 @@ from tai42_kit.backend.testing import StoredTemplates
 from tai42_kit.interactions.record_fire import record_input_fire
 from tai42_kit.interactions.start_program import StartProgramError
 
+pytestmark = pytest.mark.usefixtures("empty_jq_library")
+
 
 async def _no_parked(context: object) -> list:
     return []
@@ -41,6 +43,7 @@ async def _fire(program: str | TemplatedText) -> object:
         document={"text": "stored"},
         contract=ParkableDoorMixin(start_expr=start_expr),
         state_binding=None,
+        binding_owner=None,
         context=None,
     )
 

@@ -15,6 +15,7 @@ from tai42_skeleton.states.store.migrations import RecordMigration
 
 from .conftest import FakeStatesPg
 from .guarded_writes import redeclare
+from .owned_rows import STATE_OWNERSHIP
 
 
 async def test_get_declaration_hit_and_miss(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
@@ -35,12 +36,14 @@ async def test_list_declarations_ordered_by_name(states_pg: FakeStatesPg, store:
 
 async def test_upsert_declaration_inserts_then_updates(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
     schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
-    await store.upsert_declaration("alerts", "d1", schema, ["thread"], "thread", None)
+    await store.upsert_declaration("alerts", "d1", schema, ["thread"], "thread", None, ownership=STATE_OWNERSHIP)
     # effective_schema defaults to the base schema when omitted
     row = states_pg.declarations["alerts"]
     assert row["effective_schema"] == schema
     assert row["subject_kinds"] == ["thread"]
-    await store.upsert_declaration("alerts", "d2", schema, ["thread", "person"], "thread", 30)
+    await store.upsert_declaration(
+        "alerts", "d2", schema, ["thread", "person"], "thread", 30, ownership=STATE_OWNERSHIP
+    )
     row = states_pg.declarations["alerts"]
     assert row["description"] == "d2"
     assert row["subject_kinds"] == ["thread", "person"]
@@ -53,7 +56,9 @@ async def test_upsert_declaration_uses_explicit_effective_schema(
 ) -> None:
     base = {"type": "object", "properties": {"n": {"type": "integer"}}}
     effective = {"type": "object", "properties": {"n": {"type": "integer"}, "x": {"type": "string"}}}
-    await store.upsert_declaration("alerts", "", base, ["thread"], "thread", None, effective_schema=effective)
+    await store.upsert_declaration(
+        "alerts", "", base, ["thread"], "thread", None, effective_schema=effective, ownership=STATE_OWNERSHIP
+    )
     assert states_pg.declarations["alerts"]["effective_schema"] == effective
 
 
@@ -224,12 +229,17 @@ async def test_delete_declaration_cascades_and_reports(states_pg: FakeStatesPg, 
             "op_id": None,
         }
     )
+    of_a_run = ("", "", "", "", "", "run-1")
+    states_pg.applied_ops = {
+        key: states_pg.now() for key in [("alerts", "agent", "a", "thread", "t1", "op-1"), of_a_run]
+    }
     assert await store.delete_declaration("alerts") is True
     assert states_pg.declarations == {}
     assert states_pg.records == {}
     assert states_pg.attachments == {}
     assert states_pg.aliases == {}
     assert states_pg.writes == []
+    assert list(states_pg.applied_ops) == [of_a_run]
 
 
 async def test_delete_declaration_absent_returns_false(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:

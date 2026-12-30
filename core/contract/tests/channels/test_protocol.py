@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Any
 
@@ -26,7 +27,7 @@ def test_channel_protocol_is_runtime_checkable_and_shaped():
     from tai42_contract.channels import Channel, ChannelDelivery, ChannelNotification
 
     class _Ok:
-        def resolve_address(self, recipient: str | None, sender_identity: str | None) -> Any:
+        async def resolve_address(self, recipient: str | None, sender_identity: str | None) -> Any:
             return _address()
 
         async def deliver(self, delivery: ChannelDelivery) -> Any:
@@ -36,7 +37,7 @@ def test_channel_protocol_is_runtime_checkable_and_shaped():
             return _outcome()
 
     class _DeliverOnly:
-        def resolve_address(self, recipient: str | None, sender_identity: str | None) -> Any:
+        async def resolve_address(self, recipient: str | None, sender_identity: str | None) -> Any:
             return _address()
 
         async def deliver(self, delivery: ChannelDelivery) -> Any:
@@ -76,10 +77,10 @@ def test_sends_return_a_send_outcome():
     assert inspect.signature(Channel.deliver).return_annotation == "SendOutcome"
 
 
-def test_resolve_address_is_a_sync_protocol_member():
+def test_resolve_address_is_an_async_protocol_member():
     from tai42_contract.channels import Channel
 
-    assert not inspect.iscoroutinefunction(Channel.resolve_address)
+    assert inspect.iscoroutinefunction(Channel.resolve_address)
     sig = inspect.signature(Channel.resolve_address)
     assert list(sig.parameters) == ["self", "recipient", "sender_identity"]
     assert sig.return_annotation == "ChannelAddress"
@@ -100,7 +101,7 @@ def test_notify_protocol_default_raises_not_implemented():
     class _DeliverCapableOnly(Channel):
         """Explicit subclass keeping the inherited ``notify`` default body."""
 
-        def resolve_address(self, recipient: str | None, sender_identity: str | None) -> Any:
+        async def resolve_address(self, recipient: str | None, sender_identity: str | None) -> Any:
             return _address()
 
         async def deliver(self, delivery: ChannelDelivery) -> Any:
@@ -126,7 +127,7 @@ def test_channel_capability_flags_are_an_optional_getattr_convention():
         supports_media_notifications = True
         supports_template_notifications = True
 
-        def resolve_address(self, recipient: str | None, sender_identity: str | None) -> Any:
+        async def resolve_address(self, recipient: str | None, sender_identity: str | None) -> Any:
             return _address()
 
         async def deliver(self, delivery: Any) -> Any:
@@ -148,7 +149,7 @@ def test_capability_flags_do_not_tighten_structural_channel_check():
     # still a Channel — the flags are not Protocol members, so they play no part
     # in the runtime structural check, and getattr yields the False default.
     class _TextOnly:
-        def resolve_address(self, recipient: str | None, sender_identity: str | None) -> Any:
+        async def resolve_address(self, recipient: str | None, sender_identity: str | None) -> Any:
             return _address()
 
         async def deliver(self, delivery: ChannelDelivery) -> Any:
@@ -171,7 +172,7 @@ def test_validate_form_schema_hook_is_optional_and_does_not_tighten_the_check():
     # member, NOT a Protocol method, so a channel that omits it is still a Channel
     # and getattr yields None; a channel that declares it is read the same way.
     class _NoHook:
-        def resolve_address(self, recipient: str | None, sender_identity: str | None) -> Any:
+        async def resolve_address(self, recipient: str | None, sender_identity: str | None) -> Any:
             return _address()
 
         async def deliver(self, delivery: ChannelDelivery) -> Any:
@@ -181,8 +182,8 @@ def test_validate_form_schema_hook_is_optional_and_does_not_tighten_the_check():
             return _outcome()
 
     class _WithHook(_NoHook):
-        def validate_form_schema(self, schema: dict[str, Any], question: str) -> None:
-            raise ValueError("nope")
+        def validate_form_schema(self, schema: dict[str, Any], question: str, option_fields: Collection[str]) -> None:
+            raise ValueError(f"nope: {sorted(option_fields)}")
 
     no_hook = _NoHook()
     with_hook = _WithHook()
@@ -190,8 +191,35 @@ def test_validate_form_schema_hook_is_optional_and_does_not_tighten_the_check():
     assert isinstance(with_hook, Channel)
     assert getattr(no_hook, "validate_form_schema", None) is None
     assert getattr(with_hook, "validate_form_schema", None) is not None
-    with pytest.raises(ValueError, match="nope"):
-        with_hook.validate_form_schema({"type": "object"}, "q")
+    with pytest.raises(ValueError, match="nope: \\['size'\\]"):
+        with_hook.validate_form_schema({"type": "object"}, "q", {"size"})
+
+
+@pytest.mark.parametrize(
+    ("member", "declared"),
+    [
+        ("connector_id", "acme"),
+        ("fetches_media_from_this_deployment", True),
+        ("confirms_delivery_by_receipt", True),
+    ],
+)
+def test_a_class_attribute_declaration_is_optional_and_does_not_tighten_the_check(member: str, declared: Any):
+    from tai42_contract.channels import Channel, ChannelDelivery, ChannelNotification
+
+    class _Plain:
+        async def resolve_address(self, recipient: str | None, sender_identity: str | None) -> Any:
+            return _address()
+
+        async def deliver(self, delivery: ChannelDelivery) -> Any:
+            return _outcome()
+
+        async def notify(self, notification: ChannelNotification) -> Any:
+            return _outcome()
+
+    declaring = type("_Declaring", (_Plain,), {member: declared})
+    assert isinstance(_Plain(), Channel)
+    assert isinstance(declaring(), Channel)
+    assert not hasattr(Channel, member)
 
 
 def test_signal_working_is_optional_and_does_not_tighten_the_check():
@@ -201,7 +229,7 @@ def test_signal_working_is_optional_and_does_not_tighten_the_check():
     # convention: not Protocol members, so a channel that omits both is still a Channel
     # and getattr yields None; a channel that declares them is read the same way.
     class _NoHook:
-        def resolve_address(self, recipient: str | None, sender_identity: str | None) -> Any:
+        async def resolve_address(self, recipient: str | None, sender_identity: str | None) -> Any:
             return _address()
 
         async def deliver(self, delivery: ChannelDelivery) -> Any:
@@ -243,7 +271,7 @@ def test_settle_is_optional_and_does_not_tighten_the_check():
     # channel that keeps and shows nothing of a question omits it and is still a Channel; a
     # channel that declares it is read the same way, with ``getattr(channel, "settle", None)``.
     class _NoSettle:
-        def resolve_address(self, recipient: str | None, sender_identity: str | None) -> Any:
+        async def resolve_address(self, recipient: str | None, sender_identity: str | None) -> Any:
             return _address()
 
         async def deliver(self, delivery: ChannelDelivery) -> Any:

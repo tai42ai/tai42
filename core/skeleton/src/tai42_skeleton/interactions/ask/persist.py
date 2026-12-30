@@ -17,7 +17,6 @@ from tai42_skeleton.access_control.write_audience import Addressee
 from tai42_skeleton.interactions.media import substitute_media
 from tai42_skeleton.interactions.origin import get_interaction_origin
 from tai42_skeleton.interactions.store import InteractionStore
-from tai42_skeleton.settings.public_base_url import public_base_url_settings
 
 from .errors import InteractionLimitError
 from .park import AsyncParkBinding
@@ -39,6 +38,7 @@ def build_request(
     channel: str | None,
     recipient: str | None,
     sender_identity: str | None = None,
+    route_name: str | None = None,
     addressee: Addressee | None,
     stored_media: list[MediaItem] | None,
     park_binding: AsyncParkBinding,
@@ -53,7 +53,7 @@ def build_request(
     """Build the durable ``InteractionRequest`` for the question.
 
     Carries its answer format + payload, the digression policy/notice, the deadline window,
-    the delivery channel/recipient/sending identity, the addressee (``audience`` and its kind), the
+    the delivery channel/recipient/sending identity and route, the addressee (``audience`` and its kind), the
     addressing (``to``/``payload``), the expiry disposition, the stored media, and (for an async
     park) the resolved continuation binding plus the run's captured delivery identity + address.
     """
@@ -80,6 +80,7 @@ def build_request(
         channel=channel,
         recipient=recipient,
         sender_identity=sender_identity,
+        route_name=route_name,
         audience=addressee.principal if addressee is not None else None,
         audience_kind=addressee.kind if addressee is not None else None,
         # The key the raising run is bound as, off its bound identity; None for an account-bound run.
@@ -118,6 +119,8 @@ def build_request(
         # The output stages of the preset dispatches the park sits under, applied where each one's
         # result reappears after the resume (None for a sync ask, whose binding is empty).
         deferred_output_stages=park_binding.deferred_output_stages,
+        record_frames=park_binding.record_frames,
+        follow_up=park_binding.follow_up,
         expiry_at=expiry_at,
     )
 
@@ -140,6 +143,7 @@ async def persist_question(
     channel: str | None,
     recipient: str | None,
     sender_identity: str | None = None,
+    route_name: str | None = None,
     addressee: Addressee | None,
     media: list[MediaItem] | None,
     mode: Literal["sync", "async"],
@@ -157,7 +161,7 @@ async def persist_question(
     store with :class:`~tai42_contract.interactions.ParkRunTakenDownError`, and a session's ask
     the machinery holds withdrawn with :class:`~tai42_skeleton.interactions.store.AskWithdrawnError`; each
     propagates out of the ask. Returns the stored media list (the same items the
-    durable record and any channel delivery carry). Reads the interactions settings at each use,
+    durable record carries). Reads the interactions settings at each use,
     never keeping an instance across an await.
     """
     from tai42_skeleton.interactions import helper
@@ -167,18 +171,10 @@ async def persist_question(
         # built, so the durable record carries a served reference the inbox renders,
         # never the inline bytes. The media keys start at ``idle_ttl`` and ``add``
         # extends them to the group horizon. https/link items pass through unchanged.
-        # A channel ask must carry an ABSOLUTE served url (a relative reference is
-        # unfetchable off-origin), so pass ``base_url`` when a channel is set
-        # (``TAI_PUBLIC_BASE_URL`` is already hard-required whenever a channel is set);
-        # an inbox-only ask keeps the relative same-origin url.
+        # The record keeps the served reference as the platform's own; the address a channel's
+        # reader fetches it by is made at the send.
         stored_media = (
-            await substitute_media(
-                store,
-                r,
-                media,
-                helper.interactions_settings().idle_ttl_seconds,
-                base_url=public_base_url_settings().base_url if channel is not None else None,
-            )
+            await substitute_media(store, r, media, helper.interactions_settings().idle_ttl_seconds)
             if media is not None
             else None
         )
@@ -196,6 +192,7 @@ async def persist_question(
             channel=channel,
             recipient=recipient,
             sender_identity=sender_identity,
+            route_name=route_name,
             addressee=addressee,
             stored_media=stored_media,
             park_binding=park_binding,

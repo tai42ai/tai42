@@ -12,7 +12,6 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
-import httpx
 import pytest
 from tai42_contract.channels import ChannelDelivery, ChannelNotification, Correlation, SendOutcome
 from tai42_contract.interactions import (
@@ -22,10 +21,9 @@ from tai42_contract.interactions import (
 from tests._fakes.addressing_channels import AddressingChannel
 
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.channels import inbound as inbound_module
 from tai42_skeleton.channels.inbound import InboundAnswerOutcome, InboundBridge, handle_inbound_answer
 from tai42_skeleton.hooks import cache as hooks_cache
-from tai42_skeleton.interactions import InteractionStore, ask
+from tai42_skeleton.interactions import InteractionStore, ask, callback_claim
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
 
@@ -90,12 +88,15 @@ def _interactions_store_configured(monkeypatch):
 @pytest.fixture
 def wired(monkeypatch, fake_client_ctx, register_channel):
     """Bind the app + a capturing channel over a shared correlation store, and wire the
-    helper's settings/redis and the ladder's forward/accept/hooks/public-base seams."""
+    helper's settings/redis and the ladder's claim/accept/hooks/public-base seams."""
     # The helper mints and the ladder pins the callback host from the SAME public base.
     set_public_base_url(monkeypatch, _PUBLIC_BASE)
     settings = InteractionsSettings()
     monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(helper_module, "interactions_settings", lambda: settings)
+
+    monkeypatch.setattr(callback_claim, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(callback_claim, "interactions_settings", lambda: settings)
 
     corr_store = FakeCorrelationStore()
     channel = CapturingChannel(corr_store)
@@ -129,13 +130,6 @@ def wired(monkeypatch, fake_client_ctx, register_channel):
     return SimpleNamespace(
         channel=channel, corr_store=corr_store, settings=settings, accept_calls=accept_calls, events=hooks.events
     )
-
-
-def _stub_forward(monkeypatch, response: httpx.Response):
-    async def _fake(callback_url, answer, params, medium_message_id, reply_to_medium_message_id):
-        return response
-
-    monkeypatch.setattr(inbound_module, "_forward_answer", _fake)
 
 
 async def test_helper_threads_on_mismatch_and_wording_into_delivery_and_request(wired, fake_redis, parkable_tool_call):
@@ -192,16 +186,15 @@ async def test_helper_default_on_mismatch_is_retry_on_both_frames(wired, fake_re
     assert state.request.format_payload is None
 
 
-async def test_bridge_policy_reaches_the_ladder_through_the_real_helper(
-    wired, fake_redis, parkable_tool_call, monkeypatch
-):
+async def test_bridge_policy_reaches_the_ladder_through_the_real_helper(wired, fake_redis, parkable_tool_call):
     # END TO END: the ask is created via the REAL helper with on_mismatch="bridge"; the
     # channel copies the delivery's policy onto the Correlation it parks; a mismatched
-    # participant reply (door 400 on a live ask) then BRIDGES as a digression through the shared
+    # participant reply (refused by the live ask) then BRIDGES as a digression through the shared
     # ladder — the ask stays parked and no participant notice is sent. The field carries this
     # settability so the helper can express the policy.
     result = await ask(
         "proceed?",
+        answer_format="confirm",
         channel="cap",
         recipient="+15550001111",
         on_mismatch=AnswerMismatchPolicy.BRIDGE,
@@ -214,7 +207,6 @@ async def test_bridge_policy_reaches_the_ladder_through_the_real_helper(
     assert entry is not None
     assert entry.on_mismatch is AnswerMismatchPolicy.BRIDGE
 
-    _stub_forward(monkeypatch, httpx.Response(400, json={"error": "not a valid choice", "retry_in_place": True}))
     bridge = InboundBridge(
         channel_id="cap",
         our_identity="op-1",

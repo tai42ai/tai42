@@ -11,16 +11,29 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from tai42_contract.interactions import RunDoor, RunEnd, RunFailed, RunIdentityUnboundError, deferred_binding_scope
+from tai42_contract.interactions import (
+    RunDoor,
+    RunEnd,
+    RunFailed,
+    RunIdentityUnboundError,
+    deferred_binding_scope,
+    follow_up_scope,
+)
 from tai42_contract.states import SubjectCandidates
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.interactions.continuation_frame import continuation_state
-from tai42_skeleton.interactions.delivery_ladder import deliver_run_outcome, end_unbound_park, is_nonterminal
+from tai42_skeleton.interactions.delivery_ladder import (
+    deliver_run_outcome,
+    end_unbound_park,
+    is_nonterminal,
+    named_run,
+    start_follow_up,
+)
 from tai42_skeleton.interactions.received_run import TakenRun, receiver_of
 from tai42_skeleton.interactions.run_completion import apply_deferred_binding
-from tai42_skeleton.interactions.run_end import take_run_end
+from tai42_skeleton.interactions.run_end import follow_up_of, take_run_end
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.interactions.waiter_doors import waiter_door
@@ -38,8 +51,9 @@ async def deliver_run_end(end: Any, chain_key: str, *, refusal: RunIdentityUnbou
     end or its wait, and the door hears nothing. Else a wait is delivered nothing, and an end goes to the door held for
     the run through the ladder, under the run it names, else the door's.
 
-    A bare value is the end of the door's run and has its deferred state binding applied, but one that names another
-    run, held where the door's run answered that run's question. An end that names its run is settled whole. With no
+    A bare value is the end of the door's run and has its deferred state binding applied and its follow-up started, but
+    one that names another run, held where the door's run answered that run's question. An end that names its run is
+    settled whole. With no
     door held the end has nowhere to go: it is logged and dropped. An end of a run taken down meanwhile is delivered
     nothing. A failure of the delivery propagates. Called in the waiting run's own frame
     (:func:`~tai42_skeleton.interactions.waiter_frame.waiter_frame`).
@@ -52,7 +66,7 @@ async def deliver_run_end(end: Any, chain_key: str, *, refusal: RunIdentityUnbou
     if received is None and refusal is None and is_nonterminal(end):
         return
     door = await waiter_door(chain_key)
-    named = end.run_delivery_id if isinstance(end, (RunEnd, RunFailed)) else None
+    named = named_run(end)
     if door is None:
         logger.error(
             "run %s, which waited on %s, %s with no door held for it; what it came to is dropped untaken",
@@ -75,9 +89,17 @@ async def deliver_run_end(end: Any, chain_key: str, *, refusal: RunIdentityUnbou
     deferred = door.deferred_binding
     if deferred is not None and deferred.run_delivery_id != door.run_delivery_id:
         deferred = None
-    # The binding is applied over the end here: it is not in force for what the delivery starts.
-    with deferred_binding_scope(None):
-        taken = await take_run_end(end, run_delivery_id=door.run_delivery_id, stages=None, deferred_binding=deferred)
+    # A bare value is the end of the door's run: what follows another run does not follow it.
+    follow_up = door.follow_up if isinstance(end, RunEnd) else follow_up_of(door.follow_up, door.run_delivery_id)
+    # Both are applied over the end here: neither is in force for what the delivery starts.
+    with deferred_binding_scope(None), follow_up_scope(None):
+        taken = await take_run_end(
+            end,
+            run_delivery_id=door.run_delivery_id,
+            stages=None,
+            deferred_binding=deferred,
+            follow_up=follow_up,
+        )
         if await _taken_down(store, door):
             return
         if received is None:
@@ -85,13 +107,14 @@ async def deliver_run_end(end: Any, chain_key: str, *, refusal: RunIdentityUnbou
             return
         if not is_nonterminal(taken.result) and not isinstance(taken.result, RunFailed):
             await apply_deferred_binding(taken.deferred_binding, taken.result)
-        received.taken = TakenRun(taken._replace(deferred_binding=None), chain_key, door)
+            await start_follow_up(taken.follow_up, taken.result)
+        received.all_taken.append(TakenRun(taken._replace(deferred_binding=None, follow_up=None), chain_key, door))
 
 
 async def deliver_taken_run(store: InteractionStore, taken: TakenRun) -> None:
     """Deliver the end a receiver took and never read to the door of its run, in that run's frame."""
     async with door_frame(taken.door):
-        with deferred_binding_scope(None):
+        with deferred_binding_scope(None), follow_up_scope(None):
             if not await _taken_down(store, taken.door):
                 await _deliver_at_door(store, taken)
 
@@ -106,6 +129,7 @@ async def _deliver_at_door(store: InteractionStore, taken: TakenRun) -> None:
         run_delivery_id=taken.end.run_delivery_id,
         candidates=_about(taken.door),
         deferred_binding=taken.end.deferred_binding,
+        follow_up=taken.end.follow_up,
     )
 
 

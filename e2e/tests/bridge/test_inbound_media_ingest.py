@@ -27,26 +27,22 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.channel_doors import SLACK_INBOUND_PATH, TWILIO_INBOUND_PATH, WHATSAPP_INBOUND_PATH, post_inbound
 from tai42_e2e.channel_stubs import TINY_PDF, TINY_PNG, MediaBlob
 from tai42_e2e.manifests import (
     BRIDGE_TWILIO_CLIENT,
     BRIDGE_TWILIO_FROM,
     BRIDGE_WHATSAPP_CLIENT,
     BRIDGE_WHATSAPP_PHONE_ID,
-    SLACK_BOT_USER_ID,
 )
+from tai42_e2e.media_references import MEDIA_REFERENCE
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.provider_stub import SignedInbound
 
 from ._bridge_support import (
-    MEDIA_REF_RE,
-    SLACK_INBOUND_PATH,
     TELEGRAM_INBOUND_PATH,
-    TWILIO_INBOUND_PATH,
-    WHATSAPP_INBOUND_PATH,
     BridgeHarness,
     get_served_media,
-    post_inbound,
     wait_channel_send_count,
 )
 
@@ -122,7 +118,7 @@ async def _ingest_and_serve(
     # The bridged turn carries the served attachment AND the parity params, both keyed on the SERVED
     # id (a 43-char capability ref), never the raw vendor reference.
     served_url = seen["au"]
-    assert MEDIA_REF_RE.match(served_url), served_url
+    assert MEDIA_REFERENCE.fullmatch(served_url), served_url
     assert served_url == f"/api/interactions/media/{seen['i']}", seen
     assert re.fullmatch(r"[A-Za-z0-9_-]{43}", seen["i"]), seen
     assert seen["m"] == expected_text, seen
@@ -217,7 +213,7 @@ async def test_slack_file_share_ingests_to_served_image(
         media_bridge,
         uniq,
         channel="slack",
-        our_identity=SLACK_BOT_USER_ID,
+        our_identity=media_bridge.slack_our_identity,
         inbound=inbound,
         inbound_path=SLACK_INBOUND_PATH,
         fake=media_bridge.fake_slack,

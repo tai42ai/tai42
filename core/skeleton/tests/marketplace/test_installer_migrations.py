@@ -80,7 +80,7 @@ async def test_install_runs_migrations_before_manifest_patch(monkeypatch: pytest
     await h.installer().install("tai42/acct")
 
     order = [e for e in h.events if e in ("pip", "migrate", "cm:write", "store:record")]
-    assert order == ["pip", "migrate", "cm:write", "store:record"]
+    assert order == ["pip", "migrate", "store:record", "cm:write"]
     assert len(entries_seen) == 1
 
 
@@ -209,7 +209,7 @@ async def test_a_server_package_install_applies_its_chain_from_its_environment(
 
     assert [[entry.component for entry in entries] for entries in applied] == [[_SERVER_PACKAGE]]
     order = [e for e in h.events if e in ("pip", "migrate", "cm:write", "store:record")]
-    assert order == ["pip", "migrate", "cm:write", "store:record"]
+    assert order == ["pip", "migrate", "store:record", "cm:write"]
 
 
 async def test_a_chain_whose_database_is_not_configured_is_named_and_the_plugin_installs(

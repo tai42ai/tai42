@@ -18,6 +18,7 @@ from tai42_skeleton.conversations.models import DeliveryStatus
 from ._working_signal_support import (
     LOGGER,
     OTHER_ADDRESS,
+    ROUTE,
     TARGET,
     actives,
     clears,
@@ -57,7 +58,7 @@ async def test_a_fresh_run_loop_shows_nothing_until_no_question_it_sent_stands(m
 async def test_a_turns_frames_carry_the_conversations_newest_inbound_medium_id_not_its_provider_id(manual_clock_env):
     _, channel, store = manual_clock_env
     store.newest[TARGET] = "mid-1"
-    working_signal.start_turn(record("turn-1", provider_message_id="ev-1"))
+    working_signal.start_turn(record("turn-1", provider_message_id="ev-1"), ROUTE)
     await settle()
 
     assert actives(channel) == [(True, TARGET[2], "mid-1")]
@@ -67,7 +68,7 @@ async def test_a_turn_loop_pauses_for_a_standing_sibling_and_frames_the_newest_i
     clock, channel, store = manual_clock_env
     store.newest[TARGET] = "mid-1"
     rec = record("turn-1")
-    working_signal.start_turn(rec)
+    working_signal.start_turn(rec, ROUTE)
     await settle()
     assert actives(channel) == [(True, TARGET[2], "mid-1")]
 
@@ -147,7 +148,7 @@ async def test_a_clear_frame_carries_the_newest_inbound_like_an_assert(manual_cl
     _, channel, store = manual_clock_env
     store.newest[TARGET] = "m-1"
     rec = record("turn-1")
-    working_signal.start_turn(rec)
+    working_signal.start_turn(rec, ROUTE)
     await settle()
     store.newest[TARGET] = "m-2"
 
@@ -159,7 +160,7 @@ async def test_a_clear_frame_carries_the_newest_inbound_like_an_assert(manual_cl
 
 async def test_a_failed_read_of_the_newest_inbound_is_logged_and_ends_the_loop(manual_clock_env, caplog):
     clock, channel, store = manual_clock_env
-    working_signal.start_turn(record("turn-1"))
+    working_signal.start_turn(record("turn-1"), ROUTE)
     await settle()
     assert len(actives(channel)) == 1
     store.fail_newest_reads = True
@@ -206,7 +207,7 @@ async def test_a_resume_mid_stretch_does_not_restart_the_ceiling(manual_clock_en
 async def test_a_question_to_the_user_pauses_and_its_answer_resumes(manual_clock_env):
     clock, channel, _ = manual_clock_env
     rec = record("turn-1")
-    working_signal.start_turn(rec)
+    working_signal.start_turn(rec, ROUTE)
     await settle()
 
     working_signal.question_sent(rec.message_id, "q")
@@ -223,7 +224,7 @@ async def test_a_withdrawn_question_resumes_framing_the_same_newest_inbound(manu
     clock, channel, store = manual_clock_env
     store.newest[TARGET] = "mid-1"
     rec = record("turn-1")
-    working_signal.start_turn(rec)
+    working_signal.start_turn(rec, ROUTE)
     await settle()
 
     working_signal.question_sent(rec.message_id, "q")
@@ -241,7 +242,7 @@ async def test_a_withdrawn_question_resumes_framing_the_same_newest_inbound(manu
 
 async def test_withdrawing_an_unknown_question_changes_nothing(manual_clock_env):
     clock, channel, _ = manual_clock_env
-    working_signal.start_turn(record("turn-1"))
+    working_signal.start_turn(record("turn-1"), ROUTE)
     await clock.advance(30.0)
     working_signal.question_withdrawn("turn-1", "never-asked")
     await clock.advance(200.0)
@@ -256,7 +257,7 @@ async def test_a_question_to_another_user_pauses_the_loop_until_its_answer(manua
     store.newest[TARGET] = "mid-1"
     store.newest[(TARGET[0], TARGET[1], OTHER_ADDRESS)] = "m-other"
     rec = record("turn-1")
-    working_signal.start_turn(rec)
+    working_signal.start_turn(rec, ROUTE)
     await settle()
     assert len(actives(channel)) == 1
 
@@ -274,7 +275,7 @@ async def test_a_question_to_another_user_pauses_the_loop_until_its_answer(manua
 async def test_an_answer_after_the_record_left_flight_shows_nothing_and_ends_the_loop(manual_clock_env):
     _, channel, store = manual_clock_env
     rec = record("turn-1")
-    working_signal.start_turn(rec)
+    working_signal.start_turn(rec, ROUTE)
     await settle()
     working_signal.question_sent(rec.message_id, "q")
     await settle()

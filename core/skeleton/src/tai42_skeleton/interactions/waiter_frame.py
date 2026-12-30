@@ -10,17 +10,16 @@ from tai42_contract.interactions import (
     RunDoor,
     RunIdentityUnboundError,
     deferred_binding_scope,
+    follow_up_scope,
     reset_drive_redelivery,
     restore_caller_ask_landing,
     set_drive_redelivery,
 )
-from tai42_contract.states import StateContext
 from tai42_contract.tools import RunDelivery, run_delivery
 
-from tai42_skeleton.authz.execution import IdentityBindError, bind_execution_identity, execution_identity_scope
-from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR, continuation_frame, continuation_state
+from tai42_skeleton.authz.execution import IdentityBindError, execution_identity_scope
+from tai42_skeleton.interactions.continuation_frame import continuation_context, continuation_frame
 from tai42_skeleton.interactions.waiter_doors import waiter_door
-from tai42_skeleton.states.context import state_context
 
 __all__ = ["door_frame", "waiter_frame"]
 
@@ -45,8 +44,8 @@ async def door_frame(door: RunDoor | None, *, unbound: bool = False) -> AsyncIte
     no address. A run with no door, or whose door names no identity, is refused as one that names no key; with access
     control off it goes on as the deployment.
 
-    ``unbound`` leaves the run's identity unbound, for a run whose identity was refused to be ended: nothing starts as
-    it inside.
+    ``unbound`` leaves the run's identity and its records unbound, for a run whose identity was refused to be ended:
+    nothing starts as it inside.
 
     Raises:
         RunIdentityUnboundError: The run's identity cannot be bound; the body is never entered.
@@ -65,6 +64,7 @@ async def door_frame(door: RunDoor | None, *, unbound: bool = False) -> AsyncIte
                     else RunDelivery(door.run_delivery_id, door.delivery)
                 ),
                 deferred_binding_scope(None if door is None else door.deferred_binding),
+                follow_up_scope(None if door is None else door.follow_up),
                 restore_caller_ask_landing(None if door is None else door.caller_ask_landing),
             ):
                 yield
@@ -73,27 +73,25 @@ async def door_frame(door: RunDoor | None, *, unbound: bool = False) -> AsyncIte
 
 
 def _as_the_run_of(door: RunDoor | None) -> AbstractAsyncContextManager[None]:
-    """The ``continuation`` door's deposit for the run of ``door``: its identity and whom it is about."""
+    """The ``continuation`` door's deposit for the run of ``door``: its identity, its records and whom it is about.
+
+    A run that names no key is refused, but with access control off.
+    """
     if door is None or door.identity is None:
-        return _naming_no_key(door)
-    return continuation_frame(door.identity, door.fingerprint, door.state_context)
-
-
-@asynccontextmanager
-async def _naming_no_key(door: RunDoor | None) -> AsyncIterator[None]:
-    """The ``continuation`` door's deposit for a run that names no key: refused, but with access control off."""
-    async with bind_execution_identity(None, bound_fingerprint=None, door=CONTINUATION_DOOR.name, owner=None):
-        with state_context(_state_of(door)):
-            yield
+        return continuation_frame(
+            None,
+            None,
+            None if door is None else door.state_context,
+            () if door is None else door.record_frames,
+        )
+    return continuation_frame(door.identity, door.fingerprint, door.state_context, door.record_frames)
 
 
 @asynccontextmanager
 async def _about(door: RunDoor | None) -> AsyncIterator[None]:
-    """Whom the run of ``door`` is about, under no identity."""
-    with execution_identity_scope(None), state_context(_state_of(door)):
+    """Whom the run of ``door`` is about, under no identity and no record."""
+    with (
+        execution_identity_scope(None),
+        continuation_context(None if door is None else door.state_context, ()),
+    ):
         yield
-
-
-def _state_of(door: RunDoor | None) -> StateContext:
-    """The context the run of ``door`` goes on under; one about nobody where there is no door."""
-    return continuation_state(None if door is None else door.state_context)

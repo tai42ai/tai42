@@ -73,7 +73,8 @@ for the lock cannot move, so it leaves the in-flight count while it waits:
 * :meth:`ReloadGate.synchronized` — the holder only waits a reload out or reads under
   the lock (a tool lookup that missed mid-rebuild, a re-probe pass's snapshot, a retire or
   exit waiting a reload out). It is recorded as waiting while it waits and is ordinary
-  in-flight work again once it holds the lock.
+  in-flight work again once it holds the lock. Work the running reload body may itself be
+  awaiting waits through :meth:`ReloadGate.wait_out`, which never waits for that body.
 
 Both acquire through :func:`hold_recorded`, as does any other lock whose holder may drive a
 retire (the config-write lock a settings-profile apply holds across its build, and the stored
@@ -120,6 +121,9 @@ if TYPE_CHECKING:
     from tai42_skeleton.app.epoch import Epoch
 
 T = TypeVar("T")
+
+# The reload body the running work belongs to; a mark of a body that has ended names none.
+_body_mark: contextvars.ContextVar[object | None] = contextvars.ContextVar("reload_gate_body", default=None)
 
 logger = logging.getLogger(__name__)
 
@@ -387,6 +391,7 @@ class ReloadGate:
         """Create the gate with its lock free and no reload body holding it."""
         self._lock = ProcessLock()
         self._reloading = False
+        self._running_body: object | None = None
 
     @asynccontextmanager
     async def driving(self) -> AsyncIterator[None]:
@@ -411,6 +416,27 @@ class ReloadGate:
         """
         async with hold_recorded(self._lock.held()):
             yield
+
+    async def wait_out(self) -> bool:
+        """Wait until no reload holds the gate; ``False``, with nothing waited for, in the reload's own work.
+
+        The body holding the gate awaits its own work (a reload handler), so that work waiting for
+        the gate would end neither.
+        """
+        if self._running_body is not None and _body_mark.get() is self._running_body:
+            return False
+        async with self.synchronized():
+            return True
+
+    def step_context(self) -> contextvars.Context:
+        """The context of a step the running reload body awaits: no request's, but still that body's own work.
+
+        The fork gate's :meth:`~tai42_kit.fork_gate.ForkGate.rebuild_context`, carrying which body
+        the step belongs to.
+        """
+        context = fork_gate.rebuild_context()
+        context.run(_body_mark.set, _body_mark.get())
+        return context
 
     @property
     def reloading(self) -> bool:
@@ -447,15 +473,22 @@ class ReloadGate:
         from tai42_skeleton.app.lifecycle.state import run_on_serving_loop
 
         async with self.driving():
-            if reimports:
-                async with fork_gate.exclusive_async(timeout=FORK_QUIESCE_SECONDS):
-                    return await run_on_serving_loop(bound_serving_loop(), fn)
-            return await run_on_serving_loop(bound_serving_loop(), fn)
+            self._running_body = object()
+            mark = _body_mark.set(self._running_body)
+            try:
+                if reimports:
+                    async with fork_gate.exclusive_async(timeout=FORK_QUIESCE_SECONDS):
+                        return await run_on_serving_loop(bound_serving_loop(), fn)
+                return await run_on_serving_loop(bound_serving_loop(), fn)
+            finally:
+                _body_mark.reset(mark)
+                self._running_body = None
 
     def reset_after_fork(self) -> None:
         """Start a forked child with the gate free: it inherits no hold of the parent's."""
         self._lock.reset_after_fork()
         self._reloading = False
+        self._running_body = None
 
     def reject_response(self) -> JSONResponse:
         """Return the retriable 503 a gated route serves while a reload body holds the gate.

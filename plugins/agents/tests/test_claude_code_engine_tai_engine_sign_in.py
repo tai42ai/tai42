@@ -103,6 +103,7 @@ async def test_a_turn_without_a_login_asks_for_the_code_and_then_runs(claude_aut
         holder.send(on_login("login"), turn_frame(1))
         asked = await holder.next(AskFrame)
         assert (asked.turn, asked.answer_format) == (1, "text")
+        assert isinstance(asked.question, str)
         assert f"Open {ADDRESS} in your browser" in asked.question
         assert life.claude.acts == []
         holder.send(AskRaisedFrame(seq=asked.seq, ask_id="ask-1"), CODE)
@@ -202,7 +203,7 @@ async def test_the_turns_timeout_ends_a_sign_in_that_prints_no_address(claude_au
     async with a_life(frame=start_of(turn_timeout_seconds=2)) as (_, holder):
         holder.send(on_login("login"), turn_frame(1))
         await holder.next(TurnDoneFrame)
-        text = "the turn ran longer than TAI_AGENTS_CLAUDE_TURN_TIMEOUT_SECONDS (2); it was stopped"
+        text = "the turn ran longer than its timeout of 2 seconds; it was stopped"
         assert holder.events() == [(1, "error", text)]
         await until(lambda: process_has_ended(last_auth()["pid"]))
 
@@ -224,7 +225,7 @@ async def test_the_turns_clock_stands_while_the_question_is_open_and_runs_on_aft
         await until(lambda: last_auth()["read"])
         let_pass(3600)
         await holder.next(TurnDoneFrame)
-        text = "the turn ran longer than TAI_AGENTS_CLAUDE_TURN_TIMEOUT_SECONDS (3600); it was stopped"
+        text = "the turn ran longer than its timeout of 3600 seconds; it was stopped"
         assert holder.events() == [(1, "error", text)]
         await until(lambda: process_has_ended(last_auth()["pid"]))
 

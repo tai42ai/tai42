@@ -18,7 +18,12 @@ from tai42_contract.access_control import API_KEY_HEADER
 from tai42_contract.access_control.context import reset_request_resource, set_request_resource
 
 from tai42_skeleton.access_control.advertised import advertised_authorization_servers, mcp_resource_url
-from tai42_skeleton.access_control.path_canon import MalformedPathError, request_canonical_path, sent_path_is_canonical
+from tai42_skeleton.access_control.path_canon import (
+    MalformedPathError,
+    canonicalize_path,
+    request_routed_path,
+    sent_path_is_canonical,
+)
 from tai42_skeleton.access_control.policy import PolicyEnforcer, policy_enforcer, render_condition
 from tai42_skeleton.access_control.role_gate import DenialCause, resolve_route_meta
 from tai42_skeleton.access_control.role_grants import role_level_decision_for_route
@@ -35,6 +40,7 @@ from tai42_skeleton.access_control.verifier import AccessControlVerifier, is_alw
 from tai42_skeleton.app.mcp_endpoints import mcp_endpoint_for
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE, reload_gate
 from tai42_skeleton.app.route_registry import RouteMetadata
+from tai42_skeleton.authz.condition_view import bound_conditions_view
 
 logger = logging.getLogger(__name__)
 
@@ -58,12 +64,14 @@ class AuthenticatedCaller:
     """A request's verified caller with its standing, before its policy is decided.
 
     ``credentials`` and ``user`` carry the effective (owner-attenuated) scopes and the admin
-    verdict the request is finalized with; ``canonical_path`` is the path the decision reasons on.
+    verdict the request is finalized with; ``canonical_path`` is the path the conditions read,
+    ``routed_path`` the form its route is resolved from.
     """
 
     credentials: AuthCredentials
     user: TaiUser
     canonical_path: str
+    routed_path: str
     authorized: _AuthorizedPolicy
 
 
@@ -168,15 +176,15 @@ class ReloadInProgressError(AuthenticationError):
     """
 
 
-def _declared_pre_auth(canonical: str, method: str | None) -> bool:
-    """Whether the registered route ``(canonical, method)`` resolves to is public and declares ``pre_auth``.
+def _declared_pre_auth(routed: str, method: str | None) -> bool:
+    """Whether the registered route ``(routed, method)`` resolves to is public and declares ``pre_auth``.
 
     Read through the handler index the tool edge, the resource guard and the projection resolve
     routes by. A path the index refuses to reason about (an encoded slash off a route that is
     not raw-path-matched) is not such a route: its credential is verified.
     """
     try:
-        meta = resolve_route_meta(canonical, method)
+        meta = resolve_route_meta(routed, method)
     except MalformedPathError:
         return False
     return meta is not None and meta.public and meta.pre_auth
@@ -249,18 +257,18 @@ class AccessControlAuthBackend:
             raise CredentialCheckUnavailableError("a presented credential could not be checked") from failure
         raise AuthenticationError("Invalid API key")
 
-    def _is_pre_auth_surface(self, canonical: str | None, method: str | None) -> bool:
-        """Whether the request ``(canonical, method)`` is a pre-authentication surface.
+    def _is_pre_auth_surface(self, routed: str | None, method: str | None) -> bool:
+        """Whether the request ``(routed, method)`` is a pre-authentication surface.
 
         A registered public route declaring ``pre_auth=True``, or a path under an operator's
-        always-public prefix — asked over the SAME canonical form
-        the resource guard resolves on. A malformed path (``canonical is None``) is NOT this
+        always-public prefix — asked over the SAME routed form
+        the resource guard resolves on. A malformed path (``routed is None``) is NOT this
         surface: it falls through to the credential path and is denied downstream, never
         admitted unauthenticated on a shape the guard itself refuses to reason about.
         """
-        if canonical is None:
+        if routed is None:
             return False
-        return is_always_public_prefix(canonical, self.settings) or _declared_pre_auth(canonical, method)
+        return is_always_public_prefix(routed, self.settings) or _declared_pre_auth(routed, method)
 
     async def authenticate(self, conn: HTTPConnection) -> AuthenticatedCaller | None:
         """Resolve the connection's credential to its caller and standing, ``None`` for an unauthenticated request.
@@ -275,21 +283,22 @@ class AccessControlAuthBackend:
         # on. A malformed target has no canonical form (``None``): not the login surface,
         # and denied below if it reaches the authenticated path.
         try:
-            canonical_path = request_canonical_path(conn.scope)
+            routed = request_routed_path(conn.scope)
+            canonical_path = canonicalize_path(routed)
         except MalformedPathError:
             logger.warning(
                 "access_control: request path is malformed (NUL/control/backslash, non-ASCII, or an empty or "
                 "dot segment) — "
                 "not admitting it as the pre-auth login surface"
             )
-            canonical_path = None
+            routed = canonical_path = None
 
         # 0. Pre-auth surface: ignore any presented credential outright. Identity is never
         # needed here, and this middleware runs BEFORE the resource guard's public
         # short-circuit — so verifying a stale ``tai-sess-``/``sk-`` token would 401 the
         # login/recovery door that replaces it. No verification, no provider I/O. Any other
         # public route still verifies a presented credential: it keeps the caller's identity.
-        if self._is_pre_auth_surface(canonical_path, conn.scope.get("method")):
+        if self._is_pre_auth_surface(routed, conn.scope.get("method")):
             return None
 
         # 1. Resolve Identity
@@ -309,7 +318,7 @@ class AccessControlAuthBackend:
         # An authenticated request whose path has no canonical form is denied fail-closed:
         # every downstream term (jq fences, per-tag level) reasons on the canonical path,
         # so a shape the guard refuses to canonicalize can never be authorized.
-        if canonical_path is None:
+        if routed is None or canonical_path is None:
             logger.warning("access_control: denied principal %s — malformed request path", user_id)
             raise AuthorizationError("Access Denied", principal=user_id)
 
@@ -329,6 +338,7 @@ class AccessControlAuthBackend:
             credentials=AuthCredentials(scopes=standing.effective_scopes),
             user=TaiUser(access_token, is_admin=standing.is_admin),
             canonical_path=canonical_path,
+            routed_path=routed,
             authorized=authorized,
         )
 
@@ -343,7 +353,7 @@ class AccessControlAuthBackend:
         path = caller.canonical_path
         # Resolved once, so both passes read one route.
         try:
-            route = resolve_route_meta(path, method)
+            route = resolve_route_meta(caller.routed_path, method)
         except Exception as e:
             logger.exception("access_control: route resolution failed for user %s", token.client_id)
             raise AuthorizationError("Access Denied", principal=token.client_id) from e
@@ -404,9 +414,10 @@ class AccessControlAuthBackend:
             now=time.time(),
         )
         try:
-            for jq_pass in passes:
-                rendered = await render_condition(jq_pass.condition)
-                await self.enforcer.enforce(jq_pass.context_for(method, canonical_path, route), rendered)
+            async with bound_conditions_view(standing):
+                for jq_pass in passes:
+                    rendered = await render_condition(jq_pass.condition)
+                    await self.enforcer.enforce(jq_pass.context_for(method, canonical_path, route), rendered)
         except Exception as e:
             # Log the underlying failure (jq internals, render errors) server-side,
             # but deny the caller with a generic message that leaks no internal detail.

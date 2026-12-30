@@ -34,6 +34,24 @@ def test_rehydrate_presets_wired_as_startup_and_reload():
     assert instance.rehydrate_versioned_presets_if_store_in_use in instance.app._reload_handlers.values()
 
 
+def test_platform_tool_referees_wired_as_startup_and_reload():
+    # Each start clears the referee registries, so the platform's own referees are armed on every one.
+    from tai42_skeleton.app.tool_referees import register_platform_tool_referees
+
+    assert register_platform_tool_referees in instance.app._startup_handlers.values()
+    assert register_platform_tool_referees in instance.app._reload_handlers.values()
+
+
+def test_the_route_connection_referee_and_the_connect_ask_binding_are_armed_at_startup_and_reload():
+    # Each start clears the referees and the connect-ask steps, so both are armed on every one.
+    from tai42_skeleton.channels.connect_ask_binding import register_connect_ask_binding
+    from tai42_skeleton.conversations.route_connection_referee import register_route_connection_referee
+
+    for register in (register_route_connection_referee, register_connect_ask_binding):
+        assert register in instance.app._startup_handlers.values()
+        assert register in instance.app._reload_handlers.values()
+
+
 def test_the_media_claiming_kinds_register_at_startup_and_reload(monkeypatch):
     # A read, a claim and the reaper ask a claim's kind through its registered reader, so every epoch registers them.
     from tai42_skeleton.app.media_claiming_kinds import register_platform_claiming_kinds
@@ -209,27 +227,27 @@ def test_apply_logging_wired_only_by_cli_seam_registration(monkeypatch):
     # A bare ``build_app()`` does NOT register the root-logger re-apply nor fastmcp's settings
     # re-read — an embedded app never reconfigures the host's logging or the host's fastmcp
     # settings. The CLI seams register them explicitly
-    # via ``register_cli_process_state``: after the boot env bridge and on reload, never as a
-    # startup handler. The singleton is reset first so a prior CLI-seam registration on
-    # the process singleton (e.g. from the backend beat test) cannot spuriously FAIL the
-    # absence assertion by collection-order luck.
+    # via ``register_cli_process_state``: the first after the boot env bridge and on reload, the
+    # second on every settings reset, never as a startup handler. The singleton and the hooks are
+    # reset first so a prior CLI-seam registration in this process (e.g. from the backend beat
+    # test) cannot spuriously FAIL the absence assertion by collection-order luck.
+    from tai42_kit.settings import cache_registry
+
     monkeypatch.setattr(instance, "_app", None)
+    monkeypatch.setattr(cache_registry, "_RESET_HOOKS", {})
 
     app = instance.build_app()
     assert instance.apply_logging_settings not in app._reload_handlers.values()
     assert instance.apply_logging_settings not in app._boot_env_handlers.values()
     assert instance.apply_logging_settings not in app._startup_handlers.values()
-    assert instance.apply_fastmcp_settings not in app._boot_env_handlers.values()
+    assert instance.follow_applied_env not in cache_registry._RESET_HOOKS.values()
 
     instance.register_cli_process_state()
     assert instance.apply_logging_settings in app._reload_handlers.values()
     assert instance.apply_logging_settings in app._boot_env_handlers.values()
     assert instance.apply_logging_settings not in app._startup_handlers.values()
-    boot_env_handlers = list(app._boot_env_handlers.values())
-    # fastmcp's logger is configured from the settings read again just before it.
-    assert boot_env_handlers.index(instance.apply_fastmcp_settings) < boot_env_handlers.index(
-        instance.apply_fastmcp_logging
-    )
+    # The step every env apply ends with, before a generation's server is built.
+    assert instance.follow_applied_env in cache_registry._RESET_HOOKS.values()
 
 
 def test_build_app_registers_the_connector_log_rule_again_on_every_settings_reset(monkeypatch):

@@ -36,7 +36,7 @@ _REFERRER_POLICY = {"referrer-policy": "no-referrer"}
 def _error(message: str, status_code: int, code: str | None = None, *, reason: str | None = None) -> JSONResponse:
     """A refusal as the API doors answer it.
 
-    ``reason`` is the interactions door's own reason for a forwarded refusal, written as a
+    ``reason`` is the platform's own reason for refusing an answer or a reaction, written as a
     ``reason`` key only when given, so a client fills it into a sentence of its own rather than
     drawing ``message``. Never cached: a refusal is about this caller at this moment, and several of these statuses
     (404, 501) are heuristically cacheable — a cached one would answer a later visitor on a GET

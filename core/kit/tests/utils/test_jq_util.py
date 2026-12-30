@@ -31,6 +31,8 @@ from tai42_kit.utils.data.jq_util import (
     run_jq_first,
 )
 
+pytestmark = pytest.mark.usefixtures("empty_jq_library")
+
 
 class _InProcessPool:
     """Runs each job in this process and records the job's name and arguments."""
@@ -116,7 +118,7 @@ class TestRunJqFirst:
         # An empty pipeline surfaces loudly, never as a silent ``None``.
         with pytest.raises(JqNoOutputError) as exc:
             await run_jq_first(".x[]", {"x": []})
-        assert str(exc.value) == "jq expression produced no output (empty pipeline): '.x[]'"
+        assert str(exc.value) == "jq expression produced no output (empty pipeline)"
 
     async def test_empty_pipeline_returns_default_when_supplied(self):
         # A supplied default substitutes for the empty pipeline; ``None`` and ``{}``
@@ -297,14 +299,14 @@ class TestCompileCheck:
         with pytest.raises(ValueError, match="reserved"):
             await compile_check(".", variables=(name,))
 
-    async def test_a_compile_past_the_budget_names_the_budget_and_the_program(self, monkeypatch):
+    async def test_a_compile_past_the_budget_names_the_budget(self, monkeypatch):
         monkeypatch.setattr(jq_util, "compute_pool", lambda: _InProcessPool(raises=TimeoutError("job killed")))
         monkeypatch.setenv("JQ_TIMEOUT_SECONDS", "0.5")
         reset_all_settings()
         try:
             with pytest.raises(JqBudgetExceededError) as exc:
                 await compile_check(".a")
-            assert str(exc.value) == "jq compile exceeded 0.5s (JQ_TIMEOUT_SECONDS); its worker was killed: '.a'"
+            assert str(exc.value) == "jq compile exceeded 0.5s (JQ_TIMEOUT_SECONDS); its worker was killed"
         finally:
             reset_all_settings()
 
@@ -345,14 +347,14 @@ class TestDigestFirstProtocol:
         assert await run_jq_first(".a + $n", {"a": 1}, variables={"n": 2}) == 3
         assert [name for name, _ in in_process_pool.calls] == ["evaluate_cached_job"]
 
-    async def test_an_evaluation_past_the_budget_names_the_budget_and_the_program(self, monkeypatch):
+    async def test_an_evaluation_past_the_budget_names_the_budget(self, monkeypatch):
         monkeypatch.setattr(jq_util, "compute_pool", lambda: _InProcessPool(raises=TimeoutError("job killed")))
         monkeypatch.setenv("JQ_TIMEOUT_SECONDS", "0.5")
         reset_all_settings()
         try:
             with pytest.raises(JqBudgetExceededError) as exc:
                 await run_jq_first(".a", {})
-            assert str(exc.value) == "jq evaluation exceeded 0.5s (JQ_TIMEOUT_SECONDS); its worker was killed: '.a'"
+            assert str(exc.value) == "jq evaluation exceeded 0.5s (JQ_TIMEOUT_SECONDS); its worker was killed"
         finally:
             reset_all_settings()
 

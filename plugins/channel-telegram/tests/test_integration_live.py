@@ -1,6 +1,7 @@
 """Live integration tests against the real Telegram Bot API.
 
-Run with ``pytest -m integration``. Reads ``CHANNEL_TELEGRAM_BOT_TOKEN`` /
+Run with ``pytest -m integration``. Reads the token of the bot to send as from
+``TELEGRAM_LIVE_BOT_TOKEN``, connected here as the default connection, and
 ``CHANNEL_TELEGRAM_DEFAULT_RECIPIENT`` from the environment; a selected test fails,
 naming each one that is unset. Never calls ``setWebhook`` — it must not repoint a live bot's
 production webhook.
@@ -15,24 +16,33 @@ import httpx
 import pytest
 from tai42_contract.channels import ChannelDelivery
 from tai42_kit.clients.impl.http import HttpxClient
+from tai42_kit.settings import reset_all_settings
 
 from tai42_channel_telegram import TelegramChannel, telegram_settings
 
+from .conftest import CONNECTION_ID, StubConnectors
+
 pytestmark = pytest.mark.integration
 
-_ENV_KEYS = ("CHANNEL_TELEGRAM_BOT_TOKEN", "CHANNEL_TELEGRAM_DEFAULT_RECIPIENT")
+_ENV_KEYS = ("TELEGRAM_LIVE_BOT_TOKEN", "CHANNEL_TELEGRAM_DEFAULT_RECIPIENT")
 
 
-def _creds() -> dict[str, str]:
-    creds = {key: os.environ.get(key, "") for key in _ENV_KEYS}
-    unset = [key for key, value in creds.items() if not value]
+@pytest.fixture(autouse=True)
+def live_token(connectors: StubConnectors, monkeypatch: pytest.MonkeyPatch) -> str:
+    """The live bot's token, its bot connected as the default connection."""
+    unset = [key for key in _ENV_KEYS if not os.environ.get(key)]
     if unset:
         pytest.fail(
             f"{', '.join(unset)} not set: this integration test sends through the Telegram bot they name; "
             "deselect it with -m 'not integration'",
             pytrace=False,
         )
-    return creds
+    token = os.environ["TELEGRAM_LIVE_BOT_TOKEN"]
+    connectors.reset()
+    connectors.connect(token.partition(":")[0], token, CONNECTION_ID)
+    monkeypatch.setenv("CHANNEL_TELEGRAM_DEFAULT_CONNECTION", CONNECTION_ID)
+    reset_all_settings()
+    return token
 
 
 @pytest.fixture
@@ -47,16 +57,14 @@ async def real_http(stub_app):
         await client.aclose()
 
 
-async def test_get_me_authenticates(real_http):
-    creds = _creds()
+async def test_get_me_authenticates(real_http, live_token):
     settings = telegram_settings()
-    response = await real_http.get(f"{settings.api_base_url}/bot{creds['CHANNEL_TELEGRAM_BOT_TOKEN']}/getMe")
+    response = await real_http.get(f"{settings.api_base_url}/bot{live_token}/getMe")
     assert response.status_code == 200
     assert response.json()["ok"] is True
 
 
 async def test_deliver_sends_real_force_reply(real_http, fake_redis):
-    _creds()
     delivery = ChannelDelivery(
         interaction_id="smoke-text",
         question="[tai42-channel-telegram smoke] reply not required",
@@ -66,12 +74,12 @@ async def test_deliver_sends_real_force_reply(real_http, fake_redis):
         sensitive=False,
     )
     await TelegramChannel().deliver(delivery)
-    assert len(fake_redis.data) == 1
+    # The question's correlation, and its anchor under the question's id.
+    assert len(fake_redis.store) == 2
     assert all(ttl > 0 for ttl in fake_redis.ttls.values())
 
 
 async def test_deliver_external_sends_url_button(real_http, fake_redis):
-    _creds()
     delivery = ChannelDelivery(
         interaction_id="smoke-external",
         question="[tai42-channel-telegram smoke] tap not required",
@@ -81,4 +89,4 @@ async def test_deliver_external_sends_url_button(real_http, fake_redis):
         sensitive=False,
     )
     await TelegramChannel().deliver(delivery)
-    assert fake_redis.data == {}
+    assert fake_redis.store == {}

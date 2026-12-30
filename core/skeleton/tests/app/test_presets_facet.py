@@ -156,6 +156,26 @@ def test_save_version_response_shape_equals_http_door(versioning_pg) -> None:
     asyncio.run(run())
 
 
+def test_save_version_keeps_the_output_schema_until_one_is_provided(versioning_pg) -> None:
+    first = {"type": "object", "properties": {"x": {"type": "string"}}}
+    second = {"type": "object", "properties": {"y": {"type": "integer"}}}
+
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            presets = instance.app.presets
+            await presets.create("fp", "weather", "d", {"units": "v1"}, output_schema=first)
+
+            async def saved(**given) -> object:
+                await presets.save_version("fp", **given)
+                return (await presets.store.get_active_body("fp")).output_schema
+
+            assert await saved(output_schema=second) == first
+            assert await saved(output_schema=second, output_schema_provided=True) == second
+            assert await saved(output_schema=None, output_schema_provided=True) is None
+
+    asyncio.run(run())
+
+
 def test_save_version_absent_name_raises(versioning_pg) -> None:
     from tai42_contract.ownership import RecordOutOfReachError
 

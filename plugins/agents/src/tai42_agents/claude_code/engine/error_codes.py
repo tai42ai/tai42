@@ -6,7 +6,7 @@ from enum import StrEnum
 
 
 class ErrorCode(StrEnum):
-    """Every error code the kind writes, and the two the platform writes where an engine's turn does not open."""
+    """Every error code the kind writes, and the three the platform writes where an engine's turn does not open."""
 
     # The engine's start.
     ENGINE_START_FAILED = "engine_start_failed"
@@ -30,6 +30,7 @@ class ErrorCode(StrEnum):
     # The platform's: its refusal to open a turn the engine began.
     ENGINE_TURN_REFUSED = "engine_turn_refused"
     CREDENTIAL_UNRESOLVED = "credential_unresolved"
+    HELD_NAME_GONE = "held_name_gone"
     # A rewind.
     REWIND_REFUSED = "rewind_refused"
     # The steps a shutdown owes, carried on ``shutdown_result`` alone.

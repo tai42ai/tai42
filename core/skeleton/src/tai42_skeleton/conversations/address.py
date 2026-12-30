@@ -10,6 +10,8 @@ The API door has no adapter, so its caller owns presenting one end user under on
 
 from __future__ import annotations
 
+from tai42_contract.conversations import ConversationRoute, channel_door
+
 
 def canonical_address(value: str) -> str:
     """Return the canonical form of a channel address — surrounding whitespace trimmed.
@@ -25,4 +27,12 @@ def canonical_address(value: str) -> str:
     return trimmed
 
 
-__all__ = ["canonical_address"]
+def answers_for(route: ConversationRoute, channel: str, account: str) -> bool:
+    """Whether ``route`` answers for ``account``, in its canonical form, on ``channel``.
+
+    A stored route's ``our_identity`` is canonical, so the two are compared as they are.
+    """
+    return route.door == channel_door(channel) and route.our_identity == account
+
+
+__all__ = ["answers_for", "canonical_address"]

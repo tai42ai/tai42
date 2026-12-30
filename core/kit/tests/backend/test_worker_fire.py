@@ -1,7 +1,7 @@
 """The worker's seam: every dequeued job's tool run binds once, as its door, through ``backend_fire``.
 
-A schedule's job is fired through the schedule door under its ``runs_as`` pair, a refused bind recorded
-as the schedule's row error and cleared by a fire that binds; a task's job and the
+A schedule's job is fired through the schedule door under its ``runs_as`` pair, a fire that fails recorded
+as the schedule's row error and cleared by one that worked; a task's job and the
 callback after it are the ``continuation`` door's runs, under the identity and the state context their
 submitter had bound. The facade's bind is modelled by :class:`FakeJobInteractions`: ``deployment``
 with access control off, the carried key with it on, refused with the one text where it cannot bind.
@@ -9,38 +9,46 @@ with access control off, the carried key with it on, refused with the one text w
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import asyncio
+from collections.abc import Collection, Iterator
 from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_contract.backend import CrontabCadence, ScheduleRecord
-from tai42_contract.ownership import RecordDisabledError, RecordOutOfReachError
-from tai42_contract.sessions import SessionInput, SessionOrigin, SessionOriginRecord
-from tai42_contract.states import StateContext, SubjectCandidates
+from tai42_contract.backend import CrontabCadence, ScheduleRecord, ScheduleRowError
+from tai42_contract.backend.scheduling import SCHEDULE_KIND
+from tai42_contract.interactions import RunFollowUp, current_follow_up
+from tai42_contract.ownership import RecordDisabledError, RecordFrame, RecordOutOfReachError, RemovedRecords
+from tai42_contract.sessions import AGENT_TEMPLATE_KIND, SessionInput, SessionOrigin, SessionOriginRecord
+from tai42_contract.states import StateBinding, StateContext, SubjectCandidates
 from tai42_contract.template import TemplatedText
 
 from tai42_kit.backend import CallbackSchema, callback_execution, fired_kwargs, prepare_backend_kwargs, worker_fire
 from tai42_kit.backend.job_run import run_dispatched_tool
+from tai42_kit.backend.schedule_tools import schedule_registration
 from tai42_kit.backend.settings import BackendDispatchSettings
 from tai42_kit.backend.testing import StoredTemplates
 from tai42_kit.backend.worker_fire import pop_job_signals, register_schedule_fire_store
+from tai42_kit.time_testing import park_until, wait_reached
 from tai42_kit.utils.schedule_subject import (
+    FOLLOW_UP_ARG,
+    FORWARDED_RECORD_FRAMES_ARG,
     FORWARDED_STATE_CONTEXT_ARG,
     SCHEDULE_CONTRACT_ARG,
     SCHEDULE_DOOR_ARG,
     SCHEDULE_INPUT_ARG,
     SCHEDULE_RUNS_AS_ARG,
     SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
+    SCHEDULE_STATE_BINDING_ARG,
     SCHEDULE_SUBJECT_ARG,
     SCHEDULE_TARGET_KIND_ARG,
 )
 from tai42_kit.utils.state_context import current_state_context, state_context
 
 from .job_fakes import FakeIdentityBindError, FakeJobInteractions, FakeMissingJobIdentityError, bound_identity
-from .surface_fakes import OWNERSHIP, FakeStore, SurfaceOwnership
+from .surface_fakes import OWNERSHIP, TOOL_ARG, FakeStore, SurfaceOwnership
 
 _SETTINGS = BackendDispatchSettings(task_timeout=90)
 _TOOL_NAME_ARG = _SETTINGS.tool_name_arg
@@ -71,6 +79,8 @@ class _FakeTools:
                 extras=extras,
                 context=current_state_context(),
                 identity=bound_identity(),
+                frames=tai42_app.interactions.current_record_frames(),
+                follow_up=current_follow_up(),
             )
         )
         return {"ran": key}
@@ -135,6 +145,53 @@ async def _run_callback(carried: dict[str, Any]) -> Any:
     return await callback_execution({"r": 1}, callback, settings=_SETTINGS)
 
 
+# -- the record frames a job carries are in force for its run -----------------------------------------
+
+_FRAMES = (RecordFrame(kind="preset", name="outer"), RecordFrame(kind="preset", name="inner"))
+_CARRIED_FRAMES = {FORWARDED_RECORD_FRAMES_ARG: [frame.model_dump(mode="json") for frame in _FRAMES]}
+
+
+@pytest.mark.parametrize("context", [None, _CONTEXT], ids=["no-context", "context"])
+async def test_a_task_s_job_runs_under_the_record_frames_it_carries(
+    either_gate: _FakeApp, context: StateContext | None
+) -> None:
+    await _run_job(**_forwarded(context, _PAIR), **_CARRIED_FRAMES, m="hi")
+    run = either_gate.tools.calls[0]
+    assert (run.frames, run.arguments) == (_FRAMES, {"m": "hi"})
+    assert either_gate.interactions.current_record_frames() == ()
+
+
+async def test_a_callback_s_job_runs_under_the_record_frames_its_task_carried(either_gate: _FakeApp) -> None:
+    await _run_callback({**_PAIR, **_CARRIED_FRAMES})
+    assert either_gate.tools.calls[0].frames == _FRAMES
+
+
+async def test_a_task_s_job_carrying_no_frames_runs_under_none(either_gate: _FakeApp) -> None:
+    either_gate.interactions.record_frames = _FRAMES
+    await _run_job(**_forwarded(pair=_PAIR), m="hi")
+    assert either_gate.tools.calls[0].frames == ()
+
+
+async def test_a_task_s_run_knows_what_follows_it(either_gate: _FakeApp) -> None:
+    follow_up = RunFollowUp(tool="next", context={"a": 1})
+    await _run_job(**_forwarded(pair=_PAIR), **{FOLLOW_UP_ARG: follow_up.model_dump(mode="json")}, m="hi")
+    run = either_gate.tools.calls[0]
+    assert run.arguments == {"m": "hi"}
+    assert run.follow_up is not None
+    assert (run.follow_up.tool, run.follow_up.context) == ("next", {"a": 1})
+    assert current_follow_up() is None
+
+
+@pytest.mark.parametrize(
+    "carried",
+    [_CARRIED_FRAMES, {FOLLOW_UP_ARG: {"tool": "next", "context": {}}}, _forwarded()],
+    ids=["frames", "follow-up", "context"],
+)
+def test_a_schedule_s_job_carrying_a_task_s_signal_is_refused(carried: dict[str, Any]) -> None:
+    with pytest.raises(TypeError, match="only a task's job carries one"):
+        pop_job_signals({**_TOOL_SCHEDULE, **carried})
+
+
 # -- with access control off every job runs as ``deployment`` --------------------------------------
 
 
@@ -175,7 +232,7 @@ async def test_gate_on_a_schedule_job_with_no_pair_is_refused_and_its_fire_not_r
     assert error.at_iso is not None
 
 
-async def test_a_schedule_fire_that_binds_clears_the_row_error_a_refused_one_left(
+async def test_a_schedule_fire_that_works_clears_the_row_error_a_refused_one_left(
     gate_on: _FakeApp, schedules: FakeStore
 ) -> None:
     with pytest.raises(FakeIdentityBindError):
@@ -188,14 +245,168 @@ async def test_a_schedule_fire_that_binds_clears_the_row_error_a_refused_one_lef
     assert gate_on.tools.calls[0].identity == "svc"
 
 
-async def test_a_bound_fire_of_a_schedule_with_no_row_error_writes_no_row_error(
+async def test_a_fire_that_works_of_a_schedule_with_no_row_error_writes_no_row_error(
     gate_on: _FakeApp, schedules: FakeStore
 ) -> None:
     await _run_job(**{**_TOOL_SCHEDULE, **_PAIR, "m": "hi"})
 
     assert schedules.fire_error_writes == []
+    assert gate_on.ownership.holds == []
     assert schedules.schedules[_SCHEDULE].error is None
     assert gate_on.tools.calls[0].identity == "svc"
+
+
+@pytest.mark.parametrize("target_kind", ["tool", "session", "agent"])
+async def test_a_fire_that_fails_replaces_the_row_error_with_its_own_and_never_clears_it(
+    gate_on: _FakeApp, schedules: FakeStore, monkeypatch: pytest.MonkeyPatch, target_kind: str
+) -> None:
+    earlier = ScheduleRowError(message="earlier")
+    schedules.schedules[_SCHEDULE] = schedules.schedules[_SCHEDULE].model_copy(update={"error": earlier})
+    seen: list[ScheduleRowError | None] = []
+
+    async def fail(*_args: Any, **_kwargs: Any) -> None:
+        seen.append(schedules.schedules[_SCHEDULE].error)
+        raise RuntimeError("the target is down")
+
+    monkeypatch.setattr(gate_on.tools, "run_tool", fail)
+    monkeypatch.setattr(gate_on.interactions, "hand_over_record_input", fail)
+    job = {**_TOOL_SCHEDULE, **_PAIR} if target_kind == "tool" else _input_schedule(target_kind)
+
+    with pytest.raises(RuntimeError, match="the target is down"):
+        await _run_job(**job)
+
+    assert seen == [earlier]
+    assert schedules.fire_error_writes == [_SCHEDULE]
+    error = schedules.schedules[_SCHEDULE].error
+    assert error is not None
+    assert error.message == "the target is down"
+    assert gate_on.ownership.holds == [(SCHEDULE_KIND.key, _SCHEDULE)]
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["works", "fails"])
+async def test_a_fire_leaves_what_was_written_on_its_row_while_it_ran(
+    gate_on: _FakeApp, schedules: FakeStore, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    schedules.schedules[_SCHEDULE] = schedules.schedules[_SCHEDULE].model_copy(
+        update={"error": ScheduleRowError(message="earlier")}
+    )
+    gone = ScheduleRowError(message="tool greet does not exist (deleted)")
+
+    async def target_removed_meanwhile(*_args: Any, **_kwargs: Any) -> str:
+        await schedules.set_paused(_SCHEDULE, True)
+        await schedules.set_fire_error(_SCHEDULE, gone)
+        if fails:
+            raise RuntimeError("the target is down")
+        return "done"
+
+    monkeypatch.setattr(gate_on.tools, "run_tool", target_removed_meanwhile)
+    with pytest.raises(RuntimeError, match="the target is down") if fails else nullcontext():
+        await _run_job(**{**_TOOL_SCHEDULE, **_PAIR})
+
+    row = schedules.schedules[_SCHEDULE]
+    assert (row.paused, row.error) == (True, gone)
+    assert gate_on.ownership.holds == [(SCHEDULE_KIND.key, _SCHEDULE)]
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["works", "fails"])
+async def test_a_fire_s_outcome_lands_where_an_older_error_is_uncovered_while_it_ran(
+    gate_on: _FakeApp, schedules: FakeStore, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    older = ScheduleRowError(message="older", at_iso="2026-01-01T00:00:00+00:00")
+    newer = ScheduleRowError(message="newer", at_iso="2026-01-02T00:00:00+00:00")
+    schedules.schedules[_SCHEDULE] = schedules.schedules[_SCHEDULE].model_copy(update={"error": newer})
+
+    async def newer_cleared_meanwhile(*_args: Any, **_kwargs: Any) -> str:
+        schedules.schedules[_SCHEDULE] = schedules.schedules[_SCHEDULE].model_copy(update={"error": older})
+        if fails:
+            raise RuntimeError("the target is down")
+        return "done"
+
+    monkeypatch.setattr(gate_on.tools, "run_tool", newer_cleared_meanwhile)
+    with pytest.raises(RuntimeError, match="the target is down") if fails else nullcontext():
+        await _run_job(**{**_TOOL_SCHEDULE, **_PAIR})
+
+    error = schedules.schedules[_SCHEDULE].error
+    assert (error and error.message) == ("the target is down" if fails else None)
+    assert gate_on.ownership.holds == [(SCHEDULE_KIND.key, _SCHEDULE)]
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["works", "fails"])
+async def test_a_fire_hands_its_store_the_error_it_read_before_the_run(
+    gate_on: _FakeApp, schedules: FakeStore, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    before = ScheduleRowError(message="before the run", at_iso="2026-01-01T00:00:00+00:00")
+    schedules.schedules[_SCHEDULE] = schedules.schedules[_SCHEDULE].model_copy(update={"error": before})
+
+    async def written_meanwhile(*_args: Any, **_kwargs: Any) -> str:
+        await schedules.set_fire_error(_SCHEDULE, ScheduleRowError(message="meanwhile"))
+        if fails:
+            raise RuntimeError("the target is down")
+        return "done"
+
+    monkeypatch.setattr(gate_on.tools, "run_tool", written_meanwhile)
+    with pytest.raises(RuntimeError, match="the target is down") if fails else nullcontext():
+        await _run_job(**{**_TOOL_SCHEDULE, **_PAIR})
+
+    assert schedules.fire_outcome_reads == [(_SCHEDULE, before)]
+
+
+async def test_a_fire_that_fails_after_an_overlapping_one_cleared_the_row_records_its_failure(
+    gate_on: _FakeApp, schedules: FakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    schedules.schedules[_SCHEDULE] = schedules.schedules[_SCHEDULE].model_copy(
+        update={"error": ScheduleRowError(message="earlier")}
+    )
+    slow_runs, quick_done = asyncio.Event(), asyncio.Event()
+
+    async def run(_key: str, arguments: dict[str, Any], **_kwargs: Any) -> str:
+        if arguments["m"] == "slow":
+            slow_runs.set()
+            await park_until(quick_done)
+            raise RuntimeError("the slow fire failed")
+        return "done"
+
+    monkeypatch.setattr(gate_on.tools, "run_tool", run)
+    slow = asyncio.create_task(_run_job(**{**_TOOL_SCHEDULE, **_PAIR, "m": "slow"}))
+    await wait_reached(slow_runs, "the slow fire's run")
+    await _run_job(**{**_TOOL_SCHEDULE, **_PAIR, "m": "quick"})
+    assert schedules.schedules[_SCHEDULE].error is None
+    quick_done.set()
+    with pytest.raises(RuntimeError, match="the slow fire failed"):
+        await slow
+
+    error = schedules.schedules[_SCHEDULE].error
+    assert error is not None
+    assert error.message == "the slow fire failed"
+
+
+async def test_a_fire_that_fails_with_no_text_of_its_own_records_its_type_s_name(
+    gate_on: _FakeApp, schedules: FakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fail(*_args: Any, **_kwargs: Any) -> None:
+        raise TimeoutError
+
+    monkeypatch.setattr(gate_on.tools, "run_tool", fail)
+    with pytest.raises(TimeoutError):
+        await _run_job(**{**_TOOL_SCHEDULE, **_PAIR})
+    error = schedules.schedules[_SCHEDULE].error
+    assert error is not None
+    assert error.message == "TimeoutError"
+
+
+async def test_a_schedule_s_tool_cut_at_its_time_budget_records_it_on_its_row(
+    gate_on: _FakeApp, schedules: FakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def hang(*_args: Any, **_kwargs: Any) -> None:
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(gate_on.tools, "run_tool", hang)
+    job = {_TOOL_NAME_ARG: "greet", **_TOOL_SCHEDULE, **_PAIR}
+    with pytest.raises(TimeoutError, match="the run exceeded its 1s time budget"):
+        await run_dispatched_tool(job, job_id=_JOB_ID, settings=BackendDispatchSettings(task_timeout=1))
+    error = schedules.schedules[_SCHEDULE].error
+    assert error is not None
+    assert error.message == "the fire was cut at the job's 1s time budget"
 
 
 async def test_a_fire_of_a_schedule_no_longer_stored_binds_nothing_records_nothing_and_fails(
@@ -405,6 +616,31 @@ async def test_a_schedule_job_at_an_agent_hands_its_stored_input_over_keyed_by_t
     assert gate_on.interactions.parked_contexts == []
 
 
+async def test_a_schedule_job_s_binding_is_handed_with_the_schedule_s_owner(gate_on: _FakeApp) -> None:
+    held = {"states": [{"state": "status"}]}
+
+    await _run_input_job("helper", _input_schedule("agent", **{SCHEDULE_STATE_BINDING_ARG: held}))
+    await run_dispatched_tool(
+        {
+            _TOOL_NAME_ARG: "greet",
+            SCHEDULE_DOOR_ARG: _SCHEDULE,
+            SCHEDULE_TARGET_KIND_ARG: "tool",
+            SCHEDULE_STATE_BINDING_ARG: held,
+            **_PAIR,
+        },
+        job_id=_JOB_ID,
+        settings=_SETTINGS,
+    )
+
+    binding = StateBinding.model_validate(held)
+    ((fire, _context),) = gate_on.interactions.handed_over
+    assert (fire.state_binding, fire.binding_owner) == (binding, OWNERSHIP.owner)
+    (handed,) = gate_on.interactions.tool_hand_overs
+    (visit,) = gate_on.interactions.visit_calls
+    assert (handed.state_binding, handed.binding_owner) == (binding, OWNERSHIP.owner)
+    assert (visit.state_binding, visit.binding_owner) == (binding, OWNERSHIP.owner)
+
+
 async def test_a_schedule_job_s_input_id_is_the_id_of_the_job_that_runs_the_fire(gate_on: _FakeApp) -> None:
     job = _input_schedule("agent")
     await _run_input_job("helper", dict(job))
@@ -440,6 +676,60 @@ async def test_a_schedule_job_at_a_session_whose_hand_over_fails_records_it_on_i
     error = schedules.schedules[_SCHEDULE].error
     assert error is not None
     assert error.message == "session s-1 has ended"
+
+
+async def test_on_a_store_holding_no_paused_schedule_a_fire_at_a_removed_agent_records_its_words_again(
+    gate_on: _FakeApp, schedules: FakeStore
+) -> None:
+    schedules.holds_paused = False
+    schedules.seed(_SCHEDULE, target_kind="agent", target_name="helper")
+    told = schedule_registration(schedules, lambda: BackendDispatchSettings(tool_name_arg=TOOL_ARG)).told
+    assert told is not None
+
+    async def lock(_names: Collection[str]) -> None:
+        return None
+
+    await told(RemovedRecords(kind=AGENT_TEMPLATE_KIND, names=("helper",)), lock)
+    words = "agent helper does not exist (deleted)"
+    recorded = schedules.schedules[_SCHEDULE].error
+    assert recorded is not None
+    assert recorded.message == words
+
+    gate_on.interactions.hand_over_failure = FileNotFoundError(words)
+    with pytest.raises(FileNotFoundError):
+        await _run_input_job("helper", _input_schedule("agent"))
+
+    again = schedules.schedules[_SCHEDULE].error
+    assert again is not None
+    assert (again.message, again.at_iso != recorded.at_iso) == (words, True)
+
+
+async def _hang_hand_over(fire: Any) -> None:
+    await asyncio.sleep(30)
+
+
+async def test_a_schedule_job_at_a_session_cut_at_its_time_budget_records_it_on_its_row(
+    gate_on: _FakeApp, schedules: FakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gate_on.interactions, "hand_over_record_input", _hang_hand_over)
+    job = {_TOOL_NAME_ARG: "s-1", **_input_schedule("session")}
+    with pytest.raises(TimeoutError, match="the run exceeded its 1s time budget"):
+        await run_dispatched_tool(job, job_id=_JOB_ID, settings=BackendDispatchSettings(task_timeout=1))
+    error = schedules.schedules[_SCHEDULE].error
+    assert error is not None
+    assert error.message == "the fire was cut at the job's 1s time budget"
+
+
+async def test_a_schedule_job_at_a_session_cancelled_by_its_worker_s_stop_records_no_failure(
+    gate_on: _FakeApp, schedules: FakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gate_on.interactions, "hand_over_record_input", _hang_hand_over)
+    running = asyncio.create_task(_run_input_job("s-1", _input_schedule("session")))
+    await asyncio.sleep(0.05)
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    assert schedules.schedules[_SCHEDULE].error is None
 
 
 async def test_a_schedule_job_at_a_session_with_no_input_is_a_corrupt_job(gate_on: _FakeApp) -> None:

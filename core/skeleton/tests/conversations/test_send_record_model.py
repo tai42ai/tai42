@@ -12,12 +12,10 @@ import pytest
 from tai42_skeleton.conversations.models import (
     ANSWERLESS_STATUSES,
     TERMINAL_STATUSES,
-    AskReply,
-    AskSend,
     ConversationRecord,
     DeliveryStatus,
-    SentMessage,
 )
+from tai42_skeleton.conversations.send_models import AskReply, AskSend, SentMessage
 
 _REPLY_AT = datetime(2026, 1, 1, tzinfo=UTC)
 

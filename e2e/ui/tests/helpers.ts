@@ -5,6 +5,7 @@
  * copied from tai-studio's own suite rather than imported across repos so the
  * two Node lockfiles stay uncoupled.
  */
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { dirname, join } from 'node:path';
@@ -15,6 +16,7 @@ import {
   test,
   type APIRequestContext,
   type APIResponse,
+  type Browser,
   type Locator,
   type Page,
   type Request,
@@ -28,11 +30,15 @@ import { TARGET } from './target';
 export const UI_PORT = Number(process.env.TAI_E2E_UI_PORT ?? 8770);
 export const LLM_PORT = Number(process.env.TAI_E2E_UI_LLM_PORT ?? 8771);
 export const IDP_PORT = Number(process.env.TAI_E2E_UI_IDP_PORT ?? 8772);
+export const OAUTH_MCP_PORT = Number(process.env.TAI_E2E_UI_OAUTH_MCP_PORT ?? 8773);
 export const API_KEY =
   TARGET?.key ?? process.env.TAI_E2E_UI_API_KEY ?? 'sk-e2e-ui-DO-NOT-USE-IN-PRODUCTION-000';
 
 /** The stub OAuth IdP control origin the connectors spec flips its denial knob on. */
 export const IDP_CONTROL_URL = `http://127.0.0.1:${String(IDP_PORT)}`;
+
+/** The origin of the MCP server that signs its callers in itself, its issuer and its control doors' too. */
+export const OAUTH_MCP_URL = `http://127.0.0.1:${String(OAUTH_MCP_PORT)}`;
 
 /**
  * The pinned marketplace coordinates, forwarded to the runner by
@@ -521,6 +527,13 @@ export async function credentialScopes(request: APIRequestContext, key: string =
   return ((await res.json()) as { data: { scopes: string[] } }).data.scopes;
 }
 
+/** The id of the principal the credential `key` belongs to: what a record names its owner and its sharees by. */
+export async function principalId(request: APIRequestContext, key: string): Promise<string> {
+  const res = await request.get('/api/auth/me', { headers: apiHeaders(key) });
+  expect(res.status(), await res.text()).toBe(200);
+  return ((await res.json()) as { data: { principal: { user_id: string } } }).data.principal.user_id;
+}
+
 /**
  * Mint an API key through the live mint door (as the pinned root admin) and return its
  * raw `sk-` token. Every key belongs to a principal: with no `ownerUserId` the key is
@@ -714,9 +727,12 @@ export async function runToolAsync(
   return awaitToolRun(request, await submitToolRun(request, toolName, args, key), key);
 }
 
-/** The visitor's web-session cookie: the plugin mints it on the chat page and every
- * public web route resolves it. It carries a SECRET token only — never the visitor id. */
-export const WEB_SESSION_COOKIE = 'tai_web_session';
+/** The cookie of a visitor's session of the chat `identity`, as a plain-http deployment names
+ * it: the plugin mints it on the chat page and every public web route resolves it. It carries a
+ * SECRET token only — never the visitor id. */
+export function webSessionCookie(identity: string): string {
+  return `tai_web_session.${createHash('sha256').update(identity).digest('hex').slice(0, 16)}`;
+}
 
 /** The plugin's session-registration key shape: a cookie token resolves to a server-side
  * record holding the visitor id. Read directly because the doors never disclose that id. */
@@ -878,4 +894,209 @@ export async function resolveWebVisitorId(token: string): Promise<string> {
     throw new Error(`web session registration carries no visitor_id: ${raw}`);
   }
   return visitorId;
+}
+
+export interface Connection {
+  readonly connection_id: string;
+  readonly connector_id: string;
+  readonly owner: string;
+}
+
+export interface Member {
+  readonly email: string | null;
+  readonly handle: string;
+  readonly action_keys: readonly string[];
+  readonly principals: readonly { readonly user_id: string }[];
+}
+
+/** `key`'s member, as an administrator finds them. */
+export async function memberOf(request: APIRequestContext, key: string): Promise<Member> {
+  const principal = await principalId(request, key);
+  const listed = await request.get('/api/auth/members', { headers: apiHeaders() });
+  expect(listed.status(), await listed.text()).toBe(200);
+  const { members } = ((await listed.json()) as { data: { members: Member[] } }).data;
+  const member = members.find(({ principals }) =>
+    principals.some(({ user_id: id }) => id === principal),
+  );
+  if (member === undefined) throw new Error(`no member of the principal ${principal} is listed`);
+  return member;
+}
+
+/** The email an administrator finds `key`'s member by. */
+export async function emailOf(request: APIRequestContext, key: string): Promise<string> {
+  const { email } = await memberOf(request, key);
+  if (email === null) throw new Error('the member has no email');
+  return email;
+}
+
+/** The connections `key`'s principal holds, of any connector. */
+export async function ownConnections(
+  request: APIRequestContext,
+  key: string,
+): Promise<Connection[]> {
+  const res = await request.get('/api/connections', { headers: apiHeaders(key) });
+  expect(res.status(), await res.text()).toBe(200);
+  const { items } = ((await res.json()) as { data: { items: Connection[] } }).data;
+  const principal = await principalId(request, key);
+  return items.filter(({ owner }) => owner === principal);
+}
+
+/** End every connection `key`'s principal holds; its owner alone may. */
+export async function disconnectOwn(request: APIRequestContext, key: string): Promise<void> {
+  for (const { connection_id: id } of await ownConnections(request, key)) {
+    const deleted = await request.delete(`/api/connections/${id}`, { headers: apiHeaders(key) });
+    expect(deleted.status(), await deleted.text()).toBe(200);
+  }
+}
+
+/** A connector's row of the list, by the link that names it. */
+export function connectorRow(page: Page, service: string): Locator {
+  return page
+    .getByRole('table', { name: 'Connectors' })
+    .getByRole('row')
+    .filter({ has: page.getByRole('link', { name: service, exact: true }) });
+}
+
+/** The row's Your account and Shared cells. */
+export const accountCell = (row: Locator): Locator => row.getByRole('cell').nth(2);
+export const sharedCell = (row: Locator): Locator => row.getByRole('cell').nth(3);
+
+/** Open the Connectors list as the holder of `key`. */
+export async function openConnectors(page: Page, key: string): Promise<void> {
+  await seedCredential(page, key);
+  await page.goto('/connectors');
+  await expect(page.getByRole('heading', { name: 'Connectors', level: 1 })).toBeVisible();
+}
+
+/** The Connectors list as another member reads it, in a browser of their own. */
+export async function openConnectorsBeside(browser: Browser, key: string): Promise<Page> {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await openConnectors(page, key);
+  return page;
+}
+
+/** Open the page of the connector `connector` as the holder of `key`. */
+export async function openConnector(page: Page, key: string, connector: string): Promise<void> {
+  await seedCredential(page, key);
+  await page.goto(`/connectors/${connector}`);
+}
+
+/** A card of a connector's page, by its title. */
+export const card = (page: Page, title: string): Locator =>
+  page.getByRole('region', { name: title, exact: true });
+
+/** The value beside the label `label` in the facts of `scope`. */
+export const fact = (scope: Locator, label: string): Locator =>
+  scope
+    .locator('dl > div')
+    .filter({
+      has: scope
+        .page()
+        .locator('dt')
+        .and(scope.page().getByText(label, { exact: true })),
+    })
+    .locator('dd');
+
+/** The dialog's secret field `label`, told from its Show button and from a way of the same name. */
+export function secretField(dialog: Locator, label: string): Locator {
+  return dialog.locator('input').and(dialog.getByLabel(label, { exact: true }));
+}
+
+/** The completion a sign-in's callback starts. ARM it before the act that lets the callback come. */
+export function awaitSignInCompletion(page: Page): Promise<Response> {
+  return awaitMutation(
+    page,
+    (r) =>
+      new URL(r.url()).pathname === '/api/connections/oauth/complete' &&
+      r.request().method() === 'POST',
+  );
+}
+
+/**
+ * Press Continue in the connect dialog and see the popup through the sign-in, which needs no
+ * person, to the answer of the completion its callback starts, of the status `status`.
+ */
+export async function signIn(page: Page, dialog: Locator, status = 200): Promise<void> {
+  const completed = awaitSignInCompletion(page);
+  const opened = page.waitForEvent('popup');
+  await dialog.getByRole('button', { name: 'Continue', exact: true }).click();
+  await opened;
+  const done = await completed;
+  expect(done.status(), await done.text()).toBe(status);
+}
+
+/** The item `label` of the menu of `service`, opened. */
+export async function menuItem(page: Page, service: string, label: string): Promise<Locator> {
+  await page.getByRole('button', { name: `Actions for ${service}` }).click();
+  return page.getByRole('menuitem', { name: label, exact: true });
+}
+
+/** Disconnect and delete what `key`'s principal connected and made. */
+export async function endThingsOf(request: APIRequestContext, key: string): Promise<void> {
+  await disconnectOwn(request, key);
+  const listed = await request.get('/api/connectors', { headers: apiHeaders(key) });
+  expect(listed.status(), await listed.text()).toBe(200);
+  const { connectors } = (
+    (await listed.json()) as {
+      data: { connectors: { id: string; source: { kind: string; mine?: boolean } }[] };
+    }
+  ).data;
+  for (const { id } of connectors.filter(({ source }) => source.mine === true)) {
+    const deleted = await request.delete(`/api/connectors/${id}`, { headers: apiHeaders(key) });
+    expect(deleted.status(), await deleted.text()).toBe(200);
+  }
+}
+
+/**
+ * Hold the page's next request to `path` until the answer is called, then let it through: what the
+ * page shows while it waits can be read.
+ */
+export async function holdNext(page: Page, path: string | RegExp): Promise<() => void> {
+  let release: () => void = () => undefined;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    ({ pathname }) => (typeof path === 'string' ? pathname === path : path.test(pathname)),
+    async (route) => {
+      await released;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  return release;
+}
+
+/**
+ * Have the page read every connection of `connector` as one of the account `identity`, until
+ * the answer is called.
+ */
+export async function nameAccount(
+  page: Page,
+  connector: string,
+  identity: string,
+): Promise<() => Promise<void>> {
+  const reads = ({ pathname }: URL): boolean => pathname === '/api/connections';
+  await page.route(reads, async (route) => {
+    const answer = await route.fetch();
+    const { data } = (await answer.json()) as {
+      data: { items: { connector_id: string; account_identity: string | null }[] };
+    };
+    const items = data.items.map((item) =>
+      item.connector_id === connector ? { ...item, account_identity: identity } : item,
+    );
+    await route.fulfill({ response: answer, json: { data: { ...data, items } } });
+  });
+  return () => page.unroute(reads);
+}
+
+/** Set the deployment's settings `values`, an empty value unsetting its key, on every worker. */
+export async function setDeploymentSettings(
+  request: APIRequestContext,
+  values: Readonly<Record<string, string>>,
+): Promise<void> {
+  const set = await postConfig(request, '/api/config/env', { env: values });
+  expect(set.status(), await set.text()).toBe(200);
+  await waitForReloadSettle(request);
 }

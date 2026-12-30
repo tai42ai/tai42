@@ -10,8 +10,9 @@ from __future__ import annotations
 from typing import Any
 
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors import call_connection
 
-from tai42_tools_twilio._internal.tools.twilio_client import get_incoming_phone_number
+from tai42_tools_twilio._internal.tools.twilio_client import get_incoming_phone_number, webhook_fields
 
 
 @tai42_app.tools.tool(tags={"twilio", "provisioning"})
@@ -28,10 +29,4 @@ async def get_twilio_number_webhook(phone_number_sid: str) -> dict[str, Any]:
     if not phone_number_sid:
         raise ValueError("phone_number_sid is required and must be non-empty")
 
-    number = await get_incoming_phone_number(phone_number_sid)
-    return {
-        "sid": number.get("sid"),
-        "phone_number": number.get("phone_number"),
-        "sms_url": number.get("sms_url"),
-        "sms_method": number.get("sms_method"),
-    }
+    return webhook_fields(await get_incoming_phone_number(call_connection(), phone_number_sid))

@@ -14,11 +14,6 @@ has no vendor, no operator recipient policy and no signed inbound door, so the
 shared specs' allowlist/signature/notify assertions describe machinery it does not
 have. It is driven by ``test_web_public_chat`` instead, through the plugin's own
 public routes — see that class for the hook-by-hook account of what does not apply.
-
-This module is imported by both ``conftest.py`` (for the fixtures) and the spec
-modules (``from _support import ...``); the test dir carries no package
-``__init__``, so it is reached by its bare module name on the collected dir's
-path — never as ``tests.channels.conftest`` (that name does not resolve here).
 """
 
 from __future__ import annotations
@@ -27,11 +22,13 @@ import json
 import uuid
 from typing import cast
 
+import httpx
 import pytest
 import redis as redis_lib
 from fastmcp.client.client import CallToolResult
 
 from tai42_e2e import manifests
+from tai42_e2e.channel_doors import telegram_inbound_path
 from tai42_e2e.channel_stubs import FakeSlack, FakeTelegram, FakeTwilio
 from tai42_e2e.provider_stub import SignedInbound
 from tai42_e2e.stack import TaiStack
@@ -72,10 +69,10 @@ def count_correlation_keys(stack: TaiStack, prefix: str) -> int:
 
 
 def _callback_url_after_marker(text: str) -> str:
-    """The bare URL a plain-link Tier-1 message carries after ``Answer here: ``."""
+    """The URL a plain-link Tier-1 message carries after ``Answer here: ``, bare or in Slack's angle brackets."""
     for line in text.splitlines():
         if "Answer here: " in line:
-            return line.split("Answer here: ", 1)[1].strip()
+            return line.split("Answer here: ", 1)[1].strip().removeprefix("<").removesuffix(">")
     raise AssertionError(f"no 'Answer here:' link in message text: {text!r}")
 
 
@@ -178,6 +175,10 @@ class TelegramCase(ChannelCase):
 
     stub: FakeTelegram
 
+    @property
+    def inbound_path(self) -> str:
+        return telegram_inbound_path(manifests.TELEGRAM_BOT_ID)
+
     def sends_matching(self, text: str) -> list[dict]:
         return self.stub.sends_matching(text)
 
@@ -261,9 +262,12 @@ class TwilioCase(ChannelCase):
     unlisted_recipient = manifests.TWILIO_UNLISTED_RECIPIENT
     allowlist_env = "CHANNEL_TWILIO_ALLOWED_RECIPIENTS"
     correlation_prefix = "channel:twilio:pending:"
-    secret_env = "CHANNEL_TWILIO_AUTH_TOKEN"
 
     stub: FakeTwilio
+
+    @property
+    def _secret(self) -> str:
+        return manifests.channel_account_fields("twilio")["auth_token"]
 
     def sends_matching(self, text: str) -> list[dict]:
         return self.stub.sends_matching(text)
@@ -295,7 +299,7 @@ class TwilioCase(ChannelCase):
         inbound = self.stub.build_inbound(
             auth_token=self._secret,
             public_url=public_url,
-            twilio_number=self.stack.config.env["CHANNEL_TWILIO_FROM"],
+            twilio_number=manifests.channel_account_fields("twilio")["from_number"],
             human_number=recipient,
             text=answer,
             valid=signature != "wrong",
@@ -310,7 +314,7 @@ class WebChannelCase(ChannelCase):
     """The web channel, driven through the plugin's OWN public routes — there is no vendor
     and so no recording stub: the transcript stream the plugin writes is the delivered
     message. The visitor holds one credential, the secret token in their
-    ``tai_web_session`` cookie; the conversation address that token is registered against
+    chat's session cookie; the conversation address that token is registered against
     stays server-side. ``web`` is the door client the spec drives (page, stream, answer).
 
     A case is built by :meth:`open`, not by the constructor: the session must be minted AND
@@ -413,20 +417,14 @@ STUB_DELIVERY_CASES = pytest.mark.parametrize(
 )
 
 
-async def post_inbound(stack: TaiStack, path: str, inbound: SignedInbound):
-    """POST a synthesized inbound to replica B's channel door — the reply arrives
-    on the worker that never saw the ask. Returns the raw httpx response."""
-    import httpx
-
-    url = f"{stack.origin(stack.port_b)}{path}"
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        return await client.post(url, content=inbound.body, headers=inbound.headers)
+async def opened_page(url: str) -> httpx.Response:
+    """The answer a browser opening the full ``url`` gets."""
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        return await client.get(url)
 
 
-async def post_callback(url: str, body: bytes):
+async def post_callback(url: str, body: bytes) -> httpx.Response:
     """POST directly to a full callback URL (the Tier-1 confirm tap). Returns the
     raw httpx response."""
-    import httpx
-
     async with httpx.AsyncClient(timeout=10.0) as client:
         return await client.post(url, content=body)

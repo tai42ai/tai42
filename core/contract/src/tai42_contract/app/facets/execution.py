@@ -9,13 +9,14 @@ from typing import TYPE_CHECKING, Any, Protocol, TypeVar, overload, runtime_chec
 from tai42_contract.agent_kinds import AgentKind
 from tai42_contract.backend import Backend
 from tai42_contract.extensions import ExtensionKind
+from tai42_contract.ownership import OwnedRecord
 from tai42_contract.sandbox import Sandbox, SandboxPolicy
 from tai42_contract.storage import Storage
 from tai42_contract.template import ImageReference
 from tai42_contract.template.eviction import TemplateEviction
 
 if TYPE_CHECKING:
-    from tai42_contract.tools import TemplateDeleteReferee
+    from tai42_contract.tools import ExtensionToolRefsExtractor, TemplateDeleteReferee
 
 _StorageT = TypeVar("_StorageT", bound=Storage)
 
@@ -117,7 +118,10 @@ class AppStorage(Protocol):
 
         Its ``render_templated_text(text, locales)`` raises a
         :class:`~tai42_contract.template.TemplateRenderError` for a templated text that cannot be
-        rendered as authored and lets every other failure propagate as itself.
+        rendered as authored and lets every other failure propagate as itself. Its
+        ``render_held_text(text, holder)`` renders a text a record holds the same way, with no
+        locale: the stored texts it names are used with the right of the principal the async
+        callable ``holder`` answers, the record's owner.
         """
         ...
 
@@ -142,6 +146,15 @@ class AppStorage(Protocol):
 
         A by-id render's variant of each language it tries and every ``{% include %}`` /
         ``{% extends %}`` / ``{% import %}`` target, at any depth. Blocks nest; each records.
+        """
+        ...
+
+    async def template_ownership(self, template_id: str) -> OwnedRecord:
+        """The ownership record of the stored template ``template_id`` as it stands now, whoever asks.
+
+        For work that keeps a stored template's text and goes on in its owner's right. Raises
+        :class:`~tai42_contract.template.TemplateNotFoundError` where no template is stored under the id,
+        in the words of a held name whose record is gone.
         """
         ...
 
@@ -172,6 +185,7 @@ class AppExtensions(Protocol):
         pauses: bool = False,
         declares_output_schema: bool = False,
         config_schema: dict[str, Any] | None = None,
+        tool_refs: ExtensionToolRefsExtractor | None = None,
     ) -> Callable[..., Any]:
         """Register a tool-extension factory under ``name`` (default: the function's own name).
 
@@ -201,6 +215,12 @@ class AppExtensions(Protocol):
         naming the combo, to check it before storing; that branch is discarded. A factory may raise to
         refuse its inputs; whatever else it does when called must be repeatable and must not depend on
         the branch being served.
+
+        ``tool_refs`` reads the tool names a kwargs blob handed to a branch composes (an
+        :data:`~tai42_contract.tools.ExtensionToolRefsExtractor`), as a base tool's own ``tool_refs``
+        does for the tool. An extension that calls a tool one of its parameters names declares it. A
+        branch composes no name through an extension that presents its own input schema and declares
+        none; through any other it composes the names the extended tool does.
         """
         ...
 

@@ -3,7 +3,8 @@
 The neutral accounts providers own a member of two principals, a member of one, and a member
 whose principal the rival provider claims too; a hand-provisioned ``human`` principal is a person
 of one; a service principal and the deployment's own are no person's. The counts at the seams
-that read the settings are the sessions' and the templates' sets.
+that read the settings are the sessions' and the templates' sets. Sharing with everyone is a member's,
+signed in, while their switch is on: off, a share is refused and what they shared before stays.
 """
 
 from __future__ import annotations
@@ -15,9 +16,9 @@ from typing import Any
 import pytest
 
 from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.keys import mint_key_for
+from tai42_e2e.keys import mint_key_for, signed_in_member
 from tai42_e2e.manifests import LIMITS_NEUTRAL_MEMBERS, LIMITS_RIVAL_MEMBERS
-from tai42_e2e.principals import ensure_human, ensure_members_principals
+from tai42_e2e.principals import display_name_of, ensure_human, ensure_members_principals
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tai_cli import cli_json, cli_text, run_tai, table_fields
 
@@ -28,10 +29,9 @@ _DEFAULTS = {
     "max_open_sessions": 5,
     "max_agents": 20,
     "max_lifetime_seconds": 604800,
-    "idle_shutdown_seconds": 1800,
     "network_reach": "open",
     "environment_reach": "custom",
-    "disk_class": None,
+    "share_with_everyone": True,
 }
 
 
@@ -89,33 +89,57 @@ async def test_my_limits_are_my_person_s_with_its_network_reach(
         "max_open_sessions": {"limit": 5, "used": 0},
         "max_agents": {"limit": 7, "used": 0},
         "max_lifetime_seconds": 604800,
-        "idle_shutdown_seconds": 1800,
         "network_reach": "tools-only",
         "environment_reach": "custom",
-        "disk_class": None,
+        "share_with_everyone": True,
     }
     as_c = await _key_of(limits_stack, root, uniq, "e2e-lim-pc")
     assert (await as_c.get("/api/me/limits"))["network_reach"] == "open"
 
 
-async def test_the_environment_reach_and_the_disk_class_are_written_read_back_and_cleared(
+async def test_the_environment_reach_and_the_sharing_switch_are_written_read_back_and_cleared(
     limits_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     root = limits_stack.api(port=limits_stack.port_a)
     await _members_principals(root)
     await _clear(root, "e2e-lim-two")
-    settings = {"environment_reach": "base", "disk_class": "fast-ssd"}
+    settings = {"environment_reach": "base", "share_with_everyone": False}
     written = await root.put("/api/limits/e2e-lim-pa", json=settings)
     assert (written["override"], written["effective"]) == (settings, {**_DEFAULTS, **settings})
     read = await root.get("/api/limits/e2e-lim-two")
     assert (read["override"], read["effective"]) == (settings, {**_DEFAULTS, **settings})
     as_b = await _key_of(limits_stack, root, uniq, "e2e-lim-pb")
     mine = await as_b.get("/api/me/limits")
-    assert (mine["environment_reach"], mine["disk_class"]) == ("base", "fast-ssd")
+    assert {name: mine[name] for name in settings} == settings
     cleared = await root.put("/api/limits/e2e-lim-two", json=dict.fromkeys(settings))
     assert (cleared["override"], cleared["effective"]) == ({}, _DEFAULTS)
     mine = await as_b.get("/api/me/limits")
-    assert (mine["environment_reach"], mine["disk_class"]) == ("custom", None)
+    assert {name: mine[name] for name in settings} == {name: _DEFAULTS[name] for name in settings}
+
+
+@pytest.mark.needs("kind:accounts", "kind:storage")
+async def test_a_member_whose_sharing_switch_is_off_may_not_share_with_everyone_and_what_they_shared_stays(
+    limits_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    root = limits_stack.api(port=limits_stack.port_a)
+    principal, member = await signed_in_member(limits_stack, root, uniq)
+    before, after = (f"{uniq('switch')}/{name}.txt" for name in ("before", "after"))
+    for resource_id in (before, after):
+        await member.post("/api/storage/resources", json={"id": resource_id, "content_text": "shared"})
+    await member.post(f"/api/storage/resources/{before}/share", json={"with": "*"})
+
+    async def shared_with() -> dict[str, Any]:
+        listed = (await member.get("/api/storage/resources"))["resources"]
+        return {row["id"]: row["shared_with"] for row in listed if row["id"] in (before, after)}
+
+    await root.put(f"/api/limits/{principal}", json={"share_with_everyone": False})
+    refused = await member.post(f"/api/storage/resources/{after}/share", json={"with": "*"}, expect=403)
+    assert refused == {"error": f"{await display_name_of(root, principal)} may not share with everyone"}
+    assert await shared_with() == {before: "*", after: None}
+
+    await root.put(f"/api/limits/{principal}", json={"share_with_everyone": True})
+    await member.post(f"/api/storage/resources/{after}/share", json={"with": "*"})
+    assert await shared_with() == {before: "*", after: "*"}
 
 
 @pytest.mark.needs("cli")
@@ -138,45 +162,41 @@ async def test_the_cli_sets_an_override_clears_it_with_default_and_prints_the_pe
         return table_fields(cli_text(run_tai(origin, token, tmp_path, "limits", "me", json_flag=False)))
 
     counted = ["--max-open-sessions", "2", "--max-agents", "7"]
-    timed = ["--max-lifetime-seconds", "3600", "--idle-shutdown-seconds", "60"]
+    timed = ["--max-lifetime-seconds", "3600"]
     reaches = ["--network-reach", "tools-only", "--environment-reach", "base"]
-    assert override(*counted, *timed, *reaches, "--disk-class", "fast-ssd") == {
+    assert override(*counted, *timed, *reaches, "--share-with-everyone", "off") == {
         "max_open_sessions": 2,
         "max_agents": 7,
         "max_lifetime_seconds": 3600,
-        "idle_shutdown_seconds": 60,
         "network_reach": "tools-only",
         "environment_reach": "base",
-        "disk_class": "fast-ssd",
+        "share_with_everyone": False,
     }
     assert mine() == {
         "max_open_sessions": "0 of 2",
         "max_agents": "0 of 7",
         "max_lifetime_seconds": "3600",
-        "idle_shutdown_seconds": "60",
         "network_reach": "tools-only",
         "environment_reach": "base",
-        "disk_class": "fast-ssd",
+        "share_with_everyone": "false",
     }
 
     cleared = [
         "--max-open-sessions",
         "--max-lifetime-seconds",
-        "--idle-shutdown-seconds",
         "--network-reach",
         "--environment-reach",
-        "--disk-class",
     ]
-    assert override(*(word for option in cleared for word in (option, "default"))) == {"max_agents": 7}
-    assert override("--max-agents", "default") == {}
+    defaults = [word for option in cleared for word in (option, "default")]
+    assert override(*defaults, "--share-with-everyone", "on") == {"max_agents": 7, "share_with_everyone": True}
+    assert override("--max-agents", "default") == {"share_with_everyone": True}
     assert mine() == {
         "max_open_sessions": "0 of 5",
         "max_agents": "0 of 20",
         "max_lifetime_seconds": "604800",
-        "idle_shutdown_seconds": "1800",
         "network_reach": "open",
         "environment_reach": "custom",
-        "disk_class": "",
+        "share_with_everyone": "true",
     }
 
 
@@ -193,8 +213,8 @@ async def test_a_hand_provisioned_human_is_a_person_of_one_gone_with_its_princip
     root = limits_stack.api(port=limits_stack.port_a)
     hand = "e2e-lim-hand"
     await ensure_human(root, hand)
-    written = await root.put(f"/api/limits/{hand}", json={"idle_shutdown_seconds": 60})
-    assert (written["person"], written["override"]) == (hand, {"idle_shutdown_seconds": 60})
+    written = await root.put(f"/api/limits/{hand}", json={"max_agents": 3})
+    assert (written["person"], written["override"]) == (hand, {"max_agents": 3})
     await root.delete(f"/api/auth/principals/{hand}")
     assert await root.get(f"/api/limits/{hand}", expect=404) == {"error": f"person {hand} does not exist"}
     await ensure_human(root, hand)
@@ -227,8 +247,7 @@ async def test_a_service_principal_and_the_deployment_are_no_person_s(
         ({"max_agents": "3"}, "max_agents must be a positive integer"),
         ({"network_reach": "closed"}, "network_reach must be open or tools-only"),
         ({"environment_reach": "open"}, "environment_reach must be base or custom"),
-        ({"disk_class": ""}, "disk_class must be a non-empty string"),
-        ({"idle_shutdown_seconds": 604801}, "idle_shutdown_seconds cannot exceed max_lifetime_seconds"),
+        ({"share_with_everyone": "off"}, "share_with_everyone must be true or false"),
     ],
 )
 async def test_a_write_the_settings_do_not_admit_is_refused(

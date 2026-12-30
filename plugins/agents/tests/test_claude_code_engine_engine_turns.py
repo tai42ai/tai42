@@ -274,9 +274,7 @@ async def test_an_engines_turn_has_the_same_time(tmp_path: Path) -> None:
         let_pass(60)
         await turn
         assert engine.claude.requests == [STOP]
-        assert engine.log()[-1] == (
-            "1 error the turn ran longer than TAI_AGENTS_CLAUDE_TURN_TIMEOUT_SECONDS (60); it was stopped"
-        )
+        assert engine.log()[-1] == ("1 error the turn ran longer than its timeout of 60 seconds; it was stopped")
         await engine.read(frames.interrupted_result())
         assert engine.errors() == [(1, ErrorCode.TURN_TIMEOUT.value)]
 

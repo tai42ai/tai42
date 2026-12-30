@@ -35,12 +35,27 @@ The path is the deployment's declared OAuth callback page, `HOSTED_UI_OAUTH_CALL
 (default `/oauth-bridge.html`); a deployment that declares another path registers
 `{origin}` plus that path instead.
 
+In the app's settings, before anyone connects:
+
+- Under **OAuth & Permissions**, turn on **token rotation**. A connect needs the refresh
+  token that only a rotating app returns, and is refused without one. Slack does not let
+  you turn rotation off again.
+- Under **OAuth & Permissions**, add every scope the connector asks for as a **user token
+  scope**. They are the `scopes` of the connector's
+  [descriptor](https://github.com/tai42ai/tai42/blob/main/plugins/connector-slack/tai-plugin.yml).
+- Under **Agents**, turn on the **Slack Model Context Protocol (MCP) Server** feature, so
+  that Slack's MCP server accepts the app.
+
 Then give the platform this app as the connector's **vendor app**: once the plugin is installed, an
-administrator sets its client id and secret in the marketplace on the installed item
-(`tai marketplace connector vendor-app set slack slack --client-id <id> --client-secret-file <path|->`). The
+administrator sets its client id and secret on the connector
+(`tai connectors vendor-app set slack --client-id <id> --client-secret-file <path|->`). The
 secret is stored sealed and never shown again; the platform's own callback above is the one
 redirect URI every connection uses. Each user then connects their own account under Connections
-(`tai connections connect slack`).
+(`tai connections connect slack --way signin`).
+
+Its tools are served as `slack__<tool>`, `<tool>` being Slack's own name for the tool. They are listed once
+someone has connected; see
+[The tools a connection mounts](/concepts/connectors#the-tools-a-connection-mounts).
 
 The engine-wide `CONNECTORS_*` settings — the key-encryption key
 (`CONNECTORS_KEK`), the state HMAC key (`CONNECTORS_STATE_HMAC_KEY`), and the
@@ -48,19 +63,6 @@ redirect-URI allowlist — are shared by every
 connector and are described in [Connectors](/concepts/connectors). The origin
 you registered with Slack must appear in the redirect-URI allowlist, and it must
 be https for anything but a local host.
-
-## Verify the rotating-token response (before release)
-
-<Warning>
-Slack's official documentation confirms this descriptor's flow: the
-`oauth.v2.user.access` endpoint returns the user token at the **top level**
-(`access_token`, `token_type: "user"`) — not nested under `authed_user` like the
-bot `oauth.v2.access` response — and `/oauth/v2_user/authorize` is the user-token
-authorize endpoint. The one detail Slack's docs do not show in an explicit
-example is the rotation-enabled response body, so before release run one manual
-Connect against a rotation-enabled Slack dev app and confirm a top-level
-`refresh_token` and `expires_in` are present, as the OAuth 2.0 spec requires.
-</Warning>
 
 ## See also
 

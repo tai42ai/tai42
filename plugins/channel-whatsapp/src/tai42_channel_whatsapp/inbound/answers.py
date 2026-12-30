@@ -20,6 +20,7 @@ from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entr
 from tai42_kit.interactions import entered_form
 
 from tai42_channel_whatsapp.channel_door import CHANNEL_DOOR_NAME
+from tai42_channel_whatsapp.connection import SendingNumber
 from tai42_channel_whatsapp.correlation import (
     PendingQuestion,
     correlation_key,
@@ -45,7 +46,7 @@ def _render_answer_for_bridge(answer: str | dict[str, Any], pending: PendingQues
 
 
 async def resolve_answer(
-    phone_number_id: str,
+    number: SendingNumber,
     wa_id: str,
     wamid: str,
     answer: str | dict[str, Any],
@@ -58,36 +59,40 @@ async def resolve_answer(
 
     ``answer`` is already final: a typed reply's stripped body, the option text an
     interactive tap resolved to, or the coerced dict of a completed form (Flow).
-    ``reply_to_medium_message_id`` is the ``wamid`` the reply quotes (its ``context.id``),
-    carried on both the forwarded answer and a bridged turn. The
-    ladder forwards it, interprets the door's outcome over the plugin's
+    ``reply_to_medium_message_id`` is the ``wamid`` the reply quotes (its ``context.id``).
+    ``params`` are the reply's entry-params, carried beside the answer or on the turn the reply
+    is bridged as; a set over a bound is dropped whole (logged and counted) and the answer goes
+    without it. The ladder claims the answer, releases or keeps the pending ask in the plugin's
     :class:`CorrelationStore`, and returns the outcome the channel maps:
 
     * ``NO_CORRELATION`` — the ask expired between the channel's decode-peek and the
       ladder's own peek: bridge the reply as a fresh turn (never lost).
     * ``RETRY_KEPT`` on a FORM ask — the channel owns the correction surface
       (``owns_retry_notice=True``, so the ladder sent NO participant notice): re-send a fresh
-      Flow carrying the door's own reason so the participant can answer again in place.
-    * ``FORWARDED`` / ``BRIDGED`` / ``RETRY_KEPT`` on a text/select ask (the ladder sent
+      Flow carrying the claim's own reason so the participant can answer again in place.
+    * ``FORWARDED`` (the answer was recorded), ``BRIDGED`` (the ask takes no answer any more, one
+      another answer closed included: the ladder bridged the reply), ``BRIDGED_KEPT`` (the reply
+      was bridged and the ask stays open) or ``RETRY_KEPT`` on a text/select ask (the ladder sent
       the generic notice) — nothing more to do.
 
-    An :class:`AnswerForwardError` (401/413/5xx / transport fault) propagates so Meta
-    redelivers and re-runs the ladder; the raise releases the wamid's claim.
+    A failure of the ladder (:class:`AnswerForwardError`: the question's submit check failed; a
+    store fault) propagates so Meta redelivers and re-runs it; the raise releases the wamid's claim.
     """
     # Deferred import: ``forms`` depends on this module (the ladder + bridge), so the
     # form-recovery back-edge is imported here to keep the package import graph acyclic.
     from tai42_channel_whatsapp.inbound.forms import recover_form_rejection
 
+    params = bound_entry_params(params, mode=OverBoundParamsMode.DROP, door=CHANNEL_DOOR_NAME)
     is_form = pending.schema is not None
     bridge_text = _render_answer_for_bridge(answer, pending)
     result = await tai42_app.channels.handle_inbound_answer(
         channel_id="whatsapp",
-        correlation_key=correlation_key(phone_number_id, wa_id),
+        correlation_key=correlation_key(number.phone_number_id, wa_id),
         answer=answer,
         store=whatsapp_correlation_store,
         bridge=InboundBridge(
             channel_id="whatsapp",
-            our_identity=phone_number_id,
+            our_identity=number.phone_number_id,
             client_address=wa_id,
             # The provider attests the wa_id, so it is both the conversation identity
             # and the party the turn cap holds accountable.
@@ -102,13 +107,12 @@ async def resolve_answer(
             # its notice. Setting this per ask-shape keeps the participant messaged exactly
             # once either way.
             owns_retry_notice=is_form,
+            params=params,
         ),
     )
     if result.outcome is InboundAnswerOutcome.NO_CORRELATION:
-        # The fallback IS the bridge path, so it carries the same params the caller's
-        # own bridge branch would have carried (the correlated forward takes none).
         await bridge_inbound(
-            phone_number_id,
+            number.phone_number_id,
             wa_id,
             bridge_text,
             wamid,
@@ -117,7 +121,7 @@ async def resolve_answer(
         )
         return
     if result.outcome is InboundAnswerOutcome.RETRY_KEPT and is_form:
-        await recover_form_rejection(phone_number_id, wa_id, wamid, pending, result.retry_reason, result.retry_field)
+        await recover_form_rejection(number, wa_id, wamid, pending, result.retry_reason, result.retry_field)
 
 
 async def bridge_inbound(

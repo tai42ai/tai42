@@ -1,20 +1,21 @@
 """The model loop: one run of a model over tools, on a thread where its caller gives one.
 
-The stack, in order: the caller's middlewares; the step bound, which raises
-``ModelCallLimitExceededError`` before a model request past ``max_steps``; the history shaping for
-the provider; the context overflow, whose summary the loop's own model writes; the tool error handler;
-the structured rail; the watch on the loop's requests, innermost. The system prompt is the
-instructions, each run's and never entering the thread, and every request carries every tool with its
-description and arguments. On a thread, each tool call of the thread's last model answer that has no
-tool message is answered as interrupted before messages are written, and a run given no messages goes
-on from the thread as it stands. A run with no thread stores nothing, neither of its own nor in the
-thread of a run whose tool made it.
+The stack, in order: the caller's middlewares; the stop after the tools the caller named, where it
+named any; the step bound, which raises ``ModelCallLimitExceededError`` before a model request past
+``max_steps``; the history shaping for the provider; the context overflow, whose summary the summary
+model writes, the loop's own where none is given; the tool error handler; the structured rail; the
+watch on the loop's requests, innermost. The system prompt is the instructions, each run's and never
+entering the thread, and every request carries every tool with its description and arguments. On a
+thread, each tool call of the thread's last model answer that has no tool message is answered as
+interrupted before messages are written, and a run given no messages goes on from the thread as it
+stands. A run with no thread stores nothing, neither of its own nor in the thread of a run whose
+tool made it.
 """
 
 from __future__ import annotations
 
 import itertools
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -36,8 +37,11 @@ from tai42_kit.llm.middleware.context_overflow import context_overflow_middlewar
 from tai42_kit.llm.model_request_errors import ModelRequestErrorsHandler
 from tai42_kit.llm.model_requests import ModelRequestsMiddleware, StepBound
 from tai42_kit.llm.platform_tools import on_error
+from tai42_kit.llm.recorded_calls import RecordedToolCalls
 from tai42_kit.llm.run_trace import bind_run_trace
 from tai42_kit.llm.runtime import build_system_message
+from tai42_kit.llm.settings import ContextOverflowEffective
+from tai42_kit.llm.stop_after import StopAfterTools
 from tai42_kit.llm.stream_projection import MODEL_NODE, TOOLS_NODE, LoopEvent, project_loop_stream
 from tai42_kit.llm.structured_rail import StructuredOutputRailMiddleware
 from tai42_kit.llm.thread_write import write_thread_messages
@@ -203,23 +207,38 @@ async def build_model_loop(
     middlewares: Sequence[AgentMiddleware[Any, Any, Any]] = (),
     trace: TraceContext | None = None,
     requests_made: int = 0,
+    context_overflow: ContextOverflowEffective | None = None,
+    summary_llm: BaseChatModel | None = None,
+    stop_after: Collection[str] = (),
 ) -> ModelLoop:
     """The loop of ``llm`` of ``provider`` over ``tools``, bounded at ``max_steps`` model requests.
 
     ``rail`` serves this loop's one run. ``middlewares`` run before every other of the stack.
     ``trace`` is the lineage the run is recorded under; with none, nothing records it.
     ``requests_made`` are the model requests that count against ``max_steps`` from before this run.
+    ``context_overflow`` is how the history is kept within the model's budget; with none, as the installation says.
+    ``summary_llm`` writes the summary of a history too long; with none, ``llm`` does.
+    ``stop_after`` names the tools a step of which ends the run, as :class:`StopAfterTools` says.
     """
     system_prompt = build_system_message(
         instructions, system_prompt_content_kwargs(provider, instructions, system_content_kwargs)
     )
     bound = StepBound(max_steps, requests_made)
     requests = ModelRequestsMiddleware(answer_tools=rail.tool_names if rail is not None else ())
+    tool_calls = RecordedToolCalls(tools)
     stack: list[AgentMiddleware[Any, Any, Any]] = [
         *middlewares,
+        # After the caller's, which may still pause the run on a tool's result.
+        *([StopAfterTools(stop_after)] if stop_after else []),
         bound,
         *history_middlewares(provider),
-        *await context_overflow_middlewares(llm, system_prompt=instructions),
+        *await context_overflow_middlewares(
+            llm,
+            system_prompt=instructions,
+            settings=context_overflow or ContextOverflowEffective.installation(),
+            summary_model=summary_llm,
+            tool_calls=tool_calls,
+        ),
         ToolErrorMiddleware(on_error),
         *([rail] if rail is not None else []),
         requests,
@@ -241,7 +260,10 @@ async def build_model_loop(
         if thread.checkpoint_id is not None:
             configurable |= {"checkpoint_ns": "", "checkpoint_id": thread.checkpoint_id}
     config = bind_run_trace(
-        {"configurable": configurable, "callbacks": [usage, request_errors]}, trace, grouping_nodes=_GROUPING_NODES
+        {"configurable": configurable, "callbacks": [usage, request_errors]},
+        trace,
+        grouping_nodes=_GROUPING_NODES,
+        tool_calls=tool_calls,
     )
     structured_tool_names = rail.tool_names if rail is not None else ()
     return ModelLoop(

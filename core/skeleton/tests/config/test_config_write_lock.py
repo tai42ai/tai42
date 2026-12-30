@@ -48,14 +48,14 @@ from .fake_pipeline import FakeConfigStore, FakeReloadAdmin
 def _add_gone_marker_and_repick(document: dict[str, Any]) -> None:
     # Repicking the ``m`` server's tool runs the held-unpick listing.
     add_gone_marker(document)
-    document["mcp"][0]["include"] = ["m_z"]
+    document["mcp"][0]["include"] = ["m__z"]
 
 
 async def test_every_write_entry_waits_for_a_profile_apply_to_persist(monkeypatch: pytest.MonkeyPatch) -> None:
     world = WriteLockWorld(monkeypatch)
     entered, release = asyncio.Event(), asyncio.Event()
     profile = asyncio.create_task(
-        world.apply_profile(world.service(), {"M_PICK": "m_b"}, world.build(entered=entered, release=release))
+        world.apply_profile(world.service(), {"M_PICK": "m__b"}, world.build(entered=entered, release=release))
     )
     await wait_reached(entered, "the profile apply's build")
 
@@ -82,7 +82,7 @@ async def test_every_write_entry_waits_for_a_profile_apply_to_persist(monkeypatc
     for result in others:
         assert not isinstance(result, BaseException), result
     assert world.log == ["replace_env", "replace_manifest", "write_env", "write_env", "mutate_manifest"]
-    assert world.store.env_writes[0] == {"M_PICK": "m_b"}
+    assert world.store.env_writes[0] == {"M_PICK": "m__b"}
     assert admin.calls == 3
 
 
@@ -92,10 +92,10 @@ async def test_a_profile_apply_waits_for_a_write_inside_its_listing(monkeypatch:
     validate_replace = profiler._validate_replace
 
     def logged_validate_replace(
-        env: dict[str, str], ownership: DeploymentOwnership, inputs: Any, *, judge_setting_values: bool
+        env: dict[str, str], ownership: DeploymentOwnership, inputs: Any, *, puts_back_what_stood: bool
     ) -> None:
         world.log.append("validate_replace")
-        validate_replace(env, ownership, inputs, judge_setting_values=judge_setting_values)
+        validate_replace(env, ownership, inputs, puts_back_what_stood=puts_back_what_stood)
 
     monkeypatch.setattr(profiler, "_validate_replace", logged_validate_replace)
     lock = _PublishingProcessLock()
@@ -104,7 +104,7 @@ async def test_a_profile_apply_waits_for_a_write_inside_its_listing(monkeypatch:
 
     async def start_profile_apply() -> None:
         world.during = None
-        profile.append(asyncio.create_task(world.apply_profile(profiler, {"M_PICK": "m_b"}, world.build())))
+        profile.append(asyncio.create_task(world.apply_profile(profiler, {"M_PICK": "m__b"}, world.build())))
         # The profile apply reached the lock the change holds.
         await poll_until(lambda: lock.entries == 2)
 
@@ -168,7 +168,7 @@ async def test_the_lock_is_free_during_every_reload_and_broadcast_tail(monkeypat
     await service.apply_replace(m_server_manifest("http://y"))
     await service.apply_env_change({"OTHER": "v"})
     await service.apply_env_and_change(prepare)
-    await world.apply_profile(service, {"M_PICK": "m_b", "M_GONE": "1", "SEC": "s"}, world.build())
+    await world.apply_profile(service, {"M_PICK": "m__b", "M_GONE": "1", "SEC": "s"}, world.build())
 
     assert held_at_reload == [False, False, False, False]
     assert bus.held_at_publish == [False, False, False, False, False]
@@ -199,7 +199,7 @@ async def test_a_write_waiting_for_the_lock_is_recorded_as_waiting_on_its_genera
     world.during = listing
     token = admission_mod._admission.set(request)
     try:
-        blocked = asyncio.create_task(world.service().apply_env_change({"M_PICK": "m_b"}))
+        blocked = asyncio.create_task(world.service().apply_env_change({"M_PICK": "m__b"}))
     finally:
         admission_mod._admission.reset(token)
     await poll_until(lambda: request in serving.waiting)
@@ -276,7 +276,7 @@ async def test_a_write_blocked_on_the_store_span_is_recorded_as_waiting_on_its_g
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     world = WriteLockWorld(monkeypatch)
-    store = _BlockingSpanStore(world.log, manifest=m_server_manifest(), env={"M_PICK": "m_a", "M_GONE": "1"})
+    store = _BlockingSpanStore(world.log, manifest=m_server_manifest(), env={"M_PICK": "m__a", "M_GONE": "1"})
     world.store = store
     serving = Epoch(number=0)
     serving.admit()
@@ -289,7 +289,7 @@ async def test_a_write_blocked_on_the_store_span_is_recorded_as_waiting_on_its_g
     world.during = listing
     token = admission_mod._admission.set(request)
     try:
-        blocked = asyncio.create_task(world.service().apply_env_change({"M_PICK": "m_b"}))
+        blocked = asyncio.create_task(world.service().apply_env_change({"M_PICK": "m__b"}))
     finally:
         admission_mod._admission.reset(token)
     try:
@@ -312,7 +312,7 @@ async def test_a_store_refusing_its_span_fails_every_write_entry_before_any_read
     world.store = LoggingStore(
         world.log,
         manifest=m_server_manifest(),
-        env={"M_PICK": "m_a", "M_GONE": "1"},
+        env={"M_PICK": "m__a", "M_GONE": "1"},
         refuse_exclusive=OSError("the config store is unreachable"),
     )
     service = world.service()
@@ -331,12 +331,12 @@ def _stale_world(monkeypatch: pytest.MonkeyPatch, manifest: dict[str, Any]) -> W
     ``M_SYSTEM`` is process env the store never owned and no env apply set.
     """
     world = WriteLockWorld(monkeypatch)
-    monkeypatch.setenv("M_SYSTEM", "m_c")
+    monkeypatch.setenv("M_SYSTEM", "m__c")
     monkeypatch.setattr(applied_env, "_loaded_env_keys", set())
-    applied_env._apply_env({"M_PICK": "m_a", "M_GONE": "1"}, DeploymentOwnership())
+    applied_env._apply_env({"M_PICK": "m__a", "M_GONE": "1"}, DeploymentOwnership())
     assert "M_GONE" in applied_env.applied_env_keys()
     world.store.manifest = manifest
-    world.store.env = {"M_PICK": "m_a"}
+    world.store.env = {"M_PICK": "m__a"}
     return world
 
 
@@ -380,13 +380,13 @@ async def test_a_profile_over_a_marker_on_a_key_the_store_dropped_is_refused(
 ) -> None:
     world = _stale_world(monkeypatch, _with_headers(dict(GONE_MARKER)))
     with pytest.raises(ValueError, match=r"markers dangling .*M_GONE"):
-        await world.apply_profile(world.service(), {"M_PICK": "m_b"}, world.build())
+        await world.apply_profile(world.service(), {"M_PICK": "m__b"}, world.build())
     assert world.builds == []
     assert world.store.env_writes == []
 
     world = _stale_world(monkeypatch, _with_headers({"X-System": "!ENV ${M_SYSTEM}"}))
-    await world.apply_profile(world.service(), {"M_PICK": "m_b"}, world.build())
-    assert world.store.env_writes == [{"M_PICK": "m_b"}]
+    await world.apply_profile(world.service(), {"M_PICK": "m__b"}, world.build())
+    assert world.store.env_writes == [{"M_PICK": "m__b"}]
 
 
 def _spans_never_overlap(events: list[str]) -> list[list[str]]:
@@ -438,7 +438,7 @@ async def test_a_writer_cancelled_on_entry_returns_promptly_and_the_next_writer_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     world = WriteLockWorld(monkeypatch)
-    store = CountingSpanStore(world.log, manifest=m_server_manifest(), env={"M_PICK": "m_a", "M_GONE": "1"})
+    store = CountingSpanStore(world.log, manifest=m_server_manifest(), env={"M_PICK": "m__a", "M_GONE": "1"})
     world.store = store
     foreign = _ForeignHolder(store)
     foreign.start()
@@ -476,7 +476,7 @@ async def test_a_writer_cancelled_again_during_its_exit_returns_only_once_the_sp
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     world = WriteLockWorld(monkeypatch)
-    store = CountingSpanStore(world.log, manifest=m_server_manifest(), env={"M_PICK": "m_a", "M_GONE": "1"})
+    store = CountingSpanStore(world.log, manifest=m_server_manifest(), env={"M_PICK": "m__a", "M_GONE": "1"})
     world.store = store
     inside = asyncio.Event()
 
@@ -487,7 +487,7 @@ async def test_a_writer_cancelled_again_during_its_exit_returns_only_once_the_sp
 
     world.during = listing
     store.hold_next_exit = True
-    first = asyncio.create_task(world.service().apply_env_change({"M_PICK": "m_b"}))
+    first = asyncio.create_task(world.service().apply_env_change({"M_PICK": "m__b"}))
     await wait_reached(inside, "the writer's listing")
     first.cancel()
     assert await asyncio.to_thread(store.exiting.wait, WAIT_TIMEOUT_S), "the span's exit never started"
@@ -547,7 +547,7 @@ async def test_two_writers_on_two_loops_in_two_threads_write_one_at_a_time(monke
     """A serving-loop writer and a writer on a job's private loop: one holds the config-write
     lock at a time, and the other loop reads it as held while the first writes."""
     world = WriteLockWorld(monkeypatch)
-    store = _WritersPastTheLockStore(world.log, manifest=m_server_manifest(), env={"M_PICK": "m_a", "M_GONE": "1"})
+    store = _WritersPastTheLockStore(world.log, manifest=m_server_manifest(), env={"M_PICK": "m__a", "M_GONE": "1"})
     world.store = store
     seen_held: list[bool] = []
 

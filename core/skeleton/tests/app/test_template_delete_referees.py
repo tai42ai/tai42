@@ -15,6 +15,7 @@ from tai42_contract.conversations import ApiConversationRoute
 from tai42_contract.conversations.targets import TargetConversationConfig
 from tai42_contract.hooks import HookParams
 from tai42_contract.presets import PresetBody
+from tai42_contract.sessions import AgentTemplateBody, StoredFolder
 from tai42_contract.states import StateAttach, StateBinding, StateDeclaration, StateTemplateDocument
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ReferenceHolder
@@ -26,18 +27,24 @@ import tai42_skeleton.hooks.cache as hooks_cache
 import tai42_skeleton.operations.schedules as schedules_ops
 import tai42_skeleton.states.db as states_db
 from tai42_skeleton.app import instance, template_delete_referees
-from tai42_skeleton.app.template_delete_referees import PLATFORM_TEMPLATE_DELETE_REFEREES
+from tai42_skeleton.app.template_delete_referees import PLATFORM_TEMPLATE_DELETE_REFEREES, agent_holders_of
 from tai42_skeleton.operations import NotSupportedError
 from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.template_door import template_door
+from tai42_skeleton.sessions.template_store import AgentTemplateStore
+from tai42_skeleton.template import HolderUnreadableError, StoredObjectHeldError
 from tai42_skeleton.tools import holder_kinds
 from tai42_skeleton.tools.holder_kinds import HolderKind
 
-from .._fakes.caller_reach import bound_caller
+from .._deployment_settings import turn_default_database_on
+from .._fakes.caller_reach import CALLER, bound_caller
+from .._fakes.owned_records import FixtureRecord, registered_records
+from .._fakes.stored_agents import serve_stored_agents
 from .._fakes.stored_settings import serve_stored_settings
 from .._fakes.templated_setting import HANDLER_ENV, PROMPT_ENV, SHAPE_ENV, prompted_settings_registered
 from .._process_app import run_in_app_context
-from ..template._manager_fixtures import _manager
+from ..access_control.conftest import FakeAccessControlPg, install_access_control_pg
+from ..template._manager_fixtures import _InMemoryStorage, _manager
 
 _BY_ID = TemplatedText(id="jq/gate")
 _INLINE = TemplatedText(content=".a")
@@ -389,6 +396,23 @@ async def test_the_access_control_referee_answers_an_api_key_and_a_principal(mon
     }
 
 
+async def test_the_access_control_referee_answers_a_file_an_inline_condition_includes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pg = install_access_control_pg(monkeypatch, FakeAccessControlPg())
+    turn_default_database_on(monkeypatch)
+    inline = {"id": None, "content": "{% include 'jq/gate' %}", "kwargs": {}}
+    pg.add_policy("alice", scopes=["*"], condition=inline)
+    pg.add_policy("bob", scopes=["*"])
+    pg.add_policy("key-1", scopes=["*"], condition=inline, policy_data={KEY_FINGERPRINT_CLAIM: "fp"})
+    assert await template_delete_referees._access_control_referee() == {
+        "jq/gate": [
+            _holder(holder_kinds.PRINCIPAL, "alice", "condition"),
+            _holder(holder_kinds.API_KEY, "key-1", "condition"),
+        ]
+    }
+
+
 async def test_the_access_control_referee_with_no_store_reads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     _policies(monkeypatch, configured=False, rows=_never)
     assert await template_delete_referees._access_control_referee() == {}
@@ -524,3 +548,114 @@ async def test_the_setting_referee_propagates_a_malformed_value_naming_the_setti
         serve_stored_settings(monkeypatch, {PROMPT_ENV: json.dumps({"id": "jq/gate", "content": ".a"})})
         with pytest.raises(ValueError, match=f"^setting {PROMPT_ENV} is not a valid value: "):
             await template_delete_referees._settings_referee()
+
+
+# -- the files agents pin, held alone ----------------------------------------------------------
+
+_PINNED = "notes/a.md"
+_NEIGHBOUR = "notes/new.md"
+_INCLUDED = "parts/mark.md"
+_INSTALLED = ".tai42-skills/guide/1.0/SKILL.md"
+
+_STORED = {_PINNED: '{% include "parts/mark.md" %}', _NEIGHBOUR: "n", _INCLUDED: "m", "docs/b.md": "b"}
+
+
+def _folder(name: str, *files: str, **given: Any) -> StoredFolder:
+    return StoredFolder(name=name, source=files[0].rpartition("/")[0], files=list(files), **given)
+
+
+def _agent(*, skills: list[StoredFolder] | None = None, kind_folders: list[StoredFolder] | None = None) -> Any:
+    return AgentTemplateBody(kind="probe", instructions="i", skills=skills or [], kind_folders=kind_folders or [])
+
+
+def _agents(monkeypatch: pytest.MonkeyPatch, **bodies: AgentTemplateBody) -> list[None]:
+    """Serve one active template per name; records each read of the store."""
+    monkeypatch.setattr(template_delete_referees, "_skeleton_store_configured", lambda: True)
+    return serve_stored_agents(monkeypatch, bodies)
+
+
+async def _delete(path: str) -> _InMemoryStorage:
+    manager, store = _manager(dict(_STORED), held_alone=agent_holders_of)
+    async with template_door():
+        await manager.delete_object(path, standing=nullcontext())
+    return store
+
+
+async def test_a_file_an_agent_pins_is_refused_its_delete_naming_the_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    _agents(monkeypatch, helper=_agent(skills=[_folder("notes", _PINNED)]))
+    registered_records(monkeypatch, {"agents": {"helper": FixtureRecord(owner=CALLER)}})
+    with bound_caller(monkeypatch, admin=True), pytest.raises(ConflictError) as refused:
+        await _delete(_PINNED)
+    assert str(refused.value) == (
+        "file notes/a.md cannot be deleted — held by:\n"
+        "- agent 'helper' names 'notes/a.md' at skill notes\n"
+        "remove those references first"
+    )
+
+
+@pytest.mark.parametrize("path", [_NEIGHBOUR, _INCLUDED], ids=["beside-a-pinned-file", "included-by-a-pinned-file"])
+async def test_a_file_no_agent_pins_is_deleted(monkeypatch: pytest.MonkeyPatch, path: str) -> None:
+    _agents(monkeypatch, helper=_agent(skills=[_folder("notes", _PINNED)]))
+    assert path not in (await _delete(path)).items
+
+
+async def test_every_agent_and_folder_pinning_a_file_is_a_holder_in_one_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    reads = _agents(
+        monkeypatch,
+        writer=_agent(skills=[_folder("notes", _PINNED, _NEIGHBOUR)], kind_folders=[_folder("rules", _PINNED)]),
+        helper=_agent(kind_folders=[_folder("docs", "docs/b.md")]),
+        plain=_agent(),
+    )
+    assert await agent_holders_of(frozenset({_PINNED, "docs/b.md", _INCLUDED})) == {
+        "docs/b.md": [_holder(holder_kinds.AGENT, "helper", "kind folder docs", "docs/b.md")],
+        _PINNED: [
+            _holder(holder_kinds.AGENT, "writer", "skill notes", _PINNED),
+            _holder(holder_kinds.AGENT, "writer", "kind folder rules", _PINNED),
+        ],
+    }
+    assert len(reads) == 1
+
+
+@pytest.mark.parametrize("given", [{"item": "guide", "version": "1.0"}, {}], ids=["by-item", "by-source"])
+async def test_an_installed_skill_s_own_files_are_held_by_no_agent(
+    monkeypatch: pytest.MonkeyPatch, given: dict[str, str]
+) -> None:
+    _agents(monkeypatch, helper=_agent(skills=[_folder("guide", _INSTALLED, **given)]))
+    assert await agent_holders_of(frozenset({_INSTALLED})) == {}
+
+
+async def test_with_no_store_no_agent_is_read_and_none_holds(monkeypatch: pytest.MonkeyPatch) -> None:
+    reads = _agents(monkeypatch, helper=_agent(skills=[_folder("notes", _PINNED)]))
+    monkeypatch.setattr(template_delete_referees, "_skeleton_store_configured", lambda: False)
+    assert await agent_holders_of(frozenset({_PINNED})) == {}
+    assert reads == []
+
+
+async def test_an_agent_that_cannot_be_read_refuses_the_delete_as_an_unreadable_holder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _agents(monkeypatch)
+    monkeypatch.setattr(AgentTemplateStore, "list_active", _boom)
+    manager, store = _manager(dict(_STORED), held_alone=agent_holders_of)
+    with pytest.raises(HolderUnreadableError, match=r"^file notes/a\.md cannot be deleted: a holder could not be read"):
+        await manager.delete_object(_PINNED, standing=nullcontext())
+    assert store.items == _STORED
+
+
+async def test_an_agent_whose_folder_has_no_pinned_files_refuses_the_delete_as_an_unreadable_holder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _agents(monkeypatch, helper=_agent(skills=[StoredFolder(name="notes", source="notes")]))
+    manager, _store = _manager(dict(_STORED), held_alone=agent_holders_of)
+    with pytest.raises(HolderUnreadableError) as caught:
+        await manager.delete_object(_PINNED, standing=nullcontext())
+    assert str(caught.value.__cause__) == "agent helper version 3: skill notes has no pinned files"
+
+
+async def test_a_set_with_a_file_an_agent_pins_deletes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    _agents(monkeypatch, helper=_agent(skills=[_folder("notes", _PINNED)]))
+    manager, store = _manager(dict(_STORED), held_alone=agent_holders_of)
+    with pytest.raises(StoredObjectHeldError) as caught:
+        await manager.delete_template_dir("notes", [_NEIGHBOUR, _PINNED], standing=nullcontext())
+    assert caught.value.holders == [_holder(holder_kinds.AGENT, "helper", "skill notes", _PINNED)]
+    assert store.items == _STORED

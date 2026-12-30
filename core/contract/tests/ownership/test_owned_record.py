@@ -201,3 +201,25 @@ def test_a_create_s_ownership_fields_are_the_owner_and_the_record_model_s_defaul
 
     assert created == Widget(owner="alice", name="w").model_dump(include=set(created))
     assert set(created) == {"owner", "visibility", "shared_with", "enabled"}
+
+
+@pytest.mark.parametrize(
+    ("shared_with", "named"),
+    [(["bob"], True), (["ada", "bob"], True), (["ada"], False), ("*", False), (None, False)],
+)
+def test_a_record_names_a_sharee_only_where_its_list_holds_it(
+    shared_with: list[str] | Literal["*"] | None, named: bool
+):
+    assert Widget(owner="alice", name="w").reshared(shared_with).names_sharee("bob") is named
+
+
+@pytest.mark.parametrize(
+    ("shared_with", "left"),
+    [(["ada", "bob", "cleo"], ["ada", "cleo"]), (["bob"], None), (["ada"], ["ada"]), ("*", "*"), (None, None)],
+)
+def test_a_record_without_a_sharee_keeps_the_others_and_is_private_where_none_is_left(
+    shared_with: list[str] | Literal["*"] | None, left: list[str] | Literal["*"] | None
+):
+    record = Widget(owner="alice", name="w", enabled=False).reshared(shared_with)
+
+    assert record.without_sharee("bob") == record.reshared(left)

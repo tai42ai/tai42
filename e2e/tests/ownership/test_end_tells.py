@@ -206,7 +206,7 @@ async def test_a_removed_principal_and_a_disabled_one_not_enabled_again_are_told
     removed, disabled = seed_principal(stack, uniq), seed_principal(stack, uniq)
     for holder in (removed, disabled):
         await create_owned(stack, PRESETS, holder, slug(uniq, "untold"))
-    await remove_principal(admin.key, removed.owner_id)
+    await remove_principal(admin.key, removed.owner_id, owned="keep")
     await disable_principal(admin.key, disabled.owner_id)
 
     async def owed_tell_written() -> list[EndRecord] | None:
@@ -238,7 +238,7 @@ async def test_the_tells_name_a_performer_removed_since_by_the_name_the_record_c
 
     await update_member(performer.key, handle, disabled=True)
     await told_once_between(performer.key, f"{holder_name}'s account was disabled.", passed_to_you)
-    await remove_principal(remover.key, performer.principal)
+    await remove_principal(remover.key, performer.principal, owned="keep")
     await told_once_between(remover.account, f"{performer.name}'s account was removed.", passed_to_you)
     await update_member(remover.account, handle, disabled=False)
 

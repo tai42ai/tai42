@@ -20,6 +20,7 @@ async def visit_handed_over(visit: Callable[..., Awaitable[VisitOutcome]], fire:
         "start": fire.start,
         "extras": fire.extras,
         "state_binding": fire.state_binding,
+        "binding_owner": fire.binding_owner,
         "receives_outcome": fire.receives_outcome,
     }
     if fire.on_act is not None:

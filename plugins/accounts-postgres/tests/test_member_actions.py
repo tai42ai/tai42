@@ -11,6 +11,8 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from pydantic import ValidationError
+from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 from tai42_contract.accounts.errors import (
     MemberActionBadRequestError,
     MemberActionConflictError,
@@ -27,11 +29,13 @@ from tai42_accounts_postgres.member_actions import (
     MEMBER_ROW_ACTIONS,
     REMOVE_MEMBER,
     RESEND_INVITE,
+    SEND_LOGIN_LINK,
     UPDATE_MEMBER,
     InviteLinkResult,
     InviteUserInput,
     NoInput,
     NoResult,
+    RemoveMemberInput,
     UpdateMemberInput,
 )
 from tai42_accounts_postgres.provider import PostgresAccountsProvider
@@ -62,7 +66,14 @@ def _add_user(wire, user_id, *, email=None, role: str | None = "viewer", disable
 
 def test_member_actions_declares_this_providers_actions(wire):
     actions = {a.id: a for a in _provider(wire).member_actions()}
-    assert set(actions) == {INVITE_USER, RESEND_INVITE, CANCEL_INVITE, UPDATE_MEMBER, REMOVE_MEMBER}
+    assert set(actions) == {
+        INVITE_USER,
+        RESEND_INVITE,
+        CANCEL_INVITE,
+        UPDATE_MEMBER,
+        SEND_LOGIN_LINK,
+        REMOVE_MEMBER,
+    }
 
     assert actions[INVITE_USER].scope == "page"
     assert actions[INVITE_USER].input_model is InviteUserInput
@@ -81,6 +92,20 @@ def test_member_actions_declares_this_providers_actions(wire):
 
     assert actions[REMOVE_MEMBER].scope == "member_row"
     assert actions[REMOVE_MEMBER].destructive is True
+    assert actions[REMOVE_MEMBER].input_model is RemoveMemberInput
+
+    assert actions[SEND_LOGIN_LINK].scope == "member_row"
+    assert actions[SEND_LOGIN_LINK].result_model is InviteLinkResult
+
+
+def test_the_removal_of_a_member_is_the_action_that_ends_the_row_s_account(wire):
+    ending = {action.id: action.ends_account for action in _provider(wire).member_actions() if action.ends_account}
+    assert ending == {REMOVE_MEMBER: "member"}
+
+
+def test_no_member_action_is_declared_without_the_accounts_database(wire, monkeypatch):
+    monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD")
+    assert _provider(wire).member_actions() == []
 
 
 # -- invite_user ----------------------------------------------------------------
@@ -103,7 +128,7 @@ async def test_invite_user_mints_link_and_creates_principal(wire):
     assert result.invite_token.startswith("tai-inv-")
     assert result.login_path == f"/login?invite={result.invite_token}"
     # The human principal is created through the injected seam (row + role), keyed on the
-    # normalized email as its display name; created_by is the (unset) admin caller.
+    # normalized email as its display name; created_by is the principal acting, here none.
     (user_id,) = list(wire.users.rows)
     assert ("create_principal", user_id, "human", "new@x.y", None, "viewer") in wire.admin.calls
     # The login row is NULL-password (a pending invite); the role lives on the principal.
@@ -111,6 +136,25 @@ async def test_invite_user_mints_link_and_creates_principal(wire):
     assert wire.users.rows[user_id]["password_hash"] is None
     assert wire.admin.roles[user_id] == "viewer"
     assert service.invite_token_hash(result.invite_token) in wire.invites.rows
+
+
+async def test_a_user_invited_by_an_administrator_s_key_names_the_administrator_as_its_creator(wire):
+    wire.admin.acting = "usr-ada"
+    token = set_request_user_id("ada-key")
+    try:
+        await _provider(wire).invoke_member_action(
+            INVITE_USER, target=None, payload=InviteUserInput(email="new@x.y", role="viewer")
+        )
+    finally:
+        reset_request_user_id(token)
+    (created_by,) = [call[4] for call in wire.admin.calls if call[0] == "create_principal"]
+    assert created_by == "usr-ada"
+
+
+@pytest.mark.parametrize("email", [" ", "\t\n", "\x1f"])
+def test_invite_user_input_refuses_a_blank_email(email):
+    with pytest.raises(ValidationError, match="email is blank"):
+        InviteUserInput(email=email, role="viewer")
 
 
 async def test_invite_user_email_taken_conflict(wire):
@@ -452,7 +496,7 @@ async def test_update_member_disable_refused_for_an_end_nobody_receives_is_a_con
     _add_user(wire, "usr-2", role="user")
     wire.admin.holding.add("usr-2")
     wire.sessions.rows["th"] = {"user_id": "usr-2", "last_seen_at": future(0), "absolute_expires_at": future()}
-    with pytest.raises(MemberActionConflictError, match="no administrator is bound to receive them"):
+    with pytest.raises(MemberActionConflictError, match="no administrator is bound to perform it"):
         await _provider(wire).invoke_member_action(
             UPDATE_MEMBER, target="usr-2", payload=UpdateMemberInput(disabled=True)
         )
@@ -498,20 +542,46 @@ async def test_remove_member_orders_policy_first(wire):
     _add_user(wire, "usr-2", role="viewer", password_hash="h")
     wire.sessions.rows["th"] = {"user_id": "usr-2", "last_seen_at": future(0), "absolute_expires_at": future()}
     wire.invites.rows["ih"] = {"user_id": "usr-2", "expires_at": future(), "consumed_at": None}
-    result = await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-2", payload=NoInput())
+    result = await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-2", payload=RemoveMemberInput())
     assert isinstance(result, NoResult)
-    assert ("remove_policy", "usr-2") in wire.admin.calls
+    assert ("remove_policy", "usr-2", None) in wire.admin.calls
     assert "usr-2" not in wire.users.rows
     assert wire.sessions.rows == {}
     assert wire.invites.rows == {}
 
 
+@pytest.mark.parametrize("owned", ["keep", "delete"])
+async def test_remove_member_carries_the_choice_over_what_the_member_owns(wire, owned):
+    _add_user(wire, "usr-1", role="admin")  # keeps an admin alive
+    _add_user(wire, "usr-2", role="viewer", password_hash="h")
+    wire.admin.owning.add("usr-2")
+    payload = RemoveMemberInput.model_validate({"owned": owned})
+    await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-2", payload=payload)
+    assert ("remove_policy", "usr-2", owned) in wire.admin.calls
+    assert "usr-2" not in wire.users.rows
+
+
+async def test_remove_member_owning_things_with_no_choice_is_a_conflict_and_removes_nothing(wire):
+    _add_user(wire, "usr-1", role="admin")  # keeps an admin alive
+    _add_user(wire, "usr-2", role="viewer", password_hash="h")
+    wire.admin.owning.add("usr-2")
+    with pytest.raises(MemberActionConflictError, match="owns things: choose to keep or delete them"):
+        await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-2", payload=RemoveMemberInput())
+    assert "usr-2" in wire.users.rows
+    assert "usr-2" in wire.admin.roles
+
+
+def test_remove_member_input_refuses_another_choice():
+    with pytest.raises(ValidationError, match="owned"):
+        RemoveMemberInput.model_validate({"owned": "archive"})
+
+
 async def test_remove_member_removes_the_person_s_limits_after_the_principal(wire):
     _add_user(wire, "usr-1", role="admin")  # keeps an admin alive
     _add_user(wire, "usr-2", role="viewer", password_hash="h")
-    await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-2", payload=NoInput())
+    await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-2", payload=RemoveMemberInput())
     removals = [call for call in wire.admin.calls if call[0] in ("remove_policy", "remove_person_limits")]
-    assert removals == [("remove_policy", "usr-2"), ("remove_person_limits", "usr-2")]
+    assert removals == [("remove_policy", "usr-2", None), ("remove_person_limits", "usr-2")]
 
 
 async def test_cancel_invite_removes_the_person_s_limits(wire):
@@ -525,7 +595,7 @@ async def test_cancel_invite_removes_the_person_s_limits(wire):
 async def test_a_refused_removal_keeps_the_person_s_limits(wire):
     _add_user(wire, "usr-1", role="admin", password_hash="h")
     with pytest.raises(MemberActionConflictError):
-        await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-1", payload=NoInput())
+        await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-1", payload=RemoveMemberInput())
     assert ("remove_person_limits", "usr-1") not in wire.admin.calls
 
 
@@ -548,11 +618,34 @@ async def test_member_of_answers_the_user_s_own_row(wire):
     assert await provider.member_of("svc-not-ours") is None
 
 
+async def test_member_of_and_the_listing_offer_a_login_link_to_a_person_with_no_password_and_no_invitation(wire):
+    _add_user(wire, "usr-restored", email="r@x.test")
+    provider = _provider(wire)
+
+    (listed,) = (await provider.list_members()).members
+    assert listed.actions == [UPDATE_MEMBER, SEND_LOGIN_LINK, REMOVE_MEMBER]
+    assert await provider.member_of("usr-restored") == listed
+
+    result = await provider.invoke_member_action(SEND_LOGIN_LINK, target="usr-restored", payload=NoInput())
+    assert isinstance(result, InviteLinkResult)
+    assert [invite.id for invite in (await provider.list_members()).invites] == ["usr-restored"]
+
+
+async def test_member_of_a_person_with_no_principal_offers_no_login_link(wire):
+    _add_user(wire, "usr-orphan")
+    del wire.admin.roles["usr-orphan"]
+    provider = _provider(wire)
+    member = await provider.member_of("usr-orphan")
+    assert member is not None
+    assert member.actions == list(MEMBER_ROW_ACTIONS)
+    assert (await provider.list_members()).members == [member]
+
+
 async def test_remove_member_admin_allowed_when_another_admin_remains(wire):
     _add_user(wire, "usr-1", role="admin", password_hash="h")
     _add_user(wire, "usr-2", role="admin")  # the surviving admin
-    await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-1", payload=NoInput())
-    assert ("remove_policy", "usr-1") in wire.admin.calls
+    await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-1", payload=RemoveMemberInput())
+    assert ("remove_policy", "usr-1", None) in wire.admin.calls
     assert "usr-1" not in wire.users.rows
 
 
@@ -561,7 +654,7 @@ async def test_remove_member_cannot_delete_last_admin(wire):
     _add_user(wire, "usr-1", role="admin", password_hash="h")
     wire.sessions.rows["th"] = {"user_id": "usr-1", "last_seen_at": future(0), "absolute_expires_at": future()}
     with pytest.raises(MemberActionConflictError, match="last enabled admin"):
-        await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-1", payload=NoInput())
+        await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-1", payload=RemoveMemberInput())
     assert "usr-1" in wire.users.rows
     assert "th" in wire.sessions.rows
 
@@ -571,8 +664,8 @@ async def test_remove_member_refused_for_an_end_nobody_receives_is_a_conflict(wi
     _add_user(wire, "usr-1", role="admin")
     _add_user(wire, "usr-2", role="user", password_hash="h")
     wire.admin.holding.add("usr-2")
-    with pytest.raises(MemberActionConflictError, match="no administrator is bound to receive them"):
-        await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-2", payload=NoInput())
+    with pytest.raises(MemberActionConflictError, match="no administrator is bound to perform it"):
+        await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-2", payload=RemoveMemberInput())
     assert "usr-2" in wire.users.rows
     assert ("remove_person_limits", "usr-2") not in wire.admin.calls
 
@@ -590,12 +683,12 @@ async def test_remove_member_retried_after_a_mid_way_failure_completes(wire, mon
 
     monkeypatch.setattr(wire.sessions, "delete_for_user", failing_delete)
     with pytest.raises(RuntimeError, match="sessions store unavailable"):
-        await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-2", payload=NoInput())
+        await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-2", payload=RemoveMemberInput())
     assert "usr-2" in wire.users.rows
     assert "usr-2" not in wire.admin.roles
 
     monkeypatch.setattr(wire.sessions, "delete_for_user", real_delete)
-    result = await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-2", payload=NoInput())
+    result = await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-2", payload=RemoveMemberInput())
     assert isinstance(result, NoResult)
     assert "usr-2" not in wire.users.rows
     assert wire.sessions.rows == {}
@@ -608,7 +701,7 @@ async def test_remove_member_owing_its_completion_removes_the_member_s_rows_then
     wire.sessions.rows["th"] = {"user_id": "usr-2", "last_seen_at": future(0), "absolute_expires_at": future()}
     wire.invites.rows["ih"] = {"user_id": "usr-2", "expires_at": future(), "consumed_at": None}
     with pytest.raises(CompletionOwedError, match=r"^principal usr-2 was removed; its end is not yet complete"):
-        await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-2", payload=NoInput())
+        await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-2", payload=RemoveMemberInput())
     assert ("remove_person_limits", "usr-2") in wire.admin.calls
     assert wire.sessions.rows == {}
     assert wire.invites.rows == {}
@@ -627,19 +720,19 @@ async def test_remove_member_whose_own_step_fails_after_an_owing_removal_raises_
 
     monkeypatch.setattr(wire.sessions, "delete_for_user", failing_delete)
     with pytest.raises(RuntimeError, match="sessions store unavailable") as raised:
-        await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-2", payload=NoInput())
+        await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="usr-2", payload=RemoveMemberInput())
     assert isinstance(raised.value.__context__, CompletionOwedError)
     assert "usr-2" in wire.users.rows
 
 
 async def test_remove_member_unknown_not_found(wire):
     with pytest.raises(MemberActionNotFoundError, match="user not found"):
-        await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="ghost", payload=NoInput())
+        await _provider(wire).invoke_member_action(REMOVE_MEMBER, target="ghost", payload=RemoveMemberInput())
 
 
 async def test_remove_member_requires_target(wire):
     with pytest.raises(MemberActionBadRequestError, match="requires a target"):
-        await _provider(wire).invoke_member_action(REMOVE_MEMBER, target=None, payload=NoInput())
+        await _provider(wire).invoke_member_action(REMOVE_MEMBER, target=None, payload=RemoveMemberInput())
 
 
 async def test_cancel_invite_deletes_the_invited_user(wire):
@@ -649,6 +742,15 @@ async def test_cancel_invite_deletes_the_invited_user(wire):
     await _provider(wire).invoke_member_action(CANCEL_INVITE, target="usr-pending", payload=NoInput())
     assert "usr-pending" not in wire.users.rows
     assert wire.invites.rows == {}
+
+
+async def test_cancel_invite_of_a_person_owning_things_is_a_conflict_and_removes_nothing(wire):
+    _add_user(wire, "usr-1", role="admin")  # keeps an admin alive
+    _add_user(wire, "usr-pending", role="viewer")
+    wire.admin.owning.add("usr-pending")
+    with pytest.raises(MemberActionConflictError, match="owns things"):
+        await _provider(wire).invoke_member_action(CANCEL_INVITE, target="usr-pending", payload=NoInput())
+    assert "usr-pending" in wire.users.rows
 
 
 async def test_cancel_invite_refuses_a_person_who_has_joined(wire):
@@ -671,10 +773,11 @@ async def test_resend_invite_for_pending_user(wire):
     assert service.invite_token_hash(result.invite_token) in wire.invites.rows
 
 
-async def test_resend_invite_conflict_when_password_set(wire):
+@pytest.mark.parametrize("action_id", [RESEND_INVITE, SEND_LOGIN_LINK])
+async def test_a_login_link_is_a_conflict_when_password_set(wire, action_id):
     _add_user(wire, "usr-2", role="viewer", password_hash="h")
     with pytest.raises(MemberActionConflictError, match="already has a password"):
-        await _provider(wire).invoke_member_action(RESEND_INVITE, target="usr-2", payload=NoInput())
+        await _provider(wire).invoke_member_action(action_id, target="usr-2", payload=NoInput())
 
 
 async def test_resend_invite_unknown_not_found(wire):

@@ -2,13 +2,16 @@
 
 A definition naming a stored id the store lacks is refused with the site it names, and
 stores nothing; once the id is uploaded the same definition is accepted. A stored object
-a hook, a preset or a setting names cannot be deleted through either delete door, file or
-directory, until that holder lets go.
+a hook, a preset, a route, a schedule or a setting names, or one a named text includes,
+cannot be deleted through either delete door, file or directory, until that holder lets go.
+A file a deployment-wide setting or another principal's key names is its maker's, who shares
+it with everyone signed in.
 
-Over ``bridge_stack``: access control ON with the seeded root, the presets, hooks,
-schedules, conversations, api-keys, config, storage and templates doors, and the probe
-tools, ``e2e_system_prompt_probe`` among them, whose input carries the stored-template slot
-``system_prompt``.
+Over ``bridge_stack``: access control ON with the seeded root and the accounts provider, the
+presets, hooks, schedules, conversations, api-keys, config, storage and templates doors, and
+the probe tools, ``e2e_system_prompt_probe`` among them, whose input carries the
+stored-template slot ``system_prompt``. The recurring schedule is stored on
+``access_controlled_doors_stack``, whose tools carry a schedule branch.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from urllib.parse import quote
 import pytest
 
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.keys import mint_admin_key, signed_in_member
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs(
@@ -37,6 +41,8 @@ _SUMMARY_PROMPT_ENV = "SUMMARIZATION_MIDDLEWARE_SUMMARY_PROMPT"
 _UNREACHABLE_CALLBACK = "https://127.0.0.1:9/callback"
 # The probe tool whose input carries the stored-template slot ``system_prompt``.
 _PROMPT_PROBE = "e2e_system_prompt_probe"
+# A cadence far enough out that the stored schedule never fires during its case.
+_IDLE_INTERVAL_SECONDS = 3600
 
 
 def _root_api(bridge_stack: tuple[TaiStack, str]) -> ApiClient:
@@ -71,6 +77,21 @@ def _hook(name: str, tool: str, uniq: Callable[[str], str], **fields: Any) -> di
         "runs_as": _ROOT_KEY_ID,
         **fields,
     }
+
+
+def _route(**fields: Any) -> dict[str, Any]:
+    return {
+        "door": "api:conversations-messages",
+        "target_kind": "tool",
+        "target_name": "e2e_echo",
+        "runs_as": _ROOT_KEY_ID,
+        "callback_url": _UNREACHABLE_CALLBACK,
+        **fields,
+    }
+
+
+async def _share_with_everyone(maker: ApiClient, template_id: str) -> None:
+    await maker.post(f"/api/storage/resources/{quote(template_id)}/share", json={"with": "*"})
 
 
 def _held_refusal(subject: str, *lines: str) -> str:
@@ -141,22 +162,16 @@ async def test_a_prompt_slot_id_is_read_at_the_preset_and_hook_doors(
         await api.delete(f"/api/storage/resources/{prompt_id}")
 
 
-@pytest.mark.needs("kind:backend", "setting:conversations:redis")
+@pytest.mark.needs("kind:accounts", "kind:backend", "setting:conversations:redis")
 async def test_every_other_definition_door_reads_its_stored_ids(
     bridge_stack: tuple[TaiStack, str], uniq: Callable[[str], str]
 ) -> None:
     api = _root_api(bridge_stack)
+    _, maker = await signed_in_member(bridge_stack[0], api, uniq)
     jq_id = f"{uniq('jq')}/gate"
     hook = _hook(uniq("gate-hook"), "e2e_echo", uniq, condition={"id": jq_id})
     route_name = uniq("ref-route").replace("_", "-")
-    route = {
-        "door": "api:conversations-messages",
-        "target_kind": "tool",
-        "target_name": "e2e_echo",
-        "runs_as": _ROOT_KEY_ID,
-        "callback_url": _UNREACHABLE_CALLBACK,
-        "reply_expr": {"id": jq_id},
-    }
+    route = _route(reply_expr={"id": jq_id})
     schedule = {
         "target_kind": "tool",
         "target_name": "e2e_echo",
@@ -179,9 +194,9 @@ async def test_every_other_definition_door_reads_its_stored_ids(
         _missing(jq_id, "condition"),
     ]
 
-    await _upload(api, jq_id, ".")
-    # The key's condition renders as the key's own principal at its requests: the file is in its reach.
-    await api.post(f"/api/storage/resources/{quote(jq_id)}/share", json={"with": "*"})
+    await _upload(maker, jq_id, ".")
+    # Another principal's configurations name the file: it is in every principal's reach.
+    await _share_with_everyone(maker, jq_id)
     await api.post("/api/hooks", json=hook)
     await api.post(f"/api/conversations/{route_name}", json=route)
     await api.post("/api/schedules", json=schedule)
@@ -190,7 +205,7 @@ async def test_every_other_definition_door_reads_its_stored_ids(
     await api.delete(f"/api/hooks/{hook['name']}")
     await api.delete(f"/api/conversations/{route_name}")
     await api.delete(f"/api/auth/api-keys/{key_user}")
-    await api.delete(f"/api/storage/resources/{jq_id}")
+    await maker.delete(f"/api/storage/resources/{jq_id}")
 
 
 async def test_a_template_a_hook_names_is_held_until_the_hook_is_deleted(
@@ -205,6 +220,67 @@ async def test_a_template_a_hook_names_is_held_until_the_hook_is_deleted(
         await _assert_held(api, jq_id, "hook", f"hook {hook_name!r} names {jq_id!r} at condition")
     finally:
         await api.delete(f"/api/hooks/{hook_name}")
+    await api.delete(f"/api/storage/resources/{jq_id}")
+
+
+async def test_a_template_a_hook_s_condition_includes_is_held_until_the_hook_is_deleted(
+    bridge_stack: tuple[TaiStack, str], uniq: Callable[[str], str]
+) -> None:
+    api = _root_api(bridge_stack)
+    part_id, gate_id = f"{uniq('parts')}/part", f"{uniq('jq')}/gate"
+    hook_name = uniq("including-hook")
+    await _upload(api, part_id, ".ok")
+    await _upload(api, gate_id, f'{{% include "{part_id}" %}}')
+    await api.post("/api/hooks", json=_hook(hook_name, "e2e_echo", uniq, condition={"id": gate_id}))
+    try:
+        await _assert_held(api, part_id, "hook", f"hook {hook_name!r} names {gate_id!r} at condition")
+    finally:
+        await api.delete(f"/api/hooks/{hook_name}")
+    await api.delete(f"/api/storage/resources/{part_id}")
+    await api.delete(f"/api/storage/resources/{gate_id}")
+
+
+@pytest.mark.needs("setting:conversations:redis")
+async def test_a_template_a_route_names_is_held_until_the_route_is_deleted(
+    bridge_stack: tuple[TaiStack, str], uniq: Callable[[str], str]
+) -> None:
+    api = _root_api(bridge_stack)
+    jq_id = f"{uniq('jq')}/reply"
+    route_name = uniq("holder-route").replace("_", "-")
+    await _upload(api, jq_id, ".")
+    await api.post(f"/api/conversations/{route_name}", json=_route(reply_expr={"id": jq_id}))
+    try:
+        line = f"conversation route {route_name!r} names {jq_id!r} at reply_expr"
+        await _assert_held(api, jq_id, "conversation route", line)
+    finally:
+        await api.delete(f"/api/conversations/{route_name}")
+    await api.delete(f"/api/storage/resources/{jq_id}")
+
+
+@pytest.mark.needs("kind:backend", "setting:extension:schedule_task")
+async def test_a_template_a_schedule_names_is_held_until_the_schedule_is_deleted(
+    access_controlled_doors_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    api = access_controlled_doors_stack.api()
+    key_id, _ = await mint_admin_key(api, uniq)
+    jq_id = f"{uniq('jq')}/start"
+    schedule_name = uniq("holder-schedule").replace("_", "-")
+    await _upload(api, jq_id, ".")
+    schedule = {
+        "target_kind": "tool",
+        "target_name": "e2e_record",
+        "tool_kwargs": {"key": schedule_name, "value": "fired"},
+        "cadence": {"kind": "interval", "every": _IDLE_INTERVAL_SECONDS},
+        "schedule_name": schedule_name,
+        "runs_as": key_id,
+        "start_expr": {"id": jq_id},
+    }
+    await api.post("/api/schedules", json=schedule)
+    try:
+        line = f"schedule {schedule_name!r} names {jq_id!r} at start_expr"
+        await _assert_held(api, jq_id, "schedule", line)
+    finally:
+        await api.delete(f"/api/schedules/{schedule_name}")
     await api.delete(f"/api/storage/resources/{jq_id}")
 
 
@@ -229,23 +305,25 @@ async def test_a_template_a_preset_prompt_names_is_held_until_the_preset_is_dele
     await api.delete(f"/api/storage/resources/{prompt_id}")
 
 
-@pytest.mark.needs("mutable")
+@pytest.mark.needs("kind:accounts", "mutable")
 async def test_a_template_the_summary_prompt_setting_names_is_held(
     bridge_stack: tuple[TaiStack, str], uniq: Callable[[str], str]
 ) -> None:
     api = _root_api(bridge_stack)
+    # Its maker is an administrator: a refusal names a setting to a role that reads the configuration.
+    _, maker = await signed_in_member(bridge_stack[0], api, uniq, role="admin")
     prompt_id = f"{uniq('prompts')}/summary"
-    await _upload(api, prompt_id, "Summarize the conversation.")
+    await _upload(maker, prompt_id, "Summarize the conversation.")
     # A deployment-wide setting may name only a stored file shared with everyone.
-    await api.post(f"/api/storage/resources/{quote(prompt_id)}/share", json={"with": "*"})
+    await _share_with_everyone(maker, prompt_id)
     setting = json.dumps({"id": prompt_id})
     await api.post("/api/config/env", json={"env": {_SUMMARY_PROMPT_ENV: setting}})
     try:
         line = f"setting {_SUMMARY_PROMPT_ENV!r} names {prompt_id!r} at summary_prompt"
-        response = await api.request_raw("DELETE", f"/api/storage/resources/{prompt_id}")
+        response = await maker.request_raw("DELETE", f"/api/storage/resources/{prompt_id}")
         assert response.status_code == 409, response.text
         assert response.json()["error"] == _held_refusal(f"file {prompt_id}", line)
     finally:
         inline = json.dumps({"content": "Summarize the conversation."})
         await api.post("/api/config/env", json={"env": {_SUMMARY_PROMPT_ENV: inline}})
-    await api.delete(f"/api/storage/resources/{prompt_id}")
+    await maker.delete(f"/api/storage/resources/{prompt_id}")

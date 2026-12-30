@@ -21,7 +21,9 @@ from collections.abc import Coroutine, Generator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from celery import Task
+from celery import Task, states
+from celery.backends.base import DisabledBackend
+from celery.exceptions import Ignore
 from tai42_kit.backend import CallbackSchema, SharedLoop, callback_execution
 from tai42_kit.backend.job_context import running_job
 from tai42_kit.backend.job_run import run_dispatched_tool
@@ -100,6 +102,18 @@ class AsyncTask(Task):
             if self._task_loops is None:
                 self._task_loops = PrivateLoops()
             return self._task_loops
+
+    def before_start(self, task_id: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+        """Drop the task where its stored state is ``REVOKED``: it was canceled before it started.
+
+        A worker keeps the cancels it heard in its own memory, so the stored state alone tells
+        the next worker to be handed the task. The dropped task keeps that state and calls nothing back.
+        Celery's disabled backend stores no state and refuses the read, so under it the task runs.
+        """
+        if isinstance(self.backend, DisabledBackend):
+            return
+        if self.backend.get_state(task_id) == states.REVOKED:
+            raise Ignore(f"task {task_id} was canceled before it started")
 
     def run_async(self, coroutine: Coroutine[Any, Any, Any]) -> Any:
         """Run ``coroutine`` to completion on the task's :attr:`loops`, as one job of the worker, and return its result.

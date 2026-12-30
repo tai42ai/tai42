@@ -12,6 +12,7 @@ status mapping (502/404/409/500 and the retriable 503s).
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -24,7 +25,7 @@ import tai42_skeleton.operations.marketplace as mkt_ops
 import tai42_skeleton.routers.marketplace as router
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.writer_exit import WRITER_EXIT_REASON
-from tai42_skeleton.marketplace.address_items import ADDRESS_NAMESPACE, ADDRESS_VERSION
+from tai42_skeleton.config.errors import OrphanEnvWriteError
 from tai42_skeleton.marketplace.advisories import AdvisoryState
 from tai42_skeleton.marketplace.compat import declared_compat
 from tai42_skeleton.marketplace.errors import (
@@ -53,7 +54,6 @@ from tai42_skeleton.marketplace.errors import (
     UndeclaredServerCommandError,
     VersionRefusedError,
 )
-from tai42_skeleton.marketplace.resolve import ADDRESS_SOURCE
 from tai42_skeleton.marketplace.store import InstallRecord
 from tai42_skeleton.operations import NotSupportedError, OperationFailedError
 from tai42_skeleton.operations.holders import holders_refusal
@@ -329,40 +329,6 @@ async def test_installed_corrupt_stored_ref_is_500_naming_the_ref(monkeypatch: p
     resp = await router.marketplace_installed(_get())
     assert resp.status_code == 500
     assert "the stored ref 'Tai42/Toolbox' is corrupt" in json.dumps(response_json(resp))
-
-
-async def test_installed_lists_an_address_install_under_its_name_asking_no_registry(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # An install from an address has no registry listing: its row is served under its name with
-    # no update picture, and the registry is asked only about the rows installed from it.
-    address_row = InstallRecord(
-        ref="srv",
-        version=ADDRESS_VERSION,
-        source=ADDRESS_SOURCE,
-        spec=_descriptor_spec(f"{ADDRESS_NAMESPACE}/srv"),
-        installed_at=datetime(2026, 1, 1, tzinfo=UTC),
-    )
-    asked: list[tuple[str, str]] = []
-
-    def _versions(ns, name):
-        asked.append((ns, name))
-        return [_published("2.0.0")]
-
-    _use_store(monkeypatch, [address_row, _record("tai42/toolbox", "1.0.0")])
-    _use_registry(monkeypatch, _FakeRegistry(versions=_versions))
-    resp = await router.marketplace_installed(_get())
-    rows = {r["ref"]: r for r in response_data(resp)["installed"]}
-    assert asked == [("tai42", "toolbox")]
-    assert {key: rows["srv"][key] for key in ("version", "source", "latest", "update_available")} == {
-        "version": ADDRESS_VERSION,
-        "source": ADDRESS_SOURCE,
-        "latest": None,
-        "update_available": False,
-    }
-    assert (rows["srv"]["incompatible_newer"], rows["srv"]["missing_upstream"]) == (None, False)
-    assert rows["srv"]["items"] == [{"kind": "mcp-server", "name": "srv"}]
-    assert rows["tai42/toolbox"]["latest"] == "2.0.0"
 
 
 async def test_installed_exposes_stored_route_mounts(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -684,10 +650,12 @@ async def test_a_projected_install_whose_env_recycle_converged_runs_the_writer_s
     assert exits == [WRITER_EXIT_REASON]
 
 
-async def test_install_naming_neither_a_ref_nor_an_address_is_400(monkeypatch: pytest.MonkeyPatch) -> None:
-    resp = await router.marketplace_install(json_body_stand_in({"version": "1.0.0"}))
-    assert resp.status_code == 400
-    assert response_error(resp) == "give exactly one of ref or address"
+@pytest.mark.parametrize("handler", [router.marketplace_install, router.marketplace_install_preview])
+@pytest.mark.parametrize("body", [{"version": "1.0.0"}, {"address": "https://mcp.example.com/mcp"}])
+async def test_an_install_naming_no_ref_is_422_naming_it(handler: Any, body: dict[str, Any]) -> None:
+    resp = await handler(json_body_stand_in(body))
+    assert resp.status_code == 422
+    assert {"loc": ["ref"], "type": "missing"} in response_json(resp)["fields"]
 
 
 async def test_install_bad_ref_is_400(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -795,17 +763,51 @@ async def test_install_error_envelope_ends_with_the_restored_notice(
     assert response_error(resp) == f"{text}\n{_RESTORED}"
 
 
-async def test_install_pip_failure_keeps_its_output_and_ends_with_the_restored_notice(
+async def test_install_pip_failure_keeps_the_end_of_its_output_and_ends_with_the_restored_notice(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def _raise(ref, version):
-        raise _restored(PipFailedError(["install", "x"], 1, "pip said no"))
+        raise _restored(
+            PipFailedError(["install", "x"], 1, "collecting sources\n" + "building\n" * 1000 + "pip said no\n")
+        )
 
     _use_installer(monkeypatch, install=_raise)
     resp = await router.marketplace_install(json_body_stand_in({"ref": "tai42/toolbox"}))
     body = response_json(resp)
     assert body["error"].endswith(f"\n{_RESTORED}")
-    assert body["pip_output"] == "pip said no"
+    assert body["pip_output"].startswith("... (truncated) ")
+    assert body["pip_output"].endswith("building\npip said no")
+
+
+async def test_a_failure_cut_in_the_answer_is_in_the_log_whole(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    text = "the stored spec for tai42/toolbox is corrupt\n" + "field required\n" * 1000 + "the last line"
+
+    async def _raise(ref, version):
+        raise LocalStateError(text)
+
+    _use_installer(monkeypatch, install=_raise)
+    with caplog.at_level(logging.ERROR, logger="tai42_skeleton.operations._marketplace_errors"):
+        resp = await router.marketplace_install(json_body_stand_in({"ref": "tai42/toolbox"}))
+    assert resp.status_code == 500
+    answered = response_error(resp)
+    assert answered.startswith("... (truncated) ")
+    assert answered.endswith("the last line")
+    assert text in caplog.text
+
+
+@pytest.mark.parametrize("handler", [router.marketplace_install, router.marketplace_update], ids=["install", "update"])
+async def test_a_manifest_not_written_says_the_values_given_were_taken_out_again(
+    monkeypatch: pytest.MonkeyPatch, handler: Any
+) -> None:
+    async def _raise(ref, version):
+        raise OrphanEnvWriteError("The manifest was not written: disk full", settings=["RELAY_TOKEN"], rerun=True)
+
+    _use_installer(monkeypatch, install=_raise)
+    resp = await handler(json_body_stand_in({"ref": "tai42/toolbox", "env": {"RELAY_TOKEN": "abc"}}))
+    assert resp.status_code == 500
+    assert response_error(resp) == ("The manifest was not written: disk full\nThe values given were taken out again.")
 
 
 async def test_install_artifact_integrity_carries_digests_in_envelope(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -866,18 +868,6 @@ async def test_uninstall_and_update_wrap_data(monkeypatch: pytest.MonkeyPatch) -
     r2 = await router.marketplace_update(json_body_stand_in({"ref": "tai42/toolbox", "version": "2.0.0"}))
     assert response_data(r1)["ok"] is True
     assert response_data(r2)["ok"] is True
-
-
-async def test_uninstall_refused_while_a_connection_is_in_use_answers_409(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tai42_skeleton.marketplace.errors import ConnectorInUseError
-
-    async def _in_use(ref, version):
-        raise ConnectorInUseError("connector acme has 1 connection(s) in use; disconnect them first")
-
-    _use_installer(monkeypatch, install=_in_use)
-    resp = await router.marketplace_uninstall(json_body_stand_in({"ref": "acme/acme"}))
-    assert resp.status_code == 409
-    assert "connector acme has 1 connection(s) in use" in response_error(resp)
 
 
 _HELD_HEAD = "file jq/gate cannot be deleted"

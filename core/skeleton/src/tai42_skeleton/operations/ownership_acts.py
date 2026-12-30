@@ -27,7 +27,7 @@ from tai42_contract.ownership import (
 )
 
 from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.ownership import owners_upsert, owners_write
+from tai42_skeleton.ownership import check_share_with, owners_upsert, owners_write
 
 #: Whom a record is shared with: named principals, or ``*``, the whole deployment.
 ShareWith = Annotated[list[PrincipalId], Field(min_length=1)] | Literal["*"]
@@ -97,13 +97,16 @@ async def share_record[R: OwnedRecord](
     """Share ``kind``'s record ``name`` with ``share_with`` (``None``: unshare it), the owner's act.
 
     The record ``read`` answers is shared and stored through ``write`` under the record's lock. A
-    sharing the record's kind refuses (a personal kind's) is a ``400`` with the contract's text.
+    sharing the record's kind refuses (a personal kind's) is a ``400`` with the contract's text; one
+    the acting principal may not give is
+    :func:`~tai42_skeleton.ownership.check.check_share_with`'s refusal, nothing written.
     """
     async with owners_write(kind, name, sharing_act(share_with), read=read) as record:
         try:
             updated = record.reshared(share_with)
         except ValueError as exc:
             raise BadRequestError(str(exc)) from exc
+        await check_share_with(share_with)
         await write(updated)
     return SharedRecordView(name=name, visibility=updated.visibility, shared_with=updated.shared_with)
 

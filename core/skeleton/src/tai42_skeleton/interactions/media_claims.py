@@ -6,6 +6,10 @@ drops them where it is refused or fails. A media a record owns stays that record
 id. Where the ingest meets a pending media holding claims (a read, a claim, a bind, the reaper) it asks each claiming
 record's kind, first claim first, whether that record names the media, and settles it to the first that does, so a
 written record's media is never read as pending.
+
+A write or a delete that lets go of a media its record owns marks it before the record's write and makes it due once
+the write landed. The mark carries a horizon of its own, at which the reaper asks the record's kind whether the
+record still names the media: one it names is kept with the record, any other removed, whatever became of the write.
 """
 
 from __future__ import annotations
@@ -19,7 +23,7 @@ from enum import Enum
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.media_meta import InboundMediaMeta
 from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.settings.media_ingest import media_ingest_settings
+from tai42_skeleton.settings.media_ingest import media_retention_settings
 
 logger = logging.getLogger(__name__)
 
@@ -85,7 +89,7 @@ async def claim_media(media_id: str, *, kind: str, record_id: str, principal: st
     """
     store = get_conversations_manager().media_meta
     now = time.time()
-    horizon = now + media_ingest_settings().pending_ttl_seconds
+    horizon = now + media_retention_settings().pending_ttl_seconds
 
     async def claim(resolved: bool) -> int:
         return await store.claim(
@@ -170,6 +174,34 @@ async def settle_written_claims(meta: InboundMediaMeta) -> bool:
     return False
 
 
+async def let_go_owned_media(media_id: str, *, kind: str, record_id: str) -> None:
+    """Mark the media the record owns let go, before the write that no longer names it; another record's is left."""
+    horizon = time.time() + media_retention_settings().pending_ttl_seconds
+    await get_conversations_manager().media_meta.let_go(media_id, kind=kind, record_id=record_id, horizon=horizon)
+
+
+async def keep_named_media(media_id: str) -> None:
+    """Return a let-go media to its record's own life where that record still names it; any other stays let go."""
+    store = get_conversations_manager().media_meta
+    score = await store.score(media_id)
+    meta = await store.get(media_id)
+    if meta is not None and score is not None:
+        await kept_by_its_record(meta, read_score=score)
+
+
+async def kept_by_its_record(meta: InboundMediaMeta, *, read_score: float) -> bool:
+    """Whether the record owning a let-go media still names it, the media then kept with the record.
+
+    ``read_score`` is the media's horizon read before its record is asked: a mark made meanwhile stands.
+    """
+    if not meta.let_go or meta.bound_record_kind is None or meta.bound_record_id is None:
+        return False
+    if not await _claiming_kind(meta.bound_record_kind).names_media(meta.bound_record_id, meta.media_id):
+        return False
+    await get_conversations_manager().media_meta.keep(meta.media_id, read_score=read_score)
+    return True
+
+
 async def release_owned_media(media_id: str, *, kind: str, record_id: str) -> None:
     """Make the media the record owns due for the retention reaper, its one deleter; another record's is left."""
     store = get_conversations_manager().media_meta
@@ -185,6 +217,9 @@ __all__ = [
     "MediaRefusedError",
     "claim_media",
     "drop_media_claim",
+    "keep_named_media",
+    "kept_by_its_record",
+    "let_go_owned_media",
     "media_horizon",
     "media_refusal",
     "own_pending_upload",

@@ -25,6 +25,7 @@ from tai42_contract.storage import ObjectStat, Storage, StoragePathConflictError
 from tai42_contract.template import TemplateEviction
 
 from tai42_skeleton.app import instance, template_delete_referees
+from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.backup import storage_section
 from tai42_skeleton.backup.registry import BackupMode, import_mode, take_deferred_imports
 from tai42_skeleton.storage.ownership import StoredFileOwnership, StoredFileRecordHomeRefusalError
@@ -43,7 +44,7 @@ from .._fakes.stored_file_ownership import (
 )
 from .._fakes.stored_settings import serve_stored_settings
 from .._fakes.stored_use import EveryStoredIdUsable
-from .._fakes.template_holders import app_held_templates
+from .._fakes.template_holders import HELD_ID, app_held_templates, hold_jq_gate
 from .._fakes.templated_setting import PROMPT_ENV, prompted_settings_registered
 
 _PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
@@ -66,6 +67,7 @@ def _manager(store: Storage, evictions: list[TemplateEviction] | None = None) ->
         store,
         on_evicted=sink.append,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
 
@@ -141,12 +143,6 @@ async def test_export_leaves_out_an_object_with_no_record_without_reading_it(
 
     assert payload == {"notes/b.txt": _row(content_text="kept", content_type="text/plain")}
     assert store.calls == [("load_object", "notes/b.txt")]
-
-
-async def test_export_of_a_record_whose_object_is_gone_raises_naming_it(records: MemoryStoredFileOwnership) -> None:
-    records.own("gone.txt")
-    with _bound(_manager(InMemoryBytesStorage())), pytest.raises(RuntimeError, match=r"stored file 'gone.txt' has"):
-        await storage_section._export_storage()
 
 
 async def test_export_reads_a_stored_id_that_looks_like_a_url_scheme_as_a_stored_object(
@@ -369,7 +365,7 @@ async def test_a_row_whose_key_became_a_stored_file_before_its_row_is_overwritte
 
 
 @pytest.mark.parametrize("mode", ["overwrite", "skip"])
-async def test_a_new_row_whose_record_fails_to_land_after_its_object_write_fails_the_section_naming_the_key(
+async def test_a_new_row_whose_record_fails_to_land_removes_its_object_and_fails_the_section_naming_the_key(
     monkeypatch: pytest.MonkeyPatch, app_provider: _InstallProvider, mode: BackupMode
 ) -> None:
     target = app_provider(InMemoryBytesStorage())
@@ -383,10 +379,10 @@ async def test_a_new_row_whose_record_fails_to_land_after_its_object_write_fails
         await storage_section._import_storage({"a.txt": _row(content_text="a", content_type=None)})
 
     assert str(caught.value) == (
-        "stored a.txt; the landing of its record raised, so it may or may not stand: "
+        "the landing of the record of a.txt raised, so it may or may not stand; its object was removed: "
         f"{FailingClaimOrHoldLandings.LANDING_ERROR}"
     )
-    assert target.items == {"a.txt": b"a"}
+    assert target.items == {}
     assert records.records == {}
 
 
@@ -406,6 +402,35 @@ async def test_a_new_row_whose_record_the_home_refuses_removes_its_object_and_ra
 
     assert target.items == {}
     assert records.records == {}
+
+
+@pytest.mark.parametrize("mode", ["overwrite", "skip"])
+async def test_a_new_row_whose_record_the_home_refuses_leaves_nothing_though_a_hook_names_its_key(
+    monkeypatch: pytest.MonkeyPatch, app_provider: _InstallProvider, mode: BackupMode
+) -> None:
+    target = app_provider(InMemoryBytesStorage())
+    install_stored_file_ownership(monkeypatch, HomeRefusedClaimLandings())
+    hold_jq_gate(monkeypatch)
+
+    with _bound(_manager(target)), import_mode(mode), pytest.raises(StoredFileRecordHomeRefusalError):
+        await storage_section._import_storage({HELD_ID: _row(content_text="a", content_type=None)})
+
+    assert target.items == {}
+
+
+async def test_an_export_leaves_out_a_file_whose_record_has_no_object_and_logs_it(
+    records: MemoryStoredFileOwnership, caplog: pytest.LogCaptureFixture
+) -> None:
+    store = InMemoryBytesStorage()
+    store.put("a.txt", b"a", "text/plain")
+    records.own("a.txt")
+    records.own("broken-off.txt")
+
+    with _bound(_manager(store)):
+        exported = await storage_section._export_storage()
+
+    assert list(exported) == ["a.txt"]
+    assert "backup export left out stored file 'broken-off.txt': its record has no object in the store" in caplog.text
 
 
 async def test_an_overwrite_row_whose_held_record_fails_to_land_raises_the_landing_s_own_fault(

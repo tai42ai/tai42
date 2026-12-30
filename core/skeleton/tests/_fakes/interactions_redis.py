@@ -1,8 +1,8 @@
 """In-memory async fake of the redis surface the interactions store, the
 ``ask`` helper, and the interactions router exercise.
 
-Covers hashes, strings (incr/decr/set with EX/PX/PXAT and NX), streams (xadd/xrange/xrevrange/
-xread), sorted sets (zadd with ``GT``, zrem/zremrangebyscore/zcard/zrange/
+Covers hashes, strings (incr/decr/set with EX/PX/PXAT and NX), streams (xadd/xdel/xrange/
+xrevrange/xread), sorted sets (zadd with ``GT``, zrem/zremrangebyscore/zcard/zrange/
 zrangebyscore), sets (sadd/smembers), lists (lpush/rpush/lrange/ltrim) with a
 blocking ``blpop``, key TTLs with ``EXPIRE`` ``NX``/``GT`` options and ``TTL``
 (an injectable clock so expiry is driven explicitly, never by wall-clock), a
@@ -74,6 +74,12 @@ class _FakePipeline:
 
     def xadd(self, *a, **k):
         return self._dispatch("xadd", a, k)
+
+    def xdel(self, *a, **k):
+        return self._dispatch("xdel", a, k)
+
+    def xrange(self, *a, **k):
+        return self._dispatch("xrange", a, k)
 
     def hset(self, *a, **k):
         return self._dispatch("hset", a, k)
@@ -233,6 +239,21 @@ class FakeRedis:
             del stream[: len(stream) - maxlen]
         self._bump(key)
         return entry_id
+
+    def _xdel(self, key, *entry_ids) -> int:
+        self._expired(key)
+        stream = self._streams.get(key, [])
+        kept = [entry for entry in stream if entry[0] not in entry_ids]
+        removed = len(stream) - len(kept)
+        if removed:
+            self._streams[key] = kept
+            self._bump(key)
+        return removed
+
+    def _xrange(self, key, count=None) -> list[tuple[str, dict]]:
+        self._expired(key)
+        entries = list(self._streams.get(key, []))
+        return entries[:count] if count is not None else entries
 
     def _hset(self, key, field=None, value=None, mapping=None) -> int:
         # Mirror redis-py ``hset``: either a single field/value pair or a ``mapping``
@@ -457,9 +478,7 @@ class FakeRedis:
     # -- direct (non-pipeline) async surface ---------------------------------
 
     async def xrange(self, key, count=None) -> list[tuple[str, dict]]:
-        self._expired(key)
-        entries = list(self._streams.get(key, []))
-        return entries[:count] if count is not None else entries
+        return self._xrange(key, count)
 
     async def xrevrange(self, key, count=None) -> list[tuple[str, dict]]:
         entries = list(reversed(self._streams.get(key, [])))

@@ -2,13 +2,15 @@
 
 import inspect
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from tai42_contract.backend import FleetOpApplied
 from tai42_contract.template import TemplateEviction
 
-from tai42_skeleton.app.lifecycle.errors import LifecycleHandlersError
+from tai42_skeleton.app.epoch import current_epoch
+from tai42_skeleton.app.lifecycle.errors import LifecycleHandlersError, UnknownToolKindError
+from tai42_skeleton.app.lifecycle.handler_table import HandlerTable
 from tai42_skeleton.app.lifecycle.state import LifecycleState
 
 logger = logging.getLogger(__name__)
@@ -21,13 +23,20 @@ class LifecycleHandlersMixin(LifecycleState):
     and tool-reloader registries and the runners that fire each set at the right phase.
     """
 
+    def _register(self, table: HandlerTable, name: str, handler: Callable) -> None:
+        """Register ``handler`` in ``table``: for its generation where a manifest row imports its module."""
+        if any(row.imports(handler.__module__) for row in self._importing_rows):
+            table.register_for_generation(name, handler)
+        else:
+            table[name] = handler
+
     def _on_startup(self, func: Callable):
-        self._startup_handlers[f"{func.__module__}.{func.__qualname__}"] = func
+        self._register(self._startup_handlers, f"{func.__module__}.{func.__qualname__}", func)
         return func
 
     def _on_reload(self, func: Callable):
         """Register a handler to re-run after every in-place re-init."""
-        self._reload_handlers[f"{func.__module__}.{func.__qualname__}"] = func
+        self._register(self._reload_handlers, f"{func.__module__}.{func.__qualname__}", func)
         return func
 
     def _on_post_swap(self, func: Callable):
@@ -37,26 +46,26 @@ class LifecycleHandlersMixin(LifecycleState):
         the serving loop, and an act it awaits acts for the generation that serves. Never run with
         the per-epoch handlers, which run while the generation is still being built.
         """
-        self._post_swap_handlers[f"{func.__module__}.{func.__qualname__}"] = func
+        self._register(self._post_swap_handlers, f"{func.__module__}.{func.__qualname__}", func)
         return func
 
-    def _on_fleet_op_applied(self, func: Callable):
-        """Register a handler fired with the APPLIED OP (effects and budget) after every applied bus op and the resync.
+    def _register_periodic_loop(self, cancel: Callable[[], Awaitable[None]]) -> None:
+        """Hand the serving generation the loop ``cancel`` ends: the generation's retire ends it."""
+        current_epoch().register_periodic_loop(cancel)
 
-        Keyed by qualified name so a module re-import replaces rather than accumulates.
-        """
-        self._fleet_op_applied_handlers[f"{func.__module__}.{func.__qualname__}"] = func
+    def _on_fleet_op_applied(self, func: Callable):
+        """Register a handler fired with the applied op (effects, budget) after every bus op and the resync."""
+        self._register(self._fleet_op_applied_handlers, f"{func.__module__}.{func.__qualname__}", func)
         return func
 
     def _on_template_evicted(self, func: Callable[[TemplateEviction], Any]) -> Callable[[TemplateEviction], Any]:
         """Register a synchronous handler fired with every template eviction this process applies.
 
-        Keyed by qualified name so a module re-import replaces rather than accumulates. A
-        coroutine function is refused: the eviction seams are synchronous and call it inline.
+        A coroutine function is refused: the eviction seams are synchronous and call it inline.
         """
         if inspect.iscoroutinefunction(func):
             raise TypeError(f"template eviction handler {func.__qualname__!r} must be synchronous")
-        self._template_evicted_handlers[f"{func.__module__}.{func.__qualname__}"] = func
+        self._register(self._template_evicted_handlers, f"{func.__module__}.{func.__qualname__}", func)
         return func
 
     def _on_boot_env_applied(self, func: Callable[[], Any]) -> Callable[[], Any]:
@@ -87,7 +96,7 @@ class LifecycleHandlersMixin(LifecycleState):
         """
 
         def decorator(func: Callable) -> Callable:
-            self._tool_reloaders[kind] = func
+            self._register(self._tool_reloaders, kind, func)
             return func
 
         return decorator
@@ -95,15 +104,14 @@ class LifecycleHandlersMixin(LifecycleState):
     async def _run_tool_reload(self, kind: str, action: str, name: str) -> dict[str, Any]:
         """Apply one tool reload/remove via the registered reloader.
 
-        Raises on an unknown kind/action or a failing reloader.
+        Raises :class:`UnknownToolKindError` on an unknown kind; an unknown action and a failing
+        reloader raise too.
         """
         if action not in ("reload", "remove"):
             raise ValueError(f"Unknown tool-reload action {action!r} (expected 'reload' or 'remove')")
         reloader = self._tool_reloaders.get(kind)
         if reloader is None:
-            raise RuntimeError(
-                f"No tool reloader registered for kind {kind!r} (registered: {sorted(self._tool_reloaders)})"
-            )
+            raise UnknownToolKindError(kind, self._tool_reloaders)
         if inspect.iscoroutinefunction(reloader):
             result = await reloader(action, name)
         else:

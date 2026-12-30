@@ -41,6 +41,7 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.lifecycle import TaiMCPLifecycleMixin
 from tai42_skeleton.app.reload_gate import reload_gate
+from tai42_skeleton.app.sessions import SessionRegistry
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.mcp_start import McpStartPending, StartId
 from tai42_skeleton.utils.tasks import cancel_and_wait
@@ -79,9 +80,11 @@ def _stub_core() -> Any:
         _tool_registry=MagicMock(),
         _extension_registry=MagicMock(),
         _failed_mcps={},
+        _mounted_servers={},
         _mcp_bound_tools={},
-        _mcp_unusable_tools={},
-        _mcp_preset_conflicts={},
+        _mcp_listed_tools={},
+        _mcp_skipped_tools={},
+        _session_registry=SessionRegistry(),
         _resource_manager_cache=None,
         _fast_mcp=SimpleNamespace(local_provider=SimpleNamespace(remove_tool=lambda name: None)),
     )
@@ -99,13 +102,10 @@ class _Mixin(TaiMCPLifecycleMixin):
         self._config_manager = _NoManifestConfig()  # pyright: ignore[reportAttributeAccessIssue]
         # No presets are bound in these network-free tests, so the post-reload
         # reconciliation is a no-op stub (a bare mixin has no preset manager).
-        self.preset_manager = cast(
-            "Any",
-            SimpleNamespace(reconcile_bases=AsyncMock(), stored_preset_names=AsyncMock(return_value=frozenset())),
-        )
+        self.preset_manager = cast("Any", SimpleNamespace(reconcile_bases=AsyncMock()))
 
-    def _mcp_tools(self, config, tools, preset_names):
-        self._mcp_bound_tools[config.title] = {f"{config.title}_t"}
+    def _mcp_tools(self, config, tools):
+        self._mcp_bound_tools[config.title] = {f"{config.title}__t"}
 
 
 class _Stop(BaseException):
@@ -148,7 +148,7 @@ async def test_recovering_title_binds_tools_and_leaves_failed_set(monkeypatch):
 
     # The real probe/apply path ran: svc probed viable, bound, cleared.
     assert "svc" not in m._failed_mcps
-    assert m._mcp_bound_tools.get("svc") == {"svc_t"}
+    assert m._mcp_bound_tools.get("svc") == {"svc__t"}
 
 
 # -- backoff: doubles per all-failed pass, caps at max, resets on recovery ------
@@ -720,7 +720,7 @@ async def test_the_loop_the_reload_failed_door_and_a_late_start_share_one_apply_
     await poll_until(lambda: "late" not in m._failed_mcps)
 
     assert seam == ["loop", "door", "late"]
-    assert m._mcp_bound_tools == {"loop": {"loop_t"}, "door": {"door_t"}, "late": {"late_t"}}
+    assert m._mcp_bound_tools == {"loop": {"loop__t"}, "door": {"door__t"}, "late": {"late__t"}}
 
 
 async def _loop_pass(m: _Mixin) -> None:

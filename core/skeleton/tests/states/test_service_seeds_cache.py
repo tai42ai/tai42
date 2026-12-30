@@ -4,7 +4,7 @@ declaration stats/delete helpers — driven against the in-memory ``FakeStatesSt
 from __future__ import annotations
 
 import pytest
-from tai42_contract.states.errors import StateNotFoundError
+from tai42_contract.ownership import RecordOutOfReachError
 
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
@@ -31,7 +31,7 @@ async def test_apply_template_seeds_is_a_noop_when_feature_off(
 
 
 async def test_delete_declaration_not_found(svc: StatesService) -> None:
-    with pytest.raises(StateNotFoundError, match="no state declared"):
+    with pytest.raises(RecordOutOfReachError):
         await svc.delete_declaration("absent")
 
 
@@ -46,7 +46,7 @@ async def test_stats_projects_fields_and_consumers(svc: StatesService) -> None:
 
 
 async def test_stats_undeclared_raises(svc: StatesService) -> None:
-    with pytest.raises(StateNotFoundError):
+    with pytest.raises(RecordOutOfReachError):
         await svc.stats("absent")
 
 

@@ -32,7 +32,7 @@ def _valid_manifest() -> dict[str, Any]:
         "connectors": [
             {
                 "item": "acme",
-                "cardinality": "one",
+                "plugin": "acme-tools",
                 "display_name": "Acme",
                 "connector": {
                     "id": "acme",
@@ -65,7 +65,7 @@ def _valid_manifest() -> dict[str, Any]:
             },
             {
                 "item": "alpha",
-                "cardinality": "many",
+                "plugin": "acme-tools",
                 "display_name": "Alpha",
                 "connector": {
                     "id": "alpha",

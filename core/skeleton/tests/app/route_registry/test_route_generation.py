@@ -18,6 +18,7 @@ def _mount(registry: RouteRegistry, path: str, *, control_plane: bool = False) -
         methods=MOUNT_METHODS,
         name="probe_mount",
         summary="probe mount",
+        ahead_of_handlers=False,
         door=TEST_ROUTES_DOOR.name,
         control_plane=control_plane,
     )

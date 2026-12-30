@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -10,6 +11,7 @@ from starlette.requests import Request
 from tai42_contract.app import tai42_app
 from tai42_contract.sub_mcp import RouteConfig
 
+from tai42_skeleton.app.boot_rules import SERVE_WORKERS_VAR
 from tai42_skeleton.routers import sub_mcp as router
 
 from .._fakes.access_control_gate import set_access_control
@@ -109,14 +111,15 @@ async def test_list_serializes_routes(install):
     install({"weather": RouteConfig(tools=["get_forecast"], transport="http")})
     resp = await router.list_sub_mcp(path_params_request())
     assert resp.status_code == 200
-    # Each entry carries the served mount: the URL the app is served at and the access pattern
-    # mapping every sub-path of it, so a client never rebuilds either.
+    # Each entry carries the served mount: the URL the app is served at, the access pattern
+    # mapping every sub-path of it and the URL a client connects to, so a client never rebuilds any.
     assert response_json(resp) == {
         "data": {
             "weather": {
                 "tools": ["get_forecast"],
                 "transport": "http",
                 "mount_url": "/app/weather",
+                "endpoint_url": "/app/weather",
                 "access_pattern": r"^/app/weather/.*$",
             }
         }
@@ -160,13 +163,54 @@ async def test_register_with_transport(install):
     assert fake.registered == [("weather", ["get_forecast"], "sse")]
 
 
-async def test_register_invalid_transport_400(install):
-    install({})
+async def test_registering_again_without_a_transport_keeps_the_stored_one(install):
+    fake = install({"weather": RouteConfig(tools=[], transport="sse")})
+    resp = await router.register_sub_mcp(_body_req(b'{"slug": "weather", "tools": ["get_forecast"]}'))
+    assert resp.status_code == 200
+    assert response_data(resp) == {"slug": "weather", "tools": ["get_forecast"], "transport": "sse"}
+    assert fake.registered == [("weather", ["get_forecast"], "sse")]
+    assert await fake.store.get_route("weather") == RouteConfig(tools=["get_forecast"], transport="sse")
+
+
+async def test_registering_again_with_a_transport_swaps_it(install):
+    fake = install({"weather": RouteConfig(tools=["get_forecast"], transport="sse")})
     resp = await router.register_sub_mcp(
-        _body_req(b'{"slug": "weather", "tools": ["get_forecast"], "transport": "carrier-pigeon"}')
+        _body_req(b'{"slug": "weather", "tools": ["get_forecast"], "transport": "http"}')
+    )
+    assert response_data(resp)["transport"] == "http"
+    assert fake.registered == [("weather", ["get_forecast"], "http")]
+
+
+async def test_the_operation_keeps_the_stored_transport_when_none_is_named(install):
+    # The projected MCP tool runs the operation directly, with no HTTP extractor in front.
+    from tai42_skeleton.operations.sub_mcp import register_sub_mcp
+
+    install({"weather": RouteConfig(tools=[], transport="sse")})
+    assert (await register_sub_mcp(slug="weather", tools=["get_forecast"]))["transport"] == "sse"
+
+
+@pytest.mark.parametrize("transport", ["carrier-pigeon", "stdio"])
+async def test_register_a_transport_that_serves_nothing_over_http_400(install, transport):
+    fake = install({})
+    body = {"slug": "weather", "tools": ["get_forecast"], "transport": transport}
+    resp = await router.register_sub_mcp(_body_req(json.dumps(body).encode()))
+    assert resp.status_code == 400
+    assert response_error(resp) == (
+        f"transport {transport!r} of sub-MCP app 'weather' must be one of ('http', 'sse'), "
+        "the transports that serve over HTTP"
+    )
+    assert fake.store._routes == {}
+
+
+async def test_register_sse_on_a_server_with_several_workers_400(install, monkeypatch):
+    fake = install({})
+    monkeypatch.setenv(SERVE_WORKERS_VAR, "2")
+    resp = await router.register_sub_mcp(
+        _body_req(b'{"slug": "weather", "tools": ["get_forecast"], "transport": "sse"}')
     )
     assert resp.status_code == 400
-    assert "transport" in response_error(resp)
+    assert "not supported on a server with 2 workers" in response_error(resp)
+    assert fake.store._routes == {}
 
 
 async def test_register_bad_slug_400(install):
@@ -275,6 +319,7 @@ async def test_list_reads_store_not_local_cache(install):
                 "tools": ["get_forecast"],
                 "transport": "sse",
                 "mount_url": "/app/remote",
+                "endpoint_url": "/app/remote/sse",
                 "access_pattern": r"^/app/remote/.*$",
             }
         }

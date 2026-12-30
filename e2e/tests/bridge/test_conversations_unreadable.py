@@ -27,11 +27,12 @@ from collections.abc import Callable
 import pytest
 import redis as redis_lib
 
+from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, post_inbound
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.stack import TaiStack
 
-from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, transcript_path
+from ._bridge_support import BridgeHarness, transcript_path
 
 # The twilio-driven inbound needs FakeTwilio's signed inbound.
 pytestmark = pytest.mark.needs(

@@ -7,14 +7,18 @@ prepared-environment item fails against a fake whose prepare's hit keeps ``last_
 create naming the environment keeps it, that prepares a definition anew on each call, lists nothing,
 keeps an environment past the retention, or reports a prepare whose primitive raised done or as
 another failure, and passes a provider whose create outlasts the retention. The package items fail
-where an environment's commands are not on ``PATH``, before a sleep or after the wake.
+where an environment's commands are not on ``PATH``, before a sleep or after the wake, and the removed-environment
+item where a provider says an environment it no longer holds still stands. The private-directory item fails where the
+session finds that directory to be its temp folder.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import subprocess
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import timedelta
+from pathlib import Path
 from typing import Any, ClassVar, cast
 
 import pytest
@@ -31,11 +35,14 @@ from tai42_contract.sandbox import (
 from tai42_kit.sandbox import ClaimRenewal, ProviderRef, ReadyEnvironment
 from tai42_kit.sandbox.base import ManagedSandbox
 from tai42_kit.sandbox.conformance_env import (
+    _NOT_THE_TEMP_FOLDER_SCRIPT,
     _PROCESS_LIST_ARGV,
     check_a_package_on_path,
+    check_a_removed_environment_is_prepared_again,
     check_credential_channels_are_invisible,
     check_prepared_environment,
     check_the_environment_is_rebuilt_on_a_wake,
+    check_the_private_directory_is_not_the_temp_folder,
 )
 from tai42_kit.sandbox.conformance_harness import no_claim_to_lose, overridden_settings, with_permissive_policy
 from tai42_kit.sandbox.environment_ledger import EnvironmentLedger, EnvironmentUse
@@ -351,6 +358,35 @@ class _UnmountedOnWakeSandbox(FakeSandbox):
         return await super()._destroy_compute(provider_ref)
 
 
+class _ForgetfulSandbox(FakeSandbox):
+    """A provider that says every environment it once prepared still stands."""
+
+    async def _environment_stands(self, cache_key: str, environment: ReadyEnvironment) -> bool:
+        return True
+
+
+async def test_a_provider_that_says_a_removed_environment_stands_is_caught() -> None:
+    sandbox = with_permissive_policy(_ForgetfulSandbox())
+    with pytest.raises(AssertionError, match="whose object is gone did not prepare it again"):
+        await check_a_removed_environment_is_prepared_again(sandbox, fake_config(sandbox))
+
+
+async def test_a_private_directory_that_is_the_temp_folder_is_caught() -> None:
+    sandbox = with_permissive_policy(CommandFailingSandbox("sh"))
+    with pytest.raises(AssertionError, match="the private directory /private is not one apart from /tmp"):
+        await check_the_private_directory_is_not_the_temp_folder(sandbox, fake_config(sandbox))
+
+
+@pytest.mark.parametrize(("private", "found"), [("own", 0), ("tmp", 1), ("link", 1)])
+def test_the_look_tells_a_directory_of_its_own_from_the_temp_folder(tmp_path: Path, private: str, found: int) -> None:
+    (tmp_path / "own").mkdir()
+    (tmp_path / "tmp").mkdir()
+    (tmp_path / "link").symlink_to("tmp")
+    script = _NOT_THE_TEMP_FOLDER_SCRIPT.replace("/tmp", f'"{tmp_path}/tmp"')
+    ran = subprocess.run(["sh", "-c", script, "sh", str(tmp_path / private)], check=False, timeout=30)
+    assert ran.returncode == found
+
+
 async def test_an_environment_whose_packages_are_not_on_path_is_caught() -> None:
     sandbox = with_permissive_policy(_UnmountedSandbox())
     with pytest.raises(AssertionError, match="did not find its package on PATH: conf-pip-tool exited 127"):
@@ -366,4 +402,5 @@ async def test_a_wake_that_does_not_find_the_packages_again_is_caught() -> None:
 async def test_the_fake_passes_the_package_items() -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     await check_a_package_on_path(sandbox, fake_config(sandbox))
+    await check_a_removed_environment_is_prepared_again(sandbox, fake_config(sandbox))
     await check_the_environment_is_rebuilt_on_a_wake(sandbox, fake_config(sandbox))

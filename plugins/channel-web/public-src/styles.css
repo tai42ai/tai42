@@ -132,10 +132,19 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: var(--tai-space-4) var(--tai-space-4) var(--tai-space-2);
+  scrollbar-gutter: stable;
+}
+
+/* The browser's own anchoring raises the scroll position as content grows, which would hide
+   a reader's move up in the same frame. A reader who has left the end keeps it. */
+.tcw-transcript--following {
+  overflow-anchor: none;
+}
+
+.tcw-entries {
   display: flex;
   flex-direction: column;
   gap: var(--tai-space-1);
-  scrollbar-gutter: stable;
 }
 
 .tcw-transcript:focus-visible {

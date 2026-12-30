@@ -25,7 +25,7 @@ from tai42_kit.time_testing import STAYS_CLEAR_S, WAIT_TIMEOUT_S, park_until, po
 from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.db import locks as db_locks
 from tai42_skeleton.db.transactions import skeleton_transaction
-from tai42_skeleton.operations.errors import ConflictError
+from tai42_skeleton.operations.errors import ConflictError, NotFoundError
 from tai42_skeleton.operations.sessions import (
     close_session,
     delete_agent,
@@ -45,10 +45,11 @@ from tai42_skeleton.sessions.actor.holder import Holder
 from tai42_skeleton.sessions.actor.running_holders import _HOLDERS, held_here, stop_holders
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.queue import pending_commands
-from tai42_skeleton.sessions.store import read_record
+from tai42_skeleton.sessions.store import count_open_sessions_of_agent, read_record
 from tai42_skeleton.sessions.streams import wake_holder
 
 from .._fakes.advisory_locks import FakeAdvisoryLocks
+from .._store_sql import execute_store_sql
 from .conftest import (
     DESTROY_FAILURE,
     LISTENER_LOST,
@@ -78,6 +79,9 @@ from .conftest import (
 
 pytestmark = pytest.mark.integration
 
+#: The record's fields a sandbox profile gives at the open.
+_SNAPSHOT = {"sandbox_profile", "network", "cpu", "memory_mb", "disk_class", "idle_seconds"}
+
 
 async def test_an_open_creates_builds_and_opens_on_the_holder(world: SessionWorld) -> None:
     session_id = await world.opened()
@@ -91,27 +95,49 @@ async def test_an_open_creates_builds_and_opens_on_the_holder(world: SessionWorl
     assert session_id in [item["id"] for item in listing["items"]]
 
 
-async def test_an_open_writes_the_opener_s_disk_class_on_the_record(
-    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+async def test_an_open_snapshots_its_template_s_profile_and_a_later_edit_reaches_the_next_open_alone(
+    world: SessionWorld,
 ) -> None:
-    unclassed = await world.opened()
-    monkeypatch.setenv("TAI_SESSIONS_DISK_CLASS", "fast-block")
-    reset_all_settings()
-    world.sandbox.offers_disk_classes = True
-    classed = await world.opened()
-    assert await world.state(classed) == "idle"
-    unclassed_record, classed_record = await read_record(unclassed), await read_record(classed)
-    assert unclassed_record is not None
-    assert classed_record is not None
-    assert (unclassed_record.disk_class, classed_record.disk_class) == (None, "fast-block")
+    world.sandbox.offers_disk_classes = world.sandbox.offers_caps = True
+    limits = {"network": "internal", "cpu": 0.5, "memory_mb": 512, "disk_class": "fast-block", "idle_seconds": 90}
+    profile = await world.sandbox_profile(**limits)
+    agent = await world.agent_under(profile)
+    first = str((await open_session(agent=agent))["id"])
+    await world.until_event(first, "session.opened")
+    await execute_store_sql("UPDATE sandbox_profiles SET idle_seconds = 120 WHERE name = %s", (profile,))
+    second = str((await open_session(agent=agent))["id"])
+    await world.until_event(second, "session.opened")
+    first_record, second_record = await read_record(first), await read_record(second)
+    assert first_record is not None
+    assert second_record is not None
+    assert first_record.model_dump(include=_SNAPSHOT) == {"sandbox_profile": profile, **limits}
+    assert second_record.model_dump(include=_SNAPSHOT) == {"sandbox_profile": profile, **limits, "idle_seconds": 120}
 
 
-async def test_an_open_with_a_disk_class_on_a_provider_offering_none_fails_create_refused(
-    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("TAI_SESSIONS_DISK_CLASS", "fast-block")
-    reset_all_settings()
-    view = await open_session(agent=world.agent)
+async def test_an_open_of_a_template_naming_no_profile_snapshots_the_default(world: SessionWorld) -> None:
+    record = await read_record(await world.opened())
+    assert record is not None
+    assert record.model_dump(include=_SNAPSHOT) == {
+        "sandbox_profile": "default",
+        "network": "egress",
+        "cpu": None,
+        "memory_mb": None,
+        "disk_class": None,
+        "idle_seconds": 1800,
+    }
+
+
+async def test_an_open_under_a_deleted_profile_is_refused_and_writes_no_record(world: SessionWorld) -> None:
+    profile = await world.sandbox_profile()
+    agent = await world.agent_under(profile)
+    await execute_store_sql("DELETE FROM sandbox_profiles WHERE name = %s", (profile,))
+    with pytest.raises(NotFoundError, match=rf"^sandbox profile {profile} does not exist \(deleted\)$"):
+        await open_session(agent=agent)
+    assert await count_open_sessions_of_agent(agent) == 0
+
+
+async def test_an_open_with_a_disk_class_on_a_provider_offering_none_fails_create_refused(world: SessionWorld) -> None:
+    view = await open_session(agent=await world.agent_under(await world.sandbox_profile(disk_class="fast-block")))
     session_id = str(view["id"])
     (failed,) = await world.until_event(session_id, "session.failed")
     assert failed.data == {
@@ -873,6 +899,44 @@ async def test_a_version_move_rebuilds_on_the_new_version(world: SessionWorld) -
     (moved,) = await world.until_event(session_id, "session.agent_version")
     assert moved.data == {"from": 1, "to": 2}
     assert "build 2 after [1]" in world.kind.calls
+
+
+async def test_a_failed_keep_running_session_moved_to_another_version_starts_its_engine_at_its_next_turn(
+    world: SessionWorld,
+) -> None:
+    from tai42_contract.sessions import AgentTemplateBody
+
+    from tai42_skeleton.operations.sessions import move_session_version
+    from tai42_skeleton.sessions.template_store import agent_template_store
+
+    session_id = await world.kept_running_then_failed()
+    await agent_template_store().save_version(world.agent, AgentTemplateBody(kind=world.kind.name, instructions="v2"))
+    starts = world.kind.calls.count("start")
+    await move_session_version(session_id)
+    await world.until_event(session_id, "session.agent_version")
+    await world.released(session_id)
+    assert world.kind.calls.count("start") == starts
+    assert await world.state(session_id) == "failed"
+    world.kind.start_raises = None
+    await world.send(session_id, "again")
+    await world.until_event(session_id, "turn.ended", count=2)
+    await world.idle(session_id)
+    assert world.kind.calls.count("start") == starts + 1
+    holder = held_here(session_id)
+    assert holder is not None
+    assert holder.held.engine_up
+    assert (await world.event_names(session_id)).count("session.failed") == 1
+
+
+async def test_a_rewind_of_a_failed_keep_running_session_brings_the_engine_down_after_it(world: SessionWorld) -> None:
+    session_id = await world.kept_running_then_failed()
+    world.kind.start_raises = None
+    shutdowns = world.kind.calls.count("shutdown")
+    await rewind_session(session_id, turn=1)
+    await world.until_event(session_id, "session.rewound")
+    await world.released(session_id)
+    assert world.kind.calls.count("shutdown") == shutdowns + 1
+    assert await world.state(session_id) == "failed"
 
 
 async def test_a_version_move_whose_holder_read_cannot_bind_the_session_s_identity_is_refused_unapplied(

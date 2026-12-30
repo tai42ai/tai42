@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from .ascii_locale import run_cli_under_ascii_locale
-from .remote_harness import data_response, error_response, run_cli, table_cell, visible
+from .remote_harness import data_response, error_response, printed_examples, run_cli, table_cell, visible
 
 
 @pytest.mark.parametrize(
@@ -24,6 +24,7 @@ from .remote_harness import data_response, error_response, run_cli, table_cell, 
             "start_expr": {"content": "{text: .body.title}"},
         },
         {"name": "h1", "topic": "gh", "target_kind": "session", "target_name": "sess-1"},
+        {"name": "h1", "topic": "gh", "target_kind": "tool", "target_name": "notify", "run_max_attempts": 2},
     ],
 )
 def test_hooks_register_sends_the_whole_body(monkeypatch: pytest.MonkeyPatch, body: dict) -> None:
@@ -36,6 +37,16 @@ def test_hooks_register_sends_the_whole_body(monkeypatch: pytest.MonkeyPatch, bo
     assert result.exit_code == 0, result.output
 
 
+def test_hooks_register_s_printed_example_runs_as_pasted(monkeypatch: pytest.MonkeyPatch) -> None:
+    body: dict = {}
+
+    [example] = printed_examples(monkeypatch, "hooks", "register")
+    result = run_cli(monkeypatch, _capture_hook_register(body), example)
+
+    assert result.exit_code == 0, result.output
+    assert body == {"name": "h1", "topic": "gh", "target_kind": "tool", "target_name": "notify", "runs_as": "svc"}
+
+
 def test_hooks_verifiers_lists_names(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
@@ -45,6 +56,15 @@ def test_hooks_verifiers_lists_names(monkeypatch: pytest.MonkeyPatch) -> None:
     result = run_cli(monkeypatch, handler, ["hooks", "verifiers"], json_output=True)
     assert result.exit_code == 0, result.output
     assert json.loads(result.output) == ["github_hmac", "shared_secret"]
+
+
+def test_hooks_verifiers_prints_one_row_per_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    names = ["github_hmac", "shared_secret"]
+    result = run_cli(monkeypatch, lambda _request: data_response(names), ["hooks", "verifiers"])
+    assert result.exit_code == 0, result.output
+    header, _separator, *printed = result.output.splitlines()
+    assert header.strip() == "value"
+    assert [row.strip() for row in printed] == names
 
 
 def _trigger_link_reply(topic: str = "events") -> dict:

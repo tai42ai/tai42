@@ -40,6 +40,7 @@ from tai42_kit.interactions.park_index import (
 from tai42_kit.interactions.park_nesting import nested_in_step
 from tai42_kit.interactions.park_wait import buffer_answer, deliver_end, held_landing
 from tai42_kit.interactions.park_waited import open_questions_behind
+from tai42_kit.utils.error_text import error_text
 from tai42_kit.utils.uncancellable_wait import finish_through_cancellation
 
 from tai42_skeleton.operations.model_call.errors import ThreadBusyError, ThreadDriveLostError
@@ -61,9 +62,8 @@ from tai42_skeleton.operations.model_call.pause.takedown import (
 from tai42_skeleton.operations.model_call.prepare import LoopFields, build_loop_parts
 from tai42_skeleton.operations.model_call.run import drive_call
 from tai42_skeleton.operations.model_call.thread_lease import WaitBound, held_for_drive
-from tai42_skeleton.operations.model_call.thread_store import CallThread
+from tai42_skeleton.operations.model_call.thread_store import CallThread, drive_retention, end_retention
 from tai42_skeleton.presets.secret_refs import put_back_secrets
-from tai42_skeleton.runs.recorded_values import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -185,12 +185,14 @@ async def _run_resumed(
     """
     questions: Iterable[str] = ()
     try:
-        parts = await build_loop_parts(LoopFields.model_validate(put_back_secrets(entry["call"], entry["secrets"])))
+        fields = LoopFields.model_validate(put_back_secrets(entry["call"], entry["secrets"]))
+        parts = await build_loop_parts(fields)
         questions = parts.tools.questions
         thread = CallThread(
             provider=entry["provider"],
             stored_name=entry["stored_name"],
             given=None if entry["minted"] else entry["stored_name"],
+            retention=drive_retention(fields.thread_retention),
         )
         async with held_for_drive(thread, WaitBound.from_now()):
             with held_landing(barrier), as_its_own_run(entry):
@@ -239,9 +241,9 @@ async def _record_end(
     end = await settled_end(entry, barrier, resumed.end)
     if not await lease.holds():
         raise LeaseLostError(lease.thread_id, lease.step)
-    left = None
+    left, retention = None, end_retention(entry)
     if isinstance(resumed.end, RunFailed):
-        left = await write_member_ends(lease.thread_id, barrier, failed_outcome_text(resumed.end.outcome))
+        left = await write_member_ends(lease.thread_id, barrier, failed_outcome_text(resumed.end.outcome), retention)
     record = await pause_index().finalize(
         lease,
         member_ids=list(barrier.expected),
@@ -249,7 +251,7 @@ async def _record_end(
         value=end,
         fields_read=barrier.fields_read(),
     )
-    await finish_minted_thread(entry)
+    await finish_minted_thread(entry, retention)
     if left is not None:
         await end_left(resumed.questions, resumed.pause, left)
     return record

@@ -1,13 +1,14 @@
 """The caller's notifications feed as ``GET /api/notifications`` serves it: the notes naming a text, and one such note
-waited for; a principal's own feed as the sink's store holds it, for a principal no caller reads as; and a reader's own
-feed, or the deployment-wide one, made to refuse every write to it, as a store that fails the write does."""
+waited for; the one telling of an account's end; a principal's own feed as the sink's store holds it, for a principal no
+caller reads as; and a reader's own feed, or the deployment-wide one, made to refuse every write to it, as a store that
+fails the write does."""
 
 from __future__ import annotations
 
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import redis
 
@@ -29,6 +30,18 @@ async def noted(api: ApiClient, text: str, *, deadline: float = 10.0) -> None:
         return await messages_naming(api, text)
 
     await wait_for_async(named, deadline=deadline, message=f"no note of the caller's feed names {text}")
+
+
+async def end_told(reader: ApiClient, ended_name: str, act: Literal["disabled", "removed"], *, deadline: float) -> str:
+    """The one note of the end ``act`` of the account ``ended_name`` on ``reader``'s feed, waited for."""
+    opening = f"{ended_name}'s account was {act}."
+
+    async def landed() -> list[str]:
+        listing = (await reader.get("/api/notifications"))["notifications"]
+        return [note["message"] for note in listing if note["message"].startswith(opening)]
+
+    (message,) = await wait_for_async(landed, deadline=deadline, message=f"nobody was told {opening!r}")
+    return message
 
 
 def _feed_key(stack: TaiStack, suffix: str) -> str:
@@ -82,4 +95,11 @@ def deployment_feed_writes_refused(stack: TaiStack) -> Iterator[None]:
         yield
 
 
-__all__ = ["deployment_feed_writes_refused", "feed_writes_refused", "identity_feed", "messages_naming", "noted"]
+__all__ = [
+    "deployment_feed_writes_refused",
+    "end_told",
+    "feed_writes_refused",
+    "identity_feed",
+    "messages_naming",
+    "noted",
+]

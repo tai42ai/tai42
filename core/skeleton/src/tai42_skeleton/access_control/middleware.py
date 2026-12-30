@@ -9,7 +9,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from tai42_kit.doors import lookup_door
 
 from tai42_skeleton.access_control.coverage import is_public_only, scopes_cover
-from tai42_skeleton.access_control.path_canon import MalformedPathError, request_canonical_path
+from tai42_skeleton.access_control.path_canon import MalformedPathError, canonicalize_path, request_routed_path
 from tai42_skeleton.access_control.policy_version_scope import close_policy_version_scope, policy_version_scope
 from tai42_skeleton.access_control.request_binding import request_caller_scope
 from tai42_skeleton.access_control.role_gate import declares_any_authenticated, refusal_route
@@ -94,9 +94,11 @@ class ResourceGuardMiddleware:
         # Every decision here reasons on the canonical form derived from the RAW target with
         # any mounted ``root_path`` removed: a record ``{key}``'s encoded slash stays ONE
         # segment — the SAME form the router matches — and it is the SAME ``.request.path`` the
-        # backend's jq fence read, so the carve-out and the fence agree on every spelling.
+        # backend's jq fence read, so the carve-out and the fence agree on every spelling. Which
+        # route answers is asked of the routed form, its closing slash kept as sent.
         try:
-            canonical_path = request_canonical_path(scope)
+            routed = request_routed_path(scope)
+            canonical_path = canonicalize_path(routed)
         except MalformedPathError:
             logger.warning(
                 "access_control: malformed request path (NUL/control/backslash, non-ASCII, or an empty or "
@@ -117,7 +119,7 @@ class ResourceGuardMiddleware:
         # and the two sides admit the same spellings (``/api/auth/me/`` is ``/api/auth/me`` on
         # both). A method the route does not serve resolves to no route and falls to
         # resolution. An unauthenticated caller is denied 401 exactly like a protected route.
-        if declares_any_authenticated(canonical_path, scope.get("method")):
+        if declares_any_authenticated(routed, scope.get("method")):
             if not user.is_authenticated:
                 logger.warning(
                     "access_control: denied %s — unauthenticated request to an any-authenticated route; %s",
@@ -136,7 +138,7 @@ class ResourceGuardMiddleware:
         # deep-link refresh. A websocket scope carries no HTTP method → ``None`` → the
         # fallback never fires (a websocket upgrade is not a shell GET), fail-closed.
         try:
-            resource_ids = await self.verifier.resolve_resource_ids(canonical_path, method=scope.get("method"))
+            resource_ids = await self.verifier.resolve_resource_ids(routed, method=scope.get("method"))
         except Exception:
             logger.exception(
                 "access_control: route resolution failed for %s — denying; %s",
@@ -270,7 +272,7 @@ async def deny_request(
         user = scope.get("user")
         principal = user.token.client_id if (user and user.is_authenticated) else UNAUTHENTICATED
         try:
-            refusal_path = request_canonical_path(scope)
+            refusal_path = request_routed_path(scope)
         except MalformedPathError:
             refusal_path = scope["path"]
         emit_audit_line(

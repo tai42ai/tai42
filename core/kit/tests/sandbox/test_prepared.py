@@ -121,6 +121,46 @@ async def test_a_prepare_of_a_key_whose_claim_lapsed_prepares_it() -> None:
     assert sandbox.prepare_calls == 1
 
 
+async def test_a_ready_environment_whose_object_is_gone_is_prepared_again_under_the_same_name() -> None:
+    sandbox = _sandbox()
+    first = await sandbox.prepare_environment(_env("gone"))
+    del sandbox.prepared[first.cache_key]
+    assert await sandbox.prepare_environment(_env("gone")) == first
+    assert sandbox.prepare_calls == 2
+    assert first.cache_key in sandbox.prepared
+    [row] = await _rows(sandbox)
+    assert (row.state, row.claim) == ("ready", None)
+
+
+async def test_two_prepares_that_find_one_object_gone_share_one_prepare() -> None:
+    sandbox = _sandbox()
+    peer = with_permissive_policy(sandbox.peer())
+    first = await sandbox.prepare_environment(_env("gone"))
+    del sandbox.prepared[first.cache_key]
+    with (
+        overridden_settings(sandbox, prepare_poll_seconds=0.01),
+        overridden_settings(peer, prepare_poll_seconds=0.01),
+        wrapped_primitive(sandbox, "_prepare_environment", delayed(0.1)),
+        wrapped_primitive(peer, "_prepare_environment", delayed(0.1)),
+    ):
+        refs = await asyncio.gather(sandbox.prepare_environment(_env("gone")), peer.prepare_environment(_env("gone")))
+    assert refs == [first, first]
+    assert sandbox.prepare_calls + peer.prepare_calls == 2
+
+
+async def test_a_gone_environment_whose_definition_the_reach_now_refuses_keeps_its_row_and_is_not_prepared() -> None:
+    sandbox = with_permissive_policy(_ImageSandbox())
+    definition = _packaged("listed", pip=["httpx"])
+    ref = await sandbox.prepare_environment(definition)
+    before = sandbox.prepare_calls
+    del sandbox.prepared[ref.cache_key]
+    _reach_with_a_list()
+    with pytest.raises(SandboxSpecRejectedError):
+        await sandbox.prepare_environment(definition)
+    [row] = await _rows(sandbox)
+    assert (row.state, sandbox.prepare_calls) == ("ready", before)
+
+
 async def test_a_prepare_that_raises_after_its_claim_removes_its_row_and_raises_its_error() -> None:
     sandbox = _sandbox()
     failure = SandboxError("build failed")

@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from fastmcp.utilities.types import get_cached_typeadapter
+from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_contract.states.errors import StateNotFoundError, SubjectRefusedError, ValueValidationError
 from tai42_contract.states.models import AttachBody, StateDeclaration, StateTemplateDocument
@@ -25,9 +26,12 @@ from tai42_skeleton.app.facets.states import StatesFacet
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService, state_context
 from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.template.stored_uses import TextHolder
 from tai42_skeleton.tools.builtin import states as builtin_states
 
 from ...states.conftest import FakeStatesPg
+
+pytestmark = pytest.mark.usefixtures("acting_deployment", "ownership_gate_off", "empty_jq_library")
 
 _CTX = StateContext(
     door="hook",
@@ -70,6 +74,9 @@ class _InlineManager:
     async def render_templated_text(self, text: TemplatedText, locales: tuple[str, ...] = ()) -> str:
         assert text.content is not None
         return text.content
+
+    async def render_held_text(self, text: TemplatedText, holder: TextHolder) -> str:
+        return await self.render_templated_text(text)
 
 
 @pytest.fixture
@@ -153,7 +160,7 @@ async def test_an_unknown_program_is_not_found(states: StatesFacet) -> None:
 
 
 async def test_an_undeclared_state_is_not_found(states: StatesFacet) -> None:
-    with state_context(_CTX), pytest.raises(StateNotFoundError):
+    with state_context(_CTX), pytest.raises(RecordOutOfReachError):
         await builtin_states.state_apply_program("ghost-state", "bump", {"by": 1})
 
 

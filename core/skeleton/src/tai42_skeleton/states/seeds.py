@@ -14,14 +14,21 @@ import logging
 from collections.abc import Awaitable, Callable, Iterable
 from typing import TYPE_CHECKING
 
+from tai42_contract.ownership import EVERYONE
 from tai42_contract.states.models import StateTemplateDocument
+from tai42_contract.states.ownership import StateTemplateOwnership
+from tai42_kit.utils.data.jq_library import bound_view
 
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.states.store import PostgresStatesStore
 
 if TYPE_CHECKING:
     from tai42_skeleton.states.service.templates import TemplateWrite
 
 logger = logging.getLogger(__name__)
+
+# A shipped template is the deployment's, shared with everyone.
+_SHIPPED = StateTemplateOwnership(owner=DEPLOYMENT_PRINCIPAL, visibility="shared", shared_with=EVERYONE)
 
 
 class StateTemplateSeedRegistry:
@@ -64,14 +71,25 @@ async def apply_template_seeds(
     """Write each shipped default template that is absent from the store, stamping its canonical body hash.
 
     ``prepare`` validates a seed exactly as a template upload is validated and returns what to
-    store (a seed that does not validate raises, naming it). The canonical body hash is stamped as
-    ``shipped_hash``. Idempotent — a present name is left untouched.
+    store, its programs composing in the deployment's view of the jq library (a seed that does not
+    validate raises, naming it). The canonical body hash is stamped as ``shipped_hash``.
+    Idempotent — a present name is left untouched.
     """
     for doc in seeds:
         if await store.get_template(doc.name) is not None:
             continue
-        write = await prepare(doc)
-        await store.upsert_template(doc.name, write.body, _canonical_hash(write.body), programs=write.programs)
+        async with bound_view(_SHIPPED.owner):
+            write = await prepare(doc)
+        async with store.attached_template_write([doc.name]) as conn:
+            await store.upsert_template(
+                doc.name,
+                write.body,
+                _canonical_hash(write.body),
+                programs=write.programs,
+                jq_source=None,
+                ownership=_SHIPPED,
+                conn=conn,
+            )
         logger.info("state-template seed %r: created", doc.name)
 
 

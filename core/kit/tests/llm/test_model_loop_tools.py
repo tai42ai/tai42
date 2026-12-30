@@ -6,11 +6,9 @@ import json
 from collections.abc import Sequence
 from typing import Annotated, Any, NotRequired
 
-import httpx
 import pytest
 from langchain.agents.middleware import AgentMiddleware, AgentState
 from langchain.agents.middleware.types import PrivateStateAttr
-from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.tools import StructuredTool
 from langgraph.checkpoint.memory import InMemorySaver
@@ -18,12 +16,11 @@ from langgraph.types import interrupt
 from tai42_contract.presets import PresetSpec
 
 from tai42_kit.llm.loop import LoopThread, build_model_loop
-from tai42_kit.llm.models import get_llm
 from tai42_kit.llm.platform_tools import platform_tool_handle, preset_arguments_schema, preset_tool_handle
 from tai42_kit.llm.settings import context_editing_settings, context_overflow_settings
 from tai42_kit.llm.structured_rail import structured_output_rail
 
-from ._provider_stub import VENDOR_IMPORT_WARNINGS, ProviderStub, build_against
+from ._provider_stub import VENDOR_IMPORT_WARNINGS, ProviderStub, ScriptedProvider, build_against
 from ._scripted_chat import ScriptedChatModel, StreamingScriptedChatModel, answer
 
 pytestmark = VENDOR_IMPORT_WARNINGS
@@ -84,30 +81,8 @@ def _call(name: str, args: dict[str, Any], call_id: str) -> dict[str, Any]:
     return {"name": name, "args": args, "id": call_id, "type": "tool_call"}
 
 
-class _Provider:
-    """An OpenAI-shaped server answering each request with the next of ``answers``; keeps each request's body."""
-
-    def __init__(self, *answers: dict[str, Any]) -> None:
-        self.bodies: list[dict[str, Any]] = []
-        self._answers = list(answers)
-
-    def _answer(self, request: httpx.Request) -> httpx.Response:
-        self.bodies.append(json.loads(request.content))
-        message = {"role": "assistant", "content": None, **self._answers[len(self.bodies) - 1]}
-        choice = {"index": 0, "message": message, "finish_reason": "stop"}
-        usage = {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
-        body = {"id": "r", "object": "chat.completion", "created": 1, "model": "m", "choices": [choice], "usage": usage}
-        return httpx.Response(200, json=body)
-
-    def model(self) -> BaseChatModel:
-        """The provider's chat model, declaring native structured output, over this server."""
-        client = httpx.AsyncClient(transport=httpx.MockTransport(self._answer))
-        llm = get_llm("openai", model="m", api_key="k", http_async_client=client)
-        return llm.model_copy(update={"profile": {"structured_output": True}})
-
-
 def _calls(name: str, arguments: dict[str, Any], call_id: str = "c1") -> dict[str, Any]:
-    """An answer of :class:`_Provider` that calls ``name``."""
+    """An answer of :class:`ScriptedProvider` that calls ``name``."""
     function = {"name": name, "arguments": json.dumps(arguments)}
     return {"tool_calls": [{"id": call_id, "type": "function", "function": function}]}
 
@@ -119,7 +94,7 @@ def _wire_tool(name: str, description: str, schema: dict[str, Any]) -> dict[str,
 @pytest.mark.parametrize("count", [5, 500])
 async def test_every_request_carries_every_tool_with_its_definition_and_the_instructions_alone(count: int) -> None:
     names = [f"tool_{index:03}" for index in range(count)]
-    provider = _Provider(_calls("tool_004", {"word_4": "x"}), {"content": "all done"})
+    provider = ScriptedProvider(_calls("tool_004", {"word_4": "x"}), {"content": "all done"})
     loop = await build_model_loop(
         provider.model(), "openai", tools=_handles(names), instructions=_INSTRUCTIONS, max_steps=5
     )
@@ -143,9 +118,9 @@ async def test_every_request_carries_every_tool_with_its_definition_and_the_inst
 @pytest.mark.parametrize("schema", _SCHEMAS)
 @pytest.mark.parametrize("with_answer_schema", [False, True])
 async def test_a_tools_schema_reaches_the_provider_as_its_own(schema: dict[str, Any], with_answer_schema: bool) -> None:
-    provider = _Provider(_calls("Place", {"city": "here"}) if with_answer_schema else {"content": "done"})
+    provider = ScriptedProvider(_calls("Place", {"city": "here"}) if with_answer_schema else {"content": "done"})
     model = provider.model()
-    rail = structured_output_rail(model, "openai", _PLACE, binds_tools=True) if with_answer_schema else None
+    rail = structured_output_rail(model, "openai", _PLACE, binds_tools=True, retries=3) if with_answer_schema else None
     tools = [platform_tool_handle("lookup", "Look up.", _done, schema)]
     loop = await build_model_loop(model, "openai", tools=tools, instructions="Be brief.", max_steps=5, rail=rail)
 
@@ -183,7 +158,7 @@ async def test_a_tools_schema_reaches_the_providers_api_as_declared(
 
 
 async def test_a_preset_reaches_the_provider_without_its_fixed_arguments() -> None:
-    provider = _Provider({"content": "done"})
+    provider = ScriptedProvider({"content": "done"})
     preset = PresetSpec(name="week", description="A week.", base_tool="lookup", fixed_kwargs={"note": "fixed"})
     tools = [preset_tool_handle(preset, _done, preset_arguments_schema(preset, _NESTED))]
     loop = await build_model_loop(provider.model(), "openai", tools=tools, instructions="", max_steps=5)
@@ -195,7 +170,7 @@ async def test_a_preset_reaches_the_provider_without_its_fixed_arguments() -> No
 
 
 async def test_a_structured_answer_beside_tools_is_given_through_a_tool_and_makes_none_strict() -> None:
-    provider = _Provider(_calls("lookup", {"level": "low"}), _calls("Place", {"city": "here"}, "c2"))
+    provider = ScriptedProvider(_calls("lookup", {"level": "low"}), _calls("Place", {"city": "here"}, "c2"))
     model = provider.model()
     loop = await build_model_loop(
         model,
@@ -203,7 +178,7 @@ async def test_a_structured_answer_beside_tools_is_given_through_a_tool_and_make
         tools=[platform_tool_handle("lookup", "Look up.", _done, _CHOICE)],
         instructions="Be brief.",
         max_steps=5,
-        rail=structured_output_rail(model, "openai", _PLACE, binds_tools=True),
+        rail=structured_output_rail(model, "openai", _PLACE, binds_tools=True, retries=3),
     )
 
     state = await loop.run([HumanMessage("where")])
@@ -217,9 +192,9 @@ async def test_a_structured_answer_beside_tools_is_given_through_a_tool_and_make
 
 
 async def test_a_structured_answer_without_tools_is_the_providers_own() -> None:
-    provider = _Provider({"content": '{"city": "here"}'})
+    provider = ScriptedProvider({"content": '{"city": "here"}'})
     model = provider.model()
-    rail = structured_output_rail(model, "openai", _PLACE, binds_tools=False)
+    rail = structured_output_rail(model, "openai", _PLACE, binds_tools=False, retries=3)
     loop = await build_model_loop(model, "openai", tools=[], instructions="Be brief.", max_steps=5, rail=rail)
 
     state = await loop.run([HumanMessage("where")])
@@ -243,7 +218,7 @@ _UNBOUND_CALLS: list[BaseMessage] = [
 
 
 async def test_a_thread_that_holds_calls_of_tools_the_loop_does_not_bind_goes_on_and_sends_them_as_stored() -> None:
-    provider = _Provider(_calls("tool_000", {"word_0": "x"}), {"content": "went on"})
+    provider = ScriptedProvider(_calls("tool_000", {"word_0": "x"}), {"content": "went on"})
     thread = LoopThread(InMemorySaver(), "t-1")
     loop = await build_model_loop(
         provider.model(), "openai", tools=_handles(["tool_000"]), instructions="Be brief.", max_steps=5, thread=thread
@@ -269,7 +244,7 @@ async def test_a_thread_that_holds_calls_of_tools_the_loop_does_not_bind_goes_on
 async def test_a_call_copied_from_the_thread_of_a_tool_the_loop_does_not_bind_is_answered_and_the_run_goes_on(
     name: str,
 ) -> None:
-    provider = _Provider(_calls(name, {"name": "tool_000", "arguments": "{}"}), {"content": "went on"})
+    provider = ScriptedProvider(_calls(name, {"name": "tool_000", "arguments": "{}"}), {"content": "went on"})
     thread = LoopThread(InMemorySaver(), "t-1")
     loop = await build_model_loop(
         provider.model(), "openai", tools=_handles(["tool_000"]), instructions="Be brief.", max_steps=5, thread=thread

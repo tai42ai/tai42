@@ -14,7 +14,6 @@ import json
 from collections.abc import AsyncIterator
 from typing import Any
 
-from fastmcp.exceptions import ToolError
 from pydantic_core import to_jsonable_python
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
@@ -23,6 +22,7 @@ from tai42_contract.app.facets.routing import DeclaredRouteMetadata
 from tai42_contract.errors import OperationError
 from tai42_contract.interactions import VisitOutcome
 from tai42_kit.llm.stream_projection import LoopEvent
+from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
@@ -35,8 +35,8 @@ from tai42_skeleton.operations.model_call.input import ModelCallRequest
 from tai42_skeleton.operations.model_call.names import MODEL_CALL_TOOL
 from tai42_skeleton.operations.model_call.operation import API_MODEL_CALL_DOOR, CallReport, model_call, reporting_call
 from tai42_skeleton.operations.response_models.model_call import ModelCallAnswer
-from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.states import api_context
+from tai42_skeleton.tools.tool_errors import typed_answer
 
 _PATH = "/api/model-call"
 _METHOD = "POST"
@@ -47,10 +47,9 @@ _LEAVE_READ_SECONDS = 1.0
 
 def _ended_by(exc: BaseException) -> OperationError:
     """The typed error a dispatch's failure answers with."""
-    if isinstance(exc, OperationError):
-        return exc
-    if isinstance(exc, ToolError) and isinstance(exc.__cause__, OperationError):
-        return exc.__cause__
+    answer = typed_answer(exc)
+    if answer is not None:
+        return answer
     if isinstance(exc, TurnTimeoutError):
         return BudgetSpentError(error_text(exc))
     return OperationFailedError(f"the model call failed: {error_text(exc)}")
