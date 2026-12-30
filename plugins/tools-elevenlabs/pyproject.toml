@@ -1,0 +1,122 @@
+[build-system]
+requires = ["setuptools>=84.2.1", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tai42-tools-elevenlabs"
+version = "1.0.0"
+description = "ElevenLabs speech-to-text tool for the TAI ecosystem: one manifest-loaded REST tool that takes the address of a sound file and returns the text spoken in it."
+readme = "README.md"
+requires-python = ">=3.13"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [
+    { name = "tai42", email = "oss@tai42.ai" },
+]
+keywords = ["tai", "tools", "elevenlabs", "speech-to-text", "transcription"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Operating System :: OS Independent",
+    "Topic :: Multimedia :: Sound/Audio :: Speech",
+    "Typing :: Typed",
+]
+dependencies = [
+    # The pure interface contract these tools register through — the tai42_app
+    # handle and the tool facet.
+    # The release rewrites the contract floor.
+    "tai42-contract>=42.1,<43",
+    # Leaf helpers: settings machinery (TaiBaseSettings / settings_cache) and the
+    # curl client the ElevenLabs REST module wires to.
+    "tai42-kit[curl]>=40.1,<41",
+    # Imported directly in the settings class: field modelling.
+    "pydantic>=2.12",
+    "pydantic-settings>=2.15.0",
+]
+
+[project.urls]
+Homepage = "https://tai42.ai"
+Repository = "https://github.com/tai42ai/tai42/tree/main/plugins/tools-elevenlabs"
+Issues = "https://github.com/tai42ai/tai42/issues"
+Changelog = "https://github.com/tai42ai/tai42/blob/main/plugins/tools-elevenlabs/CHANGELOG.md"
+
+[project.optional-dependencies]
+# Public dev/test tooling.
+dev = [
+    "pytest>=8",
+    "pytest-timeout>=2.3",
+    "pytest-cov>=5",
+    "ruff>=0.6",
+    "pyright>=1.1.389",
+    # The plugin-spec test parses the plugin descriptor.
+    "pyyaml>=6",
+]
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["tai42_tools_elevenlabs*"]
+
+[tool.setuptools.package-data]
+tai42_tools_elevenlabs = ["py.typed", "tai-plugin.yml", "docs/*", "docs/images/*"]
+
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }]
+
+
+# The version floors in [project] are the compatibility contract; these sources
+# resolve the tai42-* requirements to the in-tree workspace members instead of
+# the published packages. They are not part of wheel metadata.
+[tool.uv.sources]
+tai42-contract = { workspace = true }
+tai42-kit = { workspace = true }
+[tool.ruff]
+src = ["src"]
+target-version = "py313"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "UP", "B", "C4", "SIM", "PIE", "PT", "RUF", "TID", "C901", "PLR0912", "PLR0915", "RET", "PERF", "FURB", "T20", "N", "A", "S", "TRY", "ERA", "D"]
+# TRY003: exception call sites carry rich contextual messages by design.
+ignore = ["TRY003"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["C901", "PLR0912", "PLR0915", "RET", "PERF", "FURB", "T20", "D", "TRY", "ERA", "S101", "S102", "S104", "S105", "S106", "S107", "S108", "S112", "S113", "S311", "S324", "S603", "S607", "N801", "N802", "N806", "N814"]
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"tai42_skeleton".msg = "tai42-tools-elevenlabs is contract-facing: it never imports tai42-skeleton."
+
+[tool.pytest.ini_options]
+# importlib import mode + package-less test dirs: each test
+# module loads under a unique path-derived name, so a whole-repo run collecting
+# every member's ``tests`` tree never collides on shared basenames. Intra-suite
+# helper imports are relative (``from .conftest``), resolving the same under the
+# scoped rootdir here and the repo-root rootdir of a whole-repo run.
+addopts = ["--import-mode=importlib"]
+testpaths = ["tests"]
+xfail_strict = true
+timeout = 120
+timeout_method = "thread"
+# Turn warnings into errors so a real defect that only surfaces as a warning
+# (e.g. a missing await -> "coroutine was never awaited") fails the suite loudly
+# instead of passing green.
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+source = ["tai42_tools_elevenlabs"]
+
+[tool.coverage.report]
+# fail_under is compared to the total rounded to `precision` decimals.
+fail_under = 95
+precision = 2
+
+[tool.pyright]
+include = ["src", "tests"]
+pythonVersion = "3.13"
+typeCheckingMode = "basic"
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"

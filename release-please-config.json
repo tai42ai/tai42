@@ -461,6 +461,26 @@
         "plugins/toolbox/tests"
       ]
     },
+    "plugins/tools-elevenlabs": {
+      "package-name": "tai42-tools-elevenlabs",
+      "component": "tai42-tools-elevenlabs",
+      "skip-changelog": true,
+      "extra-files": [
+        {
+          "type": "yaml",
+          "path": "tai-plugin.yml",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "yaml",
+          "path": "src/tai42_tools_elevenlabs/tai-plugin.yml",
+          "jsonpath": "$.version"
+        }
+      ],
+      "exclude-paths": [
+        "plugins/tools-elevenlabs/tests"
+      ]
+    },
     "plugins/tools-github": {
       "package-name": "tai42-tools-github",
       "component": "tai42-tools-github",

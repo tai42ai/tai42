@@ -1,0 +1,46 @@
+---
+title: "ElevenLabs speech to text"
+description: "The ElevenLabs speech-to-text tool, the ElevenLabs connection it acts as, and its settings."
+---
+
+One tool that turns speech into text with ElevenLabs: it takes the address of a sound
+file and returns the text spoken in it.
+
+## The ElevenLabs connection
+
+The tool acts as an ElevenLabs account: the plugin ships the connector `elevenlabs`, one way
+to connect — paste an ElevenLabs API key — and each tool call receives the caller's own
+connection of it, else the deployment's shared one
+(`tai connections connect elevenlabs --way api_key --field api_key=...`). A call with no
+connection to act as is refused before any request is made. A key restricted to some
+endpoints must allow speech to text.
+
+That command makes a connection of your own, for your calls alone. To give the deployment one
+shared connection, an administrator connects, signs in to the Studio and presses **Share with
+everyone** on the connector's page (see [Sharing a
+connection](/studio/screens#sharing-a-connection)); no command does that.
+
+The key is never echoed into a raised error, and redirects are not followed so it cannot
+reach another host. A connection with no key raises, naming the connection.
+
+## Configuration
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `ELEVENLABS_API_BASE_URL` | `https://api.elevenlabs.io` | ElevenLabs API origin; an account in a data-residency region has its own. Privileged — receives the API key. |
+| `ELEVENLABS_HTTP_TIMEOUT_SECONDS` | `240` | Longest one call to ElevenLabs may take, in seconds, the upload and the transcription included. Raise it for long recordings. |
+
+## create_elevenlabs_transcript
+
+Takes `source`, the sound file's address — an `http(s)` URL, a `data:` URI, or a bare storage
+resource id, as the built-in `file_loader` tool takes — and returns the transcript as plain
+text. The language is detected, and sounds that are not speech are left out.
+
+The file is sent to ElevenLabs' `scribe_v3` model, which takes the common audio formats and
+the sound of a video file, of at least 100 milliseconds, up to 15 hours and under 5 GB
+([current list](https://elevenlabs.io/docs/overview/capabilities/speech-to-text)). A file
+read from a URL is also held to the platform's `TAI_URL_GUARD_MAX_RESPONSE_BYTES`, 100 MiB
+by default.
+
+An address the platform refuses or cannot read raises before anything is sent, and an
+ElevenLabs non-2xx raises with its status and body.

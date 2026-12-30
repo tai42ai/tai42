@@ -129,6 +129,7 @@ jobs:
             storage-local: [plugins/storage-local/**]
             storage-s3: [plugins/storage-s3/**]
             toolbox: [plugins/toolbox/**]
+            tools-elevenlabs: [plugins/tools-elevenlabs/**]
             tools-github: [plugins/tools-github/**]
             tools-stripe: [plugins/tools-stripe/**]
             tools-twilio: [plugins/tools-twilio/**]
@@ -260,6 +261,7 @@ jobs:
           storage-local|plugins/storage-local|tai42-storage-local|tai42_storage_local||arq|cov|
           storage-s3|plugins/storage-s3|tai42-storage-s3|tai42_storage_s3||arq|cov|
           toolbox|plugins/toolbox|tai42-toolbox|tai42_toolbox|--extra dev|arq|cov|
+          tools-elevenlabs|plugins/tools-elevenlabs|tai42-tools-elevenlabs|tai42_tools_elevenlabs|--extra dev|arq|cov|
           tools-github|plugins/tools-github|tai42-tools-github|tai42_tools_github|--extra dev|arq|cov|
           tools-stripe|plugins/tools-stripe|tai42-tools-stripe|tai42_tools_stripe|--extra dev|arq|cov|
           tools-twilio|plugins/tools-twilio|tai42-tools-twilio|tai42_tools_twilio|--extra dev|arq|cov|
