@@ -3,7 +3,7 @@
  * supplies — the SDK's `ApiProvider` fed a stub client and the theme, plus (for the
  * panels, which ask what the caller may write) a signed-in `AuthProvider` and the
  * `CapabilityProvider` over the stub's projection. The stub's authed
- * `request` routes each gate and words door (by path and method under the mount base) to
+ * `request` routes each gate, words and settings door (by path and method under the mount base) to
  * a per-door spy with the door's own arguments, and parses the spy's answer with the
  * caller's schema, as the host does.
  */
@@ -21,6 +21,7 @@ import type { ReactElement, ReactNode } from 'react';
 import { type Mock, vi } from 'vitest';
 import type { z } from 'zod';
 
+import { ChatSettingsPanel } from './ChatSettingsPanel';
 import { EntryGatePanel } from './EntryGatePanel';
 import { setMountBase } from './mount-base';
 import { WordsPanel } from './WordsPanel';
@@ -42,25 +43,42 @@ export interface WordsDoors {
   readonly clearWords?: Mock;
 }
 
+/** The three settings doors as spies with the door's own arguments. */
+export interface SettingsDoors {
+  readonly getSettings?: Mock;
+  readonly replaceSettings?: Mock;
+  readonly clearSettings?: Mock;
+}
+
+type PanelDoors = GateDoors & WordsDoors & SettingsDoors;
+
 interface RequestOptions {
   method?: string;
   body?: unknown;
   signal?: AbortSignal;
 }
 
-async function wordsAnswer(
-  doors: WordsDoors,
+/** The doors of a record the route sets whole: read, replace and clear on one path. */
+interface RecordDoors {
+  readonly read: Mock | undefined;
+  readonly replace: Mock | undefined;
+  readonly clear: Mock | undefined;
+}
+
+async function recordAnswer(
+  doors: RecordDoors,
+  path: string,
   rest: string,
   options: RequestOptions,
 ): Promise<unknown> {
   const parts = rest.split('/');
-  if (parts.length !== 1) throw new Error(`unexpected words path ${rest}`);
+  if (parts.length !== 1) throw new Error(`unexpected path ${path}`);
   const identity = decodeURIComponent(parts[0] ?? '');
   const method = options.method ?? 'GET';
-  if (method === 'GET') return doors.getWords?.(identity, options.signal);
-  if (method === 'PUT') return doors.replaceWords?.(identity, options.body);
-  if (method === 'DELETE') return doors.clearWords?.(identity);
-  throw new Error(`unexpected ${method} words/${rest}`);
+  if (method === 'GET') return doors.read?.(identity, options.signal);
+  if (method === 'PUT') return doors.replace?.(identity, options.body);
+  if (method === 'DELETE') return doors.clear?.(identity);
+  throw new Error(`unexpected ${method} ${path}`);
 }
 
 async function gateAnswer(
@@ -84,11 +102,24 @@ async function gateAnswer(
   throw new Error(`unexpected ${method} ${path}`);
 }
 
-/** A stub authed `request` dispatching to the gate and words door spies under `base`. */
-export function doorRequest(doors: GateDoors & WordsDoors, base = MOUNT_BASE) {
+/** A stub authed `request` dispatching to the gate, words and settings door spies under `base`. */
+export function doorRequest(doors: PanelDoors, base = MOUNT_BASE) {
+  const records: Readonly<Record<string, RecordDoors>> = {
+    [`${base}/words/`]: {
+      read: doors.getWords,
+      replace: doors.replaceWords,
+      clear: doors.clearWords,
+    },
+    [`${base}/settings/`]: {
+      read: doors.getSettings,
+      replace: doors.replaceSettings,
+      clear: doors.clearSettings,
+    },
+  };
   return vi.fn(async (path: string, schema: z.ZodType, options: RequestOptions = {}) => {
-    if (path.startsWith(`${base}/words/`)) {
-      return schema.parse(await wordsAnswer(doors, path.slice(`${base}/words/`.length), options));
+    for (const [prefix, record] of Object.entries(records)) {
+      if (!path.startsWith(prefix)) continue;
+      return schema.parse(await recordAnswer(record, path, path.slice(prefix.length), options));
     }
     return schema.parse(await gateAnswer(doors, base, path, options));
   });
@@ -111,9 +142,17 @@ export function webRoute(
     extras_expr: null,
     initial_mode: 'agent',
     callback_url: null,
+    connection: null,
+    connection_id: null,
     turns_per_hour_override: null,
+    answer_retention_ttl_seconds: null,
+    working_signal_max_seconds: null,
     reply_texts: null,
     locale: null,
+    sync_wait_max_seconds: null,
+    pair_code_ttl_seconds: null,
+    owed_greeting_ttl_seconds: null,
+    max_outbound_chunks: null,
     overlap: { running: 'continue', deliver: 'one', settle_seconds: 0 },
     owner: 'alice',
     runs_as: 'svc-chat',
@@ -122,14 +161,6 @@ export function webRoute(
     transferred_at: null,
     transferred_by: null,
     visibility: 'private',
-    connection: null,
-    sync_wait_max_seconds: null,
-    connection_id: null,
-    answer_retention_ttl_seconds: null,
-    max_outbound_chunks: null,
-    owed_greeting_ttl_seconds: null,
-    pair_code_ttl_seconds: null,
-    working_signal_max_seconds: null,
     ...overrides,
   };
 }
@@ -245,7 +276,7 @@ interface PanelOptions {
 /** Render `panel` over the doors' spies under a captured mount base. */
 function renderRoutePanel(
   panel: ReactElement,
-  doors: GateDoors & WordsDoors,
+  doors: PanelDoors,
   { base = MOUNT_BASE, projection }: PanelOptions,
 ) {
   setMountBase(base);
@@ -267,6 +298,15 @@ export function renderPanel(doors: GateDoors, options: PanelOptions = {}) {
 export function renderWordsPanel(doors: WordsDoors, options: PanelOptions = {}) {
   return renderRoutePanel(
     <WordsPanel pluginId="tai42_channel_web" route={webRoute()} />,
+    doors,
+    options,
+  );
+}
+
+/** Render the settings panel for the default web route. */
+export function renderSettingsPanel(doors: SettingsDoors, options: PanelOptions = {}) {
+  return renderRoutePanel(
+    <ChatSettingsPanel pluginId="tai42_channel_web" route={webRoute()} />,
     doors,
     options,
   );

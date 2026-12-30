@@ -11,9 +11,11 @@ naming its targets visits no other worker.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, cast
 
 import pytest
+from tai42_kit.time_testing import in_virtual_time
 
 from tai42_skeleton.app.bus import (
     FleetResult,
@@ -27,10 +29,13 @@ from tai42_skeleton.app.bus import (
 )
 from tai42_skeleton.app.bus.ops import FleetOp
 from tai42_skeleton.app.discarded_build import DISCARDED_BUILD_STATUS
-from tai42_skeleton.app.recycle import FAILED, RECYCLED, orchestrate_recycle
+from tai42_skeleton.app.recycle import FAILED, RECYCLED, RecycleReport, _ready_restart, orchestrate_recycle
 from tai42_skeleton.config import recycle_policy, recycle_roll
+from tai42_skeleton.config.recycle_policy import RecycleDecision
 from tai42_skeleton.config.recycle_roll import RollOutcome, decide_and_roll
 from tai42_skeleton.operations._broadcast import roll_outcome_body
+
+from .._fakes.restarted_worker import APPLY_TIMEOUT_S, FIRST_LIFE_READ_S, restarted_worker
 
 _NOW = "2026-01-01T00:00:00+00:00"
 _KEY = "TAI_BUS_HEARTBEAT_TTL"
@@ -92,7 +97,9 @@ class _Fleet:
             self.rows.append(self.back_on_read[1])
         return list(self.rows)
 
-    async def publish(self, op: FleetOp, targets: list[str] | None, local: Any) -> FleetResult:
+    async def publish(
+        self, op: FleetOp, targets: list[str] | None, local: Any, *, expected_at_start: dict[str, int] | None = None
+    ) -> FleetResult:
         assert targets is not None
         [name] = targets
         self.published.append((op.op, name))
@@ -469,3 +476,60 @@ async def test_a_worker_that_came_back_clean_never_covers_a_restarted_one_that_d
     assert outcome.recycle.stopped.name == "serve-3"
     assert outcome.recycle.stopped.detail == "fresh READY capacity short (0/1)"
     assert [worker.name for worker in outcome.awaiting_respawn] == ["serve-3"]
+
+
+@in_virtual_time
+async def test_a_target_restarted_into_a_life_that_has_not_joined_is_departed_and_the_next_life_is_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The target restarts between the census that saw it ready and the ask: the new life holds the
+    # slot and receives nothing until it joins, so the ask ends at the first read of the life it named.
+    async with restarted_worker(monkeypatch, WorkerKind.serve) as worker:
+        asked = worker.identity
+        publish = worker.asker.publish
+        asks: list[tuple[WorkerResult, float]] = []
+
+        async def ask(*args: Any, **kwargs: Any) -> FleetResult:
+            if not asks:
+                await worker.restart()
+            loop = asyncio.get_running_loop()
+            start = loop.time()
+            result = await publish(*args, **kwargs)
+            asks.append((result.results[0], loop.time() - start))
+            if len(asks) == 1:
+                await worker.join()
+            return result
+
+        monkeypatch.setattr(worker.asker, "publish", ask)
+        decision = RecycleDecision(
+            writer=_WRITER,
+            reported={},
+            unconfirmed={asked.name: "no answer"},
+            clean=frozenset(),
+            writer_reason=None,
+            withheld={},
+            addressed=None,
+            report_unreachable=False,
+        )
+        report = RecycleReport()
+
+        generation, restart = await _ready_restart(
+            worker.asker,
+            decision,
+            asked.name,
+            asked.generation,
+            WorkerKind.serve,
+            worker.asker.heartbeat_ttl,
+            2 * APPLY_TIMEOUT_S,
+            0.01,
+            report,
+        )
+
+        assert worker.identity.name == asked.name
+        (first, first_took), (second, _) = asks
+        assert first.outcome is OpOutcome.departed, first
+        assert first.detail == f"replaced by generation {worker.identity.generation} mid-apply"
+        assert first_took == pytest.approx(FIRST_LIFE_READ_S)
+        assert second.outcome is OpOutcome.applied, second
+        assert (generation, restart) == (worker.identity.generation, None)
+        assert report.confirmed_clean == [asked.name]

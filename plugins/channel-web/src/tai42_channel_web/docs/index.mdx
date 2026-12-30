@@ -17,10 +17,11 @@ channel_modules:
   - tai42_channel_web.register
 ```
 
-The only backing store is a plugin-owned Redis holding the session
-registrations, the transcripts, and the pending-question records
-(`CHANNEL_WEB_REDIS_URL`, falling back per-field to the shared `TAI_DEFAULT_*`
-namespace).
+The only backing store is a plugin-owned Redis (`CHANNEL_WEB_REDIS_URL`, falling
+back per-field to the shared `TAI_DEFAULT_*` namespace). It holds the chats — the
+session registrations, the transcripts, and the pending-question and form records —
+and what an operator set on each route: its [entry gate](#entry-gate), the gate's
+entry codes, its [words](#words), and its [own settings](#a-chats-own-settings).
 
 ## Configuration
 
@@ -29,7 +30,7 @@ stream, and entry-gate caps are the tunables.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `CHANNEL_WEB_REDIS_URL` | unset | Connection for the session, transcript, and pending-question store. |
+| `CHANNEL_WEB_REDIS_URL` | unset | Connection for the plugin's store, which holds the chats and each route's entry gate, entry codes, words, and own settings. |
 | `CHANNEL_WEB_PAGE_TITLE` | `Chat` | The chat page's `<title>`. |
 | `CHANNEL_WEB_STORE_OFF_TITLE` | `Chat is unavailable` | The heading of the page served while the deployment runs no chat store. |
 | `CHANNEL_WEB_STORE_OFF_TEXT` | `This chat is not switched on. Please contact the site owner.` | The sentence of that page. |
@@ -44,10 +45,13 @@ stream, and entry-gate caps are the tunables.
 | `CHANNEL_WEB_MAX_STREAMS_PER_VISITOR` | `4` | Concurrent SSE streams admitted for one visitor. |
 | `CHANNEL_WEB_MAX_STREAMS_TOTAL` | `500` | Concurrent SSE streams admitted across one process. |
 | `CHANNEL_WEB_MAX_BODY_BYTES` | `65536` | Bounded read cap on the POST doors (over-cap is a loud 413). |
-| `CHANNEL_WEB_MAX_ATTACHMENTS_PER_MESSAGE` | `10` | Most attachments one visitor message may carry (over is a 422). The size limits are the `MEDIA_INGEST_*` settings. |
+| `CHANNEL_WEB_MAX_ATTACHMENTS_PER_MESSAGE` | `10` | Most attachments one visitor message may carry (over is a 422). The size limits are the `MEDIA_INGEST_*` settings, or the [chat's own](#a-chats-own-settings). |
 | `CHANNEL_WEB_MAX_ANSWER_RETRIES` | `5` | How many times a visitor may re-answer one question after an answer that was refused or failed. |
 | `CHANNEL_WEB_ENTRY_ATTEMPTS_PER_WINDOW` | `10` | Wrong entry codes one client may present on a gated route per window; at the cap every code is refused until the window passes. |
 | `CHANNEL_WEB_ENTRY_THROTTLE_WINDOW_SECONDS` | `300` | Length of that throttle window. |
+
+These are the installation's values. A chat can set its own value of some of them: see
+[A chat's own settings](#a-chats-own-settings).
 
 ## Create a route and open the page
 
@@ -136,7 +140,8 @@ any other message.
 
 Which types are accepted and how large a file may be are the deployment's
 media-ingestion settings (the `MEDIA_INGEST_` env group): each kind carries its own
-byte cap and its own allowlist of accepted types. A file over the cap, of a
+byte cap and its own allowlist of accepted types. A chat may set
+[its own](#a-chats-own-settings) of each. A file over the cap, of a
 disallowed type, or that cannot be stored is refused with an inline message on the
 file itself — never a silent drop.
 
@@ -212,7 +217,7 @@ claimed, an answer's pending-question record is not put back, and the door answe
 
 When the platform refuses an answer that does not fit the question, the web door answers
 `400` with `code` `answer_refused` and the question may be answered again — up to
-`max_answer_retries` re-answers after an answer that was refused or failed. Past that, the
+the chat's `max_answer_retries` re-answers after an answer that was refused or failed. Past that, the
 web door answers `400` with `code` `answer_retries_spent` before claiming anything, and the
 question stays until it ends or expires. An answer whose submit check failed to run answers
 `500`, and the question is put back. A question that ended while its answer was refused or
@@ -299,7 +304,7 @@ session is admitted without a code.
 <Warning>
 The gate admits **whoever holds a live code** — never who they are. Forwarding
 the link forwards entry. Revocation cuts new entries only. A visitor already admitted keeps
-their session for `CHANNEL_WEB_SESSION_TTL_SECONDS` from the time they last opened the page;
+their session for the chat's `session_ttl_seconds` from the time they last opened the page;
 the operator has no act that ends it sooner, and the visitor's own new conversation replaces
 it.
 </Warning>
@@ -375,8 +380,8 @@ member is optional; a member left unset draws the built-in English.
   `not_switched_on`.
 
 A server's error string is never drawn as one of these sentences: it reaches the end
-user only as `{reason}`. The page's other words and its `<title>` are not per-route
-words; the title is `CHANNEL_WEB_PAGE_TITLE`.
+user only as `{reason}`. The page's other words are not per-route words; its `<title>` is
+one of the [chat's own settings](#a-chats-own-settings).
 
 In the Studio, the same drill-in carries the **Words** panel beside the entry gate: one
 input per member, a save, and a clear. The same words run through three authed doors:
@@ -402,6 +407,55 @@ refusal page with neither `heading` nor `text`. To go back to the built-in Engli
 as the `channel_web_words` section: an import validates the whole section before it
 writes anything, then stores each listed route's words. Words already set are left as
 they are under the import mode `skip`, the default, and replaced under `overwrite`.
+
+## A chat's own settings
+
+A web route can set its own value of these settings, keyed by its identity like the words.
+Every member is optional. A set value wins, above or below the installation's; a member left
+unset has the installation's value.
+
+| Member | The installation's value |
+| --- | --- |
+| `page_title` | `CHANNEL_WEB_PAGE_TITLE` |
+| `session_ttl_seconds` | `CHANNEL_WEB_SESSION_TTL_SECONDS` |
+| `transcript_ttl_seconds` | `CHANNEL_WEB_TRANSCRIPT_TTL_SECONDS` |
+| `transcript_max_entries` | `CHANNEL_WEB_TRANSCRIPT_MAX_ENTRIES` |
+| `max_answer_retries` | `CHANNEL_WEB_MAX_ANSWER_RETRIES` |
+| `max_attachments_per_message` | `CHANNEL_WEB_MAX_ATTACHMENTS_PER_MESSAGE` |
+| `media` | the [`MEDIA_INGEST_*` settings](/reference/settings#mediaingestsettings) |
+
+`media` is an object whose members are the byte caps and the accepted types, each named as its
+setting without the prefix, such as `max_image_bytes` and `image_mime_allowlist`. A list replaces
+the installation's whole list. An upload is read up to the largest of the installation's caps, so
+a chat's own cap counts up to that one. A chat that sets its `document_mime_allowlist` and leaves
+`document_none_sniff_mime_allowlist` unset has the installation's types of the second that are on
+its own list.
+
+A change needs no restart: every request reads the chat's settings as they are then. An open
+page shows a new title and attachments limit when it is loaded again, and a transcript or a
+session already stored takes its new lifetime the next time it is renewed.
+
+In the Studio, the same drill-in carries the **Settings** panel. The same settings run through
+three authed doors:
+
+```bash
+# Read the set members (404 when none are set)
+curl -sS "$TAI_BASE_URL/api/channels/web/settings/assistant" -H "X-Api-Key: $ADMIN_KEY"
+
+# Replace the whole settings object
+curl -sS -X PUT "$TAI_BASE_URL/api/channels/web/settings/assistant" \
+  -H "X-Api-Key: $ADMIN_KEY" -H 'Content-Type: application/json' \
+  -d '{"page_title": "Assistant", "media": {"max_video_bytes": 52428800}}'
+
+# Clear (404 when none are set)
+curl -sS -X DELETE "$TAI_BASE_URL/api/channels/web/settings/assistant" -H "X-Api-Key: $ADMIN_KEY"
+```
+
+A body with an unknown member, a value its setting does not take, or nothing set is refused
+with a `422`, in the form the words doors answer it; media lists that break a rule of the media
+settings are refused with that rule. To go back to the installation's values,
+clear the settings. The settings are the `channel_web_settings` backup section, imported by
+the same rules as the words section.
 
 ## Message ids and addresses
 
@@ -440,7 +494,7 @@ transcript backlog replay, so it shows the current state.
 ## Flood control
 
 The chat routes are public (`authed=False`), so the app's rate limiter throttles them per
-caller; the entry-gate and words management routes are authed. The plugin
+caller; the entry-gate, words and settings management routes are authed. The plugin
 declares the budgets on its routes: the chat doors (the page, its assets, the stream, the
 session rotate, messages, forms, answers and reactions) charge the `channels_web` family at
 120 requests a minute and 30 per 10 seconds, and the upload door charges

@@ -30,6 +30,7 @@ from tai42_skeleton.app.bus.replies import WorkerBusRepliesMixin, _ReplyLink
 from tai42_skeleton.utils.redis_typing import eval_script
 
 if TYPE_CHECKING:
+    import asyncio
     from collections.abc import Sequence
 
     from tai42_skeleton.app.bus.models import WorkerIdentity
@@ -83,6 +84,7 @@ class WorkerBusPublishMixin(WorkerBusRepliesMixin):
         local: LocalApplyResult | None,
         *,
         expected_at_start: dict[str, int] | None = None,
+        sent: asyncio.Future[None] | None = None,
     ) -> FleetResult:
         """Broadcast one op to the fleet and collect a per-worker outcome; awaited.
 
@@ -107,6 +109,10 @@ class WorkerBusPublishMixin(WorkerBusRepliesMixin):
         snapshot generation, so it is either collected or given an honest computed
         verdict. See :meth:`_carry_expected` for what it does NOT override.
 
+        ``sent`` is resolved the moment the op's frame is on the wire, after which only the
+        replies are collected: a caller that must not wait for them awaits it and leaves the rest
+        of this call to a task of its own. It is left pending where no frame goes out.
+
         An op whose type declares ``awaited_mid_resync`` also awaits each fresh ``resyncing``
         worker (see :meth:`_classify_workers`).
         """
@@ -123,6 +129,7 @@ class WorkerBusPublishMixin(WorkerBusRepliesMixin):
                 targets,
                 expected_at_start,
                 await_resyncing=type(op).awaited_mid_resync,
+                sent=sent,
             )
         except TRANSPORT_ERRORS as exc:
             logger.error("worker bus: publish of %r failed — bus unreachable", op_name, exc_info=True)
@@ -141,6 +148,7 @@ class WorkerBusPublishMixin(WorkerBusRepliesMixin):
         expected_at_start: dict[str, int] | None = None,
         *,
         await_resyncing: bool,
+        sent: asyncio.Future[None] | None,
     ) -> list[WorkerResult]:
         op_id = uuid.uuid4().hex
         reply_channel = f"{self._settings.reply_prefix}{op_id}"
@@ -177,7 +185,9 @@ class WorkerBusPublishMixin(WorkerBusRepliesMixin):
                     _OP_PAYLOAD_KEY: op,
                 }
                 await r.publish(self._settings.channel, json.dumps(wire))
-                collected = await self._collect(r, pubsub, link, expected, gaps, mid_resync, op_id, op_name)
+                if sent is not None:
+                    sent.set_result(None)
+                collected = await self._collect(r, pubsub, link, expected, gaps, mid_resync, op_id, op)
             finally:
                 await self._leave_reply_channel(pubsub, reply_channel, op_name)
         return list(collected.values())
@@ -252,11 +262,14 @@ class WorkerBusPublishMixin(WorkerBusRepliesMixin):
     async def _last_minted(self, r: Any, names: list[str]) -> dict[str, int]:
         """The last generation each slot in ``names`` minted, read in one round trip; ``0`` for a slot never minted.
 
-        A life subscribes to the op channel before it claims its slot and mints its
-        generation, so read before the publish, the last minted life is the newest one the
-        op can reach: a life that claims the slot later is a newer life, and the collection
-        reports the target ``departed`` once it holds the slot. Generations start at 1, so a
-        slot never minted is expected at 0 and every life that takes it is a newer one.
+        For a target carried at no life (:meth:`_carry_expected`). A life mints its generation
+        with its claim, so read before the publish, the last minted life is the newest one the op
+        can reach: a life that claims the slot later is a newer life, and the collection reports
+        the target ``departed`` once it holds the slot. Where the last minted life has claimed and
+        not joined, the op does not reach it and it is awaited to the apply deadline; a targeted
+        publisher passes the life it addresses as ``expected_at_start``. Generations
+        start at 1, so a slot never minted is expected at 0 and every life that takes it is a
+        newer one.
         """
         if not names:
             return {}
@@ -287,7 +300,7 @@ class WorkerBusPublishMixin(WorkerBusRepliesMixin):
         targets: list[str] | None,
         expected_at_start: dict[str, int] | None,
     ) -> None:
-        """Re-admit a worker censused ready+fresh at op start that this publish-time census no longer sees.
+        """Re-admit a worker the caller's op-start census saw that this publish-time census no longer sees.
 
         The window is the caller's own local apply, which runs between the two censuses:
         a worker whose presence TTL faded across it would land in neither set here, and
@@ -312,7 +325,7 @@ class WorkerBusPublishMixin(WorkerBusRepliesMixin):
             if allowed is not None and name not in allowed:
                 continue
             logger.warning(
-                "worker bus: %s was ready at op start but is off the census at publish — "
+                "worker bus: %s was on the census at op start but is off it at publish — "
                 "still expecting its confirmation at generation %s",
                 name,
                 generation,
@@ -426,25 +439,28 @@ class WorkerBusPublishMixin(WorkerBusRepliesMixin):
         self_name = self.identity.name
         return {row.name: row.generation for row in rows if row.name != self_name and self._is_ready_fresh(row)}
 
-    async def validate_targets(self, targets: list[str] | None) -> None:
-        """Raise naming any target absent from the census.
+    async def validate_targets(self, targets: list[str] | None) -> dict[str, int]:
+        """Raise naming any target absent from the census; return the life of each one on it, name → generation.
 
         A caller-side seam run BEFORE the caller's local apply, so validation precedes side
-        effects.
+        effects. The lives are what the caller passes :meth:`publish` as ``expected_at_start``:
+        a named target is expected at the life its caller saw, so a newer life in its slot reads
+        ``departed``. Self is excluded: the publisher answers for itself.
 
-        ``targets=None`` (whole fleet) is always valid. A typo'd worker name is an
-        error here, never a silent narrowing at publish time.
+        ``targets=None`` (whole fleet) is always valid and names no life, as does the busless
+        variant. A typo'd worker name is an error here, never a silent narrowing at publish time.
         """
         if targets is None:
-            return
+            return {}
         # Seed self into the live set ONLY for a member: a non-member's own name
         # ({parent}/fork-{pid}) is not a fleet target, so naming it must be unknown.
-        live = {self.identity.name} if self.identity.member else set()
-        if not self._local:
-            live |= {row.name for row in await self.census()}
-        unknown = sorted(set(targets) - live)
+        own = {self.identity.name} if self.identity.member else set()
+        rows = [] if self._local else await self.census()
+        lives = {row.name: row.generation for row in rows if row.name != self.identity.name}
+        unknown = sorted(set(targets) - own - lives.keys())
         if unknown:
             raise UnknownFleetTargetsError(f"worker bus: unknown fleet targets (not on the census): {unknown}")
+        return {name: lives[name] for name in targets if name in lives}
 
     async def _indexed_workers(self, r: Any) -> list[WorkerRow]:
         index = self._settings.presence_index

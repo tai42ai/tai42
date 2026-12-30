@@ -201,6 +201,7 @@ async def ask(
 
     Raises:
         InteractionTimeoutError: No answer arrived before the timeout elapsed.
+        InteractionCancelledError: The question was cancelled while the call waited.
         InteractionLimitError: Too many questions are already open (the
             ``max_concurrent`` guard tripped).
         ValueError: The ``answer_format``, its argument combination, the
@@ -266,9 +267,11 @@ async def list_parked() -> list[dict[str, Any]]:
     """List the interactions parked on the current run's subject.
 
     Returns every parked interaction addressed to this run — pending asks (``asking``), asks being
-    resumed (``running``), and resolved runs' waiting outcomes (``finished``/``failed``) — each a
-    full entry with its id, status, addressing (``to``), question and answer-format fields. Use it
-    to see what is waiting before resuming, taking, or cancelling one with the tools below.
+    resumed (``running``), and resolved runs' waiting outcomes (``finished``/``failed``). Each entry
+    has its ``id`` and ``status``; an ``asking`` one also has its addressing (``to``, ``asked_by``),
+    ``question`` and answer-format fields, a ``finished`` one its ``result``, a ``failed`` one its
+    ``error``; a ``running`` one may have its ``id`` and ``status`` alone. Use it to see what is
+    waiting before resuming, taking, or cancelling one with the tools below.
 
     Returns:
         A list of parked-interaction entry objects (empty when nothing is parked).

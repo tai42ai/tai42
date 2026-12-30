@@ -295,7 +295,7 @@ async def filter_stands(sandbox: DockerSandbox) -> bool:
 
 async def apply_settings_reach(sandbox: DockerSandbox) -> None:
     """Apply the reach of ``sandbox``'s settings and of no kind; a session the apply ended fails the test."""
-    ended = await apply_reach(sandbox, dict, tick=False)
+    ended = await apply_reach(sandbox, dict)
     assert not ended, f"the reload ended sessions: {ended}"
 
 

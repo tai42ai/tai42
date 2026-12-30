@@ -12,7 +12,7 @@ from tai42_contract.backend import FleetOpApplied
 from tai42_contract.manifest import TaiMCPConfig
 from tai42_contract.template import TemplateEviction
 
-from tai42_skeleton.app.bus import WorkerBus, WorkerKind
+from tai42_skeleton.app.bus import FleetResult, WorkerBus, WorkerKind
 from tai42_skeleton.app.lifecycle.drain import DrainBudgetRegistry
 from tai42_skeleton.app.lifecycle.exit_drain import ExitDrain
 from tai42_skeleton.app.lifecycle.handler_table import HandlerTable
@@ -121,6 +121,11 @@ class LifecycleState(ABC):
         # backend but never tears down and rejoins the subscription.
         self._bus: WorkerBus | None = None
         self._bus_subscription_task: asyncio.Task[None] | None = None
+        # Whether ``app_context`` is starting this process: from the claim of its slot until its bus
+        # subscription is spawned, or until the start failed.
+        self._starting = False
+        # The fleet publishes the start made, each tracked until it ends, and cancelled at shutdown.
+        self._startup_publishes: set[asyncio.Task[FleetResult]] = set()
         # The join a resync starts: its deployment keys announcement and the recycle roll it
         # may run; tracked until it ends, and cancelled at shutdown.
         self._deployment_keys_join_tasks: set[asyncio.Task[None]] = set()
@@ -307,6 +312,7 @@ class LifecycleState(ABC):
         def _build_bus(self, kind: WorkerKind) -> WorkerBus: ...
         def _spawn_bus_subscription(self) -> None: ...
         async def _cancel_bus_subscription(self) -> None: ...
+        async def _cancel_startup_publishes(self) -> None: ...
         async def accept_carried_roll(self, op: CarryRoll, *, answers_within: float | None) -> dict[str, str]:
             """Accept the roll ``op`` hands this worker (implemented on the carried-roll mixin)."""
             ...

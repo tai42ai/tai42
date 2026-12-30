@@ -18,10 +18,15 @@ from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import selection_admits
-from tai42_skeleton.operations.holders import JudgedConfig, rename_holders_by_tool, used_by_refusal
+from tai42_skeleton.operations.holders import (
+    JudgedConfig,
+    holders_over,
+    reference_of,
+    rename_holders_by_tool,
+    used_by_refusal,
+)
 from tai42_skeleton.operations.listing_failure import listing_failure
 from tai42_skeleton.operations.reference_graph import StoredPresets
-from tai42_skeleton.tools import holder_kinds
 from tai42_skeleton.tools.naming import is_served_under
 
 if TYPE_CHECKING:
@@ -54,23 +59,14 @@ async def unpick_holders(names: Sequence[str], config: JudgedConfig) -> dict[str
     renamed = await rename_holders_by_tool({name: instance.app.tools.branches_of(name) for name in names}, config)
     by_tool: dict[str, list[ReferenceHolder]] = {}
     for name in names:
-        holders = [
-            holder_kinds.PRESET.holder(name=preset, summary=f"preset {preset!r} has base tool {name!r}")
-            for preset, body in sorted(config.presets.bodies.items())
-            if body.base_tool == name
-        ]
-        listed = {_place(holder) for holder in holders}
+        holders = holders_over((name,), config.presets)
+        listed = {reference_of(holder) for holder in holders}
         for holder in renamed[name]:
-            if _place(holder) not in listed:
-                listed.add(_place(holder))
+            if reference_of(holder) not in listed:
+                listed.add(reference_of(holder))
                 holders.append(holder)
         by_tool[name] = holders
     return by_tool
-
-
-def _place(holder: ReferenceHolder) -> tuple[str, str, str, tuple[tuple[str, str | int], ...]]:
-    """Which reference ``holder`` is, whatever its summary says of it."""
-    return holder.kind, holder.tag, holder.name, tuple(sorted(holder.locator.items()))
 
 
 def _listed_names(change: SelectionChange) -> list[str]:

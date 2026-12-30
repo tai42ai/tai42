@@ -90,7 +90,22 @@ def stored_state(stack: TaiStack, session_id: str) -> str:
     return str(stored)
 
 
+async def hold_released(stack: TaiStack, session_id: str) -> None:
+    """Return once no worker holds the opened session.
+
+    ``session.opened`` is logged before the holder's open is over, and an input sent meanwhile is answered queued; sent
+    after the release it takes the hold and is answered with the turn it starts.
+    """
+
+    async def released() -> bool:
+        [(holder,)] = _stored(stack, "SELECT holder FROM sessions WHERE id = %s", session_id)
+        return holder is None
+
+    await wait_for_async(released, deadline=SESSION_DEADLINE, message=f"session {session_id} was never released")
+
+
 __all__ = [
+    "hold_released",
     "pending_commands",
     "stored_events",
     "stored_events_named",

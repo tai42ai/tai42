@@ -246,6 +246,44 @@ async def test_inline_resume_returns_final(store, fake_redis):
     assert not await _due_present(store, fake_redis, "i1")  # due record cleared after a live-receiver terminal
 
 
+@pytest.mark.parametrize("answer_by", ["value", "asking_again"])
+async def test_a_resume_without_a_subject_drives_the_caller_ask_it_names(store, fake_redis, answer_by):
+    no_subject = StateContext(door="api:tools", candidates=None, thread=None, actor="u-1")
+    for iid in ("i1", "i2"):
+        park = _caller_park(store, iid).model_copy(update={"continuation_state_context": no_subject})
+        await store.add(fake_redis, park, idle_ttl=86400, to="caller")
+    payload = {"value": 42} if answer_by == "value" else {"kind": "repark_caller", "new_id": "i2"}
+    async with resume_tool_app(no_subject):
+        outcome = await visit_module.visit(
+            target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload=payload)], start=None, extras={}
+        )
+    assert outcome.action == "resumed"
+    if answer_by == "value":
+        assert (outcome.kind, outcome.result["value"]) == ("result", 42)
+    else:
+        assert (outcome.kind, [(entry.id, entry.question) for entry in outcome.asks]) == ("asks", [("i2", "proceed?")])
+
+
+async def test_two_separate_questions_of_one_run_are_answered_in_one_visit(store, fake_redis):
+    for iid, gid in (("i1", "g1"), ("i2", "g2")):
+        park = _caller_park(store, iid, gid=gid, run_delivery_id="rid-1")
+        await store.add(fake_redis, park, idle_ttl=86400, to="caller")
+    async with resume_tool_app():
+        outcome = await visit_module.visit(
+            target_name="t",
+            cancel=[],
+            resume=[
+                ResumeItem(id="i1", payload={"kind": "buffered", "remaining": ["i2"]}),
+                ResumeItem(id="i2", payload={"value": 2}),
+            ],
+            start=None,
+            extras={},
+        )
+    assert (outcome.action, outcome.kind) == ("resumed", "result")
+    assert outcome.result["value"] == 2
+    assert await store.list_parked_for(fake_redis, visit_candidates()) == []
+
+
 async def test_inline_resume_returns_a_null_final_as_a_result(store, fake_redis):
     # A null run value is the run's result, never the out-of-band "none".
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
@@ -692,6 +730,19 @@ async def test_a_resumed_id_is_noted_on_the_ambient_record(store, fake_redis):
         with collect_resumed_interactions() as resumed:
             await visit_module.visit(
                 target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload={"value": 1})], start=None, extras={}
+            )
+    assert resumed == ["i1"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "raised"), [("park_failed", RunTerminalFailed), ("boom", RuntimeError)], ids=["failed-end", "plain-raise"]
+)
+async def test_a_resumed_id_is_noted_though_the_resumed_run_raises(store, fake_redis, kind, raised):
+    await store.add(fake_redis, _caller_park(store, "i1", run_delivery_id="rid-1"), idle_ttl=86400, to="caller")
+    async with resume_tool_app():
+        with collect_resumed_interactions() as resumed, pytest.raises(raised):
+            await visit_module.visit(
+                target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload={"kind": kind})], start=None, extras={}
             )
     assert resumed == ["i1"]
 

@@ -25,9 +25,10 @@ from tai42_kit.backend import PrivateLoop
 from tai42_kit.clients import advance_client_epoch, client_ctx, drain_epoch
 from tai42_kit.clients.impl import postgres as pg
 from tai42_kit.clients.impl.postgres import Json, PostgresClient, pinned_connection, read_connection
-from tai42_kit.clients.impl.postgres_json import configure_platform_json, platform_json_loads
+from tai42_kit.clients.impl.postgres_json import configure_platform_json
 from tai42_kit.clients.settings import PostgresConnectionSettings
 from tai42_kit.db import database_settings
+from tai42_kit.utils.json_loads import platform_json_loads
 
 from ..env_gated_tiers import require_real_pg  # noqa: TID252 shared across the suite's packages
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import FleetResult, LocalApplyResult, OpOutcome
 from tai42_skeleton.app.bus.ops import ReloadTool, RemoveTool
-from tai42_skeleton.operations._broadcast import log_non_convergence, self_entry, snapshot_membership
+from tai42_skeleton.operations._broadcast import publish_and_log, self_entry, snapshot_membership
 
 # The wire op names these fan-outs publish. Named once because the op-start census
 # is read under the same name the publish carries, at a different point in the
@@ -20,12 +20,12 @@ _REMOVE_OP = "remove_tool"
 def _fleet_fanout_ready() -> bool:
     """Report whether this worker can fan a preset op out to the fleet (bus built and slot identity minted).
 
-    ``False`` only during the boot startup handlers — the declared-preset-seed applier
-    runs as an ``on_startup`` handler, BEFORE the bus subscription claims this worker's
-    slot (the bus is built and its identity minted only after the handlers). Every worker
-    runs that applier on its OWN boot, so a boot-time seed create/upgrade needs no fan-out
-    — each worker applies it locally. A reload re-runs the applier with the bus already
-    subscribed, so it fans out normally, as does every API-door mutation.
+    ``False`` only during a boot whose bus did not answer the claim made before the startup
+    handlers: the declared-preset-seed applier runs as an ``on_startup`` handler, and with no
+    slot claimed its create stays local — every worker runs the applier on its OWN boot. With
+    the slot claimed a seed create fans out, as does every API-door mutation: its message is sent
+    before the create returns, and the answers are collected beside the start
+    (:func:`~tai42_skeleton.operations._broadcast.publish_and_log`).
     """
     try:
         _ = instance.app.bus.identity
@@ -45,7 +45,7 @@ async def _census_at_start(op_name: str) -> dict[str, int] | None:
     report converged without it. The caller reads this at its true pre-apply point,
     which is why it is a parameter of the fan-out rather than taken inside it.
 
-    ``None`` when the bus cannot yet fan out (the boot-time seed applier, pre-subscribe):
+    ``None`` when the bus cannot yet fan out (a boot-time seed create with no slot claimed):
     :func:`_fanout_reload` / :func:`_fanout_remove` collapse to a local-only report.
     """
     if not _fleet_fanout_ready():
@@ -70,22 +70,22 @@ async def _fanout_reload(name: str, expected_at_start: dict[str, int] | None) ->
     response (:func:`~tai42_skeleton.operations._broadcast.fleet_fanout` shapes it — the
     read-your-writes barrier a deployer needs) exactly as the template writers do. The
     sibling names a rename's second fan-out is judged against are derived from it with
-    :func:`_addressed_siblings`; see :func:`_union_census`.
+    :func:`_addressed_siblings`; see :func:`_union_census`. A boot-time seed create's
+    message is sent before the create returns, and its report names this worker alone: the
+    answers are collected beside the start.
 
-    Collapses to a ``local_only`` report when the bus cannot yet fan out (the boot-time
-    seed applier, before this worker's slot is claimed) — the local rebind has already
+    Collapses to a ``local_only`` report when the bus cannot yet fan out (a boot-time
+    seed create with no slot claimed) — the local rebind has already
     landed and every sibling seeds itself on its own boot, so there is no fleet to reach.
     """
+    return await _fanout(ReloadTool(op="reload_tool", kind="preset", name=name), expected_at_start)
+
+
+async def _fanout(op: ReloadTool | RemoveTool, expected_at_start: dict[str, int] | None) -> FleetResult:
+    """Publish ``op`` with this worker's applied entry, or report it ``local_only`` when the bus cannot yet fan out."""
     if not _fleet_fanout_ready():
-        return FleetResult(op=_RELOAD_OP, local_only=True)
-    report = await instance.app.bus.publish(
-        ReloadTool(op="reload_tool", kind="preset", name=name),
-        None,
-        _self_entry(),
-        expected_at_start=expected_at_start,
-    )
-    log_non_convergence(report)
-    return report
+        return FleetResult(op=op.op, local_only=True)
+    return await publish_and_log(instance.app.bus, op, None, _self_entry(), expected_at_start=expected_at_start)
 
 
 def _self_entry() -> LocalApplyResult | None:
@@ -109,18 +109,9 @@ async def _fanout_remove(name: str, expected_at_start: dict[str, int] | None) ->
     Same already-applied self entry, op-start census, and non-convergence logging as
     :func:`_fanout_reload`, and it likewise returns the per-worker fleet report so the delete
     door can embed it in its response. Collapses to a ``local_only`` report when the bus
-    cannot yet fan out (the boot-time seed applier, pre-subscribe).
+    cannot yet fan out (no slot claimed).
     """
-    if not _fleet_fanout_ready():
-        return FleetResult(op=_REMOVE_OP, local_only=True)
-    report = await instance.app.bus.publish(
-        RemoveTool(op="remove_tool", kind="preset", name=name),
-        None,
-        _self_entry(),
-        expected_at_start=expected_at_start,
-    )
-    log_non_convergence(report)
-    return report
+    return await _fanout(RemoveTool(op="remove_tool", kind="preset", name=name), expected_at_start)
 
 
 # A worker the reload reached but no census of ours ever saw. Real generations are

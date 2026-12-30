@@ -16,6 +16,7 @@ from tai42_contract.interactions import (
 )
 
 from tai42_skeleton.interactions.helper import (
+    InteractionCancelledError,
     InteractionLimitError,
     InteractionTimeoutError,
     ask,
@@ -29,6 +30,7 @@ from tai42_skeleton.interactions.store import InteractionStore
 __all__ = [
     "AnswerFormat",
     "Ask",
+    "InteractionCancelledError",
     "InteractionLimitError",
     "InteractionRequest",
     "InteractionResponse",

@@ -1,7 +1,7 @@
 """Harness self-tests for the serve/embed restart wait (:func:`tai42_e2e.restarts.wait_after_restart`).
 
-A restarted serve worker answers ``/health`` and MCP requests before it has claimed its
-worker-bus slot and left its boot self-resync gate: the claim and the resync run on the bus
+A restarted serve worker can answer ``/health`` and MCP requests before its worker-bus census row
+is up and it has left its boot self-resync gate: the row and the resync are made by the bus
 subscription task the app spawns at the end of its startup, and the worker's presence row
 reads ``ready`` only once its resync returns. The restart wait therefore holds until the
 restarted process's fresh lives are on the bus census and READY (keyed on generation, as

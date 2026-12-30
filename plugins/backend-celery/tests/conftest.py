@@ -274,6 +274,23 @@ def result_backend(monkeypatch: pytest.MonkeyPatch) -> CacheBackend:
 
 
 @pytest.fixture
+def stored_results(result_backend: CacheBackend, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A tool's task run in this process stores its end as a worker does, and every reader reads it there."""
+    from celery.result import AsyncResult
+
+    from tai42_backend_celery.core import inspection, task_door
+    from tai42_backend_celery.core.tasks import tool_execution
+
+    monkeypatch.setattr(tool_execution, "store_eager_result", True)
+    for reader in (task_door, inspection):
+        monkeypatch.setattr(
+            reader, "AsyncResult", lambda task_id, app=None: AsyncResult(task_id, app=app, backend=result_backend)
+        )
+    yield
+    tool_execution.close_loop()
+
+
+@pytest.fixture
 def host_loop() -> Iterator[asyncio.AbstractEventLoop]:
     """A loop the host runs on a thread of its own, as it runs its loop on a green pool's main green thread."""
     with host_loop_on_thread() as loop:

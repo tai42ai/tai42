@@ -145,6 +145,11 @@ class LifespanMixin(LifecycleState):
         from tai42_skeleton.app.epoch import install_boot_core
 
         try:
+            # Begin this process's bus life before anything of the boot writes: a write that reaches
+            # the fleet publishes under this identity. The census lists the process only once the
+            # subscription writes its row; a bus that does not answer leaves the claim to the subscription.
+            self._starting = True
+            await self._bus.begin_life()
             # Install boot epoch 0's serving core BEFORE start(), so start() and the
             # epoch handlers register into this generation's fresh FastMCP and every
             # process-spine read resolves to it. Built FRESH here (via the builder)
@@ -172,8 +177,8 @@ class LifespanMixin(LifecycleState):
             # Run the boot generation's post-swap handlers ON this serving loop. Boot raises
             # loudly on a failed one (never a healthy-looking half-start).
             await self._run_post_swap_handlers(raise_on_error=True)
-            # Join the worker bus: open the single long-lived subscription on the one bus
-            # the boot manifest read built. The subscription registers presence and
+            # Join the worker bus: open the single long-lived subscription on the life begun
+            # before ``start()``. The subscription registers presence and
             # self-resyncs through on_ready on every (re)connect.
             self._spawn_bus_subscription()
             # Start the failed-MCP re-probe task so a server that failed its boot
@@ -202,6 +207,8 @@ class LifespanMixin(LifecycleState):
             self._spawn_monitoring_health_watch()
             yield self
         finally:
+            # A start that failed is over too.
+            self._starting = False
             # Shutdown start: drop the readiness sentinel FIRST so the readiness probe
             # fails immediately and this process leaves the load balancer's endpoints
             # before draining begins.
@@ -235,6 +242,7 @@ class LifespanMixin(LifecycleState):
                 ("leaving announce", self.bus.leaving_announced),
                 # End op participation only: the census life (heartbeat, claim, row) outlives it.
                 ("bus subscription cancel", self._cancel_bus_subscription),
+                ("startup publishes cancel", self._cancel_startup_publishes),
                 ("re-probe task cancel", self._cancel_reprobe_task),
                 # Cancel every MCP server start still running on the serving loop.
                 ("MCP starts cancel", mcp_start.aclose),

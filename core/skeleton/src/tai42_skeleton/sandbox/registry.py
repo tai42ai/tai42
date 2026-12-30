@@ -53,7 +53,7 @@ async def recover_and_reach_registered_sandbox() -> None:
         return
     acts: dict[str, Callable[[], Awaitable[list[str]]]] = {
         "the recovery": sandbox.recover_orphans,
-        "the reach's build and apply": functools.partial(apply_reach, sandbox, installed_engine_hosts, tick=False),
+        "the reach's build and apply": functools.partial(apply_reach, sandbox, installed_engine_hosts),
     }
 
     async def run(name: str, made: list[str]) -> None:

@@ -26,7 +26,6 @@ import traceback
 from collections.abc import Callable
 from typing import Any, get_args
 
-import meteorjson
 from arq.constants import default_queue_name
 from pydantic import BaseModel, Field
 from pydantic_core import to_jsonable_python
@@ -37,6 +36,7 @@ from tai42_kit.backend import BackendDispatchSettings
 from tai42_kit.clients import RedisConnectionSettingsBase
 from tai42_kit.settings import TaiBaseSettings, settings_cache
 from tai42_kit.utils.json_bytes import json_bytes
+from tai42_kit.utils.json_loads import platform_json_loads
 
 # Marker key of the tagged in-place description an unserializable value serializes to.
 UNSERIALIZABLE_KEY = "__tai_unserializable__"
@@ -108,23 +108,29 @@ def _revive_failure(tag: dict[str, Any]) -> BaseException:
     return TaskFailedError(tag["type"], tag["repr"], tag["traceback"])
 
 
-def stored_json(value: Any, *, fallback: Callable[[Any], Any] | None = None) -> bytes:
-    """``value`` as the JSON bytes this backend stores, pydantic-aware; a value with no JSON form raises."""
-    return json_bytes(to_jsonable_python(value, fallback=fallback))
+def stored_json(value: Any, *, fallback: Callable[[Any], Any] | None = None, any_int: bool = False) -> bytes:
+    """``value`` as the JSON bytes this backend stores, pydantic-aware; a value with no JSON form raises.
+
+    So does an integer outside 64 bits, unless ``any_int``.
+    """
+    return json_bytes(to_jsonable_python(value, fallback=fallback), any_int=any_int)
 
 
 def job_serializer(payload: Any) -> bytes:
     """Serialize a job payload to JSON bytes (pydantic-aware).
 
-    In a result payload, a value JSON cannot encode serializes to its tagged
-    description instead of failing the whole payload, and a park signal is named
-    beside it. Job payloads stay strict: an unserializable argument raises (arq's
-    ``SerializationError`` at enqueue).
+    In a result payload, a failed job's exception and any value JSON cannot encode
+    serialize to their tagged description, an integer of any size is written whole,
+    and a park signal is named beside the result. Job payloads stay strict: an
+    unserializable argument raises (arq's ``SerializationError`` at enqueue).
     """
     if _is_result_payload(payload):
         if isinstance(payload["r"], ParkSignal):
             payload = {**payload, _PARK_SIGNAL_KEY: type(payload["r"]).__name__}
-        return stored_json(payload, fallback=_describe_unserializable)
+        elif not payload["s"] and isinstance(payload["r"], BaseException):
+            # Described by hand: the encoder writes an exception of a type it knows, a dataclass, as bare fields.
+            payload = {**payload, "r": _describe_unserializable(payload["r"])}
+        return stored_json(payload, fallback=_describe_unserializable, any_int=True)
     return stored_json(payload)
 
 
@@ -137,7 +143,7 @@ def job_deserializer(data: bytes) -> Any:
     description inside a successful result is left as the mapping itself. A result
     stored as a park signal is revived as that signal.
     """
-    payload = meteorjson.loads(data)
+    payload = platform_json_loads(data)
     if not _is_result_payload(payload):
         return payload
     if not payload["s"] and _is_tagged(payload["r"]):
@@ -183,6 +189,7 @@ class ArqSettings(BackendDispatchSettings, TaiBaseSettings):
 
     # The Redis connection both sides use, composed from the kit (a field, not a base).
     redis: ArqRedisSettings = Field(default_factory=ArqRedisSettings)
+    # A running worker consumes the queue it started on.
     queue_name: str = Field(
         default=default_queue_name,
         description=(
@@ -190,6 +197,7 @@ class ArqSettings(BackendDispatchSettings, TaiBaseSettings):
             "labelled queue is <queue_name>.<label>. Deployments sharing one Redis database set distinct values, none "
             "another's value followed by .<label>."
         ),
+        json_schema_extra={"reload": "recycle"},
     )
     callback_timeout: int = Field(
         default=5, description="Seconds a callback task waits for the task before it to complete."

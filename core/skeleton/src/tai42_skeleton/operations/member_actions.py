@@ -47,6 +47,7 @@ from tai42_skeleton.operations import (
     ConflictError,
     ForbiddenError,
     NotFoundError,
+    UpstreamError,
     ValidationRejectedError,
     operation,
 )
@@ -168,6 +169,7 @@ async def list_member_actions() -> MemberActionCatalog:
         ValidationRejectedError,
         ConflictError,
         CompletionOwedError,
+        UpstreamError,
     ],
     request_model=InvokeMemberActionRequest,
     response_model=InvokeMemberActionResult,

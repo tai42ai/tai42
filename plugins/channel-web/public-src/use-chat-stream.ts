@@ -25,7 +25,7 @@ export interface ChatStreamState {
    * its loading state rather than an empty conversation. */
   readonly backlogLoaded: boolean;
   readonly error: Error | null;
-  /** Terminal: the deployment runs no transcript store, so reconnecting would
+  /** Terminal: the deployment runs no store, so reconnecting would
    * replay the same 501 forever. */
   readonly disabled: boolean;
   /** Terminal: the session cookie resolves to nothing; only a reload recovers. */

@@ -77,7 +77,7 @@ def _assert_dispatch_failed(payload: dict | None, tool: str) -> None:
     assert payload is not None, "no connector-error envelope surfaced for a dispatch failure"
     assert payload["code"] == _DISPATCH_FAILED_CODE, f"unexpected error code: {payload}"
     message = payload["message"]
-    assert tool.split("_", 1)[1] in message, f"the tool is not named in the message: {message!r}"
+    assert tool.split("__", 1)[1] in message, f"the tool is not named in the message: {message!r}"
     for marker in _RAW_INTERNALS_MARKERS:
         assert marker not in message, f"raw internals {marker!r} leaked into the message: {message!r}"
 

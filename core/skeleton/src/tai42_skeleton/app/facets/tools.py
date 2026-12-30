@@ -72,6 +72,7 @@ class ToolsFacet(_Facet):
         offload_sync: bool = False,
         continues_chain: Sequence[str] | None = None,
         extras: Mapping[str, Any] | None = None,
+        raise_failed_result: bool = False,
     ) -> Any:
         """Execute the tool ``key`` with ``arguments``; ``offload_sync`` runs a sync tool off the event loop.
 
@@ -82,9 +83,16 @@ class ToolsFacet(_Facet):
         ``extras`` is the in-process seam keyword a door passes when it STARTS a run: the mapping is
         set on the dispatch's call frame so the started tool reads it through :meth:`extras`, and
         every nested dispatch reads an empty mapping.
+
+        ``raise_failed_result`` raises a failed call's result as the failure it stands for.
         """
         return await self._app._tool_binding.run_tool(
-            key, arguments, offload_sync=offload_sync, continues_chain=continues_chain, extras=extras
+            key,
+            arguments,
+            offload_sync=offload_sync,
+            continues_chain=continues_chain,
+            extras=extras,
+            raise_failed_result=raise_failed_result,
         )
 
     def checked_return(self, name: str, returned: Any, check: Callable[[Any], None]) -> Any:

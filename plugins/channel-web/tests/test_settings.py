@@ -13,6 +13,7 @@ from tai42_channel_web.settings import (
     web_redis_settings,
     web_settings,
 )
+from tai42_channel_web.store.chat_settings import WebChatSettings
 
 
 def test_defaults_construct_cleanly(no_web_env):
@@ -140,3 +141,10 @@ def test_cached_accessors_reset_with_settings_cache(web_env, monkeypatch: pytest
     after = web_settings()
     assert after is not before
     assert after.keepalive_seconds == 9
+
+
+def test_the_settings_a_web_chat_may_set_its_own_of_say_so():
+    marked = {
+        name for name, field in WebSettings.model_fields.items() if field.json_schema_extra == {"own_of": "web chat"}
+    }
+    assert marked == set(WebChatSettings.model_fields) - {"media"}

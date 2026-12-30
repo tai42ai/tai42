@@ -10,12 +10,13 @@ the number by other digits than those typed, the send is kept under Meta's.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
+from typing import Any
 
 import pytest
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
-from tai42_e2e.asks import ask_over
+from tai42_e2e.asks import ask_over, told_withdrawn, withdrawn_ask_over
 from tai42_e2e.echo_routes import echo_route
 from tai42_e2e.fresh_digits import as_typed, fresh_digits
 from tai42_e2e.manifests import BRIDGE_WHATSAPP_PHONE_ID
@@ -52,17 +53,16 @@ async def test_a_question_to_a_typed_number_holds_and_answers_the_person_meta_na
     wa_id = fresh_digits(13)
     withdrawn, question, answer = uniq("typed-q1"), uniq("typed-q2"), uniq("typed-a")
 
-    def ask(text: str) -> asyncio.Task:
+    def ask(text: str, call: Callable[..., Coroutine[Any, Any, object]] = ask_over) -> asyncio.Task[object]:
         mcp = bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token)
-        return asyncio.create_task(
-            ask_over(mcp, {"question": text, "channel": "whatsapp", "recipient": as_typed(wa_id)})
-        )
+        return asyncio.create_task(call(mcp, {"question": text, "channel": "whatsapp", "recipient": as_typed(wa_id)}))
 
-    tasks = [ask(withdrawn)]
+    tasks = [ask(withdrawn, withdrawn_ask_over)]
     try:
         assert (await wait_one_send(bridge.fake_whatsapp, withdrawn))["to"] == as_typed(wa_id)
         (pending,) = [item for item in await pending_items(bridge.api()) if item["question"] == withdrawn]
         await bridge.api().post(f"/api/interactions/{pending['interaction_id']}/cancel")
+        await told_withdrawn(tasks[0], pending["interaction_id"])
 
         # A person holds one question at a time: the second goes out only if the withdrawal let go of the first.
         tasks.append(ask(question))

@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import threading
+import venv
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -19,7 +20,11 @@ from tai42_kit.time_testing import poll_until_blocking
 from tai42_sandbox_local import holder
 from tai42_sandbox_local.holder import HolderPlan, RuleAnswer, RuleLists, holder_argv, holder_pid
 from tai42_sandbox_local.network import make_rule_door, write_rule_lists
+from tai42_sandbox_local.provider import LocalSandbox
 from tai42_sandbox_local.session_root import DiskMount, RootPlan
+
+from .conftest import create_compute
+from .fake_host import FakeHost
 
 
 def _tool(directory: Path, name: str, body: str) -> str:
@@ -69,9 +74,9 @@ def own_signals() -> Iterator[None]:
 
 def test_the_command_makes_every_namespace_and_hands_the_plan_over_whole(plan: HolderPlan) -> None:
     argv = holder_argv("/usr/bin/unshare", plan)
-    assert argv[:-1] == [
+    assert argv[: argv.index("--")] == [
         *("/usr/bin/unshare", "--user", "--map-current-user", "--keep-caps", "--net", "--mount", "--pid"),
-        *("--fork", "--kill-child", "--mount-proc", "--", sys.executable, "-m", "tai42_sandbox_local.holder"),
+        *("--fork", "--kill-child", "--mount-proc"),
     ]
     assert HolderPlan.from_argument(argv[-1]) == plan
 
@@ -93,6 +98,18 @@ def test_the_holder_runs_with_no_app_and_reports_a_failed_step_in_one_line(plan:
     assert ended.stdout.startswith("open the holder's rule door: [Errno 2] No such file or directory")
     assert ended.stdout.count("\n") == 1
     assert ended.stderr == ""
+
+
+async def test_a_session_s_holder_starts_where_only_the_running_process_finds_the_package(
+    sandbox: LocalSandbox, fake_host: FakeHost, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The interpreter has no package installed; the holder's own report of a later step shows that it ran."""
+    venv.create(tmp_path / "bare", symlinks=True)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "bare" / "bin" / "python"))
+    _tool(fake_host.bin, "unshare", 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"')
+    _tool(fake_host.bin, "ip", "echo refused >&2; exit 3")
+    with pytest.raises(SandboxError, match="bring the namespace's loopback up: ip ended with 3: refused"):
+        await create_compute(sandbox)
 
 
 def test_the_holder_imports_the_standard_library_alone() -> None:

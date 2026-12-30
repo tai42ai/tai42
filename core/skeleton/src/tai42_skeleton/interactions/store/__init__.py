@@ -48,6 +48,7 @@ from .settle_dues import _StoreSettleDues
 from .waiter_doors import _StoreWaiterDoors
 from .writes import AskWithdrawnError, PruneResult, _StoreWrites, park_subject_candidates
 from .writes_answers import _StoreAnswerWrites
+from .writes_base import CancelReply
 from .writes_kills import KILL_ACT_ON_ANY, KILL_ACT_ON_PENDING, KillEnqueueResult, _StoreKillWrites
 from .writes_outcomes import _StoreOutcomeWrites
 from .writes_rekey import _StoreRekeyWrites
@@ -86,6 +87,7 @@ __all__ = [
     "SETTLE_DROPPED",
     "AskHead",
     "AskWithdrawnError",
+    "CancelReply",
     "ContinuationDue",
     "ContinuationRetryDrop",
     "InteractionStore",

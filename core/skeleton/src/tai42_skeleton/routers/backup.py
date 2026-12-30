@@ -39,7 +39,7 @@ from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.adapter import read_json_object
-from tai42_skeleton.operations.backup import _DOCUMENT_VERSION, _maybe_await, _registered_section_names
+from tai42_skeleton.operations.backup import _DOCUMENT_VERSION, _registered_section_names
 from tai42_skeleton.operations.backup import import_backup as _import_backup_op
 from tai42_skeleton.operations.backup import list_sections as _list_sections_op
 
@@ -138,7 +138,7 @@ async def export_backup(request: Request) -> Response:
     errors: dict[str, str] = {}
     for name in requested:
         try:
-            sections[name] = _json(await _maybe_await(tai42_app.backup.export_section(name)))
+            sections[name] = _json(await tai42_app.backup.export_section(name))
         except Exception as exc:  # absent subsystem, a payload with no JSON — record, don't 500
             # Also logged, so a genuine exporter code bug is visible server-side.
             text = error_text(exc)

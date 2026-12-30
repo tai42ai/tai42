@@ -195,13 +195,13 @@ def test_the_agents_door_continues_no_thread_and_starts_nothing(declared: dict[s
     )
 
 
-def test_the_model_call_door_starts_a_model_call_alone(declared: dict[str, DoorDeclaration]) -> None:
+def test_the_model_call_door_starts_a_tool_run_and_a_model_call(declared: dict[str, DoorDeclaration]) -> None:
     assert declared["api:model-call"] == DoorDeclaration.model_validate(
         {
             "name": "api:model-call",
             "identity": "caller",
             "thread": "one-shot",
-            "may_start": ("model-call",),
+            "may_start": ("tool-run", "model-call"),
             "owner": "tai42_skeleton.operations.model_call.operation",
         }
     )

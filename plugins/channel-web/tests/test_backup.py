@@ -1,5 +1,5 @@
-"""The ``channel_web_words`` and ``channel_web_gates`` backup sections: export every identity's record,
-import it back, refuse a document that is not an archive, and idempotent registration."""
+"""The ``channel_web_words``, ``channel_web_gates`` and ``channel_web_settings`` backup sections: export every
+identity's record, import it back, refuse a document that is not an archive, and idempotent registration."""
 
 from __future__ import annotations
 
@@ -15,7 +15,16 @@ from tai42_kit.backup.payload import BackupPayloadVersionError
 from tai42_kit.backup.report import keeping_report
 
 from tai42_channel_web import backup
-from tai42_channel_web.backup import ArchiveError, export_gates, export_words, import_gates, import_words
+from tai42_channel_web.backup import (
+    ArchiveError,
+    export_gates,
+    export_settings,
+    export_words,
+    import_gates,
+    import_settings,
+    import_words,
+)
+from tai42_channel_web.store.chat_settings import WebChatSettings, get_chat_settings, set_chat_settings
 from tai42_channel_web.store.entry_gate import (
     RouteGate,
     check_entry_code,
@@ -306,6 +315,63 @@ async def test_the_gates_listing_reads_each_identity_verbatim(web_env, fake_redi
     }
 
 
+_TITLED: dict[str, Any] = {"page_title": "Assistant", "session_ttl_seconds": 7200}
+_RETRIES: dict[str, Any] = {"max_answer_retries": 2, "media": {"max_image_bytes": 5}}
+
+
+async def test_the_settings_export_carries_each_route_s_set_members_and_imports_back(web_env, fake_redis: FakeRedis):
+    await set_chat_settings(IDENTITY, WebChatSettings.model_validate(_TITLED))
+    await set_chat_settings(OTHER_IDENTITY, WebChatSettings.model_validate(_RETRIES))
+    document = await export_settings()
+    assert document == {"version": 1, "settings": {IDENTITY: _TITLED, OTHER_IDENTITY: _RETRIES}}
+    fake_redis.store.clear()
+    assert await import_settings(document) == BackupSectionReport(created=2, details={"skipped_existing": 0})
+    assert await export_settings() == document
+
+
+async def test_the_settings_export_is_empty_when_the_store_is_off(no_web_env):
+    assert await export_settings() == {"version": 1, "settings": {}}
+
+
+@pytest.mark.parametrize(
+    ("mode", "kept", "counts"),
+    [
+        ("skip", _RETRIES, {"created": 1, "details": {"skipped_existing": 1}}),
+        ("overwrite", _TITLED, {"created": 1, "updated": 1, "details": {"skipped_existing": 0}}),
+    ],
+)
+async def test_a_settings_import_leaves_or_replaces_the_settings_set_as_the_mode_says(
+    web_env, fake_redis: FakeRedis, mode, kept, counts
+):
+    await set_chat_settings(IDENTITY, WebChatSettings.model_validate(_RETRIES))
+    with bound_import_mode(mode):
+        report = await import_settings({"version": 1, "settings": {IDENTITY: _TITLED, OTHER_IDENTITY: _TITLED}})
+    assert report == BackupSectionReport(**counts)
+    assert await get_chat_settings(IDENTITY) == WebChatSettings.model_validate(kept)
+    assert await get_chat_settings(OTHER_IDENTITY) == WebChatSettings.model_validate(_TITLED)
+
+
+@pytest.mark.parametrize(
+    "entry", [{}, {"page_title": None}, {"max_answer_retries": 0}, {"keepalive_seconds": 5}, ["not", "a", "record"]]
+)
+async def test_a_settings_document_with_an_invalid_entry_writes_nothing(web_env, fake_redis: FakeRedis, entry):
+    with pytest.raises(ArchiveError, match=IDENTITY):
+        await import_settings({"version": 1, "settings": {OTHER_IDENTITY: _TITLED, IDENTITY: entry}})
+    assert fake_redis.store == {}
+
+
+async def test_a_settings_document_with_media_lists_a_rule_refuses_writes_nothing(web_env, fake_redis: FakeRedis):
+    entry = {"media": {"document_none_sniff_mime_allowlist": ["text/markdown"]}}
+    with pytest.raises(ArchiveError, match=rf"{IDENTITY}.*entries must be on the document allowlist"):
+        await import_settings({"version": 1, "settings": {OTHER_IDENTITY: _TITLED, IDENTITY: entry}})
+    assert fake_redis.store == {}
+
+
+async def test_import_with_settings_refuses_when_the_store_is_off(no_web_env):
+    with pytest.raises(RuntimeError, match="channel_web_settings"):
+        await import_settings({"version": 1, "settings": {IDENTITY: _TITLED}})
+
+
 def test_the_sections_register_once_and_not_as_secrets(stub_app, monkeypatch):
     class _Backup:
         def __init__(self) -> None:
@@ -323,9 +389,10 @@ def test_the_sections_register_once_and_not_as_secrets(stub_app, monkeypatch):
     assert fake.registered == [
         ("channel_web_words", export_words, import_words, False),
         ("channel_web_gates", export_gates, import_gates, False),
+        ("channel_web_settings", export_settings, import_settings, False),
     ]
     backup.register_backup_sections()
-    assert len(fake.registered) == 2
+    assert len(fake.registered) == 3
 
 
 def test_the_routes_package_arms_the_sections_on_startup(stub_app):

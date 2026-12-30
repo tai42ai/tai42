@@ -49,6 +49,7 @@ from tai42_skeleton.config.roll_handoff import RollHandOffUnknownError, RollNotH
 from tai42_skeleton.tools.turn_budget import turn_budget
 
 from .._fakes.bus import FakeBus
+from .._fakes.restarted_worker import APPLY_TIMEOUT_S, FIRST_LIFE_READ_S, restarted_worker
 from .._fakes.undeclared_tool import declares_no_turn_timeout
 
 pytestmark = pytest.mark.usefixtures("process_app_bound")
@@ -137,7 +138,7 @@ def _never_rolls(seen: list[str]) -> Any:
 
 
 async def _decide(
-    bus: FakeBus,
+    bus: FakeBus | WorkerBus,
     report: FleetResult,
     orchestrate: Any,
     *,
@@ -818,3 +819,32 @@ async def test_a_member_release_that_finds_no_serving_loop_is_one_error_line(
     assert outcome.deferred_to == _MEMBER
     (message,) = [record.getMessage() for record in caplog.records if record.levelno >= logging.ERROR]
     assert message.endswith(f"for {_CHANGE} ended, but the release could not reach the serving loop")
+
+
+@in_virtual_time
+async def test_a_hand_off_and_its_release_to_a_member_restarted_into_a_life_that_has_not_joined_end_departed(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The member restarted under its forked child: the new life holds its slot and receives nothing
+    # until it joins, so both ops end at the first read of the life the child acts for, not at the bound.
+    async with restarted_worker(monkeypatch, WorkerKind.backend) as worker:
+        member = worker.identity
+        child = worker.asker
+        child._member_identity = member
+        child._identity = WorkerIdentity(
+            name=f"{member.name}/fork-9", kind=member.kind, pid=9, generation=0, member=False
+        )
+        await worker.restart()
+        replaced = f"replaced by generation {worker.identity.generation} mid-apply"
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+
+        with caplog.at_level(logging.ERROR, logger="tai42_skeleton.config.roll_handoff"), writer_exit_scope():
+            async with bounded_run(APPLY_TIMEOUT_S):
+                with pytest.raises(RollFailedError) as raised:
+                    await _decide(child, _report(sibling_keys=[_KEY]), _never_rolls([]))
+
+        assert replaced in str(raised.value)
+        [release] = [message for message in caplog.messages if "could not be confirmed" in message]
+        assert replaced in release
+        assert loop.time() - start == pytest.approx(2 * FIRST_LIFE_READ_S)

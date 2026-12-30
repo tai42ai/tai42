@@ -90,6 +90,12 @@ def test_queue_name_is_read_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert ArqSettings().queue_name == "tai42_e2e_abc123:arq:queue"
 
 
+def test_a_changed_queue_name_is_applied_by_a_restart() -> None:
+    # A running worker consumes the queue it started on.
+    [group] = [info for info in registered_settings() if info.name == "ArqSettings"]
+    assert {field.name: field.reload_class for field in group.fields}["queue_name"] == "recycle"
+
+
 def test_the_redis_connection_publishes_exactly_its_connection_settings() -> None:
     env_vars = {
         field.env_var

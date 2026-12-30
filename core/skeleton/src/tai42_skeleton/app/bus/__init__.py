@@ -14,7 +14,7 @@ configured runs on :meth:`WorkerBus.local`, the no-op variant.
 Identity
 --------
 A worker is a named SLOT: ``{kind}-{n}`` (``serve-1``, ``backend-2``), the lowest
-free ordinal, claimed atomically in bus Redis at subscribe time with ``SET NX`` on
+free ordinal, claimed atomically in bus Redis when its life begins with ``SET NX`` on
 the claim key and a per-name ``INCR`` generation counter. The claim carries a
 per-process token (uuid4); a heartbeat renews it with a compare-token Lua script,
 and the presence write follows ONLY on a successful renew. A renew miss (token

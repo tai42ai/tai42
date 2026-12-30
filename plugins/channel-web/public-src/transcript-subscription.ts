@@ -21,7 +21,7 @@ export interface TranscriptSink {
   onError(error: Error): void;
   /** Terminal: the session cookie resolves to nothing; only a reload recovers. */
   onSessionExpired(error: Error): void;
-  /** Terminal: the deployment runs no transcript store. */
+  /** Terminal: the deployment runs no store. */
   onStoreOff(error: Error): void;
 }
 

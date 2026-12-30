@@ -34,7 +34,7 @@ class RunnableTools:
             raise UnknownToolError(key)
         return SimpleNamespace(name=key, meta=None)
 
-    async def run_tool(self, key, arguments, *, offload_sync=False, extras=None):
+    async def run_tool(self, key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False):
         self.calls.append((key, arguments, offload_sync))
         if self.gate is not None:
             await park_until(self.gate)

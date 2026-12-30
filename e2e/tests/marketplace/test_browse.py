@@ -124,8 +124,8 @@ async def test_category_facet(marketplace_service: MarketplaceService) -> None:
 
 @pytest.mark.needs("no-stack")
 async def test_sort_name_orders_by_listing_name(marketplace_service: MarketplaceService) -> None:
-    # sort=name orders rows by listing name ASC. The seeded listing names
-    # (e2e-alpha, e2e-beta, e2e-gamma) sort to the alpha, beta, gamma order.
+    # sort=name orders rows by the title a listing is shown under, which is its name where
+    # it sets no display name: e2e-alpha, e2e-beta, e2e-gamma.
     listings = _listings(await marketplace_service.api.get("/api/v1/search?sort=name"))
     assert [row["ref"] for row in listings] == [ALPHA_REF, BETA_REF, GAMMA_REF]
 

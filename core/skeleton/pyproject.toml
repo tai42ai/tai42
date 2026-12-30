@@ -165,7 +165,7 @@ dev = [
     "tai42-kit[langgraph-checkpoint-sqlite]",
     # The chat-model providers the model-call and sampling tests name: a call's settings are
     # read from its provider's own chat class.
-    "tai42-kit[anthropic,google,ollama,xai]>=41.0,<42",
+    "tai42-kit[anthropic,google,mistral,ollama,xai]>=41.0,<42",
     "pytest>=9.2",
     "pytest-timeout>=2.3",
     "pytest-asyncio>=1.3",
@@ -233,6 +233,9 @@ filterwarnings = [
 
 [tool.coverage.run]
 source = ["tai42_skeleton"]
+# ``sys.monitoring`` reports a line once and then stops watching it; the C tracer, the default
+# on Python 3.13, is called for every line run, which nearly doubles the time of a test that starts the app.
+core = "sysmon"
 
 [tool.coverage.report]
 # fail_under is compared to the total rounded to `precision` decimals.

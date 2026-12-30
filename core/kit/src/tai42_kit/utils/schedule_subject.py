@@ -180,6 +180,9 @@ FORWARDED_RECORD_FRAMES_ARG = "backend_schedule_forwarded_record_frames"
 # pauses: the callback chained to the job reads the job's own result, and a paused run's end is not one.
 FOLLOW_UP_ARG = "backend_schedule_follow_up"
 
+# The reserved job kwarg a background task's job carries the run that waits for it under.
+WAITING_RUN_ARG = "backend_schedule_waiting_run"
+
 # The reserved job kwarg of the job that runs the callback of a paused run: the callback and the run's end.
 FOLLOWED_END_ARG = "backend_schedule_followed_end"
 

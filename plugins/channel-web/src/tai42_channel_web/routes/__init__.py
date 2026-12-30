@@ -4,8 +4,8 @@ Importing this package registers every door as a side effect: each door submodul
 carries its ``@tai42_app.http.custom_route`` declaration, and the imports at the foot
 of this module load them all.
 
-The chat routes are PUBLIC; the entry-gate and words management routes are AUTHED — they
-carry the platform api key and declare an explicit action-class.
+The chat routes are PUBLIC; the entry-gate, words and settings management routes are
+AUTHED — they carry the platform api key and declare an explicit action-class.
 
 * ``GET /api/channels/web/chat/{identity}`` — the standalone chat page for one web
   route: the HTML shell around the built bundle. Mints AND registers the visitor's
@@ -94,6 +94,8 @@ expiring; the raw code is returned once at mint and never read back. A gate refu
 uniformly. The words doors (``GET`` / ``PUT`` / ``DELETE /api/channels/web/words/{identity}``)
 read, replace and clear a web route's own words: its refusal pages, drawn by the chat page
 door, and the widget's refusal sentences, handed to the bundle on ``#root``'s ``data-words``.
+The settings doors (``GET`` / ``PUT`` / ``DELETE /api/channels/web/settings/{identity}``) read,
+replace and clear a web route's own settings; a member left unset has the installation's value.
 
 Flood control on these doors is NOT this plugin's: the platform's public-route limiter
 bounds requests per caller ahead of them, and the operator's ingress bounds what
@@ -114,6 +116,7 @@ from tai42_channel_web.routes import (  # noqa: F401  (route registration side-e
     page_routes,
     reaction_routes,
     session_routes,
+    settings_routes,
     stream_routes,
     upload_routes,
     words_routes,

@@ -24,8 +24,8 @@ from tai42_skeleton.operations.member_actions import list_member_actions as _lis
 API_MEMBER_ACTIONS_DOOR = DoorDeclaration(
     name="api:member-actions",
     identity="caller",
-    thread="none",
-    may_start=(),
+    thread="one-shot",
+    may_start=("tool-run",),
     studio_page=None,
     owner=__name__,
 )

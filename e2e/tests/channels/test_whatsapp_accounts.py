@@ -84,11 +84,6 @@ _TOKEN_SECONDS = 5_184_000
 _EXPIRED = "Error validating access token: Session has expired."
 
 
-@pytest.fixture(autouse=True)
-def _reset_whatsapp(fake_whatsapp: FakeWhatsApp) -> None:
-    fake_whatsapp.reset()
-
-
 def _graph_error(code: int, message: str, status: int = 400) -> VendorAnswer:
     return VendorAnswer({"error": {"message": message, "type": "OAuthException", "code": code}}, status)
 

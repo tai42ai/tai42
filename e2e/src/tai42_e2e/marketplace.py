@@ -44,7 +44,7 @@ if TYPE_CHECKING:
 # (``db migrate``/``db status``) — :meth:`MarketplaceService._apply_ddl` drives
 # that CLI path and nothing older. An unresolvable pin fails the out-of-band
 # install loudly rather than silently resolving an older ``db init``-only ref.
-_MARKETPLACE_PIN = "d9e3e4c58fce64971b69c5ebfae6ae6acd9bd876"
+_MARKETPLACE_PIN = "4136c2ebff820359f24d2b14b3f36685ebf3ba68"
 
 # The fleet-e2e workflow DISPATCHES the source sha under test here when a
 # tai-marketplace push drives the run, so the harness boots the registry at the

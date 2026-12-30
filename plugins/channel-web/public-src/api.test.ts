@@ -477,7 +477,7 @@ describe('openChatStream', () => {
     expect(first).not.toBe(second);
   });
 
-  it('flags an unconfigured transcript store as terminal', async () => {
+  it('flags an unconfigured store as terminal', async () => {
     fetchMock.mockResolvedValue(
       reply(501, { error: 'store off', code: 'web_transcript_store_off' }),
     );

@@ -49,7 +49,11 @@ from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.run_identity import conversation_sender_identity
 from tai42_skeleton.interactions.ask import park, validate, wait
 from tai42_skeleton.interactions.ask.delivery import DeliveryFrames
-from tai42_skeleton.interactions.ask.errors import InteractionLimitError, InteractionTimeoutError
+from tai42_skeleton.interactions.ask.errors import (
+    InteractionCancelledError,
+    InteractionLimitError,
+    InteractionTimeoutError,
+)
 from tai42_skeleton.interactions.ask.prepared import AskShape, draft_ask
 from tai42_skeleton.interactions.deferred_run import refuse_park_in_deferred_run
 from tai42_skeleton.interactions.session_ask import current_session_asker, refuse_elsewhere
@@ -61,6 +65,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DELIVERY_FAILED_EVENT_TOPIC",
+    "InteractionCancelledError",
     "InteractionLimitError",
     "InteractionTimeoutError",
     "ask",
@@ -209,9 +214,9 @@ async def ask(
     the typed answer per ``answer_format`` (text->str, confirm->bool, select->chosen value,
     form->validated dict, external->the callback payload), beside it ``reply_to``, the message
     the answering reply quoted (``None`` when it quoted none), and the answer's ``params``.
-    Raises ``InteractionTimeoutError`` on expiry, ``InteractionLimitError`` when
-    the ``max_concurrent`` guard trips, ``ValueError`` for a bad format/argument
-    combination or a blank ``audience``,
+    Raises ``InteractionTimeoutError`` on expiry, ``InteractionCancelledError`` when the
+    question is cancelled, ``InteractionLimitError`` when the ``max_concurrent`` guard trips,
+    ``ValueError`` for a bad format/argument combination or a blank ``audience``,
     :class:`~tai42_skeleton.access_control.write_audience.UnknownAudienceError` (a
     ``ValueError``) for an ``audience`` no principal bears,
     :class:`~tai42_skeleton.access_control.write_audience.AudienceOutsidePersonError` when a

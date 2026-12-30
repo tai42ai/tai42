@@ -20,7 +20,7 @@ from tai42_kit.interactions import park_wait
 from tai42_kit.interactions.outcome_text import failed_outcome_text
 from tai42_kit.interactions.park_adoption import fire_terminal_chain
 from tai42_kit.interactions.park_index import ResolutionRecord
-from tai42_kit.time_testing import STAYS_CLEAR_S, park_until, poll_until, wait_reached
+from tai42_kit.time_testing import STAYS_CLEAR_S, park_until, wait_reached
 
 from tai42_skeleton.interactions import continuation
 from tai42_skeleton.operations.model_call.pause import resume
@@ -222,17 +222,16 @@ async def test_a_resume_cancelled_again_while_its_holder_is_told_still_tells_it(
     resuming = asyncio.create_task(platform.resume(question, "blue"))
     await wait_reached(held.running, "the resumed run's tool call")
     resuming.cancel()
+    await asyncio.wait({resuming})
+    delivering = asyncio.create_task(platform.redeliver_due())
     await wait_reached(telling, "the holder's notice")
     resuming.cancel()
     with pytest.raises(asyncio.CancelledError):
         await resuming
     assert cut == []
     released.set()
-
-    async def told() -> bool:
-        return await platform.live_steps("t") == []
-
-    await poll_until(told)
+    await delivering
+    assert await platform.live_steps("t") == []
     assert len(holder.sent) == 1
     assert platform.tool_lines("t") == [failed_outcome_text({"status": "aborted", "reason": "CancelledError"})]
 

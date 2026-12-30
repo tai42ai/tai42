@@ -32,8 +32,8 @@ from tai42_skeleton.operations.principals import update_principal as _update_pri
 API_PRINCIPALS_DOOR = DoorDeclaration(
     name="api:principals",
     identity="caller",
-    thread="none",
-    may_start=(),
+    thread="one-shot",
+    may_start=("tool-run",),
     studio_page=None,
     owner=__name__,
 )

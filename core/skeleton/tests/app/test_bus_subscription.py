@@ -23,7 +23,7 @@ import asyncio
 import contextlib
 import logging
 import os
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
@@ -38,7 +38,7 @@ from tai42_contract.backend import FleetOpApplied, FleetOpEffect
 from tai42_contract.connectors.types import CustomConnectorRecord
 from tai42_contract.errors import ClientDisconnectedError
 from tai42_kit.settings import TaiBaseSettings, reset_all_settings
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, wait_reached
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 
 import tai42_skeleton.app.bus as bus_package
 from tai42_skeleton.app.applied_env import applied_env_keys
@@ -62,6 +62,7 @@ from tai42_skeleton.app.bus.ops import (
     EvictTemplate,
     FleetOp,
     ReloadConfig,
+    ReloadTool,
 )
 from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
 from tai42_skeleton.app.discarded_build import DISCARDED_BUILD_STATUS, mark_discarded_build, state_discarded_build
@@ -69,6 +70,7 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.lifecycle import bus_subscription as bus_subscription_module
 from tai42_skeleton.app.lifecycle import component_import
 from tai42_skeleton.app.lifecycle.carried_roll import HeldRoll
+from tai42_skeleton.app.lifecycle.errors import LifecycleHandlersError
 from tai42_skeleton.app.recycle import RECYCLED, RecycleError, RecycleReport, RecycleRow, RecycleStop
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.template_delete_referees import agent_holders_of
@@ -77,10 +79,15 @@ from tai42_skeleton.config.recycle_policy import CENSUS_TARGET_KINDS, UNREACHABL
 from tai42_skeleton.connectors.custom.entry import custom_connector_entry
 from tai42_skeleton.connectors.managed_listing import mounted_server
 from tai42_skeleton.connectors.providers.registry import get_connector, register_connector, registrations_fresh
+from tai42_skeleton.jq_library.evictions import evict_library
+from tai42_skeleton.jq_library.places import LIBRARY_DIR_ID
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.operations._broadcast import publish_and_log
+from tai42_skeleton.operations.presets import fanout
 from tai42_skeleton.template import ResourceManager
 from tai42_skeleton.template import resource_manager as rm_mod
 from tai42_skeleton.template.settings import TemplateCacheSettings
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from .._fakes.bus import FakeBus
 from .._fakes.client_ctx import client_ctx_on_server
@@ -479,6 +486,262 @@ def fake_bus_server(monkeypatch: pytest.MonkeyPatch) -> fakeredis.FakeServer:
 
     monkeypatch.setattr(bus_package, "client_ctx", client_ctx_on_server(server))
     return server
+
+
+async def _row_of(bus: WorkerBus, name: str) -> WorkerRow | None:
+    """The census row under ``name``, ``None`` where the census lists none."""
+    return next((row for row in await bus.census() if row.name == name), None)
+
+
+async def _wait_until_ready(bus: WorkerBus) -> None:
+    """Wait until the census lists ``bus``'s own life as ready."""
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        while not any(r.name == bus.identity.name and r.state is WorkerState.ready for r in await bus.census()):
+            await asyncio.sleep(0.01)
+
+
+@contextlib.asynccontextmanager
+async def _serving_sibling(
+    settings: BusSettings, confirm: asyncio.Event | None = None
+) -> AsyncIterator[tuple[WorkerBus, list[dict[str, Any]]]]:
+    """A serve worker ready on the census, and the ops delivered to it, each answered once ``confirm`` is set."""
+    sibling = WorkerBus(settings, kind=WorkerKind.serve, exit_drain=lambda: None)
+    delivered: list[dict[str, Any]] = []
+
+    async def record(op: dict[str, Any], *, deadline: float) -> None:
+        delivered.append(op)
+        if confirm is not None:
+            await confirm.wait()
+
+    subscription = asyncio.create_task(sibling.subscribe(record))
+    try:
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            while not any(row.state is WorkerState.ready for row in await sibling.census()):
+                await asyncio.sleep(0.01)
+        yield sibling, delivered
+    finally:
+        await cancel_and_wait(subscription)
+        await sibling.leave_census()
+
+
+def _app_bus(monkeypatch: pytest.MonkeyPatch, *, apply_timeout: float = WAIT_TIMEOUT_S) -> WorkerBus:
+    """The app's own worker bus, as the boot manifest read leaves it: built, its slot not claimed."""
+    monkeypatch.delenv("TAI_BUS_REDIS_URL", raising=False)
+    reset_all_settings()
+    settings = BusSettings(redis=BusRedisSettings(redis_url="redis://fake"), apply_timeout=apply_timeout)
+    bus = WorkerBus(settings, kind=WorkerKind.serve, exit_drain=app.exit_drain.seconds)
+    monkeypatch.setattr(app, "_bus", bus)
+    return bus
+
+
+@pytest.mark.usefixtures("app_context_requiring_the_boot_read", "fake_bus_server")
+async def test_a_startup_write_reaches_the_fleet_before_the_subscription(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A startup handler that changes the jq library tells the serving sibling, though the starting
+    # process is on no census row yet; the subscription then joins under the name the handler had.
+    bus = _app_bus(monkeypatch)
+    seen: dict[str, Any] = {}
+
+    async def change_the_library() -> None:
+        seen["name"] = app.bus.identity.name
+        seen["row"] = await _row_of(bus, seen["name"])
+        await evict_library()
+
+    monkeypatch.setitem(app._startup_handlers, "test.change_the_library", change_the_library)
+
+    async with _serving_sibling(bus.settings) as (sibling, delivered), app.app_context(Manifest.model_validate({})):
+        await _wait_until_ready(bus)
+        await poll_until(lambda: any(op["op"] == "evict_template" for op in delivered))
+        assert bus.identity.name == seen["name"]
+        assert bus.identity.name != sibling.identity.name
+
+    assert seen["row"] is None
+    evictions = [op for op in delivered if op["op"] == "evict_template"]
+    assert [(op["path"], op["prefix"]) for op in evictions] == [(LIBRARY_DIR_ID, True)]
+
+
+@pytest.mark.usefixtures("app_context_requiring_the_boot_read", "fake_bus_server")
+async def test_a_preset_rebind_from_a_startup_handler_reaches_the_fleet(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A preset created at a start is told to the serving sibling, which binds it without a reload.
+    bus = _app_bus(monkeypatch)
+    reports: list[FleetResult] = []
+
+    async def rebind_a_preset() -> None:
+        reports.append(await fanout._fanout_reload("seeded", await fanout._census_at_start("reload_tool")))
+
+    monkeypatch.setitem(app._startup_handlers, "test.rebind_a_preset", rebind_a_preset)
+
+    async with _serving_sibling(bus.settings) as (_sibling, delivered), app.app_context(Manifest.model_validate({})):
+        await poll_until(lambda: any(op["op"] == "reload_tool" for op in delivered))
+        own = bus.identity.name
+
+    # The start's report names this worker alone: the answers are collected beside the start.
+    (report,) = reports
+    assert not report.local_only
+    assert [(row.name, row.outcome) for row in report.results] == [(own, OpOutcome.applied)]
+    rebinds = [op for op in delivered if op["op"] == "reload_tool"]
+    assert [(op["kind"], op["name"]) for op in rebinds] == [("preset", "seeded")]
+
+
+@pytest.mark.usefixtures("app_context_requiring_the_boot_read", "fake_bus_server")
+async def test_a_startup_write_does_not_wait_for_a_sibling_that_is_slow_to_confirm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bus = _app_bus(monkeypatch)
+    confirm = asyncio.Event()
+    collected: list[FleetResult] = []
+    publish = bus.publish
+
+    async def recorded(*args: Any, **kwargs: Any) -> FleetResult:
+        collected.append(await publish(*args, **kwargs))
+        return collected[-1]
+
+    monkeypatch.setattr(bus, "publish", recorded)
+    seen: dict[str, Any] = {}
+
+    async def change_the_library() -> None:
+        await evict_library()
+        seen["starting"] = app.starting
+        seen["tasks"] = set(app._startup_publishes)
+
+    monkeypatch.setitem(app._startup_handlers, "test.change_the_library", change_the_library)
+
+    async with (
+        _serving_sibling(bus.settings, confirm) as (sibling, delivered),
+        app.app_context(Manifest.model_validate({})),
+    ):
+        # The sibling was told and holds its answer; the start went on and ended.
+        assert not app.starting
+        await poll_until(lambda: bool(delivered))
+        assert seen["starting"] is True
+        (task,) = seen["tasks"]
+        assert app._startup_publishes == {task}
+        confirm.set()
+        await asyncio.wait_for(asyncio.wait({task}), WAIT_TIMEOUT_S)
+        (report,) = [report for report in collected if report.op == "evict_template"]
+        assert {row.name: row.outcome for row in report.results}[sibling.identity.name] is OpOutcome.applied
+        assert app._startup_publishes == set()
+
+
+@pytest.mark.usefixtures("app_context_requiring_the_boot_read", "fake_bus_server")
+async def test_a_startup_publish_names_a_sibling_that_did_not_confirm_in_the_log(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    bus = _app_bus(monkeypatch, apply_timeout=0.3)
+    monkeypatch.setitem(app._startup_handlers, "test.change_the_library", evict_library)
+
+    def unconfirmed() -> list[str]:
+        return [m for m in caplog.messages if "'evict_template' did not fully converge" in m]
+
+    with caplog.at_level(logging.ERROR, logger="tai42_skeleton.operations._broadcast"):
+        async with (
+            _serving_sibling(bus.settings, asyncio.Event()) as (sibling, _delivered),
+            app.app_context(Manifest.model_validate({})),
+        ):
+            await poll_until(lambda: bool(unconfirmed()))
+            assert app._startup_publishes == set()
+
+    (line,) = unconfirmed()
+    assert sibling.identity.name in line
+
+
+@pytest.mark.usefixtures("app_context_requiring_the_boot_read", "fake_bus_server")
+async def test_a_startup_publish_that_raises_is_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    bus = _app_bus(monkeypatch)
+    publish = bus.publish
+
+    async def failing_after_the_send(op: FleetOp, *args: Any, **kwargs: Any) -> FleetResult:
+        report = await publish(op, *args, **kwargs)
+        if op.op == "evict_template":
+            raise RuntimeError("the publish failed")
+        return report
+
+    monkeypatch.setattr(bus, "publish", failing_after_the_send)
+    monkeypatch.setitem(app._startup_handlers, "test.change_the_library", evict_library)
+
+    async with app.app_context(Manifest.model_validate({})):
+        await poll_until(lambda: not app._startup_publishes)
+
+    (record,) = [r for r in caplog.records if r.exc_info and "the publish failed" in str(r.exc_info[1])]
+    assert record.levelno == logging.ERROR
+
+
+@pytest.mark.usefixtures("app_context_requiring_the_boot_read", "fake_bus_server")
+async def test_a_start_that_fails_after_its_write_still_told_the_sibling(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The write is stored, so no later start sends its message again.
+    bus = _app_bus(monkeypatch)
+
+    async def change_the_library_then_fail() -> None:
+        await evict_library()
+        raise RuntimeError("the start failed after its write")
+
+    monkeypatch.setitem(app._startup_handlers, "test.change_the_library", change_the_library_then_fail)
+
+    async with _serving_sibling(bus.settings) as (_sibling, delivered):
+        with pytest.raises(LifecycleHandlersError, match="the start failed after its write"):
+            async with app.app_context(Manifest.model_validate({})):
+                pass
+        await poll_until(lambda: bool(delivered))
+        assert [op["op"] for op in delivered] == ["evict_template"]
+
+
+@pytest.mark.usefixtures("app_context_requiring_the_boot_read", "fake_bus_server")
+async def test_two_messages_of_a_start_keep_their_order_when_the_first_census_is_slow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bus = _app_bus(monkeypatch)
+    classify = bus._classify_workers
+    censuses: list[None] = []
+
+    async def first_one_slow(*args: Any, **kwargs: Any) -> Any:
+        censuses.append(None)
+        if len(censuses) == 1:
+            await asyncio.sleep(0.3)
+        return await classify(*args, **kwargs)
+
+    monkeypatch.setattr(bus, "_classify_workers", first_one_slow)
+
+    async def publish_two() -> None:
+        for name in ("first", "second"):
+            op = ReloadTool(op="reload_tool", kind="preset", name=name)
+            await publish_and_log(
+                bus,
+                op,
+                None,
+                LocalApplyResult(outcome=OpOutcome.applied),
+                expected_at_start=await bus.expected_at_start(),
+            )
+
+    monkeypatch.setitem(app._startup_handlers, "test.publish_two", publish_two)
+
+    async with _serving_sibling(bus.settings) as (_sibling, delivered), app.app_context(Manifest.model_validate({})):
+        await poll_until(lambda: len(delivered) == 2)
+
+    assert [op["name"] for op in delivered] == ["first", "second"]
+
+
+@pytest.mark.usefixtures("app_context_requiring_the_boot_read", "fake_bus_server")
+async def test_a_stop_cancels_a_startup_publish_still_collecting(monkeypatch: pytest.MonkeyPatch) -> None:
+    bus = _app_bus(monkeypatch)
+    monkeypatch.setitem(app._startup_handlers, "test.change_the_library", evict_library)
+    at_shutdown: list[tuple[bool, set[asyncio.Task[FleetResult]]]] = []
+
+    async def record_the_stop() -> None:
+        at_shutdown.append((app.starting, set(app._startup_publishes)))
+
+    monkeypatch.setitem(app._shutdown_handlers, "test.record_the_stop", record_the_stop)
+
+    async with (
+        _serving_sibling(bus.settings, asyncio.Event()) as (_sibling, delivered),
+        app.app_context(Manifest.model_validate({})),
+    ):
+        await poll_until(lambda: bool(delivered))
+        (task,) = app._startup_publishes
+
+    assert task.cancelled()
+    # A shutdown handler's own publish is awaited: the process is not starting any more.
+    assert at_shutdown == [(False, set())]
 
 
 @pytest.mark.usefixtures("app_context_requiring_the_boot_read")

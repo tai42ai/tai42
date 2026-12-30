@@ -180,8 +180,7 @@ def test_fork_child_drops_the_inherited_heartbeat_thread() -> None:
     # not exist there, so the child drops the inherited handle and never stops or joins it.
     bus = make_bus()
     bus._identity = WorkerIdentity(name="serve-1", kind=WorkerKind.serve, pid=1, generation=1)
-    key = bus._settings.presence_key("serve-1")
-    bus._heartbeat = _Heartbeat("tai-worker-bus-heartbeat-serve-1", lambda: bus._heartbeat_main(key))
+    bus._heartbeat = _Heartbeat("tai-worker-bus-heartbeat-serve-1", bus._heartbeat_main)
     bus._fork_child_nonmember()
     assert bus._heartbeat is None
 
@@ -411,13 +410,13 @@ async def test_heartbeat_death_forces_reconnect(
     beat_threads: list[threading.Thread] = []
     real_heartbeat = worker._heartbeat_loop
 
-    async def flaky_heartbeat(r: object, presence_key: str) -> None:
+    async def flaky_heartbeat(r: object) -> None:
         heartbeats["n"] += 1
         beat_threads.append(threading.current_thread())
         if heartbeats["n"] == 1:
             await asyncio.sleep(0.05)
             raise RedisConnectionError("presence refresh lost its pooled connection")
-        await real_heartbeat(r, presence_key)
+        await real_heartbeat(r)
 
     monkeypatch.setattr(worker, "_heartbeat_loop", flaky_heartbeat)
 

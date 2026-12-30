@@ -236,6 +236,7 @@ async def _extract_detach(request: Request) -> dict[str, Any]:
 
 async def _extract_attach_declarations(request: Request) -> dict[str, Any]:
     body = await read_json_object(request)
+    _refuse_unknown_fields(body, "declarations", "options")
     ctx: dict[str, Any] = {"declarations": _require_object(body, "declarations")}
     if "options" in body:
         ctx["options"] = _require_object(body, "options")

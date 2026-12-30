@@ -73,7 +73,7 @@ describe('terminal states', () => {
     expect(await screen.findByText(/reload the page to start a new one/)).toBeInTheDocument();
   });
 
-  it('says so plainly when the deployment runs no transcript store', () => {
+  it('says so plainly when the deployment runs no store', () => {
     stream.state = streamState({ disabled: true, backlogLoaded: false });
     render(app());
 

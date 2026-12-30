@@ -540,4 +540,4 @@ async def test_an_ops_guard_is_read_at_the_attachments_place() -> None:
         {"op": "remove", "path": ["probe", "note"]},
     ]
     applied, skipped = partition_guarded(record, ops)
-    assert ([op["op"] for op in applied], [op["op"] for op in skipped]) == (["remove"], ["set"])
+    assert ([op["op"] for op in applied], [op["op"] for _, op in skipped]) == (["remove"], ["set"])

@@ -62,7 +62,11 @@ async def _assert_a_model_call_on(
 async def test_the_door_table_serves_the_model_call_s_own_door(model_call_stack: TaiStack) -> None:
     listing = await model_call_stack.api().get("/api/doors")
     (served,) = [row for row in listing["doors"] if row["name"] == "api:model-call"]
-    assert (served["identity"], served["thread"], served["may_start"]) == ("caller", "one-shot", ["model-call"])
+    assert (served["identity"], served["thread"], served["may_start"]) == (
+        "caller",
+        "one-shot",
+        ["tool-run", "model-call"],
+    )
 
 
 async def test_through_the_tools_door_the_tool_face_answers_its_answer_alone(

@@ -233,9 +233,9 @@ def wait_fresh_lives(
     higher generation. Keying on the generation ignores a SIGKILLed worker's corpse row — its
     presence key lingers at the OLD generation until its heartbeat TTL — and never counts a
     sibling process's untouched life (another replica's worker) as fresh. A restarted worker
-    answers requests before it has claimed its slot (the claim runs on the bus subscription
-    task the app spawns at the end of its startup), so its census row is the signal that it
-    holds its bus identity. With no ``before`` (the boot shape) any ``count`` ready lives pass."""
+    can answer requests before its census row is up (the row is written by the bus subscription
+    task the app spawns at the end of its startup), so its row is the signal that it takes part
+    in fleet ops. With no ``before`` (the boot shape) any ``count`` ready lives pass."""
     base = dict(before or {})
     gone = base.keys() if replaced is None else replaced
 

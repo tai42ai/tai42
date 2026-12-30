@@ -8,7 +8,7 @@ from collections.abc import Callable
 
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_contract.sandbox import SandboxError, SandboxPolicy, SandboxSessionSpec
+from tai42_contract.sandbox import ProviderCapabilities, SandboxError, SandboxPolicy, SandboxSessionSpec
 from tai42_kit.sandbox import ManagedSandbox, ReachPolicy, reach_in_force, recovery
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
@@ -348,6 +348,31 @@ def test_a_provider_that_first_arrives_by_a_reload_is_reaped(monkeypatch: pytest
 
     run_in_app_context(_NO_PROVIDER, body)
     assert app._sandbox_reaper_task is None
+
+
+@pytest.mark.usefixtures("process_env_restored", "ledger_redis")
+def test_a_reach_whose_first_build_failed_on_a_reload_is_built_by_the_reap_loop(
+    monkeypatch: pytest.MonkeyPatch, reaps: _Reaps
+) -> None:
+    answer = InMemorySandbox.capabilities
+    failures = [SandboxError("the engine gave no answer")]
+
+    async def capabilities(self: InMemorySandbox) -> ProviderCapabilities:
+        if failures:
+            raise failures.pop()
+        return await answer(self)
+
+    monkeypatch.setattr(InMemorySandbox, "capabilities", capabilities)
+
+    async def body() -> None:
+        await run_reload(monkeypatch, _MANIFEST)
+        assert failures == []
+        arrived = app.sandboxes.sandbox
+        assert isinstance(arrived, InMemorySandbox)
+        await reaps.reached(lambda: arrived.applied_reaches != [])
+        assert arrived.applied_reaches == [reach_in_force()]
+
+    run_in_app_context(_NO_PROVIDER, body)
 
 
 @pytest.mark.usefixtures("process_env_restored", "ledger_redis")

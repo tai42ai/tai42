@@ -12,19 +12,22 @@ rows carry a settable PTTL, so an apply that fades a row is exactly what these d
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import cast
 
 import pytest
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import FleetResult, LocalApplyResult, OpOutcome, WorkerBus, WorkerResult
-from tai42_skeleton.app.bus.ops import ListFailedMcps, ReloadTool
+from tai42_skeleton.app.bus.ops import FleetOp, ListFailedMcps, ReloadTool
 from tai42_skeleton.config.recycle_roll import RollOutcome
 from tai42_skeleton.operations import _broadcast
-from tai42_skeleton.operations._broadcast import broadcast, broadcast_after_change, fleet_fanout
+from tai42_skeleton.operations._broadcast import broadcast, broadcast_after_change, fleet_fanout, publish_and_log
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
-from .._fakes.bus import FakeBus, fork_child_bus
+from .._fakes.bus import FakeBus, OutageBus, fork_child_bus
 
 _RELOAD_TOOL = ReloadTool(op="reload_tool", kind="example_tool", name="probe")
 
@@ -73,18 +76,15 @@ async def test_untargeted_snapshot_excludes_self_and_gap_rows(monkeypatch: pytes
     assert bus.expected_at_start_calls == [{"serve-b": 1}]
 
 
-async def test_targeted_broadcast_takes_no_op_start_census(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A targeted op's expected set is the caller's explicit list, not the census, so a
-    # named target stays expected at a known life whether or not its presence row is
-    # still there when publish reads the census.
-    # The snapshot would be pure overhead — and a second census on a path that already
-    # ran one for validation.
+async def test_a_targeted_broadcast_carries_the_lives_its_validation_saw(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A target that restarts across the local apply is judged against the life the caller named,
+    # read by the one census the validation takes.
     bus = _install(monkeypatch, FakeBus(origin="serve-a", remotes=["serve-b"]))
 
     await broadcast(_RELOAD_TOOL, ["serve-b"], _applied)
 
     assert bus.validate_calls == [["serve-b"]]
-    assert bus.expected_at_start_calls == [None]
+    assert bus.expected_at_start_calls == [{"serve-b": 1}]
 
 
 async def test_op_start_census_failure_is_loud_but_never_aborts_the_op(
@@ -567,6 +567,26 @@ async def test_a_preset_fan_out_from_a_member_carries_its_applied_self_entry(mon
     assert local.outcome == OpOutcome.applied
 
 
+async def test_an_unconfirmed_sibling_of_a_preset_fan_out_is_logged_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from tai42_skeleton.operations.presets import fanout
+
+    bus = _install(monkeypatch, FakeBus(origin="serve-a", remotes=["serve-b"]))
+
+    async def unconfirmed(op: FleetOp, *_args: object, **_kwargs: object) -> FleetResult:
+        return FleetResult(op=op.op, results=[WorkerResult(name="serve-b", outcome=OpOutcome.missing)])
+
+    monkeypatch.setattr(bus, "publish", unconfirmed)
+
+    with caplog.at_level(logging.ERROR):
+        await fanout._fanout_reload("p1", None)
+        await fanout._fanout_remove("p1", None)
+
+    lines = [m for m in caplog.messages if "did not fully converge" in m]
+    assert [("'reload_tool'" in line, "'remove_tool'" in line) for line in lines] == [(True, False), (False, True)]
+
+
 def _handed_off_roll() -> RollOutcome:
     """A roll ``serve-1`` handed to its member ``backend-1``: decided, not rolled in the change."""
     roll = _writer_moved_roll(armed=False)
@@ -619,3 +639,86 @@ def test_a_roll_run_in_its_change_reads_deferred_to_nobody() -> None:
         "roll_deferred": False,
         "roll_deferred_to": None,
     }
+
+
+async def _publish_a_reload(bus: FakeBus) -> FleetResult:
+    return await publish_and_log(
+        cast("WorkerBus", bus),
+        _RELOAD_TOOL,
+        None,
+        LocalApplyResult(outcome=OpOutcome.applied),
+        expected_at_start={"serve-b": 1},
+    )
+
+
+async def test_publish_and_log_awaits_the_fleet_outside_a_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    bus = _install(monkeypatch, FakeBus(origin="serve-a", remotes=["serve-b"]))
+
+    report = await _publish_a_reload(bus)
+
+    assert [row.name for row in report.results] == ["serve-a", "serve-b"]
+    assert bus.expected_at_start_calls == [{"serve-b": 1}]
+    assert instance.app._startup_publishes == set()
+
+
+async def test_publish_and_log_at_a_start_answers_for_this_worker_alone_once_the_frame_is_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bus = _install(monkeypatch, FakeBus(origin="serve-a", remotes=["serve-b"]))
+    monkeypatch.setattr(instance.app, "_starting", True)
+    owned: list[asyncio.Task[FleetResult]] = []
+    monkeypatch.setattr(instance.app, "own_startup_publish", owned.append)
+
+    report = await _publish_a_reload(bus)
+
+    assert [(row.name, row.outcome) for row in report.results] == [("serve-a", OpOutcome.applied)]
+    assert bus.expected_at_start_calls == [{"serve-b": 1}]
+    (task,) = owned
+    assert [row.name for row in (await task).results] == ["serve-a", "serve-b"]
+
+
+async def test_publish_and_log_at_a_start_answers_with_the_publish_s_own_outcome_where_nothing_was_sent(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(instance.app, "_starting", True)
+    severed = OutageBus(origin="serve-a", remotes=["serve-b"])
+    severed.down = True
+    _install(monkeypatch, severed)
+
+    report = await _publish_a_reload(severed)
+
+    assert not report.reachable
+    assert instance.app._startup_publishes == set()
+
+    refusing = FakeBus(origin="serve-a", remotes=["serve-b"])
+    _publish_raises(monkeypatch, refusing)
+
+    with pytest.raises(RuntimeError, match="WRONGTYPE"):
+        await _publish_a_reload(refusing)
+    assert instance.app._startup_publishes == set()
+    # The caller has the error, so the task's owner logs none.
+    assert "terminated with an exception" not in caplog.text
+
+
+async def test_a_start_cancelled_before_its_send_leaves_the_publish_to_the_apps_stop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bus = _install(monkeypatch, FakeBus(origin="serve-a", remotes=["serve-b"]))
+    monkeypatch.setattr(instance.app, "_starting", True)
+    publishing = asyncio.Event()
+
+    async def never_sent(*_args: object, **_kwargs: object) -> FleetResult:
+        publishing.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    monkeypatch.setattr(bus, "publish", never_sent)
+    start = asyncio.create_task(_publish_a_reload(bus))
+    await asyncio.wait_for(publishing.wait(), WAIT_TIMEOUT_S)
+    await cancel_and_wait(start)
+
+    (publish,) = instance.app._startup_publishes
+    await instance.app._cancel_startup_publishes()
+
+    assert publish.cancelled()
+    assert instance.app._startup_publishes == set()

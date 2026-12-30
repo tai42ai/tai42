@@ -56,7 +56,15 @@ class _Tools:
     async def get_tool(self, key: str) -> SimpleNamespace:
         return SimpleNamespace(name=key, meta=None)
 
-    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras: Any = None) -> object:
+    async def run_tool(
+        self,
+        key: str,
+        arguments: dict,
+        *,
+        offload_sync: bool = False,
+        extras: Any = None,
+        raise_failed_result: bool = False,
+    ) -> object:
         return self.result
 
 

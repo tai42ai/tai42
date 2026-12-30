@@ -34,7 +34,7 @@ from tai42_e2e.real_claude_code import (
     assert_the_pinned_engine_answered,
 )
 from tai42_e2e.session_files import file_put, session_file
-from tai42_e2e.session_log import engine_turns, event, event_names, events, input_reply, turn_reply
+from tai42_e2e.session_log import engine_turns, event, event_names, events, input_reply, input_turn, turn_reply
 from tai42_e2e.session_setup import close, person, person_key, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
@@ -42,7 +42,7 @@ from tai42_e2e_fixtures.sandbox_computes import created_hosts
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
 
 from ._claude_home import copied_entries, first_message, kept_entries, ledger
-from ._claude_support import BASH_ALLOWED, claude_session, engine_home, session_home
+from ._claude_support import BASH_ALLOWED, claude_session, engine_home, sent_turn, session_home
 
 pytestmark = REAL_LEG
 
@@ -345,7 +345,7 @@ async def test_a_background_task_s_end_opens_the_engine_s_turn_and_the_next_inpu
     accepted = await api.post(f"/api/sessions/{session_id}/input", json={"text": "Reply with exactly: next"})
     assert (await turn_reply(api, session_id, count=count, deadline=REAL_TURN_DEADLINE)).strip()
     logged = await events(api, session_id)
-    turn = accepted["turn"]
+    turn = await input_turn(api, session_id, accepted["input_id"])
     assert [frame["data"] for frame in _of_turn(logged, "turn.started", turn)] == [{"input_id": accepted["input_id"]}]
     for name in ("message.final", "usage", "turn.ended"):
         assert len(_of_turn(logged, name, turn)) == 1, name
@@ -415,11 +415,8 @@ async def test_a_stop_right_after_an_input_ends_that_turn_once_and_the_next_turn
 ) -> None:
     api = person(claude_agent_stack, uniq)
     session_id = await anthropic_session(api, uniq)
-    accepted = await api.post(
-        f"/api/sessions/{session_id}/input", json={"text": "Count from 1 to 300, one number per line."}
-    )
-    assert await api.post(f"/api/sessions/{session_id}/stop", json={}) == {"turn": accepted["turn"]}
-    stopped = accepted["turn"]
+    stopped = await sent_turn(api, session_id, "Count from 1 to 300, one number per line.")
+    assert await api.post(f"/api/sessions/{session_id}/stop", json={}) == {"turn": stopped}
     await event(api, session_id, "turn.ended", deadline=REAL_TURN_DEADLINE)
     assert (await input_reply(api, session_id, "Reply with exactly: after", deadline=REAL_TURN_DEADLINE)).strip()
     logged = await events(api, session_id)

@@ -13,6 +13,7 @@ from tai42_e2e.seeding import seed_editor_principal
 from tai42_e2e.session_log import event, events, events_named
 from tai42_e2e.session_rows import state
 from tai42_e2e.session_setup import close, opened, person, template
+from tai42_e2e.session_store import hold_released
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
@@ -26,6 +27,7 @@ async def test_an_input_sent_while_a_turn_runs_waits_and_a_stop_reaches_the_runn
 ) -> None:
     api = person(sessions_stack, uniq)
     session_id = await opened(api, await template(api, uniq, kind_settings={"hold": True}))
+    await hold_released(sessions_stack, session_id)
     first = await api.post(f"/api/sessions/{session_id}/input", json={"text": "one"})
     assert first["turn"] == 1
     await event(api, session_id, "turn.started")
@@ -58,6 +60,7 @@ async def test_a_command_sent_through_another_worker_waits_for_the_holder_and_ru
     holding = key.api(sessions_stack.base_url(sessions_stack.port_a))
     other = key.api(sessions_stack.base_url(sessions_stack.port_b))
     session_id = await opened(holding, await template(holding, uniq, kind_settings={"hold": True}))
+    await hold_released(sessions_stack, session_id)
     assert (await holding.post(f"/api/sessions/{session_id}/input", json={"text": "one"}))["turn"] == 1
     await event(holding, session_id, "turn.started")
 

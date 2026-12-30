@@ -18,7 +18,7 @@ import pytest
 from tai42_contract.backend import CrontabCadence
 from tai42_contract.hooks import HookParams
 from tai42_contract.manifest import ExtensionElement
-from tai42_contract.template import TemplateNotFoundError
+from tai42_contract.template import TemplatedText, TemplateNotFoundError
 from tai42_contract.tools import ReferenceHolder, TemplateRef
 from tai42_kit.clients.testing import client_ctx_yielding
 
@@ -49,7 +49,7 @@ _MANIFEST = {
         {
             "title": "fx",
             "module": "tests.presets._fixtures",
-            "include": ["weather", "echo", "plan_tool"],
+            "include": ["weather", "echo", "plan_tool", "payload_echo"],
             "extensions": {"echo": [["jqpass"]]},
         },
         {"title": "slots", "module": "tests.tools._template_slot_fixtures", "include": ["render_prompt"]},
@@ -119,6 +119,29 @@ def test_a_missing_schema_id_is_refused_before_the_render_at_create(versioning_p
             output_schema={"id": "schemas/missing"},
         )
         assert verdict == {"valid": False, "error": _SCHEMA_MISS}
+
+    run_within(instance.app.app_context(_manifest()), body)
+
+
+@pytest.mark.parametrize("field", ["input_map", "output_map"])
+def test_a_map_including_an_absent_file_under_ignore_missing_is_stored(versioning_pg, store, field: str) -> None:
+    async def body() -> None:
+        fields: dict[str, Any] = {
+            "input_schema": {"type": "object"},
+            field: TemplatedText(content="{% include 'maps/absent' ignore missing %}."),
+        }
+        await preset_ops.create_preset(
+            name="p",
+            base_tool="payload_echo",
+            description="d",
+            fixed_kwargs={},
+            extensions=[],
+            output_schema=None,
+            **fields,
+        )
+        await _save("p", **fields)
+        await preset_ops.rollback_preset(name="p", version=1)
+        assert await _versions("p") == [1, 2]
 
     run_within(instance.app.app_context(_manifest()), body)
 

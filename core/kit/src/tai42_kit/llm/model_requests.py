@@ -15,6 +15,8 @@ from langchain.agents.middleware import AgentMiddleware, ModelCallLimitMiddlewar
 from langchain.agents.middleware.types import ModelRequest, ModelResponse
 from langchain_core.messages import AIMessage
 
+from tai42_kit.llm.request_end import ending_reasons
+
 __all__ = ["CutOffToolCallError", "ModelRequestsMiddleware", "StepBound", "cut_by_length"]
 
 #: The statuses a provider answers where it refuses what the request holds, not who asks nor when.
@@ -94,15 +96,7 @@ class ModelRequestsMiddleware(AgentMiddleware):
 
 def cut_by_length(answer: AIMessage) -> bool:
     """Whether the provider says a length limit ended ``answer``, wherever its adapter keeps the reason."""
-    told = answer.response_metadata
-    incomplete = told.get("incomplete_details") or {}
-    reasons = (
-        told.get("finish_reason"),
-        told.get("normalized_finish_reason"),
-        told.get("done_reason"),
-        incomplete.get("reason"),
-    )
-    return any(reason is not None and _CUT_BY_LENGTH.fullmatch(reason) for reason in reasons)
+    return any(_CUT_BY_LENGTH.fullmatch(reason) for reason in ending_reasons(answer.response_metadata))
 
 
 def _refuse_cut_off(response: ModelResponse, answer_tools: Collection[str]) -> None:

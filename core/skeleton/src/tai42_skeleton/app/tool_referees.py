@@ -468,6 +468,10 @@ async def _states_referee(names: frozenset[str]) -> dict[str, list[ReferenceHold
     return holders
 
 
+#: The referees of the schedules and the hooks that call a tool or name it in their arguments.
+AUTOMATION_TOOL_REFEREES = (_schedule_referee, _hook_referee)
+
+
 def register_platform_tool_referees() -> None:
     """Arm the platform-internal referees on the live app's referee collections.
 
@@ -476,8 +480,7 @@ def register_platform_tool_referees() -> None:
     owned kind's names on the delete seam, for that kind.
     """
     for referee in (
-        _schedule_referee,
-        _hook_referee,
+        *AUTOMATION_TOOL_REFEREES,
         _conversation_route_referee,
         _conversation_config_referee,
         _agent_referee,

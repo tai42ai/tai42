@@ -84,3 +84,10 @@ async def test_an_upsert_checks_an_existing_record_for_an_edit_and_gives_a_creat
     async with ownership.owners_upsert(_KIND, "old", read=lambda: _reading(widget)) as edited:
         assert (edited.owner, edited.record) == ("bob", widget)
     assert ownership.checks == [(OwnershipAct.EDIT, "old")]
+
+
+async def test_a_create_is_the_acting_principal_s_and_checks_nothing() -> None:
+    ownership = AccessOffOwnership(acting="alice")
+    async with ownership.owned_create(_KIND) as owner:
+        assert owner == "alice"
+    assert ownership.checks == []

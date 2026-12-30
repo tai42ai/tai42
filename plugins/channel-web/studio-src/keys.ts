@@ -7,3 +7,8 @@ export function entryGateKey(identity: string): readonly ['channel-web', 'entry-
 export function wordsKey(identity: string): readonly ['channel-web', 'words', string] {
   return ['channel-web', 'words', identity];
 }
+
+/** The query key of one web chat's own settings, keyed by the route's `our_identity`. */
+export function chatSettingsKey(identity: string): readonly ['channel-web', 'settings', string] {
+  return ['channel-web', 'settings', identity];
+}

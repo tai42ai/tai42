@@ -129,13 +129,23 @@ _RESULT_BOUND = 1024 * 1024
 #: How many calls each figure is the median of.
 _TIMED_CALLS = 10
 
+# The two parts of the bound of a save's prepare command. A sandbox's idle time starts at the latest moment a command
+# may run to, so their sum and the idle time together lie inside the wait for its sleep.
+_CREATE_SECONDS = 15
+_PROBE_SECONDS = 30
+
 
 # -- fixtures --------------------------------------------------------------------------------------
 
 
 @pytest.fixture(scope="module")
 def stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
-    yield from booted_docker_command_stack(infra, tmp_path_factory.mktemp("code-docker"))
+    yield from booted_docker_command_stack(
+        infra,
+        tmp_path_factory.mktemp("code-docker"),
+        TAI_SANDBOX_CREATE_TIMEOUT_SECONDS=str(_CREATE_SECONDS),
+        TAI_MCP_MCP_PROBE_TIMEOUT=str(_PROBE_SECONDS),
+    )
 
 
 # -- helpers ---------------------------------------------------------------------------------------
@@ -231,7 +241,7 @@ async def test_it_runs_in_its_owner_s_sandbox_whoever_calls_one_process_per_repl
     tool = await make_code_tool(stack, uniq, owner, definition_of(_PLACE), sharees=[sharee])
     where = tool.served("where")
     ran = [
-        await ask(stack, where, caller.token, port=port)
+        await ask(stack, where, caller.token, replica_port=port)
         for port in (stack.port_a, stack.port_b)
         for caller in (owner, sharee)
     ]
@@ -262,8 +272,10 @@ async def test_it_runs_in_its_owner_s_sandbox_whoever_calls_one_process_per_repl
         assert told not in values
 
     # A file it keeps is there for its next call, on either replica, and for the owner's other servers.
-    await ask(stack, tool.served("write"), sharee.token, port=stack.port_a, path="kept.txt", text="kept")
-    assert await ask(stack, tool.served("read"), owner.token, port=stack.port_b, path="kept.txt") == {"text": "kept"}
+    await ask(stack, tool.served("write"), sharee.token, replica_port=stack.port_a, path="kept.txt", text="kept")
+    assert await ask(stack, tool.served("read"), owner.token, replica_port=stack.port_b, path="kept.txt") == {
+        "text": "kept"
+    }
     name = uniq("cmd")
     beside = await make_connector(api_of(stack, owner), command_body(name))
     await start_connect(api_of(stack, owner), beside, way="connect")
@@ -362,11 +374,15 @@ async def test_the_packages_are_the_ones_the_save_locked(stack: TaiStack, uniq: 
     first, second = [definition_of(PACKAGE_CODE, packages=[f"{PACKAGE}=={version}"]) for version in PACKAGE_VERSIONS]
     tool = await make_code_tool(stack, uniq, owner, first)
     for port in (stack.port_a, stack.port_b):
-        assert await ask(stack, tool.served("version"), owner.token, port=port) == {"version": PACKAGE_VERSIONS[0]}
+        assert await ask(stack, tool.served("version"), owner.token, replica_port=port) == {
+            "version": PACKAGE_VERSIONS[0]
+        }
 
     await edit(stack, owner, tool, definition=second)
     for port in (stack.port_a, stack.port_b):
-        assert await ask(stack, tool.served("version"), owner.token, port=port) == {"version": PACKAGE_VERSIONS[1]}
+        assert await ask(stack, tool.served("version"), owner.token, replica_port=port) == {
+            "version": PACKAGE_VERSIONS[1]
+        }
 
 
 # -- the owner's accounts --------------------------------------------------------------------------
@@ -516,7 +532,10 @@ async def test_a_share_a_disable_and_a_delete_decide_who_calls_it(stack: TaiStac
     await wait_served(stack, echo, token=sharee.token)
     assert await ask(stack, echo, sharee.token, text="called") == {"text": "called"}
 
+    # An administrator disables a private connector alone; its owner shares it again while it is disabled.
+    await api.post(f"{tool.path}/unshare")
     await act_on_team_thing(stack.api(), "connectors", tool.id, "disable")
+    await api.post(f"{tool.path}/share", json={"with": [sharee.owner_id]})
     for caller in (owner, sharee):
         assert await refused(caller)
     await act_on_team_thing(stack.api(), "connectors", tool.id, "enable")
@@ -609,7 +628,9 @@ async def test_a_restored_tool_is_served_with_the_code_and_the_packages_it_was_s
         assert again[field] == stored[field], field
     await connect(stack, tool, owner)
     for port in (stack.port_a, stack.port_b):
-        assert await ask(stack, tool.served("version"), owner.token, port=port) == {"version": PACKAGE_VERSIONS[0]}
+        assert await ask(stack, tool.served("version"), owner.token, replica_port=port) == {
+            "version": PACKAGE_VERSIONS[0]
+        }
 
 
 # -- the command line ------------------------------------------------------------------------------

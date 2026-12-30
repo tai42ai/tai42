@@ -139,6 +139,50 @@ def test_the_preset_referee_answers_a_schema_id_a_fixed_kwargs_id_and_a_binding_
     run_in_app_context(_MANIFEST, body)
 
 
+def test_the_preset_referee_answers_the_file_each_schema_and_each_map_names(presets) -> None:
+    async def body() -> None:
+        presets["p"] = PresetBody(
+            base_tool="echo",
+            description="Every text by id.",
+            output_schema=TemplatedText(id="schemas/out"),
+            input_schema=TemplatedText(id="schemas/in"),
+            input_map=TemplatedText(id="maps/in"),
+            output_map=TemplatedText(content="{% include 'maps/out' %}"),
+        )
+        presets["q"] = PresetBody(
+            base_tool="echo", description="Inline maps.", input_schema={"type": "object"}, input_map=".", output_map="."
+        )
+        assert await template_delete_referees._preset_referee() == {
+            template: [_holder(holder_kinds.PRESET, "p", site, template)]
+            for template, site in (
+                ("schemas/out", "output_schema"),
+                ("schemas/in", "input_schema"),
+                ("maps/in", "input_map"),
+                ("maps/out", "output_map"),
+            )
+        }
+
+    run_in_app_context(_MANIFEST, body)
+
+
+def test_the_preset_referee_answers_an_optional_file_of_a_schema_and_none_of_a_map(presets) -> None:
+    async def body() -> None:
+        optional = TemplatedText(content="{% include 'parts/x' ignore missing %}.")
+        required = TemplatedText(content="{% include 'parts/x' ignore missing %}{% include 'parts/x' %}")
+        presets["p"] = PresetBody(base_tool="echo", description="d", output_schema=optional, output_map=optional)
+        presets["q"] = PresetBody(
+            base_tool="echo", description="d", input_schema={"type": "object"}, input_map=optional, output_map=required
+        )
+        assert await template_delete_referees._preset_referee() == {
+            "parts/x": [
+                _holder(holder_kinds.PRESET, "p", "output_schema", "parts/x"),
+                _holder(holder_kinds.PRESET, "q", "output_map", "parts/x"),
+            ]
+        }
+
+    run_in_app_context(_MANIFEST, body)
+
+
 async def test_the_preset_referee_with_no_store_reads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(template_delete_referees, "_skeleton_store_configured", lambda: False)
     monkeypatch.setattr(type(instance.app._presets_facet), "list_active_bodies", _never)

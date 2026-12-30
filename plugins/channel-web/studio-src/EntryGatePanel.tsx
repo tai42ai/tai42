@@ -5,72 +5,37 @@
  * doors, each surfacing its failures LOUDLY here. A caller who may not write a door is not
  * offered it: the switch is held, still showing its state, and Mint and Revoke are left out.
  *
- * Where the web channel's routes are not mounted on this deployment the panel makes no
- * request and says so. The panel holds its own query cache (the host's is not shared
- * across the plugin boundary) carrying the host's rule, no retry, and renders only SDK
- * components and tokens, so it themes with the host in both themes.
+ * It renders only SDK components and tokens, so it themes with the host in both themes.
  */
 import {
   Button,
-  Card,
   Checkbox,
   ConfirmDialog,
-  EmptyState,
   errorMessage,
   ErrorState,
   type RoutePanelProps,
   Skeleton,
+  Stack,
   useCanWrite,
 } from '@tai42/studio-sdk';
-import { QueryClientProvider } from '@tanstack/react-query';
-import { type CSSProperties, type ReactNode, useState } from 'react';
+import { type ReactNode, useState } from 'react';
 
 import { EntryCodesTable } from './EntryCodesTable';
+import { gatePrefix } from './gate-client';
 import { MintEntryCodeDialog } from './MintEntryCodeDialog';
-import { getMountBase } from './mount-base';
-import { panelQueryClient } from './query-client';
+import { RouteSection, SectionCard } from './RouteSection';
 import { useEntryGate } from './useEntryGate';
 
-const headerStyle: CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  gap: 'var(--tai-space-3)',
-  margin: '0 0 var(--tai-space-4)',
-};
-
-const bodyStyle: CSSProperties = {
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 'var(--tai-space-4)',
-};
-
-const titleStyle: CSSProperties = { margin: 0, fontSize: 'var(--tai-text-lg)' };
-
-/** The card shown where the web channel's routes are not mounted on this deployment. */
-function GateUnavailable(): ReactNode {
-  return (
-    <Card>
-      <div style={headerStyle}>
-        <h2 style={titleStyle}>Entry gate</h2>
-      </div>
-      <EmptyState
-        title="Entry gate unavailable"
-        description="The web channel's routes are not mounted on this deployment, so its entry gate cannot be read or changed here. Load the web channel to manage entry codes."
-      />
-    </Card>
-  );
-}
+const TITLE = 'Entry gate';
 
 export function EntryGatePanel({ route }: RoutePanelProps): ReactNode {
-  const base = getMountBase();
-  // The panel's own query cache, held for the life of the mounted panel.
-  const [queryClient] = useState(panelQueryClient);
-  if (base === null) return <GateUnavailable />;
   return (
-    <QueryClientProvider client={queryClient}>
-      <GatePanel base={base} identity={route.our_identity} />
-    </QueryClientProvider>
+    <RouteSection
+      title={TITLE}
+      unavailable="The web channel's routes are not mounted on this deployment, so its entry gate cannot be read or changed here. Load the web channel to manage entry codes."
+    >
+      {(base) => <GatePanel base={base} identity={route.our_identity} />}
+    </RouteSection>
   );
 }
 
@@ -83,9 +48,10 @@ function GatePanel({
 }): ReactNode {
   const [minting, setMinting] = useState(false);
   // The projection lists a door under its route template, not under a route's own identity.
-  const canSet = useCanWrite(`${base}/gates/{identity}`, 'PUT');
-  const canMint = useCanWrite(`${base}/gates/{identity}/codes`, 'POST');
-  const canRevoke = useCanWrite(`${base}/gates/{identity}/codes/{code_id}`, 'DELETE');
+  const door = `${gatePrefix(base)}/{identity}`;
+  const canSet = useCanWrite(door, 'PUT');
+  const canMint = useCanWrite(`${door}/codes`, 'POST');
+  const canRevoke = useCanWrite(`${door}/codes/{code_id}`, 'DELETE');
   const {
     gate,
     toggleMutation,
@@ -104,7 +70,7 @@ function GatePanel({
     body = <ErrorState message={errorMessage(gate.error)} onRetry={() => void gate.refetch()} />;
   } else {
     body = (
-      <div style={bodyStyle}>
+      <Stack>
         <Checkbox
           label="Require an entry code"
           checked={gate.data.enabled}
@@ -125,15 +91,15 @@ function GatePanel({
               : null
           }
         />
-      </div>
+      </Stack>
     );
   }
 
   return (
-    <Card>
-      <div style={headerStyle}>
-        <h2 style={titleStyle}>Entry gate</h2>
-        {canMint ? (
+    <SectionCard
+      title={TITLE}
+      action={
+        canMint ? (
           <Button
             variant="primary"
             onClick={() => {
@@ -142,8 +108,9 @@ function GatePanel({
           >
             Mint entry code
           </Button>
-        ) : null}
-      </div>
+        ) : null
+      }
+    >
       {body}
       {minting ? (
         <MintEntryCodeDialog
@@ -203,6 +170,6 @@ function GatePanel({
           </p>
         </ConfirmDialog>
       ) : null}
-    </Card>
+    </SectionCard>
   );
 }

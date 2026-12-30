@@ -98,25 +98,29 @@ class _BroadcastMixin(_ConfigServiceBase):
         the roll target it. One read yields both facts: the ``{name: generation}`` membership the
         publish is judged against, and every census row of a recycle target kind but the writer
         (``name -> (kind, generation)``, gap rows included: the roll waits a target that is not
-        ready back to ready before recycling it). A reload naming its ``targets`` takes no
-        membership (``None``): its expected set is its target list, which the bus judges by itself.
+        ready back to ready before recycling it). A reload naming its ``targets`` is judged
+        against its target list, and the membership gives each named target's life: a newer life
+        that holds the target's slot and has not joined reads ``departed``.
 
         A census that cannot be read yields ``(None, {})`` (:func:`op_start_census`): no recycle
-        target is pinned and, for a whole-fleet reload, the publish-time census stands in for the
-        membership. The persist already landed, so the failed read never aborts the reload.
+        target is pinned; the publish-time census stands in for a whole-fleet reload's membership,
+        and a named target that census does not see is expected at the last life its slot minted.
+        The persist already landed, so the failed read never aborts the reload.
         """
         bus = cast("WorkerBus", self._bus)
-        without = "no recycle target is pinned"
+        without = (
+            "a named target off the publish-time census is expected at the last life its slot minted and no recycle "
+            "target is pinned"
+        )
         if targets is None:
             without = (
                 "the publish-time census stands in for the membership (a worker whose presence fades during the "
-                f"local apply may go unreported) and {without}"
+                "local apply may go unreported) and no recycle target is pinned"
             )
         rows = await op_start_census(bus.census, op_name, without=without)
         if rows is None:
             return None, {}
-        membership = bus.expected_from_census(rows) if targets is None else None
-        return membership, pinned_recycle_targets(rows, writer.name)
+        return bus.expected_from_census(rows), pinned_recycle_targets(rows, writer.name)
 
     def _record_reload(
         self, writer: WorkerIdentity, pinned: Mapping[str, tuple[WorkerKind, int]], report: FleetResult
@@ -490,8 +494,8 @@ class _BroadcastMixin(_ConfigServiceBase):
 
         ``targets`` are checked against the census before anything reloads (a name absent from it is
         a :class:`~tai42_skeleton.operations.errors.BadRequestError`). The one census read before
-        the local reload pins the recycle targets and, for a whole-fleet reload, the membership the
-        report is judged against. This worker reloads through the gate when it is a member the
+        the local reload pins the recycle targets and gives the membership the report is judged
+        against, each named target's life in it. This worker reloads through the gate when it is a member the
         reload addresses (:func:`apply_and_publish`). A local reload that fails still broadcasts —
         the siblings converge on the persisted state — and the recycle below still settles on its
         report: a writer's reload refused at its epoch build leaves it serving its previous epoch

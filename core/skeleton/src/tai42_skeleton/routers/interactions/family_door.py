@@ -8,8 +8,8 @@ from tai42_contract.doors import DoorDeclaration
 API_INTERACTIONS_DOOR = DoorDeclaration(
     name="api:interactions",
     identity="caller",
-    thread="none",
-    may_start=(),
+    thread="one-shot",
+    may_start=("tool-run",),
     studio_page=None,
     owner=__name__,
 )

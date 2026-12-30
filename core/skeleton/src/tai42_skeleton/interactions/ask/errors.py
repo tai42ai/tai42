@@ -1,4 +1,4 @@
-"""The ``ask`` error types: the timeout and the open-question-limit refusals.
+"""The ``ask`` error types: the timeout, the cancel and the open-question-limit refusals.
 
 Each is tagged with the error kind the tool layer surfaces.
 """
@@ -13,6 +13,12 @@ class InteractionTimeoutError(Exception):
 
     # No answer arrived within the timeout budget.
     __tai_error_kind__ = ErrorKind.TIMED_OUT
+
+
+class InteractionCancelledError(Exception):
+    """Raised when the question ``ask`` waits on is cancelled."""
+
+    __tai_error_kind__ = ErrorKind.CANCELLED
 
 
 def no_answer_text(budget: float, interaction_id: str) -> str:

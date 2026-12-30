@@ -6,6 +6,7 @@ body, a connection setting shows on the request (the credential header) or on th
 setting the provider can carry neither way is refused at build.
 """
 
+import time
 from collections.abc import Callable, Mapping
 from typing import Any, ClassVar
 
@@ -300,6 +301,61 @@ def test_the_timeout_is_applied_by_the_client(stub: ProviderStub, provider: str)
     assert _TIMEOUT_OF[provider](llm) == 9
 
 
+@pytest.fixture
+def _no_wait_between_tries(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+
+
+# (what is given, the requests a call that always fails then makes)
+_TRIES = [({"max_retries": 0}, 1), ({"max_retries": 1}, 2), ({"max_retries": 2}, 3), ({"max_retries": "2"}, 3)]
+
+
+# How a request fails that each provider's client sends again.
+_FAILURE_SENT_AGAIN: dict[str, Any] = {"openai": 503, "xai": 503, "mistral": "drop", "anthropic": 503, "google": 503}
+
+
+def _requests_of_a_failed_call(stub: ProviderStub, failure: Any, call: Callable[[], object]) -> int:
+    stub.failure = failure
+    with pytest.raises(Exception):  # noqa: B017, PT011 - each library raises its own error
+        call()
+    return len(stub.requests)
+
+
+@pytest.mark.usefixtures("_no_wait_between_tries")
+@pytest.mark.parametrize(("given", "requests"), _TRIES)
+@pytest.mark.parametrize("provider", list(_FAILURE_SENT_AGAIN))
+def test_max_retries_counts_the_tries_after_the_first(
+    stub: ProviderStub, provider: str, given: dict[str, Any], requests: int
+) -> None:
+    llm = build_against(provider, stub, **given)
+    assert _requests_of_a_failed_call(stub, _FAILURE_SENT_AGAIN[provider], lambda: llm.invoke("hello")) == requests
+
+
+# The chat model moves a declared field given inside ``model_kwargs`` into that field and warns.
+@pytest.mark.filterwarnings("ignore:Parameters {'max_retries'} should be specified explicitly:UserWarning")
+@pytest.mark.usefixtures("_no_wait_between_tries")
+@pytest.mark.parametrize(
+    ("provider", "given"), [("google", {"retries": 1}), ("mistral", {"model_kwargs": {"max_retries": 1}})]
+)
+def test_max_retries_counts_the_same_under_each_name_it_is_given(
+    stub: ProviderStub, provider: str, given: dict[str, Any]
+) -> None:
+    llm = build_against(provider, stub, **given)
+    assert _requests_of_a_failed_call(stub, _FAILURE_SENT_AGAIN[provider], lambda: llm.invoke("hello")) == 2
+
+
+@pytest.mark.parametrize("provider", ["mistral", "google"])
+def test_a_max_retries_that_is_no_number_is_refused_by_name(stub: ProviderStub, provider: str) -> None:
+    with pytest.raises(ValueError, match=f"{provider}: max_retries: "):
+        build_against(provider, stub, max_retries="many")
+
+
+@pytest.mark.parametrize("provider", ["mistral", "google"])
+def test_the_librarys_own_count_stands_when_no_max_retries_is_given(stub: ProviderStub, provider: str) -> None:
+    llm = build_against(provider, stub)
+    assert llm.max_retries == type(llm).model_fields["max_retries"].default
+
+
 # -- embedding builders ------------------------------------------------------------------------------
 
 # The request header a setting shows as.
@@ -473,6 +529,24 @@ _EMBEDDING_TIMEOUT_OF: dict[str, Any] = {
 def test_the_embedding_timeout_is_applied_by_the_client(stub: ProviderStub, provider: str) -> None:
     emb = _build_embedding(provider, stub, timeout=9)
     assert _EMBEDDING_TIMEOUT_OF[provider](emb) == 9
+
+
+@pytest.mark.usefixtures("_no_wait_between_tries")
+@pytest.mark.parametrize(("given", "requests"), [*_TRIES, ({"max_retries": None}, 1)])
+def test_a_mistral_embeddings_max_retries_counts_the_tries_after_the_first(
+    stub: ProviderStub, given: dict[str, Any], requests: int
+) -> None:
+    emb = _build_embedding("mistral", stub, **given)
+    assert _requests_of_a_failed_call(stub, 503, lambda: emb.embed_query("hello")) == requests
+
+
+@pytest.mark.usefixtures("_no_wait_between_tries")
+@pytest.mark.parametrize(("given", "requests"), _TRIES)
+def test_an_openai_embeddings_max_retries_counts_the_tries_after_the_first(
+    stub: ProviderStub, given: dict[str, Any], requests: int
+) -> None:
+    emb = _build_embedding("openai", stub, **given)
+    assert _requests_of_a_failed_call(stub, 503, lambda: emb.embed_query("hello")) == requests
 
 
 class _RecordingSentenceTransformer:

@@ -8,7 +8,9 @@ census BEFORE any local side effect, the expected-confirmation membership of an
 untargeted op is snapshotted BEFORE that side effect too (a local apply must not be a
 blind spot in which a worker can fade off the census unreported), and the worker
 applies locally only when it is itself a target — then awaits the confirmed broadcast
-and returns the per-worker fleet report.
+and returns the per-worker fleet report. A write of the process's own start is broadcast
+the same way, its frame sent before the start goes on and its answers collected beside it
+(:func:`publish_and_log`).
 
 Failure discipline splits the callers into two disciplines, selected by
 ``publish_on_local_failure``:
@@ -30,6 +32,7 @@ A change of shared state every process makes, a store write or delete, is no loc
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Set
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
@@ -400,6 +403,46 @@ def log_non_convergence(report: FleetResult) -> None:
     logger.error("worker bus: op %r did not fully converge — unconfirmed workers: %s", report.op, unconfirmed)
 
 
+async def publish_and_log(
+    bus: WorkerBus,
+    op: FleetOp,
+    targets: list[str] | None,
+    local: LocalApplyResult | None,
+    *,
+    expected_at_start: dict[str, int] | None,
+) -> FleetResult:
+    """Publish ``op`` with this worker's self entry ``local``; return the report, an unconfirmed worker logged loudly.
+
+    While this process's app is starting (``starting``), only the send is awaited: the
+    publish is a task the app owns, which once the op's frame is on the wire collects the answers
+    beside the start and logs an unconfirmed worker (:func:`log_non_convergence`), and the report
+    returned holds this worker's own entry alone. A publish that ended with nothing sent answers with its own
+    outcome, its report or its error, as outside a start.
+    """
+    app = instance.built_app()
+    if app is None or not app.starting:
+        return await _logged(bus.publish(op, targets, local, expected_at_start=expected_at_start))
+
+    sent: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    publish = asyncio.create_task(
+        _logged(bus.publish(op, targets, local, expected_at_start=expected_at_start, sent=sent)),
+        name=f"tai-startup-publish-{op.op}",
+    )
+    app.own_startup_publish(publish)
+    await asyncio.wait({sent, publish}, return_when=asyncio.FIRST_COMPLETED)
+    if not sent.done():
+        return publish.result()
+    app.log_startup_publish_failure(publish)
+    return FleetResult(op=op.op, results=[] if local is None else [local.as_row(bus.identity.name)])
+
+
+async def _logged(publish: Awaitable[FleetResult]) -> FleetResult:
+    """The report of ``publish``, an unconfirmed worker in it logged loudly."""
+    report = await publish
+    log_non_convergence(report)
+    return report
+
+
 class PublishedOp(NamedTuple):
     """A published fleet op: its fleet ``report`` and this worker's own entry ``local``.
 
@@ -449,8 +492,9 @@ async def snapshot_membership(bus: CensusPublisher, op_name: str) -> dict[str, i
     Whole-fleet only, by construction: an untargeted op's expected set IS the census,
     and :meth:`~tai42_skeleton.app.bus.WorkerBus.publish` takes that census after the
     caller has already applied locally. A TARGETED op needs no snapshot — its expected
-    set is the caller's explicit list, so a named target stays expected at a known life
-    whether or not its presence row is still there when ``publish`` reads the census.
+    set is the caller's explicit list, each target at the life its caller addresses, so a
+    named target stays expected whether or not its presence row is still there when
+    ``publish`` reads the census.
 
     ``None`` when the census does not answer (:func:`op_start_census`): the op then runs on
     exactly the post-apply membership this snapshot exists to correct.
@@ -499,10 +543,10 @@ async def broadcast(
     :func:`snapshot_membership`.
     """
     bus = instance.app.bus
-    await validate_fleet_targets(bus, targets)
+    lives = await validate_fleet_targets(bus, targets)
     # Read the membership the report will be judged against BEFORE the local apply below
-    # can age it out.
-    expected_at_start = await snapshot_membership(bus, op.op) if targets is None else None
+    # can age it out; a targeted op's is the lives its validation just read.
+    expected_at_start = await snapshot_membership(bus, op.op) if targets is None else lives
     published = await apply_and_publish(
         bus,
         op,
@@ -564,16 +608,19 @@ def failed_apply(exc: Exception, payload: Any) -> LocalApplyResult:
     return LocalApplyResult(outcome=OpOutcome.failed, payload=payload, error=named_error_text(exc))
 
 
-async def validate_fleet_targets(bus: WorkerBus, targets: list[str] | None) -> None:
+async def validate_fleet_targets(bus: WorkerBus, targets: list[str] | None) -> dict[str, int]:
     """Check ``targets`` against the census BEFORE any local side effect, a name absent from it a 400.
+
+    Returns the life of each named sibling, name → generation
+    (:meth:`~tai42_skeleton.app.bus.WorkerBus.validate_targets`).
 
     A typo'd worker name is a loud caller mistake (:class:`BadRequestError`), never a silent
     narrowing and never a bare 500. ``None`` (the whole fleet) checks nothing.
     """
     if targets is None:
-        return
+        return {}
     try:
-        await bus.validate_targets(targets)
+        return await bus.validate_targets(targets)
     except UnknownFleetTargetsError as exc:
         raise BadRequestError(str(exc)) from exc
 
@@ -592,7 +639,7 @@ async def apply_and_publish(
 
     The local apply is :func:`apply_locally`'s and the publish :func:`publish_applied`'s.
     ``expected_at_start`` is the membership the caller read before calling
-    (:func:`snapshot_membership`), ``None`` for a targeted op.
+    (:func:`snapshot_membership`), ``None`` where the caller read none.
     """
     local, local_failure = await apply_locally(
         bus, targets, apply, publish_on_local_failure=publish_on_local_failure, failure_payload=failure_payload
@@ -641,7 +688,7 @@ async def publish_applied(
 ) -> PublishedOp:
     """Publish ``op`` with this worker's self entry ``local``; return the report and the entry.
 
-    An unconfirmed worker is logged loudly (:func:`log_non_convergence`). With a
+    The publish is :func:`publish_and_log`'s. With a
     ``local_failure`` the op raises :class:`FleetBroadcastError` with the report attached once
     published. A publish that raises comes after this worker's change, so it raises
     :class:`FleetBroadcastError` too, with the bus-unreachable report (no worker list, only the
@@ -649,7 +696,7 @@ async def publish_applied(
     propagates.
     """
     try:
-        report = await bus.publish(op, targets, local, expected_at_start=expected_at_start)
+        report = await publish_and_log(bus, op, targets, local, expected_at_start=expected_at_start)
     except Exception as exc:
         if isinstance(op, ListFailedMcps):
             raise
@@ -658,9 +705,6 @@ async def publish_applied(
             error = f"{error} (local apply also failed: {named_error_text(local_failure)})"
         report = FleetResult(op=op.op, reachable=False, error=error)
         raise FleetBroadcastError(op.op, report, exc, local=local) from exc
-    # The report is embedded in the response, but an unconfirmed worker is also a
-    # loud, visible failure — never a silently stale sibling.
-    log_non_convergence(report)
     if local_failure is not None:
         raise FleetBroadcastError(report.op, report, local_failure, local=local) from local_failure
     return PublishedOp(report, local)

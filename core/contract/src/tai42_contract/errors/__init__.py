@@ -246,6 +246,24 @@ class UnavailableError(OperationError):
     __tai_error_kind__: ClassVar[ErrorKind] = ErrorKind.UNAVAILABLE
 
 
+class FailedCallResultError(Exception):
+    """A tool's call settled on a failed call's result, raised as the failure it stands for.
+
+    Its message is the failure's ``text`` and its error kind the failure's own ``kind``.
+    """
+
+    def __init__(self, tool_name: str, text: str, kind: ErrorKind) -> None:
+        """Carry the ``tool_name`` called and the ``text`` and ``kind`` of its failure."""
+        super().__init__(tool_name, text, kind)
+        self.tool_name = tool_name
+        self.text = text
+        self.__tai_error_kind__ = kind
+
+    def __str__(self) -> str:
+        """The failure's text."""
+        return self.text
+
+
 class CompletionOwedError(UnavailableError):
     """An act that landed whose completion is still owed.
 
@@ -274,6 +292,7 @@ __all__ = [
     "ClientRequestNotRunError",
     "CompletionOwedError",
     "ErrorKind",
+    "FailedCallResultError",
     "OperationError",
     "ServerReloadingError",
     "UnavailableError",

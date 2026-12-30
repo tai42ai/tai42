@@ -1,7 +1,7 @@
 """Cancel: the operator withdraws one pending ask through the REST cancel door, and it ends as an expiry does.
 
-The parked caller never resumes, the ask leaves the pending inbox of both replicas, and a later answer is refused with
-a 404 at the callback door by its ticket, at the answer door by its id, as is a second cancel.
+The waiting caller is told the ask was withdrawn, the ask leaves the pending inbox of both replicas, and a later answer
+is refused with a 404 at the callback door by its ticket, at the answer door by its id, as is a second cancel.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.asks import ask_over
+from tai42_e2e.asks import told_withdrawn, withdrawn_ask_over
 from tai42_e2e.interaction_records import callback_ticket
 from tai42_e2e.pending_asks import find_pending, is_pending
 from tai42_e2e.stack import TaiStack
@@ -27,7 +27,7 @@ async def test_cancel_withdraws_a_pending_ask_and_a_later_answer_is_refused(
     # An EXTERNAL ask is answered at the callback door by its ticket; the caller blocks on the
     # callback exactly as a text ask blocks on POST /answer.
     ask_task = asyncio.create_task(
-        ask_over(
+        withdrawn_ask_over(
             replicas_stack.mcp(port=replicas_stack.port_a),
             {
                 "question": question,
@@ -50,9 +50,8 @@ async def test_cancel_withdraws_a_pending_ask_and_a_later_answer_is_refused(
         assert not await is_pending(replicas_stack, replicas_stack.port_a, None, question)
         assert not await is_pending(replicas_stack, replicas_stack.port_b, None, question)
 
-        # The parked caller never resumed: the cancel fired no continuation and pushed no
-        # answer, so the blocking ask is still waiting (it will only ever time out).
-        assert not ask_task.done()
+        # The caller's wait on replica A ends with the withdrawal, long before the ask's deadline.
+        await told_withdrawn(ask_task, interaction_id)
 
         # The ticket still stands, the ask it names gone: a later answer at the callback door is a 404.
         late_callback = await api_b.request_raw("POST", f"/api/interactions/callback/{ticket}", json={"answer": "late"})

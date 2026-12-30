@@ -35,7 +35,7 @@ _CONTEXT = {
     "thread": "th-1",
     "actor": "alice",
 }
-_CTX: dict[str, Any] = {"redis": None, "job_id": "job-1"}
+_CTX: dict[str, Any] = {"redis": None, "job_id": "job-1", tasks.JOB_TIMEOUT_KEY: 300}
 
 
 async def test_scheduled_fire_with_key_and_contract_drives_the_door(stub_app, monkeypatch: pytest.MonkeyPatch) -> None:

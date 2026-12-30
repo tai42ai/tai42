@@ -9,7 +9,7 @@ Over ``doors_stack`` (the default router set, the stub channel registered, acces
   starts a tool run, no Studio page, owned by the app lifecycle;
 - every door that runs a tool starts the model call beside the tool run, and every management door
   whose request dispatches a backend tool starts a tool run, one-shot but on ``api:schedules``, whose
-  run-once create at a session or an agent writes an input;
+  run-once create at a session or an agent writes an input, and on ``api:sessions``;
 - the doors outside ``/api/*`` start nothing and continue nothing.
 """
 
@@ -42,7 +42,7 @@ _OUTSIDE_API_IDENTITIES = {
 }
 
 # The management doors whose thread is not ``one-shot``.
-_MANAGEMENT_DOOR_THREADS = {"api:schedules": "session"}
+_MANAGEMENT_DOOR_THREADS = {"api:schedules": "session", "api:sessions": "session"}
 
 
 async def test_every_door_the_stack_registers_is_served(doors_stack: TaiStack) -> None:

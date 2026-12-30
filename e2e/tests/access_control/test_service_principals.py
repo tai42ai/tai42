@@ -25,9 +25,9 @@ _SCOPE = "e2e-all"
 
 async def test_service_principal_key_lifecycle(accounts_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     admin = accounts_stack.api(port=accounts_stack.port_a)
-    admin_id = (await admin.get("/api/auth/me"))["user_id"]
+    admin_id = (await admin.get("/api/auth/me"))["principal"]["user_id"]
 
-    # An admin creates a service principal; the door records the acting admin as its creator.
+    # An admin creates a service principal; the door records the key's owner as its creator.
     svc_id = uniq("relay")
     created = await admin.post(
         "/api/auth/principals",

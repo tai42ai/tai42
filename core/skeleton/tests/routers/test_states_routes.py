@@ -537,6 +537,28 @@ def test_extract_attach_declarations_carries_options_only_when_present() -> None
     assert without == {"declarations": {"n": 1}}
 
 
+@pytest.mark.parametrize(("field", "value"), [("path", ["other"]), ("parameters", {"cap": 5})])
+def test_the_attachment_update_door_refuses_a_field_it_does_not_change(
+    monkeypatch: pytest.MonkeyPatch, field: str, value: Any
+) -> None:
+    facet = _RecordingAttachStates()
+    monkeypatch.setattr(ops, "states_facet", lambda: facet)
+    set_access_control(monkeypatch, enable=False)
+    request = json_request(
+        "PATCH",
+        "/api/states/alerts/attachments/m",
+        body={"declarations": {"n": 1}, "options": {}, field: value},
+        name="alerts",
+        template="m",
+    )
+    answer = _run(router.update_state_attachment(request))
+    assert answer.status_code == 400
+    assert response_json(answer) == {
+        "error": f"body has unknown field(s) ['{field}']; it takes 'declarations', 'options'"
+    }
+    assert facet.update_options is None
+
+
 @pytest.mark.parametrize(
     "raw",
     ["NaN", "Infinity", "-Infinity", "1e999", '[1, {"n": NaN}]', "oops", "[" * 200_000],

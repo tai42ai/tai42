@@ -32,8 +32,8 @@ def restart(stack: TaiStack, name: str) -> None:
         # supervisor (a graceful self-exit), never a manual restart.
         raise RuntimeError(f"restart({name!r}) is unsupported on a supervised stack; recycle via the supervisor")
     handle = stack.procs[name]
-    # A restarted worker answers requests before it has claimed its bus slot, so the
-    # post-restart wait keys on the restarted process's fresh census LIVES. A worker
+    # A restarted worker claims its bus slot before it serves, and its row joins the census
+    # with its bus subscription, so the post-restart wait keys on the restarted process's fresh census LIVES. A worker
     # reuses its stable slot name at an incremented generation, so capture the
     # pre-restart lives of its kind (``{name: generation}``) and the names this process
     # holds BEFORE the kill; the wait then holds until those lives are gone and its fresh

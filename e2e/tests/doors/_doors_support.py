@@ -109,6 +109,13 @@ MANAGEMENT_DOORS = frozenset(
         "api:manifest",
         "api:config",
         "api:marketplace",
+        "api:hooks",
+        "api:conversations",
+        "api:connectors",
+        "api:interactions",
+        "api:member-actions",
+        "api:principals",
+        "api:sessions",
     }
 )
 
@@ -118,7 +125,7 @@ FIRST_PARTY_PLUGIN_DOORS = frozenset(
         "plugin:tai42/accounts-postgres",
         "plugin:tai42/accounts-postgres:public",
         "plugin:tai42/channel-web",
-        "plugin:tai42/channel-whatsapp",
+        "plugin:tai42/channel-whatsapp:public",
     }
 )
 

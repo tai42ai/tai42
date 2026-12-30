@@ -64,8 +64,10 @@ PARKED_VARIABLE = "parked"
 # The declaration of that variable for a jq field annotation: its name, blurb and sample entry.
 PARKED_VARIABLE_ANNOTATION = (
     PARKED_VARIABLE,
-    "the run's currently parked interactions on the door's subject — the full entries "
-    "list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+    "the run's currently parked interactions on the door's subject, the entries list_parked() carries — "
+    "each with its id and status; an asking one also with its to, asked_by, question and answer-format "
+    "fields, a finished one with its result, a failed one with its error; a running one may carry its id "
+    "and status alone",
     [
         {
             "id": "i-42",
@@ -77,6 +79,12 @@ PARKED_VARIABLE_ANNOTATION = (
             "group_id": "g-1",
         }
     ],
+)
+
+# What a door's ``resume_expr`` yields, in the words every door's help shows.
+RESUME_EXPR_RETURNS = (
+    "null (resume nothing), {id, payload} to resume an ask with an answer, or a list of these "
+    "for the asks of one run; one bare id to take a waiting outcome"
 )
 
 
@@ -104,10 +112,7 @@ DoorResumeExpr = Annotated[
                 label="resume expression",
                 blurb="the door's input document",
                 variables=[PARKED_VARIABLE_ANNOTATION],
-                returns=(
-                    "null (resume nothing), {id, payload} to resume an ask with an answer, a bare id to "
-                    "take a waiting outcome, or a list of these"
-                ),
+                returns=RESUME_EXPR_RETURNS,
             )
         }
     ),
@@ -225,6 +230,7 @@ def parse_resume_result(result: Any) -> list[ResumeItem | TakeItem]:
 __all__ = [
     "PARKED_VARIABLE",
     "PARKED_VARIABLE_ANNOTATION",
+    "RESUME_EXPR_RETURNS",
     "DoorContractError",
     "ParkableDoorMixin",
     "ResumeItem",

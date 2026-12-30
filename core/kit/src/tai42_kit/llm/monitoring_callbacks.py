@@ -57,6 +57,7 @@ from tai42_contract.monitoring import (
 
 from tai42_kit.llm.model_call_usage import generated_message, model_call_usage
 from tai42_kit.llm.recorded_calls import RecordedToolCalls
+from tai42_kit.llm.request_end import response_ended_in_error
 from tai42_kit.monitoring import escape_pointer_token, payload_ref
 from tai42_kit.monitoring.refs import PayloadRefValue
 
@@ -583,44 +584,54 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
             run = self._runs.get(run_id)
             if run is None:
                 return
-            generations = response.generations[0] if response.generations else []
-            message = generated_message(response)
-            output: list[dict[str, Any]] = []
-            for generation in generations:
-                info = generation.generation_info or {}
-                if isinstance(generation, ChatGeneration):
-                    entry = self._recorded_message(generation.message)
-                    finish = info.get("finish_reason") or generation.message.response_metadata.get("finish_reason")
-                else:
-                    entry = {"role": "assistant", "parts": [{"type": "text", "content": generation.text}]}
-                    finish = info.get("finish_reason")
-                entry["finish_reason"] = finish
-                output.append(entry)
-            run.span.update(
-                output=output,
-                model=_response_model(response, message),
-                usage=model_call_usage(response),
-                metadata=(
-                    {GENERATION_MESSAGE_METADATA_KEY: self._tool_calls.within(message)} if message is not None else None
-                ),
-            )
-            if message is not None and self.chain_payloads == "references":
-                with self._lock:
-                    self._register(message, run.span.id, "metadata", f"/{GENERATION_MESSAGE_METADATA_KEY}")
-                    if isinstance(message, AIMessage):
-                        for j, call in enumerate(message.tool_calls):
-                            self._register(
-                                call, run.span.id, "metadata", f"/{GENERATION_MESSAGE_METADATA_KEY}/tool_calls/{j}"
-                            )
+            self._record_answer(run, response)
             self._close(run_id, parent_run_id)
 
         self._guard("on_llm_end", run_id, body)
 
+    def _record_answer(self, run: _Run, response: LLMResult) -> None:
+        generations = response.generations[0] if response.generations else []
+        message = generated_message(response)
+        output: list[dict[str, Any]] = []
+        for generation in generations:
+            info = generation.generation_info or {}
+            if isinstance(generation, ChatGeneration):
+                entry = self._recorded_message(generation.message)
+                finish = info.get("finish_reason") or generation.message.response_metadata.get("finish_reason")
+            else:
+                entry = {"role": "assistant", "parts": [{"type": "text", "content": generation.text}]}
+                finish = info.get("finish_reason")
+            entry["finish_reason"] = finish
+            output.append(entry)
+        run.span.update(
+            output=output,
+            model=_response_model(response, message),
+            usage=model_call_usage(response),
+            metadata=(
+                {GENERATION_MESSAGE_METADATA_KEY: self._tool_calls.within(message)} if message is not None else None
+            ),
+        )
+        if message is not None and self.chain_payloads == "references":
+            with self._lock:
+                self._register(message, run.span.id, "metadata", f"/{GENERATION_MESSAGE_METADATA_KEY}")
+                if isinstance(message, AIMessage):
+                    for j, call in enumerate(message.tool_calls):
+                        self._register(
+                            call, run.span.id, "metadata", f"/{GENERATION_MESSAGE_METADATA_KEY}/tool_calls/{j}"
+                        )
+
     def on_llm_error(
         self, error: BaseException, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
-        """End the model run's span at ERROR."""
-        self._guard("on_llm_error", run_id, lambda: self._fail(run_id, parent_run_id, error))
+        """End the model run's span at ERROR, with what the provider answered where it ended that in an error."""
+
+        def body() -> None:
+            run, response = self._runs.get(run_id), response_ended_in_error(error)
+            if run is not None and response is not None:
+                self._record_answer(run, response)
+            self._fail(run_id, parent_run_id, error)
+
+        self._guard("on_llm_error", run_id, body)
 
     def _fail(self, run_id: UUID, parent_run_id: UUID | None, error: BaseException) -> None:
         run = self._runs.get(run_id)

@@ -48,8 +48,8 @@ from .extractors import (
 API_CONVERSATIONS_DOOR = DoorDeclaration(
     name="api:conversations",
     identity="caller",
-    thread="none",
-    may_start=(),
+    thread="one-shot",
+    may_start=("tool-run",),
     studio_page="conversations",
     owner=__name__,
 )

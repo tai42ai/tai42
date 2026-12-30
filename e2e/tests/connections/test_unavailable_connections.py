@@ -227,7 +227,9 @@ async def test_an_uninstall_ends_every_connection_but_one_already_revoked(
     assert before["state"] == "revoked", before
     shared = await connect_shared(sharer.api, KEYED_CONNECTOR, _KEYED_WAY, fields)
     own = (await start_connect(person.api, KEYED_CONNECTOR, way=_KEYED_WAY, fields=fields))["connection_id"]
-    assert await resolved(stack, editor.token, KEYED_CONNECTOR) == shared
+    # The editor's revoked connection holds their slot, so the shared one does not serve them.
+    refusal = await resolver_refusal(stack, editor.token, KEYED_CONNECTOR)
+    assert "your connection for E2E Keyed is revoked: reconnect it" in refusal, refusal
 
     receipt = await root.post("/api/marketplace/uninstall", json={"ref": ref})
     assert receipt["connectors_ended"] == [

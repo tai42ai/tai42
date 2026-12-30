@@ -14,7 +14,7 @@ namespace: :class:`LlmCheckpointConnectionOptions`.
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, ClassVar, Literal, Self
+from typing import Annotated, Any, ClassVar, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic.config import JsonDict
@@ -23,6 +23,9 @@ from tai42_contract.template import TemplatedText
 
 from tai42_kit.clients.settings import PostgresConnectionOptions, RedisConnectionOptions
 from tai42_kit.settings import OwnRules, TaiBaseSettings, own_model_of, own_over, settings_cache
+
+#: The longest time one request to a model may take in total, in whole seconds.
+TotalTimeout = Annotated[int, Field(gt=0)]
 
 ContextOverflowMethod = Literal["trimming", "summarization", "context_editing"]
 
@@ -383,6 +386,14 @@ class LLMSettings(TaiBaseSettings):
     timeout: int | None = Field(
         default=None,
         description="Seconds one model request may take; empty uses the provider's default.",
+    )
+    total_timeout: TotalTimeout | None = Field(
+        default=None,
+        description=(
+            "Longest time, in seconds, one model request may take in total: from its start until its answer is "
+            "finished, the pieces of a streamed answer and the retries inside the request included. A request past it "
+            "fails. Empty sets no such limit."
+        ),
     )
     base_url: str | None = Field(
         default=None,

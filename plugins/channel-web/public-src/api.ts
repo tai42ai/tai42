@@ -62,7 +62,7 @@ export function servedMediaSrc(source: string): string {
  * a fresh session for the route it belongs to). */
 export const SESSION_MISSING_CODE = 'session_missing';
 
-/** The deployment runs no transcript store, so the stream can only ever refuse. */
+/** The deployment runs no store, so the stream can only ever refuse. */
 export const STORE_OFF_CODE = 'web_transcript_store_off';
 
 /** The answer door refused the answer's content and the question may be answered again. */
@@ -94,7 +94,7 @@ export function isSessionMissing(error: unknown): boolean {
   return error instanceof ChatApiError && error.code === SESSION_MISSING_CODE;
 }
 
-/** True when the deployment has no transcript store — a terminal refusal, so the
+/** True when the deployment has no store — a terminal refusal, so the
  * stream must stop reconnecting rather than replay it on every backoff. */
 export function isStoreOff(error: unknown): boolean {
   return error instanceof ChatApiError && error.code === STORE_OFF_CODE;

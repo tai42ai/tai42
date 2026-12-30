@@ -6,7 +6,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from tai42_channel_web.settings import web_settings
+from tai42_channel_web.chat_settings import chat_settings
 from tai42_channel_web.store.connection import _mint_id, _redis
 
 
@@ -21,7 +21,7 @@ class FormRecord:
     browser-facing frame, so it round-trips to the bridge on submit without the client ever
     seeing or supplying it. ``time_zone`` is the zone the form reads a clock time without an offset in.
 
-    Stored under ``channel:web:form:{token}`` with a TTL of the transcript TTL: the
+    Stored under ``channel:web:form:{token}`` with a TTL of the chat's transcript TTL: the
     card lives in the replay buffer, so its answerability ages out with it. The
     record is only ever READ — a form is submittable again and again (each
     submission is its own participant message), unlike a question's one-shot claim.
@@ -44,7 +44,7 @@ async def store_form_record(record: FormRecord) -> str:
 
     The token is minted HERE, server-side (``uuid4().hex``) — never caller-supplied,
     so no sender can choose (or collide) a submission door's name. The TTL is the
-    transcript TTL: the card sits in the replay buffer for at most that long, and a
+    chat's transcript TTL: the card sits in the replay buffer for at most that long, and a
     submission against a card that has aged out of every replay must refuse.
     """
     token = _mint_id()
@@ -58,8 +58,9 @@ async def store_form_record(record: FormRecord) -> str:
             "time_zone": record.time_zone,
         }
     )
+    settings = await chat_settings(record.identity)
     async with _redis() as redis:
-        await redis.set(_form_key(token), payload, ex=web_settings().transcript_ttl_seconds)
+        await redis.set(_form_key(token), payload, ex=settings.transcript_ttl_seconds)
     return token
 
 

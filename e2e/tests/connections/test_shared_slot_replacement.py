@@ -13,11 +13,11 @@
 * The owner's private slot a lapsed record of theirs holds, claimed at every write of another
   record of theirs as their private one — the replacement's write, the replaced record's reconnect,
   the unshare, a sub-services change's consent — the lapsed one revoked at the sign-in service and
-  purged; the owner's connect refused the ``409`` while a record of theirs is listed; the consent
+  purged; the owner's connect beside a replaced record and a lapsed holder started; the consent
   beside a live holder refused the ``409`` before any sign-in.
 * On the fixture stack: the owner's own share replacing their own shared connection the same, the
-  row's ``vendor_revocation`` where the sign-in service refuses the revocation, the owner's use
-  refused naming the replaced record until they reconnect it.
+  row's ``vendor_revocation`` where the sign-in service refuses the revocation, the owner handed
+  the one they shared until they reconnect the replaced one.
 """
 
 from __future__ import annotations
@@ -234,15 +234,10 @@ async def test_a_replaced_record_beside_a_holder_that_lapsed_reconnects_purging_
     await _share(second.api_a, sharing)
     await _lapse(stack, own)
 
-    # The replaced record is the one its owner lists; their connect is refused naming it.
+    # The replaced record its owner lists holds no slot, and the holder lapsed: neither refuses their connect.
     assert await _held_slots(first.api_a, PAIR_CONNECTOR) == {replaced: False, sharing: True}
-    response = await first.api_a.request_raw(
-        "POST", "/api/connections/start", json={"connector_id": PAIR_CONNECTOR, "way": "signin"}
-    )
-    assert (response.status_code, response.json().get("error")) == (
-        409,
-        "you already have a connection for E2E Pair: reconnect it",
-    )
+    started = await start_connect(first.api_a, PAIR_CONNECTOR, way="signin")
+    assert started["authorize_url"], started
 
     revocations = len(server.counters().revocations)
     assert await reconnect_oauth(first.api_a, first.api_b, replaced) == replaced
@@ -353,8 +348,8 @@ async def test_the_owners_own_share_replaces_their_own_shared_connection(
     view = await api_a.get(f"/api/connections/{replaced}")
     assert (view["visibility"], view["state"], view["vendor_revocation"]) == ("private", "revoked", "failed"), view
     assert view["state_text"].startswith("replaced by "), view
-    refusal = await resolver_refusal(connections_stack, None, TWO_WAY_CONNECTOR)
-    assert "your connection for E2E Two Ways is revoked: reconnect it" in refusal, refusal
+    # The replaced record holds no slot, so it is passed over for the shared one.
+    assert await resolved(connections_stack, None, TWO_WAY_CONNECTOR) == own["connection_id"]
 
     assert await reconnect_oauth(api_a, api_b, replaced, way="signin") == replaced
     assert await resolved(connections_stack, None, TWO_WAY_CONNECTOR) == replaced

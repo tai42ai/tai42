@@ -1,19 +1,22 @@
 """The bound-route gate of the preset version writes.
 
 A save or a rollback is refused with a 409 when the version it would make active leaves a
-conversation route bound to the preset, or to a preset that composes it, unable to bind.
+conversation route bound to the preset, to a preset that composes it, or to an extension branch the
+version drops, unable to bind.
 """
 
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any
+
+from tai42_contract.presets import PresetBody
 
 from tai42_skeleton.conversations.target_validators import active_target_candidate_body, target_bind_refusal_lines
 from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations.reference_graph import composing_closure, routes_bound_to
 from tai42_skeleton.presets.candidate_scope import candidate_bodies
+from tai42_skeleton.tools.binding.branch import added_branch_names
 
 logger = logging.getLogger(__name__)
 
@@ -51,13 +54,17 @@ class RollbackWrite:
 PresetWrite = SaveWrite | RollbackWrite
 
 
-async def assert_bound_routes_still_bind(name: str, candidate_body: Any, write: PresetWrite) -> None:
+async def assert_bound_routes_still_bind(
+    name: str, candidate_body: PresetBody, write: PresetWrite, *, active: PresetBody
+) -> None:
     """Refuse a preset write whose version would break a conversation route bound to it or a composer.
 
     Re-runs the route bind check of every route bound to ``name`` AND every route bound to a preset that
     transitively composes ``name`` (:func:`composing_closure`), against ``candidate_body`` — the version
     ``write`` would make active, before it does: a write that would leave a bound route unable to bind
-    is a 409 that commits nothing, naming the write, each route and the preset it is bound to.
+    is a 409 that commits nothing, naming the write, each route and the preset it is bound to. A route
+    bound to a branch of ``name`` that ``active``, the version replaced, has and the judged one drops
+    cannot bind.
 
     For a route bound directly to ``name`` the candidate IS ``candidate_body``, and every refusal line
     counts. For a route bound to a composer the candidate is the composer's own (unchanged) active body,
@@ -68,14 +75,17 @@ async def assert_bound_routes_still_bind(name: str, candidate_body: Any, write: 
     version introduces count against the write; lines already present there are logged at WARNING and
     refuse nothing. The scope is cleared on exit so the candidate never leaks into the commit.
     """
+    dropped = added_branch_names(name, active.extensions, candidate_body.extensions)
     targets = {name} | await composing_closure(name)
-    routes = await routes_bound_to(targets)
+    routes = await routes_bound_to(targets | dropped)
     if not routes:
         return
 
     lines_with_candidate: dict[str, list[str]] = {}
     with candidate_bodies({name: candidate_body}):
         for route_name, route in sorted(routes.items()):
+            if route.target_name in dropped:
+                continue
             if route.target_name == name:
                 candidate = candidate_body
             else:
@@ -84,7 +94,12 @@ async def assert_bound_routes_still_bind(name: str, candidate_body: Any, write: 
             if lines:
                 lines_with_candidate[route_name] = lines
 
-    broken: list[str] = []
+    broken = [
+        f"route {route_name!r}, bound to branch {route.target_name!r} of preset {name!r}: "
+        f"{write.judged} has no such branch"
+        for route_name, route in sorted(routes.items())
+        if route.target_name in dropped
+    ]
     for route_name, lines in lines_with_candidate.items():
         route = routes[route_name]
         if route.target_name == name:

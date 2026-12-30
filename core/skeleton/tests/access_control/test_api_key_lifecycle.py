@@ -24,7 +24,7 @@ from .conftest import ACL_MATCH, OWNER, FakeAccessControlPg, FakeRedis, SpyApiKe
 
 S = access_control_settings()
 
-pytestmark = pytest.mark.usefixtures("seed_owner")
+pytestmark = pytest.mark.usefixtures("seed_owner", "process_app_bound")
 
 
 def _ctx_key(user_id: str) -> str:

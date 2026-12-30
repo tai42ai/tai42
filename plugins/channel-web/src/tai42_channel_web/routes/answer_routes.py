@@ -16,6 +16,7 @@ from tai42_contract.channels import AnswerClaim, AnswerClaimOutcome
 from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entry_params
 
 from tai42_channel_web.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
+from tai42_channel_web.chat_settings import chat_settings
 from tai42_channel_web.routes.callback_pin import pin_stored_callback
 from tai42_channel_web.routes.dtos import AnswerResultResponse, _answer_refusal
 from tai42_channel_web.routes.envelope import _error, _json_body, _ok
@@ -24,11 +25,12 @@ from tai42_channel_web.routes.question_access import peek_answerable_question, q
 from tai42_channel_web.routes.session_access import (
     _CROSS_ORIGIN,
     _CROSS_ORIGIN_CODE,
-    _named_session,
+    _named_identity,
+    _session,
     _store_off,
 )
 from tai42_channel_web.session import is_cross_origin
-from tai42_channel_web.settings import web_settings
+from tai42_channel_web.settings import WebSettings, web_settings
 from tai42_channel_web.store.connection import _mint_id
 from tai42_channel_web.store.questions import QuestionRecord, claim_question
 from tai42_channel_web.store.registrations import SessionRegistration
@@ -74,6 +76,18 @@ def _answer_from_body(raw: Any) -> tuple[Any, JSONResponse | None]:
     return answer, None
 
 
+async def _answering_visitor(request: Request, raw: Any) -> tuple[SessionRegistration, WebSettings] | JSONResponse:
+    """The caller's session on the chat a parsed answer body names with that chat's settings, or the refusal."""
+    identity = _named_identity(raw)
+    if isinstance(identity, JSONResponse):
+        return identity
+    settings = await chat_settings(identity)
+    registration = await _session(request, settings, identity)
+    if isinstance(registration, JSONResponse):
+        return registration
+    return registration, settings
+
+
 async def _claim_owned_question(
     registration: SessionRegistration, interaction_id: str, max_answer_retries: int
 ) -> tuple[QuestionRecord, str] | JSONResponse:
@@ -97,18 +111,24 @@ async def _claim_owned_question(
 
 
 async def _apply_claim(
-    claim: AnswerClaim, record: QuestionRecord, interaction_id: str, answer: Any, answered_id: str
+    claim: AnswerClaim,
+    record: QuestionRecord,
+    interaction_id: str,
+    answer: Any,
+    answered_id: str,
+    settings: WebSettings,
 ) -> Response:
     """Apply how the platform's claim of the answer ended.
 
-    The record is already taken. A recorded answer appends the ``chat.answered`` frame under
-    ``answered_id`` and acks; a sensitive question's frame carries no answer. A question another
-    answer took, one withdrawn or closed, and one gone before its deadline settle the card with
-    that end and answer a 409 naming it; one gone past its deadline lapses on the card's own
-    clock, so no frame is written. The reason of a closed question is logged only. A refused
-    answer and a failed submit check put the record back (:func:`_restore_after_lost_claim`):
-    the first lets the visitor re-answer, told the claim's reason, the second raises. Every
-    frame is appended under the write-order gate, like every agent-side append.
+    The record is already taken; ``settings`` are the chat's. A recorded answer appends the
+    ``chat.answered`` frame under ``answered_id`` and acks; a sensitive question's frame carries
+    no answer. A question another answer took, one withdrawn or closed, and one gone before its
+    deadline settle the card with that end and answer a 409 naming it; one gone past its
+    deadline lapses on the card's own clock, so no frame is written. The reason of a closed
+    question is logged only. A refused answer and a failed submit check put the record back
+    (:func:`_restore_after_lost_claim`): the first lets the visitor re-answer, told the claim's
+    reason, the second raises. Every frame is appended under the write-order gate, like every
+    agent-side append.
     """
     match claim.outcome:
         case AnswerClaimOutcome.ANSWERED:
@@ -120,39 +140,42 @@ async def _apply_claim(
                     answer,
                     sensitive=record.sensitive,
                     entry_id=answered_id,
+                    settings=settings,
                 )
             return _ok({"status": "answered"})
         case AnswerClaimOutcome.ALREADY_ANSWERED:
             logger.info("interaction %s was already answered elsewhere; this answer was not recorded", interaction_id)
-            await _settle_card(record, interaction_id, "answered")
+            await _settle_card(record, interaction_id, "answered", settings)
             return _error(_ALREADY_ANSWERED, 409, _ALREADY_ANSWERED_CODE)
         case AnswerClaimOutcome.WITHDRAWN | AnswerClaimOutcome.CLOSED | AnswerClaimOutcome.CALLER_ASK:
             logger.info("interaction %s takes no answer (%s): %s", interaction_id, claim.outcome, claim.reason)
-            await _settle_card(record, interaction_id, "withdrawn")
+            await _settle_card(record, interaction_id, "withdrawn", settings)
             return _error(_QUESTION_CLOSED, 409, _QUESTION_CLOSED_CODE)
         case AnswerClaimOutcome.GONE:
             if datetime.now(UTC) >= record.timeout_at:
                 logger.info("interaction %s is gone at or past its deadline; the question expired", interaction_id)
                 return _error(_QUESTION_EXPIRED, 409, _QUESTION_EXPIRED_CODE)
             logger.info("interaction %s is gone before its deadline; the question was withdrawn", interaction_id)
-            await _settle_card(record, interaction_id, "withdrawn")
+            await _settle_card(record, interaction_id, "withdrawn", settings)
             return _error(_QUESTION_CLOSED, 409, _QUESTION_CLOSED_CODE)
         case AnswerClaimOutcome.REFUSED:
             reason = claim.reason
             assert reason is not None  # noqa: S101  (a refused claim always carries its reason)
-            lost = await _restore_after_lost_claim(interaction_id, record, f"refused: {reason}")
+            lost = await _restore_after_lost_claim(interaction_id, record, f"refused: {reason}", settings)
             if lost is not None:
                 return lost
             return _error(reason, 400, _ANSWER_REFUSED_CODE, reason=reason)
         case AnswerClaimOutcome.HANDLER_FAILED:
             failure = f"submit check failed: {claim.reason}"
-            lost = await _restore_after_lost_claim(interaction_id, record, failure)
+            lost = await _restore_after_lost_claim(interaction_id, record, failure, settings)
             if lost is not None:
                 return lost
             raise AnswerClaimError(f"interaction {interaction_id}'s answer was not recorded: {failure}")
 
 
-async def _restore_after_lost_claim(interaction_id: str, record: QuestionRecord, failure: str) -> Response | None:
+async def _restore_after_lost_claim(
+    interaction_id: str, record: QuestionRecord, failure: str, settings: WebSettings
+) -> Response | None:
     """Put the claimed ``record`` back after a claim that did not land; the reply where it is not back to answer.
 
     ``None`` where it is back: the caller's own reply follows and carries ``failure`` itself. Otherwise the reply
@@ -161,7 +184,7 @@ async def _restore_after_lost_claim(interaction_id: str, record: QuestionRecord,
     here, as it is where the restore itself fails, whose error then answers the visitor.
     """
     try:
-        outcome = await restore_question(interaction_id, record)
+        outcome = await restore_question(interaction_id, record, settings)
     except Exception:
         logger.warning(
             "the claim of interaction %s's answer did not land (%s) and putting its question back failed; "
@@ -192,10 +215,10 @@ async def _restore_after_lost_claim(interaction_id: str, record: QuestionRecord,
     return _error(_QUESTION_CLOSED, 409, _QUESTION_CLOSED_CODE)
 
 
-async def _settle_card(record: QuestionRecord, interaction_id: str, end: str) -> None:
+async def _settle_card(record: QuestionRecord, interaction_id: str, end: str, settings: WebSettings) -> None:
     """Append the ``chat.settled`` frame of a question this answer lost, under the pair's write-order gate."""
     async with transcript_order(record.identity, record.address):
-        await append_settled(record.identity, record.address, interaction_id, end)
+        await append_settled(record.identity, record.address, interaction_id, end, settings)
 
 
 @tai42_app.http.custom_route(
@@ -237,18 +260,18 @@ async def web_answer(request: Request) -> Response:
     off = _store_off()
     if off is not None:
         return off
-    settings = web_settings()
     interaction_id = request.path_params["interaction_id"]
 
-    raw, refusal = await _json_body(request, settings)
+    raw, refusal = await _json_body(request, web_settings())
     if refusal is not None:
         return refusal
     answer, refusal = _answer_from_body(raw)
     if refusal is not None:
         return refusal
-    registration = await _named_session(request, settings, raw)
-    if isinstance(registration, JSONResponse):
-        return registration
+    visitor = await _answering_visitor(request, raw)
+    if isinstance(visitor, JSONResponse):
+        return visitor
+    registration, settings = visitor
     # The session's captured link params ride the answer as enrichment beside it, the
     # SAME params a MESSAGE turn from this session carries — re-bounded by the shared
     # entry-param validator so an over-count/over-size set is a clean 422 rather than
@@ -276,8 +299,8 @@ async def web_answer(request: Request) -> Response:
             callback_url, answer, medium_message_id=answered_id, params=params or None
         )
     except Exception as exc:
-        lost = await _restore_after_lost_claim(interaction_id, record, repr(exc))
+        lost = await _restore_after_lost_claim(interaction_id, record, repr(exc), settings)
         if lost is not None:
             return lost
         raise
-    return await _apply_claim(claim, record, interaction_id, answer, answered_id)
+    return await _apply_claim(claim, record, interaction_id, answer, answered_id, settings)

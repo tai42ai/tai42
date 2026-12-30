@@ -5,6 +5,7 @@ a profile names but only the booted stack can resolve to concrete ports."""
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -150,6 +151,19 @@ def child_path(*extra_dirs: str) -> str:
     not hold sets ``PATH`` to this with that program's dir appended."""
     venv_bin = str(Path(sys.executable).parent)
     return os.pathsep.join([venv_bin, "/usr/local/bin", "/usr/bin", "/bin", *extra_dirs])
+
+
+def host_program_dirs(*programs: str) -> list[str]:
+    """The host dirs holding ``programs``, in their order, each once: what :func:`child_path` is given for them."""
+    dirs: list[str] = []
+    for program in programs:
+        found = shutil.which(program)
+        if found is None:
+            raise RuntimeError(f"a stack whose processes launch `{program}` needs it on the host PATH")
+        parent = str(Path(found).parent)
+        if parent not in dirs:
+            dirs.append(parent)
+    return dirs
 
 
 def child_env(

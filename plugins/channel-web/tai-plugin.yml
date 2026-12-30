@@ -98,7 +98,19 @@ provides:
           methods:
             - DELETE
           public: false
+        - path: /settings/{identity}
+          methods:
+            - GET
+          public: false
+        - path: /settings/{identity}
+          methods:
+            - PUT
+          public: false
+        - path: /settings/{identity}
+          methods:
+            - DELETE
+          public: false
   - kind: studio-plugin
     name: web
     module: tai42_channel_web
-    description: The entry-gate and words panels on a web route's drill-in.
+    description: The entry-gate, words and settings panels on a web route's drill-in.

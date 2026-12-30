@@ -166,9 +166,9 @@ async def test_a_replica_keeps_one_process_per_connection(
     tool = f"{name}__where"
     for port in (stack.port_a, stack.port_b):
         await served(stack, tool, maker.token, port=port)
-    first = await ask(stack, tool, maker.token, port=stack.port_a)
-    again = await ask(stack, tool, maker.token, port=stack.port_a)
-    other = await ask(stack, tool, maker.token, port=stack.port_b)
+    first = await ask(stack, tool, maker.token, replica_port=stack.port_a)
+    again = await ask(stack, tool, maker.token, replica_port=stack.port_a)
+    other = await ask(stack, tool, maker.token, replica_port=stack.port_b)
     assert again == first
     assert (other["host"], other["cwd"]) == (first["host"], first["cwd"])
     assert other["pid"] != first["pid"]
@@ -414,14 +414,14 @@ async def test_a_provider_that_does_not_isolate_serves_one_member_alone(
     tool = f"{name}__where"
     for port in (host_stack.port_a, host_stack.port_b):
         await served(host_stack, tool, token, port=port)
-    assert (await ask(host_stack, tool, token, port=host_stack.port_a))["env"] == {}
+    assert (await ask(host_stack, tool, token, replica_port=host_stack.port_a))["env"] == {}
 
     second, _ = await create_principal(root, uniq, kind="human")
     assert await _offer_refusals(root) == {NOT_ISOLATED}
     assert await _refused_create(root, command_body(uniq("cmd"))) == (400, NOT_ISOLATED)
     # The other replica runs no process for the connection yet, so its call starts one.
-    assert NOT_ISOLATED in await call_refusal(host_stack, tool, token, port=host_stack.port_b)
+    assert NOT_ISOLATED in await call_refusal(host_stack, tool, token, replica_port=host_stack.port_b)
 
     await disable_principal(root, second)
     assert await _offer_refusals(root) == {None}
-    await ask(host_stack, tool, token, port=host_stack.port_b)
+    await ask(host_stack, tool, token, replica_port=host_stack.port_b)

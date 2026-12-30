@@ -98,7 +98,7 @@ async def fake_sandbox(infra: Infra, tmp_path: Path) -> AsyncIterator[Any]:
             settings=SandboxSettings(redis_url=url),
         )
         sandbox.bind_policy(permissive_policy())
-        await apply_reach(sandbox, dict, tick=False)
+        await apply_reach(sandbox, dict)
         yield sandbox
     finally:
         put_reach_in_force(None)

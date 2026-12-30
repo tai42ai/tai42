@@ -98,10 +98,10 @@ class AppConnectors(Protocol):
     ) -> ResolvedConnection:
         """``principal``'s connection of ``connector_id``.
 
-        A ``one`` connector: the principal's own (private) connection, whatever its state, else the
-        connector's shared one; ``connection`` is not read. A ``many`` connector: ``connection``
-        names one of the principal's own or the shared ones; absent, exactly one is chosen and
-        several are refused naming them.
+        A ``one`` connector: the principal's own connection holding their private slot, whatever its
+        state, else the connector's shared one; ``connection`` is not read. A ``many`` connector:
+        ``connection`` names one of the principal's own or the shared ones; absent, exactly one is
+        chosen and several are refused naming them.
         """
         ...
 

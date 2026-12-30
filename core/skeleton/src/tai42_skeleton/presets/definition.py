@@ -51,6 +51,36 @@ class PresetDefinitionError(ValueError):
     """A preset body the document rules refuse; the message is the refusal a door answers with."""
 
 
+_MAPS = ("input_map", "output_map")
+
+
+def _field_refs(body: PresetBody, fields: tuple[str, ...], *, required_only: bool = False) -> list[TemplateRef]:
+    return [
+        TemplateRef(id=resource_id, site=field)
+        for field in fields
+        if isinstance(value := getattr(body, field), TemplatedText)
+        for resource_id in stored_ids_named(value, required_only=required_only)
+    ]
+
+
+def preset_schema_refs(body: PresetBody) -> list[TemplateRef]:
+    """The stored ids ``body``'s schemas name, each at its own field."""
+    return _field_refs(body, ("output_schema", "input_schema"))
+
+
+def preset_template_refs(body: PresetBody) -> list[TemplateRef]:
+    """The stored ids ``body``'s schemas and maps name, each at its own field."""
+    return [*preset_schema_refs(body), *_field_refs(body, _MAPS)]
+
+
+def preset_held_refs(body: PresetBody) -> list[TemplateRef]:
+    """The stored ids ``body``'s schemas and maps keep from a delete, each at its own field.
+
+    A map goes on without a file it names only under ``ignore missing``, so it keeps none of those.
+    """
+    return [*preset_schema_refs(body), *_field_refs(body, _MAPS, required_only=True)]
+
+
 def require_preset_description(description: str) -> None:
     """The preset description is the bound tool's LLM-facing docstring: it must not be blank."""
     if not description.strip():
@@ -175,17 +205,7 @@ async def check_restored_preset_body(save: BindingSave, body: PresetBody, *, nam
     The binding is admitted into the import's region ``save`` as a restore's, which asks the
     records only. A displaced record's key is a name here as any other.
     """
-    refs = [
-        TemplateRef(id=resource_id, site=site)
-        for site, value in (
-            ("output_schema", body.output_schema),
-            ("input_schema", body.input_schema),
-            ("input_map", body.input_map),
-            ("output_map", body.output_map),
-        )
-        for resource_id in _stored_ids(value)
-    ]
-    await assert_templates_recorded(refs, PresetDefinitionError)
+    await assert_templates_recorded(preset_template_refs(body), PresetDefinitionError)
     await _check_document(
         body,
         name=name,
@@ -197,10 +217,6 @@ async def check_restored_preset_body(save: BindingSave, body: PresetBody, *, nam
         from tai42_skeleton.tools.programs_attach_guard import preset_holder
 
         await save.admit_restored(body.state_binding, holder=preset_holder(name), owner=owner)
-
-
-def _stored_ids(value: Any) -> list[str]:
-    return stored_ids_named(value) if isinstance(value, TemplatedText) else []
 
 
 def _loads_stored_text(value: Any) -> bool:

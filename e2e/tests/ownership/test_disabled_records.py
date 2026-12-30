@@ -3,9 +3,9 @@
 Over ``ownership_stack`` (access control on, the fixture plugin's owned kinds loaded), an administrator disables
 another maker's record:
 
-- the preset's and the plugin board's use, called through MCP as the maker's key, is refused with the tool error
-  ``<kind> <name> is disabled`` (the board's raised inside its tool) and runs again once enabled;
-- the hook's and the trigger link's fire is refused in its door's form with the same text;
+- the preset's use, called through MCP as the maker's key, is refused as an unknown tool's is, and the plugin
+  board's, raised inside its tool, with ``<kind> <name> is disabled``; each runs again once enabled;
+- the hook's and the trigger link's fire is refused in its door's form with the board's text;
 - a disabled stored file's content is served to its owner and refused ``409`` to a sharee, absent from the
   sharee's list, and listed and served again once enabled;
 - a disabled record its owner shares stays in the view and is enabled from it, then leaves the view.
@@ -52,7 +52,7 @@ async def test_a_disabled_preset_and_board_are_refused_at_their_use_and_used_aga
     await act_on_team_thing(admin.key, PRESETS.kind_key, preset, "disable")
     await act_on_team_thing(admin.key, BOARD_KIND_KEY, board, "disable")
 
-    assert f"preset {preset} is disabled" in await mcp_refusal(stack, maker.token, preset, {})
+    assert f"unknown tool: {preset}" in await mcp_refusal(stack, maker.token, preset, {})
     assert f"board {board} is disabled" in await mcp_refusal(stack, maker.token, "e2e_board_use", {"name": board})
 
     await act_on_team_thing(admin.key, PRESETS.kind_key, preset, "enable")

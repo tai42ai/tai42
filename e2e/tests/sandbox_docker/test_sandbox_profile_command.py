@@ -88,7 +88,7 @@ async def _connected(
 
 async def _host(stack: TaiStack, name: str, key: SeededKey, *, port: int | None = None) -> str:
     """The host the server of the connector ``name`` runs on for ``key``'s principal."""
-    return str((await ask(stack, f"{name}__where", key.token, port=port))["host"])
+    return str((await ask(stack, f"{name}__where", key.token, replica_port=port))["host"])
 
 
 async def _limits(person: str, profile: str) -> tuple[int, int]:

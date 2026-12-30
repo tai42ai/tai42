@@ -287,7 +287,7 @@ class _RecordWriteStore(_StoreBase):
         validate: bool = True,
         conn: AsyncConnection[Any] | None = None,
         check_outbox: bool = True,
-    ) -> tuple[bool, dict[str, Any] | None, float | None, list[dict[str, Any]]]:
+    ) -> tuple[bool, dict[str, Any] | None, float | None, list[tuple[int, dict[str, Any]]]]:
         """Apply a batch of path-addressed ops to one record, in ONE txn.
 
         Returns ``(applied, merged_document, seq, guarded_skipped)`` —

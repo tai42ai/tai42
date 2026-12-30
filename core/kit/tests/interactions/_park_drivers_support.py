@@ -259,7 +259,9 @@ class Platform:
             return
         (self.reported_waits if isinstance(end, ParkSignal) else self.delivered).append((end, chain_key))
 
-    async def run_tool(self, tool: str, payload: dict[str, Any], *, continues_chain: Any = None) -> Any:
+    async def run_tool(
+        self, tool: str, payload: dict[str, Any], *, continues_chain: Any = None, raise_failed_result: bool = False
+    ) -> Any:
         key = payload[CHAINED_PARK_TOKEN_KEY]
         self.fired.append((key, payload))
         self.admitted.append(self._admitted_now)

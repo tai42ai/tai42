@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.sandbox import (
+    ProviderCapabilities,
     SandboxActsFailedError,
     SandboxError,
     SandboxRefusedError,
@@ -237,7 +238,7 @@ async def test_the_act_builds_the_reach_holds_it_in_force_and_applies_it(names: 
     put_reach_in_force(None)
     sandbox = _sandbox(FakeSandbox(settings=SandboxSettings(egress_allow=["192.0.2.0/24"])))
 
-    assert await apply_reach(sandbox, _kinds(one=lambda: ["engine.example.com"]), tick=False) == []
+    assert await apply_reach(sandbox, _kinds(one=lambda: ["engine.example.com"])) == []
 
     reach = reach_in_force()
     assert sandbox.applied_reaches == [reach]
@@ -246,7 +247,7 @@ async def test_the_act_builds_the_reach_holds_it_in_force_and_applies_it(names: 
 
 
 async def test_the_reach_in_force_outlives_the_provider_instance_that_applied_it() -> None:
-    await apply_reach(_sandbox(), _NO_KINDS, tick=False)
+    await apply_reach(_sandbox(), _NO_KINDS)
     reach = reach_in_force()
 
     await _sandbox().create_session(session_spec())
@@ -263,9 +264,9 @@ async def test_an_act_on_inputs_equal_to_the_reachs_with_every_entry_built_does_
         return []
 
     sandbox = _sandbox()
-    await apply_reach(sandbox, _kinds(one=declaration), tick=False)
+    await apply_reach(sandbox, _kinds(one=declaration))
     reach = reach_in_force()
-    await apply_reach(sandbox, _kinds(one=declaration), tick=False)
+    await apply_reach(sandbox, _kinds(one=declaration))
 
     assert reach_in_force() is reach
     assert sandbox.applied_reaches == [reach]
@@ -275,10 +276,10 @@ async def test_an_act_on_inputs_equal_to_the_reachs_with_every_entry_built_does_
 async def test_a_changed_input_builds_and_applies_again() -> None:
     put_reach_in_force(None)
     sandbox = _sandbox()
-    await apply_reach(sandbox, _NO_KINDS, tick=False)
+    await apply_reach(sandbox, _NO_KINDS)
     sandbox._sandbox_settings_override = SandboxSettings(egress_allow=["192.0.2.0/24"])
 
-    await apply_reach(sandbox, _NO_KINDS, tick=False)
+    await apply_reach(sandbox, _NO_KINDS)
 
     assert [reach.public_reach.is_list for reach in sandbox.applied_reaches] == [False, True]
 
@@ -286,11 +287,11 @@ async def test_a_changed_input_builds_and_applies_again() -> None:
 async def test_a_change_of_the_internal_cidrs_alone_rewrites_a_running_internal_compute() -> None:
     put_reach_in_force(None)
     sandbox = _sandbox(NetworkSandbox(settings=SandboxSettings(internal_cidrs=["10.0.0.0/8"])))
-    await apply_reach(sandbox, _NO_KINDS, tick=False)
+    await apply_reach(sandbox, _NO_KINDS)
     session = await sandbox.create_session(session_spec(network="internal"))
     sandbox._sandbox_settings_override = SandboxSettings(internal_cidrs=["172.16.0.0/12"])
 
-    await apply_reach(sandbox, _NO_KINDS, tick=False)
+    await apply_reach(sandbox, _NO_KINDS)
 
     provider_ref = (await sandbox.read_session(session.id)).provider_ref
     assert provider_ref is not None
@@ -304,37 +305,46 @@ async def test_a_change_of_the_internal_cidrs_alone_applies_nothing_where_the_pr
     put_reach_in_force(None)
     sandbox = _sandbox(FakeSandbox(settings=SandboxSettings(internal_cidrs=["10.0.0.0/8"])))
     assert not (await sandbox.capabilities()).internal_cidrs
-    await apply_reach(sandbox, _NO_KINDS, tick=False)
+    await apply_reach(sandbox, _NO_KINDS)
     reach = reach_in_force()
     sandbox._sandbox_settings_override = SandboxSettings(internal_cidrs=["172.16.0.0/12"])
 
-    assert await apply_reach(sandbox, _NO_KINDS, tick=False) == []
+    assert await apply_reach(sandbox, _NO_KINDS) == []
 
     assert sandbox.applied_reaches == [reach]
     assert reach_in_force() is reach
 
 
-async def test_a_tick_before_the_first_act_does_nothing() -> None:
+async def test_the_act_after_a_first_one_whose_capabilities_read_failed_builds_and_applies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     put_reach_in_force(None)
     sandbox = _sandbox()
 
-    assert await apply_reach(sandbox, _NO_KINDS, tick=True) == []
+    async def unanswered() -> ProviderCapabilities:
+        raise SandboxError("the engine gave no answer")
 
-    assert sandbox.applied_reaches == []
+    with monkeypatch.context() as patch:
+        patch.setattr(sandbox, "capabilities", unanswered)
+        with pytest.raises(SandboxError, match="the engine gave no answer"):
+            await apply_reach(sandbox, _NO_KINDS)
+
+    await apply_reach(sandbox, _NO_KINDS)
+
+    assert sandbox.applied_reaches == [reach_in_force()]
 
 
-@pytest.mark.parametrize("tick", [True, False], ids=["tick", "reload"])
 async def test_an_act_applies_the_new_addresses_of_the_names_of_a_reach_whose_every_entry_built(
-    names: dict[str, list[str]], tick: bool
+    names: dict[str, list[str]],
 ) -> None:
     put_reach_in_force(None)
     sandbox = _sandbox(FakeSandbox(settings=SandboxSettings(egress_allow=["api.example.com"])))
     kinds = _kinds(one=lambda: ["engine.example.com"])
     names.update({"api.example.com": ["198.51.100.1"], "engine.example.com": ["93.184.216.34"]})
-    await apply_reach(sandbox, kinds, tick=False)
+    await apply_reach(sandbox, kinds)
     names.update({"api.example.com": ["198.51.100.2"], "engine.example.com": ["93.184.216.35"]})
 
-    await apply_reach(sandbox, kinds, tick=tick)
+    await apply_reach(sandbox, kinds)
 
     reach = reach_in_force()
     assert reach.public_reach.addresses == (ip_network("198.51.100.2/32"),)
@@ -358,12 +368,12 @@ async def test_a_lookup_that_fails_for_the_moment_keeps_the_addresses_in_force(
     sandbox = _sandbox(FakeSandbox(settings=SandboxSettings(egress_allow=allow)))
     kinds = _kinds(one=lambda: ["engine.example.com"])
     names.update({"api.example.com": ["198.51.100.1"], "engine.example.com": ["93.184.216.34"]})
-    await apply_reach(sandbox, kinds, tick=False)
+    await apply_reach(sandbox, kinds)
     reach = reach_in_force()
     _lookups_fail(monkeypatch, code)
     sandbox._sandbox_settings_override = SandboxSettings(egress_allow=[*allow, "new.example.com"])
 
-    await apply_reach(sandbox, kinds, tick=False)
+    await apply_reach(sandbox, kinds)
 
     kept = reach_in_force()
     assert kept.allow_list[0] == reach.allow_list[0]
@@ -385,10 +395,10 @@ async def test_a_name_the_resolver_answers_as_gone_loses_its_addresses(
     sandbox = _sandbox()
     kinds = _kinds(one=lambda: ["engine.example.com"])
     names["engine.example.com"] = ["93.184.216.34"]
-    await apply_reach(sandbox, kinds, tick=False)
+    await apply_reach(sandbox, kinds)
     _lookups_fail(monkeypatch, code)
 
-    await apply_reach(sandbox, kinds, tick=True)
+    await apply_reach(sandbox, kinds)
 
     [entry] = reach_in_force().engine_hosts
     assert (entry.addresses, entry.error) == ((), "engine hosts: engine.example.com does not resolve")
@@ -400,14 +410,14 @@ async def test_a_tick_builds_while_an_entry_stands_unbuilt_and_applies_the_build
     put_reach_in_force(None)
     sandbox = _sandbox()
     kinds = _kinds(one=lambda: ["engine.example.com"])
-    await apply_reach(sandbox, kinds, tick=False)
+    await apply_reach(sandbox, kinds)
     assert [entry.error is None for entry in reach_in_force().engine_hosts] == [False]
 
-    await apply_reach(sandbox, kinds, tick=True)
+    await apply_reach(sandbox, kinds)
     assert len(sandbox.applied_reaches) == 1
 
     names["engine.example.com"] = ["93.184.216.34"]
-    await apply_reach(sandbox, kinds, tick=True)
+    await apply_reach(sandbox, kinds)
 
     assert len(sandbox.applied_reaches) == 2
     assert [entry.error is None for entry in reach_in_force().engine_hosts] == [True]
@@ -420,11 +430,11 @@ async def test_a_tick_whose_build_only_reorders_a_names_answers_applies_nothing(
     put_reach_in_force(None)
     sandbox = _sandbox(FakeSandbox(settings=SandboxSettings(egress_allow=["rotating.example.com", "gone.example.com"])))
     names["rotating.example.com"] = ["198.51.100.1", "198.51.100.2"]
-    await apply_reach(sandbox, _NO_KINDS, tick=False)
+    await apply_reach(sandbox, _NO_KINDS)
 
     for answers in (["198.51.100.2", "198.51.100.1"], ["198.51.100.1", "198.51.100.2"]) * 2:
         names["rotating.example.com"] = answers
-        await apply_reach(sandbox, _NO_KINDS, tick=True)
+        await apply_reach(sandbox, _NO_KINDS)
 
     assert len(sandbox.applied_reaches) == 1
 
@@ -440,10 +450,10 @@ async def test_a_kind_whose_declaration_raised_is_read_again_at_the_next_tick() 
             raise answer
         return []
 
-    await apply_reach(sandbox, _kinds(broken=declaration), tick=False)
+    await apply_reach(sandbox, _kinds(broken=declaration))
     assert [entry.name for entry in reach_in_force().unread_kinds] == ["agent kind broken"]
 
-    await apply_reach(sandbox, _kinds(broken=declaration), tick=True)
+    await apply_reach(sandbox, _kinds(broken=declaration))
 
     assert reach_in_force().unread_kinds == ()
 
@@ -467,9 +477,9 @@ async def test_a_trigger_that_finds_a_build_in_flight_waits_for_it_and_reads_eve
         return await apply(reach)
 
     sandbox._apply_reach_policy = _slow_apply  # type: ignore[method-assign]
-    first = asyncio.create_task(apply_reach(sandbox, lambda: installed[-1], tick=False))
+    first = asyncio.create_task(apply_reach(sandbox, lambda: installed[-1]))
     await wait_reached(applying, "the first build's apply")
-    second = asyncio.create_task(apply_reach(sandbox, lambda: installed[-1], tick=False))
+    second = asyncio.create_task(apply_reach(sandbox, lambda: installed[-1]))
     await asyncio.sleep(0)
     assert not second.done()
     sandbox._sandbox_settings_override = SandboxSettings(egress_allow=["192.0.2.0/24"])
@@ -500,10 +510,10 @@ async def test_an_earlier_build_is_never_applied_after_a_later_one() -> None:
         return await apply(reach)
 
     sandbox._apply_reach_policy = _slow_first  # type: ignore[method-assign]
-    earlier = asyncio.create_task(apply_reach(sandbox, _NO_KINDS, tick=False))
+    earlier = asyncio.create_task(apply_reach(sandbox, _NO_KINDS))
     await wait_reached(applying, "the earlier build's apply")
     sandbox._sandbox_settings_override = SandboxSettings(egress_allow=["192.0.2.0/24"])
-    later = asyncio.create_task(apply_reach(sandbox, _NO_KINDS, tick=False))
+    later = asyncio.create_task(apply_reach(sandbox, _NO_KINDS))
     await asyncio.gather(earlier, later)
 
     assert [reach.public_reach.is_list for reach in sandbox.applied_reaches] == [False, True]
@@ -530,7 +540,7 @@ async def _act_whose_apply_raises(sandbox: FakeSandbox) -> None:
 
     sandbox._apply_reach_policy = _unreadable  # type: ignore[method-assign]
     with pytest.raises(SandboxError, match="a record could not be read"):
-        await apply_reach(sandbox, _NO_KINDS, tick=False)
+        await apply_reach(sandbox, _NO_KINDS)
     sandbox._apply_reach_policy = apply  # type: ignore[method-assign]
 
 
@@ -546,7 +556,7 @@ async def _act_whose_end_raises(sandbox: FakeSandbox) -> None:
 
     sandbox._destroy_compute = _failing_once  # type: ignore[method-assign]
     with pytest.raises(SandboxActsFailedError, match="the reach's apply: 1 act"):
-        await apply_reach(sandbox, _NO_KINDS, tick=False)
+        await apply_reach(sandbox, _NO_KINDS)
 
 
 async def test_an_apply_that_raises_leaves_the_new_reach_in_force() -> None:
@@ -558,13 +568,12 @@ async def test_an_apply_that_raises_leaves_the_new_reach_in_force() -> None:
     assert reach_in_force().public_reach.is_list
 
 
-@pytest.mark.parametrize("tick", [False, True], ids=["reload", "tick"])
-async def test_the_next_act_on_equal_inputs_applies_again_after_an_apply_that_raised(tick: bool) -> None:
+async def test_the_next_act_on_equal_inputs_applies_again_after_an_apply_that_raised() -> None:
     put_reach_in_force(None)
     sandbox = _sandbox(FakeSandbox(settings=SandboxSettings(egress_allow=["192.0.2.0/24"])))
     await _act_whose_apply_raises(sandbox)
 
-    await apply_reach(sandbox, _NO_KINDS, tick=tick)
+    await apply_reach(sandbox, _NO_KINDS)
 
     assert sandbox.applied_reaches == [reach_in_force()]
 
@@ -583,14 +592,14 @@ async def test_the_next_act_applies_and_ends_after_an_apply_or_an_end_that_raise
 ) -> None:
     put_reach_in_force(None)
     sandbox = _sandbox()
-    await apply_reach(sandbox, _NO_KINDS, tick=False)
+    await apply_reach(sandbox, _NO_KINDS)
     untaken = await _untaken_session(sandbox)
     sandbox._sandbox_settings_override = SandboxSettings(egress_allow=["198.51.100.0/24"])
     await second_act(sandbox)
     if then == "reload back":
         sandbox._sandbox_settings_override = None
 
-    ended = await apply_reach(sandbox, _NO_KINDS, tick=then == "tick")
+    ended = await apply_reach(sandbox, _NO_KINDS)
 
     assert _applied_allow_lists(sandbox) == applied
     assert reach_in_force() is sandbox.applied_reaches[-1]
@@ -601,7 +610,7 @@ async def test_the_next_act_applies_and_ends_after_an_apply_or_an_end_that_raise
 async def test_the_next_tick_applies_after_an_apply_cancelled_following_a_completed_act() -> None:
     put_reach_in_force(None)
     sandbox = _sandbox(FakeSandbox(settings=SandboxSettings(egress_allow=["192.0.2.0/24"])))
-    await apply_reach(sandbox, _NO_KINDS, tick=False)
+    await apply_reach(sandbox, _NO_KINDS)
     apply = sandbox._apply_reach_policy
     applying = asyncio.Event()
 
@@ -612,14 +621,14 @@ async def test_the_next_tick_applies_after_an_apply_cancelled_following_a_comple
 
     sandbox._sandbox_settings_override = SandboxSettings(egress_allow=["198.51.100.0/24"])
     sandbox._apply_reach_policy = _parked  # type: ignore[method-assign]
-    cancelled = asyncio.create_task(apply_reach(sandbox, _NO_KINDS, tick=False))
+    cancelled = asyncio.create_task(apply_reach(sandbox, _NO_KINDS))
     await wait_reached(applying, "the second build's apply")
     cancelled.cancel()
     with pytest.raises(asyncio.CancelledError):
         await cancelled
     sandbox._apply_reach_policy = apply  # type: ignore[method-assign]
 
-    await apply_reach(sandbox, _NO_KINDS, tick=True)
+    await apply_reach(sandbox, _NO_KINDS)
 
     assert _applied_allow_lists(sandbox) == [["192.0.2.0/24"], ["198.51.100.0/24"]]
     assert reach_in_force() is sandbox.applied_reaches[-1]
@@ -630,7 +639,7 @@ async def test_the_next_tick_applies_again_after_an_end_of_an_untaken_session_fa
     untaken = await _untaken_session(sandbox)
     await _act_whose_end_raises(sandbox)
 
-    assert len(await apply_reach(sandbox, _NO_KINDS, tick=True)) == 1
+    assert len(await apply_reach(sandbox, _NO_KINDS)) == 1
 
     assert len(sandbox.applied_reaches) == 2
     assert await sandbox.session_ledger.read_row(untaken) is None
@@ -649,7 +658,7 @@ async def test_each_running_session_the_apply_returns_is_ended_by_its_durability
     sandbox.untaken_rows = [kept.id, gone.id]
 
     with caplog.at_level(logging.ERROR):
-        ended = await apply_reach(sandbox, _NO_KINDS, tick=False)
+        ended = await apply_reach(sandbox, _NO_KINDS)
 
     assert (await sandbox.read_session(kept.id)).state == "asleep"
     assert await sandbox.session_ledger.read_row(gone.id) is None
@@ -667,7 +676,7 @@ async def test_an_asleep_row_or_one_gone_the_apply_returns_is_left() -> None:
     acts = list(sandbox.acts)
     sandbox.untaken_rows = [asleep.id, "sbx-gone"]
 
-    assert await apply_reach(sandbox, _NO_KINDS, tick=False) == []
+    assert await apply_reach(sandbox, _NO_KINDS) == []
 
     assert sandbox.acts == acts
     assert (await sandbox.read_session(asleep.id)).state == "asleep"
@@ -691,7 +700,7 @@ async def test_a_create_in_flight_is_waited_on_and_its_running_session_ended() -
     sandbox.session_ledger.create_in_flight = _in_flight  # type: ignore[method-assign]
     sandbox.untaken_rows = [running.id]
 
-    assert len(await apply_reach(sandbox, _NO_KINDS, tick=False)) == 1
+    assert len(await apply_reach(sandbox, _NO_KINDS)) == 1
     assert await read_row(running.id) is None
 
 
@@ -710,7 +719,7 @@ async def test_a_create_whose_claim_lapsed_is_left_to_the_recovery() -> None:
     sandbox.session_ledger.create_in_flight = _in_flight  # type: ignore[method-assign]
     sandbox.untaken_rows = [running.id]
 
-    assert await apply_reach(sandbox, _NO_KINDS, tick=False) == []
+    assert await apply_reach(sandbox, _NO_KINDS) == []
     assert sandbox.objects_of("ws")
 
 
@@ -729,7 +738,7 @@ async def test_every_returned_session_is_acted_on_and_the_failed_ends_raised_tog
     sandbox.untaken_rows = [first.id, second.id]
 
     with pytest.raises(SandboxActsFailedError, match="the reach's apply: 1 act"):
-        await apply_reach(sandbox, _NO_KINDS, tick=False)
+        await apply_reach(sandbox, _NO_KINDS)
 
     assert await sandbox.session_ledger.read_row(second.id) is None
 
@@ -745,11 +754,11 @@ async def test_an_entry_is_logged_once_when_it_stops_building_and_once_when_it_b
     kinds = _kinds(one=lambda: ["engine.example.com"])
 
     with caplog.at_level(logging.INFO, logger="tai42_kit.sandbox.reach_in_force"):
-        await apply_reach(sandbox, kinds, tick=False)
-        await apply_reach(sandbox, kinds, tick=True)
+        await apply_reach(sandbox, kinds)
+        await apply_reach(sandbox, kinds)
         names["engine.example.com"] = ["93.184.216.34"]
-        await apply_reach(sandbox, kinds, tick=True)
-        await apply_reach(sandbox, kinds, tick=True)
+        await apply_reach(sandbox, kinds)
+        await apply_reach(sandbox, kinds)
 
     assert [record.getMessage() for record in caplog.records] == [
         "sandbox reach: an entry did not build: engine hosts: engine.example.com does not resolve",
@@ -762,12 +771,12 @@ async def test_an_entry_no_build_holds_any_more_is_logged_once_as_gone(
 ) -> None:
     put_reach_in_force(None)
     sandbox = _sandbox(FakeSandbox(settings=SandboxSettings(egress_allow=["10.0.0.0/8"])))
-    await apply_reach(sandbox, _NO_KINDS, tick=False)
+    await apply_reach(sandbox, _NO_KINDS)
     sandbox._sandbox_settings_override = SandboxSettings(egress_allow=[])
     caplog.clear()
 
     with caplog.at_level(logging.INFO, logger="tai42_kit.sandbox.reach_in_force"):
-        await apply_reach(sandbox, _NO_KINDS, tick=False)
+        await apply_reach(sandbox, _NO_KINDS)
 
     assert [record.getMessage() for record in caplog.records] == [
         "sandbox reach: the allow-list entry 10.0.0.0/8 is no longer an entry"

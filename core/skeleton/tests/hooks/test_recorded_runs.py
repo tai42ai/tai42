@@ -66,7 +66,7 @@ class _Tools:
             raise UnknownToolError(name)
         return SimpleNamespace(name=name, meta={TOOL_META_CRASH_RESUME: True} if name in self.flagged else None)
 
-    async def run_tool(self, name, tool_input, *, offload_sync=False, extras=None):
+    async def run_tool(self, name, tool_input, *, offload_sync=False, extras=None, raise_failed_result=False):
         self.calls.append((name, tool_input, offload_sync))
         self.detached_seen.append(in_detached_run())
         if self._gate is not None:

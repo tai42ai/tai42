@@ -15,6 +15,8 @@ from arq.constants import job_key_prefix
 from arq.jobs import JobStatus
 from tai42_contract.backend import IntervalCadence, ScheduleRecord, ScheduleRowError
 from tai42_kit.backend.testing import fire_store_on
+from tai42_kit.loop_bound import release_loop_bound_resources
+from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, SCHEDULE_TARGET_KIND_ARG
 
 from tai42_backend_arq import schedule_store, scheduler, tasks
@@ -677,6 +679,32 @@ async def test_schedules_due_together_run_without_waiting_for_a_slot_of_their_ow
 
 
 @_WORKS
+@pytest.mark.usefixtures("queue")
+async def test_a_worker_given_its_redis_address_fires_the_schedules_stored_there(
+    stub_app, redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(scheduler, "schedule_lock", unlocked_schedule)
+    monkeypatch.setattr(schedule_store, "schedule_lock", unlocked_schedule)
+    ran = asyncio.Event()
+
+    async def body(key: str, arguments: dict[str, Any]) -> None:
+        ran.set()
+
+    stub_app.tools.reply.side_effect = body
+    try:
+        await _store_due("s1", 3600)
+        # Nothing listens on the settings' address.
+        monkeypatch.setenv("ARQ_REDIS_URL", "redis://127.0.0.1:1/0")
+        reset_all_settings()
+
+        await _work_until(ran, "--redis-url", redis_url)
+
+        stub_app.tools.reply.assert_awaited_once_with("s1", {})
+    finally:
+        await release_loop_bound_resources()
+
+
+@_WORKS
 @pytest.mark.parametrize("options", [(), ("--max-jobs", "1"), ("--keep-result", "0")], ids=["default", "one-slot", "0"])
 async def test_a_long_run_holds_back_its_own_schedule_s_next_one_and_no_other(
     stub_app, worked_queue, options: tuple[str, ...]
@@ -1039,7 +1067,7 @@ async def test_a_fire_s_outcome_lands_where_the_watchdog_cleared_its_later_error
         fire_store_on(ArqScheduleStore()),
         pytest.raises(RuntimeError, match="the target is down") if fails else nullcontext(),
     ):
-        await tasks.tool_execution({"redis": fake_redis, "job_id": "job-1"}, **job)
+        await tasks.tool_execution({"redis": fake_redis, "job_id": "job-1", tasks.JOB_TIMEOUT_KEY: 300}, **job)
 
     stored = await ArqScheduleStore().read("s1")
     assert stored is not None
@@ -1076,7 +1104,7 @@ async def test_a_fire_s_outcome_is_its_schedule_s_error_once_the_watchdog_s_fail
         fire_store_on(store),
         pytest.raises(RuntimeError, match="the target is down") if fails else nullcontext(),
     ):
-        await tasks.tool_execution({"redis": fake_redis, "job_id": "job-1"}, **job)
+        await tasks.tool_execution({"redis": fake_redis, "job_id": "job-1", tasks.JOB_TIMEOUT_KEY: 300}, **job)
     if not fails:
         ended = await error()
         assert ended is not None

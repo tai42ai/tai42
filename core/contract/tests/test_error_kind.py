@@ -35,6 +35,7 @@ from tai42_contract.errors import (
     ClientRequestNotRunError,
     CompletionOwedError,
     ErrorKind,
+    FailedCallResultError,
     error_kind,
     register_error_kind,
 )
@@ -347,6 +348,12 @@ def test_instance_stamp_beats_class_stamp():
     assert error_kind(err) is ErrorKind.BAD_INPUT
     setattr(err, ERROR_KIND_ATTR, ErrorKind.CONFLICT)  # a per-instance override
     assert error_kind(err) is ErrorKind.CONFLICT
+
+
+def test_a_failed_call_s_result_is_raised_with_its_own_text_and_kind():
+    failure = FailedCallResultError("relay", "the relay is down", ErrorKind.UNAVAILABLE)
+    assert (str(failure), failure.tool_name) == ("the relay is down", "relay")
+    assert error_kind(failure) is ErrorKind.UNAVAILABLE
 
 
 def test_invalid_stamp_never_masquerades_as_a_real_kind():

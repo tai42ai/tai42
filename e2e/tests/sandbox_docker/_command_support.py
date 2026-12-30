@@ -17,13 +17,14 @@ from tai42_kit.sandbox import MARKER_WORKSPACE
 from tai42_skeleton.connectors.command_server.session_identity import command_workspace_key
 
 from tai42_e2e.booting import boot_stack, connector_keys
+from tai42_e2e.child_env import child_path, host_program_dirs
 from tai42_e2e.connections import NO_CREDENTIAL
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import CHANNEL_CONNECTOR, KEYED_CONNECTOR, build_discovered_connectors_stack
 from tai42_e2e.manifests.connectors import FIXTURE_IDP_BASE_PLACEHOLDER
 from tai42_e2e.principals import remove_principal
 from tai42_e2e.sandbox_engine import engine_provider_env, sandbox_profile
-from tai42_e2e.seeding import ROOT_OWNER_ID, SeededKey
+from tai42_e2e.seeding import ROOT_KEY_ID, ROOT_OWNER_ID, SeededKey
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.team_things import act_on_team_thing
 from tai42_e2e.tool_calls import call_as, refusal_text, result_text, wait_served
@@ -41,6 +42,10 @@ COMMAND_SERVER = f"exec({Path(__file__).with_name('_command_server.py').read_tex
 
 # How long a connect or a write waits for a server's tools: the first start of a sandbox, and a launcher's fetch.
 _START_BUDGET_SECONDS = 60
+
+# The bound of each command that puts a server's files in place. A sandbox's idle time starts at the latest moment a
+# command may run to, so this bound and the idle time together lie inside the wait for its sleep.
+_PLACING_BOUND_SECONDS = 30
 
 #: An idle time longer than the calls of one case are apart, short enough for the case to wait it out.
 SHORT_IDLE_SECONDS = 15
@@ -101,7 +106,12 @@ def docker_command_stack(image: str, settings: Mapping[str, str]) -> Callable[[S
     """The builder of the stack on the docker provider, its command servers in ``image``, ``settings`` set on it."""
 
     def build(res: StackResources, variants: Variants) -> StackConfig:
-        env = {"CONNECTORS_COMMAND_IMAGE": image, "SANDBOX_DOCKER_REAP_INTERVAL_SECONDS": "1", **settings}
+        env = {
+            "CONNECTORS_COMMAND_IMAGE": image,
+            "SANDBOX_DOCKER_REAP_INTERVAL_SECONDS": "1",
+            "TAI_SANDBOX_FILE_TRANSFER_TIMEOUT_SECONDS": str(_PLACING_BOUND_SECONDS),
+            **settings,
+        }
         return _docker_command_stack(res, variants, name="command-docker", env=env)
 
     return build
@@ -113,9 +123,12 @@ def imageless_command_stack(res: StackResources, variants: Variants) -> StackCon
 
 
 def host_command_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """The stack on the fixture provider, which runs a session on the host and isolates nobody."""
+    """The stack on the fixture provider, which runs a session on the host and isolates nobody.
+
+    A code tool is locked and served by the host's ``uv``."""
     module = "tai42_e2e_fixtures.sandbox_provider"
-    return _command_stack(res, variants, name="command-host", module=module, env={})
+    env = {"PATH": child_path(*host_program_dirs("uv"))}
+    return _command_stack(res, variants, name="command-host", module=module, env=env)
 
 
 @contextlib.asynccontextmanager
@@ -197,16 +210,20 @@ async def served(stack: TaiStack, tool: str, token: str, *, port: int | None = N
     await wait_served(stack, tool, token=token, ports=(port or stack.port_a,))
 
 
-async def ask(stack: TaiStack, tool: str, token: str, *, port: int | None = None, **arguments: Any) -> dict[str, Any]:
-    """What ``tool`` answers ``token``'s caller, which must not be a refusal."""
-    result = await call_as(stack, token, tool, arguments, port=port)
+async def ask(
+    stack: TaiStack, tool: str, token: str, *, replica_port: int | None = None, **arguments: Any
+) -> dict[str, Any]:
+    """What ``tool`` answers ``token``'s caller on the replica at ``replica_port``, which must not be a refusal."""
+    result = await call_as(stack, token, tool, arguments, port=replica_port)
     assert not result.is_error, f"the tool call failed: {result.content}"
     return json.loads(result_text(result))
 
 
-async def call_refusal(stack: TaiStack, tool: str, token: str, *, port: int | None = None, **arguments: Any) -> str:
-    """The text of the refusal ``tool`` answers ``token``'s caller."""
-    return refusal_text(await call_as(stack, token, tool, arguments, port=port))
+async def call_refusal(
+    stack: TaiStack, tool: str, token: str, *, replica_port: int | None = None, **arguments: Any
+) -> str:
+    """The text of the refusal ``tool`` answers ``token``'s caller on the replica at ``replica_port``."""
+    return refusal_text(await call_as(stack, token, tool, arguments, port=replica_port))
 
 
 async def asleep(person: str, profile: str) -> None:
@@ -227,6 +244,11 @@ async def sandbox_host(person: str, profile: str = "default") -> str:
     return container["Config"]["Hostname"]
 
 
+def root_key(stack: TaiStack) -> SeededKey:
+    """The administrator ``stack`` is seeded with, by its root key."""
+    return SeededKey(owner_id=ROOT_OWNER_ID, key_id=ROOT_KEY_ID, token=str(stack.auth_token))
+
+
 async def transferred(stack: TaiStack, former: SeededKey, things: list[tuple[str, str]], to: SeededKey) -> SeededKey:
     """An administrator transfers each of ``things`` to ``to``."""
     for kind, name in things:
@@ -237,4 +259,4 @@ async def transferred(stack: TaiStack, former: SeededKey, things: list[tuple[str
 async def kept(stack: TaiStack, former: SeededKey, things: list[tuple[str, str]], to: SeededKey) -> SeededKey:
     """The removal passes what ``former`` owned to the administrator who removes them."""
     await remove_principal(stack.api(), former.owner_id, owned="keep")
-    return SeededKey(owner_id=ROOT_OWNER_ID, key_id=ROOT_OWNER_ID, token=str(stack.auth_token))
+    return root_key(stack)

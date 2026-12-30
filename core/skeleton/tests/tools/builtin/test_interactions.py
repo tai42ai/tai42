@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 
 import pytest
+from fastmcp.tools import Tool
 from tai42_contract.conversations import ReplyTo, ReplyToStatus
 from tai42_contract.interactions import AnswerMismatchPolicy, AskAnswer, InteractionResponse, SuspendedInteraction
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
@@ -481,6 +482,16 @@ def parked_facet(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_list_parked_answers_each_entry_without_its_unset_fields(parked_facet: None) -> None:
     # An entry's unset optional fields are absent from the tool's answer, never null keys.
     assert await builtin_interactions.list_parked() == [_ENTRY_KEYS]
+
+
+def test_list_parked_says_which_fields_an_entry_of_each_status_has() -> None:
+    description = " ".join((Tool.from_function(builtin_interactions.list_parked).description or "").split())
+
+    assert (
+        "Each entry has its ``id`` and ``status``; an ``asking`` one also has its addressing (``to``, ``asked_by``), "
+        "``question`` and answer-format fields, a ``finished`` one its ``result``, a ``failed`` one its ``error``; "
+        "a ``running`` one may have its ``id`` and ``status`` alone."
+    ) in description
 
 
 async def test_resume_parked_answers_its_new_asks_without_their_unset_fields(parked_facet: None) -> None:

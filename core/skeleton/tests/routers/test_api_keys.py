@@ -42,6 +42,7 @@ from tai42_skeleton.access_control.policy import PolicyEnforcer
 from tai42_skeleton.access_control.policy_store import AcPolicyStore
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.app import epoch as epoch_module
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations import api_keys as operations_api_keys
 from tai42_skeleton.routers import api_keys
@@ -98,7 +99,7 @@ def _req(**kwargs: Any) -> Request:
 
 
 @pytest.fixture
-def store(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
+def store(monkeypatch: pytest.MonkeyPatch, process_app_bound: TaiMCP) -> _Fakes:
     """Wire the two fakes behind the management module (which the router drives) AND
     the live provider/policy readers, so a key written by a route resolves back
     through the real enforcement code."""
@@ -111,6 +112,8 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
     redis = FakeRedis(strings={}, hashes={})
     install_access_control_stores(monkeypatch, pg, redis)
     monkeypatch.setattr(claim_links_module, "client_ctx", client_ctx_yielding(redis))
+    # A condition renders through a manager of this test's own, over the storage the test installs.
+    monkeypatch.setattr(process_app_bound, "_resource_manager_cache", None)
     return _Fakes(pg, redis)
 
 
@@ -1974,3 +1977,62 @@ async def test_rollback_to_a_version_naming_an_id_the_store_lacks_is_400(
     assert response_error(resp) == _ACL_LINE
     assert store.pg.policy_body("u1")["condition"] == _cond_doc("b")
     assert pg_store.docs[("ac_policy", "u1")]["active"] == 2
+
+
+# -- a condition that renders empty -------------------------------------------
+
+_RENDERS_EMPTY = (
+    "condition renders empty, which denies at enforcement and would lock the key out; "
+    "author a condition that renders to a non-empty jq expression"
+)
+_EMPTY_CONDITIONS = pytest.mark.parametrize(
+    "condition",
+    [{"content": ""}, {"content": "{% if tier %}.ok{% endif %}", "kwargs": {"tier": ""}}, {"id": "blank"}],
+    ids=["inline", "inline-template", "stored"],
+)
+
+
+@_EMPTY_CONDITIONS
+async def test_create_with_a_condition_that_renders_empty_is_400_and_writes_nothing(
+    store: _Fakes, acl_store: InMemoryTextStorage, condition: dict[str, Any]
+) -> None:
+    acl_store.items["blank"] = ""
+    resp = await api_keys.create_api_key(
+        _req(body={"user_id": "u1", "description": "d", "scopes": ["*"], "condition": condition})
+    )
+    assert resp.status_code == 400
+    assert response_error(resp) == _RENDERS_EMPTY
+    assert store.pg.policy("u1") is None
+    assert await management.api_key_state("u1") == "absent"
+
+
+@_EMPTY_CONDITIONS
+@pytest.mark.parametrize("user_id", ["u1", "alice"], ids=["key", "principal"])
+async def test_edit_to_a_condition_that_renders_empty_is_400_and_writes_nothing(
+    store: _Fakes, acl_store: InMemoryTextStorage, condition: dict[str, Any], user_id: str
+) -> None:
+    acl_store.items["blank"] = ""
+    await _seed_key(store, condition="a")
+    store.pg.add_principal("alice")
+    store.pg.add_policy("alice", scopes=["*"], condition=_cond_doc("a"))
+    before = store.pg.policy_body(user_id)
+    resp = await api_keys.edit_api_key(_req(path_params={"user_id": user_id}, body={"condition": condition}))
+    assert resp.status_code == 400
+    assert response_error(resp) == _RENDERS_EMPTY
+    assert store.pg.policy_body(user_id) == before
+
+
+async def test_a_condition_that_does_not_render_is_400_at_create_and_edit(
+    store: _Fakes, acl_store: InMemoryTextStorage
+) -> None:
+    await _seed_key(store, condition="a")
+    broken = _cond("{{ 1 / 0 }}")
+    created = await api_keys.create_api_key(
+        _req(body={"user_id": "u2", "description": "d", "scopes": ["*"], "condition": broken})
+    )
+    edited = await api_keys.edit_api_key(_req(path_params={"user_id": "u1"}, body={"condition": broken}))
+    for resp in (created, edited):
+        assert resp.status_code == 400
+        assert "division by zero" in response_error(resp)
+    assert store.pg.policy("u2") is None
+    assert store.pg.policy_body("u1")["condition"] == _cond_doc("a")

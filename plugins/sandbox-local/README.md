@@ -57,7 +57,9 @@ what it can honestly enforce and rejects the rest loudly:
 
 The host provides `unshare`, `nsenter`, `setpriv`, `pivot_root`, `ip`,
 `iptables-restore`, `ip6tables-restore` and `pasta`, and allows unprivileged user
-namespaces; a create on a host that lacks a tool is refused naming it. For enforced
+namespaces; a create on a host that lacks a tool is refused naming it. The host
+prerequisites in [`docs/index.mdx`](src/tai42_sandbox_local/docs/index.mdx) state the
+versions, the directory to make first and the options a container needs. For enforced
 isolation, install a container provider instead.
 
 ## Configuration

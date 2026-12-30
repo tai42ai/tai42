@@ -77,7 +77,7 @@ from tai42_contract.backend import (
 )
 from tai42_contract.conversations import ConversationTargetKind
 from tai42_contract.errors import OperationError, UnavailableError
-from tai42_contract.interactions.door_contract import ParkableDoorMixin
+from tai42_contract.interactions.door_contract import PARKED_VARIABLE_ANNOTATION, RESUME_EXPR_RETURNS, ParkableDoorMixin
 from tai42_contract.ownership import OwnerEndedError, OwnerUnboundError, RecordOutOfReachError
 from tai42_contract.sessions import SessionInput
 from tai42_contract.states import StateBinding, StateSubject
@@ -306,12 +306,6 @@ async def server_datetime() -> Any:
 # runs over the schedule's fired tool ARGUMENTS and reads the run's currently parked interactions as
 # ``$parked``.
 _SCHEDULE_ARGUMENTS_BLURB = "the schedule's fired tool arguments"
-_SCHEDULE_PARKED_VARIABLE = (
-    "parked",
-    "the run's currently parked interactions on the schedule's subject — each with its id, status, "
-    "to, asked_by, question and answer-format fields",
-    [{"id": "i-42", "status": "asking", "to": "caller", "asked_by": ["main"], "answer_format": "confirm"}],
-)
 
 
 def _schedule_expr_field(label: str, returns: str) -> Any:
@@ -320,7 +314,7 @@ def _schedule_expr_field(label: str, returns: str) -> Any:
             EXPRESSION_ANNOTATION_KEY: expression_annotation(
                 label=label,
                 blurb=_SCHEDULE_ARGUMENTS_BLURB,
-                variables=[_SCHEDULE_PARKED_VARIABLE],
+                variables=[PARKED_VARIABLE_ANNOTATION],
                 returns=returns,
             )
         }
@@ -339,10 +333,7 @@ _SCHEDULE_CANCEL_EXPR_PARAM = Annotated[
 ]
 _SCHEDULE_RESUME_EXPR_PARAM = Annotated[
     TemplatedText | None,
-    _schedule_expr_field(
-        "resume expression",
-        "null (resume nothing), {id, payload} to resume an ask, a bare id to take a waiting outcome, or a list",
-    ),
+    _schedule_expr_field("resume expression", RESUME_EXPR_RETURNS),
 ]
 _SCHEDULE_EXTRAS_EXPR_PARAM = Annotated[
     TemplatedText | None,

@@ -12,7 +12,7 @@ from rq.job import Job
 from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRecord
 from tai42_contract.secrets import SECRET_PLACEHOLDER, SecretText
 from tai42_kit.clients.testing import client_ctx_yielding
-from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, SCHEDULE_TARGET_KIND_ARG
+from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, SCHEDULE_TARGET_KIND_ARG, WAITING_RUN_ARG
 
 from tai42_backend_rq import schedule_store, task_door
 from tai42_backend_rq.queue import TaskBudgetQueue
@@ -96,6 +96,19 @@ async def test_a_job_s_description_holds_the_placeholder_and_the_job_its_argumen
     stored = Job.fetch(job.id, connection=conn)
     assert stored.description == _DESCRIPTION
     assert stored.kwargs == _JOB_KWARGS
+
+
+async def test_a_job_s_description_holds_the_placeholder_for_the_run_that_waits(conn: Any) -> None:
+    kwargs = {rq_settings().tool_name_arg: "note", WAITING_RUN_ARG: {"run_input": {"value": _SECRET}}}
+
+    job = await RqTaskDoor().submit((), dict(kwargs), {}, None)
+
+    stored = Job.fetch(job.id, connection=conn)
+    assert stored.kwargs == kwargs
+    assert stored.description == (
+        "tai42_backend_rq.tasks.tool_execution"
+        f"({WAITING_RUN_ARG}='{SECRET_PLACEHOLDER}', {rq_settings().tool_name_arg}='note')"
+    )
 
 
 async def test_a_job_with_no_marked_argument_is_described_as_rq_describes_it(conn: Any) -> None:

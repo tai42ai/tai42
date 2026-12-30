@@ -63,7 +63,7 @@ def test_the_upload_door_declares_its_own_family(stub_app: _StubApp) -> None:
 def test_every_public_route_declares_a_family_and_a_budget(stub_app: _StubApp) -> None:
     # The stub records ``authed`` only when a route passes it; a declared plugin route takes
     # its publicness from tai-plugin.yml, so the public set is every route that declares no
-    # action-class (the gate and words management routes each declare one).
+    # action-class (the gate, words and settings management routes each declare one).
     public = [route for route in stub_app.http.routes if route.action is None]
     assert {route.path for route in public} >= {path for _method, path in _CHAT_DOORS} | {"/uploads"}
     for route in public:
@@ -73,9 +73,9 @@ def test_every_public_route_declares_a_family_and_a_budget(stub_app: _StubApp) -
 
 
 def test_every_route_naming_a_chat_in_its_path_is_matched_on_the_raw_path(stub_app: _StubApp) -> None:
-    # A name holding a slash travels as one encoded segment, so every door of the three families
+    # A name holding a slash travels as one encoded segment, so every door of the four families
     # must be marked, the last registered one included.
     marked = {route.path for route in stub_app.http.routes if route.raw_path_matched}
     named = {route.path for route in stub_app.http.routes if "{identity}" in route.path}
     assert marked == named
-    assert {path.split("/")[1] for path in named} == {"chat", "gates", "words"}
+    assert {path.split("/")[1] for path in named} == {"chat", "gates", "words", "settings"}

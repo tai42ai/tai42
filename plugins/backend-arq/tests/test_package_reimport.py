@@ -22,10 +22,10 @@ from tai42_kit.fork_gate import fork_gate
 from tai42_kit.plugins.testing import package_reimport, registrations_kept
 
 import tai42_backend_arq
-from tai42_backend_arq import worker
+from tai42_backend_arq import pool, worker
 from tai42_backend_arq.worker import ArqWorkerRuntime
 
-from .conftest import StubApp
+from .conftest import StubApp, built_worker
 
 _FUNCTIONS = ("task_scheduler", "callback_job", "tool_execution")
 _SPANNED = ("callback_job", "tool_execution")
@@ -85,3 +85,14 @@ async def test_after_a_reimport_the_worker_runs_its_jobs_through_the_functions_i
 
     # Each job ran the body the build wrapped, inside the fork gate's job span the wrap holds.
     assert job_bodies == {"task_scheduler": [], "callback_job": [1], "tool_execution": [1]}
+
+
+async def test_after_a_reimport_the_worker_s_connections_keep_the_address_it_was_given(
+    reimport_package: Callable[[], ModuleType], redis_url: str
+) -> None:
+    given = redis_url.removesuffix("/0") + "/3"
+    async with built_worker("--redis-url", given):
+        reimport_package()
+
+        assert sys.modules[pool.__name__] is not pool
+        assert sys.modules[pool.__name__].enqueue_client_kwargs()["url"] == given

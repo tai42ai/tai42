@@ -27,7 +27,11 @@ class _FakeApp:
         self.fired: list[tuple[str, dict[str, Any], tuple[str, ...] | None]] = []
 
         async def run_tool(
-            tool: str, payload: dict[str, Any], *, continues_chain: tuple[str, ...] | None = None
+            tool: str,
+            payload: dict[str, Any],
+            *,
+            continues_chain: tuple[str, ...] | None = None,
+            raise_failed_result: bool = False,
         ) -> Any:
             self.fired.append((tool, payload, continues_chain))
             return {"outermost": True}

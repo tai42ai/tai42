@@ -11,12 +11,15 @@ keyless row passes the ``runs_as`` write rule.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_kit.backend.testing import StoredTemplates
 from tai42_kit.utils.schedule_export import assert_platform_schedule_export
 from tai42_kit.utils.schedule_subject import in_platform_schedule_write
 
+from tai42_skeleton.app import instance
 from tai42_skeleton.backup import schedules_section
 from tai42_skeleton.backup.registry import BackupRegistry
 from tai42_skeleton.backup.sections import register_core_sections
@@ -24,6 +27,8 @@ from tai42_skeleton.routers.backup import export_backup, import_backup
 from tai42_skeleton.tools.binding import UnknownToolError
 
 from .._fakes.binding_save_seam import patch_binding_save
+from .._fakes.jq_owner_views import serve_owner_views
+from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .._http_responses import response_data, response_json
 from ._backup_request import backup_post
@@ -60,7 +65,11 @@ class _FakeTools:
 def _install(monkeypatch, tools: _FakeTools) -> None:
     registry = BackupRegistry()
     register_core_sections(registry)
-    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(backup=registry, tools=tools))
+    monkeypatch.setattr(
+        tai42_app,
+        "_impl",
+        SimpleNamespace(backup=registry, tools=tools, storage=SimpleNamespace(resource_manager=StoredTemplates())),
+    )
 
 
 _EMPTY_REPORT = {"created": 0, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": []}
@@ -289,13 +298,12 @@ async def test_a_malformed_binding_row_is_refused_per_row(monkeypatch):
 
 async def test_a_contract_row_naming_an_id_the_store_lacks_is_kept_from_the_backend(monkeypatch):
     from tai42_kit.utils.schedule_subject import SCHEDULE_CONTRACT_ARG
-    from tests._fakes.memory_storage import InMemoryTextStorage
 
     install_held_stored_files(monkeypatch, InMemoryTextStorage({"jq/held": "."}))
     tools = _FakeTools({"backend_import_schedules": _EMPTY_REPORT})
     _install(monkeypatch, tools)
-    missing = {"name": "bad", "kwargs": {"tool": "cleanup", SCHEDULE_CONTRACT_ARG: {"start_expr": {"id": "jq/start"}}}}
-    held = {"name": "good", "kwargs": {"tool": "cleanup", SCHEDULE_CONTRACT_ARG: {"start_expr": {"id": "jq/held"}}}}
+    missing = _record("bad", "cleanup", {SCHEDULE_CONTRACT_ARG: {"start_expr": {"id": "jq/start"}}})
+    held = _record("good", "cleanup", {SCHEDULE_CONTRACT_ARG: {"start_expr": {"id": "jq/held"}}})
 
     document = {"version": 1, "sections": {"schedules": [missing, held]}}
     data = response_data(await import_backup(backup_post({"document": document, "sections": ["schedules"]})))
@@ -304,6 +312,40 @@ async def test_a_contract_row_naming_an_id_the_store_lacks_is_kept_from_the_back
     assert section["errors"] == ["schedule 'bad' (row 0): stored id 'jq/start' at start_expr is not a stored template"]
     assert section["skipped"] == 1
     assert tools.import_calls == [{"schedules": [held], "mode": "skip"}]
+
+
+async def test_a_row_whose_expression_does_not_compile_is_kept_from_the_backend_and_one_that_renders_empty_is_not(
+    monkeypatch,
+):
+    from tai42_kit.utils.schedule_subject import SCHEDULE_CONTRACT_ARG
+
+    install_held_stored_files(monkeypatch, InMemoryTextStorage({"jq/broken": "{"}))
+    serve_owner_views(alice="def marked: tostring;")
+    tools = _FakeTools({"backend_import_schedules": _EMPTY_REPORT})
+    _install(monkeypatch, tools)
+    monkeypatch.setattr(cast(Any, tai42_app)._impl.storage, "resource_manager", instance.app.storage.resource_manager)
+
+    def _row(name: str, owner: str, start: dict) -> dict:
+        row = _record(name, "cleanup", {SCHEDULE_CONTRACT_ARG: {"start_expr": start}})
+        return {**row, "ownership": {**row["ownership"], "owner": owner}}
+
+    mistyped = _row("mistyped", "alice", {"content": "{"})
+    foreign = _row("foreign", "bob", {"content": "{word: (.n | marked)}"})
+    own = _row("own", "alice", {"content": "{word: (.n | marked), waiting: ($parked | length)}"})
+    stored = _row("stored", "alice", {"id": "jq/broken"})
+
+    empty = _row("empty", "alice", {"content": "{% if starts %}.id{% endif %}", "kwargs": {"starts": False}})
+
+    document = {"version": 1, "sections": {"schedules": [mistyped, foreign, own, stored, empty]}}
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["schedules"]})))
+
+    section = data["sections"]["schedules"]
+    assert [error.split(" is refused: ")[0] for error in section["errors"]] == [
+        "schedule 'mistyped' (row 0): start_expr",
+        "schedule 'foreign' (row 1): start_expr",
+    ]
+    assert section["skipped"] == 2
+    assert tools.import_calls == [{"schedules": [own, stored, empty], "mode": "skip"}]
 
 
 async def test_a_store_fault_during_the_binding_check_fails_the_section(monkeypatch):
@@ -370,7 +412,7 @@ async def test_an_admin_s_restore_of_a_contract_naming_another_maker_s_private_f
     stage_another_makers_private_file(monkeypatch, "x/start")
     tools = _FakeTools({"backend_import_schedules": _EMPTY_REPORT})
     _install(monkeypatch, tools)
-    row = {"name": "held", "kwargs": {"tool": "cleanup", SCHEDULE_CONTRACT_ARG: {"start_expr": {"id": "x/start"}}}}
+    row = _record("held", "cleanup", {SCHEDULE_CONTRACT_ARG: {"start_expr": {"id": "x/start"}}})
 
     document = {"version": 1, "sections": {"schedules": [row]}}
     with bound_caller_identity("root", is_admin=True):

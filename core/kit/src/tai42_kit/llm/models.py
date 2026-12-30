@@ -3,11 +3,13 @@
 One rule holds for every provider, here and in the embedding builders (``llm/embedding.py``): each
 kwarg handed to :func:`get_llm` reaches the provider — a connection setting (model, key, base URL,
 timeout) is configured on the provider's client, a generation setting is sent in its request — or
-the build refuses it with ``ValueError`` naming it. No setting is dropped. What a provider can carry
-is read from its own client: the chat model's declared fields (by name or alias) that it applies,
-plus, where the chat model forwards its ``model_kwargs`` into the SDK call, the parameters of the
-call that chat model makes (any name for Mistral, whose chat model writes them into its JSON request
-body). A name the kit carries that the chat model does not declare is passed to it as
+the build refuses it with ``ValueError`` naming it. No setting is dropped. One setting of a chat model is the
+kit's own: ``total_timeout``, which the built model holds each of its requests to. ``max_retries`` is the
+tries after the first one on every provider: a library that counts the first try in it is set to one more.
+What a provider can carry is read from its own client: the chat model's declared fields (by name or
+alias) that it applies, plus, where the chat model forwards its ``model_kwargs`` into the SDK call, the
+parameters of the call that chat model makes (any name for Mistral, whose chat model writes them into
+its JSON request body). A name the kit carries that the chat model does not declare is passed to it as
 ``model_kwargs``; a flat setting a provider takes under another name or in its client options is
 mapped there, and the same setting given twice is refused naming both. One case the build cannot see:
 OpenAI and xAI chat models switch to the responses call when a built-in tool is bound later (a
@@ -31,6 +33,7 @@ from tai42_kit.llm._carry import (
     carried,
     declared_names,
     field_names,
+    first_try_counted,
     parameters,
     refuse,
     refuse_twice,
@@ -43,6 +46,7 @@ from tai42_kit.llm._vendor_class import with_hooks
 from tai42_kit.llm.image_blocks import image_handing_class
 from tai42_kit.llm.model_label import model_label
 from tai42_kit.llm.replay import replay_chat_model_class
+from tai42_kit.llm.request_end import request_ending_class, taken_total_timeout, with_total_timeout
 from tai42_kit.utils.data.json_schema_util import (
     adapt_native_schema,
     count_optional_properties,
@@ -109,12 +113,17 @@ def _cached_llm(provider: str, kwargs_key: KwargsCacheKey) -> BaseChatModel:
 
 
 def _chat_model_class[M: BaseChatModel](provider: str, vendor: type[M]) -> type[M]:
-    """The class to build ``vendor`` models from; a recording holds the messages as they were written."""
-    return replay_chat_model_class(image_handing_class(provider, vendor))
+    """The class to build ``vendor`` models from.
+
+    A recording holds the messages as they were written, and no request that did not end with an answer.
+    """
+    return replay_chat_model_class(request_ending_class(provider, image_handing_class(provider, vendor)))
 
 
 def _build_llm(provider: str, **kwargs) -> BaseChatModel:
-    return chat_build(provider).build(provider, kwargs)
+    build = chat_build(provider)
+    total_timeout = taken_total_timeout(provider, kwargs)
+    return with_total_timeout(build.build(provider, kwargs), total_timeout)
 
 
 def chat_build(provider: str) -> ProviderBuild[BaseChatModel]:
@@ -158,7 +167,9 @@ def _build_mistral_chat(cls: type[Any], kwargs: dict[str, Any]) -> BaseChatModel
     # The chat model declares ``max_concurrent_requests`` but never reads it, and its API takes no
     # ``api_version``, which it would write into the request body.
     unsent = frozenset({"max_concurrent_requests", "api_version"})
-    chat: Any = _chat_model_class("mistral", cls)(**carried("mistral", kwargs, cls, None, unsent=unsent))
+    chat: Any = first_try_counted(
+        _chat_model_class("mistral", cls)(**carried("mistral", kwargs, cls, None, unsent=unsent))
+    )
     # The chat model has a temperature of its own and takes no null one; only a given one is sent.
     if "temperature" not in chat.model_fields_set:
         chat.temperature = None
@@ -192,9 +203,8 @@ def _google_class() -> type[Any]:
 def _build_google_chat(cls: type[Any], kwargs: dict[str, Any]) -> BaseChatModel:
     # The chat model declares ``model_kwargs`` but never sends it, and has a temperature of its own.
     kwargs = {"temperature": None, **kwargs}
-    return _chat_model_class("google", cls)(
-        **carried("google", kwargs, cls, frozenset(), unsent=frozenset({"model_kwargs"}))
-    )
+    built = carried("google", kwargs, cls, frozenset(), unsent=frozenset({"model_kwargs"}))
+    return first_try_counted(_chat_model_class("google", cls)(**built))
 
 
 def google_connection(cls: type[Any]) -> Connection:

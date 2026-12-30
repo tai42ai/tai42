@@ -48,8 +48,8 @@ from tai42_skeleton.operations.ownership_acts import ShareRequest
 API_CONNECTORS_DOOR = DoorDeclaration(
     name="api:connectors",
     identity="caller",
-    thread="none",
-    may_start=(),
+    thread="one-shot",
+    may_start=("tool-run",),
     studio_page="connectors",
     owner=__name__,
 )

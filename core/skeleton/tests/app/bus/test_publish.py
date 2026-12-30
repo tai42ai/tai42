@@ -15,6 +15,7 @@ import pytest
 from fakeredis import aioredis
 from pydantic import ValidationError
 from redis.exceptions import ConnectionError as RedisConnectionError
+from tai42_contract.backend import PROCESS_PRELUDE_ENV
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, poll_until
 
@@ -30,7 +31,7 @@ from tai42_skeleton.app.bus import (
     WorkerState,
 )
 from tai42_skeleton.app.bus.models import heartbeat_interval
-from tai42_skeleton.app.bus.ops import DeploymentKeysChanged, ReloadConfig
+from tai42_skeleton.app.bus.ops import DeploymentKeysChanged, EvictTemplate, FleetOp, ReloadConfig, ReloadTool
 from tai42_skeleton.app.bus.replies import _ReplyLink
 from tai42_skeleton.config.deployment_env import published_deployment_keys, published_env_readers
 
@@ -332,7 +333,7 @@ async def test_collect_discards_stale_generation_and_opid(
         ]
         with caplog.at_level(logging.WARNING):
             results = await bus._collect(
-                client, _FramePubsub(frames), _ReplyLink(), expected, {}, set(), "op-A", "reload_config"
+                client, _FramePubsub(frames), _ReplyLink(), expected, {}, set(), "op-A", _RELOAD_WIRE
             )
         # The discarded frames never fold, so the true reply stands: applied.
         assert results["serve-1"].outcome == OpOutcome.applied
@@ -355,7 +356,7 @@ async def test_collect_transport_error_is_reported_on_the_affected_worker(
     client = aioredis.FakeRedis(server=server, decode_responses=True)
     try:
         results = await bus._collect(
-            client, _RaisingPubsub(), _ReplyLink(), {"serve-1": 1}, {}, set(), "op-A", "reload_config"
+            client, _RaisingPubsub(), _ReplyLink(), {"serve-1": 1}, {}, set(), "op-A", _RELOAD_WIRE
         )
         assert results["serve-1"].outcome == OpOutcome.missing
         assert "transport error" in (results["serve-1"].detail or "")
@@ -596,7 +597,7 @@ async def test_a_life_that_acked_and_then_ended_is_departed_mid_apply_at_once(
     start = loop.time()
     try:
         results = await publisher._collect(
-            client, _AckThenTheLifeEnds(), _ReplyLink(), {"backend-1": 1}, {}, set(), "op-A", "reload_config"
+            client, _AckThenTheLifeEnds(), _ReplyLink(), {"backend-1": 1}, {}, set(), "op-A", _RELOAD_WIRE
         )
     finally:
         await client.aclose()
@@ -733,8 +734,7 @@ async def test_a_target_absent_at_publish_whose_slot_a_new_life_takes_is_departe
 async def test_a_target_absent_at_publish_is_expected_at_the_last_life_its_slot_minted(
     wire_bus_client: None, server: fakeredis.FakeServer
 ) -> None:
-    # A life claims its slot after it subscribes and before it writes presence, so the last life
-    # the slot minted is the newest one subscribed when the op goes out; a slot never minted
+    # The last life the slot minted is the newest one the op can address; a slot never minted
     # holds no life (generation 0), and any life that takes it later is a newer one.
     publisher = make_bus()
     async with bus_module.client_ctx(RedisClient, publisher._settings.redis) as r:
@@ -809,7 +809,7 @@ async def test_a_reply_delivered_before_the_life_is_seen_gone_is_kept(
             {},
             set(),
             "op-A",
-            "reload_config",
+            _RELOAD_WIRE,
         )
     finally:
         await client.aclose()
@@ -837,7 +837,7 @@ async def test_a_life_read_that_fails_mid_collection_keeps_waiting_and_logs(
     try:
         with caplog.at_level(logging.ERROR):
             results = await publisher._collect(
-                _PipelineDown(client), _FramePubsub([]), _ReplyLink(), {"backend-1": 1}, {}, set(), "op-A", "reload"
+                _PipelineDown(client), _FramePubsub([]), _ReplyLink(), {"backend-1": 1}, {}, set(), "op-A", _RELOAD_WIRE
             )
     finally:
         await client.aclose()
@@ -1311,6 +1311,20 @@ async def test_validate_targets_raises_on_unknown(wire_bus_client: None) -> None
         await _stop(self_task, task)
 
 
+async def test_validate_targets_gives_each_named_target_s_life(wire_bus_client: None) -> None:
+    bus = make_bus()
+    worker = make_bus()
+    self_task, self_id = await _spawn_subscriber(bus, _noop_op)
+    task, worker_id = await _spawn_subscriber(worker, _noop_op)
+    try:
+        assert await bus.validate_targets([worker_id.name]) == {worker_id.name: worker_id.generation}
+        # The publisher answers for itself, and the whole fleet names nobody.
+        assert await bus.validate_targets([self_id.name]) == {}
+        assert await bus.validate_targets(None) == {}
+    finally:
+        await _stop(self_task, task)
+
+
 # -- no-op local() variant ----------------------------------------------------
 
 
@@ -1447,3 +1461,64 @@ async def test_a_row_that_is_not_a_presence_value_raises_at_the_cut(
             await bus._reread_life(client, "serve-2")
     finally:
         await client.aclose()
+
+
+# -- the line while a publisher waits --------------------------------------------
+
+
+def _waiting_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [m for m in caplog.messages if "still waiting for" in m]
+
+
+@pytest.mark.parametrize(
+    ("op", "named"),
+    [
+        (ReloadTool(op="reload_tool", kind="preset", name="p1"), "reload_tool (kind='preset', name='p1')"),
+        (EvictTemplate(op="evict_template", path="d1", prefix=True), "evict_template (path='d1')"),
+        (_RELOAD, "reload_config"),
+    ],
+    ids=["a-preset", "a-path", "names-nothing"],
+)
+@in_virtual_time
+async def test_a_collection_warns_once_while_a_worker_is_still_awaited_after_the_first_life_read(
+    wire_bus_client: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    op: FleetOp,
+    named: str,
+) -> None:
+    # The heartbeat runs on the test's loop, so the clock that moves the wait keeps the worker's claim too.
+    monkeypatch.setenv(PROCESS_PRELUDE_ENV, "gevent")
+    publisher = make_bus(heartbeat_ttl=30.0, apply_timeout=45.0)
+    worker = make_bus(heartbeat_ttl=30.0, apply_timeout=45.0)
+
+    async def held(_op: dict[str, Any], *, deadline: float) -> None:
+        await asyncio.Event().wait()
+
+    task, identity = await _spawn_subscriber(worker, held)
+    try:
+        with caplog.at_level(logging.WARNING, logger="tai42_skeleton.app.bus.replies"):
+            result = await publisher.publish(op, targets=[identity.name], local=None)
+    finally:
+        await _stop(task)
+
+    # Four life reads pass before the deadline; the first one writes the line.
+    assert [row.outcome for row in result.results] == [OpOutcome.timed_out]
+    assert _waiting_lines(caplog) == [
+        f"worker bus: still waiting for ['{identity.name}'] to confirm {named} — for at most 35s more"
+    ]
+
+
+async def test_a_worker_that_confirms_at_once_gives_no_waiting_line(
+    wire_bus_client: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    publisher = make_bus()
+    task, identity = await _spawn_subscriber(make_bus(), _noop_op)
+    try:
+        with caplog.at_level(logging.WARNING, logger="tai42_skeleton.app.bus.replies"):
+            result = await publisher.publish(_RELOAD, targets=[identity.name], local=None)
+    finally:
+        await _stop(task)
+
+    assert [row.outcome for row in result.results] == [OpOutcome.applied]
+    assert _waiting_lines(caplog) == []
