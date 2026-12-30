@@ -123,7 +123,7 @@ def test_a_call_of_a_tool_deleted_after_the_handle_was_bound(branch: str, monkey
         monkeypatch.setattr(app._tool_binding, "_authorize_execution_dispatch", _authorized)
         app.tools.remove_tool(branch)
         refused = await _refused_in_the_seams_words(handles[branch], UnknownToolError)
-        assert str(refused) == f"No such tool: {branch}."
+        assert str(refused) == f"unknown tool: {branch}"
 
     _within_handles(body)
 
@@ -133,7 +133,9 @@ def test_a_call_of_a_tool_deleted_after_the_handle_was_bound(branch: str, monkey
 def test_a_call_whose_connection_the_acting_principal_does_not_hold(branch: str, monkeypatch: pytest.MonkeyPatch):
     words = "you hold no connection of Acme: connect one first"
 
-    async def _none_held(connector_id: str, principal: str | None, connection: str | None = None) -> Any:
+    async def _none_held(
+        connector_id: str, principal: str | None, connection: str | None = None, **_admitted: Any
+    ) -> Any:
         raise ConnectionRefusedByResolverError(words)
 
     monkeypatch.setattr(call_connection_module, "resolve_connection", _none_held)
@@ -144,7 +146,7 @@ def test_a_call_whose_connection_the_acting_principal_does_not_hold(branch: str,
     registry.register_connector(
         InstalledConnector(
             item="acme",
-            cardinality="one",
+            plugin="acme",
             display_name="Acme",
             connector=ConnectorDescriptor(
                 id="acme",

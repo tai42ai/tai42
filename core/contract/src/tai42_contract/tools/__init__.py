@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Protocol, TypeVar, overload, runtime_checkable
+from typing import TYPE_CHECKING, Any, Final, Protocol, TypeVar, overload, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -46,6 +46,7 @@ from tai42_contract.tools.meta import (
     TOOL_META_HIDDEN,
     TOOL_META_PAUSES,
     TOOL_META_RUN_KIND,
+    TOOL_META_TURN_TIMEOUT_SECONDS,
     ToolRunKind,
     UndeclarableRunKindError,
     UndeclaredPauseError,
@@ -134,6 +135,15 @@ class ToolKwargsOf:
 #: as a server fault naming the base tool.
 ToolRefsExtractor = Callable[[dict[str, Any]], Iterable[ComposedToolRef]]
 
+#: A tool extension's declared tool-references extractor, with the calling contract of
+#: :data:`ToolRefsExtractor` over a kwargs blob a branch of the extension receives. It is called with
+#: the name of the tool the extension extends in that branch, then the blob. An extension of a kind
+#: that presents its own input schema (``ExtensionKind.declares_schema``) answers for the whole
+#: blob: each call of the extended tool is an entry under that name, its arguments the entry's
+#: ``tool_kwargs``. For any other kind the platform reads the extended tool's own names out of the
+#: blob itself, and the extractor answers only those the extension's own parameters hold.
+ExtensionToolRefsExtractor = Callable[[str, dict[str, Any]], Iterable[ComposedToolRef]]
+
 
 class TemplateRef(BaseModel):
     """One stored template id a kwargs blob names, and where the base tool's own config names it.
@@ -171,23 +181,30 @@ ToolRenameReferee = Callable[[frozenset[str]], Awaitable[dict[str, list[Referenc
 #: what its owner holds against the old name onto the new. The platform calls it once for
 #: each tool the rename moves (the preset, then each extension branch tool), only after
 #: every veto and guard has passed and the new name is bound, before the old name is torn
-#: down. A cascade raising fails the rename loudly: the platform calls every cascade it
-#: already applied with the names swapped, unbinds the new name, re-points the record and
-#: answers the cascade's own message. A cascade is its own undo — called with the names
-#: swapped it re-keys back — so a re-key onto a name that already holds records is an error
-#: it raises, never a merge. The platform does not order the cascades among themselves.
+#: down. It is called too, once and for the record's own name alone, with no holder or referee
+#: asked: when a displaced preset (a stored preset whose name another tool took) is renamed, and
+#: when a record is moved to its displaced key ``<name>~<n>``, a new name nothing is bound
+#: under. A cascade raising fails the rename loudly: the platform calls every cascade it
+#: already applied with the names swapped, unbinds the new name where it was bound, re-points
+#: the record and answers the cascade's own message. A cascade is its own undo — called with
+#: the names swapped it re-keys back — so a re-key onto a name that already holds records is an
+#: error it raises, never a merge. The platform does not order the cascades among themselves.
 ToolRenameCascade = Callable[[str, str], Awaitable[None]]
 
-#: A delete referee: given the set of tool names a delete is about to remove — the preset and
-#: every extension branch tool bound off it — answers, keyed by asked name, one
-#: :class:`ReferenceHolder` per live reference it will not let the delete strand (nothing held
-#: = allow, any holder = VETO). A name it holds nothing on is left out or maps to an empty list;
-#: a key that was not asked is the referee's bug and fails the delete. It answers holders and
-#: has no side effect: the delete preview calls it. It is asked once per gather, for all of
-#: those names together, and a holder's summary names the name it holds. Cleanup belongs in a
-#: :data:`ToolDeleteCascade`. A referee raising is a hard failure of the delete — never a
-#: silent bypass. The platform gathers every registered referee's answers and blocks the
-#: delete when any holds.
+#: The kind of a delete referee that answers for tool names.
+TOOLS_REFEREE_KIND: Final = "tools"
+
+#: A delete referee: given the set of names of the one kind it is registered for that a delete
+#: is about to remove — for :data:`TOOLS_REFEREE_KIND` the preset and every extension branch
+#: tool bound off it — answers, keyed by asked name, one :class:`ReferenceHolder` per live
+#: reference the delete would strand. A name it holds nothing on is left out or maps to an empty
+#: list; a key that was not asked is the referee's bug and fails the gather. It answers who uses
+#: the names and has no side effect: a preview calls it. It is asked once per gather, for all of
+#: those names together, and a holder's summary names the name it holds. A referee raising fails
+#: the gather — it is never read as nothing held. The platform gathers the answers of every
+#: referee registered for the kind, and whoever asks decides what a holder means for the delete:
+#: for :data:`TOOLS_REFEREE_KIND` any holder is a VETO, and cleanup belongs in a
+#: :data:`ToolDeleteCascade`.
 ToolDeleteReferee = Callable[[frozenset[str]], Awaitable[dict[str, list[ReferenceHolder]]]]
 
 #: A delete cascade: given a tool name a delete removes, cleans up what its owner holds
@@ -515,8 +532,11 @@ class AppTools(Protocol):
         the rename moves (the preset, then each extension branch tool bound off it), with
         that tool's old and new name, only after every veto and guard has passed and the
         new name is bound, before the old name is torn down; a cascade raising fails the
-        rename and undoes it. Registering the same provider object twice raises loudly — a
-        double registration is a plugin bug, never a silent duplicate re-key.
+        rename and undoes it. A cascade also runs, for the record's own name alone and with no
+        holder or referee asked, for a displaced preset's rename and for a record's move to its
+        displaced key, a name nothing is bound under. Registering the same provider object
+        twice raises loudly — a double registration is a plugin bug, never a silent duplicate
+        re-key.
         """
         ...
 
@@ -524,17 +544,21 @@ class AppTools(Protocol):
         """Every registered :data:`ToolRenameCascade`, in registration order."""
         ...
 
-    def register_delete_referee(self, provider: ToolDeleteReferee) -> None:
-        """Register a :data:`ToolDeleteReferee` consulted before a preset delete.
+    def register_delete_referee(self, provider: ToolDeleteReferee, kind: str = TOOLS_REFEREE_KIND) -> None:
+        """Register a :data:`ToolDeleteReferee` that answers who uses the things of ``kind`` a delete removes.
 
-        A plugin holding resources keyed on a preset/tool name calls this through the
-        ``tai42_app`` handle when its module loads. Every registered referee is asked once,
-        with every tool the delete removes together — the preset and every extension branch
-        tool bound off it — on a delete and on the delete preview; it answers holders keyed
-        by asked name and has no side effect. Any holder VETOES the delete and the holders
-        are named. Cleanup belongs in a delete cascade (:meth:`register_delete_cascade`).
-        Registering the same provider object twice raises loudly — a double registration is
-        a plugin bug, never a silent duplicate consult.
+        ``kind`` is the key of the owned kind whose names the referee answers, or
+        :data:`TOOLS_REFEREE_KIND` for tool names. A plugin holding resources keyed on such a
+        name calls this through the ``tai42_app`` handle when its module loads, once per kind
+        its records name. Every referee of a kind is asked once, with every name of that kind
+        the delete removes together — for tools, the preset and every extension branch tool
+        bound off it — on a delete and on its preview, and is never asked a name of
+        another kind; it answers holders keyed by asked name and has no side effect. Whoever
+        asks decides what to do with the answer: for tools any holder VETOES the delete and
+        the holders are named. Cleanup after a preset's delete belongs in a delete cascade
+        (:meth:`register_delete_cascade`). Registering the same provider object twice for one
+        kind raises loudly — a double registration is a plugin bug, never a silent duplicate
+        consult.
         """
         ...
 
@@ -596,17 +620,20 @@ __all__ = [
     "DEFAULT_RETRYABLE_KINDS",
     "MAX_ATTEMPTS_CEILING",
     "NEVER_RETRYABLE_KINDS",
+    "TOOLS_REFEREE_KIND",
     "TOOL_EXTRA_IDEMPOTENCY_KEY",
     "TOOL_META_BADGES",
     "TOOL_META_CRASH_RESUME",
     "TOOL_META_HIDDEN",
     "TOOL_META_PAUSES",
     "TOOL_META_RUN_KIND",
+    "TOOL_META_TURN_TIMEOUT_SECONDS",
     "TOOL_NAME_MAX_LEN",
     "AppTools",
     "ClientTool",
     "ClientToolError",
     "ComposedToolRef",
+    "ExtensionToolRefsExtractor",
     "NestedDoorFrameError",
     "ReferenceHolder",
     "RunDelivery",

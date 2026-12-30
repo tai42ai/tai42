@@ -105,7 +105,7 @@ async def test_deliver_keeps_the_callback_ticket_off_the_transcript(fake_redis: 
     options = ["a", "b"] if answer_format == "select" else None
     await WebChannel().deliver(make_delivery(answer_format=answer_format, options=options))
     assert "callback_url" not in only_transcript_entry(fake_redis)
-    # It is still recorded server-side, where the answer door forwards from.
+    # It is still recorded server-side, where the answer door claims from.
     assert json.loads(fake_redis.store[_QUESTION_KEY])["callback_url"] == CALLBACK
 
 
@@ -114,8 +114,8 @@ async def test_deliver_ships_the_callback_ticket_to_the_external_widget(fake_red
     assert only_transcript_entry(fake_redis)["callback_url"] == CALLBACK
 
 
-async def test_deliver_reserves_a_record_with_no_forward_target_for_an_external_question(fake_redis: FakeRedis):
-    # An external question is completed at the page its widget opens and never forwarded
+async def test_deliver_reserves_a_record_with_no_callback_url_for_an_external_question(fake_redis: FakeRedis):
+    # An external question is completed at the page its widget opens and never answered
     # through this plugin's doors; its record is held for its settle alone.
     await WebChannel().deliver(make_delivery(answer_format="external"))
     assert json.loads(fake_redis.store[_QUESTION_KEY])["callback_url"] is None
@@ -153,7 +153,7 @@ async def test_settle_appends_one_settled_frame_and_claims_the_record(
     assert {key: frame[key] for key in ("interaction_id", "end")} == {"interaction_id": "int-1", "end": end}
     assert "answer" not in frame
     assert _QUESTION_KEY not in fake_redis.store
-    # The end is left to the deadline for a forward of the plugin's own door still in flight.
+    # The end is left to the deadline for an answer at the plugin's own door still in flight.
     assert fake_redis.store[_END_KEY] == end
     assert fake_redis.expire_at_ms[_END_KEY] == int(_DEADLINE.timestamp() * 1000)
 
@@ -195,9 +195,9 @@ async def test_settle_of_a_record_that_does_not_exist_writes_the_end_and_reads_i
     assert fake_redis.expire_at_ms["channel:web:question-end:int-never"] == int(_DEADLINE.timestamp() * 1000)
 
 
-async def test_settle_after_the_plugin_s_own_forward_appends_nothing(fake_redis: FakeRedis):
+async def test_settle_after_the_plugin_s_own_answer_appends_nothing(fake_redis: FakeRedis):
     await WebChannel().deliver(make_delivery())
-    # The plugin's own answer door claims the record before it forwards.
+    # The plugin's own answer door takes the record before it claims the answer.
     assert await fake_redis.getdel(_QUESTION_KEY) is not None
 
     await WebChannel().settle(_settlement("answered"))
@@ -253,14 +253,14 @@ async def test_a_claim_taken_between_the_settle_s_read_and_its_write_appends_not
     await WebChannel().deliver(make_delivery())
     read = fake_redis.get
 
-    async def _read_then_forwarded(key: str) -> str | None:
+    async def _read_then_answered(key: str) -> str | None:
         value = await read(key)
         if key == _QUESTION_KEY and value is not None:
             # The plugin's own answer door claims the record right after the settle read it.
             await fake_redis.getdel(key)
         return value
 
-    monkeypatch.setattr(fake_redis, "get", _read_then_forwarded)
+    monkeypatch.setattr(fake_redis, "get", _read_then_answered)
 
     await WebChannel().settle(_settlement("answered"))
 
@@ -804,10 +804,13 @@ async def test_notify_mixed_media_rides_the_array_in_order(fake_redis: FakeRedis
     ]
 
 
+def test_web_channel_declares_its_reader_fetches_media_from_this_deployment():
+    # Without it the platform makes a picture it holds absolute against its public address, or refuses the send.
+    assert getattr(WebChannel(), "fetches_media_from_this_deployment", False) is True
+
+
 async def test_notify_served_reference_image_rides_the_card(fake_redis: FakeRedis):
-    # The notify door substitutes a data: image for a served reference before the send,
-    # so the channel receives a same-origin served url and renders it as a normal image
-    # card — the channel no longer refuses (the data: refusal is gone).
+    # A picture the platform holds arrives as its served reference and rides the frame as it is.
     ref = "/api/interactions/media/" + "m" * 43
     await WebChannel().notify(
         ChannelNotification(

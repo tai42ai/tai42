@@ -1,11 +1,10 @@
-"""A parked run's deferred binding resolves its subject under the park's own state context.
+"""A parked run's deferred updates go to the record its binding was settled on where the run started.
 
 A door binding may leave its subject to the ambient context: an omitted ``subject_expr`` takes the
-state's default-kind candidate, a bare key string takes the ambient target. The park stores the
-context its run was started under; the run's real terminal applies the deferred updates under that
-stored context on every end path with no live receiver — the detached resume an answer fires, and
-the give-up of an abandoned park — so the update lands once on the park's subject and the reply is
-delivered.
+state's default-kind candidate, a bare key string takes the ambient target. The run's start settles it
+under the context of its door; the run's real terminal applies the deferred updates to that record on
+every end path with no live receiver — the detached resume an answer fires, and the give-up of an
+abandoned park — so the update lands once on the park's subject and the reply is delivered.
 """
 
 from __future__ import annotations
@@ -42,7 +41,8 @@ from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
 from tai42_skeleton.interactions import continuation_frame, giveup_delivery
 from tai42_skeleton.interactions.run_completion import run_completion_id
-from tai42_skeleton.states.context import current_state_context
+from tai42_skeleton.states.context import current_state_context, state_context
+from tai42_skeleton.tools.state_binding import apply_binding_injections, run_attaches
 
 from .._interactions_store import configure_interactions_store
 from ..tools._fake_states_facet import FakeStates, fake_app
@@ -123,9 +123,14 @@ def _bind_identity(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(continuation_frame, "bind_execution_identity", _bind)
 
 
-def _parked_request(subject_expr: TemplatedText | None) -> InteractionRequest:
+async def _parked_request(subject_expr: TemplatedText | None) -> InteractionRequest:
     now = datetime.now(UTC)
     binding = StateBinding(states=[StateAttach(state="status", subject_expr=subject_expr, updates=[_LAST_UPDATE])])
+    run_input: dict[str, Any] = {"user_message": "hi"}
+    with state_context(_PARK_CONTEXT):
+        attaches = await apply_binding_injections(
+            fake_app(_AmbientStates(record={})), run_attaches(binding, owner="alice"), run_input
+        )
     return InteractionRequest(
         interaction_id="iid-p",
         group_id="gp",
@@ -142,7 +147,7 @@ def _parked_request(subject_expr: TemplatedText | None) -> InteractionRequest:
         delivery=_ADDRESS,
         continuation_state_context=_PARK_CONTEXT,
         deferred_binding=DeferredBinding(
-            binding=binding, run_input={"user_message": "hi"}, door_id="door-1", run_delivery_id="rd-p"
+            attaches=attaches, run_input=run_input, door_id="door-1", run_delivery_id="rd-p"
         ),
     )
 
@@ -158,7 +163,7 @@ def _assert_applied_once_and_delivered(states: _AmbientStates, tools: _Tools) ->
 
 
 @_AMBIENT_SUBJECTS
-async def test_a_detached_resume_applies_the_update_under_the_parks_context(
+async def test_a_detached_resume_applies_the_update_to_the_record_of_the_runs_start(
     wired, monkeypatch, tools, states, subject_expr
 ) -> None:
     monkeypatch.setattr(continuation_module, "_run_continuation", _terminal_stub({"ok": 7}))
@@ -167,21 +172,23 @@ async def test_a_detached_resume_applies_the_update_under_the_parks_context(
         interaction_id="iid-p", answer="go", answered_by="u-1", answered_at=datetime.now(UTC)
     )
 
-    continuation_dispatch_module.dispatch_continuation(wired.store, _parked_request(subject_expr), "fp-1", response)
+    continuation_dispatch_module.dispatch_continuation(
+        wired.store, await _parked_request(subject_expr), "fp-1", response
+    )
     await await_continuation_tasks()
 
     _assert_applied_once_and_delivered(states, tools)
 
 
 @_AMBIENT_SUBJECTS
-async def test_a_give_up_applies_the_update_under_the_parks_context(wired, tools, states, subject_expr) -> None:
+async def test_a_give_up_applies_the_update_to_the_record_of_the_runs_start(wired, tools, states, subject_expr) -> None:
     async def _give_up(interaction_id: str, failure: ParkGiveUpFailure) -> Any:
         return {"ok": 7}
 
     await neutral_driver(give_up_with=_give_up).park("iid-p")
 
     await giveup_delivery.deliver_park_giveup(
-        wired.store, await owe_continuation(wired, _parked_request(subject_expr)), at_bound=False
+        wired.store, await owe_continuation(wired, await _parked_request(subject_expr)), at_bound=False
     )
 
     _assert_applied_once_and_delivered(states, tools)
@@ -203,7 +210,7 @@ async def test_a_detached_resume_keeps_the_park_turns_held_writes_where_they_are
     monkeypatch.setattr(park_turn_writes, "rekey_outcome_writes", _rekey)
     monkeypatch.setattr(continuation_module, "_run_continuation", _terminal_stub({"ok": 7}))
     await _seed_ticket(wired, "iid-p")
-    request = _parked_request(None).model_copy(
+    request = (await _parked_request(None)).model_copy(
         update={"continuation_state_context": _PARK_CONTEXT.model_copy(update={"turn_id": "t-park"})}
     )
     response = InteractionResponse(

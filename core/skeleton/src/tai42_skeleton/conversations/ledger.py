@@ -9,10 +9,10 @@ An entry records the chunk's ANSWER-PART index and its CHARACTER COUNT, not its 
 index, so the resume point survives a change to the channel's ``max_message_chars``
 between attempts. A single-message answer is part 0; a multi-message answer chunks each
 part independently, so the ``part`` field is what tells one part's chunks from the next's.
-It also carries the provider ids that chunk produced.
+It also carries the provider ids that chunk produced and the identity it went out as.
 
 Send-time scaffolding, not durable state: deleted at a provisional or terminal outcome, and
-carrying the answer-retention TTL so any other ending leaves nothing behind.
+carrying the answer retention its writer hands it, so any other ending leaves nothing behind.
 """
 
 from __future__ import annotations
@@ -41,19 +41,20 @@ class LedgerInconsistentError(RuntimeError):
 class SentChunk:
     """One chunk a channel provider has already accepted.
 
-    Records how many characters it carried, the outbound ids the provider assigned it, and which answer PART it
-    belongs to (0 for a single-part answer's only part).
+    Records how many characters it carried, the outbound ids the provider assigned it, which answer PART it
+    belongs to (0 for a single-part answer's only part), and the identity it was sent as.
     """
 
     chars: int
     outbound_ids: list[str]
     part: int
+    our_identity: str
 
 
 def _decode(entry: bytes | str) -> SentChunk:
     """Parse one stored ledger entry.
 
-    A malformed entry — one missing ``part``, ``chars`` or ``outbound_ids`` included — raises
+    A malformed entry — one missing any of its fields included — raises
     :class:`LedgerInconsistentError` rather than reading as "nothing sent", which would re-send chunks the provider
     already accepted.
     """
@@ -63,6 +64,7 @@ def _decode(entry: bytes | str) -> SentChunk:
             chars=int(payload["chars"]),
             outbound_ids=[str(i) for i in payload["outbound_ids"]],
             part=int(payload["part"]),
+            our_identity=str(payload["our_identity"]),
         )
     except (ValueError, KeyError, TypeError) as exc:
         raise LedgerInconsistentError(f"channel send ledger entry {entry!r} is unparseable") from exc
@@ -90,17 +92,27 @@ class ChannelSendLedger:
             entries = await awaited(r.lrange(self.settings.keyspace.chunk_ledger_key(message_id), 0, -1))
         return [_decode(entry) for entry in entries]
 
-    async def append(self, message_id: str, chars: int, outbound_ids: list[str], part: int = 0) -> None:
+    async def append(
+        self,
+        message_id: str,
+        chars: int,
+        outbound_ids: list[str],
+        part: int = 0,
+        *,
+        our_identity: str,
+        retention_ttl_seconds: int,
+    ) -> None:
         """Record that a chunk of ``chars`` characters of answer ``part`` was accepted, producing ``outbound_ids``.
 
         MUST be called before the next chunk is sent, so at most the one chunk in flight can ever be re-sent.
-        ``part`` defaults to 0 — a single-part answer's only part.
+        ``part`` defaults to 0 — a single-part answer's only part. ``our_identity`` is the one the chunk went out as.
+        The whole ledger is kept ``retention_ttl_seconds`` from this entry.
         """
         key = self.settings.keyspace.chunk_ledger_key(message_id)
-        entry = json.dumps({"part": part, "chars": chars, "outbound_ids": outbound_ids})
+        entry = json.dumps({"part": part, "chars": chars, "outbound_ids": outbound_ids, "our_identity": our_identity})
         async with client_ctx(RedisClient, self.settings.redis) as r:
             await awaited(r.rpush(key, entry))
-            await awaited(r.expire(key, self.settings.answer_retention_ttl_seconds))
+            await awaited(r.expire(key, retention_ttl_seconds))
 
     async def clear(self, message_id: str) -> None:
         """Drop the ledger for a record whose send is over; the record itself now carries the full outbound id list."""

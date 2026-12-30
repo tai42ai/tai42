@@ -2,19 +2,27 @@
 
 from __future__ import annotations
 
+import sys
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from tai42_contract.connectors.providers import McpServerDescriptor, SubServiceDescriptor
 from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 import tai42_skeleton.connectors.runtime.probe as probe_mod
-from tai42_skeleton.connectors.runtime.probe import probe
+from tai42_skeleton.app import instance
+from tai42_skeleton.connectors.managed_listing import mounted_server
+from tai42_skeleton.connectors.providers import registry
+from tai42_skeleton.connectors.runtime.probe import is_probed, probe
+from tai42_skeleton.connectors.store.mounted_settings_store import MountedServerSettings
 from tai42_skeleton.connectors.token_injection import ManagedAuth
 
-from .conftest import CID, make_form_http_descriptor, make_form_stdio_descriptor, make_oauth_descriptor
+from ..app.lifecycle._stdio_servers import end_every_bounded_connect, stdio_servers_in
+from .conftest import CID, installed, make_form_http_descriptor, make_form_stdio_descriptor, make_oauth_descriptor
 
 
 class _FakeMcpClient:
@@ -58,6 +66,17 @@ def install_client(monkeypatch):
 async def test_probe_unknown_sub_service_is_false(install_client):
     desc = make_oauth_descriptor()
     assert await probe(desc, "nonexistent") is False
+
+
+def test_a_sandbox_server_alone_is_not_probed():
+    http = make_oauth_descriptor()
+    sandbox = SubServiceDescriptor(
+        id="mail", display_name="Mail", mcp_server=McpServerDescriptor(type="sandbox", command="acme-mcp")
+    )
+    assert is_probed(http, "mail")
+    assert is_probed(make_form_stdio_descriptor(), "search")
+    assert is_probed(http, "nonexistent")
+    assert not is_probed(http.model_copy(update={"sub_services": {"mail": sandbox}}), "mail")
 
 
 async def test_probe_live_returns_true(install_client):
@@ -131,6 +150,24 @@ async def test_probe_http_noauth_header_differing_in_case_collapses_to_one(insta
     assert cfg["config"]["headers"] == {"x-token": "client"}
 
 
+@pytest.mark.parametrize(("own", "budget"), [(None, 7.0), (60.0, 60.0)])
+@pytest.mark.parametrize("held", [True, False])
+async def test_a_probe_s_start_has_the_budget_of_the_mounted_server_where_one_is_held(monkeypatch, held, own, budget):
+    monkeypatch.setenv("TAI_MCP_MCP_PROBE_TIMEOUT", "7")
+    reset_all_settings()
+    desc = make_oauth_descriptor()
+    settings = MountedServerSettings(connector_id=desc.id, sub_service="mail", probe_timeout_seconds=own)
+    with registry.registrations_fresh():
+        registry.register_connector(installed(desc))
+        server = mounted_server(registry.get_connector(desc.id), "mail", settings, None)
+    monkeypatch.setattr(instance.app, "_mounted_servers", {server.title: server} if held else {})
+    start = AsyncMock()
+    monkeypatch.setattr(probe_mod, "start_listing", start)
+    assert await probe(desc, "mail") is True
+    assert start.await_args is not None
+    assert start.await_args.kwargs["lifetime"] == (budget if held else 7.0)
+
+
 @pytest.mark.usefixtures("serving_here")
 async def test_a_probe_that_stops_waiting_leaves_the_start_running_to_completion(monkeypatch, caplog):
     import asyncio
@@ -166,3 +203,14 @@ async def test_a_probe_that_stops_waiting_leaves_the_start_running_to_completion
         assert late == f"connectors: probe of {make_oauth_descriptor().id}/mail finished after its wait: listed"
     finally:
         await mcp_start.aclose()
+
+
+@pytest.mark.usefixtures("serving_here", "loop_resources_released")
+async def test_a_server_that_comes_up_later_than_the_clients_connect_bound_is_live(monkeypatch, tmp_path):
+    monkeypatch.setattr(probe_mod, "_PROBE_WAIT_SECONDS", WAIT_TIMEOUT_S)
+    with stdio_servers_in(tmp_path, monkeypatch) as servers:
+        end_every_bounded_connect(monkeypatch)
+        launch = McpServerDescriptor(type="stdio", command=sys.executable, args=servers.entry().config.args)
+        search = SubServiceDescriptor(id="search", display_name="Search", mcp_server=launch)
+        desc = make_form_stdio_descriptor().model_copy(update={"sub_services": {"search": search}})
+        assert await probe(desc, "search") is True

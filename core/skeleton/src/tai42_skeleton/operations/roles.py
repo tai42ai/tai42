@@ -324,7 +324,9 @@ async def delete_role(name: str) -> dict[str, Any]:
 async def list_role_versions(name: str) -> dict[str, Any]:
     """The role's append-only version history plus its who/when/before→after audit trail.
 
-    Admin-only. A store-less deployment keeps no history, so the read is an empty pair.
+    Admin-only. A deleted role has no versions left and answers its audit trail alone, the
+    deletion among its entries; a name with neither is a 404. A store-less deployment keeps
+    no history, so the read is an empty pair.
     """
     caller = await resolve_caller()
     require_admin(caller)
@@ -336,9 +338,12 @@ async def list_role_versions(name: str) -> dict[str, Any]:
         return {"versions": [], "audit": []}
     try:
         versions = await role_store().list_versions(name)
-    except DocumentNotFoundError as exc:
-        raise NotFoundError(f"unknown role: {name!r}") from exc
+    except DocumentNotFoundError:
+        versions = []
+    # Read after the versions, so a role deleted between the two reads has its deletion here.
     audit = await role_audit().list_events(name)
+    if not versions and not audit:
+        raise NotFoundError(f"unknown role: {name!r}")
     return {
         "versions": [{**v.model_dump(), "body": served_role_body(v.body)} for v in versions],
         "audit": [a.model_dump() for a in audit],

@@ -31,6 +31,7 @@ from tai42_skeleton.storage.ownership import (
     StoredFileRecordHomeRefusalError,
 )
 
+from .app_storage import install_app_storage
 from .memory_storage import InMemoryBytesStorage
 from .ownership_check import set_ownership_gate
 
@@ -66,6 +67,9 @@ class MemoryStoredFileOwnership:
             for resource_id, record in await self._every_record()
             if resource_id.startswith(prefix)
         ]
+
+    async def ids_starting_with(self, prefixes: Collection[str]) -> list[str]:
+        return [resource_id for resource_id, _ in await self._every_record() if resource_id.startswith(tuple(prefixes))]
 
     async def _every_record(self) -> list[tuple[str, StoredFileOwnership]]:
         return sorted(self.records.items())
@@ -209,17 +213,9 @@ def records_of(resource_ids: Iterable[str], owner: str = "deployment") -> Memory
 def install_stored_file_ownership[S: MemoryStoredFileOwnership | PostgresStoredFileOwnership | FailingHolds](
     monkeypatch: pytest.MonkeyPatch, store: S
 ) -> S:
-    """Make ``store`` the stored files' ownership store, chosen as the skeleton database's.
-
-    A stored file needs a storage provider: where the app registers none, an in-memory one is
-    registered beside the store.
-    """
-    from tai42_skeleton.app import instance
-
+    """Make ``store`` the stored files' ownership store, chosen as the skeleton database's."""
     chosen = ownership_module._Choice(cast("StoredFileOwnershipStore", store))
     monkeypatch.setattr(ownership_module, "_choice", chosen)
-    if instance.app.storage.provider is None:
-        monkeypatch.setattr(instance.app._storage_registry, "_provider", InMemoryBytesStorage())
     return store
 
 
@@ -270,6 +266,9 @@ class FailingHolds:
     async def read_under(self, prefix: str) -> list[tuple[str, StoredFileOwnership]]:
         return await self._store.read_under(prefix)
 
+    async def ids_starting_with(self, prefixes: Collection[str]) -> list[str]:
+        return await self._store.ids_starting_with(prefixes)
+
     def claim_or_hold(
         self, resource_id: str, ownership: StoredFileOwnership
     ) -> AbstractAsyncContextManager[HeldStoredFileRecords]:
@@ -317,9 +316,7 @@ def install_held_stored_files(
     The ownership rule is the one access control off has (the deployment's own principal owns every
     record), so any run may use what the provider holds and nothing else.
     """
-    from tai42_skeleton.app import instance
-
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
+    install_app_storage(monkeypatch, provider)
     set_ownership_gate(monkeypatch, enable=False)
     return install_stored_file_ownership(monkeypatch, HeldStoredFiles(provider, owner))
 

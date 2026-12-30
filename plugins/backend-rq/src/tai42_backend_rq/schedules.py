@@ -3,7 +3,7 @@
 The factory builds the scheduler every schedule fires through
 (:class:`~tai42_backend_rq.fire_scheduler.FireScheduler`).
 
-``write_schedule_entry`` is the one writer the create, import and update paths share, so every
+``queue_schedule_entry`` is the one writer the create, import and update paths share, so every
 schedule lands the same way, mirroring the interval seconds or cron string into the job ``meta``
 for read-back. ``schedule_entry_for`` builds its entry and is the one place a cadence RQ cannot
 represent is refused, before anything is written.
@@ -93,33 +93,35 @@ def schedule_entry_for(
     return ScheduleEntry(first_run_at or next_match, None, meta_data)
 
 
-async def write_schedule_entry(
-    connection: Any, entry: ScheduleEntry, func: Any, args: list[Any], kwargs: dict[str, Any], schedule_name: str
+def queue_schedule_entry(
+    pipe: Any,
+    entry: ScheduleEntry,
+    func: Any,
+    args: list[Any],
+    kwargs: dict[str, Any],
+    schedule_name: str,
+    *,
+    description: str,
 ) -> None:
-    """Create or replace the scheduled job named ``schedule_name`` from ``entry``, in one transaction.
+    """Queue on ``pipe``, a transaction, the scheduled job named ``schedule_name`` from ``entry``, created or replaced.
 
-    So the beat never finds a new definition at the old one's next run. The scheduler call is
-    blocking, so it runs off the event loop.
+    In one transaction, so the beat never finds a new definition at the old one's next run. ``description``
+    is the text RQ shows of the job's call, and of each fire's.
     """
-
-    def _write() -> None:
-        with connection.pipeline() as pipe:
-            scheduler = scheduler_for(pipe)
-            # A fire watches the zset, and Redis counts a write of an unchanged score as no change.
-            scheduler.cancel(schedule_name)
-            scheduler.schedule(
-                scheduled_time=entry.first_run,
-                func=func,
-                args=args,
-                kwargs=kwargs,
-                interval=entry.interval,
-                result_ttl=-1,
-                id=schedule_name,
-                meta=entry.meta,
-            )
-            pipe.execute()
-
-    await asyncio.to_thread(_write)
+    scheduler = scheduler_for(pipe)
+    # A fire watches the zset, and Redis counts a write of an unchanged score as no change.
+    scheduler.cancel(schedule_name)
+    scheduler.schedule(
+        scheduled_time=entry.first_run,
+        func=func,
+        args=args,
+        kwargs=kwargs,
+        interval=entry.interval,
+        result_ttl=-1,
+        id=schedule_name,
+        description=description,
+        meta=entry.meta,
+    )
 
 
 async def apply_normalized_schedule(
@@ -130,9 +132,19 @@ async def apply_normalized_schedule(
     kwargs: dict[str, Any],
     schedule_name: str,
     *,
+    description: str,
     extra_meta: dict[str, Any] | None = None,
     first_run_at: datetime | None = None,
 ) -> None:
-    """Create or replace the scheduled job named ``schedule_name`` from a typed cadence (:func:`schedule_entry_for`)."""
+    """Create or replace the scheduled job named ``schedule_name`` from a typed cadence (:func:`schedule_entry_for`).
+
+    The scheduler call is blocking, so it runs off the event loop.
+    """
     entry = schedule_entry_for(cadence, extra_meta=extra_meta, first_run_at=first_run_at)
-    await write_schedule_entry(connection, entry, func, args, kwargs, schedule_name)
+
+    def _write() -> None:
+        with connection.pipeline() as pipe:
+            queue_schedule_entry(pipe, entry, func, args, kwargs, schedule_name, description=description)
+            pipe.execute()
+
+    await asyncio.to_thread(_write)

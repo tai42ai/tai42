@@ -23,7 +23,8 @@ from tai42_contract.interactions import (
     set_chained_resume,
     set_resume_continuation_tool,
 )
-from tai42_contract.presets import PresetOutputStage, PresetParkStages
+from tai42_contract.ownership import RecordFrame
+from tai42_contract.presets import PRESET_KIND, PresetOutputStage, PresetParkStages
 from tai42_contract.tools import TOOL_META_PAUSES
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
@@ -31,7 +32,11 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.stage_frames import (
     capture_park_stages,
+    current_record_frames,
     drive_output_stages,
+    record_frame,
+    record_frames_bound,
+    run_record_frames,
     run_stage_scope,
     stage_frame,
 )
@@ -164,3 +169,44 @@ async def test_sibling_preset_calls_each_classify_only_their_own_frame() -> None
     assert result["second"] == {"tag": "two", "stages": _answer("p2")}
     assert result["before"] == []
     assert result["after"] == []
+
+
+def _of(*presets: str) -> tuple[RecordFrame, ...]:
+    return tuple(RecordFrame(kind=PRESET_KIND.key, name=preset) for preset in presets)
+
+
+def test_a_record_frame_is_in_force_for_its_dispatch_alone() -> None:
+    with record_frame(PRESET_KIND, "outer"):
+        with record_frame(PRESET_KIND, "inner"):
+            assert current_record_frames() == _of("outer", "inner")
+        assert current_record_frames() == _of("outer")
+    assert current_record_frames() == ()
+
+
+def test_a_run_keeps_the_frames_it_was_dispatched_under_and_not_those_of_its_own_dispatches() -> None:
+    with record_frame(PRESET_KIND, "door"), _bound("driver"), record_frame(PRESET_KIND, "its own"):
+        assert current_record_frames() == _of("door", "its own")
+        assert run_record_frames() == _of("door")
+
+
+def test_a_stored_run_goes_on_under_its_frames_alone_and_is_stored_again_with_them() -> None:
+    with record_frame(PRESET_KIND, "around"), record_frames_bound(_of("stored")):
+        assert current_record_frames() == run_record_frames() == _of("stored")
+    assert current_record_frames() == ()
+
+
+@pytest.mark.usefixtures(clean_server.__name__)
+@pytest.mark.parametrize("output_schema", [None, {"type": "object"}], ids=["no output stage", "an output stage"])
+async def test_a_presets_body_runs_under_its_records_frame(output_schema: dict[str, Any] | None) -> None:
+    async with app.app_context(Manifest.model_validate({})):
+
+        @app.tools.tool(force=True)
+        async def framed_base() -> dict[str, Any]:
+            """The names of the records it runs under."""
+            return {"under": [(frame.kind, frame.name) for frame in current_record_frames()]}
+
+        await app.preset_manager.register("framed", "framed_base", {}, [], "a preset", output_schema=output_schema)
+        await app.preset_manager.register("around", "framed", {}, [], "a preset of it")
+
+        result = await app.tools.run_tool("around", {})
+    assert [tuple(frame) for frame in result["under"]] == [("presets", "around"), ("presets", "framed")]

@@ -2,9 +2,9 @@
 
 The dispatch chokepoint enters :func:`door_run` once, around a door's outermost dispatch. Inside it
 every dispatch is NESTED: the guard is armed, so a nested dispatch applies no binding of its own.
-The door's binding applies ONCE, here: injections write the run input before the run, the merged
-binding is deposited for the span so a park deep inside captures it, and the updates apply after a
-clean terminal the door observed. A run that ends well, fails or is stopped with
+The door's binding applies ONCE, here: it is settled and its injections write the run input before the
+run, what it settled to is deposited for the span so a park deep inside captures it, and the updates
+apply after a clean terminal the door observed. A run that ends well, fails or is stopped with
 a question asked under its binding closes its update set first, so the question's own end writes
 none of it. A door that starts no run deposits nothing: no later end is its own, so its updates read
 the result it observes alone. The arguments a door owns are written over the run input after the
@@ -39,9 +39,10 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
 
     from tai42_contract.interactions import BindingInForce
-    from tai42_contract.states import StateBinding
+    from tai42_contract.states import SettledAttach
 
     from tai42_skeleton.app.server import TaiMCP
+    from tai42_skeleton.tools.state_binding import RunAttach
 
 
 logger = logging.getLogger(__name__)
@@ -90,19 +91,27 @@ class DoorRun:
 
     Updates apply ONLY on a clean output. A park signal
     (:data:`~tai42_contract.interactions.ParkSignal`) is not one, so it applies no updates
-    (its injections, which ran before the run, still stand). A raise inside the run unwinds before
-    :meth:`observe`, so a failed or a stopped run applies no updates either.
+    (its injections, which ran before the run, still stand). A run that answered a failed call's result
+    (:meth:`observe_failure`) has ended, and applies none either. A raise inside the run unwinds before
+    :meth:`observe`, so a run that raised or was stopped applies none.
     """
 
     def __init__(self) -> None:
         """Start with no observed terminal."""
         self.result: object = None
         self.succeeded: bool = False
+        self.failed: bool = False
+        #: The attaches of the door's binding as this run settled them.
+        self.attaches: list[SettledAttach] = []
 
     def observe(self, result: object) -> None:
         """Record the run's terminal ``result``; a park signal is not a success."""
         self.result = result
         self.succeeded = not isinstance(result, ParkSignal)
+
+    def observe_failure(self) -> None:
+        """Record that the run ended on a failed call's result."""
+        self.failed = True
 
     def observe_park(self) -> None:
         """Record a park the door recognized by other means than its result's type — never a success."""
@@ -112,7 +121,7 @@ class DoorRun:
 def _leaves_updates_to_close(in_force: BindingInForce) -> bool:
     """Whether a question took the binding, so its end may come later and find updates to write."""
     deferred = in_force.deferred
-    return in_force.taken and deferred is not None and any(attach.updates for attach in deferred.binding.states)
+    return in_force.taken and deferred is not None and any(attach.updates for attach in deferred.attaches)
 
 
 async def _close_after_stop(app: TaiMCP, run_delivery_id: str) -> None:
@@ -139,7 +148,7 @@ async def _binding_held_for(app: TaiMCP, deferred: DeferredBinding, run: DoorRun
     with deferred_binding_scope(deferred) as in_force:
         try:
             yield
-            if run.succeeded and _leaves_updates_to_close(in_force):
+            if (run.succeeded or run.failed) and _leaves_updates_to_close(in_force):
                 await close_update_set(app, deferred.run_delivery_id)
         except (asyncio.CancelledError, TurnSupersededError, Exception) as stopped:
             if not _leaves_updates_to_close(in_force):
@@ -154,19 +163,20 @@ async def _binding_held_for(app: TaiMCP, deferred: DeferredBinding, run: DoorRun
 
 @asynccontextmanager
 async def door_run(
-    app: TaiMCP, binding: StateBinding | None, run_input: dict[str, Any], door_id: str, *, run_delivery_id: str | None
+    app: TaiMCP, binding: list[RunAttach], run_input: dict[str, Any], door_id: str, *, run_delivery_id: str | None
 ) -> AsyncIterator[DoorRun]:
     """Open the door's outermost run around the caller's drive, yielding its :class:`DoorRun`.
 
     ``run_delivery_id`` is the delivery identity of the run the door starts, ``None`` where it starts none.
     Arms the binding guard and opens the run's own stage frame stack for the span. With a
-    ``binding``: its injections write ``run_input`` in place before the drive, the binding (with the
-    post-injection input, ``door_id`` and the run) is deposited for the span, and its updates apply
-    over the observed result after a clean terminal — one drive, one apply. Where a question took the
-    binding and the run ended without pausing, the run's update set is closed before the updates apply
-    and before a failure, a cancellation or a hand-over is raised: what the question ends with writes
-    none of it. A live apply that fails leaves the set closed. Where the door starts no run the binding
-    is not deposited, and what is in force stays. A ``None`` binding applies nothing.
+    ``binding``: it is settled and its injections write ``run_input`` in place before the drive, the
+    settled attaches (with the post-injection input, ``door_id`` and the run) are deposited for the span,
+    and their updates apply over the observed result after a clean terminal — one drive, one apply.
+    Where a question took the binding and the run ended without pausing, the run's update set is closed
+    before the updates apply and before a failure, a cancellation or a hand-over is raised: what the
+    question ends with writes none of it. A live apply that fails leaves the set closed. Where the door
+    starts no run the binding is not deposited, and what is in force stays. An empty ``binding`` applies
+    nothing.
     The arguments the door owns (:func:`door_arguments`) are then written over ``run_input``, and no
     run the drive starts takes them again.
     """
@@ -176,11 +186,11 @@ async def door_run(
     try:
         with run_stage_scope():
             run = DoorRun()
-            if binding is None:
+            if not binding:
                 run_input.update(owned or {})
                 yield run
                 return
-            await apply_binding_injections(app, binding, run_input)
+            run.attaches = await apply_binding_injections(app, binding, run_input)
             run_input.update(owned or {})
             if run_delivery_id is None:
                 yield run
@@ -188,12 +198,12 @@ async def door_run(
                 # Built unvalidated: validation copies the input, and the dispatch still takes the argument
                 # that chooses a connection out of it.
                 deferred = DeferredBinding.model_construct(
-                    binding=binding, run_input=run_input, door_id=door_id, run_delivery_id=run_delivery_id
+                    attaches=run.attaches, run_input=run_input, door_id=door_id, run_delivery_id=run_delivery_id
                 )
                 async with _binding_held_for(app, deferred, run):
                     yield run
             if run.succeeded:
-                await apply_binding_updates(app, binding, run_input, run.result, door_id)
+                await apply_binding_updates(app, run.attaches, run_input, run.result, door_id)
     finally:
         _door_arguments.reset(owned_token)
         _binding_scope_armed.reset(armed_token)

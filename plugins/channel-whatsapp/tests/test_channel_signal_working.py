@@ -9,7 +9,7 @@ from tai42_kit.clients.testing import queued_response
 
 from tai42_channel_whatsapp.channel import WhatsAppChannel
 
-from .conftest import PHONE_NUMBER_ID, WA_ID, FakeHttpx, FakeRedis
+from .conftest import CONNECTION_ID, PHONE_NUMBER_ID, WA_ID, FakeHttpx, FakeRedis, make_connection
 
 pytestmark = pytest.mark.usefixtures("whatsapp_env")
 
@@ -17,10 +17,10 @@ _OTHER_PHONE_NUMBER_ID = "20000000000002"
 
 
 async def test_signal_working_active_sends_combined_body_from_default_identity(
-    fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
-    # active=True with no sender_identity resolves the configured default phone number
-    # id and posts the combined read+typing body referencing the inbound wamid.
+    # active=True with no sender_identity resolves the default connection's number
+    # and posts the combined read+typing body referencing the inbound wamid.
     await WhatsAppChannel().signal_working(recipient=WA_ID, medium_message_id="wamid.IN")
 
     assert len(fake_httpx.typing_calls) == 1
@@ -33,9 +33,11 @@ async def test_signal_working_active_sends_combined_body_from_default_identity(
         "typing_indicator": {"type": "text"},
     }
     assert signal["headers"]["Authorization"].startswith("Bearer ")
+    assert stub_app.connectors.reads == [("id", CONNECTION_ID)]
 
 
-async def test_signal_working_active_sends_from_sender_identity(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_signal_working_active_sends_from_sender_identity(stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+    stub_app.connectors.hold(make_connection("conn-other", _OTHER_PHONE_NUMBER_ID))
     # sender_identity set → the refresh is sent FROM that phone number id.
     await WhatsAppChannel().signal_working(
         recipient=WA_ID, sender_identity=_OTHER_PHONE_NUMBER_ID, medium_message_id="wamid.IN"

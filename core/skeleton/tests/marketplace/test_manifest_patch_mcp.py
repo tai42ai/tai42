@@ -15,7 +15,7 @@ from tai42_contract.plugins import PluginSpec
 
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.errors import ManifestCollisionError
-from tai42_skeleton.marketplace.manifest_patch import apply_provides, collisions, remove_provides
+from tai42_skeleton.marketplace.manifest_patch import apply_provides, brought_names, collisions, remove_provides
 
 
 def _mcp_spec(
@@ -73,6 +73,15 @@ def test_collisions_reports_an_existing_title() -> None:
     assert any("postgres" in message for message in found)
 
 
+def test_a_title_is_brought_and_collides_as_it_is_served() -> None:
+    spec = _mcp_spec(name="post-gres")
+    assert brought_names(spec) == ["post_gres"]
+    assert collisions({"mcp": [{"title": "Post_Gres", "config": {"command": "x"}}]}, spec) == [
+        "post_gres is taken by the manifest entry Post_Gres"
+    ]
+    assert collisions({}, spec, {"post_gres": "connector post_gres"}) == ["post_gres is taken by connector post_gres"]
+
+
 def test_apply_alongside_a_different_hand_written_entry_appends() -> None:
     spec = _mcp_spec(name="postgres")
     manifest = {"mcp": [{"title": "other", "config": {"url": "https://other"}}]}
@@ -116,10 +125,9 @@ def test_applied_entry_validates_against_the_manifest_schema() -> None:
     import os
     from typing import cast
 
-    from pyaml_env import parse_config
-    from tai42_kit.utils.data import dump_manifest
+    from tai42_kit.utils.data import dump_manifest, parse_manifest_expanded
 
-    resolved = parse_config(data=dump_manifest(cast("Any", manifest))) or {}
+    resolved = parse_manifest_expanded(dump_manifest(cast("Any", manifest)))
     Manifest.model_validate(resolved)
     assert os.environ  # sanity: resolution used the process env
 
@@ -142,6 +150,22 @@ def test_update_carries_the_tool_selection_onto_the_new_entry_and_takes_every_ot
         "include": ["postgres_query"],
         "exclude": [],
     }
+
+
+def test_update_keeps_the_entrys_own_timeouts_and_schema_depth() -> None:
+    from tai42_skeleton.marketplace.manifest_patch import update_provides
+
+    old = _mcp_spec(command="pg-mcp-server")
+    own = {"call_timeout_seconds": 600, "probe_timeout_seconds": 60, "schema_max_depth": 80}
+    manifest: dict = {}
+    apply_provides(manifest, old)
+    manifest["mcp"][0].update(own)
+
+    update_provides(manifest, old, _mcp_spec(command="pg-mcp-server-2"))
+
+    (entry,) = manifest["mcp"]
+    assert entry["config"]["command"] == "pg-mcp-server-2"
+    assert {name: entry[name] for name in own} == own
 
 
 def test_update_of_an_entry_with_no_selection_adds_none() -> None:

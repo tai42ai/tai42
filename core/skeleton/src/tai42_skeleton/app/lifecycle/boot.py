@@ -27,7 +27,7 @@ from tai42_skeleton.app.boot_rules import (
 from tai42_skeleton.app.kind_status import warn_if_noop_monitoring
 from tai42_skeleton.app.lifecycle.manifest_imports import prepare_manifest_imports
 from tai42_skeleton.app.lifecycle.state import LifecycleState
-from tai42_skeleton.connectors import connect_ask_steps
+from tai42_skeleton.connectors import connect_ask_steps, connection_steps
 from tai42_skeleton.connectors.providers.registry import reset_registry
 from tai42_skeleton.extensions import ExtensionRegistry
 from tai42_skeleton.manifest import Manifest
@@ -66,8 +66,10 @@ class BootMixin(LifecycleState):
         self._failed_mcps = {}
         self._mcp_bound_tools = {}
         self._mcp_listed_tools = {}
-        self._mcp_preset_conflicts = {}
-        self._mcp_unusable_tools = {}
+        self._mcp_skipped_tools = {}
+        self._mcp_bound_listed_at = {}
+        self._mounted_servers = {}
+        self._serving_core._manifest_handlers.clear()
         self._reset_declaration_registries()
 
         # Drop the cached resource manager: a reload re-imports the storage
@@ -82,9 +84,10 @@ class BootMixin(LifecycleState):
         # generation (the live catalog stays untouched); at boot the committed map.
         reset_registry()
 
-        # Clear the connect-ask steps' write-target generation: each module that registers a step
-        # registers it again on this pass's import.
+        # Clear the write-target generations of the connect-ask steps and the connection steps: each
+        # module that registers a step registers it again on this pass's import.
         connect_ask_steps.reset_registry()
+        connection_steps.reset_registry()
 
         # Clear the agent-kind registry's write-target generation: each agents-module import of
         # this pass registers its item's kind again.
@@ -111,10 +114,8 @@ class BootMixin(LifecycleState):
         # declarer the pass no longer runs is gone from the generation it builds.
         reset_door_registry()
 
-        # Drop sub-MCP routes + cached sub-apps so a re-init stops serving
-        # sub-apps from the previous generation; the reload handlers below
-        # re-register the current ones. Their lifespans tear down on the loop
-        # that owns them.
+        # Empty the sub-MCP mounts of the generation being built, for this pass's modules and
+        # handlers to register its own. The serving generation keeps its mounts until the swap.
         self._mcp_sub_app_router.reset()
 
         # Clear the live tool/prompt/resource/template surface before

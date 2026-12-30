@@ -8,13 +8,16 @@ effective schema; subject validation refuses a subject a state's declaration doe
 from __future__ import annotations
 
 import copy
+from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import partial
 from time import monotonic
 from typing import Any
 
 from psycopg import AsyncConnection
 from tai42_contract.app import tai42_app
 from tai42_contract.jq_library import FunctionText
+from tai42_contract.ownership import HeldNameGoneError, OwnershipAct, RecordOutOfReachError
 from tai42_contract.states.errors import (
     AttachConflictError,
     StateNotFoundError,
@@ -24,12 +27,13 @@ from tai42_contract.states.migration import StateMigration
 from tai42_contract.states.models import (
     PERSON_KIND,
     AttachBody,
-    StateDeclaration,
     StateSubject,
     StateTemplateDocument,
     WriteOrigin,
 )
+from tai42_contract.states.ownership import STATE_TEMPLATE_KIND
 from tai42_contract.states.pending import HeldPendingSave, StateAttached, StateDetached
+from tai42_kit.ownership import held_name_gone
 from tai42_kit.states.schema_change_rules import AttachmentTakenBack, SchemaChange
 from tai42_kit.states.templates import (
     StateTemplate,
@@ -39,26 +43,38 @@ from tai42_kit.states.templates import (
     validate_attach_path,
     validate_attach_values,
 )
-from tai42_kit.utils.data.jq_errors import JqLibraryError
+from tai42_kit.utils.data.jq_library import bound_view
 
+from tai42_skeleton.ownership import check_act, check_principal_act
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.outbox.drain import drain_state
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.catalog import StateEntry, served_row
-from tai42_skeleton.states.service.functions import AttachedPrograms, functions_in_worker, input_programs
-from tai42_skeleton.states.service.migration import check_migration_program
-from tai42_skeleton.states.service.rows import _resolve_state_schema, _row_to_declaration
+from tai42_skeleton.states.service.functions import (
+    AttachedPrograms,
+    SharedFunctionError,
+    functions_in_worker,
+    input_programs,
+)
+from tai42_skeleton.states.service.migration import check_given_migration, giver_view
+from tai42_skeleton.states.service.rows import _resolve_state_schema, _row_to_declaration, shown_ownership
+from tai42_skeleton.states.service.template_states import others_refuse, own_states
+from tai42_skeleton.states.service.templates import stored_template
+from tai42_skeleton.states.store.declarations import DeclarationScalars
+from tai42_skeleton.template.stored_uses import held_by
 
 
 @dataclass(frozen=True)
 class _AttachAdmission:
-    """An admitted attach: what its write stores, and the template document its reconcilers see."""
+    """An admitted attach: the programs it attaches, the change it makes, the template document its reconcilers see.
 
-    path: list[str]
-    resolved: dict[str, Any]
-    declarations: dict[str, Any]
+    ``template_id`` is the template record it is made to.
+    """
+
+    attached: AttachedPrograms
     change: SchemaChange
     template_doc: StateTemplateDocument
+    template_id: str
 
 
 def _deadline() -> float:
@@ -66,19 +82,15 @@ def _deadline() -> float:
 
 
 class _AttachmentMixin(_StatesServiceBase):
-    async def _admit_subject(
-        self, state: str, subject: StateSubject, *, admit_erasing: bool = False
-    ) -> tuple[int, list[str], str]:
-        """Refuse a subject ``state`` does not admit, from one narrow declaration read.
+    async def _admit_subject(self, state: str, subject: StateSubject) -> DeclarationScalars:
+        """Refuse a subject ``state`` does not admit, from one narrow declaration read; asks nothing of the caller.
 
-        Returns the declaration's ``(version, subject_kinds, default_subject_kind)``; an undeclared
-        state raises :class:`StateNotFoundError`. ``admit_erasing`` as for
-        :meth:`_validate_subject_admitted`.
+        Returns what the read answered; an undeclared state raises :class:`StateNotFoundError`.
         """
         scalars = await self._store.declaration_scalars(state)
         if scalars is None:
             raise StateNotFoundError(f"no state declared as {state!r}")
-        await self._validate_subject_admitted(scalars[1], state, subject, admit_erasing=admit_erasing)
+        await self._validate_subject_admitted(scalars.subject_kinds, state, subject)
         return scalars
 
     async def _validate_subject_admitted(
@@ -166,40 +178,6 @@ class _AttachmentMixin(_StatesServiceBase):
             if await persons.get_by_id(subject.key) is None and await persons.is_erasing(subject.key):
                 raise PersonErasingError(subject.key, "a state write on its subject")
 
-    async def list_attachments(self, state: str | None = None, *, template: str | None = None) -> list[dict[str, Any]]:
-        self._ensure_available()
-        if state is not None and template is not None:
-            row = await self._store.get_attachment(state, template)
-            rows = [] if row is None else [row]
-        elif state is not None:
-            entry = await self._catalog.catalog_entry(state)
-            if entry is None:
-                return []
-            return [
-                {
-                    "state": state,
-                    "template": a.template,
-                    "path": list(a.path),
-                    "parameters": copy.deepcopy(a.parameters),
-                    "declarations": copy.deepcopy(a.declarations),
-                }
-                for a in entry.attachments
-            ]
-        elif template is not None:
-            rows = await self._store.list_attachments_of_template(template)
-        else:
-            rows = await self._store.list_all_attachments()
-        return [
-            {
-                "state": r["state"],
-                "template": r["template"],
-                "path": list(r["path"]),
-                "parameters": dict(r["parameters"] or {}),
-                "declarations": dict(r["declarations"] or {}),
-            }
-            for r in rows
-        ]
-
     async def attach(
         self,
         state: str,
@@ -212,7 +190,7 @@ class _AttachmentMixin(_StatesServiceBase):
 
         Validate path/parameters/declarations (+ check), run every registered attach validator
         over the composed effective schema, run every registered reconciler, then store the
-        resolved parameters and the recomposed effective schema through the guarded schema change
+        parameters as given and the recomposed effective schema through the guarded schema change
         (:meth:`apply_schema_change`), which refuses a schema the stored records do not fit unless
         ``body.migration`` rewrites them (``origin`` completes each rewrite's ledger row). The
         reconcilers and the attach write share ONE transaction, so a reconciler's record writes
@@ -221,59 +199,67 @@ class _AttachmentMixin(_StatesServiceBase):
         The state's pending saves are applied first; the validators and reconcilers read the committed
         records of the subjects held by a failed save or by a reply's outcome, and the held saves are
         returned. The admission and the write run under the attachments lock, so what the validators
-        judge cannot change before the write.
+        judge cannot change before the write. Asks the state's EDIT and the template's USE. The migration
+        runs in the view of whoever gives it.
         """
         self._ensure_available()
         options = dict(body.options or {})
         async with self.attachments_lock():
-            decl = await self._require_declaration(state)
-            if body.migration is not None:
-                await check_migration_program(f"state {state!r}", body.migration)
+            entry = await self._asked_entry(state, OwnershipAct.EDIT)
+            await check_given_migration(state, body.migration)
             held = await drain_state(self, state, _deadline(), held="count", scan="attach")
-            admitted = await self._admit_attach(state, template_name, body, decl)
+            admitted = await self._admit_attach(state, template_name, body, entry)
+            attached = admitted.attached
+            path = list(attached.path)
 
             async def write_row(conn: AsyncConnection[Any]) -> None:
                 await self._store.upsert_attachment(
-                    state, template_name, admitted.path, admitted.resolved, admitted.declarations, conn=conn
+                    state,
+                    template_name,
+                    path,
+                    dict(body.parameters or {}),
+                    attached.declarations,
+                    template_id=admitted.template_id,
+                    conn=conn,
                 )
 
             async with self._store.begin() as conn:
                 await self._run_attach_reconcilers(
-                    self._attach_reconcilers.all(),
                     state,
                     admitted.template_doc,
                     "attach",
-                    path=admitted.path,
-                    parameters=admitted.resolved,
+                    owner=attached.owner,
+                    path=path,
+                    parameters=attached.parameters,
                     previous_declarations=None,
-                    new_declarations=admitted.declarations,
+                    new_declarations=attached.declarations,
                     options=options,
                     conn=conn,
                 )
-                saved = await self.apply_schema_change(
-                    admitted.change,
-                    write_row=write_row,
-                    held_saves=held,
-                    migration=body.migration,
-                    origin=origin,
-                    conn=conn,
-                )
+                async with giver_view(body.migration):
+                    saved = await self.apply_schema_change(
+                        admitted.change,
+                        write_row=write_row,
+                        held_saves=held,
+                        migration=body.migration,
+                        origin=origin,
+                        conn=conn,
+                    )
             return StateAttached(version=saved.version, held=saved.held, migrated=saved.migrated)
 
     async def check_attach(self, state: str, template_name: str, body: AttachBody) -> None:
         """Admit the attach :meth:`attach` would perform, without writing.
 
-        The same path, conflict, value, schema, migration-program and attach-validator refusals, raised
+        The same asks, path, conflict, value, schema, migration-program and attach-validator refusals, raised
         the same way, and the refusal of a schema that narrows the stored one while records exist.
         Takes no lock and applies no pending save, so whether each record fits is judged by the attach.
         """
         self._ensure_available()
-        decl = await self._require_declaration(state)
-        if body.migration is not None:
-            await check_migration_program(f"state {state!r}", body.migration)
-        admitted = await self._admit_attach(state, template_name, body, decl)
+        entry = await self._asked_entry(state, OwnershipAct.EDIT)
+        await check_given_migration(state, body.migration)
+        admitted = await self._admit_attach(state, template_name, body, entry)
         if body.migration is None and await self._store.count_records(state):
-            admitted.change.refuse_lost_fields(decl["effective_schema"])
+            admitted.change.refuse_lost_fields(entry.effective_schema)
 
     async def functions_of_attach(self, state: str, template_name: str, body: AttachBody) -> list[FunctionText]:
         """The jq library functions :meth:`attach` would make, without writing.
@@ -282,23 +268,23 @@ class _AttachmentMixin(_StatesServiceBase):
         not judged. Takes no lock.
         """
         self._ensure_available()
-        await self._require_declaration(state)
-        _template, attached = await self._admit_attached_programs(state, template_name, body)
+        await self._asked_entry(state, OwnershipAct.EDIT)
+        _template, _template_id, attached = await self._admit_attached_programs(state, template_name, body)
         return await functions_in_worker([attached])
 
     async def _admit_attach(
-        self, state: str, template_name: str, body: AttachBody, decl: dict[str, Any]
+        self, state: str, template_name: str, body: AttachBody, entry: StateEntry
     ) -> _AttachAdmission:
-        """Every refusal of attaching ``template_name`` on ``state``, and what its write stores."""
-        template, attached = await self._admit_attached_programs(state, template_name, body)
-        path, resolved, declarations = list(attached.path), attached.parameters, attached.declarations
-        existing = await self._load_state_attachments(state)
+        """Every refusal of attaching ``template_name`` on ``state``, whose entry is ``entry``, and what it writes."""
+        template, template_id, attached = await self._admit_attached_programs(state, template_name, body)
+        path = list(attached.path)
+        existing = await self._entry_attachments(entry)
         effective = compose_effective_schema(
-            await _resolve_state_schema(f"state {state!r} schema", decl["schema"]),
-            [*[(m, p, pa) for m, p, pa, _d in existing], (template, list(path), resolved)],
+            await self._resolve_base_schema(entry),
+            [*[(m, p, pa) for m, p, pa, _d in existing], (template, list(path), attached.parameters)],
         )
         template_doc = StateTemplateDocument.model_validate(template.to_document())
-        await self._run_attach_validators(state, path, template_doc, declarations, effective)
+        await self._run_attach_validators(state, path, template_doc, attached.declarations, effective)
         change = SchemaChange(
             state=state,
             effective_schema=effective,
@@ -306,42 +292,50 @@ class _AttachmentMixin(_StatesServiceBase):
             template=template_name,
             path=path,
         )
-        return _AttachAdmission(path, resolved, declarations, change, template_doc)
+        return _AttachAdmission(attached, change, template_doc, template_id)
 
     async def _admit_attached_programs(
         self, state: str, template_name: str, body: AttachBody
-    ) -> tuple[StateTemplate, AttachedPrograms]:
-        """The template of an attach and the attachment it stores, with every refusal of the attach they decide.
+    ) -> tuple[StateTemplate, str, AttachedPrograms]:
+        """The template of an attach, its record's id and the attachment stored, with every refusal they decide.
 
-        One is a program of it that makes a jq function another attachment makes, naming both.
+        One is a program of it that makes a jq function another attachment makes: both are named where every state
+        that makes it is the caller's; else those of others are counted, and nothing the refusal carries names them.
         """
         path = list(body.path)
         parameters = dict(body.parameters or {})
         declarations = dict(body.declarations or {})
-        entry = await self._template_entry(template_name)
-        if entry is None:
-            raise StateNotFoundError(f"no template {template_name!r}")
-        template = await self._template_at(template_name, entry.version, entry.body, entry.programs)
+        row = await self._store.get_template(template_name)
+        if row is None:
+            raise RecordOutOfReachError(STATE_TEMPLATE_KIND, template_name)
+        stored = stored_template(row)
+        await check_act(stored.ownership, OwnershipAct.USE, name=template_name)
+        owner = stored.ownership.owner
+        template = await self._template_at(template_name, stored)
         validate_attach_path(path)
         if await self._store.get_attachment(state, template_name) is not None:
             raise AttachConflictError(
                 f"template {template_name!r} is already attached on state {state!r} — detach it to change "
                 f"path/parameters"
             )
-        await self._validate_attach_values(template, parameters, declarations)
+        async with bound_view(owner):
+            await self._validate_attach_values(template, parameters, declarations, owner)
         attached = AttachedPrograms(
             state=state,
             template=template_name,
             path=tuple(path),
             parameters=effective_parameters(template, parameters),
             declarations=declarations,
-            programs=input_programs(entry.body.get("template_jq"), entry.programs),
+            programs=input_programs(stored.body.get("template_jq"), stored.programs),
+            owner=owner,
         )
         try:
             await self._refuse_shared_functions([attached])
-        except JqLibraryError as exc:
-            raise AttachConflictError(str(exc)) from exc
-        return template, attached
+        except SharedFunctionError as exc:
+            others = len(exc.states - await own_states(self._store, exc.states))
+            text = others_refuse(template_name, f"attached on state {state}", others) if others else str(exc)
+            raise AttachConflictError(text) from None
+        return template, row["id"], attached
 
     async def update_attachment_declarations(
         self,
@@ -358,21 +352,30 @@ class _AttachmentMixin(_StatesServiceBase):
         passed to the reconcilers, never stored; the platform's own reads its ``close`` key, the
         close input that closes the records the new declarations orphan. The state's pending saves
         are applied first; the saves held by a failed save or by a reply's outcome are returned.
-        Runs under the attachments lock.
+        Runs under the attachments lock. Asks the state's EDIT, and the template's USE of the state's owner.
         """
         self._ensure_available()
         declarations = dict(declarations or {})
         options = dict(options or {})
         async with self.attachments_lock():
-            row = await self._store.get_attachment(state, template_name)
+            entry = await self._asked_entry(state, OwnershipAct.EDIT)
+            row = next((a for a in entry.attachments if a.template == template_name), None)
             if row is None:
                 raise StateNotFoundError(f"template {template_name!r} is not attached on state {state!r}")
+            if row.attached is None:
+                raise HeldNameGoneError(held_name_gone(STATE_TEMPLATE_KIND.noun.one, template_name))
+            await check_principal_act(
+                entry.ownership.owner, row.attached.ownership, OwnershipAct.USE, name=template_name
+            )
+            owner = row.attached.ownership.owner
             held = await drain_state(self, state, _deadline(), held="count", scan="update_attachment_declarations")
-            template = await self._get_template_or_raise(template_name)
-            await self._validate_attach_values(template, dict(row["parameters"] or {}), declarations)
-            effective = await self._compose_effective(state, (await self._require_declaration(state))["schema"])
+            template = await self._template_at(template_name, row.attached)
+            parameters = copy.deepcopy(row.parameters)
+            async with bound_view(owner):
+                await self._validate_attach_values(template, parameters, declarations, owner)
+            effective = await self._compose_effective(state, await self._resolve_base_schema(entry))
             template_doc = StateTemplateDocument.model_validate(template.to_document())
-            path = list(row["path"])
+            path = list(row.path)
             await self._run_attach_validators(state, path, template_doc, declarations, effective)
 
             async def write_row(conn: AsyncConnection[Any]) -> None:
@@ -380,13 +383,13 @@ class _AttachmentMixin(_StatesServiceBase):
 
             async with self._store.begin() as conn:
                 await self._run_attach_reconcilers(
-                    self._attach_reconcilers.all(),
                     state,
                     template_doc,
                     "update_declarations",
+                    owner=owner,
                     path=path,
-                    parameters=dict(row["parameters"] or {}),
-                    previous_declarations=dict(row["declarations"] or {}),
+                    parameters=effective_parameters(template, parameters),
+                    previous_declarations=copy.deepcopy(row.declarations),
                     new_declarations=declarations,
                     options=options,
                     conn=conn,
@@ -419,10 +422,15 @@ class _AttachmentMixin(_StatesServiceBase):
         (:meth:`apply_schema_change`) refuses it unless ``migration`` rewrites the records, which says what
         becomes of the template's data. The state's pending saves are applied first. Composed and written under
         the attachments lock, against the base schema and attachments no concurrent write can change meanwhile.
+        Asks the state's EDIT, and nothing of any template. The migration runs in the view of whoever gives it.
         """
-        return await self._remove_attachment(
-            SchemaChange, "detach", state, template_name, migration=migration, origin=origin
-        )
+        self._ensure_available()
+        async with self.attachments_lock():
+            await self._asked_entry(state, OwnershipAct.EDIT)
+            row = await self._require_attachment(state, template_name)
+            await check_given_migration(state, migration)
+            async with giver_view(migration):
+                return await self._remove_attachment(SchemaChange, "detach", row, migration=migration, origin=origin)
 
     async def take_back_attachment(self, state: str, template_name: str) -> None:
         """Remove an attachment a save made and did not complete, leaving the state's records as they are.
@@ -430,54 +438,53 @@ class _AttachmentMixin(_StatesServiceBase):
         For the save that made it, under the attachments lock it still holds since. Admitted while no stored record
         holds a value at the attachment's path; one that does raises
         :class:`~tai42_contract.states.errors.SchemaNarrowsError` naming it, and the attachment stays. The records
-        must fit the recomposed schema and the held saves are judged as by :meth:`detach`.
+        must fit the recomposed schema and the held saves are judged as by :meth:`detach`. Asks nothing.
         """
-        await self._remove_attachment(AttachmentTakenBack, "take-back", state, template_name)
+        self._ensure_available()
+        async with self.attachments_lock():
+            row = await self._require_attachment(state, template_name)
+            await self._remove_attachment(AttachmentTakenBack, "take-back", row)
+
+    async def _require_attachment(self, state: str, template_name: str) -> dict[str, Any]:
+        """The stored attachment row; loud when the template is not attached on the state."""
+        row = await self._store.get_attachment(state, template_name)
+        if row is None:
+            raise StateNotFoundError(f"template {template_name!r} is not attached on state {state!r}")
+        return row
 
     async def _remove_attachment(
         self,
         kind: type[SchemaChange],
         act: str,
-        state: str,
-        template_name: str,
+        row: Mapping[str, Any],
         *,
         migration: StateMigration | None = None,
         origin: WriteOrigin | None = None,
     ) -> StateDetached:
-        """Remove an attachment through the guarded schema change, as the ``kind`` of change its caller makes."""
-        self._ensure_available()
-        async with self.attachments_lock():
-            row = await self._store.get_attachment(state, template_name)
-            if row is None:
-                raise StateNotFoundError(f"template {template_name!r} is not attached on state {state!r}")
-            if migration is not None:
-                await check_migration_program(f"state {state!r}", migration)
-            held = await drain_state(self, state, _deadline(), held="count", scan=act)
-            decl = await self._require_declaration(state)
-            remaining = [
-                (m, p, pa) for m, p, pa, _d in await self._load_state_attachments(state) if m.name != template_name
-            ]
-            effective = compose_effective_schema(
-                await _resolve_state_schema(f"state {state!r} schema", decl["schema"]), remaining
-            )
+        """Remove the stored attachment ``row``, under the attachments lock, as the ``kind`` of change of its caller."""
+        state, template_name = row["state"], row["template"]
+        held = await drain_state(self, state, _deadline(), held="count", scan=act)
+        decl = await self._require_declaration(state)
+        remaining = [(m, p, pa) for m, p, pa, _d in await self._entry_attachments(decl) if m.name != template_name]
+        effective = compose_effective_schema(await self._resolve_base_schema(decl), remaining)
 
-            async def write_row(conn: AsyncConnection[Any]) -> None:
-                await self._store.delete_attachment(state, template_name, conn=conn)
+        async def write_row(conn: AsyncConnection[Any]) -> None:
+            await self._store.delete_attachment(state, template_name, conn=conn)
 
-            saved = await self.apply_schema_change(
-                kind(
-                    state=state,
-                    effective_schema=effective,
-                    act=f"{act} of template {template_name!r}",
-                    template=template_name,
-                    path=list(row["path"]),
-                ),
-                write_row=write_row,
-                held_saves=held,
-                migration=migration,
-                origin=origin,
-            )
-            return StateDetached(version=saved.version, migrated=saved.migrated)
+        saved = await self.apply_schema_change(
+            kind(
+                state=state,
+                effective_schema=effective,
+                act=f"{act} of template {template_name!r}",
+                template=template_name,
+                path=list(row["path"]),
+            ),
+            write_row=write_row,
+            held_saves=held,
+            migration=migration,
+            origin=origin,
+        )
+        return StateDetached(version=saved.version, migrated=saved.migrated)
 
     async def effective_schema_for(self, state: str) -> dict[str, Any]:
         """The stored effective schema (base + every attachment's fragment) for a declared state.
@@ -485,7 +492,7 @@ class _AttachmentMixin(_StatesServiceBase):
         The schema every document validation reads.
         """
         self._ensure_available()
-        return (await self._require_declaration(state))["effective_schema"]
+        return copy.deepcopy((await self._require_declaration(state)).effective_schema)
 
     async def served_declaration(self, name: str) -> dict[str, Any]:
         """The full served declaration read.
@@ -495,12 +502,11 @@ class _AttachmentMixin(_StatesServiceBase):
         ``regimes[]`` (the absolute regime paths every attachment declares) and ``updated_at`` (the
         ISO timestamp of the last write) — the one read a consumer's bind-time checks and the
         Studio's fields view consume. Carries the same fields the list read dumps, so an edit form
-        round-trips a declaration (``retention_days`` included) without dropping any.
+        round-trips a declaration (``retention_days`` included) without dropping any, and the ownership fields.
+        Asks the state's READ.
         """
         self._ensure_available()
-        entry = await self._catalog.catalog_entry(name)
-        if entry is None:
-            raise StateNotFoundError(f"no state declared as {name!r}")
+        entry = await self._asked_entry(name, OwnershipAct.READ)
         decl = served_row(entry)
         # Serialize ``updated_at`` through the same model dump the list read uses, so both
         # reads render the timestamp identically (pydantic's ISO ``…Z``), never two formats.
@@ -524,66 +530,63 @@ class _AttachmentMixin(_StatesServiceBase):
             ],
             "regimes": [r.model_dump() for r in entry.served_regimes],
             "updated_at": updated_at,
+            **shown_ownership(entry.ownership),
         }
 
     def regime_for_path(self, template: StateTemplate, relative_path: list[Any]) -> str:
         """The regime governing ``relative_path`` in ``template`` — for a consumer's bind-time single-writer check."""
         return regime_for(template, relative_path)
 
-    async def _require_declaration(self, state: str) -> dict[str, Any]:
-        """A deep copy of the declaration row from the catalog snapshot; loud when undeclared."""
+    async def _require_declaration(self, state: str) -> StateEntry:
+        """The declaration's entry from the catalog snapshot; loud when undeclared."""
         entry = await self._catalog.catalog_entry(state)
         if entry is None:
             raise StateNotFoundError(f"no state declared as {state!r}")
-        return served_row(entry)
+        return entry
 
-    async def _require_declaration_decl(self, state: str) -> StateDeclaration:
-        return _row_to_declaration(await self._require_declaration(state))
-
-    async def _load_state_attachments(
-        self, state: str, *, override: dict[str, StateTemplate] | None = None
-    ) -> list[tuple[StateTemplate, list[str], dict[str, Any], dict[str, Any]]]:
-        """Every attachment on the state as ``(template, path, parameters, declarations)``, ordered by template name.
-
-        Served from the catalog snapshot at the declaration's current version. ``override``
-        supplies a not-yet-stored template body (a template replace composes against the
-        candidate). An undeclared state has no attachments.
-        """
-        entry = await self._catalog.catalog_entry(state)
-        if entry is None:
-            return []
-        return await self._entry_attachments(entry, override=override)
+    async def _resolve_base_schema(self, entry: StateEntry) -> dict[str, Any]:
+        """The base schema of an entry's declaration, a by-id one resolved with the right of the state's owner."""
+        row = served_row(entry)
+        return await _resolve_state_schema(f"state {row['name']!r} schema", row["schema"], entry.ownership.owner)
 
     async def _entry_attachments(
         self, entry: StateEntry, *, override: dict[str, StateTemplate] | None = None
     ) -> list[tuple[StateTemplate, list[str], dict[str, Any], dict[str, Any]]]:
-        """The attachments an entry holds, each with its validated template at the version the entry recorded."""
+        """The attachments an entry holds as ``(template, path, parameters, declarations)``, ordered by template name.
+
+        Each has its validated template at the version the entry recorded; one whose template is gone is left out.
+        ``override`` supplies a not-yet-stored template body (a template replace composes against the candidate).
+        """
         override = override or {}
         out: list[tuple[StateTemplate, list[str], dict[str, Any], dict[str, Any]]] = []
         for a in entry.attachments:
-            template = override.get(a.template) or await self._template_at(
-                a.template, a.template_version, a.body, a.programs
-            )
+            template = override.get(a.template)
+            if template is None:
+                if a.attached is None:
+                    continue
+                template = await self._template_at(a.template, a.attached)
             out.append((template, list(a.path), copy.deepcopy(a.parameters), copy.deepcopy(a.declarations)))
         return out
 
-    async def _compose_effective(self, state: str, base_schema: Any) -> dict[str, Any]:
-        """The effective schema for ``base_schema`` over the state's CURRENT attachments.
+    async def _compose_effective(self, state: str, base_schema: dict[str, Any]) -> dict[str, Any]:
+        """The effective schema for the resolved ``base_schema`` over the state's CURRENT attachments.
 
-        ``base_schema`` is the ``TemplatedText | dict`` union (a by-id base resolves to its
-        schema); composition is over the resolved schema.
+        An undeclared state has no attachments.
         """
-        resolved_base = await _resolve_state_schema(f"state {state!r} schema", base_schema)
-        attachments = await self._load_state_attachments(state)
-        return compose_effective_schema(resolved_base, [(m, p, pa) for m, p, pa, _d in attachments])
+        entry = await self._catalog.catalog_entry(state)
+        attachments = [] if entry is None else await self._entry_attachments(entry)
+        return compose_effective_schema(base_schema, [(m, p, pa) for m, p, pa, _d in attachments])
 
     async def _validate_attach_values(
-        self, template: StateTemplate, parameters: dict[str, Any], declarations: dict[str, Any]
+        self, template: StateTemplate, parameters: dict[str, Any], declarations: dict[str, Any], owner: str
     ) -> None:
         """Validate an attach's parameter values and declarations by the kit's attach rules, loud on the first failure.
 
-        The declarations ``check`` renders through the storage resource manager, as every stored program does.
+        The declarations ``check`` renders with the right of ``owner``, the template's, and runs in the view bound.
         """
         await validate_attach_values(
-            template, parameters, declarations, tai42_app.storage.resource_manager.render_templated_text
+            template,
+            parameters,
+            declarations,
+            partial(tai42_app.storage.resource_manager.render_held_text, holder=held_by(owner)),
         )

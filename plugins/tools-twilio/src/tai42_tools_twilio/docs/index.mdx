@@ -1,6 +1,6 @@
 ---
 title: "Twilio provisioning tools"
-description: "The three Twilio number-provisioning tools and the CHANNEL_TWILIO settings that configure them."
+description: "The three Twilio number-provisioning tools, the Twilio connection they act as, and their settings."
 ---
 
 Three tools that provision a Twilio phone number's inbound-message webhook over
@@ -8,21 +8,29 @@ Twilio's REST API: list the account's numbers, read one number's webhook, and se
 a number's webhook URL. They configure the number so an inbound message reaches
 the platform; the message-handling channel is a separate concern.
 
+## The Twilio connection
+
+The tools act as a Twilio account through the connector `twilio`, which the Twilio
+channel plugin (`tai42-channel-twilio`) ships: install it before this plugin. Each call
+goes out under the account SID and auth token of a connection the caller may use, their
+own or a shared one. A caller with several names the one to act as by its id, in the
+call's `connection` argument. A call with no connection to act as is refused before any
+request is made.
+
+A request carries HTTP Basic auth (`AccountSid:AuthToken`); the auth header is never
+echoed into a raised error, and redirects are not followed so it cannot reach another
+host. A connection with no account SID or no auth token raises, naming the connection
+and never the value.
+
 ## Configuration
 
-The tools read the same `CHANNEL_TWILIO_` credentials as the deployment's Twilio
-channel — one account SID, auth token, and REST base configure both.
+The tools read the REST base and timeout the deployment's Twilio channel reads: one
+value configures both.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `CHANNEL_TWILIO_ACCOUNT_SID` | unset | Twilio account SID. Missing or empty raises on every tool call. |
-| `CHANNEL_TWILIO_AUTH_TOKEN` | unset | Twilio auth token. Missing or empty raises on every tool call. |
 | `CHANNEL_TWILIO_API_BASE_URL` | `https://api.twilio.com/2010-04-01` | Twilio REST origin (carries the API version prefix). |
 | `CHANNEL_TWILIO_HTTP_TIMEOUT_SECONDS` | `30` | Per-request HTTP timeout in seconds. |
-
-Credentials live only in the environment. A request carries HTTP Basic auth
-(`AccountSid:AuthToken`); the auth header is never echoed into a raised error, and
-redirects are not followed so it cannot reach another host.
 
 ## list_twilio_numbers
 

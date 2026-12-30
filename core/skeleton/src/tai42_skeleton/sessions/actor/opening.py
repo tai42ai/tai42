@@ -15,11 +15,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from tai42_contract.agent_kinds import Acknowledged, AcknowledgedAsk, AcknowledgedTurn, EngineState, ResolvedInput
+from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.interactions.session_ask import session_ask_held
 from tai42_skeleton.runs.nested_calls import arguments_digest
-from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.sessions.actor.ask_ends import withdraw_call_asks, withdraw_unheld_asks
 from tai42_skeleton.sessions.actor.bridge import BridgeCallMade, end_bridge_call, lost_result
 from tai42_skeleton.sessions.actor.build_sources import check_build_sources
@@ -94,7 +94,7 @@ async def open_reach(held: HeldSession) -> list[str]:
 
     Raises :class:`IdentityBindError` for the ``engine`` door where that identity cannot be bound.
     """
-    return await compute_tool_reach(held.template.tools, await bound_session_identity(held.record))
+    return await compute_tool_reach(held.template, await bound_session_identity(held.record))
 
 
 async def logged_acknowledgement(session_id: str) -> Acknowledged:
@@ -258,7 +258,6 @@ async def _finish_open_turn(holder: Holder, engine_state: EngineState, resumed: 
             outcome="aborted",
             error=None,
             usage=await logged_usage(held.session_id, number),
-            connections=None,
             asks_cause="worker lost",
             done=False,
         )

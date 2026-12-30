@@ -5,12 +5,14 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 from pydantic import SecretStr
 from tai42_contract.connectors.models import ConnectionRecord
+from tai42_contract.connectors.store import StoredConnection
 
 import tai42_skeleton.connectors.runtime.refresh as refresh_mod
 from tai42_skeleton.connectors.oauth import client as oauth_client
@@ -24,7 +26,7 @@ from tai42_skeleton.connectors.runtime.refresh import (
     note_scopes_wanted,
     serve_record,
 )
-from tai42_skeleton.connectors.store.persistence import open_record
+from tai42_skeleton.connectors.store.persistence import open_record, sealed_connection
 
 from .conftest import (
     CID,
@@ -34,6 +36,7 @@ from .conftest import (
     make_oauth_descriptor,
     make_oauth_record,
 )
+from .credential_path import SealedStore
 
 # The ciphertext the wiring's load hands back as the compare-and-set handle; the
 # store starts holding it so an un-rotated refresh commits.
@@ -50,27 +53,18 @@ class _FakeStore:
         self.committed: list = []  # only the writes that actually committed
         self._stored = stored
 
-    async def put(
-        self,
-        connection_id,
-        blob,
-        *,
-        create_only=False,
-        expected_blob=None,
-        session_expires_at=None,
-    ):
-        self.puts.append((connection_id, blob, expected_blob, session_expires_at))
+    async def put(self, connection, *, create_only=False, expected_blob=None):
+        self.puts.append(connection)
         if expected_blob is not None and self._stored != expected_blob:
             return False
-        self._stored = blob
-        self.committed.append((connection_id, blob, session_expires_at))
+        self._stored = connection.blob
+        self.committed.append(connection)
         return True
 
 
 def _committed_record(store: _FakeStore) -> ConnectionRecord:
     """The record the store's last committed write holds."""
-    connection_id, blob, _ = store.committed[-1]
-    return open_record(connection_id, blob)
+    return open_record(store.committed[-1])
 
 
 def _patch_cooldown(monkeypatch) -> set[str]:
@@ -93,19 +87,9 @@ def _patch_cooldown(monkeypatch) -> set[str]:
     return cooldown
 
 
-def _patch_keep_alive_marker(monkeypatch) -> set[str]:
-    """Replace the Redis keep-alive marker with an in-memory set and forget this process's stamps."""
-    markers: set[str] = set()
-
-    async def _claim(connection_id, interval_seconds):
-        if connection_id in markers:
-            return False
-        markers.add(connection_id)
-        return True
-
-    monkeypatch.setattr(refresh_mod, "claim_keep_alive", _claim)
-    refresh_mod.reset_keep_alive_stamps()
-    return markers
+def _stored(record: ConnectionRecord, blob: bytes) -> StoredConnection:
+    """``record`` as stored now, under a readable ``blob``."""
+    return replace(sealed_connection(record), blob=blob)
 
 
 @pytest.fixture
@@ -115,23 +99,22 @@ def wiring(monkeypatch, vendor_app):
     state: dict[str, Any] = {"record": None, "cooldown": None}
     install(make_oauth_descriptor())
 
-    async def fake_load_with_blob(connection_id):
+    async def fake_load_with_blob(connection_id, *, durable=False):
         rec = state["record"]
         if rec is None:
             from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError
 
             raise ConnectionNotFoundError(connection_id)
-        return rec, _STARTED_BLOB
+        return rec, _stored(rec, _STARTED_BLOB)
 
     @asynccontextmanager
     async def fake_lock(connection_id):
         yield
 
-    monkeypatch.setattr(refresh_mod, "load_record_with_blob", fake_load_with_blob)
+    monkeypatch.setattr(refresh_mod, "load_as_stored", fake_load_with_blob)
     monkeypatch.setattr(refresh_mod, "connection_lock", fake_lock)
     monkeypatch.setattr(refresh_mod, "token_store", lambda: store)
     state["cooldown"] = _patch_cooldown(monkeypatch)
-    state["markers"] = _patch_keep_alive_marker(monkeypatch)
 
     async def _noop_sleep(_d):
         return None
@@ -220,17 +203,16 @@ async def test_invalid_grant_writes_error_with_its_reason(wiring, monkeypatch):
         raise TokenRefreshFailedError("dead", reason="invalid_grant")
 
     monkeypatch.setattr(oauth_client, "refresh", fake_refresh)
-    with pytest.raises(ConnectorErroredError, match="refresh failed with invalid_grant"):
+    with pytest.raises(ConnectorErroredError) as refused:
         await serve_record(CID)
     stored = _committed_record(store)
     assert stored.state == "error"
-    assert stored.state_text == "refresh failed with invalid_grant"
+    assert stored.state_text == refused.value.state_text == "the sign-in could not be renewed: dead"
 
 
 async def test_transient_budget_exhausted_marks_refresh_failing(wiring, monkeypatch):
-    state, _store = wiring
-    record = make_oauth_record(expires_in_seconds=10)
-    state["record"] = record
+    state, store = wiring
+    state["record"] = make_oauth_record(expires_in_seconds=10)
     calls = {"n": 0}
 
     async def fake_refresh(*, descriptor, refresh_token, **_kwargs):
@@ -238,10 +220,28 @@ async def test_transient_budget_exhausted_marks_refresh_failing(wiring, monkeypa
         raise TokenRefreshFailedError("flaky", reason="transient")
 
     monkeypatch.setattr(oauth_client, "refresh", fake_refresh)
-    with pytest.raises(ConnectorRefreshFailingError):
+    with pytest.raises(ConnectorRefreshFailingError) as refused:
         await serve_record(CID)
     assert calls["n"] == refresh_mod.TRANSIENT_RETRY_BUDGET
-    assert record.state == "expired"
+    stored = _committed_record(store)
+    assert stored.state == "expired"
+    assert stored.state_text == refused.value.state_text == "the sign-in could not be renewed now: flaky"
+
+
+async def test_an_expired_record_whose_refresh_succeeds_is_connected_with_no_text(wiring, monkeypatch):
+    state, store = wiring
+    state["record"] = make_oauth_record(expires_in_seconds=-5).rewritten({"state": "expired", "state_text": "why"})
+
+    async def fake_refresh(*, descriptor, refresh_token, **_kwargs):
+        return _token_response(access_token="recovered")
+
+    monkeypatch.setattr(oauth_client, "refresh", fake_refresh)
+    served = await serve_record(CID)
+    assert served is not None
+    assert served.access_token is not None
+    assert served.access_token.get_secret_value() == "recovered"
+    stored = _committed_record(store)
+    assert (stored.state, stored.state_text) == ("connected", None)
 
 
 async def test_transient_then_success(wiring, monkeypatch):
@@ -271,33 +271,29 @@ async def test_inside_lock_reconnect_required_raises(wiring, monkeypatch):
         expires_in_seconds=10,
         state="revoked",
     )
-    seq = iter([(stale, b"b0"), (inside, b"b1")])
-    monkeypatch.setattr(
-        refresh_mod,
-        "load_record_with_blob",
-        lambda cid: _aiter_next(seq),
-    )
+    seq = iter([(stale, _stored(stale, b"b0")), (inside, _stored(inside, b"b1"))])
+    monkeypatch.setattr(refresh_mod, "load_as_stored", lambda cid, **_: _aiter_next(seq))
     with pytest.raises(ConnectorReconnectRequiredError):
         await serve_record(CID)
 
 
-async def test_inside_lock_peer_refresh_serves_fresh(wiring, monkeypatch):
-    """A peer refreshes while we await the lock; we serve its fresh token."""
+@pytest.mark.parametrize("act", [serve_record, lambda cid: force_refresh(cid, failed_access_token="stale-at")])
+async def test_inside_lock_peer_refresh_serves_fresh(wiring, monkeypatch, act):
+    """A peer refreshes while we await the lock; we serve its fresh token, the cache still holding the old record."""
     _state, _ = wiring
-    stale = make_oauth_record(expires_in_seconds=10)
+    stale = make_oauth_record(expires_in_seconds=10).rewritten({"access_token": SecretStr("stale-at")})
     fresh = make_oauth_record(expires_in_seconds=3600)
-    seq = iter([(stale, b"b0"), (fresh, b"b1")])
-    monkeypatch.setattr(
-        refresh_mod,
-        "load_record_with_blob",
-        lambda cid: _aiter_next(seq),
-    )
+
+    async def _load(connection_id, *, durable=False):
+        return (fresh, _stored(fresh, b"b1")) if durable else (stale, _stored(stale, b"b0"))
+
+    monkeypatch.setattr(refresh_mod, "load_as_stored", _load)
 
     async def _boom(**kwargs):
         raise AssertionError("must not refresh — peer already did")
 
     monkeypatch.setattr(oauth_client, "refresh", _boom)
-    auth = await serve_record(CID)
+    auth = await act(CID)
     assert auth is not None
     assert auth.access_token is not None
     assert auth.access_token.get_secret_value() == "access-tok"
@@ -395,12 +391,21 @@ async def test_read_only_serves_a_form_record(wiring):
 # -- force_refresh -----------------------------------------------------------
 
 
-async def test_force_refresh_on_a_form_connection_raises(wiring):
+async def test_force_refresh_on_a_connection_with_no_token_raises(wiring):
     state, _ = wiring
     install(make_form_stdio_descriptor())
     state["record"] = make_form_record()
-    with pytest.raises(RuntimeError, match="a form connection has no token to refresh"):
+    with pytest.raises(RuntimeError, match="holds no token to refresh"):
         await force_refresh(CID)
+
+
+async def test_force_refresh_serves_a_connection_remade_with_no_token_since_the_refused_call(wiring):
+    state, store = wiring
+    install(make_form_stdio_descriptor())
+    state["record"] = make_form_record(config_values={"api_key": "new"})
+    served = await force_refresh(CID, failed_access_token="access-tok")
+    assert served.config_values["api_key"].get_secret_value() == "new"
+    assert store.puts == []
 
 
 async def test_force_refresh_always_refreshes(wiring, monkeypatch):
@@ -486,18 +491,37 @@ async def test_exhausted_budget_opens_cooldown_breaker(wiring, monkeypatch):
 
 
 async def test_cooldown_active_fast_fails_without_refreshing(wiring, monkeypatch):
-    """A connection already in refresh cooldown fails fast — it never re-burns the
-    retry budget with an upstream call."""
+    """An ``expired`` connection in refresh cooldown fails fast with the text its last refresh wrote — it
+    never re-burns the retry budget with an upstream call."""
     state, _ = wiring
-    state["record"] = make_oauth_record(expires_in_seconds=10)
+    expired = make_oauth_record(expires_in_seconds=10).rewritten({"state": "expired", "state_text": "why"})
+    state["record"] = expired
     state["cooldown"].add(CID)
 
     async def _boom(**kwargs):
         raise AssertionError("must not refresh while in cooldown")
 
     monkeypatch.setattr(oauth_client, "refresh", _boom)
-    with pytest.raises(ConnectorRefreshFailingError, match="refresh cooldown"):
+    with pytest.raises(ConnectorRefreshFailingError) as refused:
         await serve_record(CID)
+    assert refused.value.state_text == "why"
+    with pytest.raises(ConnectorRefreshFailingError):
+        await force_refresh(CID)
+
+
+async def test_a_cooldown_does_not_hold_back_a_connection_connected_since(wiring, monkeypatch):
+    state, _ = wiring
+    state["record"] = make_oauth_record(expires_in_seconds=10)
+    state["cooldown"].add(CID)
+
+    async def fake_refresh(*, descriptor, refresh_token, **_kwargs):
+        return _token_response(access_token="rotated-at")
+
+    monkeypatch.setattr(oauth_client, "refresh", fake_refresh)
+    served = await serve_record(CID)
+    assert served is not None
+    assert served.access_token is not None
+    assert served.access_token.get_secret_value() == "rotated-at"
 
 
 async def test_successful_refresh_clears_cooldown(wiring, monkeypatch):
@@ -534,12 +558,11 @@ def _fence_wiring(monkeypatch, *, store, refresh_behaviour, peer):
     # _serve_rotated_peer re-reads the current record on a CAS miss.
     monkeypatch.setattr(
         refresh_mod,
-        "load_record_with_blob",
-        lambda cid: _aiter_next(iter([(peer, _PEER_BLOB)])),
+        "load_as_stored",
+        lambda cid, **_: _aiter_next(iter([(peer, _stored(peer, _PEER_BLOB))])),
     )
     monkeypatch.setattr(oauth_client, "refresh", refresh_behaviour)
     _patch_cooldown(monkeypatch)
-    _patch_keep_alive_marker(monkeypatch)
 
     async def _noop_sleep(_d):
         return None
@@ -633,43 +656,69 @@ async def test_force_refresh_without_a_refresh_token_writes_error(wiring, monkey
     assert len(store.committed) == 1
     stored = _committed_record(store)
     assert stored.state == "error"
-    assert stored.state_text == "the grant has no refresh token"
+    assert stored.state_text == "the sign-in could not be renewed: the credential has no refresh token"
+
+
+# -- the other kinds ---------------------------------------------------------
+
+
+def _external(*, expires_in: float | None, access_token: str | None = "page-at") -> ConnectionRecord:
+    expires_at = None if expires_in is None else datetime.now(UTC) + timedelta(seconds=expires_in)
+    return make_form_record(config_values={"region": "eu"}).rewritten(
+        {
+            "kind": "external",
+            "way": "page",
+            "access_token": None if access_token is None else SecretStr(access_token),
+            "access_token_expires_at": expires_at,
+        }
+    )
+
+
+@pytest.mark.parametrize("access_token", ["page-at", None])
+@pytest.mark.parametrize("expires_in", [None, 30])
+async def test_an_external_credential_is_served_to_its_expiry(wiring, access_token, expires_in):
+    state, _ = wiring
+    install(make_form_stdio_descriptor())
+    state["record"] = _external(expires_in=expires_in, access_token=access_token)
+    assert await serve_record(CID) is state["record"]
+    assert await serve_record(CID, allow_refresh=False) is state["record"]
+
+
+@pytest.mark.parametrize("access_token", ["page-at", None])
+async def test_an_external_credential_past_its_expiry_writes_error(wiring, access_token):
+    state, store = wiring
+    install(make_form_stdio_descriptor())
+    state["record"] = _external(expires_in=-1, access_token=access_token)
+    assert await serve_record(CID, allow_refresh=False) is None
+    assert store.puts == []
+    with pytest.raises(ConnectorErroredError):
+        await serve_record(CID)
+    stored = _committed_record(store)
+    assert stored.state == "error"
+    assert stored.state_text == "the sign-in could not be renewed: the credential has no refresh token"
+    assert stored.config_values["region"].get_secret_value() == "eu"
+
+
+async def test_a_connection_that_holds_nothing_is_served(wiring):
+    state, _ = wiring
+    install(make_form_stdio_descriptor())
+    state["record"] = make_form_record().rewritten({"kind": "none", "way": "open", "config_values": {}})
+    assert await serve_record(CID) is state["record"]
 
 
 # -- note_scopes_wanted --------------------------------------------------------
 
 
-class _SealedStore:
-    """A compare-and-set store over the real sealed blob; ``lose_next`` makes the next put lose to a peer."""
+class _SealedStore(SealedStore):
+    """The sealed store; ``lose_next`` makes the next put lose to a peer."""
 
-    def __init__(self, record) -> None:
-        from tai42_skeleton.connectors.oauth import crypto
+    lose_next: Callable[[], None] | None = None
 
-        self._crypto = crypto
-        self.blob = crypto.encrypt(record.to_storage_json().encode(), aad=record.connection_id)
-        self.writes = 0
-        self.lose_next: Callable[[], None] | None = None
-        self.fail: Exception | None = None
-
-    def record(self):
-        from tai42_contract.connectors.models import ConnectionRecord
-
-        return ConnectionRecord.model_validate_json(self._crypto.decrypt(self.blob, aad=CID))
-
-    def seal(self, record) -> None:
-        self.blob = self._crypto.encrypt(record.to_storage_json().encode(), aad=CID)
-
-    async def put(self, connection_id, blob, *, create_only=False, expected_blob=None, session_expires_at=None):
-        if self.fail is not None:
-            raise self.fail
+    async def put(self, connection, *, create_only=False, expected_blob=None):
         if self.lose_next is not None:
             peer, self.lose_next = self.lose_next, None
             peer()
-        if expected_blob is not None and expected_blob != self.blob:
-            return False
-        self.blob = blob
-        self.writes += 1
-        return True
+        return await super().put(connection, create_only=create_only, expected_blob=expected_blob)
 
 
 @pytest.fixture
@@ -677,14 +726,14 @@ def sealed(monkeypatch) -> Callable[..., _SealedStore]:
     def _make(record) -> _SealedStore:
         store = _SealedStore(record)
 
-        async def _load(connection_id):
-            return store.record(), store.blob
+        async def _load(connection_id, *, durable=False):
+            return store.record(), store.connection()
 
         @asynccontextmanager
         async def _lock(connection_id):
             yield
 
-        monkeypatch.setattr(refresh_mod, "load_record_with_blob", _load)
+        monkeypatch.setattr(refresh_mod, "load_as_stored", _load)
         monkeypatch.setattr(refresh_mod, "connection_lock", _lock)
         monkeypatch.setattr(refresh_mod, "token_store", lambda: store)
         return store
@@ -757,8 +806,14 @@ async def test_two_lost_compare_and_sets_give_up_with_a_warning(sealed, caplog):
     assert "lost the compare-and-set twice" in caplog.text
 
 
+async def test_a_connection_that_is_no_oauth_one_wants_no_scope(sealed):
+    store = sealed(_external(expires_in=None))
+    assert await note_scopes_wanted(CID, ["files:read"]) is False
+    assert store.puts == []
+
+
 async def test_a_store_error_while_noting_propagates(sealed):
     store = sealed(make_oauth_record())
-    store.fail = ConnectionError("store down")
+    store.unreachable = True
     with pytest.raises(ConnectionError):
         await note_scopes_wanted(CID, ["files:read"])

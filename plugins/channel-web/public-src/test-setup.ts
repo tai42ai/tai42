@@ -2,8 +2,6 @@
 // vitest's `expect`, used by the component tests.
 import '@testing-library/jest-dom/vitest';
 
-import { vi } from 'vitest';
-
 /* jsdom implements none of the layout/observer APIs the Radix primitives and the
    scrolling transcript touch; these stubs are intentionally inert. Geometry reads
    back as zero, so the tests assert BEHAVIOUR (which control appeared, what was
@@ -14,7 +12,8 @@ class ResizeObserverStub {
   unobserve(): void {}
   disconnect(): void {}
 }
-vi.stubGlobal('ResizeObserver', ResizeObserverStub);
+// Assigned, not stubbed: a case that stubs its own and unstubs it comes back to this one.
+globalThis.ResizeObserver = ResizeObserverStub;
 
 // Radix Dialog/Select probe pointer-capture and scroll APIs jsdom lacks.
 if (typeof Element !== 'undefined') {

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from psycopg import AsyncConnection
@@ -33,17 +34,35 @@ from tai42_kit.states.template_jq import (
     evaluate_input_program,
     select_template_jq,
 )
+from tai42_kit.states.templates import effective_parameters
+from tai42_kit.utils.data.jq_library import bound_view
 
 from tai42_skeleton.states.outbox.drain import drained
 from tai42_skeleton.states.service.base import _StatesServiceBase
+from tai42_skeleton.states.service.catalog import StoredTemplate
+from tai42_skeleton.states.service.gate import GatedEntries, absent_state
 from tai42_skeleton.states.service.unit import current_state_unit
 from tai42_skeleton.states.store.writes import DeclarationMovedError, DerivedOps
 
-# ``(template document, template_version, stored body, rendered programs, path, parameters, declarations,
-# program_name)`` of a resolved program: selected over the stored documents, which needs no render.
-ResolvedProgram = tuple[
-    StateTemplateDocument, int, dict[str, Any], dict[str, str], list[str], dict[str, Any], dict[str, Any], str
-]
+
+@dataclass(frozen=True, slots=True)
+class ResolvedProgram:
+    """A program as a state's attachment holds it: selected over the stored documents, which needs no render.
+
+    ``parameters`` are the effective ones.
+    """
+
+    document: StateTemplateDocument
+    stored: StoredTemplate
+    path: list[str]
+    parameters: dict[str, Any]
+    declarations: dict[str, Any]
+    name: str
+
+    @property
+    def owner(self) -> str:
+        """The template's owner, in whose view the program runs."""
+        return self.stored.ownership.owner
 
 
 class _TemplateJqMixin(_StatesServiceBase):
@@ -107,68 +126,63 @@ class _TemplateJqMixin(_StatesServiceBase):
         """Resolve a ``template_jq`` program ``name`` across ``state``'s attachments at declaration ``version``.
 
         The candidates are the state's attached templates plus each ``declared`` template not attached
-        on the state, taking part as if attached at ``[<template>]`` with empty parameters and
-        declarations (a declared template that does not exist is a :class:`StateNotFoundError`);
+        on the state, taking part as if attached at ``[<template>]`` with no parameters or
+        declarations given (a declared template that does not exist is a :class:`StateNotFoundError`);
         :func:`select_template_jq` picks the program by its rules over the stored template
         documents, so the selection renders no fragment.
         """
         entry = await self._catalog.catalog_entry_at(state, version)
         if entry is None:
             raise StateNotFoundError(f"no state declared as {state!r}")
-        candidates: list[
-            tuple[StateTemplateDocument, int, dict[str, Any], dict[str, str], list[str], dict[str, Any], dict[str, Any]]
-        ] = [
+        # Each candidate's document, stored template, path, and the parameters and declarations its attach gave.
+        candidates: list[tuple[StateTemplateDocument, StoredTemplate, list[str], dict[str, Any], dict[str, Any]]] = [
             (
-                StateTemplateDocument.model_validate(a.body),
-                a.template_version,
-                a.body,
-                a.programs,
+                StateTemplateDocument.model_validate(a.attached.body),
+                a.attached,
                 list(a.path),
                 copy.deepcopy(a.parameters),
                 copy.deepcopy(a.declarations),
             )
             for a in entry.attachments
+            if a.attached is not None
         ]
         attached = {a.template for a in entry.attachments}
         for template_name in dict.fromkeys(declared):
             if template_name in attached:
                 continue
-            template_entry = await self._template_entry(template_name)
-            if template_entry is None:
+            stored = await self._stored_template(template_name)
+            if stored is None:
                 raise StateNotFoundError(f"no template {template_name!r}")
-            candidates.append(
-                (
-                    StateTemplateDocument.model_validate(template_entry.body),
-                    template_entry.version,
-                    template_entry.body,
-                    template_entry.programs,
-                    [template_name],
-                    {},
-                    {},
-                )
-            )
+            candidates.append((StateTemplateDocument.model_validate(stored.body), stored, [template_name], {}, {}))
         index, program_name = select_template_jq(
             state, name, purpose, [(c[0].name, dict(c[0].template_jq or {})) for c in candidates]
         )
-        return *candidates[index], program_name
+        document, stored, path, parameters, declarations = candidates[index]
+        return ResolvedProgram(
+            document=document,
+            stored=stored,
+            path=path,
+            parameters=effective_parameters(document, parameters),
+            declarations=declarations,
+            name=program_name,
+        )
 
     async def _bound_program(self, resolved: ResolvedProgram) -> BoundProgram:
         """The resolved program rendered from the rendered-template cache and bound to its attachment.
 
         The validated template is read here, where the program is bound to run.
         """
-        document, version, body, programs, path, parameters, declarations, program_name = resolved
-        template = await self._template_at(document.name, version, body, programs)
-        rendered = await self._rendered(template, programs, version)
+        template = await self._template_at(resolved.document.name, resolved.stored)
+        rendered = await self._rendered(template, resolved.stored)
         return BoundProgram(
             template=template.name,
-            name=program_name,
-            params=list(template.template_jq[program_name].params),
-            body=rendered.bodies[program_name],
+            name=resolved.name,
+            params=list(template.template_jq[resolved.name].params),
+            body=rendered.bodies[resolved.name],
             prelude=rendered.sibling_prelude,
-            path=path,
-            parameters=parameters,
-            declarations=declarations,
+            path=resolved.path,
+            parameters=resolved.parameters,
+            declarations=resolved.declarations,
         )
 
     async def _record_data(
@@ -211,22 +225,29 @@ class _TemplateJqMixin(_StatesServiceBase):
         declared key present — a value may be null — and a missing or undeclared key is a loud
         refusal, raised before that program runs) and runs over its attachment's subtree with the
         attachment's ``$parameters``/``$declarations`` bound and the sibling ``tjq_<name>``
-        input-program prelude. Read-only. Any refused call refuses the batch. ``conn`` reads the
-        record on the caller's connection when given.
+        input-program prelude, in the view of its template's owner. Read-only. Any refused call refuses the
+        batch. The state's USE is asked of each distinct ``principal`` of the calls, and its templates' of its
+        owner; with ``conn``, the caller's connection the record is read on, nothing is asked.
         """
         self._ensure_available()
         if not calls:
             return []
-        version, _kinds, _default = await self._admit_subject(state, subject)
-        programs = [
-            await self._bound_program(await self._resolve_template_jq(state, version, call.name, purpose="input"))
-            for call in calls
-        ]
+        if conn is None:
+            scalars = await self._used_scalars(state, list(dict.fromkeys(call.principal for call in calls)))
+            await self._validate_subject_admitted(scalars.subject_kinds, state, subject)
+        else:
+            scalars = await self._admit_subject(state, subject)
+        programs: list[tuple[str, BoundProgram]] = []
+        for call in calls:
+            resolved = await self._resolve_template_jq(state, scalars.version, call.name, purpose="input")
+            programs.append((resolved.owner, await self._bound_program(resolved)))
         record = _SharedRecordRead(lambda: self._record_data(state, subject, conn))
-        return [
-            TemplateJqResult(name=call.name, value=await evaluate_input_program(program, call.args, record.read))
-            for call, program in zip(calls, programs, strict=True)
-        ]
+        results: list[TemplateJqResult] = []
+        for call, (owner, program) in zip(calls, programs, strict=True):
+            async with bound_view(owner):
+                value = await evaluate_input_program(program, call.args, record.read)
+            results.append(TemplateJqResult(name=call.name, value=value))
+        return results
 
     async def _resolve_template_jq_ops(
         self,
@@ -248,9 +269,11 @@ class _TemplateJqMixin(_StatesServiceBase):
         ``input``-purpose name, or a jq that does not return an op batch, is a
         :class:`ValueValidationError`.
         """
-        version, _kinds, _default = await self._admit_subject(state, subject)
-        program = await self._bound_program(await self._resolve_template_jq(state, version, name, purpose="update"))
-        return await derive_update_ops(program, input_, lambda: self._record_data(state, subject, None))
+        version = (await self._admit_subject(state, subject)).version
+        resolved = await self._resolve_template_jq(state, version, name, purpose="update")
+        program = await self._bound_program(resolved)
+        async with bound_view(resolved.owner):
+            return await derive_update_ops(program, input_, lambda: self._record_data(state, subject, None))
 
     async def apply_template_jq(
         self,
@@ -298,7 +321,9 @@ class _TemplateJqMixin(_StatesServiceBase):
         # A pending save met by the write lands first, and the program runs again over it.
         return await drained(
             self,
-            lambda: self._apply_template_jq_completed(state, subject, name, input_, op_id=op_id, origin=completed),
+            lambda: self._apply_template_jq_completed(
+                state, subject, name, input_, op_id=op_id, origin=completed, entries=GatedEntries(self._catalog)
+            ),
         )
 
     async def _apply_template_jq_completed(
@@ -313,6 +338,7 @@ class _TemplateJqMixin(_StatesServiceBase):
         conn: AsyncConnection[Any] | None = None,
         validate: bool = True,
         admit_erasing: bool = False,
+        entries: GatedEntries | None = None,
     ) -> TemplateJqApplyResult:
         """The program run over the record its write holds locked, and its ops applied, under a completed origin.
 
@@ -320,26 +346,35 @@ class _TemplateJqMixin(_StatesServiceBase):
         since, it is resolved again at the new version.
 
         ``validate=False`` leaves the whole-document check to the caller; ``admit_erasing`` (the outbox
-        replay's) admits a person under its erase mark at both of the write's admissions.
+        replay's) admits a person under its erase mark at both of the write's admissions. ``entries`` asks the
+        writer, before anything of the program is read; ``None``, a platform write, asks nothing. The program
+        runs in the view of its template's owner.
         """
         while True:
             scalars = await self._store.declaration_scalars(state, conn=conn)
             if scalars is None:
+                if entries is not None:
+                    raise absent_state(state, entries.principal)
                 raise StateNotFoundError(f"no state declared as {state!r}")
-            version, subject_kinds, _default = scalars
+            version, subject_kinds = scalars.version, scalars.subject_kinds
+            if entries is not None and (entry := await self._catalog.catalog_entry_at(state, version)) is not None:
+                await entries.ask(state, entry)
             await self._validate_subject_admitted(subject_kinds, state, subject, admit_erasing=admit_erasing)
-            program = await self._bound_program(await self._resolve_template_jq(state, version, name, purpose="update"))
+            resolved = await self._resolve_template_jq(state, version, name, purpose="update")
+            program = await self._bound_program(resolved)
             try:
-                applied = await self._apply_completed(
-                    state,
-                    subject,
-                    _derived_ops(program, version, input_),
-                    op_id=op_id,
-                    origin=origin,
-                    conn=conn,
-                    validate=validate,
-                    admit_erasing=admit_erasing,
-                )
+                async with bound_view(resolved.owner):
+                    applied = await self._apply_completed(
+                        state,
+                        subject,
+                        _derived_ops(program, version, input_),
+                        op_id=op_id,
+                        origin=origin,
+                        conn=conn,
+                        validate=validate,
+                        admit_erasing=admit_erasing,
+                        entries=entries,
+                    )
             except DeclarationMovedError:
                 continue
             return TemplateJqApplyResult(

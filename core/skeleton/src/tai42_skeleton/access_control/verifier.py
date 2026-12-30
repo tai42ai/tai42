@@ -16,6 +16,7 @@ from tai42_skeleton.access_control.path_canon import (
     ENCODED_SLASH,
     MalformedPathError,
     canonicalize_path,
+    routed_path,
     under_prefix,
 )
 from tai42_skeleton.access_control.policy import policy_enforcer
@@ -52,7 +53,7 @@ def matches_always_public_route_pattern(path: str, settings: AccessControlSettin
 def registered_reserved_get_paths(routes: Iterable[RouteMetadata]) -> frozenset[str]:
     """The DERIVED SPA-shell reserved set of ``routes``.
 
-    The canonical path of every CONCRETE GET route of ``routes`` outside the control plane
+    The routed path of every CONCRETE GET route of ``routes`` outside the control plane
     (``/health``, ``/ready``, and any future such route).
 
     A path that IS a registered route is not the SPA shell, so the GET fallback must
@@ -72,10 +73,10 @@ def registered_reserved_get_paths(routes: Iterable[RouteMetadata]) -> frozenset[
         # is not part of the derivation.
         if meta.mounted:
             continue
-        canonical = canonicalize_path(meta.path)
-        if route_registry.under_control_plane(canonical):
+        routed = routed_path(meta.path)
+        if route_registry.under_control_plane(routed):
             continue
-        paths.add(canonical)
+        paths.add(routed)
     return frozenset(paths)
 
 
@@ -101,13 +102,13 @@ def reset_registered_reserved_paths() -> None:
 def spa_shell_fallback_admits(path: str, method: str | None, settings: AccessControlSettings) -> bool:
     """SPA-shell public fallback (GET-only, last tier).
 
-    A GET to an UNMAPPED canonical path outside the control plane that is NOT a registered route is
+    A GET to an UNMAPPED routed path outside the control plane that is NOT a registered route is
     served by the SPA catch-all as the dataless index.html shell — treat it as public so a
     deep-link refresh reaches the shell. It never opens a mutation (GET only) nor the
     API/control-plane surface.
 
     The registered-route check is CONCRETE-only:
-    ``served_reserved_get_paths()`` holds the canonical paths of concrete
+    ``served_reserved_get_paths()`` holds the routed paths of concrete
     GET routes outside the control plane, so a concrete request matching a TEMPLATED route's pattern
     (e.g. ``/reports/5`` for ``/reports/{id}``) is not seen here and — absent a route
     row — would be served the shell. The boot audit (``check_spa_shell_public``) closes
@@ -123,12 +124,12 @@ def spa_shell_fallback_admits(path: str, method: str | None, settings: AccessCon
         # Segment-aware, mirroring the SPA catch-all's own control-plane exclusion, so the
         # public surface is exactly the shell surface: the control plane never opens.
         and not route_registry.under_control_plane(path)
-        # The DERIVED reserved check (both sides canonical): any real registered
+        # The DERIVED reserved check (both sides routed): any real registered
         # GET route outside the control plane (health/ready/…) resolves via its own path,
         # never via the shell fallback — no static list.
         and path not in served_reserved_get_paths()
         # Operational paths the registry does not surface as concrete GET routes.
-        and path not in settings.reserved_operational_supplement
+        and canonicalize_path(path) not in settings.reserved_operational_supplement
         # Belt-and-suspenders: keeps ``/api/auth`` (and any reserved prefix) gated.
         and not under_reserved_prefix(path, settings)
     )
@@ -151,8 +152,17 @@ def declares_public_reach(meta: RouteMetadata | None, path: str, settings: Acces
 
 
 def url_is_declared_public(path: str, settings: AccessControlSettings) -> bool:
-    """Whether a request to canonical ``path`` on any method reaches a route public by its declaration."""
-    return any(declares_public_reach(route_registry.match(path, method), path, settings) for method in _HTTP_METHODS)
+    """Whether a request to canonical ``path`` on any method reaches a route public by its declaration.
+
+    A stored url stands for its requests with a closing slash too: where no route owns the bare
+    address, the one owning the closed address decides.
+    """
+    return any(
+        declares_public_reach(
+            route_registry.match(path, method) or route_registry.match(f"{path}/", method), path, settings
+        )
+        for method in _HTTP_METHODS
+    )
 
 
 def under_reserved_prefix(path: str, settings: AccessControlSettings) -> bool:
@@ -257,16 +267,21 @@ class AccessControlVerifier(TokenVerifier):
     async def resolve_resource_ids(
         self, path: str, method: str | None = None, *, policy_version: int | None = None
     ) -> list[str]:
-        """Return the scope ids that guard ``path`` (for ``method``), read at ``policy_version`` for cache keying."""
-        # Canonicalize ONCE at the top so EVERY tier — the always-public short-circuit,
-        # the route-table lookups, the reserved-drop, and the SPA-shell fallback — decides
+        """Return the scope ids that guard ``path`` (for ``method``), read at ``policy_version`` for cache keying.
+
+        ``path`` keeps the closing slash it was sent with: the route that answers is asked of that
+        form, every stored row and prefix of the canonical one.
+        """
+        # Canonicalize ONCE at the top so EVERY tier that reads a prefix or a stored row — the
+        # always-public short-circuit, the route-table lookups, the reserved-drop — decides
         # on the SAME path form (percent-decoded once, slash-collapsed, dot-resolved but for
         # a final ``.``, no trailing slash). Divergent path forms between tiers are exactly the bypass class
         # the single canonical form closes. A NUL/control/backslash path is malformed: it
         # is denied fail-closed (never reaches the shell) and logged loudly, never coerced
         # into something servable.
         try:
-            path = canonicalize_path(path)
+            routed = routed_path(path)
+            path = canonicalize_path(routed)
         except MalformedPathError:
             logger.warning(
                 "access_control: rejected malformed request path %r (NUL/control/backslash) — denying",
@@ -274,10 +289,10 @@ class AccessControlVerifier(TokenVerifier):
             )
             return []
 
-        if self._reject_encoded_slash(path, method):
+        if self._reject_encoded_slash(routed, method):
             return []
 
-        settings_public = self._settings_public_tier(path, method)
+        settings_public = self._settings_public_tier(path, routed, method)
         if settings_public is not None:
             return [settings_public]
 
@@ -295,10 +310,10 @@ class AccessControlVerifier(TokenVerifier):
         )
 
         found_ids = await self._accumulate_route_ids(path, version)
-        self._apply_resolution_fallbacks(path, method, found_ids)
+        self._apply_resolution_fallbacks(path, routed, method, found_ids)
         return list(found_ids)
 
-    def _reject_encoded_slash(self, path: str, method: str | None) -> bool:
+    def _reject_encoded_slash(self, routed: str, method: str | None) -> bool:
         """Fail-closed on an encoded slash that is NOT a raw-path-matched route's key.
 
         The ASGI router decodes ``%2F`` to a real ``/`` and matches a DIFFERENT (decoded) path
@@ -308,10 +323,10 @@ class AccessControlVerifier(TokenVerifier):
         when no method is carried (the tool edge, which pins its own route first). Returns
         whether to deny.
         """
-        if method is None or ENCODED_SLASH not in path:
+        if method is None or ENCODED_SLASH not in routed:
             return False
         try:
-            raw_route = role_gate.resolve_route_meta(path, method)
+            raw_route = role_gate.resolve_route_meta(routed, method)
         except MalformedPathError:
             raw_route = None
         if raw_route is None:
@@ -319,12 +334,12 @@ class AccessControlVerifier(TokenVerifier):
                 "access_control: rejected %s %r — an encoded slash resolves to no raw-path-matched route; "
                 "the router would serve a different decoded path — denying",
                 method,
-                path,
+                routed,
             )
             return True
         return False
 
-    def _settings_public_tier(self, path: str, method: str | None) -> str | None:
+    def _settings_public_tier(self, path: str, routed: str, method: str | None) -> str | None:
         """The three store-free public tiers, in precedence order.
 
         Returns the public resource id or ``None`` to fall through to the route table.
@@ -368,7 +383,7 @@ class AccessControlVerifier(TokenVerifier):
         # drops it here too. The one handler route ``match`` does not answer for is the
         # bare rest-converter fallback (the SPA shell catch-all), which owns no shape and
         # is granted by the shell-fallback tier below instead.
-        if method is not None and declares_public_reach(route_registry.match(path, method), path, self.settings):
+        if method is not None and declares_public_reach(route_registry.match(routed, method), path, self.settings):
             return self.settings.public_resource_id
 
         return None
@@ -406,7 +421,7 @@ class AccessControlVerifier(TokenVerifier):
 
         return found_ids
 
-    def _apply_resolution_fallbacks(self, path: str, method: str | None, found_ids: set[str]) -> None:
+    def _apply_resolution_fallbacks(self, path: str, routed: str, method: str | None, found_ids: set[str]) -> None:
         """Mutate ``found_ids`` with the tiers below the route table, in precedence order.
 
         After the operator-row accumulation: the reserved-prefix public drop, then (only when
@@ -435,12 +450,12 @@ class AccessControlVerifier(TokenVerifier):
         # application does not serve resolves to nothing here and stays denied (CASE A,
         # super-admin only) — the fail-closed rule keeps its meaning.
         if not found_ids:
-            found_ids |= self._declared_protection_tier(path, method)
+            found_ids |= self._declared_protection_tier(routed, method)
 
-        if not found_ids and self._is_spa_shell_fallback(path, method):
+        if not found_ids and self._is_spa_shell_fallback(routed, method):
             found_ids.add(public)
 
-    def _declared_protection_tier(self, path: str, method: str | None) -> set[str]:
+    def _declared_protection_tier(self, routed: str, method: str | None) -> set[str]:
         """The universal scope for a registered authenticated served surface, else empty.
 
         Reads the registry's declaration via :func:`resolve_served_surface` (handler routes AND
@@ -451,16 +466,16 @@ class AccessControlVerifier(TokenVerifier):
         if method is None:
             return set()
         try:
-            meta = role_gate.resolve_served_surface(path, method)
+            meta = role_gate.resolve_served_surface(routed, method)
         except MalformedPathError:
             return set()
         if meta is not None and meta.authed:
             return {UNIVERSAL_SCOPE}
         return set()
 
-    def _is_spa_shell_fallback(self, path: str, method: str | None) -> bool:
-        """Whether a GET to ``path`` falls to the SPA-shell public tier — see :func:`spa_shell_fallback_admits`."""
-        return spa_shell_fallback_admits(path, method, self.settings)
+    def _is_spa_shell_fallback(self, routed: str, method: str | None) -> bool:
+        """Whether a GET to ``routed`` falls to the SPA-shell public tier — see :func:`spa_shell_fallback_admits`."""
+        return spa_shell_fallback_admits(routed, method, self.settings)
 
     def _is_reserved_prefix(self, path: str) -> bool:
         """Whether ``path`` is under a reserved prefix — see :func:`under_reserved_prefix`."""

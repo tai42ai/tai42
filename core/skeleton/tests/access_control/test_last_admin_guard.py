@@ -32,7 +32,7 @@ from .._fakes.memory_versioned_store import MemoryVersionedStore
 from .conftest import FakeAccessControlPg, SpyApiKeyProvider
 
 # The key-minting provider a delete's owned-key revoke enumerates, and the management Redis.
-pytestmark = pytest.mark.usefixtures("provider", "redis")
+pytestmark = pytest.mark.usefixtures("provider", "redis", "process_app_bound")
 
 _ADMIN_BODY = {"scopes": ["*"], "policy_data": {}, "condition": None}
 
@@ -144,7 +144,7 @@ async def test_disabling_an_unknown_principal_is_a_key_error(pg: FakeAccessContr
 async def test_deleting_the_last_admin_is_refused(pg: FakeAccessControlPg) -> None:
     _admin(pg, "a")
     with pytest.raises(LastAdminError, match="last enabled admin"):
-        await principal_lifecycle.delete_principal("a")
+        await principal_lifecycle.delete_principal("a", None)
     assert pg.principal("a") is not None
     assert pg.policy("a") is not None
 
@@ -152,7 +152,7 @@ async def test_deleting_the_last_admin_is_refused(pg: FakeAccessControlPg) -> No
 async def test_deleting_an_admin_while_another_remains_is_allowed(pg: FakeAccessControlPg) -> None:
     _admin(pg, "a")
     _admin(pg, "b")
-    await principal_lifecycle.delete_principal("a")
+    await principal_lifecycle.delete_principal("a", None)
     assert pg.principal("a") is None
 
 
@@ -327,7 +327,7 @@ async def test_an_admin_whose_policy_carries_the_disabled_marker_is_not_counted(
     with pytest.raises(LastAdminError, match="last enabled admin"):
         await principal_lifecycle.set_principal_disabled("a", True)
     with pytest.raises(LastAdminError, match="last enabled admin"):
-        await principal_lifecycle.delete_principal("a")
+        await principal_lifecycle.delete_principal("a", None)
     with pytest.raises(LastAdminError, match="last enabled admin"):
         await api_key_lifecycle.edit_user_payload("a", condition=TemplatedText(content="true"))
     assert pg.principal("a")["disabled"] is False
@@ -340,7 +340,7 @@ async def test_changing_an_admin_whose_policy_carries_the_disabled_marker_needs_
     _admin(pg, "a")
     _admin(pg, "b")
     await principal_lifecycle.set_principal_disabled("b", True)
-    await principal_lifecycle.delete_principal("b")
+    await principal_lifecycle.delete_principal("b", None)
     assert pg.principal("b") is None
 
 

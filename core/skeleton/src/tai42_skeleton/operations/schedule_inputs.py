@@ -137,6 +137,7 @@ async def _fire_run_once(
             input_id=str(uuid.uuid4()),
             subject=subject,
             state_binding=state_binding,
+            binding_owner=None,
             contract=contract,
         )
     except StartProgramError as exc:
@@ -174,6 +175,9 @@ async def create_input_schedule(
         target_name,
         {"target_kind": target_kind, "target_name": target_name, "input": schedule_input.model_dump(mode="json")},
         cadence,
+        subject=subject,
+        state_binding=state_binding,
+        contract=contract,
     )
     async with region as save:
         with definition_door("schedule"):

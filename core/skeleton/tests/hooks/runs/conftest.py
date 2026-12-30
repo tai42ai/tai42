@@ -325,7 +325,17 @@ class FakeInteractions:
         return await visit_handed_over(self.visit, fire)
 
     async def visit(
-        self, *, target_name, cancel, resume, start, extras, state_binding=None, receives_outcome=True, on_act=None
+        self,
+        *,
+        target_name,
+        cancel,
+        resume,
+        start,
+        extras,
+        state_binding=None,
+        binding_owner=None,
+        receives_outcome=True,
+        on_act=None,
     ):
         self.order.append("visit")
         self.visit_calls.append(
@@ -335,6 +345,7 @@ class FakeInteractions:
                 resume=list(resume),
                 extras=dict(extras),
                 state_binding=state_binding,
+                binding_owner=binding_owner,
                 receives_outcome=receives_outcome,
                 started=start is not None,
             )
@@ -352,7 +363,9 @@ class FakeInteractions:
             if on_act is not None:
                 await on_act(VisitAct(action="start", interaction_ids=(), phase="before"))
             token = (
-                set_current_tool_invocation(ToolInvocation(tool_name=target_name, state_binding=state_binding))
+                set_current_tool_invocation(
+                    ToolInvocation(tool_name=target_name, state_binding=state_binding, binding_owner=binding_owner)
+                )
                 if state_binding is not None
                 else None
             )

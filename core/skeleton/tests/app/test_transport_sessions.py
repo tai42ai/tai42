@@ -231,7 +231,7 @@ def _dot_spellings(slug: str, transport: str) -> list[str]:
 @pytest.mark.parametrize("prefix", ["", HOST_PREFIX], ids=["direct", "host-prefix"])
 @pytest.mark.parametrize("transport", ["http", "sse"])
 async def test_a_non_canonical_path_never_reaches_a_sub_app(
-    transport: str, prefix: str, monkeypatch: pytest.MonkeyPatch
+    transport: str, prefix: str, monkeypatch: pytest.MonkeyPatch, built_sub_mcp_servers: list[object]
 ) -> None:
     slug = f"{transport}-svc"
     # The public targets are served: the login door (declared pre-auth) and the webhook ingress.
@@ -248,5 +248,5 @@ async def test_a_non_canonical_path_never_reaches_a_sub_app(
             )
             assert "mcp-session-id" not in headers, (spelling, status)
             assert status == 403, (spelling, status)
-            # Nothing was looked up, built or dispatched for the slug.
-            assert slug not in _router()._server_cache, spelling
+        # Nothing was looked up, built or dispatched for the slug.
+        assert built_sub_mcp_servers == []

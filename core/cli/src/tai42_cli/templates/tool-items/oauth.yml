@@ -14,9 +14,9 @@
           label: Sign in with Acme
           credential:
             kind: oauth
-            # Leave ``endpoints`` and ``issuer`` out to have the engine read them from the
-            # service's metadata at connect time. The OAuth client is the connector's vendor
-            # app, set by an administrator in the marketplace once the item is installed.
+            # A tool item has no MCP server to read the sign-in service from: keep both
+            # ``endpoints`` and ``issuer``. The OAuth client is the connector's vendor app, set
+            # by an administrator (tai connectors vendor-app set) once it is installed.
             oauth:
               endpoints:
                 authorize: https://example.invalid/oauth/authorize

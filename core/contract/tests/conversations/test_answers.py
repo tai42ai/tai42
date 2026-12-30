@@ -283,18 +283,35 @@ def test_answer_part_bad_prefill_value_is_refused():
 
 
 def test_answer_part_field_set_is_the_notification_content_surface():
-    # The mirror invariant, enforced MECHANICALLY: AnswerPart's field set IS
-    # ChannelNotification's CONTENT surface — every notification field minus the
-    # per-delivery routing fields, which stay on the single delivery and never ride a
-    # part. A field added to one model and not the other (or added to the routing set
-    # without a decision here) fails this test instead of drifting silently.
+    # The mirror invariant, enforced MECHANICALLY: AnswerPart's field set IS ChannelNotification's
+    # CONTENT surface — every notification field minus the per-delivery routing fields, which stay
+    # on the single delivery and never ride a part — plus the text a stored part keeps for its
+    # delivery. A field added to one model and not the other (or added to the routing set without a
+    # decision here) fails this test instead of drifting silently.
     from tai42_contract.channels import ChannelNotification
     from tai42_contract.conversations import AnswerPart
 
     routing_fields = {"recipient", "sender_identity"}
     assert routing_fields <= set(ChannelNotification.model_fields)
     content_fields = set(ChannelNotification.model_fields) - routing_fields
-    assert set(AnswerPart.model_fields) == content_fields
+    assert set(AnswerPart.model_fields) == content_fields | {"delivery_text"}
+
+
+def test_a_part_with_a_delivery_text_is_no_plain_text_and_joins_by_its_message():
+    from tai42_contract.conversations import AnswerPart, joined_answer_text
+
+    part = AnswerPart(message="your code: LINK-********", delivery_text="your code: LINK-ABCD1234")
+    assert not part.is_plain_text()
+    assert joined_answer_text([part]) == "your code: LINK-********"
+
+
+def test_a_part_with_no_delivery_text_dumps_without_the_key():
+    from tai42_contract.conversations import AnswerPart
+
+    assert "delivery_text" not in AnswerPart(message="hi").model_dump()
+    assert "delivery_text" not in AnswerPart(message="hi").model_dump_json()
+    kept = AnswerPart(message="LINK-********", delivery_text="LINK-ABCD1234")
+    assert AnswerPart.model_validate(kept.model_dump()) == kept
 
 
 # -- ConversationAnswer.parts (ordered multi-message) ---------------------------

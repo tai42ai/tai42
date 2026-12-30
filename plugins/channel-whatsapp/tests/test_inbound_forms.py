@@ -24,10 +24,10 @@ from tai42_channel_whatsapp.flows_components import payload_labels
 from tai42_channel_whatsapp.flows_date_time import split_schema
 from tai42_channel_whatsapp.flows_send_data import build_flow_data
 from tai42_channel_whatsapp.inbound.forms import (
-    _CALLBACK_REJECTION_OPAQUE,
     _FORM_REJECTION_LEAD,
     _FORM_UNPROCESSABLE,
     _MAX_FORM_REJECTIONS,
+    _REJECTION_WITHOUT_REASON,
     _coerce_form_answer,
     coerce_value,
 )
@@ -159,7 +159,7 @@ async def test_form_reply_coerces_string_boolean(handler, channels, fake_redis: 
 
 
 async def test_form_reply_bad_coercion_forwards_raw_then_re_sends_flow(
-    waba_env, handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # A decimal in an integer field is forwarded raw (int("3.5") fails); the ladder's
     # RETRY_KEPT on this form ask recovers by re-sending a fresh Flow (the channel owns
@@ -189,7 +189,7 @@ async def test_form_reply_bad_coercion_forwards_raw_then_re_sends_flow(
 
 @pytest.mark.parametrize("raw_number", ["1e999", "nan", "inf"])
 async def test_form_reply_non_finite_number_forwarded_raw(
-    raw_number: str, waba_env, handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    raw_number: str, handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # A value parsing to inf/nan passes jsonschema yet serializes to null downstream;
     # it is forwarded raw so the door 400s and the reply is recovered by a fresh Flow.
@@ -209,9 +209,7 @@ async def test_form_reply_non_finite_number_forwarded_raw(
     assert _stored_rejections(fake_redis) == 1
 
 
-async def test_form_retry_kept_re_sends_fresh_flow(
-    waba_env, handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
-):
+async def test_form_retry_kept_re_sends_fresh_flow(handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # RETRY_KEPT on a form ask recovers by re-sending a fresh Flow for the SAME
     # interaction: same flow_token, the cached flow id, a generic error line, the
     # correlation kept alive with the rejection counted, and a single participant message.
@@ -241,7 +239,7 @@ async def test_form_retry_kept_re_sends_fresh_flow(
 
 
 async def test_form_rejection_resend_reuses_the_same_open_label(
-    waba_env, handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # The pending record carries the caller's open-button label, so the door-rejection re-send draws
     # the SAME flow_cta the first send did — a correction message with a different button is the bug.
@@ -269,7 +267,7 @@ async def test_form_rejection_resend_reuses_the_same_open_label(
 
 
 async def test_form_rejection_resend_draws_the_caller_rejected_sentence(
-    waba_env, handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # The channel owns the form's retry notice: the re-sent Flow body is the caller's
     # ``wording.answer.rejected`` with the door's own reason substituted for ``{reason}``.
@@ -297,7 +295,7 @@ async def test_form_rejection_resend_draws_the_caller_rejected_sentence(
 
 
 async def test_form_rejection_resend_draws_caller_rejected_sentence_verbatim_without_token(
-    waba_env, handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # A caller sentence with no ``{reason}`` token rides verbatim — the door's reason is not appended.
     delivery = make_delivery()
@@ -324,7 +322,7 @@ async def test_form_rejection_resend_draws_caller_rejected_sentence_verbatim_wit
 
 
 async def test_form_rejection_resend_reuses_the_submit_and_title(
-    waba_env, handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # The re-send reproduces every form word off the stored catalogue: the page-less title and
     # submit label ride the re-built Flow JSON (a cache miss re-creates against the same keyed hash).
@@ -356,10 +354,10 @@ async def test_form_rejection_resend_reuses_the_submit_and_title(
 
 
 async def test_form_retry_kept_without_reason_uses_opaque_line(
-    waba_env, handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
-    # When the door gave no usable reason (retry_reason None), the re-sent Flow falls
-    # back to the fixed opaque line — the participant is never shown an intermediary's content.
+    # When the refusal carries no reason (retry_reason None), the re-sent Flow falls back to the
+    # fixed line.
     await _seed_pending_form()
     _seed_flow_cache(fake_redis)
     channels.inbound_outcome = InboundAnswerOutcome.RETRY_KEPT
@@ -370,11 +368,11 @@ async def test_form_retry_kept_without_reason_uses_opaque_line(
 
     assert result.status_code == 200
     body = fake_httpx.calls[0]["json"]["interactive"]["body"]["text"]
-    assert body == f"{_FORM_QUESTION}\n\n{_FORM_REJECTION_LEAD} {_CALLBACK_REJECTION_OPAQUE}"
+    assert body == f"{_FORM_QUESTION}\n\n{_FORM_REJECTION_LEAD} {_REJECTION_WITHOUT_REASON}"
 
 
 async def test_form_rejection_long_question_drops_question_keeps_error(
-    waba_env, handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # A question long enough to overflow Meta's 1024-char interactive.body.text cap is
     # dropped WHOLE from the re-sent Flow body (never a mid-string ellipsis): the fresh
@@ -403,7 +401,7 @@ async def test_form_rejection_long_question_drops_question_keeps_error(
 
 
 async def test_form_rejection_body_at_cap_boundary_keeps_question(
-    waba_env, handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # The cap is inclusive: a body whose length is EXACTLY the cap keeps the question,
     # and one char more would drop it. Pins the <= boundary against the constant.
@@ -427,7 +425,6 @@ async def test_form_rejection_body_at_cap_boundary_keeps_question(
 
 
 async def test_form_rejection_cap_stops_re_send_and_bridges(
-    waba_env,
     stub_app,
     handler,
     channels,
@@ -476,7 +473,7 @@ async def test_form_rejection_cap_stops_re_send_and_bridges(
 
 
 async def test_form_rejection_re_send_failure_raises_and_keeps_pending(
-    waba_env, handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # A re-send that itself fails (5xx) propagates out of the webhook so Meta
     # redelivers; the pending is kept UNCHANGED (the ladder held it, no bump) and the
@@ -495,7 +492,7 @@ async def test_form_rejection_re_send_failure_raises_and_keeps_pending(
 
 
 async def test_form_rejection_cache_miss_recreates_flow_and_re_sends(
-    waba_env, handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # The published-flow cache is empty at re-send time (the store was lost): the one
     # sender re-creates + re-publishes the Flow from the pending record's inputs and
@@ -531,7 +528,7 @@ async def test_form_rejection_cache_miss_recreates_flow_and_re_sends(
 
 
 async def test_form_rejection_cache_miss_finds_published_flow_by_name(
-    waba_env, handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # The re-send door with the cache lost while the Flow still lives on the WABA: the one
     # sender finds the published Flow by its name, re-sends it and re-caches it — no create.
@@ -555,7 +552,7 @@ async def test_form_rejection_cache_miss_finds_published_flow_by_name(
 
 
 async def test_form_deliver_then_rejection_reuses_the_same_flow_through_the_real_key(
-    waba_env, handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # The real key path end to end (no hand-seeded cache): a form ask is delivered
     # (create + publish + cache + send), then a door rejection re-sends the SAME Flow —
@@ -746,9 +743,9 @@ async def test_a_redelivered_unreadable_form_reply_sends_no_second_notice(
 
 async def test_form_reply_door_5xx_raises_and_keeps_pending(handler, channels, fake_redis: FakeRedis):
     await _seed_pending_form()
-    channels.inbound_error = AnswerForwardError("interactions callback rejected the answer: HTTP 500: oops")
+    channels.inbound_error = AnswerForwardError("the question's submit check failed: boom")
 
-    with pytest.raises(AnswerForwardError, match="HTTP 500"):
+    with pytest.raises(AnswerForwardError, match="submit check failed"):
         await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"})))
 
     assert await _pending_intact(fake_redis)  # kept — Meta's retry re-resolves
@@ -779,7 +776,7 @@ def _seed_schema_cache(fake_redis: FakeRedis, schema: dict[str, Any] = _FORM_SCH
 
 
 async def test_notify_form_reply_accepts_coerced_form_and_rendered_text(
-    waba_env, handler, stub_app, channels, fake_redis: FakeRedis
+    handler, stub_app, channels, fake_redis: FakeRedis
 ):
     _seed_schema_cache(fake_redis)
 
@@ -820,9 +817,7 @@ async def test_notify_form_reply_accepts_coerced_form_and_rendered_text(
     assert _SEEN_KEY in fake_redis.store
 
 
-async def test_notify_form_reply_returns_the_caller_set_form_tag(
-    waba_env, handler, stub_app, channels, fake_redis: FakeRedis
-):
+async def test_notify_form_reply_returns_the_caller_set_form_tag(handler, stub_app, channels, fake_redis: FakeRedis):
     # A 4-segment token (prefix:hash:nonce:tag) hands the caller-set opaque tag back to the
     # bridge beside the form, so the submission round-trips the correlation.
     _seed_schema_cache(fake_redis)
@@ -838,7 +833,7 @@ async def test_notify_form_reply_returns_the_caller_set_form_tag(
 
 
 async def test_notify_form_reply_cache_miss_degrades_to_raw_values(
-    waba_env, handler, stub_app, channels, fake_redis: FakeRedis, caplog: pytest.LogCaptureFixture
+    handler, stub_app, channels, fake_redis: FakeRedis, caplog: pytest.LogCaptureFixture
 ):
     # The schema sidecar is empty (lost store): the reply DEGRADES — raw string values,
     # still accepted — never drops.
@@ -855,21 +850,7 @@ async def test_notify_form_reply_cache_miss_degrades_to_raw_values(
     assert any("forwarding raw" in record.getMessage() for record in caplog.records)
 
 
-async def test_notify_form_reply_unset_waba_id_degrades_to_raw_values(
-    handler, stub_app, channels, fake_redis: FakeRedis
-):
-    # No CHANNEL_WHATSAPP_WABA_ID: the cache cannot even be addressed — same degrade,
-    # never a raise that would have Meta redeliver a permanently-failing reply.
-    result = await handler(signed_request(form_reply_payload({"flow_token": _nf_token(), "level": "7"})))
-
-    assert result.status_code == 200
-    assert stub_app.conversations.accept_calls[0]["form"] == {"level": "7"}
-    assert _SEEN_KEY in fake_redis.store
-
-
-async def test_notify_form_reply_leaves_pending_ask_untouched(
-    waba_env, handler, stub_app, channels, fake_redis: FakeRedis
-):
+async def test_notify_form_reply_leaves_pending_ask_untouched(handler, stub_app, channels, fake_redis: FakeRedis):
     # The masquerade fence: a notify-form reply on a pair with a PENDING ask must not
     # answer, claim, or disturb that ask — the token namespace routes it out before any
     # pending peek.
@@ -890,7 +871,7 @@ async def test_notify_form_reply_leaves_pending_ask_untouched(
     assert channels.inbound_calls[0].answer == {"note": "the answer"}
 
 
-async def test_notify_form_reply_redelivery_deduped(waba_env, handler, stub_app, channels, fake_redis: FakeRedis):
+async def test_notify_form_reply_redelivery_deduped(handler, stub_app, channels, fake_redis: FakeRedis):
     _seed_schema_cache(fake_redis)
     fake_redis.store[_SEEN_KEY] = "done"
 
@@ -901,7 +882,7 @@ async def test_notify_form_reply_redelivery_deduped(waba_env, handler, stub_app,
     assert channels.inbound_calls == []
 
 
-async def test_notify_form_reply_empty_form_bridges_compact_json(waba_env, handler, stub_app, fake_redis: FakeRedis):
+async def test_notify_form_reply_empty_form_bridges_compact_json(handler, stub_app, fake_redis: FakeRedis):
     # A completed form carrying nothing but its token still needs non-blank text for
     # the accept door: the compact-JSON fallback.
     _seed_schema_cache(fake_redis)
@@ -916,7 +897,7 @@ async def test_notify_form_reply_empty_form_bridges_compact_json(waba_env, handl
 
 
 async def test_notify_form_reply_unrouted_logged_and_acked(
-    waba_env, handler, stub_app, fake_redis: FakeRedis, caplog: pytest.LogCaptureFixture
+    handler, stub_app, fake_redis: FakeRedis, caplog: pytest.LogCaptureFixture
 ):
     _seed_schema_cache(fake_redis)
     stub_app.conversations.accept_error = LookupError("no route for (whatsapp, ...)")
@@ -929,9 +910,7 @@ async def test_notify_form_reply_unrouted_logged_and_acked(
     assert any("unrouted" in record.getMessage() for record in caplog.records)
 
 
-async def test_non_prefixed_form_reply_takes_the_ask_path_unchanged(
-    waba_env, handler, stub_app, channels, fake_redis: FakeRedis
-):
+async def test_non_prefixed_form_reply_takes_the_ask_path_unchanged(handler, stub_app, channels, fake_redis: FakeRedis):
     # A reply whose token is NOT in the notify namespace runs the ask path: pending peek,
     # ladder resolve, no direct bridge accept.
     await _seed_pending_form()
@@ -1043,7 +1022,7 @@ async def test_form_reply_payload_label_equal_to_flow_token_round_trips(handler,
 
 
 async def test_notify_form_reply_maps_payload_labels_back_to_schema_keys(
-    waba_env, handler, stub_app, channels, fake_redis: FakeRedis
+    handler, stub_app, channels, fake_redis: FakeRedis
 ):
     # The ask-less notify path decodes the same way: the sidecar carries the schema and the
     # reverse map, and the reply's label-keyed answers resolve to schema keys.
@@ -1060,7 +1039,7 @@ async def test_notify_form_reply_maps_payload_labels_back_to_schema_keys(
 
 
 async def test_form_rejection_resend_names_the_refused_field_by_its_label(
-    waba_env, handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # The door refuses with the platform's plain sentence and names the field; the re-sent Flow's
     # body reads "Label: sentence", the label the person saw on the field.
@@ -1121,7 +1100,6 @@ async def _reserve_worded(fake_redis: FakeRedis, wording: Wording, pages: list |
     ],
 )
 async def test_at_the_cap_the_closing_message_is_the_callers_rejected_final(
-    waba_env,
     handler,
     channels,
     fake_redis: FakeRedis,
@@ -1146,7 +1124,7 @@ async def test_at_the_cap_the_closing_message_is_the_callers_rejected_final(
 
 
 async def test_a_resend_with_a_caller_rejected_and_no_door_reason_leaves_the_token_empty(
-    waba_env, handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     await _reserve_worded(fake_redis, Wording(answer=AnswerWording(rejected="Not accepted: [{reason}]")))
     _seed_flow_cache(fake_redis)
@@ -1158,7 +1136,7 @@ async def test_a_resend_with_a_caller_rejected_and_no_door_reason_leaves_the_tok
 
     body = fake_httpx.calls[0]["json"]["interactive"]["body"]["text"]
     assert body == f"{_FORM_QUESTION}\n\nNot accepted: []"
-    assert _CALLBACK_REJECTION_OPAQUE not in body
+    assert _REJECTION_WITHOUT_REASON not in body
 
 
 @pytest.mark.parametrize(
@@ -1169,7 +1147,6 @@ async def test_a_resend_with_a_caller_rejected_and_no_door_reason_leaves_the_tok
     ],
 )
 async def test_a_resend_puts_the_callers_error_line_in_place_of_the_doors_reason(
-    waba_env,
     handler,
     channels,
     fake_redis: FakeRedis,
@@ -1190,7 +1167,7 @@ async def test_a_resend_puts_the_callers_error_line_in_place_of_the_doors_reason
 
 
 async def test_a_resend_reproduces_the_first_sends_boolean_words(
-    waba_env, handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     from tai42_contract.interactions.models import FieldWording
 
@@ -1256,7 +1233,7 @@ async def test_a_form_reply_for_another_ask_bridges_with_the_flow_message_id(han
     assert call["reply_to_medium_message_id"] == _QUOTED_FLOW_MESSAGE
 
 
-async def test_a_notify_form_reply_hands_accept_the_flow_message_id(waba_env, handler, stub_app, fake_redis: FakeRedis):
+async def test_a_notify_form_reply_hands_accept_the_flow_message_id(handler, stub_app, fake_redis: FakeRedis):
     _seed_schema_cache(fake_redis)
 
     await handler(signed_request(_quoting_form_reply({"flow_token": _nf_token(), "note": "x"})))
@@ -1267,7 +1244,7 @@ async def test_a_notify_form_reply_hands_accept_the_flow_message_id(waba_env, ha
 
 
 async def test_a_correction_re_send_reuses_the_embedded_picture_without_fetching(
-    waba_env, handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx, picture_fetch: FakePictureFetch
+    handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx, picture_fetch: FakePictureFetch
 ):
     # The pending ask holds the picture already embedded, so a link that died after the first
     # send cannot break the correction: the same Flow, the same data, no second fetch.
@@ -1307,7 +1284,7 @@ async def test_a_correction_re_send_reuses_the_embedded_picture_without_fetching
 
 
 async def test_a_correction_re_send_reuses_the_embedded_stored_picture_without_reading_it(
-    waba_env, stub_app, handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    stub_app, handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # The pending ask holds the stored picture already embedded, so a picture that expired after
     # the first send cannot break the correction: the same Flow, the same data, no second read.
@@ -1415,7 +1392,7 @@ async def test_an_asks_date_and_time_left_empty_is_not_answered_and_a_half_one_i
 
 
 async def test_a_notify_forms_date_and_time_is_accepted_as_the_instant_in_its_zone(
-    waba_env, handler, stub_app, channels, fake_redis: FakeRedis
+    handler, stub_app, channels, fake_redis: FakeRedis
 ):
     token = f"{_NF_PREFIX}{_seed_schema_cache(fake_redis, _SPLIT_SCHEMA)}:cafef00d"
     reply = {"flow_token": token, **_split_reply(at__date="2026-07-01", at__time="09:30")}
@@ -1427,7 +1404,7 @@ async def test_a_notify_forms_date_and_time_is_accepted_as_the_instant_in_its_zo
 
 
 async def test_a_notify_forms_typed_time_is_accepted_with_two_hour_digits(
-    waba_env, handler, stub_app, channels, fake_redis: FakeRedis
+    handler, stub_app, channels, fake_redis: FakeRedis
 ):
     schema = {"type": "object", "properties": {"at": {"type": "string", "format": "time", "title": "At"}}}
     token = f"{_NF_PREFIX}{_seed_schema_cache(fake_redis, schema)}:cafef00d"
@@ -1454,7 +1431,7 @@ def _owner_form(**fields: dict[str, Any]) -> dict[str, Any]:
     ],
 )
 async def test_a_notify_forms_hidden_field_is_neither_in_its_values_nor_in_its_text(
-    waba_env, handler, stub_app, fake_redis: FakeRedis, owner: str, form: dict[str, Any], text: str
+    handler, stub_app, fake_redis: FakeRedis, owner: str, form: dict[str, Any], text: str
 ):
     shown = {"visibleWhen": {"field": "owner", "equals": "Ana"}}
     schema = _owner_form(
@@ -1485,7 +1462,7 @@ async def test_a_notify_forms_hidden_field_is_neither_in_its_values_nor_in_its_t
     ],
 )
 async def test_a_notify_forms_date_and_time_is_hidden_and_shows_a_field_as_one_field(
-    waba_env, handler, stub_app, fake_redis: FakeRedis, owner: str, note: str, at: dict[str, str], form: dict[str, Any]
+    handler, stub_app, fake_redis: FakeRedis, owner: str, note: str, at: dict[str, str], form: dict[str, Any]
 ):
     schema = split_schema(
         _owner_form(
@@ -1511,7 +1488,7 @@ async def test_a_notify_forms_date_and_time_is_hidden_and_shows_a_field_as_one_f
     [("time", "9:30", "09:30"), ("date-time", "2026-07-01T09:30", "2026-07-01T09:30:00+02:00")],
 )
 async def test_a_listed_time_is_drawn_in_its_words_and_submitted_in_its_one_spelling(
-    waba_env, handler, stub_app, fake_redis: FakeRedis, time_format: str, listed: str, written: str
+    handler, stub_app, fake_redis: FakeRedis, time_format: str, listed: str, written: str
 ):
     schema = form_with_times_written(
         {

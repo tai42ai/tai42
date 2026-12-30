@@ -10,7 +10,8 @@ from datetime import UTC, datetime
 import pytest
 from tai42_contract.conversations import ReplyTo, ReplyToStatus
 
-from tai42_skeleton.conversations.models import AskReply, AskSend, ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.send_models import AskReply, AskSend
 
 _QUOTE = ReplyTo(message_id="wamid.0", status=ReplyToStatus.FOUND, text="the earlier message")
 _QUOTE_JSON = {"message_id": "wamid.0", "status": "found", "text": "the earlier message"}

@@ -7,7 +7,7 @@ for an administrator, two makers and a service principal, and the person each be
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import AsyncIterator, Collection, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Sequence
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -22,7 +22,7 @@ from tai42_contract.ownership import (
     OwnedRecordRow,
     OwnershipLevel,
 )
-from tai42_kit.ownership import whole_store_registration
+from tai42_kit.ownership import records_to_remove, whole_store_registration
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app import instance
@@ -59,22 +59,36 @@ class Keepsake(OwnedRecord):
 
 
 class TeamKindStore:
-    """One kind's records by name, every ``enabled`` write the registration made, every record an act locked and every
-    existence page the registration was asked."""
+    """One kind's records by name, how often they were read whole, every ``enabled`` write the registration made, every
+    record an act locked and every existence page the registration was asked."""
 
     def __init__(self, records: dict[str, OwnedRecord]) -> None:
         self.records = records
+        self.reads = 0
         self.writes: list[tuple[str, bool]] = []
         self.locked: list[str] = []
         self.asked: list[ExistenceQuery] = []
 
     async def read_all(self) -> list[tuple[str, OwnedRecord]]:
+        self.reads += 1
         return list(self.records.items())
 
     async def rewrite(self, name: str, _as_read: OwnedRecord, new: OwnedRecord) -> None:
         if new.enabled != self.records[name].enabled:
             self.writes.append((name, new.enabled))
         self.records[name] = new
+
+
+def removal_from(records: dict[str, OwnedRecord]) -> Callable[[str, Sequence[str]], Awaitable[Sequence[str]]]:
+    """The removal with its owner of a kind that keeps ``records``."""
+
+    async def remove_with_owner(owner: str, names: Sequence[str]) -> list[str]:
+        leaving = records_to_remove(owner, names, records.items())
+        for name in leaving:
+            records.pop(name, None)
+        return list(leaving)
+
+    return remove_with_owner
 
 
 def _registration(kind: OwnedKind, store: TeamKindStore) -> OwnedKindRegistration:

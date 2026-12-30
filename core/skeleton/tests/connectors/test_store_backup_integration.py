@@ -1,7 +1,7 @@
 """A REAL Postgres + Redis round-trip of the connector backup sections: the encrypted
 connection records restored under their original UUID ids with the ciphertext ``BYTEA``
 carried verbatim, the per-row savepoint that isolates a held slot (the partial unique index of a ``one``
-connector's private connection) to a single reported error while the rest still land, and the category
+connector's slot) to a single reported error while the rest still land, and the category
 import's create/skip counts — behavior the fake pool cannot exhibit (the real constraint,
 the real bytea, the real savepoint).
 
@@ -14,10 +14,11 @@ from __future__ import annotations
 
 import base64
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any
 
 import pytest
+from psycopg.errors import CheckViolation
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tests._store_sql import execute_store_sql, fetch_store_value
@@ -28,6 +29,8 @@ from tai42_skeleton.connectors.store.backup import (
     import_connector_categories,
     import_connector_connections,
 )
+from tai42_skeleton.connectors.store.client_store import ConnectorClientStore, StoredClientRow
+from tai42_skeleton.utils.redis_typing import awaited
 
 from .token_store_run import TokenStoreRun, real_token_store_run
 
@@ -36,7 +39,7 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture
 async def fix() -> AsyncIterator[TokenStoreRun]:
-    async with real_token_store_run("prov-it", needs="the UNIQUE constraint + per-row savepoint + real bytea") as run:
+    async with real_token_store_run("prov_it", needs="the UNIQUE constraint + per-row savepoint + real bytea") as run:
         await run.drop_connections()
         await _drop_categories(run)
         yield run
@@ -49,48 +52,46 @@ async def _drop_categories(run: TokenStoreRun) -> None:
 
 async def test_connection_records_round_trip_verbatim(fix: TokenStoreRun) -> None:
     s, token = fix.store, fix.token
-    first, second = fix.cid(), fix.cid()
-    await s.put(first, b"cipher-1", create_only=True, slot=fix.slot("user:alice"))
-    await s.put(second, b"cipher-2", create_only=True, slot=fix.slot("user:bob"))
+    first = fix.connection(
+        b"cipher-1",
+        details={"email": "alice@acme.test"},
+        settings={"max_items": 5, "group": {"names": ["a", "b"]}},
+        enabled_sub_services=["mail"],
+    )
+    second = fix.connection(b"cipher-2", owner="user:bob")
+    await s.put(first, create_only=True)
+    await s.put(second, create_only=True)
 
     exported = [e for e in await export_connector_connections() if e["connector_id"] == token]
-    assert len(exported) == 2
     # The ciphertext is carried base64 AS-IS — never decrypted, so the KEK boundary is never
     # crossed by the round-trip.
     assert {base64.b64decode(e["encrypted_blob_b64"]) for e in exported} == {b"cipher-1", b"cipher-2"}
 
-    await execute_store_sql("DELETE FROM connector_connections WHERE connector_id = %s", (token,))
+    await fix.drop_connections()
     report = await import_connector_connections(exported)
-    assert report.errors == []
-    assert report.created == 2
-    # The durable rows are back under their original UUID ids with the exact ciphertext.
-    assert await s.get(first) == b"cipher-1"
-    assert await s.get(second) == b"cipher-2"
-
-
-def _entry(connection_id: str, token: str, blob: bytes) -> dict[str, Any]:
-    return {
-        "connection_id": connection_id,
-        "connector_id": token,
-        "owner": "user:alice",
-        "visibility": "private",
-        "single": True,
-        "session_expires_at": None,
-        "encrypted_blob_b64": base64.b64encode(blob).decode("ascii"),
-    }
+    assert (report.errors, report.created) == ([], 2)
+    for connection in (first, second):
+        assert await s.get(connection.facts.connection_id) == connection
 
 
 async def test_a_held_slot_is_isolated_to_one_reported_error(fix: TokenStoreRun) -> None:
-    s, token = fix.store, fix.token
-    good, clash = fix.cid(), fix.cid()
-    # A DIFFERENT connection claiming the same private slot of a ``one`` connector: the real partial
-    # unique index trips inside this row's savepoint, so it is reported + skipped while the first commits.
-    report = await import_connector_connections([_entry(good, token, b"good"), _entry(clash, token, b"clash")])
-    assert report.created == 1
-    assert report.skipped == 1
-    assert [err for err in report.errors if clash in err and "user:alice" in err]
-    assert await s.get(good) == b"good"
-    assert await s.get(clash) is None
+    s = fix.store
+    good, clash = fix.connection(b"good", visibility="shared"), fix.connection(b"clash", visibility="shared")
+    for connection in (good, clash):
+        await s.put(connection, create_only=True)
+        exported = [e for e in await export_connector_connections() if e["connector_id"] == fix.token]
+        await fix.drop_connections()
+        if connection is good:
+            payload = exported
+    # The real partial unique index trips inside the second row's savepoint, so it is reported and
+    # skipped while the first commits.
+    report = await import_connector_connections([*payload, *exported])
+    assert (report.created, report.skipped) == (1, 1)
+    assert report.errors == [
+        f"connection '{clash.facts.connection_id}': connector '{fix.token}' already holds a shared connection"
+    ]
+    assert await s.get(good.facts.connection_id) == good
+    assert await s.get(clash.facts.connection_id) is None
 
 
 async def test_category_import_creates_then_skips(fix: TokenStoreRun) -> None:
@@ -122,17 +123,45 @@ async def _category_display(category_id: str) -> str | None:
 
 
 async def test_overwrite_restore_moves_a_warm_cache_to_the_restored_version(fix: TokenStoreRun) -> None:
-    s, token = fix.store, fix.token
-    cid = fix.cid()
-    await s.put(cid, b"original", create_only=True, slot=fix.slot("user:alice"))
-    exported = [e for e in await export_connector_connections() if e["connector_id"] == token]
-    await s.put(cid, b"rotated", slot=fix.slot("user:alice"))
-    assert await s.get(cid) == b"rotated"  # warm at the rotated version
+    s = fix.store
+    original = fix.connection(b"original")
+    connection_id = original.facts.connection_id
+    await s.put(original, create_only=True)
+    exported = [e for e in await export_connector_connections() if e["connector_id"] == fix.token]
+    await s.put(replace(original, blob=b"rotated"))
+    assert await s.get(connection_id) == replace(original, blob=b"rotated")
 
     report = await import_connector_connections(exported, mode="overwrite")
     assert report.updated == 1
     async with client_ctx(RedisClient, connector_store_settings().redis) as client:
-        cached = await client.hgetall(s._rec_key(cid))  # pyright: ignore[reportGeneralTypeIssues]
-    # create (1), rotate (2), restore (3): the cache holds the restored blob at the restored version.
-    assert cached == {b"blob": b"original", b"ver": b"3"}
-    assert await s.get(cid) == b"original"
+        cached = await awaited(client.hgetall(s._cache.key(connection_id)))
+    version = await fetch_store_value(
+        "SELECT cache_version FROM connector_connections WHERE connection_id = %s", (connection_id,)
+    )
+    assert (cached[b"blob"], cached[b"ver"]) == (b"original", str(version).encode())
+    assert await s.get(connection_id) == original
+
+
+async def test_a_client_restore_that_fails_midway_leaves_no_row(fix: TokenStoreRun) -> None:
+    store = ConnectorClientStore()
+    now = datetime.now(UTC)
+    row = StoredClientRow(
+        client_row_id=fix.cid(),
+        connector_id=fix.token,
+        issuer="https://as.example.com",
+        client_id="a",
+        source="dynamic",
+        redirect_uri=None,
+        secret_expires_at=None,
+        dead=False,
+        encrypted_blob=b"sealed",
+        created_at=now,
+        updated_at=now,
+    )
+    second = replace(row, client_row_id=fix.cid(), client_id="b")
+    third = replace(row, client_row_id=fix.cid(), client_id="c", source="neither")  # pyright: ignore[reportArgumentType]
+
+    with pytest.raises(CheckViolation):
+        await store.restore([row, second, third], overwrite=False)
+
+    assert [one for one in await store.enumerate_rows() if one.connector_id == fix.token] == []

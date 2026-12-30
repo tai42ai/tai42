@@ -307,9 +307,10 @@ class RqInspection(BackendInspection):
 
         A job is ``{"id", "description", "origin", "status", "enqueued_at", "started_at"}``: its call
         description, the queue it came from, its status and its ISO 8601 times, as RQ's job record
-        holds them; its arguments, which RQ keeps pickled, are not read. Only a ``started`` job is
-        listed: a worker whose job ends or goes between the two reads is not, as a worker with no job
-        is not.
+        holds them. The description shows the call's arguments, the placeholder for each one the
+        tool's schema marks a secret; the arguments themselves, which RQ keeps pickled, are not read.
+        Only a ``started`` job is listed: a worker whose job ends or goes between the two reads is
+        not, as a worker with no job is not.
         """
         settings = rq_settings()
         current: dict[str, str] = {}

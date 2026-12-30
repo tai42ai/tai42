@@ -60,7 +60,7 @@ CORE_API_ROUTERS: tuple[str, ...] = (
     "tai42_skeleton.routers.well_known",
 )
 
-# The 41 route-registering API router modules mounted by default under
+# The route-registering API router modules mounted by default under
 # ``"all"``/``"api"``. Ordered alphabetically; among these each owns a distinct
 # ``/api/*`` (or ``/health``/``/ready``/``/metrics``) prefix, so their relative order is
 # not load-bearing — only the SPA catch-all's last position is.
@@ -73,6 +73,7 @@ DEFAULT_API_ROUTERS: tuple[str, ...] = (
     "tai42_skeleton.routers.checkpoints",
     "tai42_skeleton.routers.config",
     "tai42_skeleton.routers.connections",
+    "tai42_skeleton.routers.connectors",
     "tai42_skeleton.routers.conversations",
     "tai42_skeleton.routers.doors",
     "tai42_skeleton.routers.extensions",
@@ -97,6 +98,7 @@ DEFAULT_API_ROUTERS: tuple[str, ...] = (
     "tai42_skeleton.routers.resources",
     "tai42_skeleton.routers.runs",
     "tai42_skeleton.routers.sandbox",
+    "tai42_skeleton.routers.sandbox_profiles",
     "tai42_skeleton.routers.schedules",
     "tai42_skeleton.routers.sessions",
     "tai42_skeleton.routers.setup",
@@ -109,6 +111,7 @@ DEFAULT_API_ROUTERS: tuple[str, ...] = (
     "tai42_skeleton.routers.tool_meta",
     "tai42_skeleton.routers.tool_runs",
     "tai42_skeleton.routers.tools",
+    "tai42_skeleton.routers.variables",
 )
 
 

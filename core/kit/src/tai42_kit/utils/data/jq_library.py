@@ -4,8 +4,11 @@ A library is built from files of top-level defs and from functions given as text
 index: the build compiles nothing, and a function is compiled with each program that calls it. A file or a def that
 cannot be read is refused only where it is called. A program is composed in
 a compute worker (:meth:`JqLibrary.compose`): the library defs it calls, and of its caller's prelude the defs it
-reaches, go in front of the expression. The library comes from the bound :class:`JqLibraryProvider`
-(:func:`bind_library_provider`), or from the library :func:`pinned` in the current context.
+reaches, go in front of the expression.
+
+A program composes in a principal's view of the library (:meth:`JqLibrary.view_of`), the one its door bound in the
+current context (:func:`bound_view`, asking the bound :class:`JqLibraryProvider`; :func:`pinned`); with none bound
+nothing is composed. A call of the program is read in that view, and a call of a def in the view of that def's owner.
 """
 
 from __future__ import annotations
@@ -13,8 +16,8 @@ from __future__ import annotations
 import hashlib
 import heapq
 import re
-from collections.abc import Iterable, Iterator, Mapping, Sequence, Set
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterable, Iterator, Mapping, Sequence, Set
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from functools import cached_property, lru_cache
@@ -22,9 +25,9 @@ from typing import Final, Protocol
 
 from tai42_contract.jq_library import FunctionText
 
-from tai42_kit.utils.data.jq_errors import JqLibraryError
+from tai42_kit.utils.data.jq_errors import JqCompileError, JqLibraryError, JqLibraryFileError
 from tai42_kit.utils.data.jq_reads.errors import UnboundedProgramError
-from tai42_kit.utils.data.jq_reads.free_calls import SYNTAX_CALLED_NAMES, free_calls
+from tai42_kit.utils.data.jq_reads.free_calls import SYNTAX_CALLED_NAMES, free_calls, jq_builtins
 from tai42_kit.utils.data.jq_reads.prelude_defs import PreludeDef, ReadDefs, prelude_definitions, reach, read_defs
 from tai42_kit.utils.data.jq_reads.tokens import Token, spell, tokenize
 from tai42_kit.utils.data.jq_worker import ComposedDef, PlacedDef, library_lines
@@ -36,12 +39,14 @@ __all__ = [
     "JqLibraryProvider",
     "LibraryDef",
     "bind_library_provider",
+    "bound_view",
     "build_library",
     "current_library",
     "joined_digest",
     "note_library_reads",
     "pinned",
     "sources_digest",
+    "spelled_files",
 ]
 
 # Every name a program the reader cannot read may call a library def by.
@@ -62,6 +67,8 @@ class LibraryDef:
     """Its jq text, ``def`` to ``;``."""
     position: int
     """Its place in the library, ``0`` for the first."""
+    owner: str | None = None
+    """The principal whose view its calls are read in; ``None`` for the view it is composed in."""
 
     @property
     def key(self) -> str:
@@ -108,8 +115,13 @@ class _CallersDef:
     """Its place in the prelude, ``0`` for the first."""
     text: str
     """Its spelled jq text, ``def`` to ``;``."""
-    calls: tuple[str, ...]
-    """The names it calls free, each once."""
+    calls: frozenset[str]
+    """Every ``name/arity`` it calls free."""
+
+    @property
+    def key(self) -> str:
+        """Its ``name/arity``."""
+        return f"{self.name}/{self.arity}"
 
 
 type _CallersDefs = Mapping[str, tuple[_CallersDef, ...]]
@@ -118,7 +130,11 @@ type _CallersDefs = Mapping[str, tuple[_CallersDef, ...]]
 
 @dataclass(frozen=True, eq=False)
 class JqLibrary:
-    """A built library: the defs of its files, each after every one of them it calls, then its functions."""
+    """A built library: the defs of its files, each after every one of them it calls, then its functions.
+
+    A principal's view of it (:meth:`view_of`) lists every def of it too: a def outside the view is one no program
+    composed in the view may call, and one a def the program reaches may.
+    """
 
     defs: tuple[LibraryDef, ...]
     by_name: Mapping[str, tuple[LibraryDef, ...]]
@@ -126,27 +142,62 @@ class JqLibrary:
     files: tuple[str, ...]
     """The ids of the files the library was built from, sorted."""
     digest: str
-    """The digest of what it was built from: equal sources give equal digests."""
+    """The digest of what it was built from, and of the principal of a view: equal sources give equal digests."""
     unread: Mapping[str, str] = field(default_factory=dict)
-    """Each file that is not a run of top-level defs, by id, with the refusal of it: the library has no def of it."""
+    """Each file that is not a run of top-level defs, by id, with the reason of its refusal: the library has no def of
+    it."""
+    readers: Mapping[str, Set[str] | None] | None = None
+    """The principals in whose view the defs of each source are, ``None`` for every principal's; no mapping where the
+    library has one view, of every def."""
+    whole: JqLibrary | None = field(default=None, repr=False)
+    """The library this is a view of; ``None`` for the library itself."""
+    principal: str | None = None
+    """The principal whose view this is; ``None`` for the library itself, where a program may call every def."""
+
+    def view_of(self, principal: str) -> JqLibrary:
+        """The library as the programs of ``principal`` compose with it; itself where it has one view."""
+        if self.readers is None:
+            return self
+        whole = self.whole or self
+        digest = sources_digest([(whole.digest,), ("view", principal)])
+        return replace(whole, digest=digest, whole=whole, principal=principal)
 
     def defines(self, name: str, arity: int) -> bool:
-        """Whether the library has the function ``name`` of ``arity`` arguments."""
-        return any(definition.arity == arity for definition in self.by_name.get(name, ()))
+        """Whether a program may call the function ``name`` of ``arity`` arguments: one there is, in this view."""
+        definition = self._def(name, arity)
+        return definition is not None and self._sees(self.principal, definition)
+
+    def _def(self, name: str, arity: int) -> LibraryDef | None:
+        return next((one for one in self.by_name.get(name, ()) if one.arity == arity), None)
+
+    def _own_def(self, name: str, arity: int) -> LibraryDef:
+        definition = self._def(name, arity)
+        if definition is None:
+            raise KeyError(f"{name}/{arity}")
+        return definition
+
+    def _sees(self, principal: str | None, definition: LibraryDef) -> bool:
+        """Whether ``definition`` is in the view of ``principal``, ``None`` seeing every def."""
+        if self.readers is None or principal is None:
+            return True
+        readers = self.readers[definition.source]
+        return readers is None or principal in readers
 
     def with_functions(self, functions: Sequence[FunctionText]) -> JqLibrary:
         """This library with ``functions`` after its own, listed as given: their texts are not read.
 
-        The defs already in it may call them, and they each other in any order. Raises
-        :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` naming both owners when one has the name and arity of
-        another or of a def of the library.
+        The defs already in it may call them, and they each other in any order. One of a source :attr:`readers` does
+        not name is in every view. Raises :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` naming both owners
+        when one has the name and arity of another, of a def of the library or of a function jq defines.
         """
         if not functions:
             return self
+        if self.whole is not None and self.principal is not None:
+            return self.whole.with_functions(functions).view_of(self.principal)
         owners = {one.key: self._owner(one) for given in functions for one in self.by_name.get(given.name, ())}
         _refuse_twice(owners, ((one.key, one.source) for one in functions))
         added = [
-            LibraryDef(one.name, one.arity, one.source, one.text, position)
+            LibraryDef(one.name, one.arity, one.source, one.text, position, one.owner)
             for position, one in enumerate(functions, len(self.defs))
         ]
         return replace(
@@ -154,6 +205,7 @@ class JqLibrary:
             defs=(*self.defs, *added),
             by_name=_by_name(added, self.by_name),
             digest=joined_digest(self.digest, functions),
+            readers=None if self.readers is None else {**{one.source: None for one in added}, **self.readers},
         )
 
     def compose(self, text: str, prelude: str) -> Composition:
@@ -161,10 +213,14 @@ class JqLibrary:
 
         A def of ``prelude`` is reached by a call ``text`` makes and, transitively, by a call of a reached def; one of
         a function jq's own syntax calls is always kept. A library def is reached by a call of ``text``, of a kept
-        prelude def or of a reached library def. A call reaches the defs of its name over every arity. A program the
-        reader cannot read composes the defs its names reach, its prelude whole: never fewer defs than jq resolves.
-        Raises :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` for a reached function that cannot be read, and
-        for reached defs that call each other in a cycle.
+        prelude def or of a reached library def, where no def of the prelude answers that call. A program the reader
+        cannot read composes the defs of this view its names reach, its prelude whole.
+
+        A call of ``text`` or of ``prelude`` to a def outside this view, and a call of a reached def to one outside
+        the view of its owner, raise :class:`~tai42_kit.utils.data.jq_errors.JqCompileError`; a def's call of one of
+        its own source is asked of no view. A program the reader cannot read is refused so for a name of it that a
+        composed def outside this view bears. Raises :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` for a
+        reached function that cannot be read, and for reached defs that call each other in a cycle.
 
         The program is read whole, holding the GIL: it runs in a compute worker.
         """
@@ -177,12 +233,44 @@ class JqLibrary:
 
     def unread_def(self, name: str, arity: int) -> str | None:
         """Why the text of the library's def ``name`` of ``arity`` cannot be read; ``None`` for one that is read."""
-        definition = next(one for one in self.by_name[name] if one.arity == arity)
+        definition = self._own_def(name, arity)
         try:
             _ = definition.read
         except _UNREADABLE as exc:
             return str(exc)
         return None
+
+    def undefined_call(self, name: str, arity: int) -> str | None:
+        """The first ``name/arity`` the library's def ``name`` of ``arity`` calls that is not defined for it.
+
+        ``None`` where each is: a def of its own source, one in the view its calls are read in, or a function of jq's.
+        The def is one that is read.
+        """
+        definition = self._own_def(name, arity)
+        for call in sorted(definition.read.calls - jq_builtins()):
+            try:
+                if not self._called({call}, definition):
+                    return call
+            except JqCompileError:
+                return call
+        return None
+
+    def callers(self, files: Set[str]) -> dict[str, list[tuple[str, str]]]:
+        """Who calls the defs of each of ``files``: each other file, and the ``name/arity`` a def of it calls.
+
+        In library order, each once; a file no other calls is absent, and a def whose calls cannot be read calls
+        none. Every def is read, holding the GIL: it runs in a compute worker.
+        """
+        found: dict[str, dict[tuple[str, str], None]] = {}
+        for caller in self.defs:
+            if caller.source not in self.files:
+                continue
+            for call in sorted(_readable_calls(caller)):
+                name, _, arity = call.rpartition("/")
+                called = self._def(name, int(arity))
+                if called is not None and called.source in files and called.source != caller.source:
+                    found.setdefault(called.source, {})[(caller.source, call)] = None
+        return {file: list(calls) for file, calls in found.items()}
 
     def groups(self, files: Set[str], most: int) -> list[list[LibraryDef]]:
         """The defs of ``files`` in library order, in runs that each reach at most ``most`` names of the library.
@@ -221,36 +309,48 @@ class JqLibrary:
         """The composition by every identifier the program and its prelude hold, that prelude whole."""
         if not self.defs:
             return Composition(prelude, ())
-        names = {*_IDENTIFIER.findall(text), *_IDENTIFIER.findall(prelude)}
-        return self._composition(names, prelude)
+        names = {*_IDENTIFIER.findall(text), *_IDENTIFIER.findall(prelude)} & self.by_name.keys()
+        named = [one for name in names for one in self.by_name[name]]
+        composition = self._composition([one for one in named if self._sees(self.principal, one)], prelude)
+        for one in composition.defs:
+            if one.name in names and not self._sees(self.principal, one):
+                raise JqCompileError(f"{one.key} is not defined")
+        return composition
 
     def _composed_by_calls(self, text: str, prelude: str) -> Composition:
         """The composition by the calls the program and the kept defs of its prelude make.
 
         Raises one of ``_UNREADABLE`` for a text or a prelude the reader cannot read.
         """
-        called = _names(free_calls(tokenize(text)))
+        called = free_calls(tokenize(text))
         own = sorted(
-            reach(called | SYNTAX_CALLED_NAMES, _callers_defs(prelude), lambda definition: definition.calls),
+            reach(
+                _names(called) | SYNTAX_CALLED_NAMES,
+                _callers_defs(prelude),
+                lambda definition: _names(definition.calls),
+            ),
             key=lambda definition: definition.position,
         )
         composition = self._composition(
-            called.union(*(definition.calls for definition in own)), "\n".join(definition.text for definition in own)
+            self._called(_calls_past(own, called)), "\n".join(definition.text for definition in own)
         )
         placed = tuple(
-            PlacedDef(first_line, lines, f"{definition.name}/{definition.arity}")
+            PlacedDef(first_line, lines, definition.key)
             for definition, (first_line, lines) in zip(
                 own, _line_spans((definition.text for definition in own), composition.library_lines + 1), strict=True
             )
         )
         return replace(composition, own=placed)
 
-    def _composition(self, names: Set[str], own_prelude: str) -> Composition:
-        """The library defs ``names`` reach, each after every one of them it calls, in front of ``own_prelude``."""
-        reached = {
-            definition.key: definition
-            for definition in reach(names & self.by_name.keys(), self.by_name, lambda one: _names(self._calls(one)))
-        }
+    def _composition(self, called: Iterable[LibraryDef], own_prelude: str) -> Composition:
+        """The defs ``called`` reach, each after every one of them it calls, in front of ``own_prelude``."""
+        reached: dict[str, LibraryDef] = {}
+        pending = list(called)
+        while pending:
+            definition = pending.pop()
+            if definition.key not in reached:
+                reached[definition.key] = definition
+                pending.extend(self._called(self._calls(definition), definition))
         order = _dependency_order(
             {key: self._calls(definition) for key, definition in reached.items()},
             {key: definition.position for key, definition in reached.items()},
@@ -267,6 +367,26 @@ class JqLibrary:
             defs=tuple(defs),
             files=frozenset(definition.source for definition in defs).intersection(self.files),
         )
+
+    def _called(self, calls: Set[str], caller: LibraryDef | None = None) -> list[LibraryDef]:
+        """The library's defs among ``calls``, each a ``name/arity`` ``caller`` calls, or the program with none.
+
+        Raises :class:`~tai42_kit.utils.data.jq_errors.JqCompileError` for one outside the view the caller's calls are
+        read in; a caller's call of a def of its own source is asked of no view.
+        """
+        principal = self.principal if caller is None or caller.owner is None else caller.owner
+        found: list[LibraryDef] = []
+        for call in sorted(calls):
+            name, _, arity = call.rpartition("/")
+            definition = self._def(name, int(arity))
+            if definition is None:
+                continue
+            of_one_source = caller is not None and caller.source == definition.source
+            if not of_one_source and not self._sees(principal, definition):
+                where = "" if caller is None else f" at {self._place(caller)}, def {caller.key}"
+                raise JqCompileError(f"{call} is not defined{where}")
+            found.append(definition)
+        return found
 
     def _calls(self, definition: LibraryDef) -> frozenset[str]:
         try:
@@ -305,10 +425,23 @@ def _callers_defs(prelude: str) -> _CallersDefs:
             arity=definition.arity,
             position=definition.position,
             text=_spelled(definition),
-            calls=tuple(_names(free_calls(definition.definition))),
+            calls=free_calls(definition.definition),
         )
         gathered.setdefault(held.name, []).append(held)
     return {name: tuple(defs) for name, defs in gathered.items()}
+
+
+def _calls_past(own: Sequence[_CallersDef], called: Set[str]) -> set[str]:
+    """The calls no def of a prelude answers: of ``own``, its defs in order, and ``called``, the program's after it.
+
+    A def answers the calls written after it.
+    """
+    answered: set[str] = set()
+    calls: set[str] = set()
+    for definition in own:
+        calls |= definition.calls - answered
+        answered.add(definition.key)
+    return calls | (called - answered)
 
 
 def _names(calls: Iterable[str]) -> frozenset[str]:
@@ -322,7 +455,10 @@ def _spelled(definition: PreludeDef) -> str:
 
 def joined_digest(library_digest: str, functions: Iterable[FunctionText]) -> str:
     """The digest of the library ``library_digest`` names with ``functions``, in any order; its own with none."""
-    joined = sorted((one.source, one.name, str(one.arity), one.text) for one in functions)
+    joined = sorted(
+        (one.source, one.name, str(one.arity), one.text, *(() if one.owner is None else (one.owner,)))
+        for one in functions
+    )
     return sources_digest([(library_digest,), *joined]) if joined else library_digest
 
 
@@ -374,18 +510,34 @@ class _Candidate:
 
 
 def build_library(
-    files: Mapping[str, str], functions: Sequence[FunctionText] = (), *, reserved_prefixes: Sequence[str] = ()
+    files: Mapping[str, str],
+    functions: Sequence[FunctionText] = (),
+    *,
+    reserved_prefixes: Sequence[str] = (),
+    owners: Mapping[str, str | None] | None = None,
+    readers: Mapping[str, Set[str] | None] | None = None,
 ) -> JqLibrary:
     """The library of ``files``, file id to jq text, each a run of top-level defs, and of ``functions``.
 
     The defs of the files are ordered so each follows every one of them it calls, ties broken by file id and position
     in the file. The functions follow, listed as given: their texts are not read. A file that is not a run of
     top-level defs gives no def (:attr:`JqLibrary.unread`), and a def whose calls cannot be read is listed as its text.
+
+    ``readers`` gives the principals in whose view the defs of each file, by its id, and of each function, by its
+    source, are, ``None`` for every principal's; ``owners`` the principal whose text each file is, a function naming
+    its own, ``None`` for a file whose calls are read in the view they are composed in. The two are given together, for
+    every source, or the library has one view, of every def.
+
     Raises :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` naming the file and def when a file's def has a name
     that begins with one of ``reserved_prefixes``, or defs of files call each other in a cycle; and naming both owners
-    when two defs share a name and arity.
+    when two defs share a name and arity, or a def and a function jq defines do.
     """
-    if not files:
+    if (owners is None) != (readers is None):
+        raise ValueError("build_library takes owners and readers together")
+    owned = {} if owners is None else {file: owners[file] for file in files}
+    if readers is not None:
+        readers = {source: readers[source] for source in sorted({*files, *(one.source for one in functions)})}
+    if not files and readers is None:
         return NO_LIBRARY.with_functions(functions)
     candidates: list[_Candidate] = []
     unread: dict[str, str] = {}
@@ -393,7 +545,7 @@ def build_library(
         try:
             candidates += _file_candidates(file, files[file])
         except _UNREADABLE as exc:
-            unread[file] = f"jq library file {file!r} is not a run of top-level defs: {exc}"
+            unread[file] = _no_run_of_defs(exc)
     _refuse_reserved(candidates, reserved_prefixes)
     _refuse_twice({}, ((candidate.key, repr(candidate.file)) for candidate in candidates))
     keyed = {candidate.key: candidate for candidate in candidates}
@@ -403,16 +555,56 @@ def build_library(
         {key: repr(candidate.file) for key, candidate in keyed.items()},
     )
     defs = tuple(
-        LibraryDef(one.definition.name, one.definition.arity, one.file, _spelled(one.definition), position)
+        LibraryDef(
+            one.definition.name,
+            one.definition.arity,
+            one.file,
+            _spelled(one.definition),
+            position,
+            owned.get(one.file),
+        )
         for position, one in enumerate(keyed[key] for key in order)
     )
     return JqLibrary(
         defs=defs,
         by_name=_by_name(defs, {}),
         files=tuple(sorted(files)),
-        digest=sources_digest(sorted(files.items())),
+        digest=sources_digest([*sorted(files.items()), *_ownership_parts(owned, readers)]),
         unread=unread,
+        readers=readers,
     ).with_functions(functions)
+
+
+def _ownership_parts(
+    owners: Mapping[str, str | None], readers: Mapping[str, Set[str] | None] | None
+) -> Iterator[tuple[str, ...]]:
+    """What a library's digest covers of its ownership, each a run of three parts or more, as no file's is."""
+    for file in sorted(owners):
+        owner = owners[file]
+        yield ("composed by", file, "") if owner is None else ("owner", file, owner)
+    for source, principals in (readers or {}).items():
+        yield ("in every view", source, "") if principals is None else ("in view of", source, "", *sorted(principals))
+
+
+def spelled_files(files: Mapping[str, str]) -> dict[str, str]:
+    """Each text of ``files``, by file id, from its first def on as typed, its comments gone.
+
+    Raises :class:`~tai42_kit.utils.data.jq_errors.JqLibraryFileError` for the first file that is not a run of
+    top-level defs. The texts are read whole, holding the GIL: it runs in a compute worker.
+    """
+    spelled: dict[str, str] = {}
+    for file, text in files.items():
+        try:
+            tokens = tokenize(text)
+            prelude_definitions(tokens)
+        except _UNREADABLE as exc:
+            raise JqLibraryFileError(file, _no_run_of_defs(exc)) from exc
+        spelled[file] = spell(tokens)
+    return spelled
+
+
+def _no_run_of_defs(exc: Exception) -> str:
+    return f" is not a run of top-level defs: {exc}"
 
 
 def _by_name(
@@ -448,10 +640,11 @@ def _refuse_reserved(candidates: Sequence[_Candidate], reserved_prefixes: Sequen
 
 
 def _refuse_twice(owners: dict[str, str], added: Iterable[tuple[str, str]]) -> None:
-    """Add each def of ``added``, its ``name/arity`` and owner, to ``owners``; refuse one that is there."""
+    """Add each def of ``added``, its ``name/arity`` and owner, to ``owners``; refuse one there or that jq defines."""
     for key, owner in added:
-        if key in owners:
-            raise JqLibraryError(f"jq library def {key} is defined twice: in {owners[key]} and in {owner}")
+        held = "jq's builtins" if key in jq_builtins() else owners.get(key)
+        if held is not None:
+            raise JqLibraryError(f"jq library def {key} is defined twice: in {held} and in {owner}")
         owners[key] = owner
 
 
@@ -503,10 +696,13 @@ def _cycle[O: (int, tuple[str, int])](
 
 
 class JqLibraryProvider(Protocol):
-    """Where the kit takes the current library from, and tells which library files a composition used."""
+    """Where the kit takes an owner's view of the library from, and tells which library files a composition used."""
 
-    async def current(self) -> JqLibrary:
-        """The library every program is composed with now; raises the error of a library that does not build."""
+    async def view_of(self, owner: str | None) -> JqLibrary:
+        """The library the programs of a thing ``owner`` holds compose with.
+
+        Raises the error of a library that does not build.
+        """
         ...
 
     def note_reads(self, files: Iterable[str]) -> None:
@@ -515,9 +711,9 @@ class JqLibraryProvider(Protocol):
 
 
 class _NoLibrary:
-    """The provider of a process with no library: every program composes :data:`NO_LIBRARY`."""
+    """The provider of a process with no library: every view is :data:`NO_LIBRARY`."""
 
-    async def current(self) -> JqLibrary:
+    async def view_of(self, owner: str | None) -> JqLibrary:
         return NO_LIBRARY
 
     def note_reads(self, files: Iterable[str]) -> None:
@@ -537,7 +733,7 @@ def bind_library_provider(provider: JqLibraryProvider) -> JqLibraryProvider:
 
 @contextmanager
 def pinned(library: JqLibrary) -> Iterator[None]:
-    """Inside the block, every composition in this context uses ``library`` instead of asking the provider."""
+    """Inside the block, every composition in this context uses ``library``."""
     token = _pinned.set(library)
     try:
         yield
@@ -545,10 +741,22 @@ def pinned(library: JqLibrary) -> Iterator[None]:
         _pinned.reset(token)
 
 
+@asynccontextmanager
+async def bound_view(owner: str | None) -> AsyncIterator[None]:
+    """Inside the block, every composition in this context uses the provider's view of ``owner``.
+
+    The view is asked for on entry, so a library that does not build raises there.
+    """
+    with pinned(await _provider.view_of(owner)):
+        yield
+
+
 async def current_library() -> JqLibrary:
-    """The library this context composes with: the pinned one, else the provider's current one."""
+    """The library this context composes with; raises ``RuntimeError`` where no block binds one."""
     library = _pinned.get()
-    return library if library is not None else await _provider.current()
+    if library is None:
+        raise RuntimeError("no view of the jq library is bound: a jq program composes in the view its door binds")
+    return library
 
 
 def note_library_reads(files: Iterable[str]) -> None:

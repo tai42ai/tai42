@@ -8,10 +8,12 @@ from typing import Any
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.messages.content import create_image_block
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 from tai42_contract.interactions import CallerAskLanding, declare_caller_ask_landing
 from tai42_contract.template import TemplatedText
+from tai42_kit.llm import call_model, models
 from tai42_kit.llm.checkpoint.redis_thread_name import MAX_STORED_NAME_BYTES, CheckpointThreadNameError
+from tai42_kit.llm.settings import LLMSettings
 
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.model_call.errors import (
@@ -22,6 +24,7 @@ from tai42_skeleton.operations.model_call.errors import (
 )
 from tai42_skeleton.operations.model_call.input import Attachment, ModelCallArguments
 from tai42_skeleton.operations.model_call.names import minted_thread_name, stored_thread_name
+from tai42_skeleton.tools.binding.errors import UnknownToolError, UnreachedToolError
 
 from ..._fakes.scripted_chat import answer, call
 from ._rig import DURABLE, Rig, RigTool, asking_tool, rig_bound
@@ -63,11 +66,6 @@ def test_a_minted_name_is_the_principals_and_named_to_no_caller() -> None:
             {"input": {"text": "hi", "unseen": [{"role": "user", "content": " "}]}, "thread": "t"},
             "unseen line 0 needs role user or assistant and a content or an attachment",
         ),
-        ({"input": {"text": "hi"}, "tools": ["nowhere"]}, "unknown tool nowhere"),
-        (
-            {"input": {"text": "hi"}, "presets": [{"name": "p1", "base_tool": "nowhere", "description": "d"}]},
-            "unknown tool nowhere",
-        ),
         ({"input": {"text": "hi"}, "response_format": {"type": "object"}}, "response_format needs a top-level title"),
         (
             {"input": {"text": "hi"}, "thread": "t", "checkpoint_provider": "nowhere"},
@@ -103,6 +101,61 @@ async def test_a_refused_input_answers_its_text_before_any_model_request(
         await rig.call(**arguments)
     assert (raised.value.status, raised.value.message) == (400, refusal)
     assert model.sent == []
+    assert all(not list(saver.list(None)) for saver in rig.savers.values())
+
+
+@pytest.mark.parametrize(
+    "named",
+    [
+        {"tools": ["nowhere"]},
+        {"presets": [{"name": "p1", "base_tool": "nowhere", "description": "d"}]},
+        {"tools": ["left"]},
+    ],
+    ids=["a tool", "a preset's base", "a tool gone since it was found"],
+)
+async def test_a_tool_the_call_may_not_name_is_refused_as_a_dispatch_of_it_is(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, named: dict[str, Any]
+) -> None:
+    async def gone(names: list[str]) -> list[Any]:
+        raise UnknownToolError(names[0])
+
+    model = rig.script()
+    rig.tools.add(RigTool(name="left", run=lambda: "never"))
+    monkeypatch.setattr(rig.tools, "get_client_tools", gone)
+    with pytest.raises(UnreachedToolError) as raised:
+        await rig.call(input={"text": "hi"}, thread="t", **named)
+    assert (raised.value.status, raised.value.message) == (404, f"unknown tool: {raised.value.tool_name}")
+    assert model.sent == []
+    assert all(not list(saver.list(None)) for saver in rig.savers.values())
+
+
+@pytest.mark.parametrize(
+    ("llm_kwargs", "refusal"),
+    [
+        (
+            {"temperature": "given-value"},
+            "openai: temperature: Input should be a valid number, unable to parse string as a number",
+        ),
+        ({"model_kwargs": ["given-value"]}, "openai: model_kwargs: must be an object of settings by their names"),
+        ({"model": ["given-value"]}, "openai: model: its value is refused"),
+        (
+            {"openai_proxy": "given-value"},
+            "openai: the value of one of these settings is refused: api_key, model, openai_proxy",
+        ),
+        (
+            {"provider": "google"},
+            "openai: provider: is not a setting of the model; it is named beside the settings",
+        ),
+    ],
+)
+async def test_a_wrong_model_setting_is_refused_by_name_with_no_value_given_or_held(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, llm_kwargs: dict[str, Any], refusal: str
+) -> None:
+    monkeypatch.setattr(call_model, "get_llm_async", models.get_llm_async)
+    monkeypatch.setattr(call_model, "llm_settings", lambda: LLMSettings(model="m", api_key=SecretStr("held-key")))
+    with pytest.raises(BadRequestError) as raised:
+        await rig.call(input={"text": "hi"}, thread="t", llm_provider="openai", llm_kwargs=llm_kwargs)
+    assert (raised.value.status, raised.value.message) == (400, refusal)
     assert all(not list(saver.list(None)) for saver in rig.savers.values())
 
 

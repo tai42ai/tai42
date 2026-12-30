@@ -7,7 +7,7 @@ answer; on a template's route the inbound's own record answers with the greeting
 record of its own. A SECOND inbound from that address carries no greeting — first contact is the person-row
 creation, and the row now exists. When the template references ``{pairing_code}``, a fresh code is minted at
 greeting time and rendered into the greeting message; that code is a real, live pair code — redeeming it from another
-channel links the two (a greeting code can chain another channel).
+channel links the two (a greeting code can chain another channel). The record keeps the code masked.
 """
 
 from __future__ import annotations
@@ -16,7 +16,9 @@ from collections.abc import Callable
 from urllib.parse import urlencode
 
 import pytest
+from tai42_skeleton.conversations.pair_code_mask import PAIR_CODE_MASK
 
+from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, WHATSAPP_INBOUND_PATH, post_inbound
 from tai42_e2e.manifests import (
     BRIDGE_TWILIO_CLIENT,
     BRIDGE_TWILIO_CLIENT_B,
@@ -27,15 +29,7 @@ from tai42_e2e.manifests import (
 )
 from tai42_e2e.session_deadline import SESSION_DEADLINE
 
-from ._bridge_support import (
-    LINKED_TEXT,
-    TWILIO_INBOUND_PATH,
-    WHATSAPP_INBOUND_PATH,
-    BridgeHarness,
-    extract_pair_code,
-    post_inbound,
-    wait_send_to,
-)
+from ._bridge_support import LINKED_TEXT, BridgeHarness, extract_pair_code, wait_send_to
 
 pytestmark = [
     pytest.mark.needs(
@@ -95,12 +89,13 @@ async def test_greeting_leads_once_and_its_pairing_code_is_redeemable(
     )
     assert answer_send["body"] == f"echo: {answer1}", answer_send["body"]
 
-    # The inbound's own record answers with the greeting alone; the session's reply is not joined into it.
+    # The inbound's own record answers with the greeting alone, its code masked; the session's reply is not joined
+    # into it.
     thread_id = (await bridge.api().get(f"/api/conversations/{route_tw}/threads"))["items"][0]["thread_id"]
     transcript = await bridge.api().get(
         f"/api/conversations/{route_tw}/transcript?{urlencode({'thread_id': thread_id})}"
     )
-    assert f"{greet} {code}" in [item["answer"] for item in transcript["items"]], transcript["items"]
+    assert f"{greet} {PAIR_CODE_MASK}" in [item["answer"] for item in transcript["items"]], transcript["items"]
 
     # Second inbound from the SAME address: no greeting, no code — just the session's reply.
     second = bridge.twilio_inbound(

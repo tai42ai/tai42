@@ -8,11 +8,21 @@ at ask time, and the channels catalog route lists the registered names.
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
 
-from tai42_contract.channels import Channel, CorrelationStore, InboundAnswerResult, InboundBridge
+from tai42_contract.channels import (
+    AnswerClaim,
+    AnswerClaimOutcome,
+    Channel,
+    CorrelationStore,
+    InboundAnswerResult,
+    InboundBridge,
+    ReactionClaim,
+)
 from tai42_contract.conversations import DeliveryReceipt, channel_door
 from tai42_contract.doors import DoorDeclaration
+from tai42_contract.interactions import FormReactionClosedError, FormReactionHandlerError, FormReactionRequestError
 from tai42_kit.doors import register_door
 
 from tai42_skeleton.app.mount_map import packaged_spec_for_module
@@ -20,9 +30,11 @@ from tai42_skeleton.app.mount_map import packaged_spec_for_module
 if TYPE_CHECKING:
     from tai42_skeleton.app.server import TaiMCP
 
+logger = logging.getLogger(__name__)
+
 
 class ChannelsFacet:
-    """``app.channels`` — channel registration + lookup + the inbound-answer ladder (``AppChannels``)."""
+    """``app.channels`` — channel registration, lookup and the claims of inbound answers (``AppChannels``)."""
 
     __slots__ = ("_app",)
 
@@ -88,6 +100,57 @@ class ChannelsFacet:
             store=store,
             bridge=bridge,
         )
+
+    async def claim_answer(
+        self,
+        callback_url: str,
+        answer: Any,
+        *,
+        medium_message_id: str | None,
+        params: dict[str, str] | None,
+    ) -> AnswerClaim:
+        """Claim an answer for the question ``callback_url`` names (see :meth:`AppChannels.claim_answer`)."""
+        from tai42_skeleton.interactions.callback_claim import claim_typed_answer, resolve_claim, ticket_of
+
+        ticket = ticket_of(callback_url)
+        resolved = await resolve_claim(ticket)
+        if resolved is None:
+            return AnswerClaim(AnswerClaimOutcome.GONE)
+        interaction_id, state = resolved
+        return await claim_typed_answer(
+            interaction_id,
+            state,
+            answer,
+            ticket=ticket,
+            params=params,
+            medium_message_id=medium_message_id,
+            reply_to_medium_message_id=None,
+        )
+
+    async def react(self, callback_url: str, event: Any, values: Any) -> ReactionClaim:
+        """Run an open form's reaction (see :meth:`AppChannels.react`)."""
+        from tai42_skeleton.interactions.callback_claim import resolve_claim, ticket_of
+        from tai42_skeleton.interactions.reaction import react
+
+        resolved = await resolve_claim(ticket_of(callback_url))
+        if resolved is None:
+            return ReactionClaim(gone=True)
+        interaction_id, _state = resolved
+        try:
+            return ReactionClaim(update=await react(interaction_id, event, values, log_invalid_update=True))
+        except FormReactionClosedError:
+            return ReactionClaim(gone=True)
+        except FormReactionRequestError as exc:
+            return ReactionClaim(refused=exc.reason)
+        except FormReactionHandlerError as exc:
+            logger.exception("reaction: handler failed for interaction %s", interaction_id)
+            return ReactionClaim(refused=exc.reason)
+
+    def probe_interval_seconds(self) -> int:
+        """The deployment's one probe interval (see :meth:`AppChannels.probe_interval_seconds`)."""
+        from tai42_skeleton.channels.settings import channels_settings
+
+        return channels_settings().probe_interval_seconds
 
     async def record_send_receipt(
         self, channel: str, provider_message_id: str, status: DeliveryReceipt, *, errors: Any = None

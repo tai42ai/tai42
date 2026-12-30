@@ -72,9 +72,11 @@ async def test_get_member_flags_an_open_invitation(accounts_db: PostgresConnecti
     got = await users.get_member(member)
     assert got is not None
     assert (got["user_id"], got["email"], got["invited"]) == (member, "member@a-42.example", False)
+    assert got["has_password"] is True
     assert got["created_at"].tzinfo is not None
     assert (await users.get_member(invited) or {})["invited"] is True
     assert (await users.get_member(consumed) or {})["invited"] is False
+    assert (await users.get_member(consumed) or {})["has_password"] is False
     assert await users.get_member("usr-nobody") is None
 
 
@@ -92,7 +94,7 @@ async def test_create_read_and_list(accounts_db: PostgresConnectionSettings) -> 
 
     listed = await store.list()
     assert [u["user_id"] for u in listed] == [uid]
-    assert listed[0]["pending_invite"] is False  # a real password hash was written
+    assert listed[0]["has_password"] is True
 
 
 async def test_duplicate_email_maps_to_email_taken(accounts_db: PostgresConnectionSettings) -> None:

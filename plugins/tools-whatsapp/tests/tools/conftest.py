@@ -2,18 +2,22 @@
 
 The package is contract-facing and cannot import the skeleton app, so a capturing ``tai42_app``
 records what each module registers when it is (re)imported, letting a test assert the tool name.
-The ``stub_server`` fixture stands in for the Meta Graph API and ``whatsapp_env`` configures the
-tools' settings through real env parsing, so no test reaches a real Graph host.
+The ``stub_server`` fixture stands in for the Meta Graph API and ``whatsapp_env`` binds the call's
+connection and configures the tools' settings, so no test reaches a real Graph host.
 """
 
 from __future__ import annotations
 
 import os
 from collections.abc import Callable, Iterator
+from contextlib import ExitStack
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import SecretStr
+from tai42_contract.connectors import ConnectionCredential, ResolvedConnection, bound_call_connection
 from tai42_kit.net.testing import RoutedReplyServer, StubReply, StubResponder, routed_reply_server
 from tai42_kit.plugins.testing import RecordingTools, registrations_loader
 from tai42_kit.settings import reset_all_settings
@@ -54,24 +58,42 @@ def stub_server() -> Iterator[RoutedReplyServer]:
 
 @pytest.fixture
 def whatsapp_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., None]]:
-    """Configure the WhatsApp settings through real env parsing (so empty-string cases exercise the
-    production path) and clear the settings cache. Every ``CHANNEL_WHATSAPP_*`` name is removed
+    """Bind the call's WhatsApp connection and configure the WhatsApp settings through real env parsing.
+
+    ``access_token`` and ``waba_id`` are the connection's. Every ``CHANNEL_WHATSAPP_*`` name is removed
     first so the ambient environment cannot leak in."""
     for key in list(os.environ):
         if key.startswith("CHANNEL_WHATSAPP_"):
             monkeypatch.delenv(key, raising=False)
+    stack = ExitStack()
 
     def configure(
         *,
-        access_token: str | None = "tok-123",
-        waba_id: str | None = "WABA_1",
+        access_token: str = "tok-123",
+        waba_id: str = "WABA_1",
         api_base_url: str | None = None,
         timeout: float | None = None,
     ) -> None:
-        if access_token is not None:
-            monkeypatch.setenv("CHANNEL_WHATSAPP_ACCESS_TOKEN", access_token)
-        if waba_id is not None:
-            monkeypatch.setenv("CHANNEL_WHATSAPP_WABA_ID", waba_id)
+        stack.enter_context(
+            bound_call_connection(
+                ResolvedConnection(
+                    id="0b6f6d0e-2f6a-4f4c-9a3c-5d1e2f3a4b5c",
+                    connector_id="whatsapp",
+                    connector_display_name="WhatsApp",
+                    way="paste",
+                    kind="form",
+                    owner="alice",
+                    shared=False,
+                    account_identity="1000001",
+                    details={"waba_id": waba_id, "display_phone_number": "+1 555 0100"},
+                    enabled_sub_services=[],
+                    single=False,
+                    created_at=datetime(2026, 1, 1, tzinfo=UTC),
+                    credential_written_at=datetime(2026, 1, 1, tzinfo=UTC),
+                    credential=ConnectionCredential(fields={"access_token": SecretStr(access_token)}),
+                )
+            )
+        )
         if api_base_url is not None:
             monkeypatch.setenv("CHANNEL_WHATSAPP_API_BASE_URL", api_base_url)
         if timeout is not None:
@@ -79,5 +101,6 @@ def whatsapp_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., None
         reset_all_settings()
 
     reset_all_settings()
-    yield configure
+    with stack:
+        yield configure
     reset_all_settings()

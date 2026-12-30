@@ -39,14 +39,15 @@ async def e2e_lapse_connection(connection_id: str) -> dict:
 
     The record's ciphertext and slot are kept, written with the store's compare-and-set on the blob
     it read; a lost race raises."""
+    from dataclasses import replace
     from datetime import UTC, datetime, timedelta
 
     from tai42_skeleton.connectors.store import token_store
-    from tai42_skeleton.connectors.store.persistence import load_record_with_blob
+    from tai42_skeleton.connectors.store.persistence import load_connection
 
-    _record, blob = await load_record_with_blob(connection_id)
-    lapsed_at = datetime.now(UTC) - timedelta(seconds=1)
-    if not await token_store().put(connection_id, blob, expected_blob=blob, session_expires_at=lapsed_at):
+    connection = await load_connection(connection_id)
+    lapsed = replace(connection, session_expires_at=datetime.now(UTC) - timedelta(seconds=1))
+    if not await token_store().put(lapsed, expected_blob=connection.blob):
         raise RuntimeError(f"connection {connection_id} was written while its session was lapsed; nothing written")
     return {"lapsed": True}
 

@@ -39,6 +39,7 @@ pytestmark = pytest.mark.usefixtures(
     "process_app_bound",
     clean_server.__name__,
     "preset_use_admitted",
+    "every_preset_has_an_owner",
     "preset_manager_restored",
     "door_context",
     "as_the_platform",

@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from tai42_contract.errors import UnavailableError
+from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.states import StateTemplateDocument, WriteOrigin
 from tai42_kit.utils.data.jq_errors import JqLibraryError
 
@@ -26,15 +27,19 @@ from tai42_skeleton.operations import (
     operation,
 )
 from tai42_skeleton.operations.adapter import validate_body
+from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.response_models.states import (
     StateDeleteResult,
     StateTemplateCatalog,
     StateTemplateInstall,
+    StateTemplatePutQuery,
     StateTemplatePutRequest,
     StateTemplatePutResponse,
 )
 from tai42_skeleton.operations.states_door import parse_migration, states_door, states_facet
 from tai42_skeleton.operations.template_door import template_door
+from tai42_skeleton.ownership import acting_owns
+from tai42_skeleton.states.views import with_owner_names
 from tai42_skeleton.template.errors import NoStorageProviderError
 
 
@@ -45,39 +50,52 @@ from tai42_skeleton.template.errors import NoStorageProviderError
     response_model=StateTemplateCatalog,
 )
 async def list_state_templates() -> list[dict[str, Any]]:
-    """Every platform state-template document (the reusable schema fragments), each with the catalog columns.
+    """The state-template documents (the reusable schema fragments) in the caller's reach, with the catalog columns.
 
-    ``attached_to`` (the number of states it is attached on) and ``shipped_default``
-    (whether it is an unedited shipped default).
+    ``attached_to_own`` and ``attached_to_others`` (the number of the caller's states and of others' states it is
+    attached on), ``delete_refusal`` (why the caller's delete of it is refused: it is not theirs, or it is attached;
+    else ``null``), ``shipped_default`` (whether it is an unedited shipped default), its owner, whether it
+    is enabled and whom it is shared with.
     """
     with states_door():
-        return await states_facet().list_templates_catalog()
+        return await with_owner_names(await states_facet().list_templates_catalog())
 
 
 @operation(
     summary="Get a state template",
     tags=["states"],
-    errors=[NotSupportedError, NotFoundError],
+    errors=[NotSupportedError, RecordOutOfReachError],
     response_model=StateTemplateInstall,
 )
 async def get_state_template(name: str) -> dict[str, Any]:
     """One state template by name with its jq file, in the shape the upload takes.
 
-    ``document`` is the template document and ``jq`` the stored text of its jq file, ``None`` when it has none.
+    ``document`` is the template document and ``jq`` the text of its jq file, ``None`` when it has none: as its owner
+    typed it to the owner, the rendered copy the library runs to everyone else.
     """
     with states_door():
-        doc = await states_facet().get_template(name)
-    if doc is None:
-        raise NotFoundError(f"no state template named {name!r}")
-    return {"document": doc.model_dump(), "jq": await template_library_file(name)}
+        stored = await states_facet().owned_template(name)
+    typed = acting_owns(stored.ownership)
+    return {
+        "document": stored.document.model_dump(),
+        "jq": stored.jq_source if typed else await template_library_file(name),
+    }
 
 
 @operation(
     summary="Create or replace a state template and its jq file",
     tags=["states"],
     destructive=True,
-    errors=[NotSupportedError, NoStorageProviderError, ValidationRejectedError, ConflictError, UnavailableError],
+    errors=[
+        NotSupportedError,
+        NoStorageProviderError,
+        ValidationRejectedError,
+        ConflictError,
+        UnavailableError,
+        *OWNER_ACT_ERRORS,
+    ],
     request_model=StateTemplatePutRequest,
+    query_model=StateTemplatePutQuery,
     response_model=StateTemplatePutResponse,
 )
 async def put_state_template(
@@ -119,7 +137,7 @@ async def put_state_template(
     summary="Delete a state template and its jq file",
     tags=["states"],
     destructive=True,
-    errors=[NotSupportedError, NotFoundError, ConflictError, ValidationRejectedError],
+    errors=[NotSupportedError, NotFoundError, ConflictError, ValidationRejectedError, *OWNER_ACT_ERRORS],
     response_model=StateDeleteResult,
 )
 async def delete_state_template(name: str) -> dict[str, Any]:

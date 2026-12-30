@@ -5,7 +5,7 @@ replica A; the web channel appends the question to that pair's transcript; the v
 SSE door on replica B replays it; the visitor POSTs the answer to the public answer route on
 B, which forwards it to the interactions callback (also B-served); the blocked run resumes
 on A. No vendor and no stub sit in the middle — the doors under test ARE the medium, and
-the visitor's ``tai_web_session`` cookie is their whole credential.
+the visitor's session cookie of that chat is their whole credential.
 
 That cookie carries a SECRET token only: the conversation address it stands for is
 registered server-side and never sent to the client, so the fail-closed negatives here are
@@ -30,7 +30,7 @@ from tai42_e2e.asks import ask_over
 from tai42_e2e.pending_asks import find_pending, is_pending
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.webchat import SESSION_COOKIE, mint_unregistered_token
+from tai42_e2e.webchat import mint_unregistered_token, session_cookie_name
 
 from ._support import WebChannelCase, await_true, count_correlation_keys, post_callback, tool_content_text
 
@@ -162,7 +162,8 @@ async def test_answer_door_fails_closed_without_the_owning_session(
         # A well-formed token that was never REGISTERED: it passes the cookie's format gate
         # and still resolves to no visitor, so it is the same "no session" refusal — it
         # never becomes a fresh address of its own.
-        invented = await case.web.answer(interaction_id, answer, cookies={SESSION_COOKIE: mint_unregistered_token()})
+        unregistered = {session_cookie_name(case.web.identity): mint_unregistered_token()}
+        invented = await case.web.answer(interaction_id, answer, cookies=unregistered)
         assert invented.status_code == 401, invented.text
         assert invented.json()["code"] == "session_missing"
 

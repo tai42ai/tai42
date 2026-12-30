@@ -84,6 +84,16 @@ def test_a_slashed_record_key_synthesizes_and_pins_the_record_route():
     assert route.raw_path_matched is True
 
 
+def test_a_slashed_entry_title_synthesizes_and_pins_its_door():
+    from tai42_skeleton.authz.check import _own_route
+
+    reset_route_index()
+    meta = _op(OperationRegistry(), route="/api/mcp-config/entries/{title}", method="DELETE")
+    path = synthesize_path(meta, {"title": "io.github.acme/search"})
+    assert path == "/api/mcp-config/entries/io.github.acme%2Fsearch"
+    assert _own_route(meta, path, "DELETE").name == "remove_mcp_entry"
+
+
 def test_synthesize_path_preserves_slash_in_path_converter_value():
     reg = OperationRegistry()
     meta = _op(reg, route="/api/resources/{resource_id:path}")
@@ -553,16 +563,14 @@ def test_a_mounted_surface_is_absent_from_the_route_index():
         methods=["GET", "POST"],
         name="sub_mcp_mount",
         summary="Sub-MCP app mount",
+        ahead_of_handlers=False,
         door=TEST_ROUTES_DOOR.name,
     )
     reset_route_index()
     try:
         assert resolve_route_meta("/app/alpha", "POST") is None
-        # The GET still lands where it always did — on the public SPA catch-all that
-        # textually covers it — never on the mount's own record.
-        get_meta = resolve_route_meta("/app/alpha", "GET")
-        assert get_meta is not None
-        assert not get_meta.mounted
+        # Nor to the Studio catch-all, which covers the GET too and which the mount answers before.
+        assert resolve_route_meta("/app/alpha", "GET") is None
     finally:
         route_registry._routes.pop(("/app/{path:path}", ("GET", "POST")), None)
         reset_route_index()
@@ -1087,6 +1095,11 @@ def _recorded_login_route(*, pre_auth: bool = True):
     its own footing rather than depending on the login router's once-per-process import."""
     key = (_LOGIN_PATH, ("GET",))
     prior = route_registry._routes.get(key)
+    generation = route_registry._generation.write_target()
+    served, shapes = dict(generation.served), list(generation.shapes)
+    # The first row of an address stays, so one already served makes way for this declaration.
+    generation.served.pop(key, None)
+    generation.shapes[:] = [entry for entry in shapes if entry.meta.path != _LOGIN_PATH]
     route_registry.record(
         path=_LOGIN_PATH,
         methods=["GET"],
@@ -1110,6 +1123,7 @@ def _recorded_login_route(*, pre_auth: bool = True):
             route_registry._routes.pop(key, None)
         else:
             route_registry._routes[key] = prior
+        generation.served, generation.shapes = served, shapes
         reset_route_index()
 
 

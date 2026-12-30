@@ -37,6 +37,7 @@ from .conftest import (
     install_send_channel,
     person_address,
     send_records,
+    serve_routes,
     standing_person,
 )
 from .pairing_harness import ASSISTANT_TARGET, pairing_channel_route, person_store, seed_target_config
@@ -54,24 +55,26 @@ _TEXTS = ReplyTexts.model_validate({"error": {"es": "Algo salió mal.", "de": "E
 # -- how it is kept ----------------------------------------------------------
 
 
-async def test_the_last_statement_stands_in_its_canonical_spelling_for_the_retention(conversations_env):
+async def test_the_last_statement_stands_in_its_canonical_spelling_for_the_retention(conversations_env, monkeypatch):
+    serve_routes(monkeypatch)
     store = _store()
-    assert await store.get_thread_locale("th") is None
+    assert await store.get_thread_locale("bridge:line:+1") is None
 
-    assert await store.set_thread_locale("th", "he") == "he"
-    assert await store.set_thread_locale("th", "pt-br") == "pt-BR"
+    assert await store.set_thread_locale("bridge:line:+1", "he") == "he"
+    assert await store.set_thread_locale("bridge:line:+1", "pt-br") == "pt-BR"
 
-    assert await store.get_thread_locale("th") == "pt-BR"
-    assert await store.get_thread_locale("other") is None
-    key = store.settings.keyspace.thread_locale_key("th")
+    assert await store.get_thread_locale("bridge:line:+1") == "pt-BR"
+    assert await store.get_thread_locale("bridge:line:+2") is None
+    key = store.settings.keyspace.thread_locale_key("bridge:line:+1")
     assert conversations_env.ttl_ms[key] == store.settings.answer_retention_ttl_seconds * 1000
 
 
-async def test_a_malformed_language_is_refused_and_the_last_one_stands():
-    await _store().set_thread_locale("th", "he")
+async def test_a_malformed_language_is_refused_and_the_last_one_stands(monkeypatch):
+    serve_routes(monkeypatch)
+    await _store().set_thread_locale("bridge:line:+1", "he")
     with pytest.raises(InvalidLocaleError):
-        await _store().set_thread_locale("th", "hebrew!")
-    assert await _store().get_thread_locale("th") == "he"
+        await _store().set_thread_locale("bridge:line:+1", "hebrew!")
+    assert await _store().get_thread_locale("bridge:line:+1") == "he"
 
 
 @pytest.mark.parametrize("deleted", ["thread", "route"])
@@ -85,6 +88,7 @@ async def test_it_is_deleted_with_its_thread(conversations_env, monkeypatch, del
     if deleted == "thread":
         await _store().drop_thread("line", record.thread_id)
     else:
+        conversations_env.drop_route("line")
         await _store().drop_route_threads("line")
 
     assert await _store().get_thread_locale(record.thread_id) is None
@@ -222,7 +226,7 @@ async def test_half_an_address_is_refused(named):
 
 async def test_an_address_the_channel_refuses_is_refused(monkeypatch):
     class _Refusing(FakeChannel):
-        def resolve_address(self, recipient, sender_identity):
+        async def resolve_address(self, recipient, sender_identity):
             raise ChannelAddressError("not on the allowlist")
 
     monkeypatch.setattr(language_module, "resolve_channel", lambda name: _Refusing())

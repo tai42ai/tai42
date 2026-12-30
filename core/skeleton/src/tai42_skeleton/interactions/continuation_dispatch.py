@@ -33,21 +33,21 @@ from tai42_contract.interactions import (
     DeliveryAddress,
     InteractionRequest,
     InteractionResponse,
+    RunFollowUp,
 )
+from tai42_contract.ownership import RecordFrame
 from tai42_contract.presets import PresetParkStages
 from tai42_contract.states import StateContext, SubjectCandidates
 
 from tai42_skeleton.access_control.user import PLATFORM_PROVENANCE_PREFIX
 from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.interactions.continuation import drive_and_deliver
+from tai42_skeleton.interactions.expiry import EXPIRY_ANSWERED_BY
 from tai42_skeleton.interactions.settings import InteractionsSettings
-from tai42_skeleton.interactions.store import ContinuationDue, InteractionStore, ttl
+from tai42_skeleton.interactions.store import ContinuationDue, InteractionStore, park_subject_candidates, ttl
 
 logger = logging.getLogger(__name__)
 
-# The skeleton-side surface both answer doors and the reaper resolve a park through.
-# ``EXPIRY_ANSWER`` is re-exported from the contract so callers reach the fire seam
-# and the expiry marker from one place.
 __all__ = [
     "CALLER_RESUMED_BY",
     "CANCEL_ANSWERED_BY",
@@ -60,15 +60,11 @@ __all__ = [
     "redeliver_continuation",
 ]
 
-# Recorded as the answerer when the reaper resolves a park by expiry — in the platform's provenance
-# namespace, which no principal id lies in.
-EXPIRY_ANSWERED_BY: Final[str] = f"{PLATFORM_PROVENANCE_PREFIX}expiry"
-
 # Recorded as the answerer when a person's cancel withdraws a park whose continuation still fires
-# (a session's ask): in the same namespace, so no principal id can equal it.
+# (a session's ask): in the platform's provenance namespace, so no principal id can equal it.
 CANCEL_ANSWERED_BY: Final[str] = f"{PLATFORM_PROVENANCE_PREFIX}cancel"
 
-# Recorded as the answerer of an answer delivered through the callback door.
+# Recorded as the answerer of an answer claimed by its question's ticket.
 EXTERNAL_CALLBACK_ANSWERED_BY: Final[str] = f"{PLATFORM_PROVENANCE_PREFIX}external-callback"
 
 # Recorded as the answerer of a caller resume: the resolving run, not a human.
@@ -115,6 +111,8 @@ def _spawn_detached_delivery(
     candidates: SubjectCandidates | None,
     deferred_binding: DeferredBinding | None = None,
     output_stages: PresetParkStages | None = None,
+    record_frames: Sequence[RecordFrame] = (),
+    follow_up: RunFollowUp | None = None,
     session: str | None = None,
 ) -> None:
     """Spawn the detached drive-and-deliver task, holding a strong reference until it ends.
@@ -146,6 +144,8 @@ def _spawn_detached_delivery(
             receives_outcome=False,
             deferred_binding=deferred_binding,
             output_stages=output_stages,
+            record_frames=record_frames,
+            follow_up=follow_up,
             session=session,
         ),
         name=f"interaction-continuation-{interaction_id}",
@@ -190,11 +190,6 @@ def dispatch_continuation(
     # The model's async validator guarantees the identity is set alongside the tool.
     if request.continuation_identity is None:
         raise AssertionError
-    candidates = (
-        request.continuation_state_context.addressed_subjects()
-        if request.continuation_state_context is not None
-        else None
-    )
     _spawn_detached_delivery(
         store,
         identity=request.continuation_identity,
@@ -211,9 +206,11 @@ def dispatch_continuation(
         chain_keys=request.chain_keys,
         delivery=request.delivery,
         run_delivery_id=request.run_delivery_id,
-        candidates=candidates,
+        candidates=park_subject_candidates(request),
         deferred_binding=request.deferred_binding,
         output_stages=request.deferred_output_stages,
+        record_frames=request.record_frames,
+        follow_up=request.follow_up,
         session=request.session,
     )
 
@@ -229,7 +226,6 @@ def redeliver_continuation(store: InteractionStore, due: ContinuationDue) -> Non
     the drive's resume lineage, so this detached redelivery binds the run's address, delivery
     identity and chain lineage without re-reading the request.
     """
-    candidates = due.state_context.addressed_subjects() if due.state_context is not None else None
     _spawn_detached_delivery(
         store,
         identity=due.identity,
@@ -246,9 +242,11 @@ def redeliver_continuation(store: InteractionStore, due: ContinuationDue) -> Non
         chain_keys=due.chain_keys,
         delivery=due.delivery,
         run_delivery_id=due.run_delivery_id,
-        candidates=candidates,
+        candidates=due.addressed_subjects,
         deferred_binding=due.deferred_binding,
         output_stages=due.deferred_output_stages,
+        record_frames=due.record_frames,
+        follow_up=due.follow_up,
         session=due.session,
     )
 

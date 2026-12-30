@@ -10,9 +10,8 @@ import pytest
 from tai42_contract.channels import AnswerForwardError, ChannelDeliveryError, InboundAnswerOutcome, ReplyWindow
 
 import tai42_channel_twilio.inbound  # noqa: F401  (route registration side-effect)
-from tai42_channel_twilio.channel import TwilioChannel
 
-from .conftest import FakeHttpx, FakeRedis, signed_request
+from .conftest import DEFAULT_CONNECTION_ID, FakeHttpx, FakeRedis, StubConnectors, make_channel, signed_request
 
 pytestmark = pytest.mark.usefixtures("twilio_env")
 
@@ -34,6 +33,11 @@ def _pairs(*, sid: str = "SM900", to: str = _WA_TWILIO, sender: str = _WA_HUMAN)
 
 def _window_keys(fake_redis: FakeRedis) -> list[str]:
     return [key for key in fake_redis.store if key.startswith("channel:twilio:reply-window:")]
+
+
+@pytest.fixture(autouse=True)
+def whatsapp_sender(stub_app) -> None:
+    stub_app.connectors.connect("whatsapp", _WA_TWILIO)
 
 
 # --- What an inbound writes ---------------------------------------------------
@@ -144,8 +148,8 @@ async def test_a_later_inbound_moves_the_window_forward(
 
 
 async def test_an_sms_recipient_has_no_window(stub_app, fake_redis: FakeRedis):
-    assert await TwilioChannel().reply_window(recipient=_SMS_HUMAN) == ReplyWindow(state="none", closes_at=None)
-    assert await TwilioChannel().reply_window(recipient=_SMS_HUMAN, sender_identity=_SMS_TWILIO) == ReplyWindow(
+    assert await make_channel().reply_window(recipient=_SMS_HUMAN) == ReplyWindow(state="none", closes_at=None)
+    assert await make_channel().reply_window(recipient=_SMS_HUMAN, sender_identity=_SMS_TWILIO) == ReplyWindow(
         state="none", closes_at=None
     )
 
@@ -156,7 +160,7 @@ async def test_a_fresh_whatsapp_pair_reads_open_until_its_close_time(
     await handler(signed_request(_pairs()))
     closes_at = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=int(fake_redis.store[_WA_KEY]))
 
-    window = await TwilioChannel().reply_window(recipient=_WA_HUMAN, sender_identity=_WA_TWILIO)
+    window = await make_channel().reply_window(recipient=_WA_HUMAN, sender_identity=_WA_TWILIO)
 
     assert window == ReplyWindow(state="open", closes_at=closes_at)
 
@@ -165,7 +169,7 @@ async def test_the_reported_close_time_is_whole_seconds_rounded_down(stub_app, f
     whole_second = (datetime.now(UTC) + timedelta(hours=1)).replace(microsecond=0)
     fake_redis.store[_WA_KEY] = str(_ms(whole_second) + 456)
 
-    window = await TwilioChannel().reply_window(recipient=_WA_HUMAN, sender_identity=_WA_TWILIO)
+    window = await make_channel().reply_window(recipient=_WA_HUMAN, sender_identity=_WA_TWILIO)
 
     assert window == ReplyWindow(state="open", closes_at=whole_second)
     dumped = window.model_dump(mode="json")["closes_at"]
@@ -174,39 +178,42 @@ async def test_the_reported_close_time_is_whole_seconds_rounded_down(stub_app, f
 
 
 async def test_a_whatsapp_pair_without_a_message_reads_closed(stub_app, fake_redis: FakeRedis):
-    window = await TwilioChannel().reply_window(recipient=_WA_HUMAN, sender_identity=_WA_TWILIO)
+    window = await make_channel().reply_window(recipient=_WA_HUMAN, sender_identity=_WA_TWILIO)
 
     assert window == ReplyWindow(state="closed", closes_at=None)
 
 
-async def test_no_sender_identity_reads_the_configured_from_number(
-    stub_app, fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
-):
-    from tai42_kit.settings import reset_all_settings
+async def test_a_named_sender_reads_no_connection(connectors: StubConnectors, fake_redis: FakeRedis):
+    await make_channel().reply_window(recipient=_WA_HUMAN, sender_identity=_WA_TWILIO)
 
-    monkeypatch.setenv("CHANNEL_TWILIO_FROM", _WA_TWILIO)
-    reset_all_settings()
+    assert connectors.reads == []
+
+
+async def test_no_sender_identity_reads_the_default_connections_number(
+    connectors: StubConnectors, fake_redis: FakeRedis
+):
+    connectors.connect(DEFAULT_CONNECTION_ID, _WA_TWILIO)
     fake_redis.store[_WA_KEY] = str(_ms(datetime.now(UTC)) + 60_000)
 
-    window = await TwilioChannel().reply_window(recipient=_WA_HUMAN)
+    window = await make_channel().reply_window(recipient=_WA_HUMAN)
 
     assert window.state == "open"
 
 
-async def test_no_sender_identity_and_no_from_number_is_a_delivery_error(
+async def test_no_sender_identity_and_no_default_connection_is_a_delivery_error(
     stub_app, fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
 ):
     from tai42_kit.settings import reset_all_settings
 
-    monkeypatch.delenv("CHANNEL_TWILIO_FROM")
+    monkeypatch.delenv("CHANNEL_TWILIO_DEFAULT_CONNECTION")
     reset_all_settings()
 
-    with pytest.raises(ChannelDeliveryError, match="CHANNEL_TWILIO_FROM"):
-        await TwilioChannel().reply_window(recipient=_WA_HUMAN)
+    with pytest.raises(ChannelDeliveryError, match="CHANNEL_TWILIO_DEFAULT_CONNECTION"):
+        await make_channel().reply_window(recipient=_WA_HUMAN)
 
 
 async def test_a_corrupt_stored_value_raises(stub_app, fake_redis: FakeRedis):
     fake_redis.store[_WA_KEY] = "garbage"
 
     with pytest.raises(ValueError, match="not an integer"):
-        await TwilioChannel().reply_window(recipient=_WA_HUMAN, sender_identity=_WA_TWILIO)
+        await make_channel().reply_window(recipient=_WA_HUMAN, sender_identity=_WA_TWILIO)

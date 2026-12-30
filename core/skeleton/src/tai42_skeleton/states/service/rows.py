@@ -11,10 +11,14 @@ from __future__ import annotations
 from typing import Any
 
 from pydantic import TypeAdapter
+from tai42_contract.ownership import OwnedRecord
 from tai42_contract.states.errors import ValueValidationError
 from tai42_contract.states.models import StateDeclaration
+from tai42_contract.states.ownership import OwnershipView
 from tai42_contract.template import TemplatedText
 from tai42_kit.utils.render import resolve_schema_body
+
+from tai42_skeleton.template.stored_uses import held_by
 
 _DEFAULT_PAGE = 200
 _MAX_PAGE = 500
@@ -22,7 +26,15 @@ _MAX_PAGE = 500
 _SCHEMA_BODY_ADAPTER = TypeAdapter(TemplatedText | dict[str, Any])
 
 
-async def _resolve_state_schema(field: str, stored: TemplatedText | dict[str, Any]) -> dict[str, Any]:
+_SHOWN_OWNERSHIP = set(OwnershipView.model_fields) - {"owner_display_name"}
+
+
+def shown_ownership(record: OwnedRecord) -> dict[str, Any]:
+    """The ownership fields a door answers of ``record``, all but its owner's display name."""
+    return record.model_dump(mode="json", include=_SHOWN_OWNERSHIP)
+
+
+async def _resolve_state_schema(field: str, stored: TemplatedText | dict[str, Any], owner: str) -> dict[str, Any]:
     """Resolve a state's authored base ``schema`` to the plain schema dict callers work on.
 
     The ``TemplatedText | dict`` union becomes the plain schema dict the validation and the
@@ -32,11 +44,11 @@ async def _resolve_state_schema(field: str, stored: TemplatedText | dict[str, An
     from the store (a JSON object) is RE-PARSED into the union first, so a stored
     ``{"id": …}`` / ``{"content": …}`` body is recognized as a stored schema reference rather
     than mistaken for an inline schema. A :class:`~tai42_contract.template.TemplatedText` is then
-    rendered and parsed to its schema; an unfetchable id or a body that does not render to a JSON
-    object raises loudly (naming ``field``), never a silent empty schema.
+    rendered with the right of ``owner``, the state's, and parsed to its schema; an unfetchable id or a body
+    that does not render to a JSON object raises loudly (naming ``field``), never a silent empty schema.
     """
     typed = stored if isinstance(stored, TemplatedText) else _SCHEMA_BODY_ADAPTER.validate_python(stored)
-    resolved = await resolve_schema_body(field, typed)
+    resolved = await resolve_schema_body(field, typed, holder=held_by(owner))
     if resolved is None:
         raise AssertionError
     return resolved

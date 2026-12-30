@@ -9,6 +9,7 @@ from tai42_contract.errors import CompletionOwedError
 from tai42_contract.ownership import OwnerEndedError
 
 from tai42_skeleton.operations._authority import require_admin, resolve_caller
+from tai42_skeleton.operations._paging import kind_name_position
 from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.errors import (
     BadRequestError,
@@ -112,13 +113,8 @@ async def list_team_things(
     ``after_kind`` and ``after_name`` are the previous page's ``next`` and are given together.
     """
     caller = await _administrator()
-    if (after_kind is None) != (after_name is None):
-        raise BadRequestError("after_kind and after_name are given together")
-    after = (
-        _team_things.TeamThingCursor(kind=after_kind, name=after_name)
-        if after_kind is not None and after_name is not None
-        else None
-    )
+    position = kind_name_position(after_kind, after_name)
+    after = _team_things.TeamThingCursor(*position) if position is not None else None
     page = await _team_things.list_team_things(caller, owners=owner, kind=kind, after=after)
     return TeamThingPageView(
         items=[_view(row) for row in page.items],
@@ -145,7 +141,7 @@ async def transfer_team_thing(kind: str, name: str, to: str | None = None) -> Tr
     """Transfer another principal's private or disabled record to ``to``, the caller when absent.
 
     The record's ``owner`` becomes the receiver, ``transferred_by`` the caller and
-    ``transferred_at`` now, in one write with the transfer's record; then its former owner is told.
+    ``transferred_at`` now, the transfer recorded before that write; then its former owner is told.
     """
     moved = await _transfer_team_thing(await _administrator(), kind, name, to)
     return TransferredThingView(

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -26,6 +26,7 @@ from .._interactions_store import pending_question_store
 _FLAT = {"type": "object", "properties": {"name": {"type": "string"}}}
 _NESTED = {"type": "object", "properties": {"inner": {"type": "object", "properties": {"x": {"type": "string"}}}}}
 _CARD = "https://deploy.example/sessions/s-1"
+_CHOICES = {"options": {"name": [{"value": "Acme"}, {"value": "Globex"}]}}
 
 
 class _Channel(AddressingChannel):
@@ -59,11 +60,21 @@ class _ReactingFormChannel(_FormChannel):
 class _LimitedFormChannel(_FormChannel):
     """A form channel whose own limit refuses every schema."""
 
-    def validate_form_schema(self, schema: dict[str, Any], question: str) -> None:
+    def validate_form_schema(self, schema: dict[str, Any], question: str, option_fields: Collection[str]) -> None:
         raise ValueError("this medium draws no more than zero fields")
 
 
-def _form_frame(schema: dict[str, Any] = _FLAT, *, reactions: dict[str, Any] | None = None) -> ChannelDelivery:
+class _ListReadingFormChannel(_FormChannel):
+    """A form channel that draws the field ``name`` only where its choices come with the send."""
+
+    def validate_form_schema(self, schema: dict[str, Any], question: str, option_fields: Collection[str]) -> None:
+        if "name" not in option_fields:
+            raise ValueError("name has no choices")
+
+
+def _form_frame(
+    schema: dict[str, Any] = _FLAT, *, reactions: dict[str, Any] | None = None, data: dict[str, Any] | None = None
+) -> ChannelDelivery:
     return ChannelDelivery.model_validate(
         {
             "interaction_id": "i-1",
@@ -72,6 +83,7 @@ def _form_frame(schema: dict[str, Any] = _FLAT, *, reactions: dict[str, Any] | N
             "answer_format": "form",
             "schema": schema,
             "reactions": reactions,
+            "data": data,
             "callback_url": "https://deploy.example/api/interactions/callback/tk",
             "timeout_at": datetime.now(UTC) + timedelta(minutes=5),
             "sensitive": False,
@@ -143,6 +155,22 @@ def test_the_link_frame_goes_from_the_sending_identity_the_ask_s_frame_carries()
 def test_a_session_s_ask_that_is_no_form_is_its_one_frame() -> None:
     frame = _text_frame()
     assert session_ask_frames("c", _Channel(), frame, "s-1") == DeliveryFrames(first=frame, fallback=None)
+
+
+@pytest.mark.usefixtures("deployed")
+def test_a_free_ask_goes_as_a_text_ask() -> None:
+    text = _text_frame()
+    frame = text.model_copy(update={"answer_format": "free"})
+    assert session_ask_frames("c", _Channel(), frame, "s-1") == DeliveryFrames(first=text, fallback=None)
+
+
+@pytest.mark.usefixtures("deployed")
+def test_the_channel_s_form_check_reads_the_fields_whose_choices_come_with_the_send() -> None:
+    listed = _form_frame(data=_CHOICES)
+    unlisted = _form_frame()
+    channel = _ListReadingFormChannel()
+    assert session_ask_frames("c", channel, listed, "s-1").first is listed
+    assert session_ask_frames("c", channel, unlisted, "s-1").first == link_frame(unlisted, _CARD)
 
 
 @pytest.mark.usefixtures("deployed")
@@ -298,22 +326,30 @@ def registered_channel() -> Iterator[None]:
     app._channel_registry.reset()
     with tai42_app.bound(app):
         tai42_app.channels.register("plain", _Channel())
+        tai42_app.channels.register("listing", _ListReadingFormChannel())
         yield
     app._channel_registry.reset()
 
 
-async def _validate(schema: dict[str, Any], *, session: str | None, reaction_tool: str | None = None) -> Any:
+async def _validate(
+    schema: dict[str, Any],
+    *,
+    session: str | None,
+    reaction_tool: str | None = None,
+    channel: str = "plain",
+    data: dict[str, Any] | None = None,
+) -> Any:
     return await validate_ask_arguments(
         "Fill this in",
         answer_format="form",
         options=None,
         schema=schema,
-        data=None,
+        data=data,
         pages=None,
         timeout=60,
         link=None,
         verifier=None,
-        channel="plain",
+        channel=channel,
         recipient=None,
         audience=None,
         mode="sync",
@@ -344,3 +380,11 @@ async def test_a_session_s_form_no_answer_could_meet_is_refused_at_the_raise() -
 async def test_an_ask_of_a_run_that_is_no_session_keeps_the_raise_time_channel_check() -> None:
     with pytest.raises(ValueError, match="channel 'plain' does not deliver form questions"):
         await _validate(_FLAT, session=None)
+
+
+@pytest.mark.usefixtures("registered_channel")
+async def test_the_raise_time_channel_check_reads_the_fields_whose_choices_come_with_the_ask() -> None:
+    validation = await _validate(_FLAT, session=None, channel="listing", data=_CHOICES)
+    assert validation.schema == _FLAT
+    with pytest.raises(ValueError, match="name has no choices"):
+        await _validate(_FLAT, session=None, channel="listing")

@@ -7,12 +7,13 @@ surfaced LOUDLY as truncated.
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from dataclasses import dataclass
+from enum import Enum, auto
 from typing import Literal
 
 from redis.asyncio import Redis as AsyncRedis
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.utils.keyset_paging import page_past
 
 from tai42_skeleton.conversations import records as _records
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
@@ -26,14 +27,64 @@ from tai42_skeleton.conversations.record_pages import (
 )
 from tai42_skeleton.conversations.record_store_base import RecordStoreBase
 from tai42_skeleton.utils.redis_typing import awaited
-from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition, members_after, past_position, walk_members
+from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition, members_after, walk_members, walk_merged
 
 logger = logging.getLogger(__name__)
 
 
-def _thread_position(summary: ThreadSummary) -> SortedSetPosition:
-    """A listed thread's place in its route's activity index."""
-    return SortedSetPosition(score=summary.last_activity_at, member=summary.thread_id)
+class _Passed(Enum):
+    """Why a scan leaves a candidate out of its page."""
+
+    NO_MATCH = auto()
+    UNREADABLE = auto()
+
+
+@dataclass(frozen=True)
+class _Scan[T]:
+    """What a bounded scan found, the last candidate it examined, and which end stopped it."""
+
+    found: list[T]
+    examined: int
+    unreadable: int
+    last: SortedSetPosition | None
+    end: Literal["page", "budget", "index"]
+
+    @property
+    def truncated(self) -> bool:
+        """Whether the budget ended the scan."""
+        return self.end == "budget"
+
+    @property
+    def next(self) -> SortedSetPosition | None:
+        """The place the next page reads after; ``None`` once the index ended."""
+        return None if self.end == "index" else self.last
+
+
+async def _scan[T](
+    candidates: AsyncIterator[SortedSetPosition],
+    take: Callable[[SortedSetPosition], Awaitable[T | _Passed]],
+    *,
+    limit: int,
+    budget: int,
+) -> _Scan[T]:
+    """Walk ``candidates`` until ``limit`` of them were taken, ``budget`` were examined, or none is left."""
+    found: list[T] = []
+    examined = 0
+    unreadable = 0
+    last: SortedSetPosition | None = None
+    async for position in candidates:
+        if examined >= budget:
+            return _Scan(found, examined, unreadable, last, "budget")
+        examined += 1
+        last = position
+        taken = await take(position)
+        if not isinstance(taken, _Passed):
+            found.append(taken)
+            if len(found) == limit:
+                return _Scan(found, examined, unreadable, last, "page")
+        elif taken is _Passed.UNREADABLE:
+            unreadable += 1
+    return _Scan(found, examined, unreadable, last, "index")
 
 
 class RecordQueryMixin(RecordStoreBase):
@@ -188,7 +239,7 @@ class RecordQueryMixin(RecordStoreBase):
         With a ``status`` (the summary ``last_delivery_status`` must be one of the set) or an
         ``address`` (a substring of the thread id's client-address suffix) filter, the read is
         a BOUNDED app-side post-scan — there is no per-route+status index — so ``total`` is
-        the number of matches the scan found and it may report ``truncated`` (see
+        the number of matches this page found and it may report ``truncated`` (see
         :meth:`_filter_route_threads`).
         """
         key = self.settings.keyspace.route_threads_key(route_name)
@@ -207,7 +258,8 @@ class RecordQueryMixin(RecordStoreBase):
                     else:
                         unreadable += 1
                 following = read[limit - 1] if len(read) > limit else None
-                return ThreadPage(threads=threads, total=total, next=following), unreadable
+                examined = len(read[:limit])
+                return ThreadPage(threads=threads, total=total, examined=examined, next=following), unreadable
             return await self._filter_route_threads(
                 r, route_name, key, limit=limit, after=after, status=status, address=address
             )
@@ -223,44 +275,40 @@ class RecordQueryMixin(RecordStoreBase):
         status: frozenset[DeliveryStatus] | None,
         address: str | None,
     ) -> tuple[ThreadPage, int]:
-        """A FILTERED page of a route's threads: a bounded forward scan of the route index, newest activity first.
+        """A FILTERED page of a route's threads: a bounded forward scan of the route index past ``after``.
 
         Post-filters each candidate by the client address in its id (a cheap id test, applied first) and/or
         its summary ``last_delivery_status``. The per-status indexes are GLOBAL and hold ``message_id``s,
         not thread ids, so there is no direct per-route+status serve; this is the correct app-side
         post-filter.
 
-        The scan spends at most :data:`_FILTER_THREAD_SCAN` candidates, read in windows of
-        :data:`_FILTER_SCAN_WINDOW`. If it spends that budget before the index is exhausted it
-        reports ``truncated`` — the page (and ``total``) is then a bounded view and matches may
-        lie beyond it. ``total`` is the number of matches found; the page is the first ``limit`` of them
-        past ``after``.
+        The scan stops once ``limit`` threads matched, once it examined :data:`_FILTER_THREAD_SCAN`
+        candidates (the page is then ``truncated``), or at the index's end. ``next`` is the last candidate
+        examined, so the next page passes over none.
         """
-        matched: list[ThreadSummary] = []
-        examined = 0
-        truncated = False
-        unreadable = 0
-        async for position in walk_members(r, key, descending=True, window=_records._FILTER_SCAN_WINDOW):
-            if examined >= _records._FILTER_THREAD_SCAN:
-                truncated = True
-                break
-            examined += 1
-            thread_id = position.member
+
+        async def take(position: SortedSetPosition) -> ThreadSummary | _Passed:
             if address is not None:
-                suffix = _thread_address_suffix(thread_id, route_name)
+                suffix = _thread_address_suffix(position.member, route_name)
                 if suffix is None or address not in suffix:
-                    continue
-            summary = await self._thread_summary(r, route_name, thread_id, last_activity_at=position.score)
+                    return _Passed.NO_MATCH
+            summary = await self._thread_summary(r, route_name, position.member, last_activity_at=position.score)
             if summary is None:
-                unreadable += 1
-                continue
+                return _Passed.UNREADABLE
             if status is not None and summary.last_delivery_status not in status:
-                continue
-            matched.append(summary)
-        threads, following = page_past(
-            [(_thread_position(summary), summary) for summary in matched], limit, past_position(after, descending=True)
+                return _Passed.NO_MATCH
+            return summary
+
+        candidates = walk_members(r, key, descending=True, window=_records._FILTER_SCAN_WINDOW, after=after)
+        scan = await _scan(candidates, take, limit=limit, budget=_records._FILTER_THREAD_SCAN)
+        page = ThreadPage(
+            threads=scan.found,
+            total=len(scan.found),
+            examined=scan.examined,
+            truncated=scan.truncated,
+            next=scan.next,
         )
-        return ThreadPage(threads=threads, total=len(matched), truncated=truncated, next=following), unreadable
+        return page, scan.unreadable
 
     async def _load_searched_record(self, r: AsyncRedis, message_id: str) -> ConversationRecord | None:
         """The record ``message_id`` names, or ``None`` when its row is gone or unparseable.
@@ -304,70 +352,98 @@ class RecordQueryMixin(RecordStoreBase):
         gone or unparseable is logged, skipped and COUNTED in the returned unreadable total; the
         index is left alone — a shorter page is a truthful count, never a silent cut.
 
-        With ``q`` the read is a BOUNDED text search over the record content: each candidate
-        costs a full row read (the searched text lives inside the JSON blob), so the scan
-        spends at most :data:`_FILTER_RECORD_SCAN` candidates and reports ``truncated`` if it
-        runs out of budget before the index is exhausted. ``total`` is then the number of
-        matches found and the page is the first ``limit`` of them past ``after``; a thread with
-        no match reads as an empty page, told from an unknown thread by the empty-index short
-        circuit above.
+        With ``q`` the read is a bounded text search (:meth:`_search_threads`), and ``total`` is the
+        number of matches this page found.
         """
         thread_key = self.settings.keyspace.thread_index_key(route_name, thread_id)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
-            total = int(await awaited(r.zcard(thread_key)))
-            if total == 0:
-                return TranscriptPage(records=[], total=0), 0
-            if q is not None:
-                matched, truncated, unreadable = await self._search_thread(
-                    r, thread_key, newest_first=newest_first, needle=q.lower()
-                )
-                records, following = page_past(matched, limit, past_position(after, descending=newest_first))
-                return TranscriptPage(
-                    records=records, total=len(matched), truncated=truncated, next=following
-                ), unreadable
-            read = await members_after(r, thread_key, after, limit + 1, descending=newest_first)
-            records, unreadable = await self._load_records(r, read[:limit])
-        return TranscriptPage(
-            records=records, total=total, next=read[limit - 1] if len(read) > limit else None
-        ), unreadable
+        return await self._merged_records([thread_key], limit=limit, after=after, newest_first=newest_first, q=q)
 
-    async def _load_records(
-        self, r: AsyncRedis, positions: list[SortedSetPosition]
-    ) -> tuple[list[ConversationRecord], int]:
-        """The records the index places name, in order, and how many of them had no readable row."""
+    async def _merged_records(
+        self,
+        thread_keys: list[str],
+        *,
+        limit: int,
+        after: SortedSetPosition | None,
+        newest_first: bool,
+        q: str | None,
+    ) -> tuple[TranscriptPage, int]:
+        """One page past ``after`` of the records of ``thread_keys`` as one order, with a count of the unreadable."""
+        merged: list[SortedSetPosition] = []
+        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+            total = 0
+            for key in thread_keys:
+                total += int(await awaited(r.zcard(key)))
+            if total == 0:
+                return TranscriptPage(records=[], total=0, examined=0), 0
+            if q is not None:
+                return await self._search_threads(
+                    r, thread_keys, limit=limit, after=after, newest_first=newest_first, needle=q.lower()
+                )
+            for key in thread_keys:
+                merged += await members_after(r, key, after, limit + 1, descending=newest_first)
+            merged.sort(key=lambda position: (position.score, position.member), reverse=newest_first)
+            return await self._transcript_page(r, merged, limit=limit, total=total)
+
+    async def _transcript_page(
+        self, r: AsyncRedis, read: list[SortedSetPosition], *, limit: int, total: int
+    ) -> tuple[TranscriptPage, int]:
+        """The page of the first ``limit`` places ``read`` names, with a count of those with no readable row.
+
+        A place past the page says another page follows.
+        """
         records: list[ConversationRecord] = []
-        unreadable = 0
-        for position in positions:
+        page = read[:limit]
+        for position in page:
             record = await self._load_searched_record(r, position.member)
             if record is not None:
                 records.append(record)
-            else:
-                unreadable += 1
-        return records, unreadable
+        following = page[-1] if len(read) > limit else None
+        return TranscriptPage(records=records, total=total, examined=len(page), next=following), len(page) - len(
+            records
+        )
 
-    async def _search_thread(
-        self, r: AsyncRedis, thread_key: str, *, newest_first: bool, needle: str
-    ) -> tuple[list[tuple[SortedSetPosition, ConversationRecord]], bool, int]:
-        """The records of one thread index matching ``needle``, walked in the requested order in bounded windows.
+    async def _search_threads(
+        self,
+        r: AsyncRedis,
+        thread_keys: list[str],
+        *,
+        limit: int,
+        after: SortedSetPosition | None,
+        newest_first: bool,
+        needle: str,
+    ) -> tuple[TranscriptPage, int]:
+        """One page of the text search over ``thread_keys`` merged into one order, with a count of unreadable members.
 
-        Spends at most :data:`_FILTER_RECORD_SCAN` candidate reads. Returns ``(matches, truncated, unreadable)`` —
-        each match with its place in the index, ``truncated`` True when the budget ran out before the index was
-        exhausted, ``unreadable`` the count of scanned members whose row was gone or unparseable.
+        Each candidate costs a full row read (the searched text lives inside the JSON blob), so the scan
+        stops once ``limit`` records matched, once it examined :data:`_FILTER_RECORD_SCAN` candidates (the
+        page is then ``truncated``), or at the end of every index. ``next`` is the last candidate examined,
+        so the next page passes over none.
         """
-        matched: list[tuple[SortedSetPosition, ConversationRecord]] = []
-        examined = 0
-        unreadable = 0
-        async for position in walk_members(r, thread_key, descending=newest_first, window=_records._FILTER_SCAN_WINDOW):
-            if examined >= _records._FILTER_RECORD_SCAN:
-                return matched, True, unreadable
-            examined += 1
+        candidates = walk_merged(
+            r, thread_keys, descending=newest_first, window=_records._FILTER_SCAN_WINDOW, after=after
+        )
+        scan = await self._scan_records(r, candidates, needle, limit=limit, budget=_records._FILTER_RECORD_SCAN)
+        page = TranscriptPage(
+            records=scan.found,
+            total=len(scan.found),
+            examined=scan.examined,
+            truncated=scan.truncated,
+            next=scan.next,
+        )
+        return page, scan.unreadable
+
+    async def _scan_records(
+        self, r: AsyncRedis, candidates: AsyncIterator[SortedSetPosition], needle: str, *, limit: int, budget: int
+    ) -> _Scan[ConversationRecord]:
+        """The bounded scan of the records ``candidates`` name for ``needle``."""
+
+        async def take(position: SortedSetPosition) -> ConversationRecord | _Passed:
             record = await self._load_searched_record(r, position.member)
             if record is None:
-                unreadable += 1
-                continue
-            if _record_matches(record, needle):
-                matched.append((position, record))
-        return matched, False, unreadable
+                return _Passed.UNREADABLE
+            return record if _record_matches(record, needle) else _Passed.NO_MATCH
+
+        return await _scan(candidates, take, limit=limit, budget=budget)
 
     async def list_person_thread_records(
         self,
@@ -393,149 +469,83 @@ class RecordQueryMixin(RecordStoreBase):
         cross-index ties page deterministically — and cut to ``limit``. A member whose row is gone or
         unparseable is logged, skipped and COUNTED in the returned unreadable total.
 
-        With ``q`` the read is a BOUNDED text search: at most :data:`_FILTER_RECORD_SCAN` members are
-        fetched from EACH index (an index that fills that window may hold more, so the search reports
-        ``truncated``), merged in the requested order, then read and matched up to the same candidate
-        budget. ``total`` is then the number of matches found and the page is the first ``limit`` of them
-        past ``after``.
+        With ``q`` the read is a bounded text search (:meth:`_search_threads`), and ``total`` is the
+        number of matches this page found.
         """
         thread_keys = [self.settings.keyspace.thread_index_key(route_name, thread_id) for route_name in route_names]
-        merged: list[SortedSetPosition] = []
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
-            total = 0
-            for key in thread_keys:
-                total += int(await awaited(r.zcard(key)))
-            if total == 0:
-                return TranscriptPage(records=[], total=0), 0
-            if q is not None:
-                return await self._search_person_thread(
-                    r, thread_keys, limit=limit, after=after, newest_first=newest_first, needle=q.lower()
-                )
-            for key in thread_keys:
-                merged += await members_after(r, key, after, limit + 1, descending=newest_first)
-            merged.sort(key=lambda position: (position.score, position.member), reverse=newest_first)
-            records, unreadable = await self._load_records(r, merged[:limit])
-        following = merged[limit - 1] if len(merged) > limit else None
-        return TranscriptPage(records=records, total=total, next=following), unreadable
-
-    async def _search_person_thread(
-        self,
-        r: AsyncRedis,
-        thread_keys: list[str],
-        *,
-        limit: int,
-        after: SortedSetPosition | None,
-        newest_first: bool,
-        needle: str,
-    ) -> tuple[TranscriptPage, int]:
-        """The bounded text search over a person's aggregated transcript, with a count of unreadable ones.
-
-        At most :data:`_FILTER_RECORD_SCAN` members from each index (a filled window means the index may
-        hold more), merged in the requested order, read and matched up to the same budget. ``truncated``
-        if any index filled its window or the match scan spent its budget. A member whose row is gone or
-        unparseable is logged, skipped and COUNTED in the returned unreadable total.
-        """
-        end = _records._FILTER_RECORD_SCAN - 1
-        scored: list[SortedSetPosition] = []
-        truncated = False
-        for key in thread_keys:
-            window = (
-                r.zrevrange(key, 0, end, withscores=True) if newest_first else r.zrange(key, 0, end, withscores=True)
-            )
-            fetched = await awaited(window)
-            if len(fetched) >= _records._FILTER_RECORD_SCAN:
-                truncated = True
-            scored.extend(SortedSetPosition(score=float(score), member=_member(member)) for member, score in fetched)
-        scored.sort(key=lambda position: (position.score, position.member), reverse=newest_first)
-        matched: list[tuple[SortedSetPosition, ConversationRecord]] = []
-        unreadable = 0
-        for examined, position in enumerate(scored):
-            if examined >= _records._FILTER_RECORD_SCAN:
-                truncated = True
-                break
-            record = await self._load_searched_record(r, position.member)
-            if record is None:
-                unreadable += 1
-                continue
-            if _record_matches(record, needle):
-                matched.append((position, record))
-        records, following = page_past(matched, limit, past_position(after, descending=newest_first))
-        return TranscriptPage(records=records, total=len(matched), truncated=truncated, next=following), unreadable
+        return await self._merged_records(thread_keys, limit=limit, after=after, newest_first=newest_first, q=q)
 
     async def search_route_messages(
         self, route_name: str, *, limit: int, after: RouteSearchPosition | None = None, q: str
     ) -> tuple[MessageSearchPage, int]:
-        """Every record on ``route_name`` whose text matches ``q``, across ALL the route's threads, past ``after``.
+        """One page of the records on ``route_name`` whose text matches ``q``, across ALL the route's threads.
 
-        A BOUNDED nested scan (the route's threads newest-active first, then each thread's records newest
-        first), since there is no per-route record index. The scan is bounded in BOTH dimensions: it visits
-        at most :data:`_FILTER_THREAD_SCAN` threads and reads at most :data:`_FILTER_RECORD_SCAN` records,
-        reporting ``truncated`` if either budget runs out before the route is exhausted. Bounding threads
-        too is load-bearing: a route of many stranded members whose per-thread index is momentarily empty
-        would otherwise let the thread loop run unbounded without ever spending a record. ``total`` is the
-        number of matches found; the page is the first ``limit`` of them past ``after``. A member whose row
+        A BOUNDED nested scan past ``after`` (the route's threads newest-active first, then each thread's
+        records newest first), since there is no per-route record index. It stops once ``limit`` records
+        matched, once a budget is spent (the page is then ``truncated``), or at the route's end. The scan is
+        bounded in BOTH dimensions: at most :data:`_FILTER_THREAD_SCAN` threads visited and
+        :data:`_FILTER_RECORD_SCAN` records read. Bounding threads too is load-bearing: a route of many
+        stranded members whose per-thread index is momentarily empty would otherwise let the thread loop run
+        unbounded without ever spending a record. ``examined`` counts the records, ``total`` this page's
+        matches; ``next`` is the last place examined, so the next page passes over none. A member whose row
         is gone or unparseable is logged LOUDLY, skipped and COUNTED in the returned unreadable total, never
         a silent cut.
         """
         needle = q.lower()
-        route_key = self.settings.keyspace.route_threads_key(route_name)
-        matched: list[tuple[RouteSearchPosition, ConversationRecord]] = []
-        examined = 0
-        threads_examined = 0
-        unreadable = 0
+        found: list[ConversationRecord] = []
+        examined = unreadable = visited = 0
         truncated = False
+        place: RouteSearchPosition | None = None
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
-            async for thread in walk_members(r, route_key, descending=True, window=_records._FILTER_SCAN_WINDOW):
-                if threads_examined >= _records._FILTER_THREAD_SCAN:
+            async for thread, behind in self._searched_threads(r, route_name, after):
+                if visited >= _records._FILTER_THREAD_SCAN:
                     truncated = True
                     break
-                threads_examined += 1
-                (
-                    thread_matches,
-                    thread_examined,
-                    hit_budget,
-                    thread_unreadable,
-                ) = await self._scan_thread_for_matches(
-                    r, route_name, thread.member, needle, _records._FILTER_RECORD_SCAN - examined
+                visited += 1
+                records = walk_members(
+                    r,
+                    self.settings.keyspace.thread_index_key(route_name, thread.member),
+                    descending=True,
+                    window=_records._FILTER_SCAN_WINDOW,
+                    after=behind,
                 )
-                matched += [
-                    (RouteSearchPosition(thread=thread, record=place), record) for place, record in thread_matches
-                ]
-                examined += thread_examined
-                unreadable += thread_unreadable
-                if hit_budget:
-                    truncated = True
-                    break
-        records, following = page_past(
-            matched, limit, None if after is None else lambda position: position.follows(after)
-        )
-        return MessageSearchPage(records=records, total=len(matched), truncated=truncated, next=following), unreadable
+                scan = await self._scan_records(
+                    r, records, needle, limit=limit - len(found), budget=_records._FILTER_RECORD_SCAN - examined
+                )
+                found += scan.found
+                examined += scan.examined
+                unreadable += scan.unreadable
+                if scan.end == "index":
+                    place = RouteSearchPosition(thread=thread, record=None)
+                    continue
+                if scan.last is not None:
+                    place = RouteSearchPosition(thread=thread, record=scan.last)
+                truncated = scan.truncated
+                break
+            else:
+                place = None
+        page = MessageSearchPage(records=found, total=len(found), examined=examined, truncated=truncated, next=place)
+        return page, unreadable
 
-    async def _scan_thread_for_matches(
-        self, r: AsyncRedis, route_name: str, thread_id: str, needle: str, record_budget: int
-    ) -> tuple[list[tuple[SortedSetPosition, ConversationRecord]], int, bool, int]:
-        """Scan ONE thread's records newest first for ``needle``, reading at most ``record_budget`` records.
+    async def _searched_threads(
+        self, r: AsyncRedis, route_name: str, after: RouteSearchPosition | None
+    ) -> AsyncIterator[tuple[SortedSetPosition, SortedSetPosition | None]]:
+        """The route's threads a search past ``after`` reads, each with the record its read goes on after.
 
-        Returns ``(matches, examined, hit_budget, unreadable)`` — the matching records with their places in the
-        thread's index, how many records were examined, whether the budget ran out before the thread was
-        exhausted, and how many members were unreadable (row gone or unparseable, logged LOUDLY by the shared
-        loader).
+        The thread ``after`` stopped in comes first, by its id, so its older records are read wherever new activity
+        has moved it in the route's index; the others follow, newest-active first.
         """
-        thread_key = self.settings.keyspace.thread_index_key(route_name, thread_id)
-        matches: list[tuple[SortedSetPosition, ConversationRecord]] = []
-        examined = 0
-        unreadable = 0
-        async for position in walk_members(r, thread_key, descending=True, window=_records._FILTER_SCAN_WINDOW):
-            if examined >= record_budget:
-                return matches, examined, True, unreadable
-            examined += 1
-            record = await self._load_searched_record(r, position.member)
-            if record is None:
-                unreadable += 1
-                continue
-            if _record_matches(record, needle):
-                matches.append((position, record))
-        return matches, examined, False, unreadable
+        if after is not None and after.record is not None:
+            yield after.thread, after.record
+        route_key = self.settings.keyspace.route_threads_key(route_name)
+        async for thread in walk_members(
+            r,
+            route_key,
+            descending=True,
+            window=_records._FILTER_SCAN_WINDOW,
+            after=None if after is None else after.thread,
+        ):
+            yield thread, None
 
     async def _thread_summary(
         self, r: AsyncRedis, route_name: str, thread_id: str, *, last_activity_at: float

@@ -64,7 +64,7 @@ from starlette.types import ASGIApp
 from tai42_skeleton.app import epoch, instance
 from tai42_skeleton.app.admission import EpochAdmissionApp
 from tai42_skeleton.app.stream_shutdown_watch import start_stream_shutdown_watch
-from tai42_skeleton.app.sub_mcp_app import SubAppLifespan
+from tai42_skeleton.app.sub_mcp_lifespan import SubAppLifespan
 from tai42_skeleton.config.config_mode import config_mode
 
 if TYPE_CHECKING:

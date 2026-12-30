@@ -3,6 +3,8 @@ retention, the write audit page, the template catalog) — against the in-memory
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from tai42_contract.states.errors import RegimeViolationError
 from tai42_contract.states.models import (
@@ -114,6 +116,7 @@ async def test_served_declaration_serves_retention_days_matching_the_list_read(u
 async def test_writes_returns_a_keyset_page_with_next_cursor(unbound_svc: StatesService) -> None:
     from datetime import UTC, datetime
 
+    await unbound_svc.put_declaration(_STATE)
     store: FakeStatesStore = unbound_svc._store  # type: ignore[assignment]
     subject = _subject()
     key = ("alerts", subject.target_kind, subject.target_name, subject.kind, subject.key)
@@ -152,7 +155,11 @@ async def test_writes_refuses_a_malformed_cursor_as_the_codec_does(unbound_svc: 
         await unbound_svc.writes("alerts", _subject(), limit=2, cursor=cursor)
 
 
-async def test_list_templates_catalog_adds_attached_to_and_shipped_default(svc: StatesService) -> None:
+def _attached_columns(row: dict[str, Any]) -> tuple[int, int, str | None]:
+    return row["attached_to_own"], row["attached_to_others"], row["delete_refusal"]
+
+
+async def test_list_templates_catalog_adds_the_attached_states_and_shipped_default(svc: StatesService) -> None:
     await svc.put_declaration(_STATE)
     await svc.put_template(StateTemplateDocument.model_validate(_REGIME_TEMPLATE), replace=False)
     await svc.attach("alerts", "tagmod", AttachBody(path=["sub"]))
@@ -167,9 +174,13 @@ async def test_list_templates_catalog_adds_attached_to_and_shipped_default(svc: 
     # Mark the attached template as an unedited shipped default.
     store.templates["tagmod"]["shipped_hash"] = "abc123"
     catalog = {row["name"]: row for row in await svc.list_templates_catalog()}
-    assert catalog["tagmod"]["attached_to"] == 1
+    assert _attached_columns(catalog["tagmod"]) == (
+        1,
+        0,
+        "state template tagmod is attached on your state(s) alerts — detach yours",
+    )
     assert catalog["tagmod"]["shipped_default"] is True
-    assert catalog["loose"]["attached_to"] == 0
+    assert _attached_columns(catalog["loose"]) == (0, 0, None)
     assert catalog["loose"]["shipped_default"] is False
 
 

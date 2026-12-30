@@ -12,13 +12,14 @@ from tai42_contract.backend import SCHEDULE_CADENCE_KEY, SCHEDULE_NAME_KEY
 from tai42_kit.backend import (
     BACKEND_TASK_OPTS,
     CALLBACK_OPTION,
+    FOLLOW_UP_TOOL,
     SCHEDULE_OPTS,
     CallbackSchema,
     read_task_timing,
     split_task_options,
     take_callback,
 )
-from tai42_kit.utils.schedule_subject import FORWARDED_STATE_CONTEXT_ARG
+from tai42_kit.utils.schedule_subject import FOLLOW_UP_ARG, FORWARDED_STATE_CONTEXT_ARG
 
 
 def test_every_backend_honours_the_same_task_options() -> None:
@@ -52,6 +53,16 @@ def test_take_callback_pops_it_and_carries_the_forwarded_context() -> None:
     assert callback.carried_kwargs[FORWARDED_STATE_CONTEXT_ARG] == {"door": "api"}
 
 
+@pytest.mark.parametrize("queue", [None, "gpu"])
+def test_take_callback_stamps_what_follows_the_run_where_it_pauses(queue: str | None) -> None:
+    options: dict[str, Any] = {CALLBACK_OPTION: {"tool": "next"}, **({"queue": queue} if queue else {})}
+    kwargs: dict[str, Any] = {"x": 1, FORWARDED_STATE_CONTEXT_ARG: {"door": "api"}}
+    taken = take_callback(options, kwargs)
+    assert taken is not None
+    assert kwargs[FOLLOW_UP_ARG]["tool"] == FOLLOW_UP_TOOL
+    assert kwargs[FOLLOW_UP_ARG]["context"] == {"callback": taken.model_dump(mode="json"), "queue": queue}
+
+
 def test_take_callback_validates_a_mapping_into_the_schema() -> None:
     taken = take_callback({CALLBACK_OPTION: {"tool": "follow_up"}}, {})
     assert isinstance(taken, CallbackSchema)
@@ -60,7 +71,9 @@ def test_take_callback_validates_a_mapping_into_the_schema() -> None:
 
 def test_take_callback_is_none_without_one() -> None:
     options: dict[str, Any] = {"countdown": 5}
-    assert take_callback(options, {}) is None
+    kwargs: dict[str, Any] = {}
+    assert take_callback(options, kwargs) is None
+    assert kwargs == {}
     assert options == {"countdown": 5}
 
 

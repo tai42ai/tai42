@@ -13,17 +13,19 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping
 
 import pytest
-from pyaml_env import parse_config
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.utils.data import load_manifest
+from tai42_kit.utils.data import load_manifest, parse_manifest_expanded
 from tests._deployment_env import recapture_deployment_env
 from tests._fakes.rebuild import no_rebuild
+from tests._lifecycle_handlers import keep_lifecycle_handlers
 
 from tai42_skeleton.app.applied_env import apply_stored_env
 from tai42_skeleton.app.bus import WorkerKind
+from tai42_skeleton.app.epoch import Epoch
+from tai42_skeleton.app.epoch_defaults import default_rebuild
 from tai42_skeleton.app.instance import app, register_cli_process_state
 from tai42_skeleton.config.deployment_env import (
     DeploymentOwnership,
@@ -50,7 +52,7 @@ def _patch_store(monkeypatch, *, env: dict[str, str], manifest_yaml: str) -> Non
     manifest's ``!ENV`` markers against ``os.environ`` live at read time (the real
     ``read_manifest`` behavior) so a bridged var actually resolves."""
     monkeypatch.setattr(app.config.config_manager, "read_env", lambda: dict(env))
-    monkeypatch.setattr(app.config.config_manager, "read_manifest", lambda: parse_config(data=manifest_yaml))
+    monkeypatch.setattr(app.config.config_manager, "read_manifest", lambda: parse_manifest_expanded(manifest_yaml))
     monkeypatch.setattr(app.config.config_manager, "read_manifest_preserved", lambda: load_manifest(manifest_yaml))
 
 
@@ -74,6 +76,29 @@ def test_boot_refuses_an_unknown_nested_key_naming_it(monkeypatch):
 
     with pytest.raises(InvalidManifestError, match=r"unknown field api_tools\.expose_destrutive"):
         asyncio.run(app.lifecycle.read_boot_manifest())
+
+
+@pytest.mark.parametrize("door", ["boot", "reload"])
+def test_an_mcp_row_with_two_faults_is_refused_without_its_header_s_value(monkeypatch, door):
+    """The missing title and the illegal header are each named, and the resolved credential is in neither."""
+    from tai42_skeleton.manifest.refusals import InvalidManifestError
+
+    untitled = _MCP_MARKER_MANIFEST.replace("- title: svc\n    config", "- config")
+    _patch_store(monkeypatch, env={}, manifest_yaml=untitled)
+    monkeypatch.setenv("MYTOKEN", "Bearer a\ns3cret")
+
+    async def read() -> None:
+        if door == "boot":
+            await app.lifecycle.read_boot_manifest()
+        else:
+            await default_rebuild(Epoch(number=0))
+
+    with pytest.raises(InvalidManifestError) as refusal:
+        asyncio.run(read())
+    text = str(refusal.value)
+    assert "mcp.0.title: Field required" in text
+    assert "mcp.0.config.headers.Authorization: the value is refused" in text
+    assert "s3cret" not in text
 
 
 def test_bridged_var_survives_into_app_context(monkeypatch):
@@ -210,7 +235,7 @@ def test_absent_store_is_an_empty_store_not_a_boot_fault(monkeypatch):
 
     monkeypatch.setattr(app.config.config_manager, "read_env", _raise_absent)
     monkeypatch.setattr(
-        app.config.config_manager, "read_manifest", lambda: parse_config(data="default_routers: none\n")
+        app.config.config_manager, "read_manifest", lambda: parse_manifest_expanded("default_routers: none\n")
     )
     monkeypatch.setattr(
         app.config.config_manager, "read_manifest_preserved", lambda: load_manifest("default_routers: none\n")
@@ -416,9 +441,7 @@ def test_a_group_registered_after_the_apply_refuses_an_applied_key_it_makes_x_ba
 @pytest.fixture
 def _handlers_of_its_own(monkeypatch):
     """Every lifecycle handler registry of the app, as it stood before the test, comes back after it."""
-    for name, value in list(vars(app).items()):
-        if name.endswith("_handlers") and isinstance(value, dict):
-            monkeypatch.setattr(app, name, dict(value))
+    keep_lifecycle_handlers(app, monkeypatch)
 
 
 @pytest.fixture
@@ -539,7 +562,7 @@ def test_a_discarded_reload_leaves_the_log_redactor_on_the_live_connector_meta_t
 
 
 @pytest.fixture
-def _fastmcp_settings_of_its_own():
+def _fastmcp_settings_of_its_own(fastmcp_followed_by_no_later_reset):
     """fastmcp's process-wide settings and its logger, as they stood before the test, come back after it."""
     import copy
 
@@ -677,6 +700,78 @@ def test_a_stored_fastmcp_log_level_sets_the_fastmcp_logger_of_a_cli_process_at_
 
 
 @pytest.mark.usefixtures("_handlers_of_its_own", "_fastmcp_settings_of_its_own")
+def test_a_reload_builds_its_server_on_the_fastmcp_settings_it_applied(monkeypatch):
+    """A server takes its fastmcp settings as it is built: the generation a reload builds serves the
+    ``FASTMCP_*`` value that reload applied."""
+    import fastmcp
+
+    from tai42_skeleton.app import applied_env
+
+    monkeypatch.delenv("FASTMCP_MASK_ERROR_DETAILS", raising=False)
+    _booted_container_env(applied_env)
+    register_cli_process_state()
+    assert fastmcp.FastMCP("before")._mask_error_details is False
+
+    applied_env.apply_env_and_reset_settings({"FASTMCP_MASK_ERROR_DETAILS": "true"}, DeploymentOwnership())
+
+    assert fastmcp.FastMCP("after")._mask_error_details is True
+
+
+@pytest.mark.usefixtures("_handlers_of_its_own", "_fastmcp_settings_of_its_own")
+def test_a_discarded_reload_leaves_fastmcp_on_the_live_settings(monkeypatch):
+    """A reload build that is discarded restores the live env, and fastmcp's settings with it."""
+    import fastmcp
+
+    from tai42_skeleton.app import applied_env
+    from tai42_skeleton.app import epoch as epoch_mod
+
+    monkeypatch.delenv("FASTMCP_MASK_ERROR_DETAILS", raising=False)
+    _booted_container_env(applied_env)
+    register_cli_process_state()
+    seen_during_build: list[bool] = []
+
+    class _Serving:
+        async def __call__(self, scope, receive, send) -> None:
+            raise AssertionError("never served")
+
+    async def build(_epoch) -> _Serving:
+        seen_during_build.append(fastmcp.settings.mask_error_details)
+        return _Serving()
+
+    asyncio.run(
+        epoch_mod.build_and_discard_epoch(
+            {"FASTMCP_MASK_ERROR_DETAILS": "true"},
+            rebuild=no_rebuild,
+            build_serving_app=build,
+            ownership=DeploymentOwnership(),
+        )
+    )
+
+    assert seen_during_build == [True]
+    assert fastmcp.settings.mask_error_details is False
+
+
+@pytest.mark.usefixtures("_handlers_of_its_own", "_fastmcp_settings_of_its_own", "own_root_logger")
+def test_fastmcp_writes_no_log_line_once_its_log_is_off_and_writes_again_once_it_is_on(monkeypatch, capfd):
+    """fastmcp sets its logger's handlers when it is imported; an applied ``FASTMCP_LOG_ENABLED=false``
+    ends what they write, at the start and at a reload alike."""
+    from tai42_skeleton.app import applied_env
+
+    monkeypatch.delenv("FASTMCP_LOG_ENABLED", raising=False)
+    _booted_container_env(applied_env)
+    register_cli_process_state()
+    logger = logging.getLogger("fastmcp.server")
+
+    def lines_written(env: dict[str, str]) -> bool:
+        applied_env.apply_env_and_reset_settings(env, DeploymentOwnership())
+        capfd.readouterr()
+        logger.error("libraryline")
+        return "libraryline" in capfd.readouterr().err
+
+    assert [lines_written(env) for env in ({}, {"FASTMCP_LOG_ENABLED": "false"}, {})] == [True, False, True]
+
+
+@pytest.mark.usefixtures("_handlers_of_its_own", "_fastmcp_settings_of_its_own")
 def test_an_embedded_app_leaves_the_host_s_fastmcp_settings_as_the_host_set_them(monkeypatch):
     """fastmcp's settings are process-wide: an embedded app's boot leaves every value the host set."""
     import fastmcp
@@ -689,7 +784,7 @@ def test_an_embedded_app_leaves_the_host_s_fastmcp_settings_as_the_host_set_them
     assert fastmcp.settings.mask_error_details is True
 
 
-def _named_handlers(registry: dict, name: str) -> list:
+def _named_handlers(registry: Mapping[str, Callable], name: str) -> list[Callable]:
     return [handler for handler in registry.values() if handler.__name__ == name]
 
 

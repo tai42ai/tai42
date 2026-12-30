@@ -37,7 +37,7 @@ _OTHER = "15550003333"
 _ORIGIN = WriteOrigin(consumer="turn")
 
 # The erase and every state write run below the door the operation enters through.
-pytestmark = pytest.mark.usefixtures("door_context", states_pg.__name__)
+pytestmark = pytest.mark.usefixtures("door_context", "acting_deployment", "ownership_gate_off", states_pg.__name__)
 
 
 def _service() -> StatesService:

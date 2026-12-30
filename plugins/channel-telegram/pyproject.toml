@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "tai42-channel-telegram"
 version = "17.1.1"
-description = "Telegram channel plugin for the TAI ecosystem — delivers ask questions to a Telegram chat and bridges the typed reply back to the interactions callback door."
+description = "Telegram channel plugin for the TAI ecosystem — connects Telegram bots, delivers ask questions to a Telegram chat and bridges the typed reply back."
 readme = "README.md"
 requires-python = ">=3.13"
 license = "Apache-2.0"
@@ -30,13 +30,12 @@ dependencies = [
     # HttpxClient + RedisClient (redis extra) + TaiBaseSettings + the settings
     # cache registry + RedisConnectionSettings.
     "tai42-kit[redis]>=40.1,<41",
-    # The whole transport: Bot API calls, the callback forward, and the error
-    # types the channel classifies. No Telegram SDK — the Bot API is flat
+    # The whole transport: Bot API calls and the error types the channel classifies. No Telegram SDK — the Bot API is flat
     # JSON-over-HTTPS and there is no official Python SDK.
     "httpx>=0.28",
     # Request/Response types of the inbound route handler (imported directly).
     "starlette>=0.40",
-    # SecretStr for the bot token / webhook secret and the settings base/config.
+    # SecretStr for the webhook secret / manager bot token and the settings base/config.
     "pydantic>=2.12",
     "pydantic-settings>=2.15.0",
 ]

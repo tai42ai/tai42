@@ -16,13 +16,13 @@ from tai42_contract.interactions import CallerAskLanding, SuspendedInteraction, 
 from tai42_contract.tools import tool_call_frame
 from tai42_kit.time_testing import wait_reached
 
-from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.model_call import thread_lease
 from tai42_skeleton.operations.model_call.errors import CallerAskRefusedError, ThreadBusyError
 from tai42_skeleton.operations.model_call.input import ModelCallArguments
 from tai42_skeleton.operations.model_call.operation import run_model_call
 from tai42_skeleton.operations.model_call.pause import thread_wait
 from tai42_skeleton.operations.model_call.pause.index import pause_index
+from tai42_skeleton.tools.binding.errors import UnreachedToolError
 
 from ..._fakes.scripted_chat import answer, call
 from ._rig import DURABLE, Rig, RigTool, asking_tool, rig_bound
@@ -98,7 +98,7 @@ async def test_a_nested_call_marks_no_receipt(rig: Rig) -> None:
 async def test_a_refused_call_leaves_the_receipt_unmarked(rig: Rig) -> None:
     rig.tools.add(asking_tool("q1", caller=True))
     rig.script()
-    with _turn() as receipt, pytest.raises(BadRequestError):
+    with _turn() as receipt, pytest.raises(UnreachedToolError):
         await rig.call(input={"text": "hi"}, thread="t", tools=["nowhere"])
     assert not receipt.marked
     rig.script()

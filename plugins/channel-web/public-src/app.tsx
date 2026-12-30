@@ -33,6 +33,7 @@ import { useConversationReset } from '@/use-conversation-reset';
 import { useOutbox } from '@/use-outbox';
 import { useTypingIndicator } from '@/use-typing-indicator';
 import { useViewportFit } from '@/use-viewport-fit';
+import { transportWords } from '@/words';
 
 export interface ChatAppProps {
   /** The web route this page talks to, read from the shell's `data-identity`. */
@@ -120,6 +121,7 @@ export function ChatApp({ identity, title }: ChatAppProps): ReactElement {
     onSessionEnded: reset.endConversation,
   });
   const answer = useAnswerSubmit({
+    identity,
     generationRef: reset.generationRef,
     onSessionEnded: reset.endConversation,
   });
@@ -202,6 +204,7 @@ export function ChatApp({ identity, title }: ChatAppProps): ReactElement {
             // where the visitor had scrolled to, and what they had already seen,
             // describe the conversation they left and must not outlive it.
             key={reset.epoch}
+            identity={identity}
             entries={entries}
             settled={stream.settled}
             typing={typing.typing}
@@ -222,7 +225,7 @@ export function ChatApp({ identity, title }: ChatAppProps): ReactElement {
         onChange={setDraft}
         onSend={onSend}
         disabled={ended}
-        placeholder={ended ? 'Reload the page to keep chatting' : 'Write a message…'}
+        placeholder={ended ? transportWords().session_ended : 'Write a message…'}
         inputRef={composerRef}
         attachments={uploads.items}
         onAddFiles={uploads.addFiles}

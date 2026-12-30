@@ -6,13 +6,14 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 import pytest
 from fastmcp.exceptions import ToolError
-from tai42_contract.agent_kinds import MessageDeltaEvent, MessageText
+from tai42_contract.agent_kinds import EngineState, MessageDeltaEvent, MessageText
 from tai42_contract.app import tai42_app
+from tai42_contract.interactions import AnswerFormat
 from tai42_contract.manifest import ApiToolsConfig
 from tai42_contract.sessions import SessionInput
 from tai42_contract.states import StateContext
@@ -23,6 +24,7 @@ from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.app.instance import build_app
 from tai42_skeleton.connectors.providers import registry
+from tai42_skeleton.interactions.ask.prepared import AskDraft
 from tai42_skeleton.interactions.session_ask import SESSION_ANSWER_TOOL, session_asker
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations import OperationRegistry
@@ -30,6 +32,7 @@ from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.sessions import send_session_input, turn_wait
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
+from tai42_skeleton.runs.chokepoint import resume_origin
 from tai42_skeleton.sessions import event_wait
 from tai42_skeleton.sessions.answer_continuation import session_answer
 from tai42_skeleton.sessions.inputs import read_input
@@ -38,7 +41,16 @@ from tai42_skeleton.sessions.lifecycle import register_session_answer_tool
 from .._deployment_settings import set_public_base_url
 from .._fakes.projected_tools import projected_operation_tools
 from ..connectors.conftest import install, make_form_stdio_descriptor
-from .conftest import SESSIONS_DOOR, SessionWorld, failing_after_its_write, notifications_on_the_real_redis
+from .conftest import (
+    SESSIONS_DOOR,
+    SessionWorld,
+    asks_stored,
+    attached_frames,
+    failing_after_its_write,
+    holder_lost,
+    notifications_on_the_real_redis,
+    taken_by_the_next_holder,
+)
 
 # The builtin modules register at import, as a deployment's start imports them: under the process app before it starts.
 with tai42_app.bound(build_app()):
@@ -152,6 +164,78 @@ async def test_the_read_hands_the_turn_s_ask_and_an_answer_through_the_tool_lets
     assert (ended["turn"], ended["stopped"]) == (1, False)
 
 
+async def _ask_raised_to_a_waiting_read(
+    world: SessionWorld, tools: Any, monkeypatch: pytest.MonkeyPatch, persisted_by: Callable[[AskDraft], Awaitable[Any]]
+) -> tuple[str, asyncio.Task[dict[str, Any]], asyncio.Task[str]]:
+    """A session whose turn raises the kind's ask, its persist ``persisted_by``, once a read waits on the stream.
+
+    The session, the read and the raise.
+    """
+    monkeypatch.setattr(AskDraft, "persist", persisted_by)
+    session_id = await world.opened()
+    await world.turn_held(session_id, "deploy")
+    input_id = (await world.events_named(session_id, "turn.started"))[0].data["input_id"]
+    counted = _Counted(monkeypatch)
+    reading = asyncio.create_task(tools.session_wait(session_id, input_id))
+    await poll_until(lambda: counted.wakes >= 1)
+    raising = asyncio.create_task(
+        world.runtime.ask("go on?", AnswerFormat.CONFIRM, on_expiry="resume", frame_id="f-ask")
+    )
+    return session_id, reading, raising
+
+
+async def test_an_ask_raised_while_a_read_waits_is_handed_as_its_record_stands(
+    asks_world: SessionWorld, tools: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = asks_world
+    block_seconds = 40
+    monkeypatch.setenv("TAI_SESSIONS_STREAM_BLOCK_SECONDS", str(block_seconds))
+    reset_all_settings()
+    persist = AskDraft.persist
+
+    async def persisted_late(draft: AskDraft) -> Any:
+        await asyncio.sleep(0.2)
+        return await persist(draft)
+
+    _, reading, raising = await _ask_raised_to_a_waiting_read(world, tools, monkeypatch, persisted_late)
+    ask_id = await asyncio.wait_for(raising, WAIT_TIMEOUT_S)
+    waiting = await asyncio.wait_for(reading, block_seconds / 10)
+    assert waiting["ask"]["interaction_id"] == ask_id
+    world.kind.hold_turn.set()
+
+
+async def test_an_ask_whose_holder_is_lost_as_its_record_stands_is_handed_and_answered(
+    asks_world: SessionWorld, tools: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = asks_world
+    persist = AskDraft.persist
+    stored = asyncio.Event()
+
+    async def persisted_then_lost(draft: AskDraft) -> Any:
+        await persist(draft)
+        stored.set()
+        await asyncio.Event().wait()
+
+    session_id, reading, raising = await _ask_raised_to_a_waiting_read(world, tools, monkeypatch, persisted_then_lost)
+    await asyncio.wait_for(stored.wait(), WAIT_TIMEOUT_S)
+    raising.cancel()
+    await holder_lost(session_id)
+
+    waiting = await asyncio.wait_for(reading, WAIT_TIMEOUT_S)
+    (asked,) = await world.events_named(session_id, "ask")
+    assert waiting["ask"]["interaction_id"] == asked.data["ask_id"]
+    assert [frame["seq"] for frame in await attached_frames(session_id) if frame["event"] == "ask"] == [asked.seq]
+
+    async def attach(rt: Any, acknowledged: Any) -> EngineState:
+        return "mid_turn"
+
+    monkeypatch.setattr(world.kind, "attach", attach)
+    await taken_by_the_next_holder(session_id)
+    await tools.interaction_answer(asked.data["ask_id"], True)
+    await world.until_event(session_id, "ask.answered")
+    assert await world.events_named(session_id, "ask.withdrawn") == []
+
+
 async def test_the_owner_s_stop_ends_the_read_stopped_with_no_cause(world: SessionWorld, tools: Any) -> None:
     from tai42_skeleton.operations.sessions import stop_session
 
@@ -244,11 +328,12 @@ async def test_a_connection_request_s_ask_is_waited_through_and_its_answer_is_th
         ask_id = asked.data["ask_id"]
         assert asked.data["answer_format"] == "external"
         assert asked.data["question"] == "Connect Acme"
-        assert asked.data["url"] == f"https://deploy.example/connections/connect/acme?ask={ask_id}"
+        assert asked.data["url"] == f"https://deploy.example/connectors/acme?connect=1&ask={ask_id}"
         with pytest.raises(ToolError, match=f"^the turn did not end within 1 seconds; input {accepted['input_id']}"):
             await tools.session_wait(session_id, accepted["input_id"])
 
-        with state_context(StateContext(door="continuation", candidates=None, thread=session_id, run=None)):
+        context = StateContext(door="continuation", candidates=None, thread=session_id, run=None)
+        with state_context(context), resume_origin(ask_id):
             answer = {"answer": {"connection_id": "conn-9"}, "reply_to": None, "params": None}
             await session_answer(ask_id, answer, "system:external-callback")
 
@@ -310,7 +395,7 @@ async def test_the_read_costs_a_log_read_per_wake_and_a_record_read_per_open_ask
     world.kind.ask_in_turn = {"question": "go on?", "answer_format": "confirm", "on_expiry": "resume"}
     session_id = await world.opened()
     await world.turn_held(session_id, "deploy")
-    await world.until_event(session_id, "ask")
+    await asks_stored(world, session_id)
     counted = _Counted(monkeypatch)
     input_id = (await world.events_named(session_id, "turn.started"))[0].data["input_id"]
 

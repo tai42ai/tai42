@@ -35,7 +35,6 @@ from tai42_skeleton.operations import OperationRegistry, operation_metadata_of
 
 from .._fakes.projected_tools import projected_operation_tools
 from ..marketplace._roll_hold_world import RECYCLE_KEY, World, keys, relay_spec, world
-from ..marketplace._specs import make_resolved
 
 pytestmark = pytest.mark.usefixtures(keys.__name__, world.__name__)
 
@@ -44,52 +43,52 @@ _FAILURE = "attribution row is corrupt"
 
 @pytest.fixture
 def failing(world: World, monkeypatch: pytest.MonkeyPatch) -> World:
-    """The world serving the marketplace routes, an install failing at its record after its env change.
+    """The world serving the marketplace routes, an uninstall failing at its row after its manifest change.
 
-    The writer runs on a value the unwind does not put back, so the failed install's reload
+    The writer runs on a value other than the stored one, so the failed uninstall's reload
     reports the key on the writer and its roll defers the writer's restart.
     """
     monkeypatch.setattr(mkt_ops, "Installer", lambda *args, **kwargs: world.installer)
     monkeypatch.setattr(mkt_ops, "component_store_configured", lambda component: True)
     monkeypatch.setattr(instance.app, "_bus", world.bus)
-    world.registry.resolved = make_resolved(relay_spec())
-    world.store.record_error = LocalStateError(_FAILURE)
+    world.store.preload(relay_spec(), version="1.0.0")
+    world.store.delete_error = LocalStateError(_FAILURE)
     world.bindings.bound["serve-writer"] = "EARLIER"
     return world
 
 
-def _install(client: TestClient) -> Any:
-    return client.post("/api/marketplace/install", json={"ref": relay_spec().ref, "env": {RECYCLE_KEY: "NEW"}})
+def _uninstall(client: TestClient) -> Any:
+    return client.post("/api/marketplace/uninstall", json={"ref": relay_spec().ref})
 
 
 def _client() -> TestClient:
-    async def install(request: Request) -> Response:
-        return await router.marketplace_install(request)
+    async def uninstall(request: Request) -> Response:
+        return await router.marketplace_uninstall(request)
 
     app = Starlette(
-        routes=[Route("/api/marketplace/install", install, methods=["POST"])],
+        routes=[Route("/api/marketplace/uninstall", uninstall, methods=["POST"])],
         middleware=[Middleware(WriterExitMiddleware)],
     )
     install_error_handlers(app)
     return TestClient(app, raise_server_exceptions=False)
 
 
-def _projected_install() -> Any:
+def _projected_uninstall() -> Any:
     registry = OperationRegistry()
-    registry.register(operation_metadata_of(mkt_ops.marketplace_install))
+    registry.register(operation_metadata_of(mkt_ops.marketplace_uninstall))
     registered = projected_operation_tools(
-        registry, ApiToolsConfig(include=["marketplace_install"], expose_destructive=True)
+        registry, ApiToolsConfig(include=["marketplace_uninstall"], expose_destructive=True)
     )
-    return registered["marketplace_install"]
+    return registered["marketplace_uninstall"]
 
 
-def test_a_failed_http_install_whose_roll_converged_carries_it_and_runs_the_writer_exit_after_the_reply(
+def test_a_failed_http_uninstall_whose_roll_converged_carries_it_and_runs_the_writer_exit_after_the_reply(
     failing: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     exits = failing.bus.exit_requests
 
     with _client() as client:
-        response = _install(client)
+        response = _uninstall(client)
 
     assert response.status_code == 500
     body = response.json()
@@ -105,18 +104,18 @@ def test_a_failed_http_install_whose_roll_converged_carries_it_and_runs_the_writ
     failing.assert_the_key_is_free()
 
 
-async def test_a_failed_projected_install_whose_roll_converged_runs_the_writer_exit_before_the_error_raises(
+async def test_a_failed_projected_uninstall_whose_roll_converged_runs_the_writer_exit_before_the_error_raises(
     failing: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     exits = failing.bus.exit_requests
 
     with pytest.raises(ToolError, match=_FAILURE):
-        await _projected_install()(ref=relay_spec().ref, env={RECYCLE_KEY: "NEW"})
+        await _projected_uninstall()(ref=relay_spec().ref)
 
     assert exits == [WRITER_EXIT_REASON]
 
 
-def test_a_failed_http_install_whose_roll_stopped_names_the_workers_awaiting_and_arms_nothing(
+def test_a_failed_http_uninstall_whose_roll_stopped_names_the_workers_awaiting_and_arms_nothing(
     failing: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     exits = failing.bus.exit_requests
@@ -124,7 +123,7 @@ def test_a_failed_http_install_whose_roll_stopped_names_the_workers_awaiting_and
     failing.roll_stops = "slow"
 
     with _client() as client:
-        response = _install(client)
+        response = _uninstall(client)
 
     assert response.status_code == 500
     body = response.json()

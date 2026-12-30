@@ -58,6 +58,9 @@ class SessionRecord(OwnedRecord):
 
     ``started_builds`` holds the versions whose builds started since ``built_version`` was last set, oldest first.
     ``open_work`` maps each open work id to the number of the turn that started it.
+    ``sandbox_profile`` names the profile the session was opened or forked under; ``network``, ``cpu``,
+    ``memory_mb``, ``disk_class`` and ``idle_seconds`` are fixed from it then. ``cpu``, ``memory_mb`` and
+    ``disk_class`` ``None`` are the sandbox provider's own defaults.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -75,9 +78,12 @@ class SessionRecord(OwnedRecord):
     kind: str
     state: SessionState
     keep_running: bool
+    sandbox_profile: str
     network: SandboxNetwork
-    # The class of the session's durable disks, fixed at its open or fork; ``None`` is the provider's own default.
+    cpu: float | None
+    memory_mb: int | None
     disk_class: str | None
+    idle_seconds: int = Field(gt=0)
     sandbox_session_id: str | None
     opened_at: datetime
     last_turn_at: datetime | None
@@ -88,7 +94,6 @@ class SessionRecord(OwnedRecord):
     expiry_cause: ExpiryCause
     kind_state_until: datetime | None
     removal_at: datetime | None
-    idle_shutdown_seconds: int = Field(gt=0)
     open_work: dict[str, int]
     holder: str | None
     lease_until: datetime | None

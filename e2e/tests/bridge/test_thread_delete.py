@@ -23,12 +23,11 @@ import pytest
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from tai42_e2e.asks import ask_over
+from tai42_e2e.echo_routes import ECHO_START, ECHO_TOOL
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT, BRIDGE_TWILIO_FROM
 from tai42_e2e.recorded_sends import wait_one_send
 
 from ._bridge_support import (
-    ECHO_START,
-    ECHO_TOOL,
     BridgeHarness,
     post_twilio_text,
     redis_keys_naming,
@@ -88,6 +87,7 @@ async def test_deleting_a_thread_forgets_its_transcript(bridge: BridgeHarness, u
 
 
 @pytest.mark.needs("probe-tools", "setting:router:notifications", "setting:tool:ask", "setting:tool:notify_user")
+@pytest.mark.usefixtures("bridge_default_accounts")
 async def test_deleting_a_thread_forgets_every_key_that_names_its_sends(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:

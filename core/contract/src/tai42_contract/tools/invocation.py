@@ -35,13 +35,15 @@ class ToolInvocation(BaseModel):
     run-tool call): it rides the ambient context to the shared dispatch chokepoint,
     which carries it forward across its own re-deposit and merges it with the
     dispatched preset's own binding before applying it around the run. The contract
-    interprets nothing about it — a logic-free carrier.
+    interprets nothing about it — a logic-free carrier. ``binding_owner`` is the owner
+    of the hook, schedule or conversation route the run came by, ``None`` where the caller gave the binding.
     """
 
     model_config = ConfigDict(frozen=True)
 
     tool_name: str
     state_binding: StateBinding | None = None
+    binding_owner: str | None = None
 
 
 _current_tool_invocation: ContextVar[ToolInvocation | None] = ContextVar("tai42_current_tool_invocation", default=None)

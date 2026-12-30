@@ -28,7 +28,8 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from tai42_skeleton.runs.recorded_values import error_text, failure_text
+from tai42_kit.utils.error_text import error_text, failure_text
+
 from tai42_skeleton.sessions.actor.ask_ends import withdraw_work_asks
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.ended import has_ended

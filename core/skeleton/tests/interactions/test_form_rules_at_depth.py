@@ -526,11 +526,20 @@ def test_a_shape_that_hides_a_field_finds_nothing_wrong_with_it() -> None:
     early = {"g": {"d": "2027-01-01"}}
     open_shapes = _either(_group(k=_TEXT, d=asked_when("y")), _group(k=_TEXT, d=_LIMITED))
     assert check_answer(_question(_group(g=open_shapes)), early) is not None
-    # The condition reads a field that is hidden itself.
+    # The condition holds, and the field it reads is hidden itself.
     hidden = {**_TEXT, "visibleWhen": {"field": "z", "equals": "1"}}
     held = _either(_group(k=hidden, d=asked_when("y")), _group(k=hidden, d=_LIMITED))
+    assert check_answer(_question(_group(g=held)), {"g": {"k": "y", **early["g"]}}) == early
+
+
+def test_a_shape_that_hides_a_field_with_its_controller_in_another_part_finds_nothing_wrong_with_it() -> None:
+    controller = _group(z=_TEXT, k={**_TEXT, "visibleWhen": {"field": "z", "equals": "1"}})
+    shown = {**_LIMITED, "visibleWhen": {"field": "k", "equals": "y"}}
+    form = _question(_group(g={"allOf": [controller], **_either(_group(d=shown), _group(d=_LIMITED))}))
+    early = {"d": "2027-01-01"}
+    assert check_answer(form, {"g": {"k": "y", **early}}) == {"g": early}
     with pytest.raises(AnswerMismatchError, match="on or after 2027-01-04"):
-        check_answer(_question(_group(g=held)), {"g": {"k": "y", **early["g"]}})
+        check_answer(form, {"g": {"z": "1", "k": "y", **early}})
 
 
 # Where a choice of two shapes stands whose first demands a field ``a`` that its condition hides.
@@ -674,10 +683,11 @@ def test_a_shape_lacks_nothing_where_a_choice_inside_it_hides_the_field() -> Non
     assert check_answer(_question(_group(g=_either(inner, _group(b=_FROM_20)))), answer) == answer
 
 
-def test_a_field_whose_condition_reads_a_hidden_field_is_lacked_where_it_is_shown() -> None:
+def test_a_field_whose_condition_reads_a_hidden_field_is_not_lacked() -> None:
     fields = {"m": _TEXT, "k": {**_TEXT, "visibleWhen": {"field": "m", "equals": "1"}}}
     asking = {**_group(**fields, a=_ONLY_FOR_X, b=_FROM_10), "required": ["a"]}
     form = _question(_group(g=_either(asking, _group(**fields, b=_FROM_20))))
     with pytest.raises(AnswerMismatchError):
-        check_answer(form, {"g": {"m": "2", "k": "x", "b": "2027-01-15"}})
-    assert check_answer(form, {"g": {"m": "2", "k": "y", "b": "2027-01-15"}}) == {"g": {"m": "2", "b": "2027-01-15"}}
+        check_answer(form, {"g": {"m": "1", "k": "x", "b": "2027-01-15"}})
+    for k in ("x", "y"):
+        assert check_answer(form, {"g": {"m": "2", "k": k, "b": "2027-01-15"}}) == {"g": {"m": "2", "b": "2027-01-15"}}

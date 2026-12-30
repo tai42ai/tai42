@@ -15,11 +15,13 @@ from tai42_channel_whatsapp.channel import WhatsAppChannel
 from .conftest import (
     _CONTACT_KEY,
     _REPLY_WINDOW_KEY,
+    CONNECTION_ID,
     PHONE_NUMBER_ID,
     WA_ID,
     FakeHttpx,
     FakeRedis,
     interactive_payload,
+    make_connection,
     message_payload,
     signed_request,
 )
@@ -149,7 +151,17 @@ async def test_a_pair_that_never_wrote_reads_closed(stub_app, fake_redis: FakeRe
     assert await WhatsAppChannel().reply_window(recipient=WA_ID) == ReplyWindow(state="closed", closes_at=None)
 
 
+async def test_a_typed_number_reads_the_window_of_the_person_who_wrote(stub_app, fake_redis: FakeRedis):
+    fake_redis.store[_REPLY_WINDOW_KEY] = str(_ms(datetime.now(UTC)) + 3_600_000)
+
+    window = await WhatsAppChannel().reply_window(recipient=f"+{WA_ID}")
+
+    assert window.state == "open"
+    assert stub_app.connectors.reads == [("id", CONNECTION_ID)]
+
+
 async def test_no_sender_identity_reads_the_default_number(stub_app, fake_redis: FakeRedis):
+    stub_app.connectors.hold(make_connection("conn-other", "OTHER-NUMBER"))
     closes_at_ms = _ms(datetime.now(UTC).replace(microsecond=0)) + 3_600_000
     fake_redis.store[_REPLY_WINDOW_KEY] = str(closes_at_ms)
     fake_redis.store[f"channel:whatsapp:reply-window:OTHER-NUMBER:{WA_ID}"] = str(closes_at_ms + 1000)
@@ -161,15 +173,15 @@ async def test_no_sender_identity_reads_the_default_number(stub_app, fake_redis:
     assert other.closes_at == datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=closes_at_ms + 1000)
 
 
-async def test_no_sender_identity_and_no_default_number_is_a_delivery_error(
+async def test_no_sender_identity_and_no_default_connection_is_a_delivery_error(
     stub_app, fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
 ):
     from tai42_kit.settings import reset_all_settings
 
-    monkeypatch.delenv("CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID")
+    monkeypatch.delenv("CHANNEL_WHATSAPP_DEFAULT_CONNECTION")
     reset_all_settings()
 
-    with pytest.raises(ChannelDeliveryError, match="CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID"):
+    with pytest.raises(ChannelDeliveryError, match="CHANNEL_WHATSAPP_DEFAULT_CONNECTION"):
         await WhatsAppChannel().reply_window(recipient=WA_ID)
 
 

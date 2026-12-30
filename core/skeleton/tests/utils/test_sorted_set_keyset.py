@@ -9,7 +9,7 @@ import pytest
 from fakeredis import aioredis
 from tai42_kit.utils.keyset_paging import MalformedCursorError, pack_cursor
 
-from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition, members_after
+from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition, members_after, walk_merged
 
 from .._fakes.command_pipeline import CommandPipeline
 
@@ -53,6 +53,21 @@ async def test_a_read_past_a_removed_cursor_member_goes_on_from_its_place(redis)
     await redis.zrem("k", "c")
     after = SortedSetPosition(score=2.0, member="c")
     assert [p.member for p in await members_after(redis, "k", after, 5, descending=False)] == ["d", "e"]
+
+
+@pytest.mark.parametrize("window", [1, 2, 5])
+@pytest.mark.parametrize("descending", [False, True])
+async def test_a_merged_walk_lists_every_keys_members_in_one_order(redis, window: int, descending: bool) -> None:
+    await redis.zadd("other", {"bb": 2.0, "f": 9.0})
+    in_order = ["a", "b", "bb", "c", "d", "e", "f"]
+    after = SortedSetPosition(score=2.0, member="bb")
+
+    async def walk(after: SortedSetPosition | None) -> list[str]:
+        keys = ["k", "other", "missing"]
+        return [p.member async for p in walk_merged(redis, keys, descending=descending, window=window, after=after)]
+
+    assert await walk(None) == (in_order[::-1] if descending else in_order)
+    assert await walk(after) == (["b", "a"] if descending else ["c", "d", "e", "f"])
 
 
 class _WriteBetweenReads(aioredis.FakeRedis):

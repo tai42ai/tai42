@@ -4,6 +4,7 @@ import heapq
 import json
 import logging
 import time
+from collections.abc import Collection
 from typing import Any, Literal
 
 from tai42_contract.hooks.models import HookParams, TopicVerifierBinding
@@ -13,6 +14,7 @@ from tai42_skeleton.hooks.managers.base_hooks_manager import BaseHooksManager
 from tai42_skeleton.hooks.managers.stored_json import hook_json, topic_verifier_json
 from tai42_skeleton.hooks.runs.listing import section_descends, walk_hook_runs
 from tai42_skeleton.hooks.runs.models import (
+    COMMITTED_CLAIMS,
     ClaimIntent,
     HookRun,
     HookRunActed,
@@ -352,10 +354,19 @@ class InMemoryHooksManager(BaseHooksManager):
         return True
 
     async def list_hook_runs(
-        self, status: HookRunsSection | None, limit: int, after: HookRunsCursor | None
+        self,
+        status: HookRunsSection | None,
+        limit: int,
+        after: HookRunsCursor | None,
+        *,
+        hidden: Collection[tuple[str, str]] = (),
     ) -> HookRunsPage:
         """One page of hook runs: outstanding ones soonest due first, then failed ones most recent first."""
-        ids, following = await walk_hook_runs(self._hook_run_section_after, status, limit, after)
+
+        async def hidden_among(ids: Collection[str]) -> list[str]:
+            return self._runs_of(hidden, ids)
+
+        ids, following = await walk_hook_runs(self._hook_run_section_after, hidden_among, status, limit, after)
         items = tuple(HookRun.from_fields(dict(self._runs[run_id])) for run_id in ids)
         return HookRunsPage(items=items, next_cursor=following.to_token() if following is not None else None)
 
@@ -374,9 +385,23 @@ class InMemoryHooksManager(BaseHooksManager):
             ordered = [position for position in ordered if position.follows(after, descending=descending)]
         return ordered[:count]
 
-    async def count_hook_runs(self) -> HookRunCounts:
-        """How many hook runs are outstanding and how many are failed."""
-        return HookRunCounts(outstanding=len(self._due), failed=len(self._failed))
+    def _runs_of(self, hooks: Collection[tuple[str, str]], ids: Collection[str]) -> list[str]:
+        """The ids among ``ids`` whose run is one of ``hooks``' runs."""
+        if not hooks:
+            return []
+        return [run_id for run_id in ids if (self._runs[run_id]["topic"], self._runs[run_id]["hook"]) in hooks]
+
+    async def count_hook_runs(self, *, hidden: Collection[tuple[str, str]] = ()) -> HookRunCounts:
+        """How many hook runs are outstanding and how many are failed, those of the ``hidden`` hooks left out."""
+        return HookRunCounts(
+            outstanding=len(self._due) - len(self._runs_of(hidden, self._due)),
+            failed=len(self._failed) - len(self._runs_of(hidden, self._failed)),
+        )
+
+    async def get_hook_run(self, run_id: str) -> HookRun | None:
+        """The kept job ``run_id``, ``None`` when there is none."""
+        fields = self._runs.get(run_id)
+        return None if fields is None else HookRun.from_fields(dict(fields))
 
     async def retry_hook_run(
         self, run_id: str, now: float, *, claimed_by: str | None = None, lease_until: float | None = None
@@ -387,7 +412,7 @@ class InMemoryHooksManager(BaseHooksManager):
             return RetryResult(outcome="missing")
         if fields["status"] != "failed":
             return RetryResult(outcome="not_failed")
-        if fields.get("acted") in ("resume", "take"):
+        if fields.get("acted") in COMMITTED_CLAIMS:
             return RetryResult(outcome="refused", run=HookRun.from_fields(dict(fields)))
         if fields.get("acted") != "start":
             fields["acted"] = ""

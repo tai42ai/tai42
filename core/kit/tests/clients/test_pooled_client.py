@@ -2,6 +2,10 @@
 
 import asyncio
 import threading
+from collections.abc import Hashable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import ClassVar
 
 import pytest
 from tai42_contract.errors import ClientDisconnectedError
@@ -11,6 +15,7 @@ from tai42_kit.clients import (
     advance_client_epoch,
     base,
     client_ctx,
+    connection_scope,
     current_client_epoch,
     drain_epoch,
 )
@@ -50,6 +55,102 @@ def test_current_pools_by_key_per_loop():
     assert len(seen) == 2
     assert seen[0] is not seen[1]
     assert cls.created == 2
+
+
+_caller_state: ContextVar[str] = ContextVar("caller_state", default="none")
+
+
+@contextmanager
+def _under(scope: Hashable | None) -> Iterator[None]:
+    token = connection_scope.set(scope)
+    try:
+        yield
+    finally:
+        connection_scope.reset(token)
+
+
+class _ContextRecordingClient(CountingPooledClient):
+    """Keeps, on its class, the scope and the caller's state each creation saw."""
+
+    per_scope: ClassVar[bool]
+    created_in: ClassVar[list[tuple[Hashable | None, str]]]
+
+    def _per_scope(self, **kwargs):
+        return self.per_scope
+
+    async def _create(self, **kwargs):
+        self.created_in.append((connection_scope.get(), _caller_state.get()))
+        return await super()._create(**kwargs)
+
+
+def _context_recording_class(*, per_scope: bool) -> type[_ContextRecordingClient]:
+    """A fresh subclass, so its pool and its record start empty."""
+
+    class _Recording(_ContextRecordingClient):
+        pass
+
+    _Recording.per_scope = per_scope
+    _Recording.created_in = []
+    return _Recording
+
+
+async def test_each_scope_leases_a_client_of_its_own():
+    cls = counting_client_class()
+    leased = []
+    for scope in ("A", "B", "A", None):
+        with _under(scope):
+            async with cls().current(url="a") as client:
+                leased.append(client)
+    first, other, again, plain = leased
+    assert again is first
+    assert len({id(client) for client in (first, other, plain)}) == 3
+    assert cls.created == 3
+
+
+async def test_a_client_is_created_under_its_scope_and_nothing_else_of_its_callers():
+    cls = _context_recording_class(per_scope=True)
+    token = _caller_state.set("set")
+    try:
+        with _under("A"):
+            async with cls().current(url="a"):
+                pass
+        async with cls().current(url="a"):
+            pass
+    finally:
+        _caller_state.reset(token)
+    assert cls.created_in == [("A", "none"), (None, "none")]
+
+
+async def test_a_class_not_leased_per_scope_shares_one_client_and_sees_no_scope():
+    cls = _context_recording_class(per_scope=False)
+    with _under("A"):
+        async with cls().current(url="a") as scoped:
+            pass
+    async with cls().current(url="a") as plain:
+        assert plain is scoped
+    assert cls.created_in == [(None, "none")]
+
+
+async def test_close_closes_the_client_of_the_current_scope_alone():
+    cls = counting_client_class()
+    async with cls().current(url="a") as plain:
+        pass
+    with _under("A"):
+        async with cls().current(url="a") as scoped:
+            pass
+        await cls().close(url="a")
+    assert (scoped.closed, plain.closed) == (True, False)
+
+
+async def test_close_where_drops_the_identitys_client_of_every_scope():
+    cls = counting_client_class()
+    async with cls().current(url="a") as plain:
+        pass
+    with _under("A"):
+        async with cls().current(url="a") as scoped:
+            pass
+    assert await cls().close_where(lambda identity: identity == {"url": "a"}) == 2
+    assert (scoped.closed, plain.closed) == (True, True)
 
 
 async def test_close_drops_pooled_connection():

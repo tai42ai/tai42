@@ -24,17 +24,20 @@ from tai42_contract.agent_kinds import (
     WorkFinished,
 )
 from tai42_contract.app import tai42_app
-from tai42_contract.interactions import AnswerFormat, AskAnswer
+from tai42_contract.interactions import AnswerFormat, AskAnswer, ParkResumeUnauthorizedError
 from tai42_contract.states import StateContext
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 from tai42_kit.utils.state_context import state_context
 
+from tai42_skeleton.authz.execution import IdentityBindError
+from tai42_skeleton.interactions import continuation_frame
 from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWERED_BY
 from tai42_skeleton.interactions.session_ask import SESSION_ANSWER_TOOL, deliver_session_ask
 from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.interactions import answer_interaction, cancel_interaction
 from tai42_skeleton.operations.sessions import stop_session
+from tai42_skeleton.runs.chokepoint import resume_origin
 from tai42_skeleton.sessions.actor import asks
 from tai42_skeleton.sessions.actor.asks import OPEN_WORK_KILL_REFUSAL
 from tai42_skeleton.sessions.actor.opening import logged_acknowledgement
@@ -43,6 +46,7 @@ from tai42_skeleton.sessions.lifecycle import register_session_answer_tool
 
 from .conftest import (
     ENGINE_ORIGIN,
+    OWN_KEY_DISABLED,
     SessionWorld,
     asks_stored,
     call_held_between,
@@ -70,7 +74,8 @@ async def asks_world(world: SessionWorld, monkeypatch: pytest.MonkeyPatch) -> As
 
 async def _end_fired(session_id: str, ask_id: str, answered_by: str, answer: Any = None) -> None:
     """Run the ask's ``session_answer`` continuation as the machinery runs it: in the context the ask was raised in."""
-    with state_context(StateContext(door="continuation", candidates=None, thread=session_id, run=None)):
+    context = StateContext(door="continuation", candidates=None, thread=session_id, run=None)
+    with state_context(context), resume_origin(ask_id):
         await session_answer(ask_id, {"answer": answer, "reply_to": None, "params": None}, answered_by)
 
 
@@ -126,6 +131,46 @@ async def test_a_redelivered_end_writes_one_answer_command(asks_world: SessionWo
 
     await until_commands_done(world, session_id, "answer")
     assert await command_payloads(session_id, "answer") == [{"ask_id": ask_id, "answered_by": "alice"}]
+    world.kind.hold_turn.set()
+
+
+async def test_only_the_platform_s_own_drive_of_the_ask_puts_its_answer_on_the_queue(
+    asks_world: SessionWorld,
+) -> None:
+    world = asks_world
+    world.kind.ask_in_turn = {"question": "go on?", "answer_format": "text", "on_expiry": "resume"}
+    session_id = await world.opened()
+    await world.turn_held(session_id, "deploy")
+    (asked,) = await asks_stored(world, session_id)
+    answer = {"answer": "yes", "reply_to": None, "params": None}
+
+    with state_context(StateContext(door="continuation", candidates=None, thread=session_id, run=None)):
+        with pytest.raises(ParkResumeUnauthorizedError):
+            await session_answer(asked.data["ask_id"], answer, "alice")
+        with resume_origin("another-ask"), pytest.raises(ParkResumeUnauthorizedError):
+            await session_answer(asked.data["ask_id"], answer, "alice")
+
+    assert await command_payloads(session_id, "answer") == []
+    world.kind.hold_turn.set()
+
+
+async def test_the_answer_reaches_a_session_whose_key_is_refused_at_the_answer(
+    asks_world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = asks_world
+    world.kind.ask_in_turn = {"question": "go on?", "answer_format": "text", "on_expiry": "resume"}
+    session_id = await world.opened()
+    await world.turn_held(session_id, "deploy")
+    (asked,) = await asks_stored(world, session_id)
+
+    def refused(*_args: Any, **_named: Any) -> Any:
+        raise IdentityBindError(door="continuation", cause=OWN_KEY_DISABLED)
+
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", refused)
+    await answer_interaction(asked.data["ask_id"], "yes")
+
+    (end,) = await world.until_event(session_id, "ask.answered")
+    assert end.data["ask_id"] == asked.data["ask_id"]
     world.kind.hold_turn.set()
 
 

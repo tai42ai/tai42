@@ -90,13 +90,47 @@ class MarketplaceInstallStore:
 
         Serves install (no prior row) and update (the update flow replaces the
         row's version/source/pin/spec and re-stamps ``installed_at``). The github
-        ``artifact_ref`` + ``sha256`` are persisted so update-unwind can reinstall
-        the old pin through the same verified fetch; both are ``None`` for pypi.
+        ``artifact_ref`` + ``sha256`` are persisted so an environment rebuild fetches
+        the pin through the same verified fetch; both are ``None`` for pypi.
         ``contract_version`` + ``skeleton_version`` stamp the core that performed
         the write — diagnostics only. ``route_mounts`` is the ``{item_name: base}``
         the installer resolved for every route-carrying item (``None`` writes the
         empty map — the boot mount-map then reproduces each item's declared base).
         """
+        await self._upsert(
+            ref,
+            version,
+            source,
+            repository_url,
+            tag,
+            artifact_ref,
+            sha256,
+            Json(spec),
+            contract_version,
+            skeleton_version,
+            Json(route_mounts or {}),
+            None,
+        )
+
+    async def restore(self, record: InstallRecord) -> None:
+        """Put ``record`` back whole as its ref's install row, its ``installed_at`` included."""
+        await self._upsert(
+            record.ref,
+            record.version,
+            record.source,
+            record.repository_url,
+            record.tag,
+            record.artifact_ref,
+            record.sha256,
+            Json(record.spec),
+            record.contract_version,
+            record.skeleton_version,
+            Json(record.route_mounts),
+            record.installed_at,
+        )
+
+    async def _upsert(self, *row: Any) -> None:
+        """Write one row, its values in the statement's column order; a ``None`` ``installed_at`` is now."""
         async with (
             client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
             pool.connection() as conn,
@@ -105,28 +139,16 @@ class MarketplaceInstallStore:
             await cur.execute(
                 "INSERT INTO marketplace_installs "
                 "(ref, version, source, repository_url, tag, artifact_ref, sha256, spec, "
-                "contract_version, skeleton_version, route_mounts) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                "contract_version, skeleton_version, route_mounts, installed_at) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s::timestamptz, now())) "
                 "ON CONFLICT (ref) DO UPDATE SET "
                 "version = EXCLUDED.version, source = EXCLUDED.source, "
                 "repository_url = EXCLUDED.repository_url, tag = EXCLUDED.tag, "
                 "artifact_ref = EXCLUDED.artifact_ref, sha256 = EXCLUDED.sha256, "
                 "spec = EXCLUDED.spec, contract_version = EXCLUDED.contract_version, "
                 "skeleton_version = EXCLUDED.skeleton_version, route_mounts = EXCLUDED.route_mounts, "
-                "installed_at = now()",
-                (
-                    ref,
-                    version,
-                    source,
-                    repository_url,
-                    tag,
-                    artifact_ref,
-                    sha256,
-                    Json(spec),
-                    contract_version,
-                    skeleton_version,
-                    Json(route_mounts or {}),
-                ),
+                "installed_at = EXCLUDED.installed_at",
+                row,
             )
 
     async def get(self, ref: str) -> InstallRecord | None:

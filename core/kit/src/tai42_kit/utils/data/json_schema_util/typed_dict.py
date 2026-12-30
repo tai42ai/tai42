@@ -11,7 +11,7 @@ from typing import Any, NotRequired, TypedDict, Union
 
 from tai42_kit.utils.data.json_schema_util.constraints import _constrained, _literal, _map_json_type
 from tai42_kit.utils.data.json_schema_util.object_shape import _keeps_own_properties, _merged_object
-from tai42_kit.utils.data.json_schema_util.schema_places import _referenced_place
+from tai42_kit.utils.data.json_schema_util.schema_places import referenced_place
 
 
 def json_schema_to_typed_dict(schema: dict[str, Any], name: str = "Response", *, max_depth: int = 50) -> Any:
@@ -100,7 +100,7 @@ def _typed_from_structure(schema: dict[str, Any], name: str, ctx: "_TypedContext
 
 
 def _resolve_typed_ref(ref: str, ctx: "_TypedContext", max_depth: int, depth: int) -> Any:
-    place = _referenced_place(ctx["root"], ref)
+    place = referenced_place(ctx["root"], ref)
     if place is None:
         raise ValueError(f"JSON schema $ref {ref!r} has no matching place in the schema")
     key = id(place)

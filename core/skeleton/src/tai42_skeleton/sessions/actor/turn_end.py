@@ -25,10 +25,10 @@ from tai42_skeleton.sessions.turn_runs import turn_runs_or_waits
 
 @dataclass(frozen=True, slots=True)
 class TurnEnd:
-    """How a turn ended: its ``turn.ended`` data, its command, and its row's outcome, error, usage and connections.
+    """How a turn ended: its ``turn.ended`` data, its command, and its row's outcome, error and usage.
 
     ``error`` is the text of the ``error`` event a failed turn failed by, ``None`` for any other outcome;
-    ``connections`` ``None`` leaves the row's as its start wrote them; ``asks_cause`` is why the asks still pending on
+    ``asks_cause`` is why the asks still pending on
     the turn are withdrawn with it; ``done`` false leaves the command taken for what the turn owes an address.
     """
 
@@ -39,7 +39,6 @@ class TurnEnd:
     outcome: RunOutcome
     error: str | None
     usage: TokenUsage | None
-    connections: list[dict[str, Any]] | None
     asks_cause: WithdrawCause
     done: bool = True
 
@@ -92,7 +91,6 @@ async def write_turn_end(
             datetime.now(UTC).isoformat(),
             error=end.error,
             usage=end.usage,
-            connections=end.connections,
         )
     await held.reread()
 

@@ -253,3 +253,13 @@ def test_the_target_takes_the_place_of_the_tool():
         fields = set(model.model_fields)
         assert {"target_kind", "target_name", "input"} <= fields
         assert "tool" not in fields
+
+
+def test_register_carries_the_hooks_own_attempts_and_none_unset():
+    assert HookRegister.model_validate(_valid_register()).run_max_attempts is None
+    assert HookRegister.model_validate(_valid_register(run_max_attempts=1)).run_max_attempts == 1
+
+
+def test_register_refuses_fewer_than_one_attempt():
+    with pytest.raises(ValidationError, match="run_max_attempts"):
+        HookRegister.model_validate(_valid_register(run_max_attempts=0))

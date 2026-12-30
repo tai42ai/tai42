@@ -1,19 +1,23 @@
 """Slack channel delivery: post/ask/answer payloads, recipient allowlisting,
-correlation storage, and form delivery through modal blocks.
+correlation storage, form delivery through modal blocks, and a settled question's release.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import httpx
 import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
 from tai42_contract.channels import (
+    ChannelAddressError,
     ChannelDeliveryError,
     ChannelInputError,
+    ChannelSettlement,
 )
-from tai42_contract.interactions import FORM_REACTION_REASON_MAX_CHARS
 from tai42_contract.interactions.models import (
     AnswerMismatchPolicy,
     FieldElement,
@@ -25,22 +29,25 @@ from tai42_contract.interactions.models import (
     Wording,
 )
 from tai42_kit.clients.impl.http import HttpxClient
+from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.conversations.pending_reply import seconds_until
 from tai42_kit.settings import reset_all_settings
 
 from tai42_channel_slack.blocks import (
     SELECT_ACTION_PREFIX,
 )
-from tai42_channel_slack.channel import SlackChannel, _deliver_form
-from tai42_channel_slack.client import open_modal_view
+from tai42_channel_slack.channel import SlackChannel
+from tai42_channel_slack.correlation import get_question, get_view, open_view
 from tai42_channel_slack.form_blocks import slack_instant
-from tai42_channel_slack.forms import build_message_blocks
+from tai42_channel_slack.forms import decode_open_value, start_view
 
 from .conftest import (
     TEST_ALLOWED_RECIPIENT,
     TEST_BOT_TOKEN,
     TEST_DEFAULT_RECIPIENT,
+    TEST_WORKSPACE_ID,
     _ok_response,
+    make_connection,
     make_delivery,
 )
 
@@ -52,9 +59,23 @@ _FORM_SCHEMA = {
 
 
 _FORM_KEY = "channel:slack:form:int-1"
+_PICTURE = MediaItem(kind=MediaKind.IMAGE, url="https://cdn.test/a.png", caption="a diagram")
 
 
-pytestmark = pytest.mark.usefixtures("slack_env")
+pytestmark = pytest.mark.usefixtures("slack_env", "connectors")
+
+
+def _payload(http_script) -> dict[str, Any]:
+    return json.loads(http_script.requests[-1].content)
+
+
+def _drawn(payload: dict[str, Any]) -> str:
+    """The text Slack draws of a message: its sections, in order."""
+    return "\n".join(block["text"]["text"] for block in payload["blocks"] if block["type"] == "section")
+
+
+def _reply_and_deadline(delivery) -> str:
+    return f"Reply in this thread. Deadline: {slack_instant(delivery.timeout_at, delivery.time_zone)}"
 
 
 async def test_post_message_payload_shape(http_script, fake_redis):
@@ -148,7 +169,7 @@ async def test_ok_true_stores_correlation_with_budget_ttl(http_script, fake_redi
 
     await SlackChannel().deliver(delivery)
 
-    key = "channel:slack:corr:123.456"
+    key = f"channel:slack:corr:{TEST_WORKSPACE_ID}:{TEST_DEFAULT_RECIPIENT}:123.456"
     # The corr value is the contract Correlation as JSON.
     record = json.loads(fake_redis.store[key])
     assert record["callback_url"] == delivery.callback_url
@@ -217,13 +238,6 @@ async def test_non_json_200_body_raises(http_script, fake_redis):
         await SlackChannel().deliver(make_delivery())
 
 
-async def test_ok_true_without_ts_raises_for_tier2(http_script, fake_redis):
-    http_script.results.append(_ok_response(ts=None))
-
-    with pytest.raises(ChannelDeliveryError, match="no ts"):
-        await SlackChannel().deliver(make_delivery())
-
-
 async def test_transport_error_wraps_into_delivery_error(http_script, fake_redis):
     http_script.results.append(httpx.ConnectError("boom"))
 
@@ -233,30 +247,16 @@ async def test_transport_error_wraps_into_delivery_error(http_script, fake_redis
     assert isinstance(excinfo.value.__cause__, httpx.ConnectError)
 
 
-async def test_unconfigured_token_raises_naming_env_var(http_script, fake_redis, monkeypatch):
-    # A missing bot token is operator misconfiguration, and on the deliver
-    # path that is a delivery failure: ChannelDeliveryError naming the env
-    # var, raised before any request.
-    monkeypatch.delenv("CHANNEL_SLACK_BOT_TOKEN")
-    reset_all_settings()
-
-    with pytest.raises(ChannelDeliveryError, match="CHANNEL_SLACK_BOT_TOKEN"):
-        await SlackChannel().deliver(make_delivery())
-
-    assert http_script.requests == []
-
-
 @pytest.mark.parametrize("answer_format", ["confirm", "external"])
 async def test_tier1_formats_link_only_no_correlation(http_script, fake_redis, answer_format):
-    # An ok:true body WITHOUT ts succeeds for a Tier-1 format — no ts
-    # requirement, no correlation write, no threaded reply expected.
-    http_script.results.append(_ok_response(ts=None))
+    # A Tier-1 format is answered by its link: no correlation write, no threaded reply expected.
+    http_script.results.append(_ok_response())
     delivery = make_delivery(answer_format=answer_format)
 
     await SlackChannel().deliver(delivery)
 
     text = json.loads(http_script.requests[0].content)["text"]
-    assert f"Answer here: {delivery.callback_url}" in text
+    assert f"Answer here: <{delivery.callback_url}>" in text
     assert slack_instant(delivery.timeout_at, delivery.time_zone) in text
     assert "Reply in this thread" not in text
     assert "Options:" not in text
@@ -267,7 +267,7 @@ async def test_tier1_formats_link_only_no_correlation(http_script, fake_redis, a
 async def test_tier1_lines_draw_the_caller_answer_link_and_deadline(http_script, fake_redis, answer_format):
     # The Tier-1 link line and deadline line carry the caller's wording.lines members with the
     # channel's own url / instant substituted in (plain replace, never str.format).
-    http_script.results.append(_ok_response(ts=None))
+    http_script.results.append(_ok_response())
     delivery = make_delivery(
         answer_format=answer_format,
         wording=Wording.model_validate(
@@ -278,18 +278,17 @@ async def test_tier1_lines_draw_the_caller_answer_link_and_deadline(http_script,
     await SlackChannel().deliver(delivery)
 
     text = json.loads(http_script.requests[0].content)["text"]
-    assert f"Tap to reply: {delivery.callback_url}" in text
+    assert f"Tap to reply: <{delivery.callback_url}>" in text
     assert f"Due by {slack_instant(delivery.timeout_at, delivery.time_zone)}" in text
     assert "Answer here:" not in text
 
 
 async def test_tier2_lines_draw_the_caller_reply_options_and_deadline(http_script, fake_redis):
-    # A select ask's Tier-2 text composes the caller's reply line + deadline line, and lists the
-    # options through the caller's options line.
+    # Options that fit no button are listed through the caller's options line.
     http_script.results.append(_ok_response(ts="1.1"))
     delivery = make_delivery(
         answer_format="select",
-        options=["staging", "production"],
+        options=["staging", "p" * 80],
         wording=Wording.model_validate(
             {"lines": {"reply": "Answer in the thread.", "deadline": "Closes {deadline}", "options": "Pick: {options}"}}
         ),
@@ -298,7 +297,7 @@ async def test_tier2_lines_draw_the_caller_reply_options_and_deadline(http_scrip
     await SlackChannel().deliver(delivery)
 
     text = json.loads(http_script.requests[0].content)["text"]
-    assert "Pick: staging, production" in text
+    assert f"Pick: staging, {'p' * 80}" in text
     assert f"Answer in the thread. Closes {slack_instant(delivery.timeout_at, delivery.time_zone)}" in text
     assert "Reply in this thread." not in text
 
@@ -323,14 +322,14 @@ def test_channel_advertises_media_and_interactive_notifications():
 
 async def test_deliver_select_renders_option_buttons(http_script, fake_redis):
     # A select ask renders its options as a Block Kit actions block of buttons (value =
-    # the option text, action_id = tai42_select:<index>); the text keeps the numbered
-    # fallback (a thread reply still answers).
+    # the option text, action_id = tai42_select:<index>), and the text above them lists none.
     http_script.results.append(_ok_response(ts="1.1"))
-    await SlackChannel().deliver(make_delivery(answer_format="select", options=["staging", "production"]))
+    delivery = make_delivery(answer_format="select", options=["staging", "production"])
+    await SlackChannel().deliver(delivery)
 
     payload = json.loads(http_script.requests[0].content)
     blocks = payload["blocks"]
-    assert blocks[0] == {"type": "section", "text": {"type": "plain_text", "text": "Deploy to production?"}}
+    assert payload["text"] == _drawn(payload) == f"Deploy to production?\n{_reply_and_deadline(delivery)}"
     actions = blocks[-1]
     assert actions["type"] == "actions"
     assert [e["value"] for e in actions["elements"]] == ["staging", "production"]
@@ -338,8 +337,6 @@ async def test_deliver_select_renders_option_buttons(http_script, fake_redis):
         f"{SELECT_ACTION_PREFIX}0",
         f"{SELECT_ACTION_PREFIX}1",
     ]
-    # The text fallback still lists the options and the reply-in-thread instruction.
-    assert "Options: staging, production" in payload["text"]
 
 
 async def test_deliver_text_with_suggested_replies_renders_buttons(http_script, fake_redis):
@@ -363,7 +360,10 @@ async def test_deliver_media_renders_image_and_link_blocks(http_script, fake_red
     blocks = json.loads(http_script.requests[0].content)["blocks"]
     assert blocks[0]["type"] == "section"  # the question
     assert {"type": "image", "image_url": "https://cdn.test/a.png", "alt_text": "a diagram"} in blocks
-    assert {"type": "section", "text": {"type": "mrkdwn", "text": "<https://docs.test/spec|the spec>"}} in blocks
+    assert {
+        "type": "section",
+        "text": {"type": "mrkdwn", "text": "<https://docs.test/spec|the spec>", "verbatim": True},
+    } in blocks
 
 
 async def test_deliver_data_uri_image_is_refused_before_any_send(http_script, fake_redis):
@@ -384,21 +384,20 @@ async def test_deliver_form_posts_blocks_and_stores_record(http_script, fake_red
     assert str(request.url) == "https://slack.com/api/chat.postMessage"
     payload = json.loads(request.content)
     assert payload["channel"] == TEST_DEFAULT_RECIPIENT
-    # text is the notification fallback Slack requires alongside blocks.
-    assert payload["text"] == delivery.question
-    assert payload["blocks"] == build_message_blocks(delivery.question, delivery.interaction_id)
-    record = json.loads(fake_redis.store[_FORM_KEY])
-    assert record == {
-        "callback_url": delivery.callback_url,
-        "interaction_id": delivery.interaction_id,
-        "ttl_deadline": delivery.timeout_at.isoformat().replace("+00:00", "Z"),
-        "on_mismatch": "retry",
-        "schema": _FORM_SCHEMA,
-        "question": delivery.question,
-    }
+    # A form is answered in its modal, so its message asks for no reply in the thread.
+    deadline = slack_instant(delivery.timeout_at, delivery.time_zone)
+    assert payload["text"] == _drawn(payload) == f"{delivery.question}\nDeadline: {deadline}"
+    (button,) = payload["blocks"][-1]["elements"]
+    assert decode_open_value(button["value"]) == (delivery.interaction_id, None)
+    question = await get_question(delivery.interaction_id)
+    assert question is not None
+    assert (question.question, question.schema) == (delivery.question, _FORM_SCHEMA)
+    # Where the message stands is the response's, the conversation a refused answer is bridged to.
+    assert question.conversation == TEST_DEFAULT_RECIPIENT
+    assert question.thread_key == f"{TEST_WORKSPACE_ID}:{TEST_DEFAULT_RECIPIENT}:1.1"
     assert fake_redis.ttls[_FORM_KEY] == seconds_until(delivery.timeout_at)
-    # The form path never writes a ts-correlation (its answer comes via the modal).
-    assert "channel:slack:corr:1.1" not in fake_redis.store
+    # The form path never writes a thread correlation (its answer comes via the modal).
+    assert not [key for key in fake_redis.store if key.startswith("channel:slack:corr:")]
 
 
 async def test_deliver_form_stores_the_per_send_data_and_pages_on_the_record(http_script, fake_redis):
@@ -419,13 +418,14 @@ async def test_deliver_form_stores_the_per_send_data_and_pages_on_the_record(htt
     await SlackChannel().deliver(delivery)
 
     record = json.loads(fake_redis.store[_FORM_KEY])
-    assert record["data"] == {"values": {"note": "hi"}, "options": {"colour": [{"value": "r", "label": "Red"}]}}
+    assert record["values"] == {"note": "hi"}
+    assert record["options"] == {"colour": [{"value": "r", "label": "Red"}]}
     assert record["pages"] == [
         {"title": "Pick", "elements": [{"kind": "field", "name": "colour"}], "kind": "input"},
         {"title": "Say", "elements": [{"kind": "field", "name": "note"}], "kind": "input"},
     ]
     # A static form carries no reaction triggers on the record.
-    assert "reactions" not in record
+    assert record["reactions"] is None
 
 
 async def test_deliver_form_stores_wording_and_on_mismatch_on_the_record(http_script, fake_redis):
@@ -462,7 +462,7 @@ async def test_deliver_form_threads_the_option_second_line_onto_the_record(http_
     await SlackChannel().deliver(delivery)
 
     record = json.loads(fake_redis.store[_FORM_KEY])
-    assert record["data"]["options"] == {"plan": [{"value": "s", "label": "Standard", "description": "2-3 days"}]}
+    assert record["options"] == {"plan": [{"value": "s", "label": "Standard", "description": "2-3 days"}]}
 
 
 async def test_deliver_form_draws_the_open_button_from_wording_form_open(http_script, fake_redis):
@@ -552,61 +552,15 @@ async def test_deliver_form_field_choice_label_over_150_refused_before_any_io(ht
     assert http_script.requests == []
 
 
-@pytest.mark.parametrize(
-    "line",
-    [
-        "x" * 3001,
-        "x" * (3000 - FORM_REACTION_REASON_MAX_CHARS + 1) + "{reason}",
-        "x" * (3000 - 2 * FORM_REACTION_REASON_MAX_CHARS + 1) + "{reason}{reason}",
-    ],
-    ids=["no-token", "one-token", "two-tokens"],
-)
-async def test_deliver_form_update_failed_past_3000_at_its_worst_refused_before_any_io(http_script, fake_redis, line):
-    # The update-failed banner is a section text (3000 characters). Each ``{reason}`` takes the
-    # reaction door's reason, at most FORM_REACTION_REASON_MAX_CHARS, so the line's worst case
-    # (its fixed text plus every token filled at the bound) is refused over the cap before any
-    # store or send.
-    delivery = make_delivery(
-        answer_format="form",
-        schema=_FORM_SCHEMA,
-        wording=Wording.model_validate({"form": {"update_failed": line}}),
-    )
-    with pytest.raises(ChannelInputError, match=r"update_failed.*3000"):
-        await SlackChannel().deliver(delivery)
-    assert _FORM_KEY not in fake_redis.store
-    assert http_script.requests == []
-
-
-@pytest.mark.parametrize(
-    "line",
-    [
-        "x" * 3000,
-        "x" * (3000 - FORM_REACTION_REASON_MAX_CHARS) + "{reason}",
-        "x" * (3000 - 2 * FORM_REACTION_REASON_MAX_CHARS) + "{reason}{reason}",
-    ],
-    ids=["no-token", "one-token", "two-tokens"],
-)
-async def test_deliver_form_update_failed_at_3000_at_its_worst_is_delivered(http_script, fake_redis, line):
-    http_script.results.append(_ok_response(ts="1.1"))
-    delivery = make_delivery(
-        answer_format="form",
-        schema=_FORM_SCHEMA,
-        wording=Wording.model_validate({"form": {"update_failed": line}}),
-    )
-    await SlackChannel().deliver(delivery)
-    assert fake_redis.store[_FORM_KEY]
-
-
-async def test_deliver_form_unavailable_line_past_the_carrier_cap_refused_before_any_io(http_script, fake_redis):
-    # The caller's ``status.unavailable`` rides the modal's private_metadata (3000 characters); the
-    # send-time probe builds the same modal, so a line that pushes the carrier past the cap is
-    # refused at send, never at the click.
+async def test_deliver_form_unavailable_line_past_its_carriers_cap_refused_before_any_io(http_script, fake_redis):
+    # The caller's ``status.unavailable`` rides the open button's value and the modal's
+    # private_metadata, so a line past either cap is refused at the send, never at the click.
     delivery = make_delivery(
         answer_format="form",
         schema=_FORM_SCHEMA,
         wording=Wording.model_validate({"status": {"unavailable": "x" * 2990}}),
     )
-    with pytest.raises(ChannelInputError, match="private_metadata exceeds 3000"):
+    with pytest.raises(ChannelInputError):
         await SlackChannel().deliver(delivery)
     assert _FORM_KEY not in fake_redis.store
     assert http_script.requests == []
@@ -638,12 +592,12 @@ async def test_deliver_tier1_answer_controls_draw_nothing_on_slack(http_script, 
     # Slack draws a Tier-1 ask as a text link (no button), so wording.answer.open/confirm have no
     # control to label — the posted body is byte-for-byte unchanged (documented degrade).
     deadline = datetime.now(UTC) + timedelta(minutes=10)
-    http_script.results.append(_ok_response(ts=None))
+    http_script.results.append(_ok_response())
     await SlackChannel().deliver(make_delivery(answer_format=answer_format, timeout_at=deadline))
     without = http_script.requests[0].content
 
     http_script.requests.clear()
-    http_script.results.append(_ok_response(ts=None))
+    http_script.results.append(_ok_response())
     await SlackChannel().deliver(
         make_delivery(
             answer_format=answer_format,
@@ -747,16 +701,6 @@ async def test_deliver_form_over_cap_modal_raises_before_any_io(http_script, fak
     assert fake_redis.store == {}
 
 
-async def test_deliver_form_without_schema_raises_before_any_io(http_script, fake_redis):
-    # The contract guarantees a schema for a form; the defensive guard refuses a
-    # schema-less form outright rather than fall back to a plain-text send.
-    with pytest.raises(ChannelDeliveryError, match="requires a non-empty schema"):
-        await _deliver_form("xoxb-tok", TEST_DEFAULT_RECIPIENT, make_delivery(answer_format="text"))
-
-    assert http_script.requests == []
-    assert fake_redis.store == {}
-
-
 async def test_validate_form_schema_hook_mirrors_delivery_refusal(http_script, fake_redis):
     # 150 enum options exceed Slack's 100 static-select cap. The ask-time hook
     # refuses the schema (ValueError) for the same limit the delivery path refuses
@@ -767,7 +711,7 @@ async def test_validate_form_schema_hook_mirrors_delivery_refusal(http_script, f
     channel = SlackChannel()
 
     with pytest.raises(ValueError, match="options exceed 100"):
-        channel.validate_form_schema(schema, "q")
+        channel.validate_form_schema(schema, "q", ())
 
     with pytest.raises(ChannelInputError, match="options exceed 100"):
         await channel.deliver(make_delivery(answer_format="form", schema=schema))
@@ -776,30 +720,177 @@ async def test_validate_form_schema_hook_mirrors_delivery_refusal(http_script, f
     assert fake_redis.store == {}
 
 
-async def test_validate_form_schema_hook_refuses_over_long_question(http_script, fake_redis):
-    # The 3000-char section cap on the question is knowable at ask-time, so the hook
-    # refuses an over-long question (ValueError) up front — nothing is sent, nothing
-    # is persisted — rather than the delivery path pruning it after the fact.
-    schema = {"type": "object", "properties": {"name": {"type": "string"}}}
-    channel = SlackChannel()
+@pytest.mark.parametrize("answer_format", ["text", "select"])
+@pytest.mark.parametrize("media", [None, [_PICTURE]], ids=["no-picture", "picture"])
+@pytest.mark.parametrize("options", [["yes", "no"], ["o" * 80]], ids=["buttons", "listed"])
+async def test_a_question_draws_how_and_by_when_to_answer(http_script, fake_redis, answer_format, media, options):
+    http_script.results.append(_ok_response())
+    delivery = make_delivery(answer_format=answer_format, options=options, media=media)
 
-    with pytest.raises(ValueError, match="question exceeds"):
-        channel.validate_form_schema(schema, "x" * 3001)
+    await SlackChannel().deliver(delivery)
+
+    payload = _payload(http_script)
+    listed = [] if options == ["yes", "no"] else [f"Options: {'o' * 80}"]
+    whole = "\n".join(["Deploy to production?", *listed, _reply_and_deadline(delivery)])
+    assert payload["text"] == _drawn(payload) == whole
+
+
+async def test_a_plain_question_is_drawn_from_blocks_too(http_script, fake_redis):
+    http_script.results.append(_ok_response())
+    delivery = make_delivery()
+
+    await SlackChannel().deliver(delivery)
+
+    payload = _payload(http_script)
+    assert payload["parse"] == "none"
+    assert payload["text"] == _drawn(payload) == f"Deploy to production?\n{_reply_and_deadline(delivery)}"
+
+
+async def test_a_question_and_its_callers_lines_show_as_typed(http_script, fake_redis):
+    http_script.results.append(_ok_response())
+    lines = {"options": "R&D <pick>: {options}", "reply": "Reply to <!channel>.", "deadline": "Due <by> {deadline}"}
+    delivery = make_delivery(
+        answer_format="select",
+        options=["List<String> & more " + "x" * 80],
+        wording=Wording.model_validate({"lines": lines}),
+    ).model_copy(update={"question": "Dana <dana@example.com>, see https://x.y/q?a=1&b=2."})
+
+    await SlackChannel().deliver(delivery)
+
+    assert _drawn(_payload(http_script)).split("\n") == [
+        "Dana &lt;dana@example.com&gt;, see <https://x.y/q?a=1&amp;b=2>.",
+        "R&amp;D &lt;pick&gt;: List&lt;String&gt; &amp; more " + "x" * 80,
+        f"Reply to &lt;!channel&gt;. Due &lt;by&gt; {slack_instant(delivery.timeout_at, delivery.time_zone)}",
+    ]
+
+
+@pytest.mark.parametrize("answer_format", ["confirm", "external"])
+async def test_the_answer_address_is_a_link_with_or_without_a_picture(http_script, fake_redis, answer_format):
+    for media in (None, [_PICTURE]):
+        http_script.results.append(_ok_response())
+        delivery = make_delivery(answer_format=answer_format, media=media, callback_url="http://gateway/cb?a=1&b=2")
+
+        await SlackChannel().deliver(delivery)
+
+        deadline = slack_instant(delivery.timeout_at, delivery.time_zone)
+        assert _drawn(_payload(http_script)).split("\n") == [
+            "Deploy to production?",
+            "Answer here: <http://gateway/cb?a=1&amp;b=2>",
+            f"Deadline: {deadline}",
+        ]
+
+
+async def test_deliver_form_draws_a_long_question_and_the_callers_deadline_line(http_script, fake_redis):
+    http_script.results.append(_ok_response())
+    delivery = make_delivery(
+        answer_format="form",
+        schema=_FORM_SCHEMA,
+        wording=Wording.model_validate({"lines": {"deadline": "Closes {deadline}"}}),
+    ).model_copy(update={"question": "Terms & more. " * 400})
+
+    await SlackChannel().deliver(delivery)
+
+    sections = [b["text"]["text"] for b in _payload(http_script)["blocks"] if b["type"] == "section"]
+    assert len(sections) > 1
+    assert all(len(section) <= 3000 for section in sections)
+    assert "&amp;amp;" not in "".join(sections)
+    assert sections[-1].endswith(f"Closes {slack_instant(delivery.timeout_at, delivery.time_zone)}")
+
+
+async def test_a_question_goes_out_as_the_bot_its_sender_identity_names(http_script, fake_redis, connectors):
+    connectors.connections["second"] = make_connection("second", "T0SECOND", "U0SECOND", "xoxb-second")
+    http_script.results.append(_ok_response(ts="4.4"))
+
+    outcome = await SlackChannel().deliver(
+        make_delivery(recipient="C0ANY").model_copy(update={"sender_identity": "T0SECOND"})
+    )
+
+    assert http_script.requests[0].headers["Authorization"] == "Bearer xoxb-second"
+    assert outcome.our_identity == "T0SECOND"
+    assert f"channel:slack:corr:T0SECOND:{TEST_DEFAULT_RECIPIENT}:4.4" in fake_redis.store
+
+
+async def test_a_refused_connection_sends_and_stores_nothing(http_script, fake_redis, connectors):
+    connectors.refuse("The connection has stopped working")
+
+    with pytest.raises(ChannelAddressError, match="has stopped working"):
+        await SlackChannel().deliver(make_delivery(answer_format="form", schema=_FORM_SCHEMA))
 
     assert http_script.requests == []
     assert fake_redis.store == {}
 
 
-@pytest.mark.parametrize(
-    ("result", "match"),
-    [
-        pytest.param(httpx.ConnectError("boom"), "transport failure", id="transport"),
-        pytest.param(httpx.Response(502, json={"ok": False}), "HTTP 502", id="non-200"),
-        pytest.param(httpx.Response(200, text="not json"), "non-JSON body", id="non-json"),
-    ],
-)
-async def test_open_modal_view_failure_branches_raise(http_script, result, match):
-    http_script.results.append(result)
+async def test_deliver_form_releases_its_record_when_the_refusals_write_fails(http_script, fake_redis, connectors):
+    connectors.write_failure = RuntimeError("the store is away")
+    http_script.results.append(httpx.Response(200, json={"ok": False, "error": "token_revoked"}))
 
-    with pytest.raises(ChannelDeliveryError, match=match):
-        await open_modal_view("trg-1", {"type": "modal"})
+    with pytest.raises(RuntimeError, match="the store is away"):
+        await SlackChannel().deliver(make_delivery(answer_format="form", schema=_FORM_SCHEMA))
+
+    assert fake_redis.store == {}
+
+
+def _settlement(delivery) -> ChannelSettlement:
+    return ChannelSettlement(interaction_id=delivery.interaction_id, timeout_at=delivery.timeout_at, end="withdrawn")
+
+
+async def test_settle_releases_a_thread_question_and_no_other(http_script, fake_redis):
+    channel = SlackChannel()
+    ended, standing = make_delivery(), make_delivery(interaction_id="int-2")
+    for ts, delivery in (("1.1", ended), ("2.2", standing)):
+        http_script.results.append(_ok_response(ts=ts))
+        await channel.deliver(delivery)
+
+    await channel.settle(_settlement(ended))
+    await channel.settle(_settlement(ended))
+
+    prefix = f"channel:slack:corr:{TEST_WORKSPACE_ID}:{TEST_DEFAULT_RECIPIENT}"
+    assert set(fake_redis.store) == {f"{prefix}:2.2", "channel:slack:thread-of:int-2"}
+    assert len(http_script.requests) == 2  # the sends alone: nothing is called at the vendor
+
+
+async def test_settle_releases_a_form_question_and_the_views_open_on_it(http_script, fake_redis):
+    http_script.results.append(_ok_response())
+    channel = SlackChannel()
+    delivery = make_delivery(answer_format="form", schema=_FORM_SCHEMA)
+    await channel.deliver(delivery)
+    question = await get_question(delivery.interaction_id)
+    assert question is not None
+    await open_view(start_view(question, view_id="V1", workspace_id=TEST_WORKSPACE_ID, time_zone=None))
+    assert await get_view("V1") is not None
+
+    await channel.settle(_settlement(delivery))
+
+    assert fake_redis.store == {}
+
+
+async def test_settle_needs_no_connection(fake_redis, connectors):
+    connectors.refuse("The connection has stopped working")
+
+    await SlackChannel().settle(_settlement(make_delivery()))
+
+
+@pytest.fixture
+async def lost_store(stub_app) -> AsyncIterator[None]:
+    """A store that cannot be reached."""
+
+    class _Lost:
+        def __getattr__(self, name: str) -> Any:
+            async def lost(*args: Any, **kwargs: Any) -> None:
+                raise RedisConnectionError("the store is away")
+
+            return lost
+
+    stub_app.clients.by_class[RedisClient] = _Lost()
+    try:
+        yield
+    finally:
+        stub_app.clients.by_class.pop(RedisClient, None)
+
+
+@pytest.mark.usefixtures("lost_store")
+async def test_settle_on_a_lost_store_is_retryable():
+    with pytest.raises(ChannelDeliveryError, match="int-1") as refused:
+        await SlackChannel().settle(_settlement(make_delivery()))
+
+    assert refused.value.retryable is True

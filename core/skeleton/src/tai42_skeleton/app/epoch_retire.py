@@ -2,8 +2,8 @@
 
 The retire cancels the old generation's periodic loops, drains its admitted work (served
 requests, session calls, backend jobs on the serving loop) and background runs, resets the
-settings caches, closes its transports (its FastMCP lifespan and the sub-app lifespans it
-adopted), then its retired client pools and its retired loop-bound registries (checkpoint
+settings caches, closes its transports (its FastMCP lifespan and the sub-MCP apps opened for
+it), then its retired client pools and its retired loop-bound registries (checkpoint
 savers), hands over the monitoring backends the swap replaced, each shut down off the serving
 loop once the last run that writes to it has ended, and arms the generation's certification
 (:func:`~tai42_skeleton.app.retired_generations.arm_retired_generation_certification`).

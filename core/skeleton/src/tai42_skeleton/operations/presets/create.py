@@ -9,15 +9,19 @@ from __future__ import annotations
 import logging
 import sys
 from dataclasses import dataclass
-from typing import Any, Literal, overload
+from typing import Any, overload
 
+from tai42_contract.errors import OperationError
 from tai42_contract.manifest import ExtensionElement
-from tai42_contract.presets import PresetBody, PresetInputMap, PresetOutputMap, PresetSeed, PresetSpec
-from tai42_contract.presets.errors import (
-    PresetExistsError,
-    PresetNameConflictError,
-    PresetNotFoundError,
+from tai42_contract.presets import (
+    PresetBody,
+    PresetInputMap,
+    PresetOutputMap,
+    PresetOwnership,
+    PresetSeed,
+    PresetSpec,
 )
+from tai42_contract.presets.errors import PresetNotFoundError
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
 from tai42_kit.db import component_store_configured
@@ -38,55 +42,44 @@ from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.presets import fanout
 from tai42_skeleton.operations.presets.authoring import (
-    _assert_body_binds,
+    _assert_body_accepted,
     _body_save_at_door,
-    _enforce_registration_tier,
-    _input_schema_authoring_error,
-    _write_validator_error,
 )
+from tai42_skeleton.operations.presets.delete import clear_overlay_rows
+from tai42_skeleton.operations.presets.displace import displace_record
 from tai42_skeleton.operations.presets.models import PresetCreate
 from tai42_skeleton.operations.presets.ownership import (
-    PresetOwnershipScope,
     requested_preset_ownership,
     seeded_preset_ownership,
 )
 from tai42_skeleton.operations.presets.reach import presets_read_in_reach
-from tai42_skeleton.operations.presets.taken_name import refuse_taken_name
+from tai42_skeleton.operations.presets.taken_name import (
+    LOST_NAME_ERRORS,
+    lost_name_refusal,
+    refuse_bound_name,
+    refuse_taken_name,
+)
 from tai42_skeleton.operations.presets.views import _create_response
 from tai42_skeleton.operations.reference_check import assert_references_resolve
 from tai42_skeleton.operations.reference_graph import (
+    RegistryReference,
     _composed_origins,
-    assert_blob_references_resolve,
-    base_reference,
-    schema_references,
+    body_head_references,
 )
 from tai42_skeleton.operations.response_models.presets import PresetCreateResult
 from tai42_skeleton.operations.versioning_gate import require_versioned_store
 from tai42_skeleton.presets.manager import preset_name_refusal
 from tai42_skeleton.presets.store import stored_preset_ownership
+from tai42_skeleton.tools.binding.branch import branch_names
+from tai42_skeleton.tools.naming import name_taken_refusal
 
 logger = logging.getLogger(__name__)
 
 # This submodule's own package generation, captured at import time (a reload builds a
 # fresh package + submodules together, so each generation's submodule reads its OWN
-# package). ``advisory_name_lock`` is read through it at
+# package). ``advisory_names_lock`` is read through it at
 # call time, so a test's ``monkeypatch.setattr`` on the package attribute is honored.
 _pkg = sys.modules["tai42_skeleton.operations.presets"]
-
-
-async def _check_create_name(name: str) -> None:
-    """The ordered name pre-checks a create runs before any store write.
-
-    Name safety (tool-name-safe), then the refusal of a name already held. Raises the
-    mapped 400/409.
-    """
-    # A preset name is a live tool name + a ``{name}`` route segment, so it must be
-    # tool-name-safe (a slash-bearing name would never match the routes; an
-    # over-long one collides after client-tool truncation).
-    name_refusal = preset_name_refusal(name)
-    if name_refusal is not None:
-        raise BadRequestError(name_refusal)
-    await refuse_taken_name(name)
 
 
 @dataclass(frozen=True)
@@ -97,22 +90,56 @@ class CreateCrossReferences:
     used_by: list[str]
 
 
+@dataclass(frozen=True)
+class _SeedDisplay:
+    """A seed's display fields as its preset's overlay row stores them."""
+
+    display_name: str | None
+    folder_id: str | None
+    tags: list[str]
+
+
 class PresetSeedRefusedError(RuntimeError):
     """A declared preset seed the create path refuses: startup and reload stop on it."""
 
 
-async def _check_create_base(base_tool: str, mgr: Any, output_schema: Any, input_schema: Any) -> None:
-    """A preset's base must be a registered tool that is neither a preset nor derived from one.
+class _SeedStoredError(Exception):
+    """The record a seed's create would write is stored: a sibling process wrote it first."""
 
-    Neither another preset nor one of its extension branch tools can be a preset's base —
-    such a base exists only once that preset is bound, so chaining would make rehydration
-    order-dependent. The schema ids are checked with the base, before any render. Raises the
-    mapped 400.
+
+async def checked_create_body(
+    name: str, fields: dict[str, Any], *, seeded: bool = False, enforce_tier: bool = True
+) -> tuple[PresetBody, list[RegistryReference]]:
+    """The body a create of ``name`` stores of ``fields``, and the references it composes, once checked.
+
+    The one check of the create and of its dry run, so neither lets through what the other refuses; it
+    writes nothing and leaves the document's own rules to the save region. In order: the name's law, the
+    body model, the taken name (a ``seeded`` one is refused only where a bound tool holds it), the base,
+    the schema ids, the live registry's rules (:func:`_assert_body_accepted`). A base is neither a preset
+    nor derived from one: such a base exists only once that preset is bound, so chaining would make
+    rehydration order-dependent.
     """
-    refusal = mgr.base_refusal(base_tool)
-    if refusal is not None:
-        raise BadRequestError(refusal)
-    await assert_references_resolve([base_reference(base_tool), *schema_references(output_schema, input_schema)])
+    name_refusal = preset_name_refusal(name)
+    if name_refusal is not None:
+        raise BadRequestError(name_refusal)
+    body = validate_body(PresetBody, fields, "preset body")
+    if seeded:
+        refuse_bound_name(name)
+    else:
+        await refuse_taken_name(name, body.extensions)
+    base_refusal = instance.app.preset_manager.base_refusal(body.base_tool)
+    if base_refusal is not None:
+        raise BadRequestError(base_refusal)
+    await assert_references_resolve(body_head_references(body))
+    return body, await _assert_body_accepted(body, name=name, enforce_tier=enforce_tier)
+
+
+async def _stored_record_ownership(name: str) -> PresetOwnership | None:
+    """The ownership record of the preset stored under ``name``, or ``None`` where none is."""
+    try:
+        return await instance.app.presets.store.preset_ownership(name)
+    except PresetNotFoundError:
+        return None
 
 
 async def _cross_references(name: str, own: set[str]) -> CreateCrossReferences:
@@ -131,69 +158,51 @@ async def _cross_references(name: str, own: set[str]) -> CreateCrossReferences:
 
 
 async def _claim_preset_name(
-    name: str, body: PresetBody, tags: list[str] | None, ownership_scope: PresetOwnershipScope
+    name: str, body: PresetBody, tags: list[str] | None, seed: PresetSeed | None
 ) -> tuple[Any, dict[str, int] | None]:
-    """Claim ``name`` for a new preset under the fleet-wide per-name advisory lock.
+    """Claim ``name`` and its branch names for a new preset under their fleet-wide advisory locks.
 
-    The store-side existence check, the overlay clean slate, the store write and
-    the local register (rolled fully back on a register failure) are ONE step no
-    other process can interleave with. Returns the store record plus the fan-out
-    census pinned before the first write, which the caller publishes with the lock
-    already released. The store write is made inside ``ownership_scope``, which decides the
-    new preset's ownership record.
+    The store-side existence check, the move of another record off a seed's name, the store write
+    with the clean slate under ``name`` and the branch names, and the local register (rolled fully
+    back on a register failure) are ONE step no other process can interleave with. The lock is taken
+    over every one of those names in one statement, so two creates that would hold one name exclude
+    each other whichever worker runs them. Returns the store record plus the fan-out census pinned
+    before the first write, which the caller publishes with the lock already released. A stored
+    record refuses a request's create; under a ``seed``'s name the record that seed wrote raises
+    :class:`_SeedStoredError` and any other is moved to its displaced key.
 
     The create path acquires that lock here and nowhere else, and nothing under it creates
     a preset, so a create takes it exactly once: the lock runs on a connection of its own,
     so a nested acquire would wait on a lock its own caller holds.
     """
+    branches = sorted(branch_names(name, body.extensions))
     # The advisory lock is read through the package object so a monkeypatch bites.
-    async with _pkg.advisory_name_lock(SKELETON_COMPONENT, PRESET_LOCK_NAMESPACE, name):
+    async with _pkg.advisory_names_lock(SKELETON_COMPONENT, PRESET_LOCK_NAMESPACE, [name, *branches]):
         # The name's existence is re-read from the STORE here: the pre-checks above read
         # THIS worker's registry, which a sibling process's create never reaches. An
-        # existing preset conflicts before the clean-slate cascade below, so a create of
+        # existing preset conflicts before the clean slate below, so a create of
         # a name already taken never touches that preset's tool_meta overlay.
-        try:
-            await instance.app.presets.store.get_preset(name)
-        except PresetNotFoundError:
-            pass
-        else:
-            raise ConflictError(f"preset {name!r} already exists")
+        stored = await _stored_record_ownership(name)
+        if stored is not None and seed is None:
+            raise ConflictError(name_taken_refusal(name, f"preset {name}"))
+        if stored is not None and stored.seeded_as == name:
+            raise _SeedStoredError(name)
+        # The names are re-read from the one list under the lock, the own name among them: the
+        # store's record check does not see a name that is a stored preset's branch. A holder found
+        # here took a name since the pre-check, and its row is its own. A seed asks the bound names
+        # alone (its pre-check), its own name's record being displaced, not refused.
+        if seed is None:
+            await refuse_taken_name(name, body.extensions)
+        display = None if seed is None else await _seed_display(seed)
 
-        # Pin the fleet BEFORE the first write below: the cascade, the store write and
+        # Pin the fleet BEFORE the first write below: the move, the store write and
         # the register are all this door's local apply, and the fan-out censuses only
         # when it publishes, on the far side of every one of them.
         census = await fanout._census_at_start(fanout._RELOAD_OP)
+        if stored is not None:
+            await displace_record(name)
 
-        # Clean slate: a dangling overlay row for this name (left by a DIFFERENT tool
-        # that once held it, kept across a plugin uninstall) must never be inherited by
-        # the fresh preset, so drop it before the claim. A no-op when no row exists; and
-        # if the create below rolls back, the deleted ghost belonged to a vanished tool
-        # and needs no restoring.
-        await instance.app.tool_meta.store.delete_meta(name)
-
-        # The pre-checks already ran, so the store write is safe. Persist THEN register;
-        # if register fails, roll the store row fully back through the generic HARD
-        # delete so no stored-but-unregistered preset survives.
-        spec = PresetSpec(
-            name=name, description=body.description, base_tool=body.base_tool, fixed_kwargs=body.fixed_kwargs
-        )
-        try:
-            async with ownership_scope() as ownership:
-                record = await instance.app.presets.store.create_preset(
-                    spec,
-                    extensions=body.extensions,
-                    output_schema=body.output_schema,
-                    input_schema=body.input_schema,
-                    input_map=body.input_map,
-                    output_map=body.output_map,
-                    state_binding=body.state_binding,
-                    tags=tags,
-                    ownership=ownership,
-                )
-        except PresetNameConflictError as exc:
-            raise ConflictError(f"preset name {name!r} collides with an existing tool") from exc
-        except PresetExistsError as exc:
-            raise ConflictError(f"preset {name!r} already exists") from exc
+        record = await _store_new_preset(name, branches, body, tags, seed, display)
         try:
             await instance.app.preset_manager.register(
                 name,
@@ -207,24 +216,71 @@ async def _claim_preset_name(
                 output_map=body.output_map,
                 state_binding=body.state_binding,
                 version=record.active_version,
+                record_id=record.id,
             )
         except Exception as register_exc:
             try:
-                await instance.app.versioning.store.delete("preset", name)
+                async with instance.app.versioning.store.transaction() as tx:
+                    await instance.app.versioning.store.delete("preset", name, tx=tx)
+                    await instance.app.tool_meta.store.delete_meta(name, tx=tx)
             except Exception as delete_exc:
                 logger.exception("failed to roll back store row for preset %r after a register failure", name)
                 raise delete_exc from register_exc
-            # A typed clobber error (the name was taken by a foreign tool in the window
-            # between the pre-checks and the register) maps to 409; any other register
-            # failure re-raises loudly.
-            if isinstance(register_exc, PresetExistsError):
-                raise ConflictError(f"preset {name!r} already exists") from register_exc
-            if isinstance(register_exc, PresetNameConflictError):
-                raise ConflictError(f"preset name {name!r} collides with an existing tool") from register_exc
+            # A typed clobber error (the name, or a branch's, was taken by another tool in
+            # the window between the pre-checks and the register) maps to 409; any other
+            # register failure re-raises loudly.
+            if isinstance(register_exc, LOST_NAME_ERRORS):
+                raise lost_name_refusal(register_exc) from register_exc
             raise
     return record, census
 
 
+async def _store_new_preset(
+    name: str,
+    branches: list[str],
+    body: PresetBody,
+    tags: list[str] | None,
+    seed: PresetSeed | None,
+    display: _SeedDisplay | None,
+) -> Any:
+    """Write the new preset's record and its clean slate in one transaction, and return the record.
+
+    The clean slate covers ``name`` and its ``branches``: a row under any of those names is one a
+    tool that once held it left, every holder having been refused under the lock, and the preset
+    never inherits it. A seed's ``display`` fields are written with its record, so a start that
+    stops part-way leaves both or neither.
+    """
+    spec = PresetSpec(name=name, description=body.description, base_tool=body.base_tool, fixed_kwargs=body.fixed_kwargs)
+    ownership_scope = requested_preset_ownership() if seed is None else seeded_preset_ownership(seed.name)
+    try:
+        async with ownership_scope as ownership, instance.app.versioning.store.transaction() as tx:
+            await clear_overlay_rows([name, *branches], tx)
+            record = await instance.app.presets.store.create_preset(
+                spec,
+                extensions=body.extensions,
+                output_schema=body.output_schema,
+                input_schema=body.input_schema,
+                input_map=body.input_map,
+                output_map=body.output_map,
+                state_binding=body.state_binding,
+                tags=tags,
+                ownership=ownership,
+                tx=tx,
+            )
+            if display is not None:
+                await instance.app.tool_meta.store.upsert_meta(
+                    name,
+                    display_name=display.display_name,
+                    folder_id=display.folder_id,
+                    tags=display.tags,
+                    hidden=None,
+                    tx=tx,
+                )
+    except LOST_NAME_ERRORS as exc:
+        raise lost_name_refusal(exc) from exc
+    return record
+
+
 @overload
 async def _create_preset_core(
     name: str,
@@ -240,9 +296,8 @@ async def _create_preset_core(
     state_binding: StateBinding | None = None,
     tags: list[str] | None = None,
     enforce_tier: bool = True,
-    cross_references: Literal[True] = True,
-    ownership_scope: PresetOwnershipScope = requested_preset_ownership,
-) -> tuple[Any, FleetResult, CreateCrossReferences]: ...
+    seed: None = None,
+) -> tuple[Any, PresetBody, FleetResult, CreateCrossReferences]: ...
 
 
 @overload
@@ -260,9 +315,8 @@ async def _create_preset_core(
     state_binding: StateBinding | None = None,
     tags: list[str] | None = None,
     enforce_tier: bool = True,
-    cross_references: Literal[False],
-    ownership_scope: PresetOwnershipScope = requested_preset_ownership,
-) -> tuple[Any, FleetResult, None]: ...
+    seed: PresetSeed,
+) -> tuple[Any, PresetBody, FleetResult, None]: ...
 
 
 async def _create_preset_core(
@@ -279,18 +333,17 @@ async def _create_preset_core(
     state_binding: StateBinding | None = None,
     tags: list[str] | None = None,
     enforce_tier: bool = True,
-    cross_references: bool = True,
-    ownership_scope: PresetOwnershipScope = requested_preset_ownership,
-) -> tuple[Any, FleetResult, CreateCrossReferences | None]:
+    seed: PresetSeed | None = None,
+) -> tuple[Any, PresetBody, FleetResult, CreateCrossReferences | None]:
     """The reusable create path shared by the create door and the seed applier.
 
-    Ordered name pre-checks → base rule → agent-authoring → combo/schema/bind +
+    The name's law → the body's model → the refusal of a taken name → base rule → combo/schema/bind +
     input-schema + write-validator validation → reference check → (optional)
-    registration-tier fence → store check → (optional) the read of every active body in
+    registration-tier fence (:func:`checked_create_body`) → store check → (a request's) the read of every active body in
     the creator's reach for the record view → the binding save region (admit, attach) around
     the locked name claim (:func:`_claim_preset_name`: store write THEN register) → one
-    ``list_changed`` → the bus rebind fan-out. Returns the store record,
-    the per-worker fleet report and, when ``cross_references``, the record view's
+    ``list_changed`` → the bus rebind fan-out. Returns the store record, the
+    body it stores, the per-worker fleet report and, but for a ``seed``, the record view's
     ``uses`` / ``used_by``.
 
     Every read and check up to the store check runs before the first write. The document
@@ -306,17 +359,13 @@ async def _create_preset_core(
     seed applier passes ``False`` — a platform seed has no caller to fence and runs the
     identical content path otherwise (no logic duplicated between the two). ``tags`` labels
     version 1 in the SAME store commit (``None`` is the door's untagged create).
-    ``ownership_scope`` decides the new preset's ownership record: a request's create is owned
-    by the acting principal (:func:`requested_preset_ownership`), the seed applier passes
-    :func:`seeded_preset_ownership`.
+    ``seed`` is the declared seed the create writes: its record is the deployment's
+    (:func:`seeded_preset_ownership`), its name is refused only where a bound tool holds it, and
+    another record stored under it gives it up. A request's create is owned by the acting
+    principal (:func:`requested_preset_ownership`).
     """
-    mgr = instance.app.preset_manager
-    # Ordered name pre-checks (name safety + the collision cascade) and the base rule.
-    await _check_create_name(name)
-    await _check_create_base(base_tool, mgr, output_schema, input_schema)
-
-    body = validate_body(
-        PresetBody,
+    body, composed = await checked_create_body(
+        name,
         {
             "base_tool": base_tool,
             "description": description,
@@ -328,30 +377,9 @@ async def _create_preset_core(
             "output_map": output_map,
             "state_binding": state_binding,
         },
-        "preset body",
+        seeded=seed is not None,
+        enforce_tier=enforce_tier,
     )
-    # Validate-before-commit: reject an unknown/illegal extension combo and a body that cannot
-    # bake, BEFORE any store write, so a bad create is a 400 that never persists a row.
-    await _assert_body_binds(body, name=name)
-    # An ``input_schema`` over a base tool with no registered support is a loud 400 that
-    # never persists a row (never a silently-ignored schema).
-    input_schema_error = _input_schema_authoring_error(body)
-    if input_schema_error is not None:
-        raise BadRequestError(input_schema_error)
-    # The base tool's own write validator over the full body about to persist — a
-    # body its base tool rejects is a 400 that never persists a row.
-    write_validator_error = await _write_validator_error(name, body)
-    if write_validator_error is not None:
-        raise BadRequestError(write_validator_error)
-    # Every name the body composes resolves, read after the base tool's validator vouched for its shape.
-    own = await assert_blob_references_resolve(
-        base_reference(base_tool), base_tool, fixed_kwargs, "fixed_kwargs", body_root=True
-    )
-    # Registration-tier fence: a base tool declaring ``fenced``/``secret``
-    # requires the caller clears the admin fence to author a preset over it. Skipped for
-    # a platform seed (``enforce_tier=False``) — no caller to fence.
-    if enforce_tier:
-        await _enforce_registration_tier(base_tool)
 
     # A preset needs the durable store; on a store-less deploy (the skeleton
     # database unconfigured) refuse cleanly here — the same predicate the
@@ -362,21 +390,23 @@ async def _create_preset_core(
     # The record view's cross-references are read before the commit, so a stored row the walk
     # cannot read refuses the create instead of failing it after the row is written.
     cross = (
-        await _cross_references(name, {ref.name for ref in own if ref.registry == "tool"}) if cross_references else None
+        await _cross_references(name, {ref.name for ref in composed if ref.registry == "tool"})
+        if seed is None
+        else None
     )
 
     # The preset document's save region at SAVE (the write of the runnable definition): a bad body
     # fails the create before any row, and the binding's attachments are kept only if the claim
     # commits.
     async with _body_save_at_door(body, name=name):
-        record, census = await _claim_preset_name(name, body, tags, ownership_scope)
+        record, census = await _claim_preset_name(name, body, tags, seed)
     await instance.app.emit_list_changed("tool")
     # The fan-out waits on every sibling worker's confirmation (a fleet-sized round trip)
     # and publishes state already committed above, so it runs with the name lock
     # RELEASED — holding it here would queue every worker's create behind one confirmation
     # wait after the write it protects has landed.
     report = await fanout._fanout_reload(name, census)
-    return record, report, cross
+    return record, body, report, cross
 
 
 @operation(
@@ -410,7 +440,7 @@ async def create_preset(
     A preset's NAME is its identity everywhere — it IS the live tool binding, and every
     reference keys on it deliberately; there are no surrogate ids.
     """
-    record, report, cross = await _create_preset_core(
+    record, body, report, cross = await _create_preset_core(
         name,
         base_tool,
         description,
@@ -424,13 +454,7 @@ async def create_preset(
     )
     return _create_response(
         name,
-        base_tool,
-        description,
-        extensions,
-        output_schema,
-        input_schema,
-        input_map=input_map,
-        output_map=output_map,
+        body,
         active_version=record.active_version,
         ownership=stored_preset_ownership(record),
         report=report,
@@ -438,42 +462,28 @@ async def create_preset(
     )
 
 
-async def _apply_seed_tool_meta(seed: PresetSeed) -> None:
-    """Apply the seed's tool_meta display fields ONLY where the preset's tool_meta leaves them absent.
+async def _seed_display(seed: PresetSeed) -> _SeedDisplay | None:
+    """The display fields ``seed`` declares, or ``None`` when it declares none.
 
-    A seed never overwrites an operator-set display value. ``folder_path`` is
-    resolved to a leaf ``folder_id`` (creating missing folders), never a raw path
-    string. A no-op when the seed declares no tool_meta.
+    A blank ``display_name`` is refused; ``folder_path`` is resolved to a leaf folder's id, its
+    missing folders created.
     """
     meta = seed.tool_meta
     if meta is None:
-        return
+        return None
     from tai42_skeleton.operations.tool_meta import _clean_label, resolve_folder_path
 
-    store = instance.app.tool_meta.store
-    current = await store.get_meta(seed.name)
-    patch: dict[str, Any] = {}
-    if meta.display_name is not None and (current is None or current.display_name is None):
-        # Route through the operation-door guard: a blank/whitespace display_name is refused
-        # LOUDLY (not persisted as an empty label), and an accepted value is stored stripped —
-        # the same invariant ``upsert_tool_meta`` enforces so ``display_name ?? name`` never
-        # renders empty.
-        patch["display_name"] = _clean_label(meta.display_name, "display_name")
-    if meta.tags is not None and (current is None or not current.tags):
-        patch["tags"] = list(meta.tags)
-    if meta.folder_path is not None and (current is None or current.folder_id is None):
-        folder_id = await resolve_folder_path(meta.folder_path)
-        if folder_id is not None:
-            patch["folder_id"] = folder_id
-    if patch:
-        await store.merge_meta(seed.name, patch=patch)
+    return _SeedDisplay(
+        display_name=None if meta.display_name is None else _clean_label(meta.display_name, "display_name"),
+        folder_id=None if meta.folder_path is None else await resolve_folder_path(meta.folder_path),
+        tags=list(meta.tags or []),
+    )
 
 
 async def _seed_create(seed: PresetSeed) -> None:
-    """Create an absent seed through the shared create core (no caller fence, no record view).
+    """Create a seed's preset through the shared create core (no caller fence, no record view).
 
     A refusal the create path answers stops the applier as :class:`PresetSeedRefusedError`.
-    Then apply its tool_meta where absent.
     """
     try:
         await _create_preset_core(
@@ -488,60 +498,42 @@ async def _seed_create(seed: PresetSeed) -> None:
             output_map=seed.output_map,
             state_binding=seed.state_binding,
             enforce_tier=False,
-            cross_references=False,
-            ownership_scope=seeded_preset_ownership,
+            seed=seed,
         )
-    except BadRequestError as exc:
+    except OperationError as exc:
         raise PresetSeedRefusedError(
             f"preset seed {seed.name!r} cannot be created: preset {seed.name!r} over base tool "
             f"{seed.base_tool!r} — {exc.message}"
         ) from exc
-    await _apply_seed_tool_meta(seed)
 
 
 async def _apply_one_seed(seed: PresetSeed) -> None:
-    """Create the seed when absent; a preset already present is left untouched.
+    """Create the seed's preset unless the record this seed wrote stands under its name.
 
     Idempotent across boot/reload/epoch-swap and safe under concurrent fleet boot.
 
-    The presence check is the cheap fast path — every process of the deployment (each
+    The first read is the cheap fast path — every process of the deployment (each
     ``tai serve`` worker and the backend worker) runs this applier against ONE database, so
-    a check that missed is decided by the create's own fleet-wide per-name lock
-    (:func:`_claim_preset_name`), which conflicts on the sibling's committed row without
-    touching its overlay.
+    one that misses is decided by the create's own fleet-wide per-name lock
+    (:func:`_claim_preset_name`), which reads the sibling's committed record.
     """
-    store = instance.app.presets.store
-    try:
-        await store.get_preset(seed.name)
-    except PresetNotFoundError:
-        # A conflict is either the sibling applier / an operator's create through the HTTP
-        # door claiming the name first, or a foreign (non-preset) tool of the same name.
-        # Re-read the STORE to tell them apart — a preset row now present is benign and
-        # idempotent, anything else is a genuine foreign-name collision and re-raises loudly.
+    stored = await _stored_record_ownership(seed.name)
+    if stored is None or stored.seeded_as != seed.name:
         try:
             await _seed_create(seed)
-        except ConflictError:
-            present = True
-            try:
-                await store.get_preset(seed.name)
-            except PresetNotFoundError:
-                present = False
-            if not present:
-                raise
+        except _SeedStoredError:
             logger.info("preset seeds: %r created concurrently by a sibling — treating as present", seed.name)
-
-    # Local-load guard. A sibling's boot create lands store-side only — it does not fan out
-    # to this worker at boot — so a seed present in the store may be absent from THIS worker's
-    # registry. Bind the ACTIVE stored version here so every declared seed is callable on
-    # first boot, before any reload. A create already registered locally, so the guard no-ops;
-    # a quarantined seed stays conflicted — never force-loaded onto a base it cannot bind.
-    mgr = instance.app.preset_manager
-    if not mgr.is_registered(seed.name) and not mgr.is_quarantined(seed.name):
-        await mgr.reload(seed.name)
+        else:
+            return
+    # A sibling's boot create lands store-side only — it does not fan out to this worker at
+    # boot — so the stored record may be bound by nothing here, and one held as conflicted may
+    # have lost its cause.
+    if instance.app._tool_binding.name_holder(seed.name) is None:
+        await instance.app.preset_manager.rehydrate_one(seed.name)
 
 
 async def apply_preset_seeds() -> None:
-    """Startup/reload/epoch-swap handler: create every declared preset seed that is absent.
+    """Startup/reload/epoch-swap handler: create every declared preset seed whose record is absent.
 
     Registered AFTER the preset-rehydrate handler so a just-created seed is LIVE in the same
     epoch (resolvable in the tool registry) — it creates through the operations-layer internal

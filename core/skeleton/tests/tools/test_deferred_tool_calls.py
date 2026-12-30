@@ -2,17 +2,30 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastmcp import FastMCP
+from fastmcp.tools.base import Tool
 from mcp.types import CallToolResult, TextContent
 from tai42_contract.access_control import acting_principal
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import error_kind
+from tai42_contract.interactions import (
+    AskAnswer,
+    CallerAskLanding,
+    InteractionResponse,
+    SuspendedInteraction,
+    declare_holder_caller_ask_landing,
+    reset_resume_continuation_tool,
+    set_resume_continuation_tool,
+)
 from tai42_contract.monitoring import (
     MonitoringLevel,
     RunAttribution,
@@ -20,9 +33,13 @@ from tai42_contract.monitoring import (
     TraceContext,
     get_ambient_trace_context,
 )
-from tai42_contract.secrets import SecretValue
+from tai42_contract.ownership import RecordFrame
+from tai42_contract.presets import PRESET_KIND
+from tai42_contract.secrets import SecretValue, mask_secrets
 from tai42_contract.states.errors import DeferredCallRefusedError
 from tai42_contract.states.models import StateContext, SubjectCandidates
+from tai42_contract.tools import RunDelivery, run_delivery, tool_call_frame
+from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.authz import execution as execution_module
@@ -35,6 +52,8 @@ from tai42_skeleton.authz.execution_identity import (
 )
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY, CallerIdentity
 from tai42_skeleton.connectors.token_injection import CONNECTOR_ERROR_PREFIX
+from tai42_skeleton.interactions import InteractionStore, ask, continuation_frame
+from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR
 from tai42_skeleton.operations import PermissionDeniedError
 from tai42_skeleton.states.context import current_state_context, state_context
@@ -42,12 +61,16 @@ from tai42_skeleton.states.outbox.calls import deferred_call_kind
 from tai42_skeleton.tools import deferred as deferred_mod
 from tai42_skeleton.tools.attribution import get_run_attribution, run_attribution
 from tai42_skeleton.tools.binding.errors import UnknownToolError
+from tai42_skeleton.tools.binding.resolution import _ResolutionMixin
 from tai42_skeleton.tools.dispatch_scope import DispatchScope
 from tai42_skeleton.tools.run_value import serialize_tool_result
+from tai42_skeleton.tools.stage_frames import current_record_frames, record_frame, run_record_frames
+from tai42_skeleton.tools.turn_budget import turn_budget
 
 from .._fakes.access_control_gate import set_execution_gate
 from .._fakes.caller_identity import hold_keys_without_store
 from .._fakes.recording_monitoring import RecordingMonitoring
+from .._interactions_store import await_add_event, configure_interactions_store
 
 _TRACE = "a" * 32
 _CALLER_SPAN = "b" * 16
@@ -60,6 +83,14 @@ _CTX = StateContext(
     actor="alice",
 )
 
+#: A captured call that carries nothing of its caller.
+_ECHO: dict[str, Any] = {"tool": "echo", "arguments": {}, "identity": None, "record_frames": []}
+
+_ECHO_PARAMETERS = {
+    "type": "object",
+    "properties": {"x": {"type": "integer"}, "key": {"type": "string", "writeOnly": True}},
+}
+
 
 class _Tools:
     def __init__(self, known: dict[str, Any], result: Any = None) -> None:
@@ -67,11 +98,18 @@ class _Tools:
         self.result = result
         self.runs: list[dict[str, Any]] = []
         self.error: Exception | None = None
+        self.body: Callable[[], Awaitable[Any]] | None = None
 
     async def get_tool(self, name: str) -> Any:
         if name not in self.known:
             raise UnknownToolError(name)
         return self.known[name]
+
+    async def resolve_door_target(self, name: str) -> Any:
+        return self.known.get(name)
+
+    recorded_arguments = _ResolutionMixin.recorded_arguments
+    declared_turn_timeout = _ResolutionMixin.declared_turn_timeout
 
     async def run_tool(self, name: str, arguments: dict[str, Any], *, extras: Any = None, door_call: Any) -> Any:
         trace = get_ambient_trace_context()
@@ -85,12 +123,19 @@ class _Tools:
                 "attribution": get_run_attribution(),
                 "context": current_state_context(),
                 "trace": trace,
+                "record_frames": current_record_frames(),
             }
         )
         if self.error is not None:
             raise self.error
-        value = serialize_tool_result(self.result)
-        await door_call.settle(DispatchScope(), None, self.result, value)
+        returned = self.result
+        if self.body is not None:
+            tool = Tool.from_function(self.body, name=name)
+            with tool_call_frame(name):
+                async with turn_budget(name, self.declared_turn_timeout):
+                    returned = await door_call.invoke(tool, arguments)
+        value = serialize_tool_result(returned)
+        await door_call.settle(DispatchScope(), None, returned, value)
         return value
 
 
@@ -101,25 +146,39 @@ class _Interactions:
     async def normalise_started(self, value: Any) -> Any:
         return SimpleNamespace(kind=self.kind, result=value)
 
+    def current_fire_identity(self) -> tuple[str, str] | None:
+        user_id, fingerprint = capture_fire_identity()
+        return None if user_id is None else (user_id, fingerprint)
+
+    def run_record_frames(self) -> tuple[RecordFrame, ...]:
+        return run_record_frames()
+
 
 @pytest.fixture
 def tools(recording_monitoring: RecordingMonitoring, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Tools]:
-    registry = _Tools({"echo": SimpleNamespace(meta={}), "durable": SimpleNamespace(meta={"tai42/crash_resume": True})})
+    registry = _Tools(
+        {
+            "echo": SimpleNamespace(meta={}, parameters=_ECHO_PARAMETERS),
+            "durable": SimpleNamespace(meta={"tai42/crash_resume": True}),
+        }
+    )
     monitoring = SimpleNamespace(active=recording_monitoring)
-    process_app = SimpleNamespace(fastmcp=None, _tool_binding=registry)
+    process_app = SimpleNamespace(fastmcp=FastMCP("test"), _tool_binding=registry)
     monkeypatch.setattr("tai42_skeleton.app.instance.build_app", lambda: process_app)
     with tai42_app.bound(SimpleNamespace(tools=registry, interactions=_Interactions("result"), monitoring=monitoring)):
         yield registry
 
 
 async def _capture_under_the_callers_span(
-    recording_monitoring: RecordingMonitoring, kind: deferred_mod.ToolCallKind
+    recording_monitoring: RecordingMonitoring,
+    kind: deferred_mod.ToolCallKind,
+    arguments: dict[str, Any] | None = None,
 ) -> dict:
     writer = recording_monitoring.writer
     writer.active_trace_id = _TRACE
     writer.next_span_id = _CALLER_SPAN
     with writer.start_span(name="caller", kind=SpanKind.TOOL):
-        payload = await kind.capture("echo", {"x": 1})
+        payload = await kind.capture("echo", {"x": 1} if arguments is None else arguments)
     writer.active_trace_id = None
     writer.next_span_id = _DEFERRED_SPAN
     return payload
@@ -138,7 +197,7 @@ def bound_binds(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
         finally:
             reset_execution_identity(token)
 
-    monkeypatch.setattr("tai42_skeleton.authz.execution.bind_execution_identity", _bind)
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", _bind)
     return seen
 
 
@@ -162,6 +221,7 @@ async def test_capture_records_the_callers_identity_attribution_context_and_trac
         "identity": ["key-1", "fp-1"],
         "attribution": RunAttribution(user_id="u", tags=["t"]).model_dump(mode="json"),
         "state_context": _CTX.model_dump(mode="json"),
+        "record_frames": [],
         "trace_id": _TRACE,
         "parent_span_id": _CALLER_SPAN,
     }
@@ -191,6 +251,24 @@ async def test_apply_runs_the_tool_under_the_captured_identity_and_context(
     assert bound_binds == [("key-1", "fp-1")]
     assert get_execution_identity() is None
     assert current_state_context() is None
+
+
+async def test_a_deferred_call_runs_under_the_records_it_was_deferred_under(
+    tools: _Tools, execution_gate_off: None
+) -> None:
+    kind = deferred_mod.ToolCallKind()
+    with record_frame(PRESET_KIND, "outer"), record_frame(PRESET_KIND, "inner"):
+        under_records = await kind.capture("echo", {})
+    under_none = await kind.capture("echo", {})
+    with record_frame(PRESET_KIND, "around"):
+        # The stored call is read back from its JSON.
+        await kind.apply(json.loads(json.dumps(under_records)), idempotency_key="1:0")
+        await kind.apply(json.loads(json.dumps(under_none)), idempotency_key="1:1")
+        assert [frame.name for frame in current_record_frames()] == ["around"]
+    assert [run["record_frames"] for run in tools.runs] == [
+        (RecordFrame(kind=PRESET_KIND.key, name="outer"), RecordFrame(kind=PRESET_KIND.key, name="inner")),
+        (),
+    ]
 
 
 async def test_a_call_captured_with_no_identity_fails_with_the_continuation_doors_text(
@@ -223,6 +301,17 @@ async def test_applied_the_call_runs_inside_one_deferred_call_span_under_the_cap
     assert deferred["span"].ended
     assert tools.runs[0]["trace"] == TraceContext(trace_id=_TRACE, parent_span_id=_DEFERRED_SPAN)
     assert get_ambient_trace_context() is None
+
+
+async def test_the_deferred_call_span_holds_a_marked_argument_wrapped_and_the_call_runs_on_it_as_given(
+    tools: _Tools, recording_monitoring: RecordingMonitoring, execution_gate_off: None
+) -> None:
+    kind = deferred_mod.ToolCallKind()
+    arguments = {"x": 1, "key": "s3cr3t"}
+    payload = await _capture_under_the_callers_span(recording_monitoring, kind, arguments)
+    await kind.apply(payload, idempotency_key="1:0")
+    assert mask_secrets(recording_monitoring.writer.spans[1]["input"]) == {"x": 1, "key": "[secret]"}
+    assert [run["arguments"] for run in tools.runs] == [arguments]
 
 
 async def test_a_raising_target_leaves_the_deferred_call_span_at_error(
@@ -309,10 +398,10 @@ async def test_a_revoked_key_refuses_the_call_loudly(tools: _Tools, monkeypatch:
         raise PermissionDeniedError("the key was rotated")
         yield
 
-    monkeypatch.setattr("tai42_skeleton.authz.execution.bind_execution_identity", _revoked)
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", _revoked)
     kind = deferred_mod.ToolCallKind()
     with pytest.raises(PermissionDeniedError, match="rotated"):
-        await kind.apply({"tool": "echo", "arguments": {}, "identity": ["key-1", "fp-1"]}, idempotency_key="1:0")
+        await kind.apply(_ECHO | {"identity": ["key-1", "fp-1"]}, idempotency_key="1:0")
     assert tools.runs == []
 
 
@@ -327,7 +416,7 @@ async def test_a_key_the_builder_refuses_fails_the_call_with_the_continuation_do
     monkeypatch.setattr(execution_module, "build_execution_identity", _disabled)
     kind = deferred_mod.ToolCallKind()
     with pytest.raises(IdentityBindError) as refused:
-        await kind.apply({"tool": "echo", "arguments": {}, "identity": ["key-1", "fp-1"]}, idempotency_key="1:0")
+        await kind.apply(_ECHO | {"identity": ["key-1", "fp-1"]}, idempotency_key="1:0")
     assert str(refused.value) == "the continuation door's identity cannot be bound: its key is disabled"
     assert tools.runs == []
 
@@ -356,7 +445,7 @@ async def test_a_call_that_parks_is_refused(
         tai42_app.bound(SimpleNamespace(tools=tools, interactions=_Interactions("parked"))),
         pytest.raises(DeferredCallRefusedError, match="deferred call 'echo' parked; a call after the reply"),
     ):
-        await kind.apply({"tool": "echo", "arguments": {}, "identity": None}, idempotency_key="1:0")
+        await kind.apply(_ECHO, idempotency_key="1:0")
 
 
 @pytest.mark.parametrize("outcome", ["asks", "parked"])
@@ -394,6 +483,115 @@ async def test_capture_refuses_an_unknown_tool_and_arguments_that_are_not_plain_
         DeferredCallRefusedError, match="deferred call to 'echo' carries arguments that are not plain JSON"
     ):
         await kind.capture("echo", {"secret": SecretValue("s")})
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+async def test_capture_refuses_a_number_json_cannot_carry(tools: _Tools, value: float) -> None:
+    kind = deferred_mod.ToolCallKind()
+    with pytest.raises(
+        DeferredCallRefusedError, match="deferred call to 'echo' carries arguments that are not plain JSON"
+    ):
+        await kind.capture("echo", {"rows": [{"average": value}]})
+
+
+async def test_each_capture_keeps_the_arguments_as_they_stood(tools: _Tools) -> None:
+    kind = deferred_mod.ToolCallKind()
+    arguments: dict[str, Any] = {"to": {"name": ""}}
+    payloads = []
+    for name in ("alice", "bob"):
+        arguments["to"]["name"] = name
+        payloads.append(await kind.capture("echo", arguments))
+    assert [payload["arguments"] for payload in payloads] == [{"to": {"name": "alice"}}, {"to": {"name": "bob"}}]
+
+
+async def test_a_turn_budget_never_cuts_a_deferred_call(
+    tools: _Tools, monkeypatch: pytest.MonkeyPatch, execution_gate_off: None
+) -> None:
+    ended: list[str] = []
+
+    async def longer_than_the_budget() -> str:
+        await asyncio.sleep(0.2)
+        ended.append("ended")
+        return "done"
+
+    monkeypatch.setenv("TAI_TURN_TIMEOUT_SECONDS", "0.05")
+    reset_all_settings()
+    tools.body = longer_than_the_budget
+    await deferred_mod.ToolCallKind().apply(_ECHO, idempotency_key="1:0")
+    assert ended == ["ended"]
+
+
+@pytest.fixture
+def questions(monkeypatch: pytest.MonkeyPatch, fake_redis: Any, fake_client_ctx: Any) -> Iterator[InteractionStore]:
+    """The store the asks of a deferred call are written to, a resuming driver bound around the call."""
+    configure_interactions_store(monkeypatch)
+    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
+    token = set_resume_continuation_tool("resume_tool")
+    yield InteractionStore(helper_module.interactions_settings().key_prefix)
+    reset_resume_continuation_tool(token)
+
+
+async def _ask_and_park(**asked: Any) -> Any:
+    return await ask("proceed?", mode="async", expiry_at=datetime.now(UTC) + timedelta(hours=1), **asked)
+
+
+@pytest.mark.parametrize("to", ["user", "caller"])
+async def test_a_deferred_call_that_would_park_on_a_question_is_refused_before_it_is_asked(
+    tools: _Tools, questions: InteractionStore, fake_redis: Any, execution_gate_off: None, to: str
+) -> None:
+    tools.body = lambda: _ask_and_park(to=to)
+    with pytest.raises(DeferredCallRefusedError, match="deferred call 'echo' parked; a call after the reply"):
+        await deferred_mod.ToolCallKind().apply(_ECHO, idempotency_key="1:0")
+    assert await fake_redis.xrange(questions.events_key) == []
+    assert await questions.count_open(fake_redis) == 0
+
+
+async def test_a_deferred_call_that_waits_for_its_answer_asks(
+    tools: _Tools, questions: InteractionStore, fake_redis: Any, execution_gate_off: None
+) -> None:
+    answers: list[Any] = []
+
+    async def ask_and_wait() -> None:
+        answers.append(await ask("proceed?", timeout=5))
+
+    async def answer() -> None:
+        interaction_id, group_id = await await_add_event(fake_redis, questions)
+        response = InteractionResponse(
+            interaction_id=interaction_id, answer="yes", answered_by="alice", answered_at=datetime.now(UTC)
+        )
+        await questions.record_answer(fake_redis, response, group_id, reply_ttl=60)
+
+    tools.body = ask_and_wait
+    await asyncio.gather(deferred_mod.ToolCallKind().apply(_ECHO, idempotency_key="1:0"), answer())
+    assert answers == [AskAnswer(answer="yes", reply_to=None, params=None)]
+
+
+async def test_a_run_inside_a_deferred_call_asks_the_run_that_holds_it(
+    tools: _Tools, questions: InteractionStore, execution_gate_off: None
+) -> None:
+    held: list[Any] = []
+
+    async def hold_a_run_that_asks() -> None:
+        with declare_holder_caller_ask_landing(CallerAskLanding(can_land=True, label="holder")):
+            held.append(await _ask_and_park(to="caller"))
+
+    tools.body = hold_a_run_that_asks
+    await deferred_mod.ToolCallKind().apply(_ECHO, idempotency_key="1:0")
+    assert [type(parked) for parked in held] == [SuspendedInteraction]
+
+
+async def test_a_stored_run_a_deferred_call_wakes_may_park_again(
+    tools: _Tools, questions: InteractionStore, execution_gate_off: None
+) -> None:
+    woken: list[Any] = []
+
+    async def wake_a_stored_run() -> None:
+        with run_delivery(RunDelivery("stored-run", None)):
+            woken.append(await _ask_and_park())
+
+    tools.body = wake_a_stored_run
+    await deferred_mod.ToolCallKind().apply(_ECHO, idempotency_key="1:0")
+    assert [type(parked) for parked in woken] == [SuspendedInteraction]
 
 
 async def test_only_a_tool_declaring_crash_resume_is_resumable(tools: _Tools) -> None:

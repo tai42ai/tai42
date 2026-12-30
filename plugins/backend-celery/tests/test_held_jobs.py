@@ -27,7 +27,15 @@ from ._beat_clock import HOURLY, START, Beat, record
 from .conftest import ReleaseRecorder
 
 LIMIT = 100
-JOB = {"n": "job"}
+JOB = {"backend_tool_name": "echo", "n": "job"}
+#: What a message shows of :data:`JOB`.
+SHOWN = "{'backend_tool_name': 'echo', 'n': 'job'}"
+
+
+@pytest.fixture(autouse=True)
+def _job_tool_held(plain_tool: str) -> None:
+    """The app holds the tool :data:`JOB` names."""
+    assert plain_tool == JOB["backend_tool_name"]
 
 
 class _Sends:
@@ -133,17 +141,29 @@ async def test_a_job_held_for_the_brokers_limit_is_sent_once_by_the_beat_at_its_
 
     beat.run_until(3 * LIMIT)
 
-    assert sends.calls == [(LIMIT, {"task_id": task_id, "queue": "celery"})]
+    assert sends.calls == [(LIMIT, {"task_id": task_id, "queue": "celery", "kwargsrepr": SHOWN})]
     assert beat.jobs == [([1], JOB)]
     assert await _scheduled() == {}
     assert _stored_keys() == []
+
+
+async def test_a_held_job_is_sent_with_its_secret_argument_and_the_text_that_shows_the_placeholder_for_it(
+    beat: Beat, sends: _Sends, secret_tool: str
+) -> None:
+    kwargs = {"backend_tool_name": secret_tool, "n": "job", "value": "s3cr3t"}
+    await CeleryTaskDoor().submit((), kwargs, {"countdown": float(LIMIT)}, None)
+
+    beat.run_until(2 * LIMIT)
+
+    assert beat.jobs == [([], kwargs)]
+    assert beat.shown == ["{'backend_tool_name': 'keep_secret', 'n': 'job', 'value': '[secret]'}"]
 
 
 @pytest.mark.parametrize("due", [{"eta": _in(LIMIT - 1)}, {"countdown": LIMIT - 1.0}], ids=["eta", "countdown"])
 async def test_a_job_held_for_less_is_sent_at_once_with_its_time(sends: _Sends, due: dict[str, Any]) -> None:
     assert await _submit(**due) == "sent-at-once"
 
-    assert sends.calls == [(0, {**due, "queue": "celery"})]
+    assert sends.calls == [(0, {**due, "queue": "celery", "kwargsrepr": SHOWN})]
     assert _stored_keys() == []
 
 
@@ -155,7 +175,7 @@ async def test_a_job_on_another_broker_is_sent_at_once_however_long_its_hold(
 
     await _submit(eta=_in(2 * 86400))
 
-    assert sends.calls == [(0, {"eta": _in(2 * 86400), "queue": "celery"})]
+    assert sends.calls == [(0, {"eta": _in(2 * 86400), "queue": "celery", "kwargsrepr": SHOWN})]
     assert _stored_keys() == []
 
 
@@ -282,7 +302,7 @@ async def test_a_failed_send_leaves_the_job_due_and_the_next_tick_sends_it_once(
 
     beat.run_until(5 * LIMIT)
 
-    assert [options["task_id"] for _, options in sends.calls] == [task_id]
+    assert [(options["task_id"], options["kwargsrepr"]) for _, options in sends.calls] == [(task_id, SHOWN)]
     assert _stored_keys() == []
 
 
@@ -299,6 +319,7 @@ async def test_a_held_job_keeps_its_options_its_callback_and_its_expiry(beat: Be
         "queue": "celery.gpu",
         "priority": 3,
         "expires": _in(600).isoformat(),
+        "kwargsrepr": SHOWN,
     }
     assert (link["task"], link["args"], link["options"]["queue"]) == (CALLBACK_TASK, [callback], "celery.gpu")
 

@@ -18,6 +18,8 @@ import tai42_skeleton.access_control.store as ac_store_module
 import tai42_skeleton.operations.templates as templates_ops
 import tai42_skeleton.routers.templates as router
 from tai42_skeleton.app import instance, template_delete_referees
+from tai42_skeleton.app.template_delete_referees import agent_holders_of
+from tai42_skeleton.storage.ownership import stored_ids_starting_with
 from tai42_skeleton.storage.stored_files import StoredFileUses
 from tai42_skeleton.template import ResourceManager
 
@@ -35,6 +37,7 @@ from .._fakes.content_fixtures import (
 )
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.stored_agents import serve_stored_agents
 from .._fakes.stored_file_ownership import (
     MemoryStoredFileOwnership,
     StoredFilesStorage,
@@ -114,7 +117,7 @@ async def test_upload_traversal_rejected(manager, bad):
     assert manager.uploaded == {}
 
 
-async def test_upload_directory_id_collision_is_409(manager, monkeypatch):
+async def test_upload_directory_id_collision_is_409(manager, files, monkeypatch):
     # An id that still names a directory holding templates can't also become a
     # file: the provider's typed conflict maps to a 409 naming the templates.
     from tai42_contract.storage import StoragePathConflictError
@@ -122,6 +125,8 @@ async def test_upload_directory_id_collision_is_409(manager, monkeypatch):
     async def _conflict(path, content):
         raise StoragePathConflictError(path, ["dir/x.j2", "dir/y.j2"])
 
+    files.own("dir/x.j2")
+    files.own("dir/y.j2")
     monkeypatch.setattr(manager, "upload_template", _conflict)
     resp = await router.upload_template(json_body_stand_in({"path": "dir", "content": "hi"}))
     assert resp.status_code == 409
@@ -130,13 +135,16 @@ async def test_upload_directory_id_collision_is_409(manager, monkeypatch):
     )
 
 
-async def test_upload_beneath_a_file_id_is_409_naming_the_file_without_placing_it_under_the_path(manager, monkeypatch):
+async def test_upload_beneath_a_file_id_is_409_naming_the_file_without_placing_it_under_the_path(
+    manager, files, monkeypatch
+):
     # An object cannot be stored beneath an id held as a file: the id in the way sits above the path.
     from tai42_contract.storage import StoragePathConflictError
 
     async def _conflict(path, content):
         raise StoragePathConflictError(path, ["d"])
 
+    files.own("d")
     monkeypatch.setattr(manager, "upload_template", _conflict)
     resp = await router.upload_template(json_body_stand_in({"path": "d/x", "content": "hi"}))
     assert resp.status_code == 409
@@ -163,7 +171,9 @@ async def test_a_held_delete_is_409_naming_its_holders(monkeypatch, files, handl
                 provider,
                 on_evicted=instance.app._fire_template_evicted,
                 held_templates=app_held_templates,
+                held_alone=agent_holders_of,
                 stored_uses=EveryStoredIdUsable,
+                stored_ids_starting_with=stored_ids_starting_with,
             )
         )
     )
@@ -193,7 +203,9 @@ def _identities_name_jq_gate(monkeypatch) -> InMemoryBytesStorage:
                 provider,
                 on_evicted=instance.app._fire_template_evicted,
                 held_templates=app_held_templates,
+                held_alone=agent_holders_of,
                 stored_uses=EveryStoredIdUsable,
+                stored_ids_starting_with=stored_ids_starting_with,
             )
         )
     )
@@ -207,6 +219,7 @@ def _identities_name_jq_gate(monkeypatch) -> InMemoryBytesStorage:
     monkeypatch.setattr(
         ac_store_module, "access_control_store", lambda: SimpleNamespace(list_conditioned_policies=policies)
     )
+    serve_stored_agents(monkeypatch, {})
     fresh_referees(monkeypatch).register(template_delete_referees._access_control_referee)
     return provider
 
@@ -425,7 +438,9 @@ def real_manager(monkeypatch, files: MemoryStoredFileOwnership) -> StoredFilesSt
         provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        stored_ids_starting_with=stored_ids_starting_with,
     )
     monkeypatch.setattr(templates_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=tm)))
     monkeypatch.setattr(instance.app, "_bus", FakeBus())
@@ -561,6 +576,7 @@ def no_provider(monkeypatch) -> None:
         None,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=StoredFileUses,
     )
     monkeypatch.setattr(templates_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=tm)))

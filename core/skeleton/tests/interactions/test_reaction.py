@@ -340,11 +340,28 @@ async def _run_with_tool(monkeypatch, run_tool, *, deadline):
         fingerprint=None,
         state_ctx=None,
         asked_by=[],
+        record_frames=(),
         interaction_id="r1",
         event={"kind": "submitted"},
         values={},
         deadline=deadline,
     )
+
+
+@pytest.mark.parametrize(("own", "deadline"), [({}, 7.0), ({"deadline_seconds": 25}, 25), ({"deadline_seconds": 2}, 2)])
+async def test_a_reaction_runs_under_the_forms_own_deadline_else_the_installations(wired, monkeypatch, own, deadline):
+    monkeypatch.setattr(wired.settings, "reaction_deadline_seconds", 7.0)
+    request = _reacting(wired.store, reactions={"field_changed": ["name"], "submitted": True, **own})
+    await wired.store.add(wired.fake, request, idle_ttl=86400)
+    picked: dict = {}
+    _stub_handler(monkeypatch, captured=picked)
+    await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"})
+    assert picked["deadline"] == deadline
+
+    submitted: dict = {}
+    _stub_handler(monkeypatch, captured=submitted)
+    await enforce_submitted_check("r1", AnswerFormat.FORM, request.format_payload, {"name": "x"})
+    assert submitted["deadline"] == deadline
 
 
 async def test_handler_deadline_surfaces_loudly(monkeypatch):

@@ -33,7 +33,7 @@ from ._asking_platform import AskingPlatform, answer, ask_call, asking_platform,
 from ._rig import DURABLE, HeldTool
 from ._state_bound import state_bound_door, updates_out_of_reach
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "access_control_off")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "every_preset_has_an_owner", "access_control_off")
 
 #: Who answers and waits: a run of another driver that takes the call over, or a caller that chains nothing.
 _whoever_waits = pytest.mark.parametrize("chained", [True, False], ids=["chained", "unchained"])

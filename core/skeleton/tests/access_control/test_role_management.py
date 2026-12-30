@@ -132,6 +132,28 @@ async def test_management_crud_roundtrip(mem, pg: FakeAccessControlPg, redis, mo
     assert "ops" not in {r["name"] for r in await role_store().list_roles()}
 
 
+async def test_deleted_role_history_answers_its_audit(mem, pg, redis, monkeypatch):
+    _admin_caller(monkeypatch)
+    await seed_default_roles()
+    tag = _grantable_tag()
+    await roles_ops.create_role("ops", "ops role", "editor", {tag: "read"})
+    await roles_ops.update_role("ops", {tag: "write"}, None)
+    await roles_ops.delete_role("ops")
+
+    history = await roles_ops.list_role_versions("ops")
+
+    assert history["versions"] == []
+    assert [entry["body"]["action"] for entry in history["audit"]] == ["create", "edit", "delete"]
+
+
+async def test_history_of_a_name_never_used_404(mem, pg, redis, monkeypatch):
+    _admin_caller(monkeypatch)
+    await seed_default_roles()
+    with pytest.raises(NotFoundError) as refused:
+        await roles_ops.list_role_versions("nope")
+    assert str(refused.value) == "unknown role: 'nope'"
+
+
 async def test_create_duplicate_conflicts(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()

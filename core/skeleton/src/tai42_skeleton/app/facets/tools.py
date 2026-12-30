@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from tai42_contract.tools import TOOLS_REFEREE_KIND
+
 from .base import _Facet
 
 if TYPE_CHECKING:
@@ -32,7 +34,10 @@ class ToolsFacet(_Facet):
     """``app.tools`` — tool/toolkit registration + lookup (``AppTools``)."""
 
     def tool(self, *args, force: bool = False, **kwargs) -> Callable[..., Any]:
-        """Register a tool via decorator; ``force`` replaces an existing registration under the same name."""
+        """Register a tool via decorator; ``force`` registers it even where the manifest does not include it.
+
+        A name already registered raises :class:`~tai42_contract.tools.ToolAlreadyRegisteredError`, ``force`` or not.
+        """
         return self._app._tool_binding.tool(*args, force=force, **kwargs)
 
     def toolkit(self, *args, **kwargs):
@@ -146,6 +151,10 @@ class ToolsFacet(_Facet):
         """The base tool ``name`` was produced from: ``name`` for a base/unbound name, the origin base for a branch."""
         return self._app._tool_binding.base_of(name)
 
+    def tools_beneath(self, name: str) -> list[str]:
+        """The tools the extension branch ``name`` stands on: its base, then each layer beneath it, or none."""
+        return self._app._tool_binding.tools_beneath(name)
+
     def branches_of(self, base: str) -> list[str]:
         """The extension branch tools bound off the base tool ``base``, in registration order (empty when none)."""
         return self._app._tool_binding.branches_of(base)
@@ -179,17 +188,17 @@ class ToolsFacet(_Facet):
         """Every registered rename cascade, in registration order."""
         return self._app._rename_cascade_registry.all()
 
-    def register_delete_referee(self, provider: ToolDeleteReferee) -> None:
-        """Register a delete referee (a veto only) consulted before a tool delete commits."""
-        return self._app._delete_referee_registry.register(provider)
+    def register_delete_referee(self, provider: ToolDeleteReferee, kind: str = TOOLS_REFEREE_KIND) -> None:
+        """Register a delete referee: it answers who uses the things of ``kind`` a delete removes."""
+        return self._app._delete_referee_registry.register(provider, kind)
 
-    def delete_referees(self) -> list[ToolDeleteReferee]:
-        """Every registered delete referee (plugin providers + platform-internal wiring).
+    def delete_referees(self, kind: str = TOOLS_REFEREE_KIND) -> list[ToolDeleteReferee]:
+        """Every delete referee registered for ``kind`` (plugin providers + platform-internal wiring).
 
-        Skeleton-only — the preset delete gate and the delete preview consult it, so it is not on
-        the ``AppTools`` protocol's read side (the register-only seam), mirroring :meth:`rename_referees`.
+        Skeleton-only — not on the ``AppTools`` protocol's read side (the register-only seam),
+        mirroring :meth:`rename_referees`.
         """
-        return self._app._delete_referee_registry.all()
+        return self._app._delete_referee_registry.of_kind(kind)
 
     def register_delete_cascade(self, provider: ToolDeleteCascade) -> None:
         """Register a delete cascade the preset delete runs once it proceeds."""

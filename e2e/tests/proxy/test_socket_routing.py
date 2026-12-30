@@ -1,6 +1,6 @@
-"""The proxy extension flips ``socket.socket`` process-wide. A leak is
-invisible single-process, so these assert "exactly N CONNECTs" and a pristine
-socket class under real concurrency: proxied and plain calls in flight at once."""
+"""The proxy extension puts its routing over the socket calls process-wide. A leak is
+invisible one call at a time, so these assert "exactly N CONNECTs" under real
+concurrency: proxied and plain calls in flight at once."""
 
 from __future__ import annotations
 
@@ -65,16 +65,6 @@ async def test_no_cross_task_socket_bleed_under_interleaving(
     # on a contextvar, so a proxied task's route can never bleed into a concurrent
     # plain task's sockets. A leak would tunnel a plain call and push this over 4.
     assert len(connect_proxy.records) == connects_before + 4
-
-    # Task-scoped routing installs the RoutingSocket dispatcher on ``socket.socket``
-    # once and leaves it there (transparent when no route is active on the task) —
-    # it is NOT uninstalled after each call. So the dispatcher stays installed
-    # across every worker; the per-task contextvar, asserted end-to-end by the
-    # CONNECT count above, is what keeps concurrent calls isolated.
-    async with core_stack.mcp() as mcp:
-        for _ in range(6):
-            info = await mcp.call_tool("e2e_worker_info")
-            assert info.data["socket_class"].endswith(".RoutingSocket"), f"proxy dispatcher not installed: {info.data}"
 
 
 @pytest.mark.needs("topology:replicas")

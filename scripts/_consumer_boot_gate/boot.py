@@ -91,6 +91,7 @@ _CORE_TOOLS = (
     "tai42_skeleton.tools.builtin.sandbox_exec",
     "tai42_skeleton.tools.builtin.sessions",
     "tai42_skeleton.tools.builtin.states",
+    "tai42_skeleton.tools.builtin.working_signal",
 )
 
 
@@ -217,10 +218,7 @@ def _external_service_env(dist_name: str, blackhole_url: str) -> dict[str, str]:
 
     if dist_name == "tai42-channel-telegram":
         return {
-            "CHANNEL_TELEGRAM_BOT_TOKEN": "9900000000:consumer-boot-gate",
             "CHANNEL_TELEGRAM_WEBHOOK_SECRET": secrets.token_hex(16),
-            "TAI_PUBLIC_BASE_URL": blackhole_url,
-            "CHANNEL_TELEGRAM_DEFAULT_RECIPIENT": "1",
             "CHANNEL_TELEGRAM_API_BASE_URL": blackhole_url,
         }
     if dist_name == "tai42-sandbox-docker":
@@ -230,8 +228,6 @@ def _external_service_env(dist_name: str, blackhole_url: str) -> dict[str, str]:
         }
     if dist_name == "tai42-channel-slack":
         return {
-            "CHANNEL_SLACK_BOT_USER_ID": "U0BOOTGATE",
-            "CHANNEL_SLACK_BOT_TOKEN": "xoxb-consumer-boot-gate",
             "CHANNEL_SLACK_SIGNING_SECRET": secrets.token_hex(16),
             "CHANNEL_SLACK_API_BASE_URL": blackhole_url,
         }

@@ -1,8 +1,8 @@
 """Shared tappable-choice primitives and Meta interactive-message wire caps.
 
-The select ask and the interactive notification both render options as native
+A question and an interactive notification both render options as native
 reply buttons, an interactive list, or a numbered-text fallback; this module holds
-the shape decision, the wire caps deciding it, and the send of one choice message.
+the shape decision, the wire caps deciding it, and the send of a question's choices.
 """
 
 from __future__ import annotations
@@ -10,15 +10,16 @@ from __future__ import annotations
 from tai42_contract.channels import ChannelDelivery, ChannelInputError, ChannelNotification
 from tai42_contract.interactions.models import ChoiceWording
 
+from tai42_channel_whatsapp.channel.send_order import send_pieces
 from tai42_channel_whatsapp.client import (
     SentMessage,
     send_interactive_buttons,
     send_interactive_list,
-    send_message,
 )
+from tai42_channel_whatsapp.connection import SendingNumber
 
-# WhatsApp interactive-message caps (Meta Cloud API). A select ask (and an
-# interactive notification) renders as reply buttons when its options fit the button
+# WhatsApp interactive-message caps (Meta Cloud API). A question's options (and an
+# interactive notification's) render as reply buttons when they fit the button
 # caps, else as a list when every list field fits the list caps, else as numbered
 # text. A field longer than its tier's wire cap forces the fallback for the WHOLE
 # message — a truncated title/description would show the human content that differs
@@ -29,7 +30,7 @@ from tai42_channel_whatsapp.client import (
 # whole message renderable rather than shipping a value Meta would reject.
 _BUTTON_MAX_COUNT = 3  # reply-buttons: at most three buttons
 _BUTTON_TITLE_MAX_CHARS = 20  # reply-button title (also must be unique)
-_LIST_MAX_ROWS = 10  # list: at most ten rows across all sections
+LIST_MAX_ROWS = 10  # list: at most ten rows across all sections
 LIST_ROW_TITLE_MAX_CHARS = 24  # list-row title
 LIST_ROW_DESCRIPTION_MAX_CHARS = 72  # list-row secondary description line
 SECTION_TITLE_MAX_CHARS = 24  # sectioned-list section header
@@ -86,7 +87,7 @@ def interactive_choice_kind(
     """Which native shape a tappable-choice message renders as: ``"buttons"``, ``"list"``, or ``"fallback"``.
 
     ``"fallback"`` is numbered text, used when it fits neither interactive shape. Shared by
-    the select ask and the interactive notification.
+    the question and the interactive notification.
 
     ``allow_buttons=False`` skips the reply-buttons shape (buttons render no per-row
     description, so a notification whose reply options carry descriptions prefers the list
@@ -109,7 +110,7 @@ def interactive_choice_kind(
     ):
         return "buttons"
     if (
-        len(options) <= _LIST_MAX_ROWS
+        len(options) <= LIST_MAX_ROWS
         and all(len(option) <= LIST_ROW_TITLE_MAX_CHARS for option in options)
         and (
             descriptions is None
@@ -124,38 +125,36 @@ def interactive_choice_kind(
 
 
 async def send_choice(
-    phone_number_id: str,
+    number: SendingNumber,
     target: str,
     body: str,
     options: list[str],
     ids: list[tuple[str, str]],
     choice: ChoiceWording | None = None,
 ) -> list[SentMessage]:
-    """Send one tappable-choice message in its native shape and return it (one message).
+    """Send a question with tappable choices in its native shape; return its messages in send order.
 
     ``ids`` are the ``(id, title)`` reply ids; the numbered fallback carries no ids (the
     human types an option). ``choice`` is the caller's choice wording: its ``label`` draws the
     list-opening button (list shape only; the buttons and numbered-text shapes draw no opener),
     else the generic :data:`LIST_BUTTON_LABEL`, and its ``reply_hint`` draws the type-an-option
-    line on the numbered-text shape, else :data:`NUMBERED_FALLBACK_FOOTER`. Shared by the select
-    ask and the interactive notification.
+    line on the numbered-text shape, else :data:`NUMBERED_FALLBACK_FOOTER`. The
+    buttons and the list are one message; numbered text too long for one goes out in pieces.
     """
     choice_label = choice.label if choice is not None else None
     reply_hint = choice.reply_hint if choice is not None else None
     kind = interactive_choice_kind(body, options)
     if kind == "buttons":
-        return [await send_interactive_buttons(phone_number_id=phone_number_id, to=target, body=body, buttons=ids)]
+        return [await send_interactive_buttons(number, target, body=body, buttons=ids)]
     if kind == "list":
         sections = [{"rows": [{"id": rid, "title": title} for rid, title in ids]}]
         return [
             await send_interactive_list(
-                phone_number_id=phone_number_id,
-                to=target,
+                number,
+                target,
                 body=body,
                 button_text=choice_label or LIST_BUTTON_LABEL,
                 sections=sections,
             )
         ]
-    return [
-        await send_message(phone_number_id=phone_number_id, to=target, body=numbered_body(body, options, reply_hint))
-    ]
+    return await send_pieces(number, target, numbered_body(body, options, reply_hint))

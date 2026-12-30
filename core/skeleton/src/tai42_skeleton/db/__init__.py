@@ -26,7 +26,7 @@ from tai42_skeleton.db.discovery import (
     installed_plugin_entry,
     skeleton_migrations_dir,
 )
-from tai42_skeleton.db.locks import advisory_name_lock
+from tai42_skeleton.db.locks import advisory_name_lock, advisory_names_lock
 from tai42_skeleton.db.not_configured import not_configured_message
 
 __all__ = [
@@ -35,6 +35,7 @@ __all__ = [
     "SchemaOutOfDateError",
     "SkippedChain",
     "advisory_name_lock",
+    "advisory_names_lock",
     "all_migration_entries",
     "assert_chain_applied",
     "assert_deployment_schemas_applied",

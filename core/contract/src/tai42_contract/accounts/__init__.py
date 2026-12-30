@@ -40,6 +40,7 @@ from tai42_contract.accounts.models import (
     MemberListing,
     MemberPrincipalState,
     MemberRow,
+    OwnedChoice,
     PasswordCredential,
     SessionRevocation,
 )
@@ -86,6 +87,7 @@ __all__ = [
     "MemberListing",
     "MemberPrincipalState",
     "MemberRow",
+    "OwnedChoice",
     "PasswordCredential",
     "PrincipalEndRefusedError",
     "SessionRevocation",

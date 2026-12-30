@@ -8,7 +8,7 @@ together; a path given a failure raises it when read.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 
 from tai42_contract.template import TemplateEviction
 from tai42_contract.tools import ReferenceHolder
@@ -16,6 +16,7 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
+from tai42_skeleton.template.store_writes import HeldAlone
 
 from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.stored_use import EveryStoredIdUsable
@@ -78,20 +79,31 @@ async def _no_holders() -> dict[str, list[ReferenceHolder]]:
     return {}
 
 
+async def _none_held_alone(_ids: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
+    return {}
+
+
 def _manager(
     items: dict[str, str] | None = None,
     held_templates: Callable[[], Awaitable[dict[str, list[ReferenceHolder]]]] = _no_holders,
     *,
+    held_alone: HeldAlone = _none_held_alone,
     on_evicted: Callable[[TemplateEviction], None] = lambda _eviction: None,
 ) -> tuple[ResourceManager, _InMemoryStorage]:
     registry = StorageRegistry()
     store = _InMemoryStorage(items)
     registry.register_storage(lambda: store)  # type: ignore[arg-type]
+
+    async def stored_ids_starting_with(prefixes: Collection[str]) -> list[str]:
+        return sorted(path for path in store.items if path.startswith(tuple(prefixes)))
+
     manager = ResourceManager(
         registry.provider,
         on_evicted=on_evicted,
         held_templates=held_templates,
+        held_alone=held_alone,
         stored_uses=EveryStoredIdUsable,
+        stored_ids_starting_with=stored_ids_starting_with,
     )
     return manager, store
 

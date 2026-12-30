@@ -105,7 +105,7 @@ with warnings.catch_warnings():
         a prompt — and is MUTUALLY EXCLUSIVE with ``template`` and with ``options`` (one
         message carries ONE interactive surface); it MAY combine with ``media``. It rides
         the ``supports_form_notifications`` capability flag, and a form channel's OPTIONAL
-        ``validate_form_schema(schema, question)`` hook (see :class:`Channel`) is reused
+        ``validate_form_schema(schema, question, option_fields)`` hook (see :class:`Channel`) is reused
         at notify time with this ``message`` as the ``question`` argument, so the
         channel's own form limits refuse an unrenderable form before the send. A conversation
         part's delivery notification is held to the same hook before its reply's first chunk,

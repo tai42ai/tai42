@@ -96,9 +96,78 @@ def test_mcp_status_schema_failed(monkeypatch: pytest.MonkeyPatch) -> None:
     def failed_handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/mcp-status/failed"
         assert request.url.params["targets"] == "serve-1"
-        return data_response({"failed": []})
+        return data_response({"op": "list_failed_mcps", "reachable": True, "results": [], "error": None})
 
     assert run_cli(monkeypatch, failed_handler, ["mcp", "failed", "--target", "serve-1"]).exit_code == 0
+
+
+_FAILED_REPORT = {
+    "op": "list_failed_mcps",
+    "reachable": True,
+    "local_only": False,
+    "results": [
+        {
+            "name": "serve-1",
+            "outcome": "applied",
+            "payload": [
+                {
+                    "title": "search",
+                    "status": "failed",
+                    "category": "auth",
+                    "message": "refused",
+                    "http_status": 401,
+                    "display_name": "My Search",
+                    "owner_display_name": "Alice",
+                },
+                {
+                    "title": "files",
+                    "status": "failed",
+                    "category": "unreachable",
+                    "message": "timeout",
+                    "http_status": None,
+                },
+            ],
+            "error": None,
+            "detail": None,
+        },
+        {"name": "serve-2", "outcome": "failed", "payload": None, "error": "listing broke", "detail": None},
+        {"name": "serve-3", "outcome": "missing", "payload": None, "error": None, "detail": "no reply"},
+    ],
+    "error": None,
+    "ok": False,
+}
+
+
+def test_mcp_failed_prints_one_row_per_server_then_each_worker_with_no_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = run_cli(monkeypatch, lambda _request: data_response(_FAILED_REPORT), ["mcp", "failed"])
+    assert result.exit_code == 0, result.output
+    header, _separator, first, second, *unlisted = result.output.splitlines()
+    assert header.split() == [
+        "worker",
+        "title",
+        "display_name",
+        "owner_display_name",
+        "status",
+        "category",
+        "message",
+        "http_status",
+    ]
+    assert first.split() == ["serve-1", "search", "My", "Search", "Alice", "failed", "auth", "refused", "401"]
+    assert second.split() == ["serve-1", "files", "failed", "unreachable", "timeout"]
+    assert unlisted == ["serve-2: failed listing broke", "serve-3: missing no reply"]
+
+
+def test_mcp_failed_that_reached_no_worker_prints_the_reports_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    report = {"op": "list_failed_mcps", "reachable": False, "results": [], "error": "worker bus unreachable"}
+    result = run_cli(monkeypatch, lambda _request: data_response(report), ["mcp", "failed"])
+    assert result.exit_code == 0, result.output
+    assert result.output == "worker bus unreachable\n"
+
+
+def test_mcp_failed_json_is_the_raw_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = run_cli(monkeypatch, lambda _request: data_response(_FAILED_REPORT), ["mcp", "failed"], json_output=True)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == _FAILED_REPORT
 
 
 def test_mcp_set_from_object_file(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
@@ -229,11 +298,11 @@ def test_mcp_reload_reload_failed_deregister(monkeypatch: pytest.MonkeyPatch) ->
 
 _ADVERTISED = {
     "title": "srv",
-    "include": ["srv_read", "srv_gone"],
+    "include": ["srv__read", "srv__gone"],
     "exclude": [],
     "tools": [
         {
-            "name": "srv_read",
+            "name": "srv__read",
             "title": None,
             "description": "Read a record.",
             "selected": True,
@@ -241,7 +310,7 @@ _ADVERTISED = {
             "unbound_reason": None,
         },
         {
-            "name": "srv_write",
+            "name": "srv__write",
             "title": None,
             "description": "Write a record.",
             "selected": False,
@@ -249,7 +318,7 @@ _ADVERTISED = {
             "unbound_reason": None,
         },
     ],
-    "unadvertised": ["srv_gone"],
+    "unadvertised": ["srv__gone"],
 }
 
 
@@ -266,9 +335,9 @@ def test_mcp_tools_prints_each_advertised_tool_then_the_unadvertised_names(monke
     assert result.exit_code == 0, result.output
     lines = [line.split() for line in strip_ansi(result.output).splitlines()]
     assert lines[0] == ["name", "selected", "bound", "unbound_reason", "description"]
-    assert lines[2] == ["srv_read", "true", "true", "Read", "a", "record."]
-    assert lines[3] == ["srv_write", "false", "false", "Write", "a", "record."]
-    assert lines[4] == ["srv_gone", "not", "advertised"]
+    assert lines[2] == ["srv__read", "true", "true", "Read", "a", "record."]
+    assert lines[3] == ["srv__write", "false", "false", "Write", "a", "record."]
+    assert lines[4] == ["srv__gone", "not", "advertised"]
     assert len(lines) == 5
 
 
@@ -282,8 +351,8 @@ def test_mcp_tools_json_emits_the_whole_payload(monkeypatch: pytest.MonkeyPatch)
 @pytest.mark.parametrize(
     ("args", "body"),
     [
-        (["--include", "srv_read", "--include", "srv_list"], {"include": ["srv_read", "srv_list"], "exclude": []}),
-        (["--exclude", "srv_write"], {"include": [], "exclude": ["srv_write"]}),
+        (["--include", "srv__read", "--include", "srv__list"], {"include": ["srv__read", "srv__list"], "exclude": []}),
+        (["--exclude", "srv__write"], {"include": [], "exclude": ["srv__write"]}),
         (["--all"], {"include": [], "exclude": []}),
     ],
 )
@@ -304,9 +373,9 @@ def test_mcp_pick_puts_the_one_selection_mode(
     "args",
     [
         [],
-        ["--include", "srv_read", "--exclude", "srv_write"],
-        ["--include", "srv_read", "--all"],
-        ["--exclude", "srv_write", "--all"],
+        ["--include", "srv__read", "--exclude", "srv__write"],
+        ["--include", "srv__read", "--all"],
+        ["--exclude", "srv__write", "--all"],
     ],
 )
 def test_mcp_pick_needs_exactly_one_mode(monkeypatch: pytest.MonkeyPatch, args: list[str]) -> None:
@@ -318,17 +387,43 @@ def test_mcp_pick_needs_exactly_one_mode(monkeypatch: pytest.MonkeyPatch, args: 
     assert "give --include, --exclude or --all" in visible(result.output)
 
 
+@pytest.mark.parametrize(
+    ("args", "body"),
+    [
+        (
+            ["--call-timeout-seconds", "600", "--probe-timeout-seconds", "2.5", "--schema-max-depth", "8"],
+            {"call_timeout_seconds": 600, "probe_timeout_seconds": 2.5, "schema_max_depth": 8},
+        ),
+        (["--schema-max-depth", "8"], {"schema_max_depth": 8}),
+        ([], {}),
+    ],
+)
+def test_mcp_settings_puts_the_values_given(
+    monkeypatch: pytest.MonkeyPatch, args: list[str], body: dict[str, float]
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "PUT"
+        assert request.url.raw_path == b"/api/mcp-config/entries/my%20srv/settings"
+        assert json.loads(request.content) == body
+        return data_response({"ok": True})
+
+    result = run_cli(monkeypatch, handler, ["mcp", "settings", "my srv", *args])
+    assert result.exit_code == 0, result.output
+
+
+def test_mcp_pick_help_names_a_tool_as_it_is_served(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = run_cli(monkeypatch, lambda r: data_response({}), ["mcp", "pick", "--help"])
+    assert result.exit_code == 0, result.output
+    assert "tai mcp pick my-server --include my_server__search" in visible(result.output)
+
+
 def test_mcp_pick_refused_for_a_held_tool_exits_non_zero_with_the_holders(monkeypatch: pytest.MonkeyPatch) -> None:
-    message = (
-        "tool selection of 'srv' cannot unpick 'srv_write' — held by:\n"
-        "- preset 'nightly' has base tool 'srv_write'\n"
-        "remove those references first, or keep those tools picked"
-    )
+    message = "srv: srv__write is used by:\n- preset 'nightly' has base tool 'srv__write'"
 
     def handler(request: httpx.Request) -> httpx.Response:
         return error_response(message, 409)
 
-    result = run_cli(monkeypatch, handler, ["mcp", "pick", "srv", "--include", "srv_read"])
+    result = run_cli(monkeypatch, handler, ["mcp", "pick", "srv", "--include", "srv__read"])
     assert result.exit_code == 1
-    assert "- preset 'nightly' has base tool 'srv_write'" in result.output
-    assert "cannot unpick 'srv_write'" in result.output
+    assert "- preset 'nightly' has base tool 'srv__write'" in result.output
+    assert "srv: srv__write is used by" in result.output

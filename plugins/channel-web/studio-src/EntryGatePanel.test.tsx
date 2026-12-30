@@ -1,15 +1,16 @@
 /**
  * The entry-gate panel's state machine — loading, the loud gate-read failure, the codes
  * table (with the "Never" expiry), the empty note, the toggle (immediate vs the zero-code
- * confirm), the mint entry point, the revoke confirm — and its unavailable card where the
- * web channel's routes are not mounted (no request made). Every door goes through the
+ * confirm), the mint entry point, the revoke confirm — each write offered only to a caller
+ * who may make it — and its unavailable card where the web channel's routes are not mounted
+ * (no request made). Every door goes through the
  * host's authed request under the captured mount base.
  */
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
-import { makeCode, renderPanel, withFailedRoll } from './test-utils';
+import { makeCode, renderPanel, scopedProjection, withFailedRoll } from './test-utils';
 
 /** A host api error as the api-client raises it. */
 function apiError(message: string, status: number): Error {
@@ -25,10 +26,10 @@ describe('EntryGatePanel — mount base', () => {
     expect(getGate).toHaveBeenCalledWith('web-ident', expect.anything());
   });
 
-  it('shows the unavailable card and makes no request where the channel is not mounted', () => {
+  it('shows the unavailable card and makes no request where the channel is not mounted', async () => {
     const getGate = vi.fn();
     const { request } = renderPanel({ getGate }, { base: null });
-    expect(screen.getByRole('heading', { name: 'Entry gate' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Entry gate' })).toBeInTheDocument();
     expect(screen.getByText('Entry gate unavailable')).toBeInTheDocument();
     expect(
       screen.getByText(
@@ -240,6 +241,19 @@ describe('EntryGatePanel — mint + revoke', () => {
     });
   });
 
+  it('says what a revoke does and does not do', async () => {
+    const user = userEvent.setup();
+    const getGate = vi.fn().mockResolvedValue({ enabled: true, codes: [makeCode()] });
+    renderPanel({ getGate });
+
+    await user.click(await screen.findByRole('button', { name: 'Revoke entry code newsletter' }));
+    expect(
+      within(await screen.findByRole('dialog')).getByText(
+        'Revoke this code? New visitors can no longer enter with it. Anyone already let in keeps chatting until their session lapses. A revoked code cannot be restored — mint a new one.',
+      ),
+    ).toBeInTheDocument();
+  });
+
   it('keeps the code and shows the failure when a revoke is refused', async () => {
     const user = userEvent.setup();
     const revokeCode = vi.fn().mockRejectedValue(apiError('revoke denied', 403));
@@ -290,6 +304,66 @@ describe('EntryGatePanel — mint + revoke', () => {
     expect(rowRevoke).toHaveClass('tai-btn-ghost');
     expect(rowRevoke).not.toHaveClass('tai-btn-danger');
   });
+});
+
+describe('EntryGatePanel — what the caller may write', () => {
+  const GATE = '/api/chat-alt/gates/{identity}';
+  const CODES = `${GATE}/codes`;
+  const CODE = `${CODES}/{code_id}`;
+
+  function renderScoped(routes: Record<string, string[]>) {
+    const setGate = vi.fn().mockResolvedValue({ enabled: false });
+    const getGate = vi.fn().mockResolvedValue({ enabled: true, codes: [makeCode()] });
+    renderPanel(
+      { getGate, setGate },
+      { base: '/api/chat-alt', projection: scopedProjection(routes) },
+    );
+    return { setGate };
+  }
+
+  it('holds the switch, readable and focusable, and leaves the other writes out for a reader', async () => {
+    const user = userEvent.setup();
+    const { setGate } = renderScoped({ [GATE]: ['GET'] });
+
+    const box = await screen.findByRole('checkbox', { name: 'Require an entry code' });
+    expect(box).toBeChecked();
+    expect(box).toHaveAttribute('aria-disabled', 'true');
+    expect(box).not.toBeDisabled();
+    await user.tab();
+    expect(box).toHaveFocus();
+    await user.keyboard(' ');
+    await user.click(box);
+    expect(setGate).not.toHaveBeenCalled();
+
+    expect(screen.getByText('newsletter')).toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    expect(screen.queryByRole('columnheader', { name: 'Actions' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['the switch', { [GATE]: ['GET', 'PUT'] }, { flip: true, mint: false, revoke: false }],
+    [
+      'the mint',
+      { [GATE]: ['GET'], [CODES]: ['POST'] },
+      { flip: false, mint: true, revoke: false },
+    ],
+    [
+      'the revoke',
+      { [GATE]: ['GET'], [CODE]: ['DELETE'] },
+      { flip: false, mint: false, revoke: true },
+    ],
+  ])(
+    'offers %s alone to a caller who may make that write alone',
+    async (_label, routes, offered) => {
+      renderScoped(routes);
+      const box = await screen.findByRole('checkbox', { name: 'Require an entry code' });
+      expect(box.getAttribute('aria-disabled') !== 'true').toBe(offered.flip);
+      expect(screen.queryByRole('button', { name: 'Mint entry code' }) !== null).toBe(offered.mint);
+      expect(screen.queryByRole('button', { name: /^Revoke entry code/ }) !== null).toBe(
+        offered.revoke,
+      );
+    },
+  );
 });
 
 /** The api-client's 401, as it reaches the bundle. */

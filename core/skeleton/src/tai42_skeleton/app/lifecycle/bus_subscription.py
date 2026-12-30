@@ -2,12 +2,14 @@
 
 import asyncio
 import logging
+import os
 import time
 from collections.abc import Mapping
 from typing import Any, assert_never
 
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import FleetOpApplied
+from tai42_kit.utils.error_text import named_error_text
 
 from tai42_skeleton.app.boot_rules import BusNotDeploymentGivenError, check_bus_stays_deployment_given
 from tai42_skeleton.app.bus import FleetResult, WorkerBus, WorkerKind
@@ -16,6 +18,7 @@ from tai42_skeleton.app.bus.ops import (
     BindListedMcps,
     CarryRoll,
     ClearTemplateCache,
+    ConnectorChanged,
     DeploymentKeysChanged,
     DeregisterMcp,
     EvictTemplate,
@@ -33,13 +36,14 @@ from tai42_skeleton.app.bus.ops import (
 from tai42_skeleton.app.bus_settings import bus_settings
 from tai42_skeleton.app.discarded_build import discarded_build_statement
 from tai42_skeleton.app.graceful_exit import leave_when_settled
-from tai42_skeleton.app.lifecycle.config_reload import awaiting_respawn
+from tai42_skeleton.app.lifecycle.component_import import read_mounted_servers
+from tai42_skeleton.app.lifecycle.config_reload import awaiting_respawn, stored_env
 from tai42_skeleton.app.lifecycle.state import LifecycleState
 from tai42_skeleton.app.readiness_sentinel import write_ready_sentinel
 from tai42_skeleton.app.recycle import orchestrate_recycle
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.writer_exit import WorkerLeavingError, writer_exit_scope
-from tai42_skeleton.runs.recorded_values import named_error_text
+from tai42_skeleton.manifest.refusals import read_configured_manifest
 
 logger = logging.getLogger(__name__)
 
@@ -139,8 +143,10 @@ class BusSubscriptionMixin(LifecycleState):
         reads the census and withdraws the applied keys another worker's deployment sets
         (:meth:`_withdraw_fleet_owned_env`; a census it cannot read fails the resync). A
         reconnect then reloads persisted config under the names it just read; the first
-        connect reloads only when it withdrew a key, so nothing it built keeps the withdrawn
-        value. After every successful resync the worker is boot-ready and starts its join
+        connect reloads when it withdrew a key, so nothing it built keeps the withdrawn
+        value, or when what is stored is no longer what its start read
+        (:meth:`_stored_config_changed`): a change saved before it subscribed was broadcast
+        without it. After every successful resync the worker is boot-ready and starts its join
         (:meth:`_spawn_join`): its presence row publishes its own names, every other worker
         withdraws the applied keys they make owned, and the join decides from their replies
         and this worker's own resync reload which workers need a restart, rolling the recycle
@@ -156,13 +162,14 @@ class BusSubscriptionMixin(LifecycleState):
             # Every connect learns the fleet's names: they may have changed since the boot
             # bridge read them, or while a reconnecting worker was away.
             withdrawn = await self._withdraw_fleet_owned_env()
-            # The FIRST connect's live config was JUST built by ``start()`` under the env it
-            # runs on, so with nothing withdrawn it is clean and not rebuilt.
+            # The FIRST connect's live config was built by ``start()`` under the env it runs
+            # on, so with nothing withdrawn and nothing stored since it is not rebuilt.
             own_reload: dict[str, Any] = {"awaiting_respawn": []}
-            if self._boot_ready.is_set() or withdrawn:
+            if self._boot_ready.is_set() or withdrawn or await self._stored_config_changed():
                 # A RECONNECT re-reads persisted config by building and swapping in a fresh
                 # epoch, since a reload_config broadcast may have been missed while this worker
-                # was away; a first connect rebuilds when the withdraw changed its env.
+                # was away; a first connect rebuilds when the withdraw changed its env or the
+                # stored state moved after its start read it.
                 own_reload = await self._reload_after_withdraw()
         except asyncio.CancelledError:
             raise
@@ -177,6 +184,33 @@ class BusSubscriptionMixin(LifecycleState):
         else:
             self._mark_boot_ready()
             self._spawn_join(own_reload)
+
+    async def _stored_config_changed(self) -> bool:
+        """Whether what is stored differs from what the live generation was built from.
+
+        What is compared: the settings, the manifest, the connectors' servers, each with its settings
+        and its kept listing, and the presets.
+
+        The settings compared are those that count under the fleet's ownership as the last census
+        read recorded it: a stored copy of a key the deployment sets is never applied. A process
+        with no stored manifest runs on the one it was handed, which nothing stored can change.
+        """
+        from tai42_skeleton.app.applied_env import applied_env_keys
+        from tai42_skeleton.config.deployment_env import DeploymentOwnership, known_fleet_env
+
+        stored = DeploymentOwnership(*known_fleet_env()).counting(stored_env(self._config_manager))
+        if stored != {key: os.environ.get(key) for key in applied_env_keys()}:
+            return True
+        try:
+            manifest = read_configured_manifest(self._config_manager)
+        except FileNotFoundError:
+            pass
+        else:
+            if manifest.model_dump() != self._require_live_manifest().model_dump():
+                return True
+        if await read_mounted_servers() != self._mounted_servers:
+            return True
+        return await self.preset_manager.stored_presets_changed()
 
     async def _withdraw_fleet_owned_env(self) -> list[str]:
         """Withdraw the applied stored keys the fleet's deployment owns, read from the census under the reload gate.
@@ -428,10 +462,10 @@ class BusSubscriptionMixin(LifecycleState):
 
         The sibling-worker counterpart of a route-received admin call: it maps each op
         to the local admin primitive. The reload, MCP reload and deregister ops are awaited
-        through the reload gate, identically to the HTTP path; the tool reload/remove ops
-        dispatch through the async per-kind reloader; ``bind_listed_mcps`` binds the named
-        managed entries from their kept listings through the reload gate; ``list_failed_mcps`` is
-        a plain in-process read.
+        through the reload gate, identically to the HTTP path; ``connector_changed`` re-mounts the
+        servers of its connector through the reload gate; the tool reload/remove ops dispatch through
+        the async per-kind reloader; ``bind_listed_mcps`` binds the named managed entries from their
+        kept listings through the reload gate; ``list_failed_mcps`` is a plain in-process read.
 
         After the op applies, ``on_fleet_op_applied`` handlers fire with the applied op — its
         declared effects and the seconds left before ``deadline`` (a ``time.monotonic()``
@@ -450,10 +484,8 @@ class BusSubscriptionMixin(LifecycleState):
         match op:
             case ReloadConfig():
                 return await reload_gate.run(tai42_app.admin.reload_config, reimports=True)
-            case ReloadMcp(title=title):
-                return await reload_gate.run(lambda: tai42_app.admin.reload_mcp(title), reimports=False)
-            case DeregisterMcp(title=title):
-                return await reload_gate.run(lambda: tai42_app.admin.deregister_mcp(title), reimports=False)
+            case ReloadMcp() | DeregisterMcp() | ConnectorChanged():
+                return await self._apply_server_op(op)
             case ReloadTool(kind=kind, name=name):
                 return await tai42_app.admin.run_tool_reload(kind, "reload", name)
             case RemoveTool(kind=kind, name=name):
@@ -466,6 +498,18 @@ class BusSubscriptionMixin(LifecycleState):
                 return await self._apply_restart_op(op)
             case DeploymentKeysChanged():
                 return await self._converge_after_withdraw(await self._withdraw_fleet_owned_env())
+            case _:
+                assert_never(op)
+
+    async def _apply_server_op(self, op: ReloadMcp | DeregisterMcp | ConnectorChanged) -> Any:
+        """Reload or drop one MCP server, or re-mount one connector's servers, through the reload gate."""
+        match op:
+            case ReloadMcp(title=title):
+                return await reload_gate.run(lambda: tai42_app.admin.reload_mcp(title), reimports=False)
+            case DeregisterMcp(title=title):
+                return await reload_gate.run(lambda: tai42_app.admin.deregister_mcp(title), reimports=False)
+            case ConnectorChanged(connector_id=connector_id):
+                return await reload_gate.run(lambda: self._remount_connector(connector_id), reimports=False)
             case _:
                 assert_never(op)
 

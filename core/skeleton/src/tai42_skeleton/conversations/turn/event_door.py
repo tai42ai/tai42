@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from typing import NamedTuple
 from uuid import uuid4
 
 from tai42_contract.conversations import ConversationEventSubmission, ConversationRoute, conversation_door_kind
@@ -12,9 +13,9 @@ from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.address import canonical_address
 from tai42_skeleton.conversations.caps import AddressAdmission, AddressRateLimitedError, get_turn_caps
 from tai42_skeleton.conversations.models import DeliveryStatus
-from tai42_skeleton.conversations.person_thread import newest_person_route_record
+from tai42_skeleton.conversations.person_thread import _held_addresses, newest_person_route_record
 from tai42_skeleton.conversations.records import ConversationRecordStore
-from tai42_skeleton.conversations.thread_ids import RouteThreadId, parse_thread_id
+from tai42_skeleton.conversations.thread_ids import RouteThreadId, parse_thread_id, person_thread_id
 from tai42_skeleton.conversations.turn.admission import refuse_turn_while_reloading
 from tai42_skeleton.conversations.turn.api_wait import ApiSubmitResult, _api_wait_or_callback
 from tai42_skeleton.conversations.turn.errors import (
@@ -23,10 +24,15 @@ from tai42_skeleton.conversations.turn.errors import (
     ThreadNotFoundError,
     UnauthenticatedApiCallerError,
 )
-from tai42_skeleton.conversations.turn.keys import _api_bucket_key, _api_client_address
+from tai42_skeleton.conversations.turn.keys import _api_address_principal, _api_bucket_key
 from tai42_skeleton.conversations.turn.record import _new_record
 from tai42_skeleton.conversations.turn.redrive import _resolve_stranded_intake
-from tai42_skeleton.conversations.turn.routing import _Multichannel, _multichannel_context, _resolve_thread
+from tai42_skeleton.conversations.turn.routing import (
+    _Multichannel,
+    _multichannel_context,
+    _resolve_thread,
+    resolve_listed_thread,
+)
 from tai42_skeleton.conversations.turn.schedule import _schedule_turn, _spawn_intake_resolution
 
 
@@ -41,77 +47,94 @@ async def _get_event_route(route_name: str) -> ConversationRoute:
     return route
 
 
+class _EventThread(NamedTuple):
+    """The conversation an event enters: where it is delivered, whose api thread it is and its multichannel context.
+
+    ``caller_principal`` is the principal the api address belongs to, ``None`` on a channel route.
+    """
+
+    thread_id: str
+    client_address: str
+    caller_principal: str | None
+    multichannel: _Multichannel | None
+
+
+def _as_listed(route: ConversationRoute, named: str) -> str:
+    """``named`` as the route's thread listing shows it: a channel's trimmed, an api route's as it is.
+
+    An api route's end-user id may hold outer spaces.
+    """
+    return canonical_address(named) if conversation_door_kind(route.door) == "channel" else named
+
+
 async def _resolve_event_thread(
     store: ConversationRecordStore,
     route: ConversationRoute,
     submission: ConversationEventSubmission,
     caller_principal: str,
-) -> tuple[str, str, str | None, _Multichannel | None]:
-    """Resolve the EXISTING thread an event enters.
+) -> _EventThread:
+    """Resolve the EXISTING conversation an event enters, by the thread or the address the listing shows.
 
-    Returns ``(thread_id, client_address, record_caller_principal, multichannel)``.
-
-    Addressed by ``thread_id``: the id is verified live on the route's thread index (it has a
-    readable record, a send record included). A route-keyed thread is addressed to the address
-    its own id names. A person-aggregated thread has no single address of its own: its newest
-    record from an address the person holds now supplies the delivery ``client_address`` (and,
-    on an api route, the caller principal), and a person thread that holds none raises
-    :class:`ThreadAddressUnknownError` (400); one naming no person is not found. Addressed by
-    ``address``: the address is composed exactly as the TARGET route's own door composes it — a channel route by
-    :func:`canonical_address`, an api route by :func:`_api_client_address` (so by ``address``
-    a caller reaches only its own api threads), then :func:`_resolve_thread` and the same
-    existence check. A missing thread raises :class:`ThreadNotFoundError` (404) — an event
-    never mints a thread. ``record_caller_principal`` honours ``_new_record``'s door
-    invariant: ``None`` for a channel target, the qualifying principal for an api target.
-
-    The multichannel context of the sending address is resolved and returned so the turn can
-    read (never write) the linked person whose fields it carries into the turn's payload.
+    A missing one raises :class:`ThreadNotFoundError` (404): an event never mints a thread.
     """
     if submission.thread_id is not None:
-        thread_id = submission.thread_id.strip()
-        latest = await store.latest_thread_record(route.route_name, thread_id)
-        if latest is None:
-            raise ThreadNotFoundError(f"no thread {thread_id!r} on conversation route {route.route_name!r}")
-        parsed = parse_thread_id(thread_id)
-        if isinstance(parsed, RouteThreadId):
-            client_address = parsed.client_address
-        else:
-            person = await cache.get_conversations_manager().persons.get_by_id_or_survivor(parsed.person_id)
-            if person is None:
-                raise ThreadNotFoundError(
-                    f"thread {thread_id!r} on conversation route {route.route_name!r} names no person"
-                )
-            addressed = await newest_person_route_record(store, person, route.route_name, thread_id)
-            if addressed is None:
-                raise ThreadAddressUnknownError(
-                    f"thread {thread_id} holds no message from the participant to address the event to; "
-                    "submit the event by address"
-                )
-            latest = addressed
-            client_address = addressed.client_address
-        record_caller_principal = latest.caller_principal if conversation_door_kind(route.door) == "api" else None
-        multichannel = await _multichannel_context(
-            route,
-            address=client_address,
-            accountable=caller_principal,
-        )
-        return thread_id, client_address, record_caller_principal, multichannel
-    address = canonical_address(submission.address or "")
-    if conversation_door_kind(route.door) == "channel":
-        composed = address
-        record_caller_principal = None
+        thread_id, client_address = await _event_conversation(store, route, _as_listed(route, submission.thread_id))
+        multichannel = await _multichannel_context(route, address=client_address, accountable=caller_principal)
     else:
-        composed = _api_client_address(caller_principal, address)
-        record_caller_principal = caller_principal
-    multichannel = await _multichannel_context(
-        route,
-        address=composed,
-        accountable=caller_principal,
+        client_address = _as_listed(route, submission.address or "")
+        multichannel = await _multichannel_context(route, address=client_address, accountable=caller_principal)
+        thread_id = await _address_conversation(store, route, multichannel, client_address)
+    record_caller_principal = (
+        _api_address_principal(client_address) if conversation_door_kind(route.door) == "api" else None
     )
-    thread_id = (await _resolve_thread(route, multichannel, composed)).thread_id
-    if not await store.thread_exists(route.route_name, thread_id):
+    return _EventThread(thread_id, client_address, record_caller_principal, multichannel)
+
+
+async def _address_conversation(
+    store: ConversationRecordStore, route: ConversationRoute, multichannel: _Multichannel | None, address: str
+) -> str:
+    """The thread the conversation of ``address`` goes by on ``route``.
+
+    A linked person's exists by the person's row for the address on the route, with no record in it yet; every other
+    one by the route's list.
+    """
+    thread = await _resolve_thread(route, multichannel, address)
+    if thread.person is not None and thread.thread_id == person_thread_id(thread.person.person_id):
+        exists = (route.route_name, address) in _held_addresses(thread.person)
+    else:
+        exists = await store.thread_exists(route.route_name, thread.thread_id)
+    if not exists:
         raise ThreadNotFoundError(f"no thread for address on conversation route {route.route_name!r}")
-    return thread_id, composed, record_caller_principal, multichannel
+    return thread.thread_id
+
+
+async def _event_conversation(
+    store: ConversationRecordStore, route: ConversationRoute, listed_id: str
+) -> tuple[str, str]:
+    """The ``(thread_id, client_address)`` of the conversation the thread ``listed_id`` of ``route`` stands for now.
+
+    The thread must be live on the route's index: it has a readable record, a send record included. The event goes to
+    the address the listed thread names, else to the one the conversation names, else to where the person last wrote
+    from on the route; a person who wrote from none they still hold raises :class:`ThreadAddressUnknownError` (400).
+    """
+    not_found = f"no thread {listed_id!r} on conversation route {route.route_name!r}"
+    if await store.latest_thread_record(route.route_name, listed_id) is None:
+        raise ThreadNotFoundError(not_found)
+    listed = parse_thread_id(listed_id)
+    conversation = await resolve_listed_thread(route, listed)
+    if conversation is None:
+        raise ThreadNotFoundError(not_found)
+    thread_id = conversation.thread_id
+    for named in (listed, parse_thread_id(thread_id)):
+        if isinstance(named, RouteThreadId):
+            return thread_id, named.client_address
+    if conversation.person is not None:
+        newest = await newest_person_route_record(store, conversation.person, route.route_name, thread_id, listed_id)
+        if newest is not None:
+            return thread_id, newest.client_address
+    raise ThreadAddressUnknownError(
+        f"thread {listed_id} holds no message from the participant to address the event to; submit the event by address"
+    )
 
 
 async def submit_event(
@@ -188,6 +211,7 @@ async def submit_event(
         inbound_event=event.model_dump(mode="json"),
         submitted_by=caller_principal,
         delivery_status=DeliveryStatus.ACCEPTED,
+        multichannel=multichannel is not None,
     )
     try:
         # The record, the event claim and the thread-mode refresh land in one atomic step,
@@ -226,5 +250,5 @@ async def submit_event(
         # A channel-target event delivers to the thread's address on completion, exactly as
         # the channel door does; the caller gets the accepted id back.
         return ApiSubmitResult(message_id=message_id, thread_id=thread_id, answer=None)
-    wait_seconds = caps.clamp_sync_wait(submission.wait_seconds)
+    wait_seconds = caps.clamp_sync_wait(submission.wait_seconds, route)
     return await _api_wait_or_callback(completed, message_id, thread_id, wait_seconds, client_connected)

@@ -25,6 +25,7 @@ from tai42_skeleton.versioning.store import PostgresVersionedStore
 from ..._env_gated_tiers import require_real_pg
 from ..._platform_chains import apply_platform_chains
 from ..._written_order import DOCUMENT, FORM, FORM_FIELDS
+from ...states.owned_rows import STATE_OWNERSHIP
 
 pytestmark = pytest.mark.integration
 
@@ -48,8 +49,8 @@ async def test_a_form_in_a_presets_arguments_draws_as_written(name: str) -> None
     preset = PresetBody(base_tool="ask", description="", fixed_kwargs={"schema": FORM, "text": "?"})
     await store.create("preset", name, preset.model_dump(mode="json"))
     try:
-        _version, body = await store.get_active_version_and_body("preset", name)
-        assert _drawn_fields(PresetBody.model_validate(body).fixed_kwargs["schema"]) == FORM_FIELDS
+        active = await store.get_active_version_and_body("preset", name)
+        assert _drawn_fields(PresetBody.model_validate(active.body).fixed_kwargs["schema"]) == FORM_FIELDS
     finally:
         await store.delete("preset", name)
 
@@ -60,7 +61,7 @@ async def test_a_form_in_a_records_member_draws_as_written(name: str) -> None:
 
     store = PostgresStatesStore()
     subject = StateSubject(target_kind="agent", target_name="a", kind="thread", key="t1")
-    await store.upsert_declaration(name, "", {"type": "object"}, ["thread"], "thread", None)
+    await store.upsert_declaration(name, "", {"type": "object"}, ["thread"], "thread", None, ownership=STATE_OWNERSHIP)
     try:
         await store.replace(
             name,

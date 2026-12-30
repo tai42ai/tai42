@@ -60,6 +60,7 @@ class _FakeCursor:
                 contract_v,
                 skeleton_v,
                 route_mounts,
+                installed_at,
             ) = params
             pg.rows[ref] = {
                 "ref": ref,
@@ -73,7 +74,7 @@ class _FakeCursor:
                 "contract_version": contract_v,
                 "skeleton_version": skeleton_v,
                 "route_mounts": _unwrap(route_mounts),
-                "installed_at": pg.next_time(),
+                "installed_at": installed_at or pg.next_time(),
             }
         elif norm.startswith("SELECT"):
             if "WHERE ref" in norm:
@@ -240,6 +241,17 @@ async def test_record_upserts_on_conflict(pg, store) -> None:
     assert rec.contract_version == "0.4.0"
     assert rec.skeleton_version == "0.4.2"
     assert len(pg.rows) == 1  # replaced, not duplicated
+
+
+async def test_restore_puts_a_record_back_whole(pg, store) -> None:
+    await _record(store, "tai42/relay", "1.0.0", {"v": 1}, route_mounts={"relay": "channels/relay"})
+    before = await store.get("tai42/relay")
+    await _record(store, "tai42/relay", "2.0.0", {"v": 2}, contract_version="0.4.0")
+    assert await store.get("tai42/relay") != before
+
+    await store.restore(before)
+
+    assert await store.get("tai42/relay") == before
 
 
 async def test_get_miss_returns_none(pg, store) -> None:

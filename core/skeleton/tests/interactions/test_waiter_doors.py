@@ -13,10 +13,13 @@ from tai42_contract.interactions import (
     CallerAskLanding,
     DeliveryAddress,
     RunDoor,
+    RunFollowUp,
     RunIdentityUnboundError,
     current_caller_ask_landing,
+    current_follow_up,
     drive_is_redelivered,
 )
+from tai42_contract.ownership import RecordFrame
 from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_contract.tools import RunDelivery, get_run_delivery, get_run_delivery_id, run_delivery
 from tai42_kit.utils.state_context import current_state_context
@@ -27,6 +30,7 @@ from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY, CallerIdentity
 from tai42_skeleton.interactions import InteractionStore, continuation_frame
 from tai42_skeleton.interactions import waiter_frame as waiter_frame_module
 from tai42_skeleton.interactions.waiter_frame import door_frame, waiter_frame
+from tai42_skeleton.tools.stage_frames import current_record_frames
 
 from .._fakes.access_control_gate import set_access_control
 
@@ -48,6 +52,8 @@ def _door(run: str = "rd-1", person: str = "pA") -> RunDoor:
         deferred_binding=None,
         state_context=StateContext(door="api:conversations-messages", candidates=_about(person), thread=None),
         caller_ask_landing=_LANDS,
+        record_frames=(RecordFrame(kind="presets", name="summary"),),
+        follow_up=RunFollowUp(tool="next", context={"to": "there"}, run_delivery_id=run),
     )
 
 
@@ -123,7 +129,9 @@ async def test_a_waiting_run_goes_on_as_its_door_has_it(monkeypatch, held: bool)
         seen = (current_caller_ask_landing(), drive_is_redelivered(), capture_fire_identity()[0])
         run = get_run_delivery_id()
         context = current_state_context()
+        kept = (current_record_frames(), current_follow_up())
 
+    assert kept == ((_door().record_frames, _door().follow_up) if held else ((), None))
     assert seen == (_LANDS if held else None, True, DEPLOYMENT_IDENTITY.user_id)
     assert run == "rd-1" if held else run
     assert (None if context is None else context.candidates) == (_about("pA") if held else None)

@@ -11,12 +11,23 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.httpapi import refusal_of
+from tai42_e2e.manifests.sessions import SESSIONS_NETWORK_CEILING
 from tai42_e2e.session_log import frames
 from tai42_e2e.session_rows import state
 from tai42_e2e.session_setup import person, template
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
+
+#: What a session opened under no named profile keeps of the default one, on the most network its opener reaches.
+_DEFAULT_PROFILE_SNAPSHOT = {
+    "sandbox_profile": "default",
+    "network": SESSIONS_NETWORK_CEILING,
+    "cpu": None,
+    "memory_mb": None,
+    "disk_class": None,
+    "idle_seconds": 1800,
+}
 
 
 async def test_a_session_opens_runs_a_turn_and_closes_with_its_log_kept(
@@ -25,7 +36,8 @@ async def test_a_session_opens_runs_a_turn_and_closes_with_its_log_kept(
     api = person(sessions_stack, uniq)
     agent = await template(api, uniq)
     opened = await api.post("/api/sessions", json={"agent": agent})
-    assert (opened["state"], opened["agent"], opened["network"]) == ("opening", agent, "egress")
+    assert (opened["state"], opened["agent"]) == ("opening", agent)
+    assert {name: opened[name] for name in _DEFAULT_PROFILE_SNAPSHOT} == _DEFAULT_PROFILE_SNAPSHOT
     session_id = opened["id"]
     await state(api, session_id, "idle")
 

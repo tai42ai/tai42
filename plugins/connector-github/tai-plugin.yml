@@ -38,7 +38,7 @@ provides:
               endpoints:
                 authorize: https://github.com/login/oauth/authorize
                 token: https://github.com/login/oauth/access_token
-              issuer: https://github.com
+              issuer: https://github.com/login/oauth
       sub_services:
         repos:
           id: repos
@@ -146,14 +146,14 @@ provides:
         orgs:
           id: orgs
           display_name: Orgs
-          description: Organization membership and teams.
+          description: Organization search, teams and team members.
           scopes:
             - read:org
           mcp_server:
             type: http
             url: https://api.githubcopilot.com/mcp/
             extra_headers:
-              X-MCP-Toolsets: orgs
+              X-MCP-Toolsets: context,orgs
         users:
           id: users
           display_name: Users

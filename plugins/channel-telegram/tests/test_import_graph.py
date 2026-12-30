@@ -24,26 +24,39 @@ ALLOWED_THIRD_PARTY = frozenset(
         "_openssl",
         "annotated_types",
         "anyio",
-        # certifi/h11/httpcore/sniffio are the httpx backend closure the inbound media
-        # fetch (``open_media_stream``) pulls in eagerly at import.
+        # jsonschema and its closure (attr/attrs/referencing/rpds), the jq caches (cachetools), the
+        # compute pool (pebble) and YAML (ruamel) reach the graph through tai42_kit.interactions,
+        # the package that exports the media caps.
+        "attr",
+        "attrs",
+        "cachetools",
+        # certifi/h11/httpcore/sniffio are the httpx backend closure the media fetches
+        # (``open_media_stream``, ``fetch_media``) pull in eagerly at import.
         "certifi",
         "click",
         "cryptography",
         "dotenv",
+        "filetype",
         "h11",
         "httpcore",
         "httpx",
         "idna",
+        "jsonschema",
+        "jsonschema_specifications",
         # redis<6 imports PyJWT eagerly at import time.
         "jwt",
         "opentelemetry",
+        "pebble",
         "pydantic",
         "pydantic_core",
         "pydantic_settings",
         "pygments",
         "python_multipart",
         "redis",
+        "referencing",
         "rich",
+        "rpds",
+        "ruamel",
         "sniffio",
         "starlette",
         "typing_extensions",

@@ -35,7 +35,9 @@ def media(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     A media of ``standing`` is one its record's earlier written definition claimed: the write's claim makes none.
     """
-    state = SimpleNamespace(checked=[], claimed=[], dropped=[], settled=[], released=[], lost=set(), standing=set())
+    state = SimpleNamespace(
+        checked=[], claimed=[], dropped=[], settled=[], marked=[], kept=[], released=[], lost=set(), standing=set()
+    )
 
     async def checked(target_kind: str, target_name: str, *, owner: str) -> str:
         state.checked.append((target_kind, target_name, owner))
@@ -55,6 +57,12 @@ def media(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def settled(kind: str, record_id: str, claims: RecordClaims) -> None:
         state.settled.append((kind, record_id, list(claims.settles)))
 
+    async def marked(media_id: str, *, kind: str, record_id: str) -> None:
+        state.marked.append((kind, record_id, media_id))
+
+    async def kept(media_id: str) -> None:
+        state.kept.append(media_id)
+
     async def released(media_id: str, *, kind: str, record_id: str) -> None:
         state.released.append((kind, record_id, media_id))
 
@@ -66,7 +74,10 @@ def media(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(record_target, "refuse_unread_attachments", images_checked)
     monkeypatch.setattr(record_target, "claim_record_media", claimed)
     monkeypatch.setattr(record_target, "drop_record_claims", dropped)
-    monkeypatch.setattr(record_target, "settle_record_claims", settled)
+    for module in (record_target, schedule_input_restore):
+        monkeypatch.setattr(module, "settle_record_claims", settled)
+    monkeypatch.setattr(record_target, "let_go_owned_media", marked)
+    monkeypatch.setattr(record_target, "keep_named_media", kept)
     monkeypatch.setattr(record_target, "release_owned_media", released)
     return state
 
@@ -292,16 +303,36 @@ async def test_a_schedule_restored_over_a_stored_one_releases_what_that_one_held
         report = await schedules_section._import_schedules([_schedule("digest", **_held("m-kept"))])
 
     assert report.errors == []
-    assert media.released == [("schedule", "digest", "m-old")]
+    assert media.marked == media.released == [("schedule", "digest", "m-old")]
+    assert media.kept == []
+
+
+async def test_a_schedule_restore_that_writes_no_row_over_a_stored_one_keeps_what_that_one_holds(
+    backend: _ScheduleBackend, media: SimpleNamespace
+) -> None:
+    backend.stored = [_schedule(name, **_held(f"m-{name}")) for name in ("refused", "written")]
+    rows = [_schedule(name, **_held()) for name in ("refused", "written")]
+    backend.outcome = {0: "error"}
+    with import_mode("overwrite"):
+        await schedules_section._import_schedules(rows)
+    assert media.marked == [("schedule", "refused", "m-refused"), ("schedule", "written", "m-written")]
+    assert (media.kept, media.released) == (["m-refused"], [("schedule", "written", "m-written")])
+
+    media.kept.clear()
+    media.released.clear()
+    backend.failure = ConnectionError("backend unreachable")
+    with import_mode("overwrite"), pytest.raises(ConnectionError, match=r"^backend unreachable$"):
+        await schedules_section._import_schedules(rows)
+    assert (media.kept, media.released) == (["m-refused", "m-written"], [])
 
 
 async def test_a_schedule_restore_that_fails_after_the_backend_s_write_answers_what_was_written(
     backend: _ScheduleBackend, media: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def lost(media_id: str, *, kind: str, record_id: str) -> None:
+    async def lost(kind: str, record_id: str, claims: RecordClaims) -> None:
         raise ConnectionError("media store lost")
 
-    monkeypatch.setattr(record_target, "release_owned_media", lost)
+    monkeypatch.setattr(schedule_input_restore, "settle_record_claims", lost)
     backend.stored = [_schedule("digest", **_held("m-old"))]
     backend.outcome = {1: "error"}
     media.lost.add("m-gone")
@@ -357,7 +388,8 @@ def restoring_admin(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Templates]:
     monkeypatch.setattr(record_target, "refuse_unread_attachments", passed)
     monkeypatch.setattr(record_target, "claim_record_media", claimed)
     monkeypatch.setattr(record_target, "drop_record_claims", passed)
-    monkeypatch.setattr(record_target, "settle_record_claims", passed)
+    for module in (record_target, schedule_input_restore):
+        monkeypatch.setattr(module, "settle_record_claims", passed)
     monkeypatch.setattr(record_target, "release_owned_media", passed)
     with bound_caller_identity("root", is_admin=True):
         yield templates

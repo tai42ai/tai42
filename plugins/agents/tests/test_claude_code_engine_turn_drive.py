@@ -18,7 +18,7 @@ from ._claude_turn_engine import TurnEngine, cost_states, turn_frame
 from ._waits import let_run
 
 STOP = {"subtype": "interrupt", "cancel_queued": True}
-TIMED_OUT = "the turn ran longer than TAI_AGENTS_CLAUDE_TURN_TIMEOUT_SECONDS ({}); it was stopped"
+TIMED_OUT = "the turn ran longer than its timeout of {} seconds; it was stopped"
 
 
 # --- The turn and its end -------------------------------------------------------------------

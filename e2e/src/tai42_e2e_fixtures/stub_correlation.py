@@ -11,22 +11,13 @@ the probe tools import it.
 
 from __future__ import annotations
 
-from contextlib import AbstractAsyncContextManager
 from typing import Any
 
-from redis.asyncio import Redis
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.conversations.pending_reply import RedisCorrelationStore
 
-from tai42_e2e_fixtures.probe_record import ProbeRedisSettings, push_probe_record
+from tai42_e2e_fixtures.probe_record import open_probe_store, push_probe_record
 
-
-def _connect() -> AbstractAsyncContextManager[Redis]:
-    return client_ctx(RedisClient, ProbeRedisSettings())
-
-
-stub_correlation_store = RedisCorrelationStore("e2e:stub_correlation:", _connect)
+stub_correlation_store = RedisCorrelationStore("e2e:stub_correlation:", open_probe_store)
 
 
 async def record_asked(recipient: str, record: dict[str, Any]) -> None:

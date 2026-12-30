@@ -4,8 +4,8 @@ Boots the app through the real ``app.app_context`` harness with an ``api_tools``
 manifest that loads no management tool modules and enables projection, then
 asserts the projected surface end-to-end:
 
-1. the projected tool surface is exactly the expected op surface — the 235
-   default-projected ops (290 total - 51 tier-2 default-excluded - 4 tier-1
+1. the projected tool surface is exactly the expected op surface — the 267
+   default-projected ops (325 total - 54 tier-2 default-excluded - 4 tier-1
    hardcode-blocked);
 2. ``destructiveHint`` is present on destructive ops (a DELETE, a mutating POST)
    and absent on reads (a GET);
@@ -39,6 +39,7 @@ from tai42_skeleton.app.route_registry import load_all_routes, route_registry
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.projection import is_tier1, is_tier2, project_operations
 from tai42_skeleton.operations.registry import operation_registry
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
 from .._fakes.projected_tools import ProjectedToolsRecorder
 from .._http_responses import response_data
@@ -74,6 +75,7 @@ _TIER2_OPS = frozenset(
         "create_conversation_route",
         "create_principal",
         "create_role",
+        "create_sandbox_profile",
         "create_trigger_link",
         "delete_principal",
         "delete_role",
@@ -81,6 +83,7 @@ _TIER2_OPS = frozenset(
         "delete_topic_verifier",
         "delete_trigger_link",
         "edit_api_key",
+        "edit_sandbox_profile",
         "exchange_claim_token",
         "get_capabilities",
         "import_backup",
@@ -104,6 +107,7 @@ _TIER2_OPS = frozenset(
         "modify_role_grants",
         "pin_public_route",
         "put_vendor_app",
+        "read_principal_end",
         "reencrypt_connector_tokens",
         "register_hook",
         "remove_scope_url",
@@ -167,7 +171,7 @@ def _manifest(**api_tools: object) -> Manifest:
     )
 
 
-# -- the projected surface is exactly the 235 default ops ---------
+# -- the projected surface is exactly the 267 default ops ---------
 
 
 def test_projected_surface_is_the_expected_op_count():
@@ -180,21 +184,22 @@ def test_projected_surface_is_the_expected_op_count():
             tier2 = sorted(op.name for op in ops if is_tier2(op) and not is_tier1(op))
 
             # The registered surface decomposes by projection tier (each asserted below):
-            # 290 total = 4 tier-1 (hardcode-blocked from projection) + 51 tier-2
-            # (default-excluded, includable) + 235 tier-0 (default-projected). A destructive
+            # 325 total = 4 tier-1 (hardcode-blocked from projection) + 54 tier-2
+            # (default-excluded, includable) + 267 tier-0 (default-projected). A destructive
             # tier-0 op is still default-projected under ``expose_destructive`` — a data write
             # or purge (``delete_*``, ``erase_*``, ``prune_runs``, ``prune_state_retention``)
             # is destructive but not authority_changing, so it stays tier-0 like
             # ``delete_conversation_config``; authority_changing writes (roles, api keys,
-            # api_tools) and the ``access-control`` feature are the tier-2 set. The 31 states-surface
+            # api_tools) and the ``access-control`` feature are the tier-2 set. The 36 states-surface
             # doors (module + state ``list``/``get``/``put``/``delete``, the record CRUD plus
             # ``search``/``fold``/``apply`` doors, the schema ``validate``/``check`` doors, the
             # mount/subjects/consumers/stats reads, ``prune_state_retention``, the pending-save
-            # ``list``/``retry``/``discard`` doors, the migration history and the attachment holders reads) are all
+            # ``list``/``retry``/``discard`` doors, the migration history and the attachment holders reads, the
+            # attach's check, the share and unshare of a state and of a template) are all
             # tier-0 CRUD over the states service, and the three hook-run doors (``list_hook_runs``,
-            # ``retry_hook_run``, ``discard_hook_run``) and the jq library's ``put_jq_library_files`` are
-            # tier-0 like them.
-            assert total == 290, total
+            # ``retry_hook_run``, ``discard_hook_run``) and the four jq library doors are tier-0 like
+            # them.
+            assert total == 325, total
             # Tier-1 (never projectable): the three meta-executors, each running a
             # caller-named tool, plus ``get_me`` (``caller_context=True``).
             assert tier1 == ["create_schedule", "get_me", "run_tool", "submit_run"], tier1
@@ -212,31 +217,32 @@ def test_projected_surface_is_the_expected_op_count():
             # (authority_changing — the public deployment-initialize door, off /api/auth, that
             # must never project) — plus ``reencrypt_connector_tokens`` (the connector-token
             # KEK-rotation convergence sweep, authority_changing) plus ``put_vendor_app`` (stores a
-            # connector's vendor app and its client secret, authority_changing) plus the four principals doors
+            # connector's vendor app and its client secret, authority_changing) plus the five principals doors
             # (all under /api/auth/principals*) plus list_members (under /api/auth/members) plus the
             # two member-actions doors (list_member_actions under /api/auth/member-actions and
-            # invoke_member_action, authority_changing, under /api/auth/member-actions/invoke) — 51 in
+            # invoke_member_action, authority_changing, under /api/auth/member-actions/invoke) plus the
+            # sandbox profiles' create and edit (the deployment's compute, authority_changing) — 54 in
             # all. ``get_me`` is tier-1 hardcode-blocked, not tier-2.
             assert set(tier2) == _TIER2_OPS, tier2
 
-            # The default-projected surface = 235 (every op that is neither tier-1 nor
+            # The default-projected surface = 267 (every op that is neither tier-1 nor
             # tier-2, destructive tier-0 ops included under the default ``expose_destructive``),
             # measured two ways.
             recorder = SimpleNamespace(tools=ProjectedToolsRecorder())
             projected = project_operations(recorder, ApiToolsConfig(), registry=reg)
-            assert len(projected) == 235, len(projected)
-            assert total - len(tier2) - len(tier1) == 235
+            assert len(projected) == 267, len(projected)
+            assert total - len(tier2) - len(tier1) == 267
 
-            # The LIVE booted tool surface is the 235 projected ops PLUS the four
+            # The LIVE booted tool surface is the 267 projected ops PLUS the four
             # force-registered hidden mechanism tools installed at startup: the conversations
             # router's ``deliver_tool_completion`` (a parked TOOL turn's terminal, mapped via
             # reply_expr), the sessions' ``session_answer`` (a session ask's end put on its
             # session's queue), and the model call's ``model_call_resume`` (an answer to a paused
             # model call's question) and ``model_call_deliver_chained`` (a nested run's end), each
             # fired through ``run_tool`` by the resumer. None is an api_tools projection
-            # (``projected`` stays 235) — they are mandatory mechanisms registered independently
+            # (``projected`` stays 267) — they are mandatory mechanisms registered independently
             # of the api_tools toggle and carried on the live surface like any hidden tool, so
-            # the live count is 239.
+            # the live count is 271.
             hidden_bridges = {
                 "deliver_tool_completion",
                 "session_answer",
@@ -247,7 +253,7 @@ def test_projected_surface_is_the_expected_op_count():
             assert set(live) == set(projected) | hidden_bridges
             for name in hidden_bridges:
                 assert (live[name].meta or {}).get("tai42/hidden") is True
-            assert len(live) == 239
+            assert len(live) == 271
 
             # Tier-1 and default tier-2 never appear on the live surface.
             assert "run_tool" not in live
@@ -525,14 +531,14 @@ def test_user_tools_curation_coexists_with_api_tools():
             }
         )
         async with app.app_context(manifest):
-            # api_tools projected the surface: the 235 projected ops plus the four
+            # api_tools projected the surface: the 267 projected ops plus the four
             # force-registered hidden mechanisms installed at startup (``deliver_tool_completion``,
-            # ``session_answer``, ``model_call_resume`` and ``model_call_deliver_chained``), so 239
+            # ``session_answer``, ``model_call_resume`` and ``model_call_deliver_chained``), so 271
             # live.
             live = await app.tools.get_tools()
             assert "remove_tool" in live
             assert "list_hooks" in live
-            assert len(live) == 239
+            assert len(live) == 271
 
             # user_tools curation is preserved and surfaced to the tool-picking surface (the
             # read-time view over the registered set). It lives on the LIVE in-process
@@ -600,13 +606,29 @@ def test_the_fleet_restart_tool_called_with_no_arguments_reaches_the_whole_fleet
     assert asked == [None]
 
 
+# -- a listing tool refuses a status its declared query does not take, as the HTTP door does ---
+
+
+@pytest.mark.parametrize("listing", ["list_hook_runs", "list_state_pending_saves"])
+def test_a_listing_tool_refuses_a_status_it_does_not_know(listing: str) -> None:
+    async def run():
+        async with app.app_context(_manifest()):
+            with pytest.raises(ToolArgumentsRefusedError, match=r"invalid arguments: status: Input should be "):
+                await app.tools.run_tool(listing, {"status": "held"})
+
+    asyncio.run(run())
+
+
 # -- the channel listing tool carries each channel's identity hint ---
 
 
 def test_list_channels_tool_returns_entries_with_identity_hints():
     """The ``list_channels`` tool projected from the operation answers the same entries as
     ``GET /api/channels``: each registered channel's name and its declared hint."""
+    from starlette.requests import Request
     from tai42_contract.channels import ChannelDelivery, SendOutcome
+
+    from tai42_skeleton.routers import channels as channels_router
 
     from .._fakes.addressing_channels import DeliverOnlyChannel
 
@@ -623,14 +645,11 @@ def test_list_channels_tool_returns_entries_with_identity_hints():
             app.channels.register("a-hinted", _Hinted())
             try:
                 listing = await app.tools.run_tool("list_channels", {})
+                served = await channels_router.list_channels(Request({"type": "http", "method": "GET", "headers": []}))
             finally:
                 app._channel_registry.reset()
-            assert listing == {
-                "channels": [
-                    {"name": "a-hinted", "identity_hint": "The number clients text."},
-                    {"name": "b-plain", "identity_hint": None},
-                ]
-            }
+            assert served.status_code == 200
+            assert listing == response_data(served)
 
     asyncio.run(run())
 

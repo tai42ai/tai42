@@ -6,11 +6,12 @@ Three operations over the DURABLE sub-MCP registration store, which the live
 * ``list_sub_mcp`` reads the durable store (not this worker's in-process cache) so
   the listing is coherent across workers.
 * ``register_sub_mcp`` registers (or reloads) a sub-MCP app exposing ``tools``
-  under ``slug`` on an optional ``transport``. The write goes through the
-  store-first service, so the registration is durable before the in-process router
-  swap. A tool the live registry does not serve is a loud 400 naming each such tool;
-  the structural body validation (slug shape, transport, tool-name types) is a loud
-  400 raised by the route's extractor.
+  under ``slug`` on an optional ``transport``: left out, a registered app keeps the
+  one it has and a new one takes ``http``. The write goes through the store-first
+  service, so the registration is durable before the in-process router swap.
+  A tool the live registry does not serve is a loud 400 naming each such tool; the structural
+  body validation (slug shape, transport, tool-name types) is a loud 400 raised by the
+  route's extractor.
 * ``unregister_sub_mcp`` unregisters a sub-MCP app and tears down its ASGI
   lifespan; a slug present in NEITHER the store NOR this worker's router is a loud
   404, but a slug registered on a sibling worker is store-only here and is still
@@ -23,10 +24,12 @@ holds the retriable 503 on the route edge while a reload owns the gate.
 from __future__ import annotations
 
 from pydantic import BaseModel, Field
+from tai42_contract.sub_mcp import RouteConfig
 
 from tai42_skeleton.app.sub_mcp_app import (
     assert_served_tools_resolve,
     sub_mcp_access_pattern,
+    sub_mcp_endpoint_url,
     sub_mcp_mount_url,
     validate_registration,
 )
@@ -44,12 +47,12 @@ class SubMcpRegistration(BaseModel):
     """A sub-MCP app registration.
 
     The ``slug`` to mount it under, the tool names it exposes, and the optional
-    ``transport`` (``http`` default).
+    ``transport``: left out, a registered app keeps the one it has and a new one takes ``http``.
     """
 
     slug: str = Field(min_length=1)
     tools: list[str]
-    transport: str = "http"
+    transport: str | None = None
 
 
 @operation(summary="List the registered sub-MCP apps", tags=["sub-mcp"], response_model=SubMcpMapListing)
@@ -63,6 +66,7 @@ async def list_sub_mcp() -> dict:
         slug: {
             **config.model_dump(),
             "mount_url": sub_mcp_mount_url(slug),
+            "endpoint_url": sub_mcp_endpoint_url(slug, config.transport),
             "access_pattern": sub_mcp_access_pattern(slug),
         }
         for slug, config in sorted(routes.items())
@@ -78,16 +82,22 @@ async def list_sub_mcp() -> dict:
     request_model=SubMcpRegistration,
     response_model=SubMcpRegistrationResult,
 )
-async def register_sub_mcp(slug: str, tools: list[str], transport: str = "http") -> dict:
-    """Register or reload the sub-MCP app ``slug`` exposing ``tools`` on ``transport``; an unserved tool is a 400."""
+async def register_sub_mcp(slug: str, tools: list[str], transport: str | None = None) -> dict:
+    """Register or reload the sub-MCP app ``slug`` exposing ``tools`` on ``transport``; an unserved tool is a 400.
+
+    Without a ``transport`` a registered app keeps the one it has and a new one takes ``http``.
+    """
+    if transport is None:
+        registered = await get_sub_mcp_store().get_route(slug)
+        transport = (registered or RouteConfig(tools=tools)).transport
     # The slug and transport rules are the core's, checked first so every door (the HTTP
     # route and the projected MCP tool) refuses them with the same 400.
     try:
         validate_registration(slug, transport)
     except ValueError as exc:
         raise BadRequestError(str(exc)) from exc
-    # Resolve every tool BEFORE the store write: an unserved name would otherwise fail
-    # the FIRST request to the app, a 500 to a different caller.
+    # Resolve every tool BEFORE the store write: an unserved name would otherwise be left
+    # out of what the app serves, unsaid to the caller who names it.
     await assert_served_tools_resolve(tools)
     # Store write FIRST (durable), then the in-process router swap — the service
     # owns that ordering so a registration survives a crash between the two, and

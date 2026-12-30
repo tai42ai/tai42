@@ -30,22 +30,26 @@ from pydantic_core import to_jsonable_python
 from tai42_contract.agent_kinds import BridgeCallResult, BridgeTool, BridgeToolDefinition
 from tai42_contract.app import tai42_app
 from tai42_contract.monitoring import TokenUsage
+from tai42_contract.sessions import AGENT_TEMPLATE_KIND
 from tai42_contract.states import StateContext
 from tai42_contract.tools import collect_dispatch_usage
+from tai42_kit.utils.error_text import error_text, failure_text
 from tai42_kit.utils.state_context import state_context
 
+from tai42_skeleton.app import instance
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.interactions.session_ask import SessionAsker, session_asker
 from tai42_skeleton.runs.chokepoint import summed_usage
 from tai42_skeleton.runs.connections_used import CallConnection, noting_call_connection, noting_connections
 from tai42_skeleton.runs.nested_calls import collecting_nested_calls, nested_call_entry, recorded_digest
-from tai42_skeleton.runs.recorded_values import error_text, failure_text, recordable, row_value
+from tai42_skeleton.runs.recorded_values import recordable, row_value
 from tai42_skeleton.sessions.act_refusals import ActRefusedError, LeftToNextHolderError
 from tai42_skeleton.sessions.actor.held import TurnBind
 from tai42_skeleton.sessions.actor.kind_events import refuse_unrecordable
 from tai42_skeleton.tools.dispatch_scope import collecting_call_attempts
 from tai42_skeleton.tools.door_run import nested_in_open_run
 from tai42_skeleton.tools.reach_search import rank_reach, tool_line
+from tai42_skeleton.tools.stage_frames import record_frame
 
 #: Writes one bridge event of the acting turn: ``(event, data)``.
 BridgeEventWriter = Callable[[str, dict[str, Any]], Awaitable[None]]
@@ -67,7 +71,7 @@ def _out_of_reach(tool: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class BridgeCallMade:
-    """A bridge call: its id, its tool and its arguments' digest, ``None`` where they have none on record."""
+    """A bridge call: its id, its tool and its recorded arguments' digest, ``None`` where they have none on record."""
 
     call_id: str
     name: str
@@ -82,7 +86,6 @@ class InFlightCall:
     ``stage`` where its task is.
     """
 
-    made: BridgeCallMade
     turn: int | None
     task: asyncio.Task[BridgeCallResult] = field(init=False)
     ended_with: CallEnd | None = None
@@ -98,12 +101,14 @@ class ActingTurn:
     """The turn a bridge call acts for: its session, number and row, and its bind read when an act needs it.
 
     ``in_flight`` holds every call of the hold from its presentation to its task's end; ``child_ended`` is the hold's
-    door for the end of each call's task; ``stopped`` reads whether the turn's stop has run.
+    door for the end of each call's task; ``stopped`` reads whether the turn's stop has run. ``template`` is the name
+    of the session's template, the record every act of the turn runs under.
     """
 
     session_id: str
     number: int
     run_id: str
+    template: str
     bind: Callable[[], Awaitable[TurnBind]]
     child_ended: Callable[[asyncio.Task[Any]], None]
     in_flight: dict[str, InFlightCall] = field(default_factory=dict)
@@ -251,38 +256,37 @@ class SessionBridge:
     def _presented(self, call_id: str, tool: str, arguments: Mapping[str, Any]) -> InFlightCall:
         """Register the call and start its task; one presented on a stopped turn ends ``stopped`` undispatched."""
         stopped = self._acting.stopped()
-        call = InFlightCall(
-            made=BridgeCallMade(call_id=call_id, name=tool, arguments_digest=recorded_digest(tool, arguments)),
-            turn=None if self._work_id is not None else self._acting.number,
-        )
-        call.task = asyncio.create_task(self._run(call, dict(arguments)))
+        call = InFlightCall(turn=None if self._work_id is not None else self._acting.number)
+        call.task = asyncio.create_task(self._run(call, call_id, tool, dict(arguments)))
         call.task.add_done_callback(self._acting.child_ended)
         self._acting.in_flight[call_id] = call
         if stopped:
             end_call(call, "stopped")
         return call
 
-    async def _run(self, call: InFlightCall, arguments: dict[str, Any]) -> BridgeCallResult:
+    async def _run(self, call: InFlightCall, call_id: str, tool: str, arguments: dict[str, Any]) -> BridgeCallResult:
         """The call's record: its ``bridge.call``, its dispatch unless an end came first, then its end.
 
-        The log is read first: an id it already answers is answered from it and nothing is written. The end — its
+        The log is read first: an id it already answers is answered from it and nothing is written. The log and the
+        entry's digest take the arguments as recorded, the dispatch takes them as given. The end — its
         result and its entry — holds what the dispatch collected, a stopped dispatch's up to its stop. The end of a
         call its hold's end ended is not written here: it is the next holder's.
         """
-        made = call.made
         collected = _Collected()
         try:
-            logged = await self._logged_result(made.call_id)
+            logged = await self._logged_result(call_id)
             if logged is not None:
                 return logged
+            recorded = await instance.app._tool_binding.recorded_arguments(tool, arguments)
+            made = BridgeCallMade(call_id=call_id, name=tool, arguments_digest=recorded_digest(tool, recorded))
             if call.ended_with != "lost":
                 data = {"call_id": made.call_id, "name": failure_text(made.name)}
-                await self._write("bridge.call", {**data, **_stored(made, "arguments", arguments)})
-            result = await self._dispatched(call, arguments, collected)
+                await self._write("bridge.call", {**data, **_stored(made, "arguments", recorded)})
+            result = await self._dispatched(call, made, arguments, collected)
             call.stage = "ending"
             if call.ended_with == "lost":
-                return lost_result(made.call_id)
-            result = collected.costed(result if result is not None else stopped_result(made.call_id))
+                return lost_result(call_id)
+            result = collected.costed(result if result is not None else stopped_result(call_id))
             await end_bridge_call(
                 self._write_end,
                 made,
@@ -293,17 +297,17 @@ class SessionBridge:
             )
             return result
         finally:
-            del self._acting.in_flight[made.call_id]
+            del self._acting.in_flight[call_id]
 
     async def _dispatched(
-        self, call: InFlightCall, arguments: dict[str, Any], collected: _Collected
+        self, call: InFlightCall, made: BridgeCallMade, arguments: dict[str, Any], collected: _Collected
     ) -> BridgeCallResult | None:
         """The dispatch's own result; ``None`` where an end came before it began or while it ran."""
         if call.ended_with is not None:
             return None
         call.stage = "dispatching"
         try:
-            result = await self._dispatch(call.made, arguments, collected)
+            result = await self._dispatch(made, arguments, collected)
         except asyncio.CancelledError:
             if call.ended_with is None:
                 raise
@@ -328,6 +332,7 @@ class SessionBridge:
             with (
                 execution_identity_scope(bind.identity),
                 state_context(context),
+                record_frame(AGENT_TEMPLATE_KIND, acting.template),
                 session_asker(self._asker(made.call_id)),
                 nested_in_open_run(),
                 collecting_call_attempts() as collected.attempts,

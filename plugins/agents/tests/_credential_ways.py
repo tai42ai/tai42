@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import UTC, datetime
 
 from pydantic import SecretStr
 from tai42_contract.connectors.models import ConnectionCredential, ResolvedConnection
@@ -188,9 +189,15 @@ def connection(
     return ResolvedConnection(
         id=connection_id,
         connector_id="claude_code",
-        shared=False,
+        connector_display_name="Claude Code",
         way=way,
+        kind="form" if access_token is None else "oauth",
+        owner="alice",
+        shared=False,
         enabled_sub_services=[],
+        single=True,
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        credential_written_at=datetime(2026, 1, 1, tzinfo=UTC),
         credential=ConnectionCredential(
             access_token=None if access_token is None else SecretStr(access_token),
             fields={key: SecretStr(value) for key, value in (fields or {}).items()},

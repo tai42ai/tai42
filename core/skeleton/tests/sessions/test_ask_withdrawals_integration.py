@@ -28,6 +28,7 @@ from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.interactions import answer_interaction
 from tai42_skeleton.operations.sessions import stop_session
 from tai42_skeleton.operations.sessions.session_acts import stop_input
+from tai42_skeleton.runs.chokepoint import resume_origin
 from tai42_skeleton.sessions.actor import ask_ends, asks
 from tai42_skeleton.sessions.actor.ask_ends import execute_withdraw
 from tai42_skeleton.sessions.answer_continuation import session_answer
@@ -165,7 +166,7 @@ async def test_a_route_s_stop_naming_the_waiting_turn_s_input_withdraws_its_ask(
     await until_commands_done(world, session_id, "withdraw")
     assert withdrawn.data == {"ask_id": ask_id, "cause": "stopped"}
     assert ended.data["stopped"] is True
-    assert await interaction_status(ask_id) == ("withdrawn", "stopped")
+    assert await interaction_status(ask_id) == (None, "stopped")
 
 
 async def test_a_stop_writes_each_withdrawal_and_its_close_in_one_transaction(asks_world: SessionWorld) -> None:
@@ -189,8 +190,8 @@ async def test_a_stop_writes_each_withdrawal_and_its_close_in_one_transaction(as
         {**event.data, "expiry_at": expiry[event.data["ask_id"]]} for event in withdrawn
     ]
     assert [written_at for written_at, _ in rows] == [event.at for event in withdrawn]
-    assert await interaction_status(ask_id) == ("withdrawn", "stopped")
-    assert await interaction_status(second) == ("withdrawn", "stopped")
+    assert await interaction_status(ask_id) == (None, "stopped")
+    assert await interaction_status(second) == (None, "stopped")
 
 
 async def test_a_close_lost_after_the_withdrawal_committed_is_executed_by_the_next_holder(
@@ -210,7 +211,7 @@ async def test_a_close_lost_after_the_withdrawal_committed_is_executed_by_the_ne
     await walked(session_id)
 
     await until_commands_done(world, session_id, "withdraw")
-    assert await interaction_status(ask_id) == ("withdrawn", "stopped")
+    assert await interaction_status(ask_id) == (None, "stopped")
     with pytest.raises(ConflictError, match=f"^ask {ask_id} was withdrawn \\(stopped\\)$"):
         await answer_interaction(ask_id, True)
 
@@ -237,7 +238,7 @@ async def test_a_close_that_raised_fails_the_hold_and_the_next_holder_executes_i
     await taken_by_the_next_holder(session_id)
 
     await until_commands_done(world, session_id, "withdraw")
-    assert await interaction_status(ask_id) == ("withdrawn", "stopped")
+    assert await interaction_status(ask_id) == (None, "stopped")
 
 
 async def test_a_close_of_an_ask_answered_meanwhile_is_done_and_writes_nothing(
@@ -307,7 +308,7 @@ async def test_a_close_executed_before_its_ask_persists_refuses_the_persist_and_
     persist.set()
     ask_id = await raising
 
-    assert await interaction_status(ask_id) is None
+    assert await interaction_status(ask_id) == (None, "stopped")
     assert delivered == []
     with pytest.raises(ConflictError, match=f"^ask {ask_id} was withdrawn \\(stopped\\)$"):
         await answer_interaction(ask_id, True)
@@ -354,7 +355,7 @@ async def test_a_raise_cancelled_once_its_persist_landed_leaves_its_ask_to_its_c
 
     closing.set()
     await until_commands_done(world, session_id, "withdraw")
-    assert await interaction_status(ask_id) == ("withdrawn", "stopped")
+    assert await interaction_status(ask_id) == (None, "stopped")
     assert delivered == []
     with pytest.raises(ConflictError, match=f"^ask {ask_id} was withdrawn \\(stopped\\)$"):
         await answer_interaction(ask_id, True)
@@ -379,7 +380,7 @@ async def test_a_close_lost_before_its_ask_persisted_is_executed_on_the_persiste
     await walked(session_id)
 
     await until_commands_done(world, session_id, "withdraw")
-    assert await interaction_status(ask_id) == ("withdrawn", "stopped")
+    assert await interaction_status(ask_id) == (None, "stopped")
 
 
 async def _raise_lost_before_its_persist(world: SessionWorld, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
@@ -398,7 +399,7 @@ async def _raise_lost_before_its_persist(world: SessionWorld, monkeypatch: pytes
     world.kind.ask_in_turn = None
     monkeypatch.setattr(AskDraft, "persist", persist)
     await holder_lost(session_id)
-    assert await interaction_status(ask_id) is None
+    assert await interaction_status(ask_id) == (None, None)
     return session_id, ask_id
 
 
@@ -460,7 +461,8 @@ async def test_a_take_over_leaves_a_never_persisted_ask_its_answer_command_ends(
     session_id, ask_id = await _raise_lost_before_its_persist(world, monkeypatch)
     seen = _attached(world, monkeypatch, "mid_turn")
 
-    with state_context(StateContext(door="continuation", candidates=None, thread=session_id, run=None)):
+    context = StateContext(door="continuation", candidates=None, thread=session_id, run=None)
+    with state_context(context), resume_origin(ask_id):
         await session_answer(ask_id, {"answer": None, "reply_to": None, "params": None}, EXPIRY_ANSWERED_BY)
 
     (expired,) = await world.until_event(session_id, "ask.expired")

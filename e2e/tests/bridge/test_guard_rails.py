@@ -20,6 +20,7 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, WHATSAPP_INBOUND_PATH, post_inbound
 from tai42_e2e.manifests import (
     BRIDGE_TWILIO_CLIENT,
     BRIDGE_TWILIO_FROM,
@@ -29,15 +30,7 @@ from tai42_e2e.manifests import (
 )
 from tai42_e2e.session_deadline import SESSION_DEADLINE
 
-from ._bridge_support import (
-    INVALID_CODE_TEXT,
-    LINK_REPLY_PREFIX,
-    TWILIO_INBOUND_PATH,
-    WHATSAPP_INBOUND_PATH,
-    BridgeHarness,
-    post_inbound,
-    wait_send_to,
-)
+from ._bridge_support import INVALID_CODE_TEXT, LINK_REPLY_PREFIX, BridgeHarness, wait_send_to
 
 pytestmark = [
     pytest.mark.needs(

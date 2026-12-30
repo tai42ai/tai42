@@ -71,12 +71,12 @@ from tai42_contract.tools import collect_dispatch_usage
 from tai42_kit.db import component_store_configured
 from tai42_kit.interactions.park_index import DriveInProgressError
 from tai42_kit.monitoring import RunTraceRoot, open_run_trace
+from tai42_kit.utils.error_text import error_text, failure_text
 from tai42_kit.utils.uncancellable_wait import finish_through_cancellation
 
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.runs.models import RunKind, RunOutcome
 from tai42_skeleton.runs.nested_calls import collecting_nested_calls
-from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.runs.store import get_run_index_store
 from tai42_skeleton.tools.turn_budget import spent_budget_error
 
@@ -260,9 +260,9 @@ class RunRecord:
     contract's) is recorded as ``parked``, never ``success``. A ``SuspendedInteraction``
     carries its ``interaction_id`` as the row's lifecycle-correlation key; a ``ResumeBuffered``
     (a resume that left sibling asks open) carries none, so the row keeps the START's resume
-    origin, and so does a ``ResumeHandedOff``. A dispatch that raises never reaches ``observe`` — the chokepoint records
-    ``aborted`` (a cancellation), ``parked`` (a resume a live drive turned away) or ``error`` (any
-    other escape) from the exception path.
+    origin, and so does a ``ResumeHandedOff``. A failed call's result is recorded as ``error``,
+    with its text. A dispatch that raises never reaches ``observe`` — the chokepoint calls
+    :meth:`observe_escape` from the exception path.
     """
 
     def __init__(self, run_id: str | None = None) -> None:
@@ -273,6 +273,7 @@ class RunRecord:
         self.run_id = run_id
         self.recorded = False
         self.outcome: RunOutcome = "success"
+        self.error: str | None = None
         self.interaction_id: str | None = None
         self.observed = False
         self.output: object = None
@@ -288,10 +289,11 @@ class RunRecord:
         if connection not in self.connections:
             self.connections.append(connection)
 
-    def observe(self, result: object) -> None:
+    def observe(self, result: object, *, error: str | None = None) -> None:
         """Record the outcome from a dispatch ``result``: ``parked`` on a park signal, else ``success``.
 
-        ``result`` is the run's output.
+        ``result`` is the run's output. ``error`` is the text of the failure a failed call's result stands for: the
+        outcome is then ``error``.
         """
         self.observed = True
         self.output = result
@@ -301,9 +303,31 @@ class RunRecord:
         elif isinstance(result, ResumeBuffered | ResumeHandedOff):
             self.outcome = "parked"
             self.interaction_id = None
+        elif error is not None:
+            self.outcome = "error"
+            self.error = failure_text(error)
+            self.interaction_id = None
         else:
             self.outcome = "success"
             self.interaction_id = None
+
+    def observe_escape(self, escape: BaseException, *, resumes: bool) -> None:
+        """Record the outcome of a dispatch ``escape`` ended; ``resumes`` says whether it resumed a parked run.
+
+        A cancellation (user abort, shutdown drain, epoch retire) is a distinct terminal ``aborted``: cancelled is not
+        failed. The turn budget's own cancellation is the run's failure, its caller answered with an error, as any
+        other escape (tool failure, SystemExit) is; the text is that of the failure the caller gets. A resume a live
+        drive turned away ended nothing: the run's end is another dispatch's.
+        """
+        failure = spent_budget_error(escape)
+        if failure is None and not isinstance(escape, asyncio.CancelledError):
+            failure = escape
+        if failure is None:
+            self.outcome, self.error = "aborted", None
+        elif resumes and isinstance(failure, DriveInProgressError):
+            self.outcome, self.error = "parked", None
+        else:
+            self.outcome, self.error = "error", error_text(failure)
 
 
 def _record_run_output(root: RunTraceRoot, record: RunRecord) -> None:
@@ -329,17 +353,18 @@ async def record_outermost_run(
     ``key`` the account and minted key it acts as, ``tool`` the name it dispatched, ``preset`` the
     registered preset's name and
     active version where the dispatch is one's, and ``arguments`` the input of the run's ``run``
-    span (``None`` records none).
+    span as it is recorded (``None`` records none).
 
     On enter: mint a ``run_id``, read the ambient resume origin (the parked interaction id when
     this dispatch is a continuation fire, else NULL), sample the trace id, and INSERT the
     ``running`` START row. On exit: UPDATE the terminal outcome — ``aborted`` if a cancellation
     escaped the block, ``parked`` with no error if a live drive turned this resume dispatch away
     (``DriveInProgressError`` under a resume origin), ``error`` if anything else raised, else the
-    observed outcome (``success`` / ``parked``, a suspended park carrying its interaction id) —
-    with the text of the error an ``error`` run's caller gets, ``ended_at``, a backfilled trace id,
-    the attempts, the nested calls, the interaction ids this run resumed or took and the usage
-    reported through the contract's dispatch-usage seam, summed. The handle carries the row's id.
+    observed outcome (``success``, ``error`` on a failed call's result, or ``parked``, a suspended
+    park carrying its interaction id) — with the text of the error an ``error`` run's caller gets,
+    ``ended_at``, a backfilled trace id, the attempts, the nested calls, the interaction ids this run
+    resumed or took and the usage reported through the contract's dispatch-usage seam, summed. The
+    handle carries the row's id.
     A no-op (still yields a handle, its ``run_id`` ``None``) when the store is OFF; a failed START
     write keeps the id and writes nothing terminal. The terminal write is made whole whatever cancels
     the run meanwhile, and the cancellation then goes on.
@@ -405,8 +430,6 @@ async def record_outermost_run(
             return
 
         record.recorded = True
-        escape_outcome: RunOutcome | None = None
-        failure: BaseException | None = None
         # Arm the resumed-interaction collector for the dispatch span: every visit that
         # resumes or takes a parked entry under this run — nested dispatches
         # included, since they open no row of their own — appends to this list, written at
@@ -419,26 +442,13 @@ async def record_outermost_run(
             try:
                 yield record
             except BaseException as exc:
-                # A cancellation (user abort, shutdown drain, epoch retire) is a distinct
-                # terminal ``aborted`` — cancelled is not failed — and MUST propagate
-                # immediately: recorded in the ``finally`` below, never swallowed here. The turn
-                # budget's own cancellation is the run's failure, its caller answered with an error, as
-                # any other escape (tool failure, SystemExit) is. The failure is the one the caller gets.
-                failure = spent_budget_error(exc)
-                if failure is None and not isinstance(exc, asyncio.CancelledError):
-                    failure = exc
-                if origin is not None and isinstance(failure, DriveInProgressError):
-                    # A resume a live drive turned away ended nothing: the run's end is another dispatch's.
-                    escape_outcome, failure = "parked", None
-                else:
-                    escape_outcome = "aborted" if failure is None else "error"
+                # Recorded in the ``finally`` below, never swallowed here.
+                record.observe_escape(exc, resumes=origin is not None)
                 raise
             else:
                 _record_run_output(root, record)
             finally:
-                outcome: RunOutcome = escape_outcome if escape_outcome is not None else record.outcome
                 ended = datetime.now(UTC)
-                error = None if failure is None else error_text(failure)
                 # Backfill the trace id only when START missed it — a body that opened its trace
                 # after START may make it sampleable now.
                 end_trace_id = None if start_trace_id is not None else _safe_trace_id()
@@ -447,9 +457,9 @@ async def record_outermost_run(
                     try:
                         await store.update_outcome(
                             run_id,
-                            outcome,
+                            record.outcome,
                             ended.isoformat(),
-                            error=error,
+                            error=record.error,
                             trace_id=end_trace_id,
                             interaction_id=record.interaction_id,
                             resumed_interactions=list(resumed),
@@ -461,7 +471,7 @@ async def record_outermost_run(
                     except Exception:
                         logger.warning(
                             "runs-index: failed to record terminal outcome %r for run %s",
-                            outcome,
+                            record.outcome,
                             run_id,
                             exc_info=True,
                         )

@@ -12,6 +12,9 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import urlsplit
 
+from tai42_contract.connectors.models import AutomaticClient
+from tai42_contract.connectors.types import OAuthCredential
+
 from tai42_skeleton.connectors.oauth.redirect import callback_uri
 from tai42_skeleton.connectors.settings import connector_engine_config
 
@@ -45,6 +48,36 @@ def client_document_url(origin: str) -> str:
 def eligible(origin: str) -> bool:
     """Whether a flow from ``origin`` may use the document: the setting is on and ``origin`` is a document origin."""
     return connector_engine_config().client_id_document and origin in document_origins()
+
+
+def client_of_flow(
+    origin: str | None, *, registration_published: bool, client_document_accepted: bool
+) -> AutomaticClient:
+    """The client a flow from ``origin`` gets at a sign-in service with none stored.
+
+    ``registration_published`` and ``client_document_accepted`` are the service's two facts; a declared
+    sign-in has neither.
+    """
+    if client_document_accepted and origin is not None and eligible(origin):
+        return "document"
+    return "dynamic" if registration_published else "none"
+
+
+def automatic_client(*, registration_published: bool, client_document_accepted: bool) -> AutomaticClient:
+    """:func:`client_of_flow` from an ``https`` origin of the allow-list, the same from each of them."""
+    return client_of_flow(
+        next(iter(document_origins()), None),
+        registration_published=registration_published,
+        client_document_accepted=client_document_accepted,
+    )
+
+
+def automatic_client_at(sign_in: OAuthCredential) -> AutomaticClient:
+    """:func:`automatic_client` at the discovered ``sign_in``'s service."""
+    return automatic_client(
+        registration_published=sign_in.registration_published,
+        client_document_accepted=sign_in.client_document_accepted,
+    )
 
 
 def is_own_client_document(client_id: str) -> bool:

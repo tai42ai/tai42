@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from . import scripts, ttl
 from .events import ADD_EVENT, ANSWERED_EVENT, REMOVED_EVENT
+from .follow_ups import _StoreFollowUps
 from .park_dues import _StoreParkDues
 from .reads import _StoreReads
 from .reaper_dues import _StoreReaperDues
@@ -45,7 +46,7 @@ from .records import (
 from .serde import as_str, response_json
 from .settle_dues import _StoreSettleDues
 from .waiter_doors import _StoreWaiterDoors
-from .writes import AskWithdrawnError, PruneResult, _StoreWrites
+from .writes import AskWithdrawnError, PruneResult, _StoreWrites, park_subject_candidates
 from .writes_answers import _StoreAnswerWrites
 from .writes_kills import KILL_ACT_ON_ANY, KILL_ACT_ON_PENDING, KillEnqueueResult, _StoreKillWrites
 from .writes_outcomes import _StoreOutcomeWrites
@@ -59,6 +60,7 @@ class InteractionStore(
     _StoreOutcomeWrites,
     _StoreRekeyWrites,
     _StoreWaiterDoors,
+    _StoreFollowUps,
     _StoreParkDues,
     _StoreReads,
     _StoreReaperDues,
@@ -68,7 +70,7 @@ class InteractionStore(
 
     Reassembled over the shared Redis key contract into the one class every ``store.<method>`` call
     site uses. The lifecycle mutations are split across cohesive write mixins (add/slot/prune,
-    answers, kills, outcomes, re-keying, waiting runs' doors), all sharing the addressing primitives in
+    answers, kills, outcomes, re-keying, waiting runs' doors, follow-ups), all sharing the addressing primitives in
     ``_StoreWritesBase``.
     """
 
@@ -97,6 +99,7 @@ __all__ = [
     "UnreadableQuestion",
     "WaitingOutcome",
     "as_str",
+    "park_subject_candidates",
     "response_json",
     "scripts",
     "ttl",

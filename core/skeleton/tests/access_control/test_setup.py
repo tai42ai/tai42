@@ -181,7 +181,7 @@ def failing_bumps(monkeypatch: pytest.MonkeyPatch) -> _FailingBumps:
 @pytest.fixture(autouse=True)
 def _no_login_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     """Default: no login-attaching provider is active (a keys-only deployment)."""
-    monkeypatch.setattr(setup_ops, "_active_login_attaching_provider", lambda: None)
+    monkeypatch.setattr(setup_ops, "active_login_attaching_provider", lambda: None)
 
 
 async def test_setup_creates_owner_principal_key_and_role(
@@ -494,7 +494,7 @@ async def test_setup_attaches_a_login_when_a_provider_is_present(
     attaching = _FakeLoginAttaching(
         LoginAttachment(attached=True, invite_token="inv-1", login_path="/login#invite=inv-1")
     )
-    monkeypatch.setattr(setup_ops, "_active_login_attaching_provider", lambda: attaching)
+    monkeypatch.setattr(setup_ops, "active_login_attaching_provider", lambda: attaching)
     cred = PasswordCredential(email="owner@example.com", password="s3cret")
     result = await setup_deployment(
         setup_token=SETUP_TOKEN, owner_user_id="owner", owner_display_name="Owner", login=cred
@@ -514,7 +514,7 @@ async def test_setup_bad_login_credential_is_400_and_compensated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     attaching = _RaisingLoginAttaching(LoginAttachError("password must be at least 8 characters"))
-    monkeypatch.setattr(setup_ops, "_active_login_attaching_provider", lambda: attaching)
+    monkeypatch.setattr(setup_ops, "active_login_attaching_provider", lambda: attaching)
     cred = PasswordCredential(email="owner@example.com", password="short")
     with pytest.raises(BadRequestError, match="password must be at least"):
         await setup_deployment(setup_token=SETUP_TOKEN, owner_user_id="owner", owner_display_name="Owner", login=cred)
@@ -533,7 +533,7 @@ async def test_setup_login_conflict_is_409_and_compensated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     attaching = _RaisingLoginAttaching(LoginConflictError("email already registered: 'owner@example.com'"))
-    monkeypatch.setattr(setup_ops, "_active_login_attaching_provider", lambda: attaching)
+    monkeypatch.setattr(setup_ops, "active_login_attaching_provider", lambda: attaching)
     cred = PasswordCredential(email="owner@example.com", password="s3cret-enough")
     with pytest.raises(ConflictError, match="already registered"):
         await setup_deployment(setup_token=SETUP_TOKEN, owner_user_id="owner", owner_display_name="Owner", login=cred)
@@ -724,7 +724,7 @@ async def test_setup_whose_login_is_refused_as_the_bumps_go_down_answers_400_and
             return await super().attach_login(user_id, credential=credential)
 
     refusing = _RefusingAsTheStoreGoesDown(LoginAttachError("password must be at least 8 characters"))
-    monkeypatch.setattr(setup_ops, "_active_login_attaching_provider", lambda: refusing)
+    monkeypatch.setattr(setup_ops, "active_login_attaching_provider", lambda: refusing)
     with pytest.raises(BadRequestError, match="password must be at least"):
         await setup_deployment(
             setup_token=SETUP_TOKEN,
@@ -738,7 +738,7 @@ async def test_setup_whose_login_is_refused_as_the_bumps_go_down_answers_400_and
 
     failing_bumps.left = 0
     attaching = _FakeLoginAttaching(LoginAttachment(attached=True))
-    monkeypatch.setattr(setup_ops, "_active_login_attaching_provider", lambda: attaching)
+    monkeypatch.setattr(setup_ops, "active_login_attaching_provider", lambda: attaching)
     result = await setup_deployment(
         setup_token=SETUP_TOKEN,
         owner_user_id="owner",

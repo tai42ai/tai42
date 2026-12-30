@@ -9,7 +9,8 @@ the projected tool. The base ``OperationError`` and its ``503`` member
 ``UnavailableError`` are the contract's (``tai42_contract.errors``).
 :func:`operator_message` is the text an operator reads for any exception a door
 renders into the error envelope; :func:`translate_orphan_env_write` maps the config pipeline's
-partial env+manifest failure into this family.
+partial env+manifest failure into this family. :data:`REFUSAL_ANSWERS_BY_KIND` is the member
+that answers a refusal carrying a kind and no status.
 """
 
 from __future__ import annotations
@@ -163,6 +164,15 @@ class OperationFailedError(OperationError):
     __tai_error_kind__: ClassVar[ErrorKind] = ErrorKind.UPSTREAM_ERROR
 
 
+#: The typed answer of a refusal that carries no status, by its kind; a kind in no row is no refusal's.
+REFUSAL_ANSWERS_BY_KIND: dict[ErrorKind, type[OperationError]] = {
+    ErrorKind.BAD_INPUT: BadRequestError,
+    ErrorKind.NOT_FOUND: NotFoundError,
+    ErrorKind.CONFLICT: ConflictError,
+    ErrorKind.UNAVAILABLE: NotSupportedError,
+}
+
+
 def operator_message(exc: BaseException, *, text: str | None = None) -> str:
     """The text an operator reads for ``exc``: its message, then each of its notes.
 
@@ -175,25 +185,22 @@ def operator_message(exc: BaseException, *, text: str | None = None) -> str:
 
 
 @contextmanager
-def translate_orphan_env_write() -> Iterator[None]:
-    """Map a combined env+manifest orphan-env-write failure to a typed 500 operation error.
+def translate_orphan_env_write(*, taken_back: bool = False) -> Iterator[None]:
+    """Map a manifest that was not written after its settings were to :class:`OperationFailedError` (500).
 
-    Maps :class:`~tai42_skeleton.config.errors.OrphanEnvWriteError` to
-    :class:`OperationFailedError` (500).
-
-    The one shared translation every door that crosses the combined env+manifest seam
-    wraps around its call: the marketplace's install and update of an item that takes env,
-    and ``set_mcp_secret_env``. The error is a partial failure — the env write STANDS as an
-    inert, re-runnable orphan — so it is LOUD (a 500), never folded into a client-input
-    400.
+    A partial failure is the deployment's, never a client-input 400. ``taken_back`` is for a door
+    whose own unwind takes the settings back before the failure reaches it: the answer then says
+    that, in place of what stays stored and of another run.
     """
     try:
         yield
     except OrphanEnvWriteError as exc:
-        raise OperationFailedError(str(exc)) from exc
+        text = f"{exc.reason}\nThe values given were taken out again." if taken_back and exc.settings else None
+        raise OperationFailedError(operator_message(exc, text=text)) from exc
 
 
 __all__ = [
+    "REFUSAL_ANSWERS_BY_KIND",
     "BadRequestError",
     "ConflictError",
     "ForbiddenError",

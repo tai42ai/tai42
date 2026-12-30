@@ -18,7 +18,7 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.states import StateContext
 from tai42_kit.interactions.park_index import DriveInProgressError
-from tai42_kit.utils.uncancellable_wait import finish_after_failure
+from tai42_kit.utils.uncancellable_wait import finish_after_failure, finish_through_cancellation
 
 from tai42_skeleton.interactions.continuation_due import clear_due, leave_to_live_drive, make_due_now
 from tai42_skeleton.interactions.delivery_ladder import is_nonterminal
@@ -61,12 +61,13 @@ def turn_away_where_handed_off(interaction_id: str, result: Any) -> None:
         raise RunDrivenElsewhereError(interaction_id)
 
 
-def read_taken_run(taken: TakenRun) -> TakenEnd:
-    """What the receiver reads of ``taken``: its end, settled whole, or its wait.
+def read_taken_run(received: ReceivedRun, taken: TakenRun) -> TakenEnd:
+    """What the receiver reads: the end of ``taken``, settled whole, or its wait; ``received`` notes it read.
 
     Raises:
         RunTerminalFailed: The run failed.
     """
+    received.read = taken
     end = taken.end
     if isinstance(end.result, RunFailed):
         raise RunTerminalFailed(end.result.outcome, reply=end.result.reply, run_delivery_id=end.run_delivery_id)
@@ -79,25 +80,39 @@ async def serving_receiver(
 ) -> AsyncIterator[ReceivedRun]:
     """Around the whole drive of an answer: what its receiver is to read is taken, and never lost.
 
-    A failed end is read as the :class:`RunTerminalFailed` it is raised as. Where the drive ends in any other raise, a
-    cancel included, an end taken is delivered to the door of its run: its waiter is noted served, so no redelivery of
-    the answer sends it.
+    The drive's return, or the :class:`RunTerminalFailed` a failed end is raised as, is the one end it reads. Every
+    other end taken, one taken once that was read among them, is delivered to the door of its run: its waiter is noted
+    served, so no redelivery of the answer sends it. Where the drive ends in any other raise, a cancel included,
+    nothing was read.
     """
     with receiving_run(interaction_id, receives_outcome=receives_outcome) as received:
         try:
             yield received
-        except RunTerminalFailed:
-            raise
         except BaseException as exc:
-            taken = received.taken
-            if taken is None or is_nonterminal(taken.end.result):
+            read = received.read if isinstance(exc, RunTerminalFailed) else None
+            if not _unread(received, read):
                 raise
             await finish_after_failure(
-                deliver_taken_run(store, taken),
+                _deliver_unread(store, received, read),
                 exc,
                 timeout_seconds=_UNREAD_END_TIMEOUT_SECONDS,
-                what=f"delivering the end of the run waiting under {taken.chain_key!r}, which nobody read,",
+                what=f"delivering the ends taken for the receiver of {interaction_id!r}, which nobody read,",
             )
+        if _unread(received, received.read):
+            await finish_through_cancellation(
+                _deliver_unread(store, received, received.read),
+                what=f"delivering the ends taken for the receiver of {interaction_id!r}, which nobody read,",
+            )
+
+
+def _unread(received: ReceivedRun, read: TakenRun | None) -> list[TakenRun]:
+    """The ends ``received`` holds beside ``read``, each owed to its run's door; a wait is owed to none."""
+    return [taken for taken in received.all_taken if taken is not read and not is_nonterminal(taken.end.result)]
+
+
+async def _deliver_unread(store: InteractionStore, received: ReceivedRun, read: TakenRun | None) -> None:
+    for taken in _unread(received, read):
+        await deliver_taken_run(store, taken)
 
 
 async def resolve_live(

@@ -1,15 +1,10 @@
 """Schema → Block Kit mapping for ``answer_format == "form"`` questions.
 
-Two shapes are built here, both from the same JSON answer schema (a top-level
-``{"type": "object", "properties": {...}, "required": [...]}``) plus the per-send
-layout the ask carried (``data``/``pages``/``reactions``):
-
-* the outbound message blocks — a section carrying the question and one button
-  (:data:`FORM_OPEN_ACTION_ID`) whose ``value`` is the interaction id;
-* the modal view (:data:`FORM_SUBMIT_CALLBACK_ID`) opened on the button click,
-  one input block per property, interleaved with display blocks and a review step.
-
-The answer a submitted modal carries is read back by :mod:`tai42_channel_slack.form_answer`.
+* the outbound message blocks: the message's text and one button (:data:`FORM_OPEN_ACTION_ID`) whose
+  ``value`` carries the interaction id and the caller's unavailable line;
+* the fields view (:data:`FORM_SUBMIT_CALLBACK_ID`): one input block per property, interleaved with the
+  display blocks of its page, drawn from the question's record and the view's own;
+* the pieces every other view of the modal is made of.
 
 Supported property subset (identical to the callback door's own form renderer, so
 a modal answer validates there): ``string`` → ``plain_text_input``, except a
@@ -24,7 +19,7 @@ with an ``enum`` (or per-send ``options``) → ``radio_buttons`` at or below
 and has NO range control, so a declared date bound or range is enforced on SUBMIT,
 never drawn — the documented Slack degrade); ``string``+``format: time`` →
 ``timepicker`` ("HH:mm", 24-hour, no seconds); ``string``+``format: date-time`` →
-``datetimepicker`` (it returns Unix seconds, written as the instant in the question's zone); an ``array`` of strings → a
+``datetimepicker`` (it returns Unix seconds, written as the instant in the view's zone); an ``array`` of strings → a
 ``checkboxes`` group at or below the threshold, else (or under ``control: dropdown``) a
 ``multi_static_select``,
 over the items' ``enum`` or per-send ``options`` (a free array with no choices is a
@@ -36,73 +31,59 @@ property — never a silently dropped or truncated field. A property schema's
 ``description`` renders as the input block's ``hint`` (the field's second line); a
 blank/whitespace-only ``description`` is absent.
 
-Per-send enrichment rides the same mapping: a ``values`` map prefills each named
-property's control; an ``options`` map supplies a per-send choice list (its labels
-shown, its values submitted, each option's optional ``description`` drawn as the
-option object's second line) replacing a string/array property's ``enum`` for this
-send.
-
-Display, review and conditionals (capabilities D and B) ride the ``pages`` layout.
-A page's ordered ``display`` blocks render as ``header`` (heading), ``section``
-(body, mrkdwn) and ``image`` blocks interleaved with its inputs; a ``review`` page
-renders a generic readback ``section`` of the values entered so far. A property's
-``visibleWhen`` predicate is evaluated HERE (platform logic, never a consumer call)
-against the known values: a field hidden by it is omitted, and the controlling
-field carries ``dispatch_action`` so the interactivity door can re-render the modal
-on a change.
-
-A reacting form carries ``reactions`` triggers: a ``field_changed``
-field carries ``dispatch_action`` so its change reaches the reaction door, and a
-reaction's returned update (set values, replaced option lists, per-field errors,
-filled display slots) is applied on the next ``views.update``. The accumulated
-reaction state (replaced option lists, filled display slots) rides the view's
-``private_metadata`` alongside the interaction id, so it survives across re-renders.
+A field is drawn with the view record's value, its choices the view record's list for it (each option's
+label shown, its value submitted, its optional ``description`` drawn as its second line) in place of the
+schema's own. Every field is built, so a value or a list Slack cannot show is refused also where a
+condition (``visibleWhen``) hides the field; a hidden field is then left out of the view. A field another
+property's condition reads, or a reaction's ``field_changed`` names, carries ``dispatch_action``.
 """
 
 from __future__ import annotations
 
 import json
-from typing import Any, NamedTuple
+from collections.abc import Collection, Iterator, Mapping
+from typing import Any
 
-from tai42_contract.interactions import FORM_REACTION_REASON_MAX_CHARS
 from tai42_contract.interactions.models import declared_choices, has_choice_control
-from tai42_kit.interactions import (
-    choice_name,
-    display_slot_text,
-    drawing_order,
-    element_drawing_order,
-    field_choices,
-    hidden_fields,
-)
+from tai42_kit.interactions import display_slot_text, drawing_order, element_drawing_order, hidden_fields
 
+from tai42_channel_slack.blocks import MAX_BUTTON_TEXT_LEN, MAX_BUTTON_VALUE_LEN, authored_mrkdwn, text_section
+from tai42_channel_slack.correlation import QuestionRecord, ViewRecord
+from tai42_channel_slack.form_answer import field_block_id
 from tai42_channel_slack.form_blocks import (
     FormSchemaError,
     apply_initial,
     field_boolean_words,
     field_element,
-    field_instant,
-    slack_instant,
+    form_properties,
+    form_sections,
 )
 from tai42_channel_slack.image_source import is_loadable_image_url
 
 __all__ = [
+    "BACK_ACTION_ID",
     "FORM_OPEN_ACTION_ID",
     "FORM_SUBMIT_CALLBACK_ID",
-    "ModalMetadata",
     "build_message_blocks",
-    "build_modal_blocks",
-    "build_modal_view",
-    "check_update_failed_line",
-    "decode_private_metadata",
-    "first_field_name",
-    "form_properties",
-    "is_declared_field",
+    "button_text",
+    "carried",
+    "decode_open_value",
+    "display_blocks",
+    "encode_open_value",
+    "fields_view",
+    "modal_view",
+    "page_header",
+    "shown_fields",
+    "start_view",
     "validate_form_schema",
+    "wording_chapter",
 ]
 
 # The message button and the modal it opens.
 FORM_OPEN_ACTION_ID = "tai42_form_open"
 FORM_SUBMIT_CALLBACK_ID = "tai42_form_submit"
+# The review page's button back to the fields.
+BACK_ACTION_ID = "tai42_form_back"
 _BUTTON_LABEL = "Fill form"
 _MODAL_TITLE = "Please respond"
 _SUBMIT_LABEL = "Submit"
@@ -114,8 +95,6 @@ _MAX_LABEL_LEN = 2000
 # An ``input`` block's optional ``hint`` plain_text cap — the surface a field's second line
 # (the property schema's ``description``) renders on.
 _MAX_HINT_LEN = 2000
-_MAX_SECTION_TEXT_LEN = 3000
-_MAX_BUTTON_VALUE_LEN = 2000
 # A ``header`` block's plain_text cap — the surface a form page's title (and a
 # display heading) renders on.
 _MAX_HEADER_LEN = 150
@@ -123,27 +102,10 @@ _MAX_HEADER_LEN = 150
 _MAX_PRIVATE_METADATA_LEN = 3000
 # A modal view's ``title``/``submit``/``close`` ``plain_text`` cap.
 _MAX_MODAL_TEXT_LEN = 24
-# A message ``button`` element's ``text`` cap — the surface the open button draws on.
-_MAX_BUTTON_TEXT_LEN = 75
 
 # A triggering text input dispatches its ``block_actions`` when the human presses
 # enter (a select/radio/checkbox/datepicker dispatches on selection with no config).
 _TEXT_DISPATCH_CONFIG = {"trigger_actions_on": ["on_enter_pressed"]}
-
-# The line a review page shows before any value has been entered.
-_REVIEW_EMPTY_TEXT = "No answers to review yet."
-
-
-def form_properties(schema: dict[str, Any]) -> dict[str, Any]:
-    """The validated non-empty ``properties`` map of a top-level object schema."""
-    if not isinstance(schema, dict):
-        raise FormSchemaError("form schema must be an object")
-    if schema.get("type") != "object":
-        raise FormSchemaError(f"form schema top-level type must be 'object', got {schema.get('type')!r}")
-    properties = schema.get("properties")
-    if not isinstance(properties, dict) or not properties:
-        raise FormSchemaError("form schema must carry a non-empty object 'properties' map")
-    return properties
 
 
 def _required_set(schema: dict[str, Any]) -> set[str]:
@@ -153,39 +115,25 @@ def _required_set(schema: dict[str, Any]) -> set[str]:
     return {str(name) for name in required}
 
 
-def first_field_name(schema: dict[str, Any]) -> str:
-    """The first property name.
-
-    The fallback block a door-side error is pinned under when the door names no locatable field.
-    """
-    return next(iter(form_properties(schema)))
-
-
-def is_declared_field(schema: dict[str, Any], name: str) -> bool:
-    """Whether ``name`` is a declared property of the schema.
-
-    A real input block_id (block_id == field name) a door-side error can be pinned under.
-    """
-    return name in form_properties(schema)
-
-
 def _input_block(
     name: str,
     spec: Any,
     is_required: bool,
     value: Any = None,
-    per_send_options: list[dict[str, Any]] | None = None,
+    options: list[dict[str, Any]] | None = None,
     *,
+    count: int = 0,
     dispatch: bool = False,
-    choice_label: str | None = None,
-    boolean_words: tuple[str, str] | None = None,
+    words: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
+    # ``count`` is the field's write count, ``words`` its ``wording.form.fields`` entry.
     if not isinstance(spec, dict):
         raise FormSchemaError(f"form schema property {name!r} must be an object")
     label = str(spec.get("title") or name)
     if len(label) > _MAX_LABEL_LEN:
         raise FormSchemaError(f"form schema property {name!r} label exceeds {_MAX_LABEL_LEN} characters")
-    element = field_element(name, spec, per_send_options, choice_label, boolean_words or field_boolean_words(None))
+    choice_label = words.get("choice_label") if words is not None else None
+    element = field_element(name, spec, options, choice_label, field_boolean_words(words))
     if value is not None:
         apply_initial(name, element, value)
     if dispatch and element["type"] in ("plain_text_input", "number_input", "email_text_input", "url_text_input"):
@@ -193,7 +141,7 @@ def _input_block(
         element["dispatch_action_config"] = _TEXT_DISPATCH_CONFIG
     block: dict[str, Any] = {
         "type": "input",
-        "block_id": name,
+        "block_id": field_block_id(name, count),
         "label": {"type": "plain_text", "text": label},
         "element": element,
     }
@@ -216,13 +164,7 @@ def _input_block(
     return block
 
 
-def _question_section(question: str) -> dict[str, Any]:
-    if len(question) > _MAX_SECTION_TEXT_LEN:
-        raise FormSchemaError(f"form question exceeds {_MAX_SECTION_TEXT_LEN} characters")
-    return {"type": "section", "text": {"type": "plain_text", "text": question}}
-
-
-def _page_header(title: str) -> dict[str, Any]:
+def page_header(title: str) -> dict[str, Any]:
     """One form page's title as a Block Kit ``header``.
 
     A bold titled group, Slack's stand-in for a step (a modal has no native multi-step).
@@ -249,505 +191,268 @@ def _trigger_fields(properties: dict[str, Any], reactions: dict[str, Any] | None
     return triggers
 
 
-def _readback_value(
-    name: str,
-    spec: Any,
-    value: Any,
-    choices: list[dict[str, Any]],
-    words: tuple[str, str],
-    time_zone: str | None,
-) -> str:
-    # One review-line rendering of a submitted value: the field's true/false word for a bool, a
-    # date and time as the moment in the reader's own zone, a pick by its choice's name (a list's
-    # comma-joined), any other value as its text.
-    if isinstance(value, bool):
-        return words[0] if value else words[1]
-    if isinstance(value, list):
-        return ", ".join(choice_name(choices, item) for item in value)
-    if isinstance(spec, dict) and spec.get("format") == "date-time":
-        return slack_instant(field_instant(name, value), time_zone)
-    return choice_name(choices, value)
+def _picture_blocks(element: Mapping[str, Any], slots: Mapping[str, Any]) -> list[dict[str, Any]]:
+    # An image whose source is filled with nothing, or that has none, is drawn as its alt text. Slack loads
+    # a picture only from an absolute http(s) url, so any other source is refused, never a broken picture.
+    slot = element.get("slot")
+    filled = slot in slots
+    src = slots[str(slot)] if filled else element.get("src")
+    alt = str(element.get("alt") or "")
+    if not src:
+        return form_sections(authored_mrkdwn(alt))
+    if not is_loadable_image_url(str(src)):
+        where = f"display slot {slot!r}" if filled else "static picture"
+        raise FormSchemaError(
+            f"form picture cannot be drawn on slack ({where}): its source is not an absolute http(s) url slack can load"
+        )
+    return [{"type": "image", "image_url": str(src), "alt_text": alt or " "}]
 
 
-def _readback_section(
-    properties: dict[str, Any],
-    values: dict[str, Any],
-    options: dict[str, list[dict[str, Any]]],
-    hidden: set[str],
-    review_empty: str | None,
-    field_wording: dict[str, Any],
-    time_zone: str | None,
-) -> dict[str, Any]:
-    # A review page's generic readback of the values entered so far: one ``*label*: value``
-    # line per visible, filled field. A field hidden by its predicate is omitted (it is not
-    # part of the answer); when nothing is filled yet the empty line is shown — the caller's
-    # ``review_empty`` when set, else the platform default. A boolean reads in its field entry's
-    # ``true_label`` / ``false_label``, else "Yes" / "No". The lines come in drawing order, each
-    # ``timeOf`` time right after its date.
-    lines: list[str] = []
-    for name in drawing_order(list(properties), properties):
-        spec = properties[name]
-        if name in hidden or name not in values:
-            continue
-        label = str((spec.get("title") if isinstance(spec, dict) else None) or name)
-        words = field_boolean_words(field_wording.get(name))
-        choices = (field_choices(spec, options.get(name)) if isinstance(spec, dict) else None) or []
-        lines.append(f"*{label}*: {_readback_value(name, spec, values[name], choices, words, time_zone)}")
-    text = "\n".join(lines) if lines else (review_empty or _REVIEW_EMPTY_TEXT)
-    if len(text) > _MAX_SECTION_TEXT_LEN:
-        raise FormSchemaError(f"form review readback exceeds {_MAX_SECTION_TEXT_LEN} characters")
-    return {"type": "section", "text": {"type": "mrkdwn", "text": text}}
+def display_blocks(element: Mapping[str, Any], slots: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """One display element of a page: a heading as a ``header``, a body as sections, an image as its picture.
 
-
-def _display_block(block: dict[str, Any], display_values: dict[str, Any]) -> dict[str, Any] | None:
-    # Render one ordered display block: heading→header, body→section (mrkdwn), image→image
-    # block. A slotted block whose slot ``display_values`` holds a value (a reaction fills it)
-    # takes that value, a boolean or number reading as the web widget writes it (:func:`display_slot_text`);
-    # a text slot holding ``""`` draws nothing, and an image slot holding ``""`` or ``null``
-    # falls back to its alt text. A text slot holding ``null``, or a slot holding no value yet,
-    # shows the block's own ``text``/``src``, and nothing when it has none. An image with no
-    # source degrades to its alt text as a context block. Slack draws an image block only from a
-    # url its servers load, so a source that is not an absolute http(s) url (a same-origin served
-    # reference, a ``data:`` url, inline picture data) is refused, never posted as a broken
-    # picture.
-    kind = block.get("kind")
-    slot = block.get("slot")
-    if kind == "image":
-        filled_slot = slot if isinstance(slot, str) and slot in display_values else None
-        src = display_values.get(filled_slot) if filled_slot is not None else block.get("src")
-        alt = str(block.get("alt") or "")
-        if src:
-            if not is_loadable_image_url(str(src)):
-                where = f"display slot {filled_slot!r}" if filled_slot is not None else "static picture"
-                raise FormSchemaError(
-                    f"form picture cannot be drawn on slack ({where}): its source is not an absolute http(s) url "
-                    "slack can load"
-                )
-            return {"type": "image", "image_url": str(src), "alt_text": alt or " "}
-        if alt:
-            return {"type": "context", "elements": [{"type": "mrkdwn", "text": alt}]}
-        return None
-    value = display_values.get(slot) if isinstance(slot, str) else None
+    An element whose slot ``slots`` fills takes that value. A text slot filled with ``""`` draws nothing; one
+    holding ``None``, or not filled yet, draws the element's own text, nothing where it has none.
+    """
+    if element["kind"] == "image":
+        return _picture_blocks(element, slots)
+    slot = element.get("slot")
+    value = None if slot is None else slots.get(slot)
     if value is None:
-        value = block.get("text")
+        value = element.get("text")
     if value is None or value == "":
-        return None
-    text = display_slot_text(value)
-    if kind == "heading":
-        if len(text) > _MAX_HEADER_LEN:
-            raise FormSchemaError(f"form display heading exceeds {_MAX_HEADER_LEN} characters")
-        return {"type": "header", "text": {"type": "plain_text", "text": text}}
-    if len(text) > _MAX_SECTION_TEXT_LEN:
-        raise FormSchemaError(f"form display body exceeds {_MAX_SECTION_TEXT_LEN} characters")
-    return {"type": "section", "text": {"type": "mrkdwn", "text": text}}
-
-
-def _error_context(name: str, message: Any) -> dict[str, Any]:
-    # A per-field error a reaction returned, shown as a context line under the field's input
-    # block (a re-rendered modal cannot carry a native input error, so it rides here).
-    text = str(message)
-    if len(text) > _MAX_SECTION_TEXT_LEN:
-        raise FormSchemaError(f"form field {name!r} error message exceeds {_MAX_SECTION_TEXT_LEN} characters")
-    return {"type": "context", "elements": [{"type": "mrkdwn", "text": f":warning: {text}"}]}
-
-
-def _field_group(
-    name: str,
-    properties: dict[str, Any],
-    required: set[str],
-    values: dict[str, Any] | None,
-    options: dict[str, list[dict[str, Any]]],
-    hidden: set[str],
-    triggers: set[str],
-    field_errors: dict[str, Any],
-    field_wording: dict[str, Any],
-) -> list[dict[str, Any]]:
-    # One field's blocks: its input block (prefilled, with a dispatch flag when it is a
-    # reaction/conditional trigger), plus a context block for any reaction error on it. A
-    # field hidden by its predicate contributes nothing; an unknown field is refused. A per-field
-    # ``choice_label`` draws the field's select placeholder (a non-select control ignores it).
-    spec = properties.get(name)
-    if spec is None:
-        raise FormSchemaError(f"form page names unknown property {name!r}")
-    if name in hidden:
         return []
-    prefill = values.get(name) if values is not None else None
-    entry = field_wording.get(name)
-    choice_label = entry.get("choice_label") if isinstance(entry, dict) else None
-    block = _input_block(
-        name,
-        spec,
-        name in required,
-        prefill,
-        options.get(name),
-        dispatch=name in triggers,
-        choice_label=choice_label,
-        boolean_words=field_boolean_words(entry),
+    text = display_slot_text(value)
+    if element["kind"] != "heading":
+        return form_sections(authored_mrkdwn(text))
+    if len(text) > _MAX_HEADER_LEN:
+        raise FormSchemaError(f"form display heading exceeds {_MAX_HEADER_LEN} characters")
+    return [{"type": "header", "text": {"type": "plain_text", "text": text}}]
+
+
+def wording_chapter(question: QuestionRecord, chapter: str) -> dict[str, Any]:
+    """The caller's words of one ``wording`` chapter, ``{}`` where the ask set none."""
+    return (question.wording or {}).get(chapter) or {}
+
+
+def start_view(question: QuestionRecord, *, view_id: str, workspace_id: str, time_zone: str | None) -> ViewRecord:
+    """The record of a view as it opens: the question's own values, options and display, nothing written yet."""
+    return ViewRecord(
+        view_id=view_id,
+        workspace_id=workspace_id,
+        interaction_id=question.interaction_id,
+        stage="fields",
+        values=dict(question.values),
+        options=dict(question.options),
+        display=dict(question.display),
+        lines=(),
+        counts=dict.fromkeys(form_properties(question.schema), 0),
+        time_zone=time_zone,
+        paints=0,
     )
-    group = [block]
-    if name in field_errors:
-        group.append(_error_context(name, field_errors[name]))
-    return group
 
 
-def _page_blocks(
-    page: dict[str, Any],
-    properties: dict[str, Any],
-    required: set[str],
-    values: dict[str, Any] | None,
-    options: dict[str, list[dict[str, Any]]],
-    hidden: set[str],
-    triggers: set[str],
-    field_errors: dict[str, Any],
-    display_values: dict[str, Any],
-    review_empty: str | None,
-    field_wording: dict[str, Any],
-    time_zone: str | None,
-) -> list[dict[str, Any]]:
-    # One page: its title header, then its elements in drawing order (each ``timeOf`` time right
-    # after its date, every other element in its place) — a display element as its block, a field
-    # as its input group — then, on a review page, the readback.
-    blocks: list[dict[str, Any]] = [_page_header(str(page["title"]))]
-    for element in element_drawing_order(page["elements"], properties):
-        if element["kind"] == "field":
-            blocks.extend(
-                _field_group(
-                    str(element["name"]),
-                    properties,
-                    required,
-                    values,
-                    options,
-                    hidden,
-                    triggers,
-                    field_errors,
-                    field_wording,
-                )
+def _layout(question: QuestionRecord) -> list[tuple[str | None, list[dict[str, Any]]]]:
+    # The pages the fields view draws, each its title and its elements in drawing order (each ``timeOf`` time
+    # right after its date); a form with no pages is one page without a title.
+    properties = form_properties(question.schema)
+    if question.pages is None:
+        return [(None, [{"kind": "field", "name": name} for name in drawing_order(list(properties), properties)])]
+    return [
+        (str(page["title"]), element_drawing_order(page["elements"], properties))
+        for page in question.pages
+        if page.get("kind") != "review"
+    ]
+
+
+def shown_fields(question: QuestionRecord, values: Mapping[str, Any]) -> list[str]:
+    """The fields ``values`` show, in the order the fields view draws them."""
+    hidden = hidden_fields(form_properties(question.schema), values)
+    return [
+        element["name"]
+        for _title, elements in _layout(question)
+        for element in elements
+        if element["kind"] == "field" and element["name"] not in hidden
+    ]
+
+
+def _form_parts(question: QuestionRecord, view: ViewRecord) -> Iterator[tuple[str | None, list[dict[str, Any]]]]:
+    # The form's blocks in drawing order: each field's, hidden or not, beside its name, a page's own beside ``None``.
+    properties = form_properties(question.schema)
+    required = _required_set(question.schema)
+    triggers = _trigger_fields(properties, question.reactions)
+    words = wording_chapter(question, "form").get("fields") or {}
+    for title, elements in _layout(question):
+        if title is not None:
+            yield None, [page_header(title)]
+        for element in elements:
+            if element["kind"] != "field":
+                yield None, display_blocks(element, view.display)
+                continue
+            name = element["name"]
+            if name not in properties:
+                raise FormSchemaError(f"form page names unknown property {name!r}")
+            block = _input_block(
+                name,
+                properties[name],
+                name in required,
+                view.values.get(name),
+                view.options.get(name),
+                count=view.counts[name],
+                dispatch=name in triggers,
+                words=words.get(name),
             )
+            yield name, [block]
+
+
+def _line_blocks(view: ViewRecord, field: str | None) -> list[dict[str, Any]]:
+    # The view's lines under ``field``, or those over the form.
+    mark = "" if field is None else ":warning: "
+    return [
+        block
+        for line in view.lines
+        if line.field == field
+        for block in form_sections(f"{mark}{authored_mrkdwn(line.text)}")
+    ]
+
+
+def _refuse_over_cap(blocks: int) -> None:
+    if blocks > _MAX_MODAL_BLOCKS:
+        raise FormSchemaError(f"form modal exceeds {_MAX_MODAL_BLOCKS} blocks")
+
+
+def fields_view(question: QuestionRecord, view: ViewRecord) -> dict[str, Any]:
+    """The form's fields as the view record holds them: the question, then each page's blocks.
+
+    Each field is drawn under its write count's block id, the view's lines under their fields or over the
+    form; a review page is not drawn. Raises :class:`FormSchemaError` on a part Slack cannot draw, one of a
+    hidden field too.
+    """
+    hidden = hidden_fields(form_properties(question.schema), view.values)
+    asked = form_sections(authored_mrkdwn(question.question))
+    parts = list(_form_parts(question, view))
+    # Counted with every field shown, so a form that opens can show any of its fields.
+    _refuse_over_cap(len(asked) + sum(len(blocks) for _name, blocks in parts))
+    drawn = [*asked, *_line_blocks(view, None)]
+    for name, blocks in parts:
+        if name in hidden:
             continue
-        rendered = _display_block(element, display_values)
-        if rendered is not None:
-            blocks.append(rendered)
-    if page.get("kind") == "review":
-        blocks.append(
-            _readback_section(properties, values or {}, options, hidden, review_empty, field_wording, time_zone)
-        )
-    return blocks
+        drawn += blocks
+        if name is not None:
+            drawn += _line_blocks(view, name)
+    return modal_view(question, drawn, submits=True)
 
 
-def build_modal_blocks(
-    schema: dict[str, Any],
-    values: dict[str, Any] | None = None,
-    options: dict[str, list[dict[str, Any]]] | None = None,
-    pages: list[dict[str, Any]] | None = None,
-    *,
-    reactions: dict[str, Any] | None = None,
-    display_values: dict[str, Any] | None = None,
-    field_errors: dict[str, Any] | None = None,
-    review_empty: str | None = None,
-    field_wording: dict[str, Any] | None = None,
-    time_zone: str | None = None,
-) -> list[dict[str, Any]]:
-    """The input/display blocks of a form modal.
-
-    Each property renders one prefilled input block (per-send ``options`` build its choice
-    list). With ``pages`` the blocks are grouped under a ``header`` per page, each page's display
-    elements drawn in their place among its fields, and a ``review`` page shows its display
-    elements then a generic readback of the entered values; without ``pages`` the properties
-    render in schema order (no display).
-    Either way the fields draw in drawing order: each ``timeOf`` time right after its date.
-    A property's ``visibleWhen`` predicate, evaluated here against ``values`` (``None`` =
-    evaluate against nothing, so every field shows — the cap upper bound and the show-all
-    base), hides a field; a reaction/conditional trigger field carries ``dispatch_action``; a
-    reaction's ``display_values`` fill display slots and its ``field_errors`` render as context
-    lines. ``review_empty`` is the caller's line a review page shows before anything is filled;
-    ``field_wording`` carries per-field words (``{name: {"choice_label": ..., "true_label": ...,
-    "false_label": ...}}``): the select placeholder of each named field and a boolean's two words
-    on its radio options and its review line; ``time_zone`` is the zone the fallback text of a review
-    line's date and time is written in. Raises :class:`FormSchemaError` on any property this mapping
-    cannot express or any per-send extra it cannot map.
-    """
-    options = options or {}
-    display_values = display_values or {}
-    field_errors = field_errors or {}
-    field_wording = field_wording or {}
-    required = _required_set(schema)
-    properties = form_properties(schema)
-    # The platform's own visibility rule, so the modal shows and hides exactly what the answer
-    # check enforces at submit, without ever calling the consumer.
-    hidden = hidden_fields(properties, values) if values is not None else set()
-    triggers = _trigger_fields(properties, reactions)
-    if pages is not None:
-        blocks: list[dict[str, Any]] = []
-        for page in pages:
-            blocks.extend(
-                _page_blocks(
-                    page,
-                    properties,
-                    required,
-                    values,
-                    options,
-                    hidden,
-                    triggers,
-                    field_errors,
-                    display_values,
-                    review_empty,
-                    field_wording,
-                    time_zone,
-                )
-            )
-        return blocks
-    blocks = []
-    for name in drawing_order([str(name) for name in properties], properties):
-        blocks.extend(
-            _field_group(name, properties, required, values, options, hidden, triggers, field_errors, field_wording)
-        )
-    return blocks
-
-
-def _encode_private_metadata(
-    interaction_id: str,
-    metadata_options: dict[str, list[dict[str, Any]]] | None = None,
-    metadata_display: dict[str, Any] | None = None,
-    unavailable: str | None = None,
-    time_zone: str | None = None,
-) -> str:
-    """The view's ``private_metadata`` string: the interaction id plus the accumulated reaction state.
-
-    The interaction id is the correlation key every ``view_submission``/``block_actions``
-    carries back; the reaction-supplied option lists and display slot values ride alongside it
-    so they survive a re-render (Slack echoes only entered VALUES in the view state).
-    ``unavailable`` is the caller's ``status.unavailable`` line, written as an ``unavailable`` key
-    only when set, so a submit that finds the form record gone still draws the caller's words.
-    ``time_zone`` is the zone the person's dates and times are written in, absent for UTC.
-    Raises :class:`FormSchemaError` when the encoded state exceeds Slack's ``private_metadata``
-    cap — never a silent truncation.
-    """
-    payload: dict[str, Any] = {"id": interaction_id}
-    if metadata_options:
-        payload["options"] = metadata_options
-    if metadata_display:
-        payload["display"] = metadata_display
+def _carry(what: str, cap: int, interaction_id: str, unavailable: str | None) -> str:
+    # The text a button or a view brings back: the question's id, and the caller's line for when it is gone.
+    # Written with its letters as they are, since Slack's cap counts characters.
+    payload = {"id": interaction_id}
     if unavailable is not None:
         payload["unavailable"] = unavailable
-    if time_zone is not None:
-        payload["time_zone"] = time_zone
-    encoded = json.dumps(payload, separators=(",", ":"))
-    if len(encoded) > _MAX_PRIVATE_METADATA_LEN:
-        raise FormSchemaError(f"form modal private_metadata exceeds {_MAX_PRIVATE_METADATA_LEN} characters")
+    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    if len(encoded) > cap:
+        raise FormSchemaError(f"form {what} exceeds {cap} characters")
     return encoded
 
 
-class ModalMetadata(NamedTuple):
-    """What a view's ``private_metadata`` carries back on the next interaction.
+def carried(text: str) -> tuple[str, str | None]:
+    """The interaction id and the caller's unavailable line a button's ``value`` or a view's metadata carries."""
+    payload = json.loads(text)
+    return payload["id"], payload.get("unavailable")
 
-    ``interaction_id`` is the correlation key; ``options`` / ``display`` are the accumulated
-    reaction state; ``unavailable`` is the caller's ``status.unavailable`` line, or ``None``;
-    ``time_zone`` the zone the person's dates and times are written in, ``None`` for UTC.
+
+def encode_open_value(interaction_id: str, unavailable: str | None) -> str:
+    """The open button's ``value``: the interaction id and the caller's ``status.unavailable`` line.
+
+    Raises :class:`FormSchemaError` where the two pass Slack's cap.
     """
-
-    interaction_id: str
-    options: dict[str, Any]
-    display: dict[str, Any]
-    unavailable: str | None
-    time_zone: str | None
+    return _carry("open button value", MAX_BUTTON_VALUE_LEN, interaction_id, unavailable)
 
 
-def decode_private_metadata(raw: Any) -> ModalMetadata:
-    """The :class:`ModalMetadata` a view's ``private_metadata`` carries.
-
-    Raises :class:`ValueError` when the metadata is missing or malformed (a present
-    ``unavailable`` or ``time_zone`` that is not a non-blank string included) — a view the plugin did not stamp is
-    a loud bug, never a silent default.
-    """
-    if not isinstance(raw, str) or not raw:
-        raise ValueError("form view carried no private_metadata")
-    try:
-        data = json.loads(raw)
-    except ValueError as exc:
-        raise ValueError("form view private_metadata is not decodable JSON") from exc
-    if not isinstance(data, dict):
-        raise ValueError("form view private_metadata must be a JSON object")  # noqa: TRY004 a malformed view is a loud ValueError, not a TypeError
-    interaction_id = data.get("id")
-    if not isinstance(interaction_id, str) or not interaction_id:
-        raise ValueError("form view private_metadata carries no interaction id")
-    raw_options = data.get("options")
-    raw_display = data.get("display")
-    options: dict[str, Any] = raw_options if isinstance(raw_options, dict) else {}
-    display: dict[str, Any] = raw_display if isinstance(raw_display, dict) else {}
-    unavailable = data.get("unavailable")
-    if unavailable is not None and (not isinstance(unavailable, str) or not unavailable.strip()):
-        raise ValueError("form view private_metadata unavailable must be a non-blank string")
-    time_zone = data.get("time_zone")
-    if time_zone is not None and (not isinstance(time_zone, str) or not time_zone):
-        raise ValueError("form view private_metadata time_zone must be a non-empty string")
-    return ModalMetadata(interaction_id, options, display, unavailable, time_zone)
+def decode_open_value(value: str) -> tuple[str, str | None]:
+    """The interaction id and the unavailable line of an open button's ``value``."""
+    return carried(value)
 
 
 def _modal_text(role: str, label: str | None, default: str) -> dict[str, Any]:
-    """One modal ``plain_text`` chrome field (title/submit/close): the caller's label else the default.
-
-    A caller label over Slack's :data:`_MAX_MODAL_TEXT_LEN`-character modal-text cap is a loud
-    :class:`FormSchemaError` naming the role — never a silent truncation of the caller's words.
-    """
+    # The view's title, submit or close word: the caller's label, refused over Slack's cap, else the default.
     text = label if label is not None else default
     if len(text) > _MAX_MODAL_TEXT_LEN:
         raise FormSchemaError(f"form modal {role} {text!r} exceeds {_MAX_MODAL_TEXT_LEN} characters")
     return {"type": "plain_text", "text": text}
 
 
-def _submit_label(pages: list[dict[str, Any]] | None) -> str | None:
-    """The form's terminal submit label — the LAST page's ``button_label`` — or ``None`` for the default.
+def _submit_label(question: QuestionRecord) -> str | None:
+    # Every page is drawn in one modal with one ``submit``, so a paged form takes its last page's label; Slack
+    # has no button for an earlier page's.
+    if question.pages:
+        return question.pages[-1].get("button_label")
+    return wording_chapter(question, "form").get("submit")
 
-    Slack renders every page of a form in ONE modal with ONE ``submit``, so the submit takes the
-    LAST page's label (the form's terminal action); a non-terminal page's label is not drawn —
-    Slack has no per-page button (the documented degrade). A form with no ``pages`` has no page
-    label and shows the default word.
+
+def modal_view(question: QuestionRecord, blocks: list[dict[str, Any]], *, submits: bool) -> dict[str, Any]:
+    """A view of the question's modal around ``blocks``, with the form's submit button where it ``submits``.
+
+    Its title, submit and close words are the caller's, else the platform's; its ``private_metadata`` carries
+    what a view outlives its records with. Raises :class:`FormSchemaError` on a word or a size past Slack's caps.
     """
-    if not pages:
-        return None
-    last = pages[-1]
-    label = last.get("button_label") if isinstance(last, dict) else None
-    return label if isinstance(label, str) else None
-
-
-def build_modal_view(
-    interaction_id: str,
-    question: str,
-    schema: dict[str, Any],
-    values: dict[str, Any] | None = None,
-    options: dict[str, list[dict[str, Any]]] | None = None,
-    pages: list[dict[str, Any]] | None = None,
-    *,
-    reactions: dict[str, Any] | None = None,
-    display_values: dict[str, Any] | None = None,
-    field_errors: dict[str, Any] | None = None,
-    metadata_options: dict[str, list[dict[str, Any]]] | None = None,
-    metadata_display: dict[str, Any] | None = None,
-    form_wording: dict[str, Any] | None = None,
-    status_unavailable: str | None = None,
-    time_zone: str | None = None,
-) -> dict[str, Any]:
-    """The ``views.open``/``views.update`` modal: the question as a section, then the blocks.
-
-    The input/display/review blocks are built with the per-send prefill, option lists, display
-    slots and any reaction errors; ``private_metadata`` carries the interaction id plus the
-    accumulated reaction state (``metadata_options``/``metadata_display``) back on the next
-    interaction. ``form_wording`` (the ``wording.form`` chapter) carries the caller's words, the
-    platform's as the default: ``title`` is ``form_wording["title"]`` else "Please respond";
-    ``submit`` is the LAST page's ``button_label``, else — for a page-less form — the caller's
-    ``form_wording["submit"]``, else "Submit"; ``close`` is ``form_wording["cancel"]`` else
-    "Cancel". Each is capped at Slack's 24-character modal-text limit, refused loudly over it
-    (:class:`FormSchemaError`). ``form_wording["review_empty"]`` is the review step's empty line
-    and ``form_wording["fields"]`` the per-field words (the select placeholders and a boolean's
-    ``true_label`` / ``false_label``), threaded into the blocks. ``status_unavailable`` (the
-    caller's ``status.unavailable``) rides ``private_metadata``, so the submit door draws it even
-    when the form record is gone. ``time_zone`` is the zone the person's dates and times are
-    written in, UTC when ``None``; it rides ``private_metadata`` to the submission.
-    """
-    form_wording = form_wording or {}
-    blocks = [
-        _question_section(question),
-        *build_modal_blocks(
-            schema,
-            values,
-            options,
-            pages,
-            reactions=reactions,
-            display_values=display_values,
-            field_errors=field_errors,
-            review_empty=form_wording.get("review_empty"),
-            field_wording=form_wording.get("fields") or {},
-            time_zone=time_zone,
-        ),
-    ]
-    if len(blocks) > _MAX_MODAL_BLOCKS:
-        raise FormSchemaError(f"form modal exceeds {_MAX_MODAL_BLOCKS} blocks")
-    return {
+    _refuse_over_cap(len(blocks))
+    words = wording_chapter(question, "form")
+    view: dict[str, Any] = {
         "type": "modal",
         "callback_id": FORM_SUBMIT_CALLBACK_ID,
-        "private_metadata": _encode_private_metadata(
-            interaction_id, metadata_options, metadata_display, status_unavailable, time_zone
+        "private_metadata": _carry(
+            "modal private_metadata",
+            _MAX_PRIVATE_METADATA_LEN,
+            question.interaction_id,
+            wording_chapter(question, "status").get("unavailable"),
         ),
-        "title": _modal_text("title", form_wording.get("title"), _MODAL_TITLE),
-        "submit": _modal_text("submit", _submit_label(pages) or form_wording.get("submit"), _SUBMIT_LABEL),
-        "close": _modal_text("close", form_wording.get("cancel"), _CLOSE_LABEL),
+        "title": _modal_text("title", words.get("title"), _MODAL_TITLE),
+        "close": _modal_text("close", words.get("cancel"), _CLOSE_LABEL),
         "blocks": blocks,
     }
+    if submits:
+        view["submit"] = _modal_text("submit", _submit_label(question), _SUBMIT_LABEL)
+    return view
 
 
-def check_update_failed_line(template: str | None) -> None:
-    """Refuse a caller ``form.update_failed`` line the re-render banner cannot draw.
-
-    The banner is a ``section`` mrkdwn text, capped at :data:`_MAX_SECTION_TEXT_LEN` characters.
-    Each ``{reason}`` token takes the reaction door's reason, bounded at
-    :data:`~tai42_contract.interactions.FORM_REACTION_REASON_MAX_CHARS`, so the line's worst case
-    (its fixed text plus every token filled at the bound) is checked; over the cap is a loud
-    :class:`FormSchemaError`, never a truncation.
-    """
-    if template is None:
-        return
-    reason_count = template.count("{reason}")
-    worst_case = len(template.replace("{reason}", "")) + reason_count * FORM_REACTION_REASON_MAX_CHARS
-    if worst_case > _MAX_SECTION_TEXT_LEN:
-        raise FormSchemaError(
-            f"wording.form.update_failed expands to up to {worst_case} characters once each of its "
-            f"{reason_count} {{reason}} token(s) is filled (up to {FORM_REACTION_REASON_MAX_CHARS} characters "
-            f"each); the form update banner is a section text Slack caps at {_MAX_SECTION_TEXT_LEN} characters"
-        )
-
-
-def validate_form_schema(schema: dict[str, Any], question: str) -> None:
+def validate_form_schema(schema: dict[str, Any], question: str, option_fields: Collection[str]) -> None:
     """Enforce the ask-time-knowable Block Kit caps at ask-time.
 
-    Raises :class:`FormSchemaError` naming the offending property/limit on any violation.
-
-    Covers every limit knowable before delivery: the question-text section cap, the supported
-    property subset, the per-label cap, the field hint cap (the property schema's
-    ``description`` second line), the option count and per-option text caps, and the modal's
-    100-block cap. The per-send layout (pages/display), the per-send option lists and
-    the button-value cap depend on the per-send interaction, not the schema or question, so
-    they stay at delivery. Every field is counted shown (``values`` left unset), the modal's
-    upper bound.
+    Raises :class:`FormSchemaError` naming the offending property or limit: the supported property subset, the
+    label, hint and option caps, and the modal's block cap counted with every field shown. The per-send layout,
+    option lists and words are not known here and are checked at delivery; a choice control the schema gives no
+    choices is drawn with a stand-in choice whether or not ``option_fields`` names it.
     """
-    if len(question) > _MAX_SECTION_TEXT_LEN:
-        raise FormSchemaError(f"form question exceeds {_MAX_SECTION_TEXT_LEN} characters")
-    # A list that comes with the send is not known here: one stand-in choice gives its field the
-    # blocks it will take.
-    sent_later = {
-        name: [{"value": name}]
-        for name, prop in form_properties(schema).items()
-        if isinstance(prop, dict) and has_choice_control(prop) and declared_choices(prop) is None
+    required = _required_set(schema)
+    properties = form_properties(schema)
+    for name, prop in properties.items():
+        # A list that comes with the send is not known here: one stand-in choice draws its field.
+        sent_later = isinstance(prop, dict) and has_choice_control(prop) and declared_choices(prop) is None
+        _input_block(name, prop, name in required, options=[{"value": name}] if sent_later else None)
+    _refuse_over_cap(len(form_sections(authored_mrkdwn(question))) + len(properties))
+
+
+def button_text(role: str, label: str) -> dict[str, Any]:
+    """A button's word, refused over Slack's cap."""
+    if len(label) > MAX_BUTTON_TEXT_LEN:
+        raise FormSchemaError(f"form {role} button label {label!r} exceeds {MAX_BUTTON_TEXT_LEN} characters")
+    return {"type": "plain_text", "text": label}
+
+
+def build_message_blocks(
+    question_text: str, interaction_id: str, open_label: str | None, unavailable: str | None
+) -> list[dict[str, Any]]:
+    """The ``chat.postMessage`` blocks: the message's text as sections, then the open-form button.
+
+    ``question_text`` is the message's composed mrkdwn, its authors' texts already escaped. The button's text is
+    the caller's ``open_label``, else "Fill form"; its ``value`` is :func:`encode_open_value`'s. Raises
+    :class:`FormSchemaError` on a label or a value past Slack's caps.
+    """
+    button = {
+        "type": "button",
+        "action_id": FORM_OPEN_ACTION_ID,
+        "value": encode_open_value(interaction_id, unavailable),
+        "text": button_text("open", open_label if open_label is not None else _BUTTON_LABEL),
     }
-    blocks = build_modal_blocks(schema, options=sent_later)
-    # +1 for the question section the modal view prepends before the input blocks.
-    if len(blocks) + 1 > _MAX_MODAL_BLOCKS:
-        raise FormSchemaError(f"form modal exceeds {_MAX_MODAL_BLOCKS} blocks")
-
-
-def build_message_blocks(question: str, interaction_id: str, open_label: str | None = None) -> list[dict[str, Any]]:
-    """The ``chat.postMessage`` blocks: the question section plus the open-form button.
-
-    The button's ``value`` is the interaction id (read back on ``block_actions``); its ``text``
-    is the caller's ``open_label`` else "Fill form", capped at Slack's
-    :data:`_MAX_BUTTON_TEXT_LEN`-character button-text limit — a longer caller label is refused
-    loudly (:class:`FormSchemaError`), never truncated.
-    """
-    if len(interaction_id) > _MAX_BUTTON_VALUE_LEN:
-        raise FormSchemaError(f"interaction id exceeds the {_MAX_BUTTON_VALUE_LEN}-character button value cap")
-    label = open_label if open_label is not None else _BUTTON_LABEL
-    if len(label) > _MAX_BUTTON_TEXT_LEN:
-        raise FormSchemaError(f"form open button label {label!r} exceeds {_MAX_BUTTON_TEXT_LEN} characters")
-    return [
-        _question_section(question),
-        {
-            "type": "actions",
-            "elements": [
-                {
-                    "type": "button",
-                    "action_id": FORM_OPEN_ACTION_ID,
-                    "value": interaction_id,
-                    "text": {"type": "plain_text", "text": label},
-                }
-            ],
-        },
-    ]
+    return [*text_section(question_text), {"type": "actions", "elements": [button]}]

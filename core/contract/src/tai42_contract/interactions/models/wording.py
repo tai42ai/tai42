@@ -538,7 +538,7 @@ ADMISSION: dict[str, frozenset[str]] = {
     "form.step_progress": frozenset({"form", "notify:form"}),
     "form.fields": frozenset({"form", "notify:form"}),
     # ``choice`` — the choice list.
-    "choice.label": frozenset({"select", "notify:options", "notify:sections"}),
+    "choice.label": frozenset({"text", "select", "notify:options", "notify:sections"}),
     "choice.reply_hint": frozenset({"text", "select", "notify:options", "notify:sections"}),
     "choice.group_label": frozenset({"select", "notify:options"}),
     # ``answer`` — a non-form question's answer controls and refusal sentences.
@@ -572,7 +572,7 @@ ADMISSION: dict[str, frozenset[str]] = {
 
 #: Members admitted on a ``text`` ask ONLY when it carries suggested ``options`` — a text ask with
 #: no options draws no choice list, so these name nothing there.
-_OPTIONS_GATED_ON_TEXT = frozenset({"choice.reply_hint", "lines.options"})
+_OPTIONS_GATED_ON_TEXT = frozenset({"choice.label", "choice.reply_hint", "lines.options"})
 
 
 def _set_member_paths(wording: Wording) -> Iterator[str]:
@@ -595,9 +595,10 @@ def check_wording_for_ask(wording: Wording, answer_format: str, *, has_options: 
 
     ``answer_format`` is one of the five channel-deliverable formats. Each set member is checked
     against :data:`ADMISSION`; a member outside the format's set names a control that format never
-    draws and is refused loudly. ``choice.reply_hint`` and ``lines.options`` ride a ``text`` ask
-    only when it carries suggested ``options`` (``has_options``); ``form.submit`` is refused beside
-    ``pages`` (``has_pages``) — a paged form's terminal button is the last page's ``button_label``.
+    draws and is refused loudly. ``choice.label``, ``choice.reply_hint`` and ``lines.options`` ride
+    a ``text`` ask only when it carries suggested ``options`` (``has_options``); ``form.submit`` is
+    refused beside ``pages`` (``has_pages``) — a paged form's terminal button is the last page's
+    ``button_label``.
     Raises ``ValueError`` naming the member and the context.
     """
     for path in _set_member_paths(wording):

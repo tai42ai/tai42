@@ -9,9 +9,8 @@ outcome sits in the send machine.
 
 from __future__ import annotations
 
-from datetime import datetime
 from enum import StrEnum
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from tai42_contract.agent_kinds import MemoryRole
@@ -28,6 +27,9 @@ from tai42_contract.conversations import (
 from tai42_contract.errors import UnavailableError
 from tai42_contract.interactions.models import LocationElement, MediaItem, check_media_list
 from tai42_contract.locale import normalize_optional_locale
+
+from tai42_skeleton.conversations.pair_code_mask import delivered_part
+from tai42_skeleton.conversations.send_models import AskReply, AskSend, SentBy, SentMessage
 
 
 class DeliveryStatus(StrEnum):
@@ -107,11 +109,6 @@ OVERLAP_DELIVERY_STATUSES = frozenset({DeliveryStatus.MERGED, DeliveryStatus.SUP
 SUCCESSOR_ANSWER_STATUSES: frozenset[AnswerStatus] = frozenset({"merged", "superseded"})
 
 
-#: The path a send record's message took: ``notify`` is ``notify_user``, ``ask`` an
-#: interaction's question, ``notice`` a platform notice to the participant, ``channel`` a
-#: channel plugin's own send.
-SentBy = Literal["notify", "ask", "notice", "channel"]
-
 #: What a turn's visit did with the route's target (:attr:`ConversationRecord.target_action`).
 TargetAction = Literal["started", "resumed", "taken", "none"]
 
@@ -131,85 +128,6 @@ class MemoryAppended(BaseModel):
     target_kind: ConversationTargetKind
     target_name: str
     lines: dict[str, list[MemoryRole]]
-
-
-class SentMessage(BaseModel):
-    """One sent part of a record's answer and the provider ids its medium gave it.
-
-    ``part`` indexes the record's ``answer_parts`` (``0`` for a plain-text answer), ``chars``
-    is how much of that part this message carried, and ``provider_message_ids`` are the ids an
-    out-of-band receipt correlates.
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    part: int = Field(ge=0)
-    chars: int = Field(ge=0)
-    provider_message_ids: list[str]
-
-
-class AskSend(BaseModel):
-    """The question an ``ask`` send record carries out, and how its delivery attempts went.
-
-    ``sensitive`` is the question's own flag: a reply to it is recorded without its body.
-    ``attempts`` counts the delivery attempts that ran; ``timed_out_attempts`` numbers the ones
-    that passed their bound with no answer from the medium, each of which may have reached the
-    participant. Both are written when the send ends and are ``None`` until then, so they stay
-    ``None`` on a record whose send was stranded: how many attempts ran is not known.
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    interaction_id: str = Field(min_length=1)
-    answer_format: str
-    sensitive: bool
-    attempts: int | None = Field(default=None, ge=0)
-    timed_out_attempts: list[int] | None = None
-
-
-class AskReply(BaseModel):
-    """The participant's reply to an ask, as it came over the channel.
-
-    ``answer`` is ``None`` on a sensitive ask: the record keeps that a reply came, when, and its
-    ``medium_message_id``, never its body. ``reply_to`` is the earlier message the reply quoted, as
-    resolved when the reply was recorded, ``None`` when it quoted none; it is kept on a sensitive
-    ask too, since it is about another message.
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    answer: Any | None = None
-    medium_message_id: str | None = None
-    answered_at: datetime
-    reply_to: ReplyTo | None = None
-
-
-class AskSendView(BaseModel):
-    """A record's :class:`AskSend` as a read door serves it.
-
-    The route owner's whole read carries every field, ``attempts`` and ``timed_out_attempts`` as
-    ``null`` while the attempts are not known; the caller projection carries only ``sensitive``,
-    so the others are absent from it.
-    """
-
-    sensitive: bool
-    interaction_id: str | None = Field(default=None, min_length=1)
-    answer_format: str | None = None
-    attempts: int | None = Field(default=None, ge=0)
-    timed_out_attempts: list[int] | None = None
-
-
-class AskReplyView(BaseModel):
-    """A record's :class:`AskReply` as a read door serves it.
-
-    ``answer`` is ``None`` on a sensitive ask. The route owner's whole read carries every field;
-    the caller projection carries only ``answer`` and ``reply_to``, so the others are absent from it.
-    """
-
-    answer: Any | None
-    medium_message_id: str | None = None
-    answered_at: datetime | None = None
-    reply_to: ReplyTo | None = None
 
 
 class ConversationsIndexLayoutError(RuntimeError):
@@ -242,6 +160,10 @@ class PersonThreadClosedError(UnavailableError):
 TurnFailureKind = Literal[
     "denied", "input_refused", "door_contract_failed", "run_failed", "reply_failed", "interrupted", "other"
 ]
+
+
+# What no view serves: the text a masked part is delivered with.
+_WITHHELD_FROM_VIEWS: Final = {"answer_parts": {"__all__": {"delivery_text"}}}
 
 
 class ConversationRecord(BaseModel):
@@ -338,9 +260,16 @@ class ConversationRecord(BaseModel):
     # only the mapping of its reply) and on a turn that made no read. The whole record only.
     unseen_pending: list[str] | None = None
 
-    # The inbound message this record answers, verbatim — nothing truncates or caps it
-    # here, so its size is whatever the door that read it admitted on its own body. A
-    # ``client`` record carries the message it answers; an ``operator`` record carries ``""``.
+    # ``True`` when the target had multichannel on as the record was minted: a pairing code in any text the
+    # record keeps is masked. The whole record only.
+    multichannel: bool = False
+    # ``True`` when the message is a pairing message (``/link``, ``/unlink``, a message carrying a code): it is
+    # a turn of its own, merged with no other message, overtaking none and overtaken by none. Told once, of the
+    # text the door was handed. The whole record only.
+    pairing: bool = False
+    # The inbound message this record answers, verbatim but for a pairing code masked (``multichannel``) —
+    # nothing truncates or caps it here, so its size is whatever the door that read it admitted on its own
+    # body. A ``client`` record carries the message it answers; an ``operator`` record carries ``""``.
     inbound_text: str
     # The caller's opaque ``params`` the message was posted with, kept for a turn that starts later and on another
     # worker (a session's start program reads them). ``None`` when the message carried none and on every record that
@@ -407,7 +336,8 @@ class ConversationRecord(BaseModel):
     # single PLAIN-TEXT answer (``answer`` is then the whole reply): mirrors
     # :class:`ConversationAnswer.parts`, so a present list is non-empty and its part messages
     # join with ``"\n\n"`` to exactly ``answer`` — intake dedup, transcripts and the api-door
-    # body all keep reading ``answer``.
+    # body all keep reading ``answer``. A part whose ``message`` masks a pairing code keeps the text it is
+    # delivered with in its ``delivery_text``: :meth:`delivered_answer` alone reads it, no view serves it.
     answer_parts: list[AnswerPart] | None = None
     error: str | None = None
     # What the platform knows of a failed turn where it makes the failure. Carried from the outcome to the
@@ -684,6 +614,17 @@ class ConversationRecord(BaseModel):
         if self.inbound_reply_to is not None:
             raise ValueError("an event record carries no inbound_reply_to (it quotes no message)")
 
+    def delivered_answer(self) -> tuple[str | None, list[AnswerPart] | None]:
+        """The ``(answer, parts)`` the recipient is sent: each masked part by its delivery text.
+
+        ``parts`` is ``None`` where one plain text is the whole answer.
+        """
+        if self.answer_parts is None or all(part.delivery_text is None for part in self.answer_parts):
+            return self.answer, self.answer_parts
+        parts = [delivered_part(part) for part in self.answer_parts]
+        answer = joined_answer_text(parts)
+        return answer, None if len(parts) == 1 and parts[0].is_plain_text() else parts
+
     def answer_payload(self) -> ConversationAnswer:
         """The :class:`ConversationAnswer` this record delivers.
 
@@ -696,12 +637,13 @@ class ConversationRecord(BaseModel):
             raise RuntimeError(
                 f"conversation record {self.message_id!r} is {self.delivery_status.value} and carries no outcome"
             )
+        answer, parts = self.delivered_answer()
         return ConversationAnswer(
             message_id=self.message_id,
             thread_id=self.thread_id,
             status=self.answer_status,
-            answer=self.answer,
-            parts=self.answer_parts,
+            answer=answer,
+            parts=parts,
             successor_id=self.successor_id,
         )
 
@@ -710,9 +652,10 @@ class ConversationRecord(BaseModel):
 
         Includes ``error``, the turn's raw internal detail, so it is only for a
         caller with authority over the route's key. A send record's ``attempts`` is
-        ``None``: no count is taken of them outside an ask's own.
+        ``None``: no count is taken of them outside an ask's own. A masked part is served masked,
+        with no delivery text.
         """
-        served = self.model_dump(mode="json")
+        served = self.model_dump(mode="json", exclude=_WITHHELD_FROM_VIEWS)
         if self.origin == "send":
             served["attempts"] = None
         return served
@@ -730,10 +673,12 @@ class ConversationRecord(BaseModel):
         message / event) this caller sent. ``turn_message_id`` is published on the records that
         carry it, a send record and a completion. A send record publishes its ``sent_by``, whether
         its ask was ``sensitive`` and the reply's ``answer`` (``None`` on a sensitive ask) and
-        ``reply_to``; its ``sends`` are delivery bookkeeping and stay withheld.
+        ``reply_to``; its ``sends`` are delivery bookkeeping and stay withheld. A masked part is
+        served masked, with no delivery text.
         """
         return self.model_dump(
             mode="json",
+            exclude=_WITHHELD_FROM_VIEWS,
             include={
                 "message_id": True,
                 "route_name": True,
@@ -772,13 +717,7 @@ __all__ = [
     "SEND_ONLY_STATUSES",
     "SUCCESSOR_ANSWER_STATUSES",
     "TERMINAL_STATUSES",
-    "AskReply",
-    "AskReplyView",
-    "AskSend",
-    "AskSendView",
     "ConversationRecord",
     "DeliveryStatus",
     "MemoryAppended",
-    "SentBy",
-    "SentMessage",
 ]

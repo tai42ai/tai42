@@ -27,9 +27,8 @@ ingestion seam): the matched route's declared bound drives BOTH the up-front
 Content-Length reject and the running-total guard, so that ONE route streams a large
 payload while every other route keeps the app cap — never a global raise; its declared
 ``max_body_refusal`` is the 413's text past that bound. A route declaring none keeps the app
-cap where a more general route that declares one also matches its paths. The per-route bounds
-are compiled into a small table (the routes that declare one, each with the narrower routes
-that declare none) memoized against the route registry version.
+cap, whatever another route that also matches its paths declares. The per-route bounds are
+compiled into a table memoized against the route registry version.
 """
 
 from __future__ import annotations
@@ -61,10 +60,7 @@ class _RouteBodyCap:
 
 
 def _project_body_cap(meta: RouteMetadata) -> _RouteBodyCap | None:
-    """A route's declared per-route body bound, or ``None`` to skip it.
-
-    Routes that declare none are skipped, so the per-request lookup reads only the few that do.
-    """
+    """A route's declared per-route body bound, or ``None`` when it declares none."""
     if meta.max_body_bytes is None:
         return None
     return _RouteBodyCap(max_bytes=meta.max_body_bytes, refusal=meta.max_body_refusal)

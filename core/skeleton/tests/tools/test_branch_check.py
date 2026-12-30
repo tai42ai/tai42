@@ -13,6 +13,13 @@ import pytest
 from fastmcp.tools.base import Tool
 
 from tai42_skeleton.app.instance import app
+from tai42_skeleton.exceptions.exceptions import TaiValidationError
+from tai42_skeleton.tools.binding.branch import (
+    added_branch_names,
+    branch_names,
+    refuse_ambiguous_branches,
+    renamed_branches,
+)
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
@@ -82,18 +89,14 @@ def test_an_empty_factory_message_reads_as_its_type_name():
     run_within(booted_check_app(), body)
 
 
-def test_locality_order_and_same_name_return_are_refused_in_the_binds_words():
+def test_locality_order_is_refused_in_the_binds_words():
     async def body() -> None:
         before = await _surface()
         exc = _refusal("echo", ["relocx", "localw"], await _echo())
         assert str(exc).startswith(
             "extension 'localw' on tool 'echo' cannot bind: tool 'echo': extension 'localw' requires body locality"
         )
-        exc = _refusal("echo", ["sameret"], await _echo())
-        assert str(exc) == (
-            "extension 'sameret' on tool 'echo' cannot bind: Extension 'sameret' returned the same name 'echo' "
-            "as the original tool. Extensions must return a new name to create a branch."
-        )
+        app.extensions.check_combo("echo", ["sameret"], base=await _echo())
         assert await _surface() == before
 
     run_within(booted_check_app(), body)
@@ -166,3 +169,58 @@ def test_served_bases_maps_every_served_name_to_the_tool_get_tool_returns():
         assert "echo" not in await app.extensions.served_bases()
 
     run_within(booted_check_app(), body)
+
+
+def _set(name: str, **config: Any) -> dict[str, Any]:
+    return {"name": name, "config": config}
+
+
+def test_every_layer_of_every_combo_is_a_named_branch():
+    combos = [[], ["a", _set("b", n=1)], ["b"]]
+
+    assert branch_names("t", combos) == {"t_a", "t_a_b", "t_b"}
+    assert branch_names("t", []) == frozenset()
+
+
+def test_the_added_branches_are_those_the_replaced_combos_do_not_compose():
+    assert added_branch_names("t", [["a"], ["a", "b"]], [["a"]]) == {"t_a_b"}
+    assert added_branch_names("t", [["a"]], [["a"], ["b"]]) == frozenset()
+    assert added_branch_names("t", [], [["a"]]) == frozenset()
+
+
+def test_every_branch_pairs_with_its_name_under_the_new_tool():
+    combos = [[], ["a", _set("b", n=1)], ["b"], ["a"]]
+
+    assert renamed_branches("t", "u", combos) == [("t_a", "u_a"), ("t_a_b", "u_a_b"), ("t_b", "u_b")]
+    assert renamed_branches("t", "u", []) == []
+
+
+@pytest.mark.parametrize(
+    "combos",
+    [
+        [[_set("a", n=1)], [_set("a", n=1), "b"]],
+        [["a"], [_set("a"), "b"]],
+        [[_set("a", n=1)], ["b", _set("a", n=2)]],
+    ],
+    ids=["a-shared-layer", "a-bare-name-and-empty-settings", "different-names"],
+)
+def test_combos_that_share_a_layer_or_nothing_pass(combos: list[list[Any]]):
+    refuse_ambiguous_branches("t", combos)
+
+
+@pytest.mark.parametrize(
+    ("combos", "branch"),
+    [
+        ([[_set("a", n=1)], [_set("a", n=2), "b"]], "t_a"),
+        ([["a", _set("b", n=1)], ["a", _set("b", n=2)]], "t_a_b"),
+        ([[_set("a", n=1), "b"], [_set("a", n=1)], ["a_b"]], "t_a_b"),
+    ],
+    ids=["the-first-layer", "a-later-layer", "different-extensions"],
+)
+def test_two_combos_that_make_one_name_from_different_layers_are_refused(combos: list[list[Any]], branch: str):
+    with pytest.raises(TaiValidationError) as caught:
+        refuse_ambiguous_branches("t", combos)
+
+    assert str(caught.value) == (
+        f"tool 't': two extension combos make its branch '{branch}' with different extensions or settings"
+    )

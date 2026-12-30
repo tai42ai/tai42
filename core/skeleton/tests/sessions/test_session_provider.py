@@ -33,7 +33,15 @@ async def test_bring_compute_up_creates_the_session_on_the_suite_s_provider(
         kind=cast(Any, ScriptedKind("scripted")),
         template=AgentTemplate(name="assistant", version=1, kind="scripted", instructions="be brief"),
         record=cast(
-            Any, SimpleNamespace(network="egress", disk_class=None, sandbox_session_id=None, owner="user:alice")
+            Any,
+            SimpleNamespace(
+                network="egress",
+                cpu=None,
+                memory_mb=None,
+                disk_class=None,
+                sandbox_session_id=None,
+                owner="user:alice",
+            ),
         ),
     )
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
+
 import pytest
 from starlette.applications import Starlette
 from starlette.routing import Route
@@ -10,9 +12,12 @@ from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
 from tests._deep_json import deepest_json_array
 
 from tai42_skeleton.hooks.trigger_links import TriggerLinkRecord
-from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError, ValidationRejectedError
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
+from tai42_skeleton.ownership import check as check_module
 from tai42_skeleton.routers import hooks as hooks_router
 
+from ..._fakes.caller_identity import bound_caller_identity
+from ..._fakes.ownership_check import set_ownership_gate
 from .conftest import all_runs, fail_times, held_run, hook, operator
 
 _VIEW_FIELDS = {
@@ -157,12 +162,6 @@ async def test_a_cursor_of_the_other_section_is_refused(backend, world, hook_run
     assert str(refused.value) == "'cursor' is malformed; use only a next_cursor a prior page returned"
 
 
-async def test_list_rejects_an_unknown_status(backend, world, hook_runs, monkeypatch) -> None:
-    ops = operator(monkeypatch, hook_runs.use(backend.manager()))
-    with pytest.raises(ValidationRejectedError):
-        await ops.list_hook_runs(status="pending")  # pyright: ignore[reportArgumentType]
-
-
 async def test_a_page_size_below_one_is_refused_as_every_paged_door_does(
     backend, world, hook_runs, monkeypatch
 ) -> None:
@@ -256,3 +255,102 @@ async def test_discard_deletes_a_failed_run_for_good(backend, world, hook_runs, 
     with pytest.raises(NotFoundError):
         await ops.discard_hook_run(run_id)
     assert len(world.tools.calls) == 1
+
+
+# -- the runs of a hook the caller may not reach -----------------------------------------
+
+
+@pytest.fixture
+def two_owners(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ownership rule on; every role reads the hooks."""
+
+    async def _readable(tags: Collection[str]) -> frozenset[str]:
+        return frozenset(tags)
+
+    set_ownership_gate(monkeypatch, enable=True)
+    monkeypatch.setattr(check_module, "readable_feature_tags", _readable)
+
+
+async def _failed_run_each(manager, world, hook_runs, clock) -> dict[str, str]:
+    """One failed run each of alice's hook, bob's private one, bob's shared one and one since removed, in that order."""
+    world.tools.behave["probe"] = fail_times(4, lambda: RuntimeError("tool down"))
+    await manager.register(hook("mine", topic="mine", owner="alice"))
+    await manager.register(hook("private", topic="private", owner="bob"))
+    await manager.register(hook("shared", topic="shared", owner="bob", visibility="shared", shared_with=["alice"]))
+    await manager.register(hook("removed", topic="removed", owner="bob"))
+    ids = {}
+    for name in ("mine", "private", "shared", "removed"):
+        clock.advance(1)
+        [ids[name]] = (await manager.on_event(name, {"n": 1})).run_ids
+        await hook_runs.drain()
+    await manager.unregister("removed")
+    return ids
+
+
+@pytest.mark.usefixtures("two_owners")
+async def test_the_runs_of_a_hook_out_of_the_caller_s_reach_are_neither_listed_nor_counted(
+    backend, world, hook_runs, clock, monkeypatch
+) -> None:
+    manager = hook_runs.use(backend.manager())
+    ids = await _failed_run_each(manager, world, hook_runs, clock)
+    hook_runs.off_serving_loop()
+    await manager.on_event("private", {"n": 2})
+    [pending] = (await manager.on_event("mine", {"n": 2})).run_ids
+    ops = operator(monkeypatch, manager)
+
+    with bound_caller_identity("k-alice", owner="alice"):
+        page = await ops.list_hook_runs()
+    assert [item["id"] for item in page["items"]] == [pending, ids["removed"], ids["shared"], ids["mine"]]
+    assert (page["outstanding"], page["failed"], page["next_cursor"]) == (1, 3, None)
+
+    with bound_caller_identity("k-bob", owner="bob"):
+        page = await ops.list_hook_runs(status="failed")
+    assert [item["id"] for item in page["items"]] == [ids["removed"], ids["shared"], ids["private"]]
+    assert (page["outstanding"], page["failed"]) == (1, 3)
+
+
+@pytest.mark.usefixtures("two_owners")
+async def test_a_page_past_runs_out_of_reach_is_full_and_its_cursor_goes_on(
+    backend, world, hook_runs, clock, monkeypatch
+) -> None:
+    manager = hook_runs.use(backend.manager())
+    await manager.register(hook("mine", topic="mine", owner="alice"))
+    await manager.register(hook("private", topic="private", owner="bob"))
+    hook_runs.off_serving_loop()
+    mine = []
+    for _ in range(3):
+        for _ in range(4):
+            clock.advance(1)
+            await manager.on_event("private", {"n": 1})
+        clock.advance(1)
+        mine += (await manager.on_event("mine", {"n": 1})).run_ids
+    ops = operator(monkeypatch, manager)
+
+    with bound_caller_identity("k-alice", owner="alice"):
+        first = await ops.list_hook_runs(page_size=2)
+        second = await ops.list_hook_runs(page_size=2, cursor=first["next_cursor"])
+    assert [item["id"] for item in first["items"]] == mine[:2]
+    assert [item["id"] for item in second["items"]] == mine[2:]
+    assert second["next_cursor"] is None
+
+
+@pytest.mark.usefixtures("two_owners")
+async def test_a_run_of_a_hook_out_of_the_caller_s_reach_is_not_there_to_retry_or_discard(
+    backend, world, hook_runs, clock, monkeypatch
+) -> None:
+    manager = hook_runs.use(backend.manager())
+    ids = await _failed_run_each(manager, world, hook_runs, clock)
+    ops = operator(monkeypatch, manager)
+
+    with bound_caller_identity("k-alice", owner="alice"):
+        for act in (ops.retry_hook_run, ops.discard_hook_run):
+            with pytest.raises(NotFoundError, match=f"^no hook run {ids['private']}$"):
+                await act(ids["private"])
+        assert (await held_run(manager, ids["private"])).status == "failed"
+        for name in ("mine", "shared", "removed"):
+            assert await ops.discard_hook_run(ids[name]) == {"discarded": ids[name]}
+    with bound_caller_identity("k-bob", owner="bob"):
+        assert (await ops.retry_hook_run(ids["private"]))["status"] == "running"
+        await hook_runs.drain()
+        assert await ops.discard_hook_run(ids["private"]) == {"discarded": ids["private"]}
+    assert await all_runs(manager) == []

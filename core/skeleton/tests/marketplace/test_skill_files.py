@@ -11,6 +11,7 @@ from tests.db._hook_editable import DIST as HOOK_DIST
 from tests.db._hook_editable import lay_out as lay_out_hook_editable
 from tests.db._hook_editable import spec_yaml as hook_editable_spec
 
+from tai42_skeleton.marketplace import skill_files
 from tai42_skeleton.marketplace.errors import MarketplaceError
 from tai42_skeleton.marketplace.skill_files import (
     WrittenSkillFolders,
@@ -18,7 +19,10 @@ from tai42_skeleton.marketplace.skill_files import (
     installed_skill_version_folder,
     write_skill_folders,
 )
+from tai42_skeleton.storage.ownership import StoredFileRecordHomeRefusalError
 
+from .._fakes.stored_file_ownership import HomeRefusedClaimLandings, install_stored_file_ownership
+from ._skill_files_world import skill_spec, skill_world, version_folder
 from ._specs import make_spec, skill_item
 
 
@@ -69,3 +73,19 @@ async def test_a_skill_write_whose_distribution_cannot_be_read_names_why(
 
     with pytest.raises(MarketplaceError, match=cause):
         await write_skill_folders(spec, WrittenSkillFolders())
+
+
+async def test_an_installed_file_whose_record_the_home_refuses_leaves_nothing_though_a_hook_names_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spec = skill_spec()
+    files = [("SKILL.md", b"# Notes")]
+    monkeypatch.setattr(skill_files, "_installed_item_files", lambda _spec, items: [(item, files) for item in items])
+    with skill_world(monkeypatch) as world:
+        world.hold(monkeypatch, f"{version_folder(spec.version)}/SKILL.md")
+        install_stored_file_ownership(monkeypatch, HomeRefusedClaimLandings())
+
+        with pytest.raises(StoredFileRecordHomeRefusalError):
+            await write_skill_folders(spec, WrittenSkillFolders())
+
+        assert world.stored(version_folder(spec.version)) == {}

@@ -33,6 +33,7 @@ from tai42_skeleton.states.outbox.drain import outbox_apply_scope, run_entry_dra
 from tai42_skeleton.states.outbox.keys import record_key, subject_key_of
 from tai42_skeleton.states.outbox.metrics import outbox_metrics
 
+from ..._fakes.caller_identity import deployment_caller
 from ..conftest import REAL_POSTGRES_FIXTURES, ProbeKind
 from .conftest import OutboxBed, execute, hold_on_outcome, mark_write, new_turn, on_turn
 
@@ -201,23 +202,24 @@ async def test_a_write_whose_program_declares_params_but_not_status_is_refused_a
     marks: OutboxBed,
 ) -> None:
     template = f"tp-{uuid.uuid4().hex[:12]}"
-    await marks.svc.put_template(
-        StateTemplateDocument.model_validate(
-            {
-                "name": template,
-                "schema": {"type": "object", "properties": {"tag": {"type": "string"}}},
-                "template_jq": {
-                    "tag": {
-                        "purpose": "update",
-                        "params": ["label"],
-                        "writes": [["tag"]],
-                        "jq": {"content": '[{op: "set", path: ["tag"], value: $input.label}]'},
+    with deployment_caller():
+        await marks.svc.put_template(
+            StateTemplateDocument.model_validate(
+                {
+                    "name": template,
+                    "schema": {"type": "object", "properties": {"tag": {"type": "string"}}},
+                    "template_jq": {
+                        "tag": {
+                            "purpose": "update",
+                            "params": ["label"],
+                            "writes": [["tag"]],
+                            "jq": {"content": '[{op: "set", path: ["tag"], value: $input.label}]'},
+                        },
                     },
-                },
-            }
-        ),
-        replace=False,
-    )
+                }
+            ),
+            replace=False,
+        )
     try:
         await marks.svc.attach(marks.state, template, AttachBody(path=["t"]))
         tag = mark_write(marks).model_copy(update={"template_jq": "tag"})

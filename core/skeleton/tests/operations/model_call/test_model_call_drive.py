@@ -7,9 +7,9 @@ from typing import Any
 
 import pytest
 from langchain_core.messages import HumanMessage
+from langchain_core.tools import ToolException
 from tai42_kit.llm.stream_projection import LoopEvent
 
-from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.model_call.errors import (
     ProviderRefusalError,
     StepBoundReachedError,
@@ -17,6 +17,7 @@ from tai42_skeleton.operations.model_call.errors import (
 )
 from tai42_skeleton.operations.model_call.names import stored_thread_name
 from tai42_skeleton.operations.model_call.operation import CallReport, reporting_call
+from tai42_skeleton.tools.binding.errors import UnreachedToolError
 
 from ..._fakes.scripted_chat import answer, call
 from ._rig import Rig, RigTool, rig_bound
@@ -81,7 +82,7 @@ async def test_unseen_lines_are_written_before_the_input(rig: Rig) -> None:
 
 async def test_a_refused_call_writes_no_line(rig: Rig) -> None:
     rig.script()
-    with pytest.raises(BadRequestError, match="unknown tool missing"):
+    with pytest.raises(UnreachedToolError, match=r"^unknown tool: missing$"):
         await rig.call(
             input={"text": "hi", "unseen": [{"role": "user", "content": "x"}]}, thread="t", tools=["missing"]
         )
@@ -142,3 +143,47 @@ async def test_an_error_of_the_event_sink_comes_out_of_the_call_which_reports_no
     with reporting_call(report), pytest.raises(RuntimeError, match=r"^the sink broke$"):
         await rig.call(input={"text": "hi"}, **({"thread": thread} if thread is not None else {}))
     assert (report.run_id, report.end) == ("run-1", None)
+
+
+def _failing() -> str:
+    raise ToolException("no card was sent")
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_a_call_that_ends_on_a_stop_tool_answers_nothing(rig: Rig, streamed: bool) -> None:
+    rig.tools.add(RigTool(name="send", run=lambda: "sent"))
+    model = rig.script(call("send"))
+    events: list[LoopEvent] = []
+
+    async def sink(event: LoopEvent) -> None:
+        events.append(event)
+
+    report = CallReport(sink=sink if streamed else None)
+    with reporting_call(report):
+        assert await rig.call(input={"text": "hi"}, tools=["send"], stop_after_tools=["send"]) is None
+
+    assert report.end is not None
+    assert (report.end.answer, report.end.pause) == (None, None)
+    assert report.end.usage == {"input_tokens": 3, "output_tokens": 2, "cost_usd": None}
+    assert len(model.sent) == 1
+    assert [event.name for event in events if event.name != "message.delta"] == (
+        ["tool.call", "tool.result"] if streamed else []
+    )
+
+
+async def test_a_stop_tool_that_fails_is_answered_by_the_model(rig: Rig) -> None:
+    rig.tools.add(RigTool(name="send", run=_failing))
+    rig.script(call("send"), answer("it could not be sent"))
+    assert await rig.call(input={"text": "hi"}, tools=["send"], stop_after_tools=["send"]) == "it could not be sent"
+
+
+async def test_the_next_turn_of_a_thread_that_ended_on_a_stop_tool_asks_the_model(rig: Rig) -> None:
+    rig.tools.add(RigTool(name="send", run=lambda: "sent"))
+    rig.script(call("send"))
+    assert await rig.call(input={"text": "hi"}, thread="t", tools=["send"], stop_after_tools=["send"]) is None
+    model = rig.script(answer("you are welcome"))
+    assert (
+        await rig.call(input={"text": "thanks"}, thread="t", tools=["send"], stop_after_tools=["send"])
+        == "you are welcome"
+    )
+    assert [m.type for m in model.sent[0]][-4:] == ["human", "ai", "tool", "human"]

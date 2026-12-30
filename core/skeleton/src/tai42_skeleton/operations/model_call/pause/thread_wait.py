@@ -23,7 +23,7 @@ from tai42_skeleton.interactions.kill import kill_run_if_pending
 from tai42_skeleton.interactions.parked_runs import open_run_parks
 from tai42_skeleton.operations.model_call.errors import OwnRunsPauseError
 from tai42_skeleton.operations.model_call.pause.index import pause_index, pause_index_configured
-from tai42_skeleton.operations.model_call.pause.takedown import abort_step
+from tai42_skeleton.operations.model_call.pause.takedown import abort_step, live_entry
 from tai42_skeleton.operations.model_call.thread_lease import WaitBound, held_for_drive, refuse_own_calls_thread
 from tai42_skeleton.operations.model_call.thread_store import CallThread
 
@@ -39,7 +39,7 @@ PAUSED_STATE: Final = "its paused run is still being resumed"
 _READ_INTERVAL_SECONDS: Final = 1.0
 
 
-async def _end_unheld_step(thread_key: str, step: str, entry: dict | None) -> None:
+async def _end_unheld_step(thread_key: str, step: str) -> None:
     """End a step the platform holds nothing of under its lease; nothing where it ended.
 
     Nothing either while a drive holds it, or a run it alone waited on: the step is then read again.
@@ -52,7 +52,7 @@ async def _end_unheld_step(thread_key: str, step: str, entry: dict | None) -> No
         return
     try:
         if await index.read_barrier(thread_key, step) is not None:
-            await abort_step(lease, UNHELD_STEP_CAUSE, entry=entry)
+            await abort_step(lease, UNHELD_STEP_CAUSE)
     except DriveInProgressError:
         return
     finally:
@@ -61,16 +61,10 @@ async def _end_unheld_step(thread_key: str, step: str, entry: dict | None) -> No
 
 async def _read_once(thread: CallThread, step: str) -> None:
     """Refuse the call where the step is its own run's, else do the first of the three things that applies."""
-    index = pause_index()
-    barrier = await index.read_barrier(thread.key, step)
+    barrier = await pause_index().read_barrier(thread.key, step)
     if barrier is None:
         return
-    entry = None
-    for member in barrier.expected:
-        read = await index.read_entry(member)
-        if read is not None and index.tombstone_kind(read) == "live":
-            entry = read
-            break
+    entry = await live_entry(barrier)
     run_delivery_id = entry["run_delivery_id"] if entry is not None else None
     if run_delivery_id is not None:
         if run_delivery_id == get_run_delivery_id():
@@ -79,7 +73,7 @@ async def _read_once(thread: CallThread, step: str) -> None:
             return
         if await open_run_parks(run_delivery_id):
             return
-    await _end_unheld_step(thread.key, step, entry)
+    await _end_unheld_step(thread.key, step)
 
 
 async def _step_stands(thread: CallThread) -> bool:

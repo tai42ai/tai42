@@ -110,6 +110,7 @@ def test_harness_never_sets_multiproc_env() -> None:
         telegram_api_base_url=UNSERVED_URL,
         slack_api_base_url=f"{UNSERVED_URL}/api",
         twilio_api_base_url=UNSERVED_URL,
+        whatsapp_api_base_url=UNSERVED_URL,
         oauth_mcp_base_url=UNSERVED_URL,
     )
     variants = resolve_variants(HarnessSettings())

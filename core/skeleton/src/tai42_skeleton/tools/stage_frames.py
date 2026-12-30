@@ -1,27 +1,32 @@
-"""The preset stage frames a park captures, and the stages a platform drive binds.
+"""The frames of the dispatches in flight: the records they run under, and the preset stages a park captures.
 
-A preset dispatch pushes its frame for the duration of its forward. A park raised beneath it sorts
-the frames it sits under by where each preset's result reappears after the resume: the answer the
+A dispatch under an owned record pushes the record's frame for its duration (:func:`record_frame`), a
+preset's its stage with it (:func:`preset_frame`). A run stored to go on later, or a job made from it,
+keeps the record frames and is run under them again (:func:`record_frames_bound`); the outermost
+dispatch of a run leaves them in force, for the run was started under them.
+
+A park sorts the stage frames it sits under by where each preset's result reappears after the resume: the answer the
 driver's continuation receives, the resumed drive's terminal, a chained run's terminal fired along
 its routing. A nested run's end passes the frames its starting run pushed around it
 (:func:`stages_dispatched_under`).
 
-The frames live in a context variable holding an immutable tuple, so concurrent sibling calls each
-see only their own ancestors' frames. The outermost dispatch of a run opens an empty stack and
+The frames live in context variables holding immutable tuples, so concurrent sibling calls each
+see only their own ancestors' frames. The outermost dispatch of a run opens an empty stage stack and
 records the door's run face (:func:`run_stage_scope`); a platform drive of a park binds the stages
-the park captured and opens an empty stack of its own (:func:`drive_output_stages`).
+the park captured and opens an empty stage stack of its own (:func:`drive_output_stages`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
 
 from tai42_contract.interactions import RunFailed, chained_lineage, current_run_face, get_chained_resume
-from tai42_contract.presets import PresetOutputStage, PresetParkStages, preset_output_failed_outcome
+from tai42_contract.ownership import OwnedKind, RecordFrame
+from tai42_contract.presets import PRESET_KIND, PresetOutputStage, PresetParkStages, preset_output_failed_outcome
 from tai42_kit.presets import PresetOutputError
 
 from tai42_skeleton.tools.output_stages import apply_output_stages
@@ -41,8 +46,20 @@ class StageFrame:
     lineage_len: int
 
 
+@dataclass(frozen=True, eq=False, slots=True)
+class _RecordInFlight:
+    """One record frame in force and the run face its dispatch ran under, :data:`_CARRIED` for one bound again."""
+
+    frame: RecordFrame
+    face: object
+
+
+#: The face of the frames a stored run or a job is run under again: no run made those dispatches itself.
+_CARRIED: Final = object()
+
 # An immutable tuple per context: sibling tasks each see exactly their own ancestors' frames.
 _STAGE_FRAMES: ContextVar[tuple[StageFrame, ...]] = ContextVar("tai42_preset_stage_frames", default=())
+_RECORD_FRAMES: ContextVar[tuple[_RecordInFlight, ...]] = ContextVar("tai42_record_frames", default=())
 
 
 # The run face of the door the current run entered through; ``None`` inside a platform drive,
@@ -50,6 +67,41 @@ _STAGE_FRAMES: ContextVar[tuple[StageFrame, ...]] = ContextVar("tai42_preset_sta
 _DOOR_FACE: ContextVar[object | None] = ContextVar("tai42_preset_door_face", default=None)
 # The stages of the park a platform drive is driving; ``None`` outside a drive.
 _DRIVE_STAGES: ContextVar[PresetParkStages | None] = ContextVar("tai42_preset_drive_stages", default=None)
+
+
+@contextmanager
+def record_frame(kind: OwnedKind, name: str) -> Iterator[None]:
+    """Push the frame of the record ``name`` of ``kind`` for the duration of what is dispatched under it."""
+    in_flight = _RecordInFlight(RecordFrame(kind=kind.key, name=name), current_run_face())
+    token = _RECORD_FRAMES.set((*_RECORD_FRAMES.get(), in_flight))
+    try:
+        yield
+    finally:
+        _RECORD_FRAMES.reset(token)
+
+
+@contextmanager
+def record_frames_bound(frames: Iterable[RecordFrame]) -> Iterator[None]:
+    """Run a stored run or a job under ``frames``, outermost first, in place of the record frames around it."""
+    token = _RECORD_FRAMES.set(tuple(_RecordInFlight(frame, _CARRIED) for frame in frames))
+    try:
+        yield
+    finally:
+        _RECORD_FRAMES.reset(token)
+
+
+def current_record_frames() -> tuple[RecordFrame, ...]:
+    """The records every dispatch in flight here runs under, outermost first."""
+    return tuple(in_flight.frame for in_flight in _RECORD_FRAMES.get())
+
+
+def run_record_frames() -> tuple[RecordFrame, ...]:
+    """The records the run in force is dispatched under, outermost first, without those of its own dispatches.
+
+    A run stored here goes on after the dispatch it made returned, so that dispatch's record is no longer in flight.
+    """
+    face = current_run_face()
+    return tuple(in_flight.frame for in_flight in _RECORD_FRAMES.get() if in_flight.face is not face)
 
 
 @contextmanager
@@ -98,6 +150,13 @@ def stage_frame(stage: PresetOutputStage) -> Iterator[None]:
         yield
     finally:
         _STAGE_FRAMES.reset(token)
+
+
+@contextmanager
+def preset_frame(preset: str, stage: PresetOutputStage | None) -> Iterator[None]:
+    """Push the frames of the dispatch of ``preset`` for the duration of its forward: its record's, and its stage's."""
+    with record_frame(PRESET_KIND, preset), nullcontext() if stage is None else stage_frame(stage):
+        yield
 
 
 def capture_park_stages(chain_keys: Sequence[str]) -> PresetParkStages | None:

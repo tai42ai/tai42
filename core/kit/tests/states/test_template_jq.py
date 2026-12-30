@@ -23,8 +23,11 @@ from tai42_kit.states.template_jq import (
     select_template_jq,
     sibling_prelude,
 )
-from tai42_kit.utils.data.jq_errors import JqLibraryError, JqProgramError
-from tai42_kit.utils.data.jq_library import JqLibrary, bind_library_provider, build_library, pinned
+from tai42_kit.utils.data.jq_errors import JqCompileError, JqProgramError
+from tai42_kit.utils.data.jq_library import build_library, pinned
+from tai42_kit.utils.data.jq_util import compile_check
+
+pytestmark = pytest.mark.usefixtures("empty_jq_library")
 
 _STATE = "status"
 
@@ -191,8 +194,7 @@ async def test_a_program_that_emits_nothing_is_the_authors_refusal() -> None:
     with pytest.raises(ValueValidationError) as excinfo:
         await evaluate_input_program(_bound("empty"), {}, _Record(None))
     assert str(excinfo.value) == (
-        "template_jq 'peek' on template 'probe' failed to evaluate: "
-        "jq expression produced no output (empty pipeline): 'empty'"
+        "template_jq 'peek' on template 'probe' failed to evaluate: jq expression produced no output (empty pipeline)"
     )
 
 
@@ -487,6 +489,15 @@ async def test_an_input_program_whose_body_does_not_compile_is_refused_naming_it
     assert "syntax error" in str(raised.value)
 
 
+async def test_a_fault_in_a_called_sibling_is_told_at_the_line_and_column_typed() -> None:
+    prelude = _prelude({"a": ".rows\n| map(.n)\n| sort_by($order)", "b": "tjq_a({}) | length"})
+    with pytest.raises(JqCompileError) as raised:
+        await compile_check("tjq_a({}) | length", prelude=prelude)
+    assert str(raised.value) == (
+        "jq: error: $order is not defined at <prelude>, def tjq_a/1, line 3, column 11\njq: 1 compile error"
+    )
+
+
 async def test_an_update_program_is_not_refused_for_a_faulty_input_sibling() -> None:
     programs = {"add": _program("update", "[]"), "b": _program("input", "(")}
 
@@ -506,20 +517,10 @@ async def test_a_program_calling_a_library_def_runs_it_and_is_handed_what_the_de
     assert handed_run.handed == [({"n": 2}, {"parameters": {"limit": 3}, "declarations": None, "params": None})]
 
 
-async def test_a_library_that_fails_to_load_is_the_programs_refusal() -> None:
-    class _Broken:
-        async def current(self) -> JqLibrary:
-            raise JqLibraryError("jq library file 'lib/x.jq' is not a run of top-level defs: refused")
-
-        def note_reads(self, files: object) -> None:
-            raise AssertionError(files)
-
-    replaced = bind_library_provider(_Broken())
-    try:
-        with pytest.raises(ValueValidationError, match=r"failed to evaluate: jq library file 'lib/x.jq'"):
-            await evaluate_input_program(_bound("."), {}, _Record({"probe": {}}))
-    finally:
-        bind_library_provider(replaced)
+async def test_a_library_def_that_cannot_be_read_is_the_programs_refusal() -> None:
+    refusal = r"failed to evaluate: calls odd/0 of jq library file 'lib/x.jq', which cannot be read"
+    with pinned(build_library({"lib/x.jq": "def odd: other::f;"})), pytest.raises(ValueValidationError, match=refusal):
+        await evaluate_input_program(_bound("odd"), {}, _Record({"probe": {}}))
 
 
 async def test_an_ops_guard_is_read_at_the_attachments_place() -> None:

@@ -13,16 +13,48 @@ namespace: :class:`LlmCheckpointConnectionOptions`.
 """
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, ClassVar, Literal, Self
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from pydantic.config import JsonDict
 from pydantic_settings import SettingsConfigDict
 from tai42_contract.template import TemplatedText
 
 from tai42_kit.clients.settings import PostgresConnectionOptions, RedisConnectionOptions
-from tai42_kit.settings import TaiBaseSettings, settings_cache
+from tai42_kit.settings import OwnRules, TaiBaseSettings, own_model_of, own_over, settings_cache
 
 ContextOverflowMethod = Literal["trimming", "summarization", "context_editing"]
+
+# The mark of a field a model call may set its own value for.
+_OWN_OF_A_MODEL_CALL: JsonDict = {"own_of": "model call"}
+
+
+def _start_on_with_the_last_strategy(settings: "TrimmingMiddlewareSettings") -> "TrimmingMiddlewareSettings":
+    """``settings``; raises where a start constraint is set with the strategy first."""
+    if settings.start_on and settings.strategy == "first":
+        raise ValueError("TRIMMING_MIDDLEWARE_START_ON needs TRIMMING_MIDDLEWARE_STRATEGY=last")
+    return settings
+
+
+def _composable_methods(methods: list[ContextOverflowMethod]) -> list[ContextOverflowMethod]:
+    """``methods`` without duplicates, in order; raises where trimming stands with another method.
+
+    An empty list is allowed and means no context management.
+    """
+    deduped = list(dict.fromkeys(methods))
+    # Trimming deletes whole messages, discarding the history the other strategies need.
+    if "trimming" in deduped and len(deduped) > 1:
+        raise ValueError(
+            "'trimming' cannot be composed with other methods: it drops whole "
+            "messages, discarding the history the other strategies operate on"
+        )
+    return deduped
+
+
+def _with_composable_methods(settings: "ContextOverflowSettings") -> "ContextOverflowSettings":
+    """``settings`` with its methods as :func:`_composable_methods` accepts them."""
+    return settings.model_copy(update={"methods": _composable_methods(settings.methods)})
 
 
 class TrimmingMiddlewareSettings(TaiBaseSettings):
@@ -36,6 +68,7 @@ class TrimmingMiddlewareSettings(TaiBaseSettings):
     """
 
     model_config = SettingsConfigDict(env_prefix="TRIMMING_MIDDLEWARE_")
+    own_rules: ClassVar[OwnRules] = (_start_on_with_the_last_strategy,)
 
     strategy: Literal["first", "last"] = Field(
         default="last",
@@ -43,16 +76,19 @@ class TrimmingMiddlewareSettings(TaiBaseSettings):
             "Which messages trimming keeps: the most recent (last), or the earliest (first) and the current turn, "
             "which is the newest human message and all after it."
         ),
+        json_schema_extra=_OWN_OF_A_MODEL_CALL,
     )
     max_tokens: int = Field(
         default=10_000,
         description="Token budget of the history sent to the model; the strategy says which messages beyond it go.",
+        json_schema_extra=_OWN_OF_A_MODEL_CALL,
     )
     include_system: bool = Field(
         default=True,
         description=(
             "Whether the caller's system prompt counts against the token budget; false budgets the history alone."
         ),
+        json_schema_extra=_OWN_OF_A_MODEL_CALL,
     )
     allow_partial: bool = Field(
         default=False,
@@ -60,6 +96,7 @@ class TrimmingMiddlewareSettings(TaiBaseSettings):
             "Whether a message may be cut part-way to fit the budget; false keeps or drops whole messages. "
             "A message is never cut to none of its text."
         ),
+        json_schema_extra=_OWN_OF_A_MODEL_CALL,
     )
     end_on: str | Sequence[str] | None = Field(
         default=None,
@@ -67,6 +104,7 @@ class TrimmingMiddlewareSettings(TaiBaseSettings):
             'Message type or types the kept history must end on, for example "human"; empty sets no constraint. '
             "A current turn that holds a tool result is never cut by it."
         ),
+        json_schema_extra=_OWN_OF_A_MODEL_CALL,
     )
     start_on: str | Sequence[str] | None = Field(
         default=None,
@@ -74,12 +112,12 @@ class TrimmingMiddlewareSettings(TaiBaseSettings):
             'Message type or types the kept history must start on, for example "human"; empty sets no constraint. '
             "Only with the strategy last."
         ),
+        json_schema_extra=_OWN_OF_A_MODEL_CALL,
     )
 
     @model_validator(mode="after")
     def _start_on_needs_the_last_strategy(self) -> Self:
-        if self.start_on and self.strategy == "first":
-            raise ValueError("TRIMMING_MIDDLEWARE_START_ON needs TRIMMING_MIDDLEWARE_STRATEGY=last")
+        _start_on_with_the_last_strategy(self)
         return self
 
 
@@ -95,6 +133,7 @@ class ContextOverflowSettings(TaiBaseSettings):
     """
 
     model_config = SettingsConfigDict(env_prefix="CONTEXT_OVERFLOW_")
+    own_rules: ClassVar[OwnRules] = (_with_composable_methods,)
 
     methods: list[ContextOverflowMethod] = Field(
         default=["trimming"],
@@ -102,25 +141,13 @@ class ContextOverflowSettings(TaiBaseSettings):
             "How a conversation past its limit is reduced, as a JSON list of trimming, summarization and "
             "context_editing; trimming cannot be combined with the others. An empty list turns it off."
         ),
+        json_schema_extra=_OWN_OF_A_MODEL_CALL,
     )
 
     @field_validator("methods")
     @classmethod
-    def _normalize_methods(cls, value: list[str]) -> list[str]:
-        # Silently normalize harmless input: drop duplicates (order-preserving).
-        # An empty list is allowed and means "no context management".
-        deduped: list[str] = []
-        for method in value:
-            if method not in deduped:
-                deduped.append(method)
-        # Genuine conflict, not normalizable: trimming deletes whole messages,
-        # discarding the history the other strategies need -> surface it.
-        if "trimming" in deduped and len(deduped) > 1:
-            raise ValueError(
-                "'trimming' cannot be composed with other methods: it drops whole "
-                "messages, discarding the history the other strategies operate on"
-            )
-        return deduped
+    def _normalize_methods(cls, value: list[ContextOverflowMethod]) -> list[ContextOverflowMethod]:
+        return _composable_methods(value)
 
 
 class SummarizationMiddlewareSettings(TaiBaseSettings):
@@ -130,12 +157,20 @@ class SummarizationMiddlewareSettings(TaiBaseSettings):
 
     trigger_tokens: int = Field(
         default=5000,
+        gt=0,
         description="History size, in tokens, at which older messages are summarized.",
+        json_schema_extra=_OWN_OF_A_MODEL_CALL,
     )
-    keep_messages: int = Field(default=20, description="Most recent messages kept word for word, never summarized.")
+    keep_messages: int = Field(
+        default=20,
+        gt=0,
+        description="Most recent messages kept word for word, never summarized.",
+        json_schema_extra=_OWN_OF_A_MODEL_CALL,
+    )
     trim_tokens_to_summarize: int = Field(
         default=4000,
         description="Most tokens of history fed into one summary call.",
+        json_schema_extra=_OWN_OF_A_MODEL_CALL,
     )
     summary_prompt: TemplatedText | None = Field(
         default=None,
@@ -143,6 +178,15 @@ class SummarizationMiddlewareSettings(TaiBaseSettings):
             "Prompt used to write the summary, as a templated text (inline content or a stored template id, "
             "plus render values); empty uses the built-in prompt."
         ),
+        json_schema_extra=_OWN_OF_A_MODEL_CALL,
+    )
+    model: str | None = Field(
+        default=None,
+        description=(
+            "Name of the chat model that writes the summary, served by the chat's provider over the chat's own "
+            "connection; empty uses the chat's model."
+        ),
+        json_schema_extra=_OWN_OF_A_MODEL_CALL,
     )
 
 
@@ -160,14 +204,91 @@ class ContextEditingSettings(TaiBaseSettings):
     trigger_tokens: int = Field(
         default=100_000,
         description="History size, in tokens, at which the oldest tool results are replaced with a placeholder.",
+        json_schema_extra=_OWN_OF_A_MODEL_CALL,
     )
-    keep_tool_results: int = Field(default=3, description="Most recent tool results never cleared.")
-    clear_at_least: int = Field(default=0, description="Fewest tokens one clearing pass reclaims; 0 sets no minimum.")
+    keep_tool_results: int = Field(
+        default=3,
+        description="Most recent tool results never cleared.",
+        json_schema_extra=_OWN_OF_A_MODEL_CALL,
+    )
+    clear_at_least: int = Field(
+        default=0,
+        description="Fewest tokens one clearing pass reclaims; 0 sets no minimum.",
+        json_schema_extra=_OWN_OF_A_MODEL_CALL,
+    )
     clear_tool_inputs: bool = Field(
         default=False,
         description="Whether the arguments of a cleared tool call are cleared too.",
+        json_schema_extra=_OWN_OF_A_MODEL_CALL,
     )
-    exclude_tools: Sequence[str] = Field(default=(), description="Names of tools whose results are never cleared.")
+    exclude_tools: Sequence[str] = Field(
+        default=(),
+        description="Names of tools whose results are never cleared.",
+        json_schema_extra=_OWN_OF_A_MODEL_CALL,
+    )
+
+
+class TrimmingOwn(own_model_of(TrimmingMiddlewareSettings)):
+    """How this call trims a long conversation; each value left unset is the installation's."""
+
+
+class SummarizationOwn(own_model_of(SummarizationMiddlewareSettings)):
+    """How this call summarizes a long conversation; each value left unset is the installation's."""
+
+
+class ContextEditingOwn(own_model_of(ContextEditingSettings)):
+    """How this call clears old tool results; each value left unset is the installation's."""
+
+
+class ContextOverflowMethodsOwn(own_model_of(ContextOverflowSettings)):
+    """Which methods shorten this call's conversation; left unset they are the installation's."""
+
+
+class ContextOverflowOwn(ContextOverflowMethodsOwn):
+    """How this call shortens a long conversation; each value left unset is the installation's."""
+
+    trimming: TrimmingOwn | None = Field(default=None, title="Trimming")
+    summarization: SummarizationOwn | None = Field(default=None, title="Summarization")
+    context_editing: ContextEditingOwn | None = Field(default=None, title="Context Editing")
+
+
+@dataclass(frozen=True)
+class ContextOverflowEffective:
+    """The context-overflow settings one loop runs with, its caller's own laid over the installation's."""
+
+    context_overflow: ContextOverflowSettings
+    trimming: TrimmingMiddlewareSettings
+    summarization: SummarizationMiddlewareSettings
+    context_editing: ContextEditingSettings
+
+    @classmethod
+    def installation(cls) -> Self:
+        """The installation's settings."""
+        return cls(
+            context_overflow=context_overflow_settings(),
+            trimming=trimming_middleware_settings(),
+            summarization=summarization_middleware_settings(),
+            context_editing=context_editing_settings(),
+        )
+
+    @classmethod
+    def of(cls, own: ContextOverflowOwn | None) -> Self:
+        """The installation's settings with the values ``own`` sets laid over them.
+
+        Raises ``ValueError``, in the words the installation's settings are refused with, where the
+        values together break a group's rule.
+        """
+        installation = cls.installation()
+        if own is None:
+            return installation
+        # The methods alone: laid over whole, the other groups would enter the methods' settings.
+        methods = ContextOverflowMethodsOwn.model_validate(own.model_dump(include={"methods"}))
+        return cls(
+            context_overflow=own_over(installation.context_overflow, methods),
+            trimming=own_over(installation.trimming, own.trimming),
+            summarization=own_over(installation.summarization, own.summarization),
+            context_editing=own_over(installation.context_editing, own.context_editing),
+        )
 
 
 class EmbeddingSettings(TaiBaseSettings):
@@ -319,6 +440,7 @@ class LLMLoopSettings(TaiBaseSettings):
             "How many times the model is re-prompted after an answer that does not match the response format; "
             "past it the run fails."
         ),
+        json_schema_extra=_OWN_OF_A_MODEL_CALL,
     )
     system_prompt_cache_default: bool = Field(
         default=True,
@@ -364,6 +486,7 @@ class LLMProviderSettings(TaiBaseSettings):
             "Minutes a checkpoint thread that may still continue (a parked run, an open conversation) is kept "
             "after its last write; longer where its run waits for longer."
         ),
+        json_schema_extra=_OWN_OF_A_MODEL_CALL,
     )
     checkpoint_retention_finished_minutes: int = Field(
         default=1440,
@@ -372,6 +495,7 @@ class LLMProviderSettings(TaiBaseSettings):
             "Minutes a checkpoint thread marked finished is kept before it is deleted; "
             "must not exceed the waiting retention. Only the deployment's own checkpoint store is swept."
         ),
+        json_schema_extra=_OWN_OF_A_MODEL_CALL,
     )
     checkpoint_inline_compress_bytes: int | None = Field(
         default=65536,
@@ -402,6 +526,26 @@ class LLMProviderSettings(TaiBaseSettings):
                 "longer than a waiting one"
             )
         return self
+
+
+# Written out: the settings' own names carry the store's prefix. The ceiling is held where the two are resolved.
+class ThreadRetentionOwn(BaseModel):
+    """How long this call's thread is kept, never longer than the installation's.
+
+    An unset ``waiting_minutes`` is the installation's; an unset ``finished_minutes`` is the installation's, but never
+    longer than this call's own waiting.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    waiting_minutes: int | None = Field(
+        default=None, gt=0, description="Minutes the thread is kept after its last write."
+    )
+    finished_minutes: int | None = Field(
+        default=None,
+        gt=0,
+        description="Minutes the thread is kept once its run has ended, where the call named no thread.",
+    )
 
 
 class LlmCheckpointConnectionOptions(RedisConnectionOptions, PostgresConnectionOptions):

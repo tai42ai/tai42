@@ -145,7 +145,7 @@ def build_overlay_patch(
 @app.command("list")
 @covers(("GET", "/api/tool-meta"))
 def list_tool_meta(ctx: typer.Context) -> None:
-    """Show the whole overlay — every folder and every per-tool row.
+    """Show the overlay — every folder, and the row of every tool in the caller's reach.
 
     Example: ``tai tool-meta list``
     """
@@ -184,11 +184,12 @@ def set_tool_meta(
         bool, typer.Option("--clear-badges", help="Clear all capability badges (send an empty set).")
     ] = False,
 ) -> None:
-    """Merge-patch a tool's overlay.
+    r"""Merge-patch a tool's overlay.
 
     Only the flags you pass are sent; omit a field to leave it unchanged.
 
-    Example: ``tai tool-meta set web_search --display-name 'Web Search' --tag research``
+    Example: ``tai tool-meta set web_search --display-name 'Web Search' \
+    --tag research``
     """
     ctx_obj = app_context(ctx)
     _reject_conflicting_flags(

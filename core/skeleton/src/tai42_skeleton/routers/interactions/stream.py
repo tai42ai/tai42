@@ -13,6 +13,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from tai42_kit.clients.impl.redis import RedisClient, blocking_read_settings
 from tai42_kit.doors import register_door
+from tai42_kit.utils.error_text import named_error_text
 
 from tai42_skeleton.app.admission import mark_current_request_drain_exempt
 from tai42_skeleton.app.http import http_surface
@@ -33,7 +34,6 @@ from tai42_skeleton.interactions.store import (
 from tai42_skeleton.interactions.store.address import AskAddress
 from tai42_skeleton.operations.interactions import pending_frame
 from tai42_skeleton.routers.interactions.family_door import API_INTERACTIONS_DOOR
-from tai42_skeleton.runs.recorded_values import named_error_text
 
 if TYPE_CHECKING:
     from redis.asyncio import Redis

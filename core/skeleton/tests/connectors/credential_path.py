@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 from pydantic import SecretStr
 from tai42_contract.connectors.installed import InstalledConnector
-from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord, ConnectionState
+from tai42_contract.connectors.models import ConnectionFacts, ConnectionGrant, ConnectionRecord, ConnectionState
 from tai42_contract.connectors.providers import (
     ConnectorDescriptor,
     ConnectorWay,
@@ -34,20 +34,21 @@ from tai42_contract.connectors.providers import (
     SubServiceDescriptor,
     WayCredential,
 )
-from tai42_contract.connectors.store import LiveConnection
+from tai42_contract.connectors.store import StoredConnection
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
 
+import tai42_skeleton.connectors.managed_listing as listing_mod
 import tai42_skeleton.connectors.runtime.refresh as refresh_mod
 import tai42_skeleton.connectors.runtime.resolver as resolver_mod
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app.lifecycle.state import LifecycleState
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.connectors.oauth import crypto
+from tai42_skeleton.connectors.managed_listing import mounted_server
 from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.runtime import refresh_owner
-from tai42_skeleton.connectors.service.managed_entries import managed_entries
+from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError, open_record, sealed_connection
 
 from .client_store_fake import FakeClientStore
 from .mcp_fakes import FakeMcpServer
@@ -58,58 +59,59 @@ VENDOR_APP_CLIENT_ID = "client-123"
 
 
 class SealedStore:
-    """The connection's record, sealed as the real store holds it, behind a compare-and-set ``put``."""
+    """One connection's record, sealed as the real store holds it, behind a compare-and-set ``put``.
 
-    def __init__(self) -> None:
+    ``puts`` holds every write tried with its ``expected_blob``; ``writes`` counts the committed ones.
+    """
+
+    def __init__(self, record: ConnectionRecord | None = None) -> None:
+        self.facts: ConnectionFacts | None = None
         self.blob: bytes | None = None
+        self.session_expires_at: datetime | None = None
+        self.puts: list[tuple[StoredConnection, bytes | None]] = []
         self.writes = 0
         self.usable_reads = 0
         self.unreachable = False
+        if record is not None:
+            self.seal(record)
 
     def seal(self, record: ConnectionRecord) -> None:
-        self.blob = crypto.encrypt(record.to_storage_json().encode(), aad=record.connection_id)
+        self._keep(sealed_connection(record))
+
+    def _keep(self, connection: StoredConnection) -> None:
+        self.facts, self.blob = connection.facts, connection.blob
+        self.session_expires_at = connection.session_expires_at
+
+    def connection(self) -> StoredConnection:
+        if self.facts is None or self.blob is None:
+            raise AssertionError("no record stored")
+        return StoredConnection(facts=self.facts, blob=self.blob, session_expires_at=self.session_expires_at)
 
     def record(self) -> ConnectionRecord:
-        if self.blob is None:
-            raise AssertionError("no record stored")
-        return ConnectionRecord.model_validate_json(crypto.decrypt(self.blob, aad=CONNECTION_ID))
+        return open_record(self.connection())
 
     async def put(
-        self,
-        connection_id,
-        blob,
-        *,
-        create_only=False,
-        expected_blob=None,
-        session_expires_at=None,
-        slot=None,
-    ):
+        self, connection: StoredConnection, *, create_only: bool = False, expected_blob: bytes | None = None
+    ) -> bool:
+        self.puts.append((connection, expected_blob))
         if self.unreachable:
             raise ConnectionError("store unreachable")
         if expected_blob is not None and expected_blob != self.blob:
             return False
-        self.blob = blob
+        self._keep(connection)
         self.writes += 1
         return True
 
-    async def usable_connections(self, connector_id: str, principal: str) -> list[LiveConnection]:
+    async def usable_connections(self, connector_id: str, principal: str) -> list[StoredConnection]:
         self.usable_reads += 1
         if self.unreachable:
             raise ConnectionError("store unreachable")
         if self.blob is None or connector_id != "acme":
             return []
-        record = self.record()
-        if not (record.shared or record.owner == principal):
+        connection = self.connection()
+        if connection.facts.visibility != "shared" and connection.facts.owner != principal:
             return []
-        return [
-            LiveConnection(
-                connection_id=CONNECTION_ID,
-                owner=record.owner,
-                visibility=record.visibility,
-                single=True,
-                blob=self.blob,
-            )
-        ]
+        return [connection]
 
 
 class CredentialPath:
@@ -159,11 +161,11 @@ class CredentialPath:
                 ),
             },
         )
-        (self.entry,) = managed_entries("acme", self.descriptor)
         registry.reset_registry()
         registry.register_connector(
-            InstalledConnector(item="acme", cardinality="one", display_name="Acme", connector=self.descriptor)
+            InstalledConnector(item="acme", plugin="acme", display_name="Acme", connector=self.descriptor)
         )
+        self.entry = mounted_server(registry.get_connector("acme"), "mail", None, None).config
         client_store.add_row(
             connector_id="acme",
             issuer=oauth.base,
@@ -172,20 +174,22 @@ class CredentialPath:
             client_secret="secret-xyz",
         )
 
-        async def _load(connection_id: str) -> tuple[ConnectionRecord, bytes]:
+        async def _load(connection_id: str, *, durable: bool = False) -> tuple[ConnectionRecord, StoredConnection]:
             self.loads += 1
             if connection_id != CONNECTION_ID:
                 other = self.others[connection_id]
                 if isinstance(other, BaseException):
                     raise other
-                return other, crypto.encrypt(other.to_storage_json().encode(), aad=connection_id)
+                return other, sealed_connection(other)
             if self.store.unreachable:
                 raise ConnectionError("store unreachable")
             if self.store.blob is None:
-                from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError
-
                 raise ConnectionNotFoundError(connection_id)
-            return self.store.record(), self.store.blob
+            return self.store.record(), self.store.connection()
+
+        async def _load_sealed(connection_id: str, *, durable: bool = False) -> StoredConnection:
+            await _load(connection_id, durable=durable)
+            return self.store.connection()
 
         @asynccontextmanager
         async def _lock(connection_id: str):
@@ -199,19 +203,15 @@ class CredentialPath:
         async def _none(connection_id: str) -> None:
             return None
 
-        async def _claim(connection_id: str, seconds: int) -> bool:
-            return False
-
-        monkeypatch.setattr(refresh_mod, "load_record_with_blob", _load)
+        monkeypatch.setattr(refresh_mod, "load_as_stored", _load)
         monkeypatch.setattr(refresh_mod, "connection_lock", _lock)
         monkeypatch.setattr(refresh_mod, "token_store", lambda: self.store)
         monkeypatch.setattr(refresh_mod, "refresh_cooldown_active", _cooldown_active)
         monkeypatch.setattr(refresh_mod, "open_refresh_cooldown", _none)
         monkeypatch.setattr(refresh_mod, "clear_refresh_cooldown", _none)
-        monkeypatch.setattr(refresh_mod, "claim_keep_alive", _claim)
         monkeypatch.setattr(resolver_mod, "token_store", lambda: self.store)
-        monkeypatch.setattr(resolver_mod, "load_record_with_blob", _load)
-        refresh_mod.reset_keep_alive_stamps()
+        monkeypatch.setattr(resolver_mod, "load_as_stored", _load)
+        monkeypatch.setattr(listing_mod, "load_connection", _load_sealed)
         refresh_owner.reset()
         mcp_server.reset()
         oauth.clear()
@@ -227,22 +227,26 @@ class CredentialPath:
         state: ConnectionState = "connected",
     ) -> None:
         now = datetime.now(UTC)
+        held = state != "revoked"
         self.store.seal(
             ConnectionRecord(
                 owner=DEPLOYMENT_PRINCIPAL,
                 connection_id=CONNECTION_ID,
                 connector_id="acme",
+                connector_display_name="Acme",
                 way="signin",
                 kind="oauth",
                 account_identity="alice@example.invalid",
                 enabled_sub_services=["mail"],
                 granted_scopes=["mail.read"],
-                access_token=SecretStr(access_token),
-                refresh_token=SecretStr(refresh_token) if refresh_token is not None else None,
+                access_token=SecretStr(access_token) if held else None,
+                refresh_token=SecretStr(refresh_token) if held and refresh_token is not None else None,
                 access_token_expires_at=now + timedelta(seconds=expires_in),
                 state=state,
                 grant=ConnectionGrant(issuer=self.oauth.base, client_id=VENDOR_APP_CLIENT_ID),
                 created_at=now,
+                credential_written_at=now,
+                single=True,
             )
         )
 

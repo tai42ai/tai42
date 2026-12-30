@@ -206,6 +206,7 @@ class ManagedSandbox(ProviderPrimitives, Sandbox):
             state_cause=row.state_cause,
             state_detail=row.state_detail,
             created_at=datetime.fromisoformat(row.created_at),
+            ttl_seconds=row.ttl_seconds,
             expires_at=row.expires_at_datetime(),
             cpu=cpu,
             memory=memory,

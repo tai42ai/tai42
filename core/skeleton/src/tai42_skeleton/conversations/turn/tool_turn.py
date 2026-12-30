@@ -25,7 +25,9 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.tools import tool_call_frame
+from tai42_kit.interactions import door_contract_view
 from tai42_kit.interactions.door_contract import DOOR_START_DEFAULT, evaluate_door_contract, parked_entries_for_jq
+from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.conversations import cache
@@ -54,7 +56,6 @@ from tai42_skeleton.conversations.turn.route_reply import mapped_reply
 from tai42_skeleton.interactions.hand_over import hand_over
 from tai42_skeleton.interactions.parked_runs import list_parked
 from tai42_skeleton.operations.errors import PermissionDeniedError
-from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.tools.door_run import door_arguments
 
 if TYPE_CHECKING:
@@ -68,6 +69,14 @@ if TYPE_CHECKING:
     from tai42_skeleton.conversations.turn.unseen import ThreadUnseen
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
+
+
+async def _route_contract(
+    route: ConversationRoute, payload: dict[str, object], parked: list[dict[str, Any]]
+) -> DoorContractOutcome:
+    """The route's door programs evaluated over ``payload``, composed in the route owner's view of the jq library."""
+    async with door_contract_view(route, route.owner):
+        return await evaluate_door_contract(route, payload, parked)
 
 
 async def _drive_visit(
@@ -146,6 +155,7 @@ async def _drive_visit(
                     start=_start if start_requested else None,
                     extras=contract.extras,
                     state_binding=route_state_binding,
+                    binding_owner=route.owner,
                     receives_outcome=True,
                     on_act=on_act,
                 )
@@ -270,14 +280,14 @@ async def _run_tool_turn(
         # ``$parked`` in every door jq, dumped to the one compact shape every door presents.
         parked = parked_entries_for_jq(await list_parked())
         try:
-            contract = await evaluate_door_contract(route, payload, parked)
+            contract = await _route_contract(route, payload, parked)
         except Exception as exc:
-            # VALUE-FREE: a jq runtime error embeds the offending payload input (which now
-            # carries opaque entry params) in its text, and this detail is both logged and
-            # persisted into the record — so it names the error CLASS only, never its message
-            # and never ``exc_info``. The adjacent tool-run/reply-mapping paths keep their
+            # VALUE-FREE: a jq runtime error embeds the offending payload input (the
+            # participant's text and opaque entry params) in its text, and this detail is both
+            # logged and persisted into the record — so it names the error CLASS only, never its
+            # message and never ``exc_info``. The adjacent tool-run/reply-mapping paths keep their
             # diagnosable text: they render the tool's own output, not the platform's jq input.
-            logger.exception(
+            logger.error(  # noqa: TRY400 the error's text can repeat what a person typed, so no traceback
                 "conversations: evaluating the door contract for route %r failed with %s",
                 route.route_name,
                 type(exc).__name__,

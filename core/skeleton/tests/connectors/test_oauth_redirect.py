@@ -6,11 +6,13 @@ from typing import cast
 
 import pytest
 from starlette.requests import Request
+from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.connectors.oauth.redirect as redirect_mod
 from tai42_skeleton.connectors.oauth.client import RedirectUriNotAllowedError
 from tai42_skeleton.connectors.oauth.redirect import (
     callback_uri,
+    callback_uris,
     compute_deployment_origin,
     validate_origin_allowed,
 )
@@ -96,3 +98,9 @@ def test_callback_uri_appends_the_default_callback_page():
 def test_callback_uri_appends_the_declared_callback_path(monkeypatch):
     monkeypatch.setenv("HOSTED_UI_OAUTH_CALLBACK_PATH", "/cb.html")
     assert callback_uri("https://app.example.com") == "https://app.example.com/cb.html"
+
+
+def test_callback_uris_are_the_callback_on_each_listed_origin(monkeypatch):
+    monkeypatch.setenv("CONNECTORS_REDIRECT_URI_ALLOWLIST", "https://a.example.com, http://localhost:5173/")
+    reset_all_settings()
+    assert callback_uris() == [callback_uri("https://a.example.com"), callback_uri("http://localhost:5173")]

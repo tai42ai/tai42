@@ -47,10 +47,34 @@ def test_a_hidden_field_leaves_the_values_and_the_text(prop: dict[str, Any], sen
     assert entry.text == entered_form({"g": shown}, schema, None).text
 
 
-def test_a_condition_reads_the_values_of_its_group_as_they_came() -> None:
+def test_a_field_leaves_its_group_with_the_field_its_condition_names() -> None:
     later = {**_TEXT, "visibleWhen": {"field": "note", "equals": "x"}}
     schema = _group(g=_group(k=_TEXT, note=_when("a"), later=later))
-    assert shown_values(schema, {"g": {"k": "b", "note": "x", "later": "z"}}) == {"g": {"k": "b", "later": "z"}}
+    assert shown_values(schema, {"g": {"k": "b", "note": "x", "later": "z"}}) == {"g": {"k": "b"}}
+    kept = {"g": {"k": "a", "note": "x", "later": "z"}}
+    assert shown_values(schema, kept) == kept
+
+
+_JOINED = [
+    _group(m=_TEXT, k={**_TEXT, "visibleWhen": {"field": "m", "equals": "a"}}),
+    _group(later=_when("x")),
+]
+
+
+@pytest.mark.parametrize("parts", [_JOINED, _JOINED[::-1], [{"allOf": _JOINED}]])
+def test_a_group_joined_of_parts_hides_a_field_with_its_controller_in_another_part(parts: list[Any]) -> None:
+    joined = {"type": "object", "allOf": parts}
+    hidden = {"m": "b", "k": "x", "later": "z"}
+    kept = {**hidden, "m": "a"}
+    assert shown_values(joined, hidden) == {"m": "b"}
+    assert shown_values(joined, kept) == kept
+    for prop in (joined, {"$ref": "#/$defs/G"}, {"anyOf": [joined, {"type": "null"}]}):
+        schema = {**_group(g=prop), "$defs": {"G": joined}}
+        assert shown_values(schema, {"g": hidden}) == {"g": {"m": "b"}}
+        assert shown_values(schema, {"g": kept}) == {"g": kept}
+    assert shown_values(_group(g={"type": "array", "items": joined}), {"g": [kept, hidden]}) == {
+        "g": [kept, {"m": "b"}]
+    }
 
 
 def test_the_shape_a_value_has_says_what_it_hides() -> None:
@@ -61,6 +85,22 @@ def test_the_shape_a_value_has_says_what_it_hides() -> None:
     assert shown_values(schema, {"g": {"k": "b", "note": "x", "more": "z"}}) == {
         "g": {"k": "b", "note": "x", "more": "z"}
     }
+
+
+def test_a_shape_that_lacks_only_what_its_joined_group_hides_is_one_the_value_may_have() -> None:
+    asking = _group(g={**_group(note=_TEXT), "required": ["later"]})
+    other = _group(g=_group(note={**_TEXT, "visibleWhen": {"field": "m", "equals": "a"}}))
+    schema = {**_group(g={"type": "object", "allOf": _JOINED}), "anyOf": [asking, other]}
+    assert shown_values(schema, {"g": {"m": "b", "k": "x", "note": "n"}}) == {"g": {"m": "b", "note": "n"}}
+
+
+def test_a_joined_group_a_choice_inside_a_choice_holds_is_judged_whole() -> None:
+    joined = {"type": "object", "allOf": [_JOINED[0], {**_JOINED[1], "required": ["later"]}]}
+    beside = {"type": "object", "allOf": _JOINED, "required": ["later"]}
+    other = {**_group(q=_TEXT), "required": ["q"]}
+    for group in (joined, beside):
+        schema = _group(g={"anyOf": [{"anyOf": [group, {"type": "null"}]}, other]})
+        assert shown_values(schema, {"g": {"m": "b", "k": "x"}}) == {"g": {"m": "b"}}
 
 
 def test_values_of_a_form_that_hides_nothing_stand() -> None:

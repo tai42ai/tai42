@@ -52,8 +52,8 @@ async def register_sub_mcp_app(slug: str, tools: list[str], transport: str = "ht
     store, THEN the store write lands (durability), THEN the in-process router swap
     runs, and the mount-change listeners are notified once the durable write has landed
     — even when the swap then raises. The swap is the router's :meth:`bind_route`, which
-    reads no registry. Any failure — a store error, a bad slug, a build error surfaced by
-    the router, a listener's error — propagates loudly.
+    reads no registry and builds nothing. Any failure — a store error, a bad slug, a
+    listener's error — propagates loudly.
     """
     from tai42_skeleton.app.instance import build_app
 
@@ -71,8 +71,8 @@ async def unregister_sub_mcp_app(slug: str) -> bool:
     Returns whether anything was removed (present in the store OR bound locally). A
     slug registered on a sibling worker is store-only on this one, so the store
     delete alone makes it deletable from any worker; a slug also bound in this
-    worker's router is torn down locally too. A real removal notifies the mount-change
-    listeners — even when the local teardown then raises; a no-op notifies nothing.
+    worker's router is dropped there too, its running calls left to answer. A real removal
+    notifies the mount-change listeners; a no-op notifies nothing.
     """
     removed_from_store = await get_sub_mcp_store().delete_route(slug)
     router = tai42_app.sub_app.mcp_sub_app_router

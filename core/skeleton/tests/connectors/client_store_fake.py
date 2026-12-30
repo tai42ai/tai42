@@ -11,6 +11,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
+from typing import Any
 
 from tai42_skeleton.connectors.oauth.client import ClientAuthMethod
 from tai42_skeleton.connectors.oauth.discovery import same_issuer
@@ -67,10 +68,16 @@ class FakeClientStore:
         self.rows.append(row)
         return row
 
-    async def find_for_flow(self, connector_id: str, issuer: str, redirect_uri: str) -> StoredClient | None:
+    async def find_for_flow(
+        self, connector_id: str, issuer: str, redirect_uri: str, *, held_client_id: str | None = None
+    ) -> StoredClient | None:
         self.calls.append("find_for_flow")
         row = select_for_flow(
-            self._newest_first(connector_id), issuer=issuer, redirect_uri=redirect_uri, now=datetime.now(UTC)
+            self._newest_first(connector_id),
+            issuer=issuer,
+            redirect_uri=redirect_uri,
+            now=datetime.now(UTC),
+            held_client_id=held_client_id,
         )
         return None if row is None else open_row(row)
 
@@ -80,6 +87,10 @@ class FakeClientStore:
             if row.client_id == client_id and same_issuer(row.issuer, issuer):
                 return open_row(row)
         return None
+
+    async def of_connector(self, connector_id: str) -> list[StoredClientRow]:
+        self.calls.append("of_connector")
+        return self._newest_first(connector_id)
 
     async def manual_issuer(self, connector_id: str) -> str | None:
         self.calls.append("manual_issuer")
@@ -95,11 +106,11 @@ class FakeClientStore:
                 return open_row(row)
         return None
 
-    async def delete_manual(self, connector_id: str) -> bool:
+    async def delete_manual(self, connector_id: str, *, conn: Any | None = None) -> StoredClientRow | None:
         self.calls.append("delete_manual")
-        before = len(self.rows)
-        self.rows = [row for row in self.rows if not (row.connector_id == connector_id and row.source == "manual")]
-        return len(self.rows) < before
+        found = next((r for r in self.rows if r.connector_id == connector_id and r.source == "manual"), None)
+        self.rows = [row for row in self.rows if row is not found]
+        return found
 
     async def put_manual(
         self,
@@ -108,9 +119,16 @@ class FakeClientStore:
         client_id: str,
         client_secret: str | None,
         auth_method: ClientAuthMethod,
+        *,
+        conn: Any | None = None,
     ) -> StoredClient:
         self.calls.append("put_manual")
-        self.rows = [row for row in self.rows if not (row.connector_id == connector_id and row.source == "manual")]
+        self.rows = [
+            row
+            for row in self.rows
+            if row.connector_id != connector_id
+            or (row.source != "manual" and (row.issuer, row.client_id) != (issuer, client_id))
+        ]
         row = self.add_row(
             connector_id=connector_id,
             issuer=issuer,
@@ -123,6 +141,8 @@ class FakeClientStore:
 
     async def add_dynamic(self, connector_id: str, issuer: str, registered: RegisteredClient) -> StoredClient:
         self.calls.append("add_dynamic")
+        key = (connector_id, issuer, registered.client_id)
+        self.rows = [row for row in self.rows if (row.connector_id, row.issuer, row.client_id) != key]
         row = self.add_row(
             connector_id=connector_id,
             issuer=issuer,
@@ -143,15 +163,11 @@ class FakeClientStore:
                 return True
         return False
 
-    async def delete_for_connector(self, connector_id: str) -> int:
+    async def delete_for_connector(self, connector_id: str, *, conn: Any | None = None) -> int:
         self.calls.append("delete_for_connector")
         before = len(self.rows)
         self.rows = [row for row in self.rows if row.connector_id != connector_id]
         return before - len(self.rows)
-
-    async def has_rows(self, connector_id: str) -> bool:
-        self.calls.append("has_rows")
-        return any(row.connector_id == connector_id for row in self.rows)
 
     async def sources(self, connector_ids: Sequence[str]) -> dict[str, StoredClientSource]:
         self.calls.append("sources")

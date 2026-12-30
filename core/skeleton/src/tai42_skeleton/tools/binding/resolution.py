@@ -5,11 +5,12 @@ from typing import TYPE_CHECKING, Any
 
 from fastmcp.tools.base import Tool
 from fastmcp.tools.tool_transform import TransformedTool
-from tai42_contract.tools import ToolRetryPolicy, ToolRunKind
+from tai42_contract.tools import TOOL_META_TURN_TIMEOUT_SECONDS, ToolRetryPolicy, ToolRunKind
+from tai42_kit.utils.data.recorded_arguments import recorded_tool_arguments
 
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.binding.state import _ToolBindingBase
-from tai42_skeleton.tools.binding.surface import remove_surface_tool, tool_surface_generation
+from tai42_skeleton.tools.binding.surface import remove_surface_tool, surface_name_holder, tool_surface_generation
 from tai42_skeleton.tools.declared_listing import declared_schema_listing
 
 if TYPE_CHECKING:
@@ -19,6 +20,13 @@ if TYPE_CHECKING:
 # a manifest title can never shadow (or be shadowed by) a real importable module
 # in ``sys.modules``.
 MCP_VIRTUAL_MODULE_PREFIX = "tai42_mcp_virtual."
+
+
+def mcp_server_title(module: str) -> str | None:
+    """The title of the MCP server whose tools are of ``module``, or ``None`` where it is no server's."""
+    if not module.startswith(MCP_VIRTUAL_MODULE_PREFIX):
+        return None
+    return module.removeprefix(MCP_VIRTUAL_MODULE_PREFIX)
 
 
 class _ResolutionMixin(_ToolBindingBase):
@@ -64,8 +72,8 @@ class _ResolutionMixin(_ToolBindingBase):
         try:
             await _authorize()
         except OperationSurfaceUnsettledError:
-            async with reload_gate.synchronized():
-                pass
+            if not await reload_gate.wait_out():
+                raise
             await _authorize()
 
     # -- lookup / invocation ---------------------------------------------------
@@ -88,8 +96,7 @@ class _ResolutionMixin(_ToolBindingBase):
         The live core even while a build is in flight, the core the combo check's extension
         registry is read from. Read past the server's middleware chain, so a tool is the
         registered object a combo binds over, never the client-shaped listing :meth:`get_tools`
-        returns; the server's visibility and component-auth filters apply as they do to
-        :meth:`get_tool`.
+        returns; the server's visibility filter applies as it does to :meth:`get_tool`.
         """
         fast_mcp = self._app._live_serving_core._fast_mcp
         return {t.name: t for t in await fast_mcp.list_tools(run_middleware=False)}
@@ -134,28 +141,38 @@ class _ResolutionMixin(_ToolBindingBase):
         run-surface half of the retriable ``reloading`` contract the HTTP/MCP edges
         answer with a 503/``ToolError``: on a miss, wait for any reload holding the gate
         to release, then re-resolve once. A genuinely unknown tool (no reload in flight)
-        still fails fast — the gate is uncontended and the second lookup raises again.
+        still fails fast — the gate is uncontended and the second lookup raises again — and one
+        asked for by the reload's own work, a reload handler say, fails at once: the reload
+        waits for that work, so waiting for the reload would end neither.
         """
         from tai42_skeleton.app.reload_gate import reload_gate
 
         try:
             return await self.get_tool(key)
         except UnknownToolError:
-            async with reload_gate.synchronized():
-                pass
+            if not await reload_gate.wait_out():
+                raise
             return await self.get_tool(key)
 
     def remove_tool(self, name: str) -> None:
+        """Remove the bound tool ``name``, with its pause mark, its run kind and its tool-references extractor."""
         remove_surface_tool(self._fast_mcp, name)
+        self._tool_pause_registry.unregister(name)
+        self._tool_run_kind_registry.unregister(name)
+        self._tool_refs_registry.unregister(name)
+
+    def name_holder(self, name: str) -> str | None:
+        """Who holds the bound tool name ``name``, a tool's or a branch's, as its bind recorded it.
+
+        ``preset <name>``, ``connector <name>``, ``the manifest entry <title>`` (a ``tools`` or an ``mcp`` entry's) or
+        ``the platform``; ``None`` where nothing is bound under ``name``.
+        """
+        return surface_name_holder(self._fast_mcp, name)
 
     def tool_title(self, func) -> str:
         manifest = self._require_manifest()
-        module = func.__module__
-        if module.startswith(MCP_VIRTUAL_MODULE_PREFIX):
-            # Remote-MCP wrappers live in synthetic modules; their title is the
-            # manifest title the namespace was minted from.
-            return module[len(MCP_VIRTUAL_MODULE_PREFIX) :]
-        return manifest.find_title(module)
+        title = mcp_server_title(func.__module__)
+        return manifest.find_title(func.__module__) if title is None else title
 
     async def resolve_door_target(self, key: str) -> Tool | None:
         """The tool of a call's name, resolved as for a run, or ``None`` where the name is of none.
@@ -168,6 +185,13 @@ class _ResolutionMixin(_ToolBindingBase):
             return await self._resolve_run_target(key)
         except UnknownToolError:
             return None
+
+    async def recorded_arguments(self, key: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """``arguments`` of a call of ``key`` as a record holds them: each its tool's schema marks a secret is wrapped.
+
+        A name of no tool has no schema to read them by: they are recorded as given.
+        """
+        return recorded_tool_arguments(arguments, await self.resolve_door_target(key))
 
     async def declared_extras(self, name: str) -> frozenset[str]:
         """The door ``extras`` keys a dispatch of ``name`` is declared to read, resolved from the live target.
@@ -216,6 +240,17 @@ class _ResolutionMixin(_ToolBindingBase):
         """
         declared = await self._first_recorded_along_chain(key, self._tool_run_kind_registry.get)
         return declared if declared is not None else "tool"
+
+    async def declared_turn_timeout(self, key: str) -> Any:
+        """The turn timeout the tool ``key`` declares in its meta, as declared; ``None`` where it declares none.
+
+        An unknown name answers ``None``: its own dispatch surfaces the not-found.
+        """
+        try:
+            tool = await self.get_tool(key)
+        except UnknownToolError:
+            return None
+        return (tool.meta or {}).get(TOOL_META_TURN_TIMEOUT_SECONDS)
 
     async def _first_recorded_along_chain[T](self, key: str, recorded: Callable[[str], T | None]) -> T | None:
         """What ``recorded`` answers for ``key``, else for the first tool of its ``parent_tool`` chain it answers for.

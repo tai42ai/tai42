@@ -96,8 +96,8 @@ async def test_expose_destructive_false_drops_destructive_ops(fresh_stack: Calla
 @pytest.mark.needs("process")
 async def test_bad_include_fails_boot_loudly(fresh_stack: Callable[..., TaiStack]) -> None:
     """An ``api_tools.include`` naming an unregistered op aborts startup with a loud
-    error naming the offending op — never a silent boot with a missing tool."""
-    with pytest.raises(RuntimeError, match="totally_unknown_op"):
+    error naming its place in the list — never a silent boot with a missing tool."""
+    with pytest.raises(RuntimeError, match=r"api_tools\.include\.0: no operation face has this name"):
         fresh_stack(partial(build_projection_stack, api_tools={"enabled": True, "include": ["totally_unknown_op"]}))
 
 

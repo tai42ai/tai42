@@ -33,6 +33,7 @@ from tai42_skeleton.sessions.actor.engine_step import EngineStep
 from tai42_skeleton.sessions.actor.held import HeldSession, Hold, TurnBind
 from tai42_skeleton.sessions.actor.holder import Holder
 from tai42_skeleton.sessions.input_binding import InputBindingError
+from tai42_skeleton.sessions.template_reach import BuildSources
 
 from .._textless_errors import textless, textless_errors
 from .conftest import held_session, no_asker, running_turn
@@ -103,7 +104,17 @@ async def test_a_sandbox_act_that_raises(
 
     monkeypatch.setattr(compute, "session_way_hosts", hosts)
     kind = SimpleNamespace(environment=lambda template: SimpleNamespace(home_path="/home"))
-    held = held_session(Hold("t-1"), kind=kind, record=SimpleNamespace(owner="p-1", network="none", disk_class=None))
+    held = held_session(
+        Hold("t-1"),
+        kind=kind,
+        record=SimpleNamespace(
+            owner="p-1",
+            network="none",
+            cpu=None,
+            memory_mb=None,
+            disk_class=None,
+        ),
+    )
     with pytest.raises(StepFailedError) as failed:
         await compute.bring_compute_up(held, failure_code="open_failed")
     refused = {"prepare_environment": "prepare_refused", "create_session": "create_refused"}[act]
@@ -128,8 +139,11 @@ async def test_a_kind_s_build_that_raises(error: Exception, monkeypatch: pytest.
     async def scope(held: Any) -> AsyncIterator[None]:
         yield
 
+    async def sources(template: Any) -> BuildSources:
+        return BuildSources(owner="p-1", files=[])
+
     monkeypatch.setattr(workspace_build, "build_identity_scope", scope)
-    monkeypatch.setattr(workspace_build, "refuse_unreached_build_sources", _nothing)
+    monkeypatch.setattr(workspace_build, "refuse_unreached_build_sources", sources)
     monkeypatch.setattr(workspace_build, "_documents_built", _nothing)
     record = SimpleNamespace(built_version=None, agent_version=1, started_builds=[])
     world = _Held(monkeypatch, kind=SimpleNamespace(build=_raising_awaited(error)), record=record)
@@ -300,7 +314,7 @@ async def test_a_bridge_call_whose_turn_cannot_be_bound() -> None:
     async def bind() -> TurnBind:
         raise ActRefusedError
 
-    acting = ActingTurn(session_id="s", number=1, run_id="r", bind=bind, child_ended=lambda task: None)
+    acting = ActingTurn(session_id="s", number=1, run_id="r", template="t", bind=bind, child_ended=lambda task: None)
     bridge = SessionBridge(acting, asker=no_asker, logged_result=_nothing, write_event=_nothing, write_end=_nothing)
     made = cast(Any, SimpleNamespace(name="notes", call_id="c-1"))
     result = await bridge._dispatch(made, {}, cast(Any, None))
@@ -316,9 +330,9 @@ async def test_an_input_s_binding_that_raises(error: Exception, monkeypatch: pyt
     shaped = input_binding.ShapedInput(text="hi")
     binding = input_binding.StateBinding.model_construct(states=[])
     with pytest.raises(InputBindingError) as injected:
-        await input_binding.bind_input(cast(Any, None), binding, context, shaped)
+        await input_binding.bind_input(cast(Any, None), binding, context, shaped, owner="alice")
     assert str(injected.value) == f"state binding injection failed: {type(error).__name__}"
-    bound = input_binding.BoundInput(input_binding.InputBinding(state_binding=binding, state_context=context), shaped)
+    bound = input_binding.BoundInput(input_binding.InputBinding(attaches=[], state_context=context), shaped)
     with pytest.raises(InputBindingError) as updated:
         await bound.apply_updates(cast(Any, None), None, input_id="in-1", answers_reply=True)
     assert str(updated.value) == f"state binding update failed: {type(error).__name__}"

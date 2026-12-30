@@ -30,6 +30,7 @@ from tai42_contract.accounts import (
     MemberAction,
     MemberEntry,
     MemberListing,
+    OwnedChoice,
 )
 from tai42_contract.accounts.errors import (
     MemberActionBadRequestError,
@@ -142,6 +143,7 @@ class _NeutralActionsProvider(AccountsProvider):
                 label=TemplatedText(content="Poke member {{ 1 + 1 }}"),
                 scope="member_row",
                 destructive=True,
+                ends_account="member",
                 input_model=_PokeInput,
                 result_model=_PokeResult,
             ),
@@ -223,6 +225,7 @@ async def test_catalog_lists_declared_actions_with_opaque_keys_and_schemas(monke
     assert ping.provider_name == "Alpha"
     assert ping.scope == "page"
     assert ping.destructive is False
+    assert ping.ends_account is None
     assert ping.input_schema["properties"]["note"]["type"] == "string"
     assert ping.result_schema["properties"]["echo"]["type"] == "string"
     poke = by_action["poke"]
@@ -230,6 +233,7 @@ async def test_catalog_lists_declared_actions_with_opaque_keys_and_schemas(monke
     assert poke.label == "Poke member 2"
     assert poke.scope == "member_row"
     assert poke.destructive is True
+    assert poke.ends_account == "member"
 
 
 async def test_catalog_tells_apart_same_labelled_actions_by_each_providers_declared_name(
@@ -475,7 +479,7 @@ class _EndingProvider(_NeutralActionsProvider):
             await admin.set_user_disabled(target, True, credential_write=partial(self._run_own_steps, target))
         else:
             try:
-                await admin.remove_policy(target)
+                await admin.remove_policy(target, None)
             except CompletionOwedError:
                 await self._run_own_steps(target)
                 raise
@@ -499,7 +503,7 @@ def _ends_landed_owing(monkeypatch: pytest.MonkeyPatch, owed: Callable[[str], Co
             await credential_write()
         raise owed(user_id)
 
-    async def removed_owing(user_id: str, *, person: str | None = None) -> None:
+    async def removed_owing(user_id: str, owned: OwnedChoice | None, *, person: str | None = None) -> None:
         raise owed(user_id)
 
     monkeypatch.setattr(principal_lifecycle, "set_principal_disabled", disabled_owing)

@@ -351,8 +351,8 @@ class WebChannel:
     supports_form_delivery: ClassVar[bool] = True
     # A reacting form is answered in the web chat, and the widget routes each on-change /
     # page-advance / submit event through this plugin's OWN session door (the react sibling
-    # of the answer door), which forwards it server-side to the interaction's ticket react
-    # door with the ticket kept off the browser. The ask helper reads this (on top of
+    # of the answer door), which runs the form's reaction with the ticket kept off the
+    # browser. The ask helper reads this (on top of
     # ``supports_form_delivery``) before admitting a reacting form here; absent it, a
     # reacting form to this channel is refused loudly at the ask door.
     supports_form_reaction: ClassVar[bool] = True
@@ -371,6 +371,9 @@ class WebChannel:
     # the same schema-driven widget as a fillable card, and the submission enters the
     # conversation as a participant message through this plugin's own form door.
     supports_form_notifications: ClassVar[bool] = True
+    # The chat page is served by this deployment and fetches a served media reference from it,
+    # so a picture the platform holds arrives here as that reference.
+    fetches_media_from_this_deployment: ClassVar[bool] = True
     # A working-on-it frame lives this long on the page unless a later frame
     # replaces it; the caller re-asserts within that lifetime while work runs.
     working_signal_expiry_seconds: ClassVar[float] = 10.0
@@ -382,7 +385,7 @@ class WebChannel:
         "Any name you choose, without ':'; visitors chat at /api/channels/web/chat/<that name>."
     )
 
-    def resolve_address(self, recipient: str | None, sender_identity: str | None) -> ChannelAddress:
+    async def resolve_address(self, recipient: str | None, sender_identity: str | None) -> ChannelAddress:
         """The web route identity and the visitor id a send goes to, from either addressing.
 
         With ``sender_identity`` set (a conversation's send) it IS the web route identity and
@@ -408,7 +411,7 @@ class WebChannel:
         BEFORE the transcript append so the answer door can never race a question the
         store does not yet know; a failed OR CANCELLED append releases the
         reservation and re-raises. The record of an ``external`` question names no
-        forward target: it is completed at the page its widget opens, never through
+        callback URL: it is completed at the page its widget opens, never through
         this plugin's doors, and its record is claimed by its settle alone.
         Every format is appended as-is — the transcript entry carries the format and
         options, and the chat page renders the widget;
@@ -420,7 +423,7 @@ class WebChannel:
 
         Returns the outcome: the transcript pair and the question entry's id.
         """
-        target = self.resolve_address(delivery.recipient, delivery.sender_identity)
+        target = await self.resolve_address(delivery.recipient, delivery.sender_identity)
         identity, address = target.our_identity, target.address
         external = delivery.answer_format == _EXTERNAL_FORMAT
         record = QuestionRecord(
@@ -488,9 +491,9 @@ class WebChannel:
     async def settle(self, settlement: ChannelSettlement) -> None:
         """Settle a delivered question that ended elsewhere: claim its record and append one ``chat.settled`` frame.
 
-        The end is left first, to the question's deadline, for a forward of this plugin's own door
-        still in flight: the restore after a lost forward settles the card with it. Nothing held —
-        forwarded by that door, in such a forward, or settled already — appends nothing here. The frame lands
+        The end is left first, to the question's deadline, for an answer at this plugin's own door
+        still in flight: the restore after a lost claim settles the card with it. Nothing held —
+        answered at that door, being claimed there, or settled already — appends nothing here. The frame lands
         on the transcript pair ``deliver`` stored in the record, together with the claim. A store
         fault raises a retryable :class:`ChannelDeliveryError` and leaves the record for the retry.
         """
@@ -522,10 +525,10 @@ class WebChannel:
         sectioned reply list ride the card's choice surface; a ``header`` display item sits
         above the body and a ``footer`` as a muted trailing line; and a ``location`` renders
         as a map-pin element. A CONTENT-ONLY notification (blank message carried by media or a
-        location) lands as the same card with an empty ``text`` — no text bubble. A ``data:``
-        image is refused loudly — the page renders an image only from an absolute ``https``
-        source. A template notification is refused loudly — this channel sends no vendor
-        templates.
+        location) lands as the same card with an empty ``text`` — no text bubble. A picture this
+        deployment serves reaches the page as its served reference and is drawn under the root
+        the page was served at. A template notification is refused loudly — this channel sends
+        no vendor templates.
 
         A ``schema`` notification (an ask-less form) lands as ONE ``chat.form`` card:
         the message is the form's prompt, the schema is the fillable widget, any media
@@ -539,7 +542,7 @@ class WebChannel:
         """
         if notification.template is not None:
             raise NotImplementedError("web channel sends no vendor templates; template notifications are not supported")
-        target = self.resolve_address(notification.recipient, notification.sender_identity)
+        target = await self.resolve_address(notification.recipient, notification.sender_identity)
         identity, address = target.our_identity, target.address
 
         frame_media = (
@@ -647,7 +650,7 @@ class WebChannel:
         which the page drops a frame no later one replaced. ``medium_message_id`` is unused:
         the page's indicator belongs to the conversation, not to one inbound message.
         """
-        target = self.resolve_address(recipient, sender_identity)
+        target = await self.resolve_address(recipient, sender_identity)
         await append_working(
             target.our_identity, target.address, active=active, ttl_seconds=self.working_signal_expiry_seconds
         )

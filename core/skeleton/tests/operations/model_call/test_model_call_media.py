@@ -36,7 +36,7 @@ from tai42_skeleton.operations.model_call.errors import (
 )
 from tai42_skeleton.operations.model_call.pause import thread_wait
 from tai42_skeleton.operations.model_call.thread_store import CallThread
-from tai42_skeleton.settings.media_ingest import media_ingest_settings
+from tai42_skeleton.settings.media_ingest import media_retention_settings
 
 from ..._fakes.memory_storage import InMemoryBytesStorage
 from ..._fakes.scripted_chat import ScriptedChatModel, answer
@@ -53,9 +53,9 @@ _PICTURE = b"\x89PNG picture bytes"
 @pytest.fixture(autouse=True)
 def _media_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
-    media_ingest_settings.cache_clear()
+    media_retention_settings.cache_clear()
     yield
-    media_ingest_settings.cache_clear()
+    media_retention_settings.cache_clear()
 
 
 @pytest.fixture(autouse=True)

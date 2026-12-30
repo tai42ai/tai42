@@ -18,9 +18,11 @@ sandbox_module: tai42_sandbox_docker
 
 A session image must provide `sh`, the `setsid`, `mkfifo`, `mv`, `rm`, `cat`, `dd`, `kill`,
 `readlink`, `ls` and `sleep` commands (`sleep` taking a fractional time), `env`, `find` and
-`stat` for a directory's listing, `/proc`, and a writable `/tmp`. The provider runs every command inside a small shell wrapper that records
-what the command's output is connected to, in `/tmp/tai-exec.<id>.out`, then starts the
-command in a process group of its own and writes its process id to a file in `/tmp`; a
+`stat` for a directory's listing, and `/proc`. The provider mounts a `tmpfs` of its own at
+`/run/tai42` in every session container and keeps its files there, so a command may empty
+`/tmp`. It runs every command inside a small shell wrapper that records what the command's
+output is connected to, in `/run/tai42/tai-exec.<id>.out`, then starts the command in a
+process group of its own and writes its process id to a file in `/run/tai42`; a
 wrapper that cannot record the output's connection, or cannot create the small pipe file it
 holds the command's group with, runs nothing and ends the exec with exit code 126 and a
 line on its stderr. The wrapper keeps a small shell process in the command's group until
@@ -45,14 +47,14 @@ killed, fails, since that status cannot be known. A command is running while its
 process runs or a process it started still holds its output. Once the command's own process
 has exited, the wrapper waits while any process still holds the output, or while it cannot
 read the open files of a process that could, then removes the process-id file and
-`/tmp/tai-exec.<id>.out` and ends with the command's exit code; a stop while it waits kills
+`/run/tai42/tai-exec.<id>.out` and ends with the command's exit code; a stop while it waits kills
 every process still in the command's group, as the command's timeout does, and reports
 whether the output is still held. The start of any later exec in the session removes each
-such file left in `/tmp` that nothing holds any more, as one left by a wrapper that was
+such file left in `/run/tai42` that nothing holds any more, as one left by a wrapper that was
 itself killed; a later exec that cannot read or remove one fails with exit code 126 and a
 line on its stderr, before its command starts. A stop that finds nothing to stop, as after
 the wrapper has ended, or whose command the engine never started, leaves a small marker
-file in `/tmp`, and so, rarely, does one that lands just as the wrapper ends. The session
+file in `/run/tai42`, and so, rarely, does one that lands just as the wrapper ends. The session
 container runs the engine's init as its main process, which reaps the small shell process
 the wrapper keeps in each command's group and every process a command started that outlives
 it. That kill has a fixed time limit of 5 seconds, and a further cancellation of the call
@@ -81,10 +83,13 @@ keeps the output up to the bound, is marked `output_truncated` with the bytes dr
 counted, and carries the command's exit code, or the one the stop read where the command's
 own did not arrive; when neither is known the call raises `SandboxError`. An interactive
 exec whose output passes the bound is ended by a `kill()`, its output cut at the bound and
-its exit marked `output_truncated` the same way. A command still running at its timeout
-raises `SandboxExecTimeoutError` there, whether its output is read or not and however
-slowly: its output is cut there. When its output ends with the timeout's stop, the timeout counts
-every byte of output the command gave, the output still on its way at the timeout
+its exit marked `output_truncated` the same way. A timeout counts from the moment the command
+is asked for, so an engine that never answers the request ends in it too. An interactive exec
+started with no timeout is under neither the timeout nor the output bound: it runs until it
+exits, a `kill()` ends it or its session's container goes. A command still running at its
+timeout raises `SandboxExecTimeoutError` there, whether its output is read or not and however
+slowly: its output is cut there. When its output ends with the timeout's stop, the timeout
+counts every byte of output the command gave, the output still on its way at the timeout
 included; an output that has not ended within 4 s of the stop is noted on the timeout as a
 count that may miss output. When a process the command started still holds the output
 after the stop, so that it may still be running and writing, the timeout counts the output
@@ -188,14 +193,17 @@ with the session's key at its first create. A sleep removes the container and ke
 runs a new container of the wake's spec over them once both markers read the key, and is refused
 `workspace lost: no marker` or `workspace lost: marker of <key>` (the home's the same) otherwise.
 An explicit teardown removes both, unforced. After an engine restart, the recovery removes the
-stopped containers, sleeps the persistent rows and removes the ephemeral ones.
+stopped containers, sleeps the persistent rows and removes the ephemeral ones; a container the
+engine refuses to delete is reported once every other case is settled, and tried again by the
+next recovery.
 
 The durable store is provisioned by the deployment that runs the engine.
 
 ## Credential channels
 
-The environment a session is created with is held in one file in the container's `/tmp`, which
-the container's user alone reads and which goes with the container; an exec's own environment
+The environment a session is created with is held in one file in the container's `/run/tai42`,
+a `tmpfs` the provider mounts; the container's user alone reads it and it goes with the
+container; an exec's own environment
 travels at the front of its stdin. Neither is in any description of the container or an exec,
 nor on any command line. `HOME` is the spec's `home_path` unless that environment names another.
 

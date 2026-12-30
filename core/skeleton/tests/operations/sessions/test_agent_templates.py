@@ -19,9 +19,8 @@ from tai42_cli import app as cli_app
 from tai42_cli.client import ApiClient
 from tai42_cli.context import AppContext
 from tai42_contract.agent_kinds import KindCapabilities
-from tai42_contract.ownership import RecordOutOfReachError
+from tai42_contract.ownership import OwnerUnboundError, RecordOutOfReachError
 from tai42_contract.presets import PRESET_NAME_PATTERN
-from tai42_contract.sandbox import SandboxPolicy
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app import instance
@@ -37,6 +36,7 @@ from tai42_skeleton.operations import (
     OperationFailedError,
     ValidationRejectedError,
 )
+from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.limits import NO_PRINCIPAL_ACTS, EffectiveLimits, LimitValues, Person
 from tai42_skeleton.operations.limits.usage import usage_of
@@ -56,6 +56,7 @@ from ..._fakes.calling_session import CallingTemplate, CallingTurn, stub_calling
 from ..._fakes.live_principals import every_owner_live
 from ..._fakes.local_storage import install_local_storage, install_provider_records
 from ..._fakes.ownership_check import set_ownership_gate
+from ..._fakes.sandbox_profiles import profile_of, stand_profiles
 from ..._fakes.stored_file_ownership import (
     MemoryStoredFileOwnership,
     install_over_staged_records,
@@ -93,10 +94,9 @@ def limits(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
                 max_open_sessions=5,
                 max_agents=figures["max_agents"],
                 max_lifetime_seconds=3600,
-                idle_shutdown_seconds=600,
                 network_reach="open",
                 environment_reach=figures["environment_reach"],
-                disk_class=None,
+                share_with_everyone=True,
             ),
         )
 
@@ -173,13 +173,13 @@ def test_a_create_is_version_one_owned_by_the_acting_principal_private() -> None
     _in_app(body)
 
 
-def test_a_template_saved_with_no_network_stores_none(versioning_pg: FakeVersioningPg) -> None:
+def test_a_template_saved_with_no_sandbox_profile_stores_none(versioning_pg: FakeVersioningPg) -> None:
     async def body() -> None:
         await _create("alice", "assistant")
         (stored,) = [version["body"] for version in _agent_versions(versioning_pg, "assistant")]
-        assert "network" not in stored
+        assert "sandbox_profile" not in stored
         assert "tools" not in stored
-        assert (await _as("alice", lambda: template_reads.get_agent("assistant")))["network"] is None
+        assert (await _as("alice", lambda: template_reads.get_agent("assistant")))["sandbox_profile"] is None
 
     _in_app(body)
 
@@ -521,6 +521,27 @@ def test_the_create_the_new_version_and_the_validate_share_each_refusal(
     _in_app(body)
 
 
+def test_a_named_tool_out_of_the_saver_s_reach_is_refused_as_an_unknown_one_at_each_save_door() -> None:
+    async def body() -> None:
+        await _as("bob", lambda: preset_ops.create_preset("lookup", "echo", "d", {}, [], None))
+        await _create("alice", "assistant")
+        named = _fields(tools=["weather", "lookup"])
+        acts = [
+            lambda: template_writes.create_agent("second", **named),
+            lambda: template_writes.save_agent_version("assistant", **named),
+            lambda: template_writes.validate_agent(**named),
+        ]
+        for act in acts:
+            with pytest.raises(BadRequestError, match=r"^unknown tool lookup$") as refused:
+                await _as("alice", act)
+            assert refused.value.extra == {"field": "tools"}
+        await _as("bob", lambda: preset_ops.share_preset("lookup", ["alice"]))
+        for act in acts:
+            await _as("alice", act)
+
+    _in_app(body)
+
+
 def test_a_body_the_model_refuses_is_a_422_naming_each_field_path() -> None:
     async def body() -> None:
         with pytest.raises(ValidationRejectedError) as refused:
@@ -529,6 +550,31 @@ def test_a_body_the_model_refuses_is_a_422_naming_each_field_path() -> None:
             "invalid agent: environment: Extra inputs are not permitted; "
             "skills.0: Input should be a valid dictionary or instance of StoredFolder"
         )
+
+    _in_app(body)
+
+
+@pytest.mark.parametrize("door", list(_HTTP_SAVES))
+def test_each_save_door_takes_a_template_s_own_retention_and_refuses_one_that_is_not_positive(door: str) -> None:
+    async def body() -> None:
+        await _create("alice", "assistant")
+        saved = await _http_save(door, {"retention_seconds": 60})
+        assert saved.status_code == 200, response_json(saved)
+        if door != "validate":
+            assert response_data(saved)["retention_seconds"] == 60
+        refused = await _http_save(door, {"retention_seconds": 0})
+        assert refused.status_code == 422
+        assert response_json(refused)["fields"] == [{"loc": ["retention_seconds"], "type": "greater_than"}]
+
+    _in_app(body)
+
+
+def test_a_template_saved_with_no_retention_stores_none(versioning_pg: FakeVersioningPg) -> None:
+    async def body() -> None:
+        view = await _create("alice", "assistant")
+        (stored,) = [version["body"] for version in _agent_versions(versioning_pg, "assistant")]
+        assert "retention_seconds" not in stored
+        assert view["retention_seconds"] is None
 
     _in_app(body)
 
@@ -542,21 +588,61 @@ def test_a_pattern_may_match_no_tool() -> None:
     _in_app(body)
 
 
-def test_a_network_above_the_ceiling_is_refused_at_validate_and_one_at_it_passes(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    ceiling = SandboxPolicy(egress="internal", isolation="container", scrub_transcript=False, durable=True)
-    monkeypatch.setattr("tai42_skeleton.sandbox.policy.resolve_sandbox_policy", lambda: ceiling)
+@pytest.fixture
+def profiles(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Alice's profiles, one disabled, and bob's, one of them shared with alice; every role reads them."""
 
+    async def readable(_principal: str, tags: Any) -> frozenset[str]:
+        return frozenset(tags)
+
+    monkeypatch.setattr(check_module, "principal_readable_feature_tags", readable)
+    stand_profiles(
+        monkeypatch,
+        profile_of("small", owner="alice"),
+        profile_of("off", owner="alice", enabled=False),
+        profile_of("theirs", owner="bob"),
+        profile_of("lent", owner="bob", visibility="shared", shared_with=["alice"]),
+    )
+
+
+@pytest.mark.usefixtures("profiles")
+@pytest.mark.parametrize("door", list(_HTTP_SAVES))
+@pytest.mark.parametrize(
+    ("named", "refusal"),
+    [
+        ("theirs", "sandbox_profile theirs is not yours or does not exist"),
+        ("old", "sandbox_profile old is not yours or does not exist"),
+        ("off", "sandbox profile off is disabled"),
+    ],
+)
+def test_each_save_door_refuses_a_sandbox_profile_the_owner_may_not_use(door: str, named: str, refusal: str) -> None:
     async def body() -> None:
-        with pytest.raises(
-            BadRequestError, match=r"^network egress is above the deployment ceiling internal$"
-        ) as refused:
-            await _as("alice", lambda: template_writes.validate_agent(**_fields(network="egress")))
-        assert refused.value.extra == {"field": "network"}
-        assert await _as("alice", lambda: template_writes.validate_agent(**_fields(network="internal"))) == {
-            "valid": True
-        }
+        await _create("alice", "assistant")
+        refused = await _http_save(door, {"sandbox_profile": named})
+        assert (refused.status_code, response_json(refused)) == (400, {"error": refusal, "field": "sandbox_profile"})
+
+    _in_app(body)
+
+
+@pytest.mark.usefixtures("profiles")
+@pytest.mark.parametrize("door", list(_HTTP_SAVES))
+@pytest.mark.parametrize("named", ["small", "lent", "default"])
+def test_each_save_door_takes_a_sandbox_profile_in_the_owner_s_reach(door: str, named: str) -> None:
+    async def body() -> None:
+        await _create("alice", "assistant")
+        saved = await _http_save(door, {"sandbox_profile": named})
+        assert saved.status_code == 200, response_json(saved)
+        if door != "validate":
+            assert response_data(saved)["sandbox_profile"] == named
+
+    _in_app(body)
+
+
+@pytest.mark.usefixtures("profiles")
+def test_a_draft_naming_a_sandbox_profile_is_not_validated_with_no_principal_acting() -> None:
+    async def body() -> None:
+        with pytest.raises(OwnerUnboundError):
+            await template_writes.validate_agent(**_fields(sandbox_profile="small"))
 
     _in_app(body)
 
@@ -886,6 +972,35 @@ def test_a_shared_template_is_readable_by_its_sharee_and_writable_by_its_owner_a
             await _as("bob", lambda: template_writes.delete_agent("assistant"))
         unshared = await _as("alice", lambda: ownership_ops.unshare_agent("assistant"))
         assert unshared.visibility == "private"
+
+    _in_app(body)
+
+
+def test_the_registration_reads_the_templates_named_alone(versioning_pg: FakeVersioningPg) -> None:
+    async def body() -> None:
+        for name in ("assistant", "planner"):
+            await _create("alice", name)
+        registration = instance.app.ownership.registration("agents")
+        ((name, record),) = await registration.records_named(["planner", "absent"])
+        assert (name, record.owner) == ("planner", "alice")
+
+    _in_app(body)
+
+
+def test_the_registration_removes_an_owner_s_templates_and_leaves_the_others(open_sessions: dict[str, int]) -> None:
+    async def body() -> None:
+        for principal, name in (("alice", "assistant"), ("bob", "planner"), ("alice", "writer")):
+            await _create(principal, name)
+        open_sessions["assistant"] = 1
+        registration = instance.app.ownership.registration("agents")
+        assert registration.share_route == "/api/agents/{name}/share"
+        assert registration.remove_with_owner is not None
+        assert await registration.remove_with_owner("alice", ["assistant", "planner", "writer"]) == [
+            "assistant",
+            "writer",
+        ]
+        assert [name for name, _ in await agent_template_store().list_ownership()] == ["planner"]
+        assert await registration.remove_with_owner("alice", ["assistant", "planner"]) == ["assistant"]
 
     _in_app(body)
 

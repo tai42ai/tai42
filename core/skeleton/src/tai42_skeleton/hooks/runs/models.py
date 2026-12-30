@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Any, Literal, cast
+from typing import Any, Literal, cast, get_args
 
 from tai42_contract.states import StateBinding, StateContext
 from tai42_kit.utils.keyset_paging import decode_cursor, pack_cursor
@@ -21,8 +21,11 @@ HookRunStatus = Literal["pending", "running", "failed"]
 HookRunActed = Literal["", "cancel", "resume", "take", "start"]
 ClaimAction = Literal["resume", "take"]
 
-_ACTED: frozenset[str] = frozenset({"", "cancel", "resume", "take", "start"})
-_STATUSES: frozenset[str] = frozenset({"pending", "running", "failed"})
+#: What a hook committed that a retry would do twice: a run whose hook did is only ever discarded.
+COMMITTED_CLAIMS: frozenset[HookRunActed] = frozenset(get_args(ClaimAction))
+
+_ACTED: frozenset[str] = frozenset(get_args(HookRunActed))
+_STATUSES: frozenset[str] = frozenset(get_args(HookRunStatus))
 
 
 @dataclass(frozen=True, slots=True)
@@ -312,6 +315,7 @@ class RetryResult:
 
 
 __all__ = [
+    "COMMITTED_CLAIMS",
     "HOOK_RUNS_SECTIONS",
     "AcceptResult",
     "ClaimAction",

@@ -10,6 +10,8 @@ from typing import Any
 import pytest
 from tai42_contract.agent_kinds import BridgeCallResult
 from tai42_contract.monitoring import TokenUsage
+from tai42_contract.ownership import RecordFrame
+from tai42_contract.sessions import AGENT_TEMPLATE_KIND
 from tai42_contract.tools import report_dispatch_usage
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
@@ -20,6 +22,7 @@ from tai42_skeleton.sessions.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.actor import bridge as bridge_module
 from tai42_skeleton.sessions.actor.bridge import ActingTurn, InFlightCall, SessionBridge, end_call
 from tai42_skeleton.sessions.actor.held import TurnBind
+from tai42_skeleton.tools.stage_frames import current_record_frames
 
 from .._textless_errors import textless_errors
 from .conftest import call_held_between, no_asker, resolved_connection
@@ -75,7 +78,7 @@ async def test_a_call_whose_task_is_cancelled_by_no_end_raises_the_cancel_to_its
         await park_until(forever)
         raise AssertionError("the bind was released")
 
-    acting = ActingTurn(session_id="s", number=1, run_id="r", bind=bind, child_ended=log.child_ended)
+    acting = ActingTurn(session_id="s", number=1, run_id="r", template="t", bind=bind, child_ended=log.child_ended)
     calling = asyncio.create_task(_bridge(log, acting).call("c-1", "notes", {}))
     call = await _in_its_dispatch(acting.in_flight, "c-1")
     call.task.cancel()
@@ -94,7 +97,9 @@ async def test_a_call_whose_stopped_read_raises_lets_the_raise_out_and_starts_no
     async def bind() -> TurnBind:
         raise AssertionError("the call was dispatched")
 
-    acting = ActingTurn(session_id="s", number=1, run_id="r", bind=bind, child_ended=log.child_ended, stopped=stopped)
+    acting = ActingTurn(
+        session_id="s", number=1, run_id="r", template="t", bind=bind, child_ended=log.child_ended, stopped=stopped
+    )
     with pytest.raises(RuntimeError, match="the turn cannot be read"):
         await _bridge(log, acting).call("c-1", "notes", {})
     assert acting.in_flight == {}
@@ -117,7 +122,9 @@ async def test_a_call_whose_child_door_raises_still_answers_its_caller_and_the_r
     previous = loop.get_exception_handler()
     loop.set_exception_handler(lambda _loop, context: handled.append(context))
     try:
-        acting = ActingTurn(session_id="s", number=1, run_id="r", bind=_bound_reaching_nothing, child_ended=door_raises)
+        acting = ActingTurn(
+            session_id="s", number=1, run_id="r", template="t", bind=_bound_reaching_nothing, child_ended=door_raises
+        )
         result = await _bridge(log, acting).call("c-1", "notes", {})
         await asyncio.sleep(0)
     finally:
@@ -139,7 +146,7 @@ async def test_a_call_whose_log_read_raises_fails_its_task_and_writes_nothing(lo
     async def bind() -> TurnBind:
         raise AssertionError("the call was dispatched")
 
-    acting = ActingTurn(session_id="s", number=1, run_id="r", bind=bind, child_ended=log.child_ended)
+    acting = ActingTurn(session_id="s", number=1, run_id="r", template="t", bind=bind, child_ended=log.child_ended)
     bridge = SessionBridge(
         acting, asker=no_asker, logged_result=logged_result, write_event=log.write_event, write_end=log.write_end
     )
@@ -158,7 +165,7 @@ async def test_a_call_whose_bind_raises_fails_its_task_after_its_bridge_call_and
     async def bind() -> TurnBind:
         raise failure
 
-    acting = ActingTurn(session_id="s", number=1, run_id="r", bind=bind, child_ended=log.child_ended)
+    acting = ActingTurn(session_id="s", number=1, run_id="r", template="t", bind=bind, child_ended=log.child_ended)
     with pytest.raises(RuntimeError, match="the identity store is unreachable"):
         await _bridge(log, acting).call("c-1", "notes", {})
     assert log.events == ["bridge.call"]
@@ -174,7 +181,7 @@ async def test_a_call_whose_turn_can_no_longer_be_bound_is_answered_that_error_a
     async def bind() -> TurnBind:
         raise ActRefusedError(unbound)
 
-    acting = ActingTurn(session_id="s", number=1, run_id="r", bind=bind, child_ended=log.child_ended)
+    acting = ActingTurn(session_id="s", number=1, run_id="r", template="t", bind=bind, child_ended=log.child_ended)
     result = await _bridge(log, acting).call("c-1", "notes", {})
     assert (result.ok, result.error) == (False, unbound)
     assert log.events == ["bridge.call", "bridge.result"]
@@ -195,7 +202,7 @@ async def test_a_tool_s_error_whose_text_cannot_be_read_is_answered_by_its_type(
         return TurnBind(door="api:sessions", identity=DEPLOYMENT_IDENTITY, reach=["notes"])
 
     monkeypatch.setattr(bridge_module, "tai42_app", SimpleNamespace(tools=_Tools()))
-    acting = ActingTurn(session_id="s", number=1, run_id="r", bind=bind, child_ended=log.child_ended)
+    acting = ActingTurn(session_id="s", number=1, run_id="r", template="t", bind=bind, child_ended=log.child_ended)
     result = await _bridge(log, acting).call("c-1", "notes", {})
     assert (result.ok, result.error) == (False, type(error).__name__)
     assert log.events == ["bridge.call", "bridge.result"]
@@ -204,7 +211,9 @@ async def test_a_tool_s_error_whose_text_cannot_be_read_is_answered_by_its_type(
 async def test_an_end_met_while_a_call_writes_its_own_end_changes_nothing(log: _Log) -> None:
     ending, written = asyncio.Event(), asyncio.Event()
     write_end = call_held_between(ending, written, log.write_end)
-    acting = ActingTurn(session_id="s", number=1, run_id="r", bind=_bound_reaching_nothing, child_ended=log.child_ended)
+    acting = ActingTurn(
+        session_id="s", number=1, run_id="r", template="t", bind=_bound_reaching_nothing, child_ended=log.child_ended
+    )
     bridge = SessionBridge(
         acting, asker=no_asker, logged_result=log.logged_result, write_event=log.write_event, write_end=write_end
     )
@@ -232,7 +241,9 @@ async def test_a_call_whose_end_write_raises_fails_its_task_with_the_raise_and_w
         ended.append(data)
         raise failure
 
-    acting = ActingTurn(session_id="s", number=1, run_id="r", bind=_bound_reaching_nothing, child_ended=log.child_ended)
+    acting = ActingTurn(
+        session_id="s", number=1, run_id="r", template="t", bind=_bound_reaching_nothing, child_ended=log.child_ended
+    )
     bridge = SessionBridge(
         acting, asker=no_asker, logged_result=log.logged_result, write_event=log.write_event, write_end=write_end
     )
@@ -267,7 +278,7 @@ async def test_a_dispatch_that_returns_after_its_call_was_stopped_ends_it_stoppe
         return TurnBind(door="api:sessions", identity=DEPLOYMENT_IDENTITY, reach=["notes"])
 
     monkeypatch.setattr(bridge_module, "tai42_app", SimpleNamespace(tools=_Tools()))
-    acting = ActingTurn(session_id="s", number=1, run_id="r", bind=bind, child_ended=log.child_ended)
+    acting = ActingTurn(session_id="s", number=1, run_id="r", template="t", bind=bind, child_ended=log.child_ended)
     calling = asyncio.create_task(_bridge(log, acting).call("c-1", "notes", {}))
     await asyncio.wait_for(noted.wait(), WAIT_TIMEOUT_S)
     end_call(acting.in_flight["c-1"], "stopped")
@@ -293,7 +304,7 @@ async def test_a_call_whose_costs_add_up_past_a_float_s_range_is_answered_with_n
         return TurnBind(door="api:sessions", identity=DEPLOYMENT_IDENTITY, reach=["notes"])
 
     monkeypatch.setattr(bridge_module, "tai42_app", SimpleNamespace(tools=_Tools()))
-    acting = ActingTurn(session_id="s", number=1, run_id="r", bind=bind, child_ended=log.child_ended)
+    acting = ActingTurn(session_id="s", number=1, run_id="r", template="t", bind=bind, child_ended=log.child_ended)
     result = await _bridge(log, acting).call("c-1", "notes", {})
     assert (result.ok, result.result, result.cost_usd) == (True, "answered", None)
     assert log.events == ["bridge.call", "bridge.result"]
@@ -320,7 +331,7 @@ async def test_a_call_stopped_after_its_tool_s_own_call_ended_is_written_with_th
         return TurnBind(door="api:sessions", identity=DEPLOYMENT_IDENTITY, reach=["notes"])
 
     monkeypatch.setattr(bridge_module, "tai42_app", SimpleNamespace(tools=_Tools()))
-    acting = ActingTurn(session_id="s", number=1, run_id="r", bind=bind, child_ended=log.child_ended)
+    acting = ActingTurn(session_id="s", number=1, run_id="r", template="t", bind=bind, child_ended=log.child_ended)
     calling = asyncio.create_task(_bridge(log, acting).call("c-1", "notes", {}))
     await asyncio.wait_for(called.wait(), WAIT_TIMEOUT_S)
     end_call(acting.in_flight["c-1"], "stopped")
@@ -328,3 +339,22 @@ async def test_a_call_stopped_after_its_tool_s_own_call_ended_is_written_with_th
     first, own = log.entries
     assert first == nested
     assert (own["call_id"], own["error"]) == ("c-1", "call c-1 was stopped")
+
+
+async def test_a_call_runs_under_the_record_of_its_session_s_template(
+    log: _Log, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    under: list[tuple[RecordFrame, ...]] = []
+
+    class _Tools:
+        async def run_tool(self, tool: str, arguments: dict[str, Any]) -> str:
+            under.append(current_record_frames())
+            return "answered"
+
+    async def bind() -> TurnBind:
+        return TurnBind(door="api:sessions", identity=DEPLOYMENT_IDENTITY, reach=["notes"])
+
+    monkeypatch.setattr(bridge_module, "tai42_app", SimpleNamespace(tools=_Tools()))
+    acting = ActingTurn(session_id="s", number=1, run_id="r", template="helper", bind=bind, child_ended=log.child_ended)
+    await _bridge(log, acting).call("c-1", "notes", {})
+    assert under == [(RecordFrame(kind=AGENT_TEMPLATE_KIND.key, name="helper"),)]

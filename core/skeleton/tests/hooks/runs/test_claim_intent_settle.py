@@ -16,11 +16,13 @@ from tai42_contract.template import TemplatedText
 from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.hooks.runs import runtime
+from tai42_skeleton.hooks.runs.attempt import untold_claim_text
 from tai42_skeleton.hooks.runs.models import ClaimIntent
 from tai42_skeleton.hooks.runs.sweep import stop_hook_runs_sweep, sweep_tick
 from tai42_skeleton.interactions import hand_over as hand_over_module
 from tai42_skeleton.interactions import parked_runs as parked_runs_module
 from tai42_skeleton.interactions.store import InteractionStore
+from tai42_skeleton.operations.errors import ConflictError
 
 from ..._fakes.hanging_call import hang_signalling
 from .conftest import (
@@ -108,6 +110,7 @@ def _assert_untold(run, ids, *, claim_error: str | None = None) -> None:
     assert run.claim_intent.ids == tuple(ids)
     assert f"These are no longer open: {list(ids)}" in (run.last_error or "")
     assert "cannot tell whether this run's claim resolved them" in (run.last_error or "")
+    assert "or retry it" in (run.last_error or "")
     if claim_error is not None:
         assert f"The claim call failed with: {claim_error}" in (run.last_error or "")
 
@@ -470,6 +473,47 @@ async def test_a_claim_fault_whose_settle_also_fails_keeps_both_errors(
     _assert_untold(run, ["i1"])
     assert "ConnectionError: claim reply lost" in (run.last_error or "")
     assert len(spies["visit"]) == 1
+
+
+@pytest.mark.parametrize("acted", ["resume", "take"])
+def test_an_untold_claim_after_a_committed_one_says_to_discard_and_offers_no_retry(acted) -> None:
+    text = untold_claim_text("r-1", ClaimIntent("resume", ("i2",)), ("i2",), None, acted=acted)
+    assert f"then discard this run: its hook had already committed a {acted}, so it cannot be retried." in text
+    assert "retry it" not in text
+
+
+async def test_a_second_resume_that_cannot_be_told_after_a_first_one_committed_offers_no_retry(
+    backend, real_world, hook_runs, clock, monkeypatch, spies, notices
+) -> None:
+    manager = hook_runs.use(backend.manager())
+    both = '[{id: "i1", payload: {value: 1}}, {id: "i2", payload: {value: 1}}]'
+    await manager.register(real_hook("a", resume_expr=TemplatedText(content=both), start_expr=None))
+    await real_world.park("i1")
+    await real_world.park("i2")
+    as_process(monkeypatch, DEAD)
+    original = manager._mark_acted
+    commits: list[str] = []
+
+    async def _dies_on_the_second_confirm(run_id, claimed_by, act, start_spec):
+        if act.phase == "committed":
+            commits.append(act.action)
+            if len(commits) == 2:
+                raise _HolderDied
+        return await original(run_id, claimed_by, act, start_spec)
+
+    monkeypatch.setattr(manager, "_mark_acted", _dies_on_the_second_confirm)
+    [run_id] = (await manager.on_event("t", {"who": "pA"})).run_ids
+    await hook_runs.drain()
+    peer = await _reclaim_as_peer(backend, manager, hook_runs, clock, monkeypatch)
+
+    run = await held_run(peer, run_id)
+    assert (run.status, run.acted) == ("failed", "resume")
+    assert "so it cannot be retried" in (run.last_error or "")
+    assert "retry it" not in (run.last_error or "")
+    [notice] = [n for n in notices if run_id in n]
+    assert "is held until it is discarded." in notice
+    with pytest.raises(ConflictError):
+        await operator(monkeypatch, peer).retry_hook_run(run_id)
 
 
 # -- the operator retry of a claim that could not be told --------------------------------

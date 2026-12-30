@@ -3,9 +3,10 @@ namespace: tai42
 name: channel-slack
 package: tai42-channel-slack
 version: 18.1.1
+display_name: Slack bot
 description: >-
   Slack channel plugin for the TAI ecosystem — delivers ask questions to a Slack
-  channel and bridges threaded replies back to the interactions callback door.
+  channel and takes their answers from thread replies, button taps and forms.
 license: Apache-2.0
 homepage: https://tai42.ai
 repository: https://github.com/tai42ai/tai42/tree/main/plugins/channel-slack
@@ -28,6 +29,39 @@ provides:
     description: >-
       Deliver ask questions to a Slack channel and bridge the threaded reply
       back.
+    settings:
+      - key: CHANNEL_SLACK_SIGNING_SECRET
+        secret: true
+        stands_for: deployment
+      - key: CHANNEL_SLACK_DEFAULT_CONNECTION
+      - key: CHANNEL_SLACK_ALLOWED_RECIPIENTS
+      - key: CHANNEL_SLACK_DEFAULT_RECIPIENT
+      - key: CHANNEL_SLACK_API_BASE_URL
+      - key: CHANNEL_SLACK_HTTP_TIMEOUT_SECONDS
+      - key: CHANNEL_SLACK_DEDUPE_TTL
+    connector:
+      id: slack_bot
+      category: communication
+      cardinality: many
+      noun:
+        one: bot
+        many: bots
+      details_labels:
+        - key: bot_user_id
+          label: Bot user id
+        - key: team_name
+          label: Workspace
+      ways:
+        - id: paste
+          label: Enter the values yourself
+          credential:
+            kind: form
+            fields:
+              - key: bot_token
+                label: Bot token
+                target: env
+                required: true
+                secret: true
     routes:
       base: channels/slack
       paths:

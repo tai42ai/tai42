@@ -57,7 +57,7 @@ class _CompositeAddressChannel(AddressingChannel):
     def __init__(self) -> None:
         self.sends: list[ChannelNotification] = []
 
-    def resolve_address(self, recipient: str | None, sender_identity: str | None) -> ChannelAddress:
+    async def resolve_address(self, recipient: str | None, sender_identity: str | None) -> ChannelAddress:
         if recipient is None:
             raise ChannelAddressError("no recipient requested")
         if sender_identity is not None:

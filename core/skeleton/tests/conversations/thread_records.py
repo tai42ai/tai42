@@ -9,7 +9,8 @@ from typing import Any
 
 from tai42_contract.conversations import channel_door
 
-from tai42_skeleton.conversations.models import AskSend, ConversationRecord, DeliveryStatus, TurnTarget
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, TurnTarget
+from tai42_skeleton.conversations.send_models import AskSend
 from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL
 
 from .conftest import _store, create_record

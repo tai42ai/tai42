@@ -19,6 +19,7 @@ import pytest
 from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.marketplace import installer_base as installer_base_module
+from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
 from .._fakes.configuration_race import Pause
 from ._installer_fakes import Harness, layer_inputs, tool_provides
@@ -108,7 +109,7 @@ async def test_a_cancelled_install_whose_change_landed_says_its_fleet_recycle_ro
 async def test_the_unwind_of_a_failed_install_is_not_cut_short_by_repeated_cancels() -> None:
     h = Harness()
     h.registry.resolved = make_resolved(make_spec(), version="1.0.0")
-    h.store.record_error = RuntimeError("pg down")
+    h.svc.fail_reload_on = {0}
     pause = Pause()
     # The unwind reverses the manifest patch through ``apply_change``; the forward write persists
     # and converges on its own.
@@ -116,7 +117,7 @@ async def test_the_unwind_of_a_failed_install_is_not_cut_short_by_repeated_cance
 
     task = await _cancelled_at(pause, h.installer().install("tai42/toolbox"), times=3)
 
-    with pytest.raises(RuntimeError, match="pg down") as raised:
+    with pytest.raises(FleetBroadcastError, match="reload failed") as raised:
         await task
     # The unwind ran to its end: manifest restored, no row, the environment swapped back.
     assert h.cm._manifest == {}

@@ -17,20 +17,20 @@ from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.operations import BadRequestError, ConflictError
 from tai42_skeleton.operations import tool_extensions as ops
 from tai42_skeleton.operations.response_models.tool_extensions import ToolExtensionCombosModified, ToolExtensionsView
 
 from .._coroutine_running import run_within
 from .._fakes.bus import FakeBus
-from .._fakes.combo_check_app import CHECK_DOCUMENT, LiveStore, booted_check_app, live_store
+from .._fakes.combo_check_app import CHECK_DOCUMENT, TOOLS_MODULE, LiveStore, booted_check_app, live_store
 from .._fakes.mcp_surface import clean_server
 from .._worker_bus import disable_bus
 from .manifest.conftest import _MutateStore
 
 
 def _fake_manifest(*, tools: list, mcp: list) -> Manifest:
-    return cast(Manifest, SimpleNamespace(tools=tools, mcp=mcp))
+    return cast(Manifest, SimpleNamespace(tools=tools, mcp=mcp, api_tools=SimpleNamespace(extensions={})))
 
 
 def test_other_mappers_reports_mcp_config_carrying_the_name():
@@ -50,6 +50,25 @@ def test_other_mappers_excludes_the_owning_mcp_config():
         mcp=[SimpleNamespace(title="srv", extensions={"shout": [["marka"]]})],
     )
     assert ops._other_mappers(manifest, "shout", ("mcp", "srv")) == []
+
+
+def test_a_module_and_an_mcp_server_of_one_name_each_own_their_own_tool():
+    document: dict[str, Any] = {
+        "tools": [{"title": "t", "module": "shared"}],
+        "mcp": [{"title": "shared", "config": {"type": "http", "url": "https://example.com/mcp"}}],
+    }
+    manifest = Manifest.model_validate(document)
+    assert manifest.should_include_tool("local", "shared")
+    assert manifest.should_include_mcp_tool("shared__remote", "shared")
+
+    local = ops._resolve_single_owner(manifest, "local")
+    remote = ops._resolve_single_owner(manifest, "shared__remote")
+    assert (local, remote) == (("tools", "shared"), ("mcp", "shared"))
+
+    ops._apply_combos(ops._stored_owner_entry(document, local, "local"), "local", [["marka"]])
+    ops._apply_combos(ops._stored_owner_entry(document, remote, "shared__remote"), "shared__remote", [["markb"]])
+    assert document["tools"][0]["extensions"] == {"local": [["marka"]]}
+    assert document["mcp"][0]["extensions"] == {"shared__remote": [["markb"]]}
 
 
 async def test_set_tool_extensions_multiple_owners_is_bad_request(monkeypatch):
@@ -123,7 +142,6 @@ async def test_modify_combos_backend_without_bus_maps_to_400(monkeypatch):
         monkeypatch.setattr(ops, "_live_manifest", lambda: SimpleNamespace())
         monkeypatch.setattr(ops, "_owning_configs", lambda _manifest, _name: [("tools", "mod")])
         monkeypatch.setattr(ops, "_other_mappers", lambda _manifest, _name, _owner: [])
-        monkeypatch.setattr(ops, "_stored_owner_combos", lambda _document, _owner, _name: [])
         monkeypatch.setattr(ops, "_validate_combos_against_registry", lambda _combos: None)
 
         store = _MutateStore(manifest={"backend_module": "myapp.backend", "tools": [{"title": "T", "module": "mod"}]})
@@ -243,6 +261,63 @@ def test_the_combos_are_served_as_stored_with_their_markers(
     run_within(booted_check_app(), body)
 
 
+@pytest.mark.usefixtures(clean_server.__name__, live_store.__name__)
+def test_an_edit_works_on_an_entry_whose_extensions_line_is_empty(live_store: LiveStore) -> None:
+    async def body() -> None:
+        entry = live_store.manifest["tools"][0]
+
+        entry["extensions"] = None
+        await ops.set_tool_extensions("echo", [[_ACCEPTED]])
+        assert live_store.manifest["tools"][0]["extensions"] == {"echo": [[_ACCEPTED]]}
+
+        live_store.manifest["tools"][0]["extensions"] = None
+        added = await ops.modify_tool_extension_combos("echo", add=[[_ACCEPTED]])
+        assert added["combos"] == [[_ACCEPTED]]
+
+        live_store.manifest["tools"][0]["extensions"] = None
+        await ops.set_tool_extensions("echo", [])
+        assert "extensions" not in live_store.manifest["tools"][0]
+
+    run_within(booted_check_app(), body)
+
+
+@pytest.mark.usefixtures(clean_server.__name__, live_store.__name__)
+def test_an_edit_finds_the_entry_whose_module_is_a_marker_and_keeps_the_marker(
+    live_store: LiveStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("EXT_MODULE", TOOLS_MODULE)
+    live_store.manifest["tools"][0]["module"] = "!ENV ${EXT_MODULE}"
+
+    async def body() -> None:
+        await ops.set_tool_extensions("echo", [[_ACCEPTED]])
+        [entry] = live_store.manifest["tools"]
+        assert entry["module"] == "!ENV ${EXT_MODULE}"
+        assert entry["extensions"] == {"echo": [[_ACCEPTED]]}
+
+        removed = await ops.modify_tool_extension_combos("echo", remove=[[_ACCEPTED]])
+        assert removed["combos"] == []
+        assert live_store.manifest["tools"] == [{"title": "a", "module": "!ENV ${EXT_MODULE}", "include": ["echo"]}]
+
+    run_within(booted_check_app(), body)
+
+
+@pytest.mark.usefixtures(clean_server.__name__, live_store.__name__)
+def test_an_edit_of_a_tool_api_tools_maps_too_is_refused_naming_api_tools(live_store: LiveStore) -> None:
+    document = {**CHECK_DOCUMENT, "api_tools": {"extensions": {"echo": [[_ACCEPTED]]}}}
+    live_store.manifest = document
+
+    async def body() -> None:
+        for write in (
+            lambda: ops.set_tool_extensions("echo", []),
+            lambda: ops.modify_tool_extension_combos("echo", remove=[[_ACCEPTED]]),
+        ):
+            with pytest.raises(ConflictError, match=r"also mapped by other config\(s\) \(api_tools\)"):
+                await write()
+        assert live_store.manifest_writes == 0
+
+    run_within(instance.app.app_context(Manifest.model_validate(document)), body)
+
+
 def test_the_stored_combos_of_a_base_are_answered_in_the_manifest_union_order() -> None:
     document = {
         "tools": [{"title": "t", "module": "m", "extensions": {"echo": [["exta"]]}}],
@@ -250,7 +325,7 @@ def test_the_stored_combos_of_a_base_are_answered_in_the_manifest_union_order() 
         "api_tools": {"extensions": {"echo": [[_MARKED_LABEL]]}},
     }
     assert ops._stored_tool_combos(document, "echo") == [["exta"], ["extb"], [_MARKED_LABEL]]
-    assert ops._stored_owner_combos(document, ("mcp", "s"), "echo") == [["extb"]]
+    assert ops._stored_entry_combos(document["mcp"][0], "echo") == [["extb"]]
 
 
 @pytest.mark.usefixtures(clean_server.__name__, live_store.__name__)

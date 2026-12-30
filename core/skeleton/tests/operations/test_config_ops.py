@@ -149,12 +149,12 @@ async def test_write_env_maps_manager_value_error_to_400(monkeypatch: pytest.Mon
             return {}
 
         def write_env(self, config: dict) -> None:
-            raise ValueError("invalid env key 'BAD KEY'")
+            raise ValueError("env value for 'GREETING' cannot be round-tripped")
 
     _install(monkeypatch, admin=_Admin({"status": "ok"}), manager=_Manager())
 
-    with pytest.raises(BadRequestError, match="invalid env key"):
-        await config_ops.write_env({"BAD KEY": "v"})
+    with pytest.raises(BadRequestError, match="cannot be round-tripped"):
+        await config_ops.write_env({"GREETING": "v"})
 
 
 async def test_write_env_local_only_fanout(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -545,7 +545,7 @@ async def test_a_projected_profile_apply_runs_the_applier_self_exit_after_its_re
     )
 
     class _Svc:
-        async def apply_replace_env(self, env, *, save_previous, judge_setting_values):  # type: ignore[no-untyped-def]
+        async def apply_replace_env(self, env, *, save_previous, puts_back_what_stood):  # type: ignore[no-untyped-def]
             return _owe_writer_exit(outcome)
 
     class _Store:

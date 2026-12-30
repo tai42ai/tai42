@@ -25,19 +25,13 @@ from tai42_skeleton.channels.notify import notify_user
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import delivery_channel as delivery_channel_module
 from tai42_skeleton.conversations.ledger import ChannelSendLedger
-from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, SentMessage
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.send_models import SentMessage
 from tai42_skeleton.conversations.send_scope import current_send_scope, send_scope
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 
-from .conftest import (
-    LuaEnv,
-    _channel_route,
-    _FakeApp,
-    create_record,
-    install_send_channel,
-    send_records,
-)
+from .conftest import RETENTION, LuaEnv, _channel_route, _FakeApp, create_record, install_send_channel, send_records
 from .delivery_harness import ScriptedSendChannel, answered_parts_record, drain_spawned_deliveries, no_grace_timers
 
 # Every ``notify_user`` send also writes the in-app notifications feed.
@@ -180,7 +174,7 @@ async def _start_delivery(lua_env: LuaEnv, record: ConversationRecord) -> asynci
     assert await store.claim_delivery(record.message_id, time.time(), "worker-1", 120) == 1
     stored = await store.get_record(record.message_id)
     assert stored is not None
-    return asyncio.ensure_future(delivery_channel_module._deliver_channel(store, stored, "worker-1"))
+    return asyncio.ensure_future(delivery_channel_module._deliver_channel(store, stored, "worker-1", store.settings))
 
 
 async def _indexed(lua_env: LuaEnv, provider_message_id: str) -> bool:
@@ -501,7 +495,12 @@ async def test_a_failed_receipt_for_a_message_the_records_sends_do_not_name_send
     channel = wire(ReceiptChannel())
     await _sent_in_full(lua_env, "m-stray", "only")
     # A worker whose lease lapsed indexes its own copy after the holder settled the record.
-    assert await lua_env.store.index_outbound(_CHANNEL, _IDENTITY, _ADDRESS, ["w0-1"], "m-stray") == 1
+    assert (
+        await lua_env.store.index_outbound(
+            _CHANNEL, _IDENTITY, _ADDRESS, ["w0-1"], "m-stray", retention_ttl_seconds=RETENTION
+        )
+        == 1
+    )
 
     with caplog.at_level(logging.WARNING):
         await _receipt("w0-1", DeliveryReceipt.FAILED)
@@ -631,7 +630,9 @@ async def test_the_next_part_waits_on_its_own_previous_part_whatever_the_partici
 async def test_a_resumed_send_sends_its_next_part_at_once(lua_env, wire):
     channel = wire(ReceiptChannel("w2"))
     # A dead worker sent part one; the ledger names its id.
-    await ChannelSendLedger(ConversationsSettings()).append("m-resume", len("first"), ["w1-1"], part=0)
+    await ChannelSendLedger(ConversationsSettings()).append(
+        "m-resume", len("first"), ["w1-1"], part=0, our_identity=_IDENTITY, retention_ttl_seconds=RETENTION
+    )
 
     started = time.monotonic()
     task = await _start_delivery(lua_env, answered_parts_record("m-resume", _parts("first", "second")))
@@ -646,7 +647,9 @@ async def test_a_resumed_send_stops_the_answer_on_a_failed_receipt_for_its_ledge
     channel = wire(ReceiptChannel("w2"))
     store = lua_env.store
     # A dead worker sent part one; its receipt came back FAILED.
-    await ChannelSendLedger(ConversationsSettings()).append("m-resume-failed", len("first"), ["w1-1"], part=0)
+    await ChannelSendLedger(ConversationsSettings()).append(
+        "m-resume-failed", len("first"), ["w1-1"], part=0, our_identity=_IDENTITY, retention_ttl_seconds=RETENTION
+    )
     await store.signal_receipt(_CHANNEL, "w1-1", DeliveryReceipt.FAILED, errors=[{"code": 41}])
 
     with caplog.at_level(logging.ERROR):
@@ -668,9 +671,16 @@ async def _sent_by_a_dead_worker(
     store = lua_env.store
     assert await store.claim_delivery(message_id, time.time() - 200, "worker-dead", 120) == 1
     for part, pid in enumerate(ids):
-        await ChannelSendLedger(ConversationsSettings()).append(message_id, 5, [pid], part=part)
+        await ChannelSendLedger(ConversationsSettings()).append(
+            message_id, 5, [pid], part=part, our_identity=_IDENTITY, retention_ttl_seconds=RETENTION
+        )
         if pid != not_indexed:
-            assert await store.index_outbound(_CHANNEL, _IDENTITY, _ADDRESS, [pid], message_id) == 1
+            assert (
+                await store.index_outbound(
+                    _CHANNEL, _IDENTITY, _ADDRESS, [pid], message_id, retention_ttl_seconds=RETENTION
+                )
+                == 1
+            )
 
 
 @in_virtual_time
@@ -694,7 +704,7 @@ async def test_a_takeover_stops_the_answer_on_the_failed_receipt_of_its_last_par
         assert await store.claim_delivery("m-takeover", time.time(), "worker-2", 120) == 1
         stored = await store.get_record("m-takeover")
         assert stored is not None
-        await delivery_channel_module._deliver_channel(store, stored, "worker-2")
+        await delivery_channel_module._deliver_channel(store, stored, "worker-2", store.settings)
 
     assert channel.sends == [outcome_module._ERROR_ANSWER_TEXT]
     assert await _status(lua_env, "m-takeover") is DeliveryStatus.FAILED
@@ -770,7 +780,12 @@ async def test_a_part_ledgered_but_not_indexed_before_its_worker_stopped_is_told
     assert channel.sends == [outcome_module._ERROR_ANSWER_TEXT]
     assert await _indexed(lua_env, "w1-2")
     # The stopped worker's own index comes late: it changes nothing and tells nobody again.
-    assert await store.index_outbound(_CHANNEL, _IDENTITY, _ADDRESS, ["w1-2"], "m-spent-gap") == 1
+    assert (
+        await store.index_outbound(
+            _CHANNEL, _IDENTITY, _ADDRESS, ["w1-2"], "m-spent-gap", retention_ttl_seconds=RETENTION
+        )
+        == 1
+    )
     record = await store.get_record("m-spent-gap")
     assert record is not None
     assert record.delivery_status is DeliveryStatus.FAILED
@@ -820,12 +835,19 @@ async def test_a_receipts_flag_lives_the_answer_retention(lua_env):
     assert await store.claim_delivery("m-done", time.time(), "worker-1", 120) == 1
     # The provider reports one message before its send returns, and says nothing of the other.
     await store.signal_receipt(_CHANNEL, "w1-1", DeliveryReceipt.DELIVERED)
-    assert await store.index_outbound(_CHANNEL, _IDENTITY, _ADDRESS, ["w1-1", "w1-2"], "m-done") == 1
+    assert (
+        await store.index_outbound(
+            _CHANNEL, _IDENTITY, _ADDRESS, ["w1-1", "w1-2"], "m-done", retention_ttl_seconds=RETENTION
+        )
+        == 1
+    )
     assert await _lives_the_retention("w1-1")
     assert await lua_env.redis.exists(_flag_key("w1-2")) == 0
 
     sent = [SentMessage(part=0, chars=5, provider_message_ids=["w1-1", "w1-2"])]
-    assert await store.mark_provisional("m-done", sent, 1, time.time(), "worker-1") == 1
+    assert (
+        await store.mark_provisional("m-done", sent, 1, time.time(), "worker-1", retention_ttl_seconds=RETENTION) == 1
+    )
     await _receipt("w1-2")
     assert await _lives_the_retention("w1-2")
 

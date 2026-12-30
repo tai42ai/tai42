@@ -35,7 +35,7 @@ from .._platform_chains import apply_platform_chains
 from .._store_sql import fetch_store_value
 from .fake_service_store import _FakeApp, _template_doc
 
-pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context", "acting_deployment")]
 
 
 # Several times the batch the guard's record stream fetches at once.
@@ -93,7 +93,7 @@ async def filled(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[StatesS
         (state, _RECORDS),
     )
     yield svc, state
-    if await svc.get_declaration(state) is not None:
+    if await svc._store.declaration_version(state) is not None:
         await svc.delete_declaration(state)
     await release_loop_bound_resources()
 

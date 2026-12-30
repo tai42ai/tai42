@@ -81,19 +81,24 @@ class ComputeRecord(BaseModel):
 
 
 class ComputeState(enum.Enum):
-    """The state a record of a compute that still stands reads in."""
+    """The state a compute's record reads in."""
 
     NOT_YET_HELD = "not yet held"
     HELD = "held"
+    DEAD = "dead"
 
 
 @dataclass(frozen=True)
 class StandingCompute:
-    """A compute that still stands: its directory, its record whole and the state it read in."""
+    """A compute whose directory still stands: the directory, its record whole and the state it read in.
+
+    A dead one stands only as its removal failed, with ``removal_failure``.
+    """
 
     directory: Path
     record: ComputeRecord
     state: ComputeState
+    removal_failure: SandboxError | None = None
 
     @property
     def provider_ref(self) -> ProviderRef:
@@ -105,12 +110,13 @@ class StandingCompute:
         """The compute as the provider's listing names it."""
         markers = self.record.markers
         if isinstance(markers, EnvironmentMarkers):
-            return ListedEnvironment(cache_key=markers.cache_key)
+            return ListedEnvironment(cache_key=markers.cache_key, removal_failure=self.removal_failure)
         return ListedCompute(
             workspace_key=markers.workspace_key,
             durability=markers.durability,
             row_id=markers.row_id,
             provider_ref=self.provider_ref,
+            removal_failure=self.removal_failure,
         )
 
 
@@ -260,7 +266,8 @@ async def remove_computes_left_on_key(parent: Path, key: str, *, renew: ClaimRen
 async def read_standing_computes(directories: Iterable[Path], *, end_holder: EndHolder) -> list[StandingCompute]:
     """The computes of ``directories`` that still stand, each record whole; a dead one's directory removed.
 
-    A directory with no record, or gone before its read, lists nothing.
+    A dead one whose removal fails is returned with that failure, the others read all the same. A
+    directory with no record, or gone before its read, lists nothing.
     """
     standing: list[StandingCompute] = []
     for directory in directories:
@@ -271,12 +278,16 @@ async def read_standing_computes(directories: Iterable[Path], *, end_holder: End
         if death is None:
             standing.append(StandingCompute(directory=directory, record=record, state=_state_of(record)))
             continue
-        await remove_fallen_compute(
+        failure = await remove_fallen_compute(
             lambda directory=directory: remove_compute_directory(directory, end_holder=end_holder),
             owner=record.markers.owner,
             descriptor=str(directory),
             why=death,
         )
+        if failure is not None:
+            standing.append(
+                StandingCompute(directory=directory, record=record, state=ComputeState.DEAD, removal_failure=failure)
+            )
     return standing
 
 
@@ -300,8 +311,8 @@ async def remove_compute_directory(directory: Path, *, end_holder: EndHolder) ->
 async def list_compute_objects(parent: Path, *, end_holder: EndHolder) -> list[ProviderObject]:
     """The listing of a host-process provider: every compute standing under ``parent``, as its listed object.
 
-    A dead one's directory is removed and not listed, a directory with no record is passed over, and
-    a ``parent`` not there lists nothing.
+    A dead one's directory is removed and not listed, or listed with the failure of its removal; a
+    directory with no record is passed over, and a ``parent`` not there lists nothing.
     """
     standing = await read_standing_computes(list_compute_directories(parent), end_holder=end_holder)
     return [compute.listed_object for compute in standing]

@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import AsyncMock
 
 import meteorjson
 import pytest
@@ -1043,6 +1044,17 @@ async def test_run_schedule_now_runs_a_paused_schedule_once_and_leaves_it_paused
 
     assert fake_redis.enqueued == [("tool_execution",)]
     assert fake_redis._store[key] == before
+
+
+async def test_run_schedule_now_raises_when_the_run_was_not_confirmed_as_queued(
+    fake_redis, bind_pool, monkeypatch
+) -> None:
+    bind_pool(fake_redis)
+    _seed_schedule(fake_redis)
+    monkeypatch.setattr(fake_redis, "enqueue_job", AsyncMock(return_value=None))
+
+    with pytest.raises(RuntimeError, match=r"^arq did not confirm that a run of schedule 's1' was queued$"):
+        await backend_tools().backend_run_schedule_now("s1")
 
 
 async def test_run_schedule_now_enqueues_on_the_settings_queue(arq_redis) -> None:

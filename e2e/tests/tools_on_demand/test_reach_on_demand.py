@@ -1,5 +1,5 @@
 """A session's tool reach on demand through the bridge: ``list``, ``search`` and ``describe``, a mounted entry's tools
-under their ``<entry>_<tool>`` names, its change, and the closed vocabulary of a kind's events.
+under their ``<entry>__<tool>`` names, its change, and the closed vocabulary of a kind's events.
 
 The fake kind's script reads the reach and answers it as its turn's text; a change of the reach
 the next turn computes — a template's new version, or a grant its owner lost — is the session's
@@ -14,6 +14,7 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.manifests.manifest_mcp import served_tool_name
 from tai42_e2e.manifests.sessions import SESSIONS_MOUNTED_MCP_TITLE
 from tai42_e2e.seeding import seed_editor_principal
 from tai42_e2e.session_log import event, events, events_named, final_text
@@ -61,7 +62,7 @@ async def test_a_mounted_entry_s_tools_are_named_entry_tool_in_the_reach_and_cal
     sessions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = person(sessions_stack, uniq)
-    prefix = f"{SESSIONS_MOUNTED_MCP_TITLE}_"
+    prefix = served_tool_name(SESSIONS_MOUNTED_MCP_TITLE, "")
     listing = await template(api, uniq, tools=[f"{prefix}*"], kind_settings={"list_reach": True})
     session_id = await opened(api, listing)
     await api.post(f"/api/sessions/{session_id}/input", json={"text": "list"})

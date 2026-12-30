@@ -7,13 +7,18 @@ step each one carries is exercised, not just a stand-in.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 
 import pytest
 from fakeredis import aioredis
+from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import park_until, wait_reached
 
+from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations.managers import redis_conversations_manager as redis_module
 from tai42_skeleton.conversations.managers.redis_conversations_manager import RedisConversationsManager
+from tai42_skeleton.conversations.record_scripts import _DROP_ROUTE_THREADS_LUA
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
 from .conftest import deployment_api_route, lua_redis_serving
@@ -29,6 +34,7 @@ def _conversations_env(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 async def lua_redis(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[aioredis.FakeRedis]:
     async with lua_redis_serving(monkeypatch, redis_module) as client:
+        monkeypatch.setattr(records_module, "client_ctx", client_ctx_yielding(client))
         yield client
 
 
@@ -141,6 +147,89 @@ async def test_a_route_holding_threads_is_still_editable_on_every_other_field(ma
     stored = await manager.get_route("chat")
     assert stored is not None
     assert stored.target_name == "other"
+
+
+async def test_a_name_whose_last_route_left_threads_is_taken_with_none_of_them(manager, lua_redis):
+    # A delete stopped after the row leaves the thread indexes; the name's next route starts with no thread.
+    keyspace = ConversationsSettings().keyspace
+    await manager.put_route(deployment_api_route())
+    await lua_redis.zadd(keyspace.route_threads_key("chat"), {"bridge:chat:alice/user-1": 1.0})
+    await lua_redis.zadd(keyspace.thread_index_key("chat", "bridge:chat:alice/user-1"), {"m-1": 1.0})
+    await lua_redis.set(keyspace.mode_key("bridge:chat:alice/user-1"), "manual")
+    assert await manager.delete_route("chat") is True
+
+    assert await manager.put_route(deployment_api_route(target_name="other")) is True
+
+    stored = await manager.get_route("chat")
+    assert stored is not None
+    assert stored.target_name == "other"
+    assert await lua_redis.exists(keyspace.route_threads_key("chat")) == 0
+    assert await lua_redis.exists(keyspace.thread_index_key("chat", "bridge:chat:alice/user-1")) == 0
+    assert await lua_redis.exists(keyspace.mode_key("bridge:chat:alice/user-1")) == 0
+
+
+async def test_a_route_written_while_another_put_drops_the_names_left_threads_keeps_its_own(
+    manager, lua_redis, monkeypatch
+):
+    keyspace = ConversationsSettings().keyspace
+    thread = "bridge:chat:alice/user-1"
+    await lua_redis.zadd(keyspace.route_threads_key("chat"), {thread: 1.0})
+    window_read, created = asyncio.Event(), asyncio.Event()
+    read = lua_redis.zrange
+
+    async def first_read_parked(*args, **kwargs):
+        window = await read(*args, **kwargs)
+        if not window_read.is_set():
+            window_read.set()
+            await park_until(created)
+        return window
+
+    monkeypatch.setattr(lua_redis, "zrange", first_read_parked)
+    first = asyncio.create_task(manager.put_route(deployment_api_route(target_name="first")))
+    await wait_reached(window_read, "the first put's read of the left threads")
+    assert await manager.put_route(deployment_api_route(target_name="second")) is True
+    await lua_redis.zadd(keyspace.route_threads_key("chat"), {thread: 2.0})
+    await lua_redis.zadd(keyspace.thread_index_key("chat", thread), {"m-new": 2.0})
+    await lua_redis.set(keyspace.mode_key(thread), "manual")
+    created.set()
+
+    assert await first is False
+    assert await lua_redis.zrange(keyspace.route_threads_key("chat"), 0, -1) == [thread]
+    assert await lua_redis.zrange(keyspace.thread_index_key("chat", thread), 0, -1) == ["m-new"]
+    assert await lua_redis.get(keyspace.mode_key(thread)) == "manual"
+
+
+async def test_a_window_of_threads_is_left_whole_while_a_row_stands_under_the_name(manager, lua_redis):
+    keyspace = ConversationsSettings().keyspace
+    thread = "bridge:chat:alice/user-1"
+    index, mode = keyspace.thread_index_key("chat", thread), keyspace.mode_key(thread)
+    await manager.put_route(deployment_api_route())
+    await lua_redis.zadd(keyspace.route_threads_key("chat"), {thread: 1.0})
+    await lua_redis.zadd(index, {"m-1": 1.0})
+    await lua_redis.set(mode, "manual")
+    keys = [keyspace.route_key("chat"), keyspace.route_threads_key("chat"), index, mode]
+
+    assert await lua_redis.eval(_DROP_ROUTE_THREADS_LUA, len(keys), *keys, thread) == -1
+    assert await lua_redis.exists(*keys) == 4
+
+    await manager.delete_route("chat")
+    assert await lua_redis.eval(_DROP_ROUTE_THREADS_LUA, len(keys), *keys, thread) == 1
+    assert await lua_redis.exists(*keys) == 0
+
+
+async def test_a_name_whose_left_threads_cannot_be_cleared_is_not_taken(manager, lua_redis, monkeypatch):
+    keyspace = ConversationsSettings().keyspace
+    await lua_redis.zadd(keyspace.route_threads_key("chat"), {"bridge:chat:alice/user-1": 1.0})
+
+    async def _lost(self, route_name):
+        raise ConnectionError("the store dropped the connection")
+
+    with monkeypatch.context() as failing:
+        failing.setattr(records_module.ConversationRecordStore, "drop_route_threads", _lost)
+        with pytest.raises(ConnectionError):
+            await manager.put_route(deployment_api_route())
+
+    assert await manager.get_route("chat") is None
 
 
 async def test_list_reads_the_index_and_the_rows_in_lockstep(manager, lua_redis):

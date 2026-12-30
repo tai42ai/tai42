@@ -12,8 +12,13 @@ verifier later authenticates.
 
 The tools act as the caller's GitHub account: the plugin ships the connector `github_tools`, one
 way to connect — paste a GitHub token — and each tool call receives the caller's own connection
-of it, else the deployment's shared one (`tai connections connect github_tools --field token=...`).
+of it, else the deployment's shared one (`tai connections connect github_tools --way token --field token=...`).
 A call with no connection to act as is refused before any request is made.
+
+That command makes a connection of your own, for your calls alone. To give the deployment one
+shared connection, an administrator connects, signs in to the Studio and presses **Share with
+everyone** on the connector's page (see [Sharing a
+connection](/studio/screens#sharing-a-connection)); no command does that.
 
 The token needs the scope GitHub requires to administer repository webhooks (the
 `admin:repo_hook` scope on a classic token, or repository `Webhooks` read/write on a

@@ -338,7 +338,17 @@ class _FakeInteractions:
         return HandedInput(session_id=f"session-of-{fire.target_name}", input_id=fire.input_id, turn=None)
 
     async def visit(
-        self, *, target_name, cancel, resume, start, extras, state_binding=None, receives_outcome=True, on_act=None
+        self,
+        *,
+        target_name,
+        cancel,
+        resume,
+        start,
+        extras,
+        state_binding=None,
+        binding_owner=None,
+        receives_outcome=True,
+        on_act=None,
     ):
         from tai42_contract.interactions import VisitAct, VisitOutcome
         from tai42_contract.tools import (
@@ -354,6 +364,7 @@ class _FakeInteractions:
                 resume=resume,
                 extras=dict(extras),
                 state_binding=state_binding,
+                binding_owner=binding_owner,
                 receives_outcome=receives_outcome,
                 started=start is not None,
             )
@@ -363,7 +374,9 @@ class _FakeInteractions:
             if on_act is not None:
                 await on_act(VisitAct(action="start", interaction_ids=(), phase="before"))
             token = (
-                set_current_tool_invocation(ToolInvocation(tool_name=target_name, state_binding=state_binding))
+                set_current_tool_invocation(
+                    ToolInvocation(tool_name=target_name, state_binding=state_binding, binding_owner=binding_owner)
+                )
                 if state_binding is not None
                 else None
             )

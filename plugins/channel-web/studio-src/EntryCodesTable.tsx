@@ -1,6 +1,7 @@
 /**
  * The entry-code list for a gated web route: an empty state to prompt minting, or a
- * table of live codes (label, created, expiry) each with a Revoke action.
+ * table of live codes (label, created, expiry), each with a Revoke action where the caller
+ * may revoke.
  */
 import {
   Button,
@@ -35,7 +36,8 @@ export function EntryCodesTable({
   onRevoke,
 }: {
   readonly codes: readonly EntryCode[];
-  readonly onRevoke: (codeId: string) => void;
+  /** `null` where the caller may not revoke. */
+  readonly onRevoke: ((codeId: string) => void) | null;
 }): ReactNode {
   if (codes.length === 0) {
     return (
@@ -53,7 +55,7 @@ export function EntryCodesTable({
             <TH>Label</TH>
             <TH>Created</TH>
             <TH>Expires</TH>
-            <TH aria-label="Actions" />
+            {onRevoke === null ? null : <TH aria-label="Actions" />}
           </TR>
         </THead>
         <TBody>
@@ -62,17 +64,19 @@ export function EntryCodesTable({
               <TD>{code.label ?? EMPTY_PLACEHOLDER}</TD>
               <TD>{formatInstant(code.created_at)}</TD>
               <TD>{formatExpiry(code.expires_at)}</TD>
-              <TD style={{ textAlign: 'right' }}>
-                <Button
-                  variant="ghost"
-                  aria-label={`Revoke entry code ${code.label ?? code.code_id}`}
-                  onClick={() => {
-                    onRevoke(code.code_id);
-                  }}
-                >
-                  Revoke
-                </Button>
-              </TD>
+              {onRevoke === null ? null : (
+                <TD style={{ textAlign: 'right' }}>
+                  <Button
+                    variant="ghost"
+                    aria-label={`Revoke entry code ${code.label ?? code.code_id}`}
+                    onClick={() => {
+                      onRevoke(code.code_id);
+                    }}
+                  >
+                    Revoke
+                  </Button>
+                </TD>
+              )}
             </TR>
           ))}
         </TBody>

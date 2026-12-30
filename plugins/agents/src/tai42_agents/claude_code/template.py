@@ -311,6 +311,13 @@ class ClaudeCodeKindSettings(_Settings):
             "next reply with no background work open starts a new run and a new count."
         ),
     )
+    turn_timeout_seconds: PositiveInteger | None = Field(
+        default=None,
+        title="Turn timeout (seconds)",
+        description=(
+            "The longest Claude Code runs in one turn before it is stopped. Leave empty for the deployment's default."
+        ),
+    )
     permission_mode: PermissionMode = Field(
         default="default",
         title="Permission mode",

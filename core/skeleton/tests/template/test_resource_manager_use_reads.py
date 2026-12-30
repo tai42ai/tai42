@@ -55,7 +55,7 @@ def records(monkeypatch: pytest.MonkeyPatch) -> _CountingRecords:
         store.stage_stored_file(path, text.encode(), "text/plain")
     registry = StorageRegistry()
     registry.register_storage(lambda: store)  # type: ignore[arg-type]
-    monkeypatch.setattr(app, "_storage_registry", registry)
+    monkeypatch.setattr(app._serving_core, "_storage_registry", registry)
     monkeypatch.setattr(app, "_resource_manager_cache", None)
     set_ownership_gate(monkeypatch, enable=False)
     return counting
@@ -91,5 +91,5 @@ async def test_an_inline_render_with_includes_reads_its_records_once(manager, re
 async def test_an_include_whose_record_is_gone_since_the_last_render_is_refused(manager, records) -> None:
     assert await manager.render_by_id("t/page.j2") == "PANBC"
     del records.records["t/nested.j2"]
-    with pytest.raises(TemplateNotFoundError, match=r"its include 't/nested.j2' is not stored"):
+    with pytest.raises(TemplateNotFoundError, match=r": file t/nested.j2 does not exist \(deleted\)$"):
         await manager.render_by_id("t/page.j2")

@@ -22,7 +22,7 @@ import pytest
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.webchat import SESSION_COOKIE as _WEB_SESSION_COOKIE
+from tai42_e2e.webchat import session_cookie_name
 
 pytestmark = [pytest.mark.backendless, pytest.mark.needs("setting:all-features-off")]
 
@@ -37,7 +37,9 @@ _VERSIONING_CODE = "versioning-not-configured"
 # The web chat plugin carries its OWN store gate, so its refusal code is the plugin's
 # (``tai42_channel_web.routes``), not a skeleton ``<feature>-not-configured``.
 _WEB_STORE_OFF_CODE = "web_transcript_store_off"
-_WEB_PAGE_PATH = "/api/channels/web/chat/e2e-off-site"
+_WEB_IDENTITY = "e2e-off-site"
+_WEB_PAGE_PATH = f"/api/channels/web/chat/{_WEB_IDENTITY}"
+_WEB_SESSION_COOKIE = session_cookie_name(_WEB_IDENTITY)
 # The page door answers a browser, so it carries that code in a meta tag instead of a
 # JSON field (``tai42_channel_web.page.REFUSAL_CODE_META``).
 _WEB_REFUSAL_CODE_META = f'<meta name="tai42-refusal-code" content="{_WEB_STORE_OFF_CODE}">'
@@ -91,9 +93,13 @@ async def test_collection_reads_answer_200_empty(off_stack: TaiStack) -> None:
     # tool-metadata overlay.
     assert await api.get("/api/tool-meta") == {"folders": [], "meta": []}
 
-    # connections + the (store-independent) directory of installed services with a connector.
+    # connections + the connectors: none, beside the types one could be made of.
     assert await api.get("/api/connections") == {"items": [], "total": 0, "unhealthy": 0}
-    assert await api.get("/api/connections/connectors") == {"connectors": [], "categories": []}
+    connectors = await api.get("/api/connectors")
+    unavailable = {each["id"]: each["unavailable_reason"] for each in connectors.pop("types")}
+    assert connectors == {"connectors": [], "categories": [], "redirect_uris": []}
+    no_sandbox = "The deployment runs no sandbox."
+    assert unavailable == {"mcp-url": None, "mcp-command": no_sandbox, "code-python": no_sandbox}
 
     # presets list degrades to empty, never 501.
     assert await api.get("/api/presets") == []
@@ -136,7 +142,7 @@ async def test_mutations_refuse_501_with_named_code(off_stack: TaiStack) -> None
 
     # connections start.
     await _assert_501_code(
-        off_stack, "POST", "/api/connections/start", _CONNECTORS_CODE, json={"connector_id": "ghost"}
+        off_stack, "POST", "/api/connections/start", _CONNECTORS_CODE, json={"connector_id": "ghost", "way": "token"}
     )
 
     # preset write (versioning code — 501, not 503).
@@ -254,7 +260,7 @@ async def test_web_chat_doors_refuse_501_when_the_transcript_store_is_off(off_st
     # The API doors the page's script calls answer the JSON envelope carrying the code.
     for method, path in (
         ("POST", "/api/channels/web/messages"),
-        ("GET", "/api/channels/web/stream?identity=e2e-off-site"),
+        ("GET", f"/api/channels/web/stream?identity={_WEB_IDENTITY}"),
         ("POST", "/api/channels/web/questions/ghost/answer"),
         ("POST", "/api/channels/web/session/rotate"),
     ):

@@ -48,7 +48,7 @@ def _release_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord
 def _failing_world(monkeypatch: pytest.MonkeyPatch) -> WriteLockWorld:
     world = WriteLockWorld(monkeypatch)
     world.store = LoggingStore(
-        world.log, manifest=m_server_manifest(), env={"M_PICK": "m_a", "M_GONE": "1"}, fail_exit=_release_failure()
+        world.log, manifest=m_server_manifest(), env={"M_PICK": "m__a", "M_GONE": "1"}, fail_exit=_release_failure()
     )
     return world
 
@@ -231,7 +231,7 @@ async def test_a_writer_cancelled_while_its_span_fails_to_release_stays_cancelle
 ) -> None:
     world = WriteLockWorld(monkeypatch)
     store = CountingSpanStore(
-        world.log, manifest=m_server_manifest(), env={"M_PICK": "m_a", "M_GONE": "1"}, fail_exit=_release_failure()
+        world.log, manifest=m_server_manifest(), env={"M_PICK": "m__a", "M_GONE": "1"}, fail_exit=_release_failure()
     )
     world.store = store
     admin = FakeReloadAdmin()
@@ -276,25 +276,3 @@ def test_the_profile_apply_response_carries_the_span_release_error() -> None:
         span_release_error=_RELEASE_ERROR,
     )
     assert profile_apply_response(outcome)["span_release_error"] == _RELEASE_ERROR
-
-
-@pytest.mark.parametrize(
-    ("prior_fails", "continued_fails", "expected"),
-    [
-        (True, False, _RELEASE_ERROR),
-        (False, True, "the store's write span: OSError: the continued release failed"),
-        (True, True, f"{_RELEASE_ERROR}; the store's write span: OSError: the continued release failed"),
-    ],
-)
-async def test_a_reload_that_continues_a_change_keeps_each_run_s_failed_release(
-    monkeypatch: pytest.MonkeyPatch, prior_fails: bool, continued_fails: bool, expected: str
-) -> None:
-    enable_bus(monkeypatch)
-    store = FakeConfigStore(manifest={"mcp": []}, fail_exit=_release_failure() if prior_fails else None)
-    service, _admin, _bus = _service(store)
-    prior = await service.apply_change(_add_server)
-    store.fail_exit = OSError("the continued release failed") if continued_fails else None
-
-    result = await service.reapply_manifest(continues=prior)
-
-    assert result.span_release_error == expected

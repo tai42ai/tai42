@@ -202,7 +202,8 @@ class ReplyTexts(BaseModel):
     ``slow_down`` when an address is over the turn cap; ``pairing_linked`` when a pair code was
     redeemed and the two persons merged; ``pairing_unlinked`` when ``/unlink`` detached the
     address; ``pairing_not_linked`` when ``/unlink`` came from an address linked to nothing;
-    ``pairing_code_invalid`` when a redeem was refused; ``pairing_code`` is the ``/link`` reply
+    ``pairing_code_invalid`` when a redeem was refused; ``pairing_code_own_conversation`` when a
+    code was sent back in the conversation it was minted for; ``pairing_code`` is the ``/link`` reply
     carrying the fresh code, a template that MUST reference ``{pairing_code}`` and may reference
     ``{expires_at}`` (the code's ISO-8601 expiry), with no conversion or format spec;
     ``pairing_link_unavailable`` when a redeem met a person being erased (its code is consumed,
@@ -228,6 +229,7 @@ class ReplyTexts(BaseModel):
     pairing_unlinked: LocalizedReplyText | None = None
     pairing_not_linked: LocalizedReplyText | None = None
     pairing_code_invalid: LocalizedReplyText | None = None
+    pairing_code_own_conversation: LocalizedReplyText | None = None
     pairing_code: LocalizedReplyText | None = None
     pairing_link_unavailable: LocalizedReplyText | None = None
     pairing_unlink_unavailable: LocalizedReplyText | None = None
@@ -304,8 +306,8 @@ RouteStartExpr = Annotated[
                     (
                         "messages",
                         "overlap deliver=all: the batch carried into this turn, in acceptance order, "
-                        "each {id, text, accepted_at} (+ form/form_tag/attachments/location/reply_to when that "
-                        "message carried them)",
+                        "each {id, text, accepted_at} (+ params/form/form_tag/attachments/location/reply_to when "
+                        "that message carried them)",
                     ),
                     (
                         "superseded",
@@ -450,7 +452,8 @@ class _ConversationRouteFields(ParkableDoorMixin):
     variants refine the door-exclusive fields: :class:`ApiConversationRouteCreate` MAY carry an https ``callback_url``
     (the answer sink; when absent the caller reads its answer back from the poll door);
     :class:`ChannelConversationRouteCreate` carries its channel's ``channel:<name>`` door plus the
-    ``our_identity`` the medium is texted at (N rows may share a channel, each its own identity).
+    account it answers through: the ``connection_id`` of one, or the ``our_identity`` the medium is
+    texted at (N rows may share a channel, each its own identity).
     Each variant keeps every field, a field exclusive to the other door typed ``None``. The
     server-derived ``callback_secret`` and ``runs_as_fingerprint`` are deliberately absent;
     the stored variants are these shapes plus those. Frozen; a key it does not declare — an
@@ -486,6 +489,14 @@ class _ConversationRouteFields(ParkableDoorMixin):
     # per-hour turn rate this route's per-address buckets run at, or ``None`` to run at the
     # global rate.
     turns_per_hour_override: int | None = Field(default=None, gt=0)
+    # This route's own values over the installation's settings of the same names; ``None`` runs the
+    # route at the installation's value, and 0 seconds of working signal turns the signal off.
+    answer_retention_ttl_seconds: int | None = Field(default=None, gt=0)
+    sync_wait_max_seconds: int | None = Field(default=None, gt=0)
+    working_signal_max_seconds: float | None = Field(default=None, ge=0)
+    max_outbound_chunks: int | None = Field(default=None, gt=0)
+    pair_code_ttl_seconds: int | None = Field(default=None, gt=0)
+    owed_greeting_ttl_seconds: int | None = Field(default=None, gt=0)
     # The catalogue of the platform's fixed participant replies on this line, a text per
     # language; ``None`` or an unset member draws the built-in English. A member whose moment
     # never comes on this line (a pairing member on a route whose target does not pair) is never
@@ -519,6 +530,7 @@ class ApiConversationRouteCreate(_ConversationRouteFields):
     """An ``api`` route: answers by signed callback to ``callback_url`` when set, else by the poll door."""
 
     door: Literal["api:conversations-messages"]
+    connection_id: None = None
     our_identity: None = None
     callback_url: Annotated[str, Field(pattern=HTTPS_CALLBACK_PATTERN), AfterValidator(_require_https_url)] | None = (
         None
@@ -526,11 +538,18 @@ class ApiConversationRouteCreate(_ConversationRouteFields):
 
 
 class ChannelConversationRouteCreate(_ConversationRouteFields):
-    """A ``channel`` route: answers through its ``channel:<name>`` door at the ``our_identity`` address."""
+    """A ``channel`` route: answers through its ``channel:<name>`` door at one account's address.
 
-    # The channel's door name, and the medium address we are texted at.
+    On a channel with a connector the body names the account's connection in ``connection_id`` and
+    the write takes ``our_identity`` from it; on any other the body gives ``our_identity``. Which
+    of the two the channel takes is the write's check.
+    """
+
+    # The channel's door name, the connection the route answers through, and the medium address we
+    # are texted at.
     door: Annotated[str, Field(pattern=CHANNEL_DOOR_PATTERN)]
-    our_identity: Annotated[str, Field(pattern=NON_BLANK_PATTERN)]
+    connection_id: Annotated[str, Field(pattern=NON_BLANK_PATTERN)] | None = None
+    our_identity: Annotated[str, Field(pattern=NON_BLANK_PATTERN)] | None = None
     callback_url: None = None
 
 
@@ -575,10 +594,16 @@ class ApiConversationRoute(ApiConversationRouteCreate, OwnedRecord):
 
 
 class ChannelConversationRoute(ChannelConversationRouteCreate, OwnedRecord):
-    """The stored ``channel`` routing row: the create shape plus its ownership fields and its key's fingerprint."""
+    """The stored ``channel`` routing row: the create shape plus its ownership fields and its key's fingerprint.
+
+    ``our_identity``, the medium address we are texted at, is always present, and is the account
+    identity of ``connection_id`` where the row names one.
+    """
 
     ownership_kind: ClassVar[OwnedKind] = ROUTE_KIND
 
+    # Narrowing the field is sound: the model is frozen, which the type checker does not read.
+    our_identity: Annotated[str, Field(pattern=NON_BLANK_PATTERN)]  # pyright: ignore[reportIncompatibleVariableOverride, reportGeneralTypeIssues]
     callback_secret: None = None
     runs_as_fingerprint: str | None = Field(
         default=None,

@@ -47,7 +47,6 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from tai42_kit.clients import advance_client_epoch, current_client_epoch
-from tai42_kit.fork_gate import fork_gate
 from tai42_kit.settings import (
     RespawnClassBindings,
     bind_unbound_respawn_class_env,
@@ -57,6 +56,7 @@ from tai42_kit.settings import (
     unbind_respawn_class_env,
 )
 from tai42_kit.settings.cache_registry import restamp_settings_born_after, settings_birth_mark
+from tai42_kit.utils.uncancellable_wait import finish_through_cancellation
 
 from tai42_skeleton.app import epoch_defaults
 from tai42_skeleton.app.applied_env import (
@@ -67,6 +67,7 @@ from tai42_skeleton.app.applied_env import (
 )
 from tai42_skeleton.app.discarded_build import mark_discarded_build
 from tai42_skeleton.app.epoch_retire import retire_epoch
+from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.retired_generations import detach_retired_generations
 
 if TYPE_CHECKING:
@@ -74,7 +75,7 @@ if TYPE_CHECKING:
 
     from tai42_skeleton.app.admission import Admission
     from tai42_skeleton.app.server import ServingCore
-    from tai42_skeleton.app.sub_mcp_app import SubAppLifespan
+    from tai42_skeleton.app.sub_mcp_lifespan import SubAppLifespan
     from tai42_skeleton.config.deployment_env import DeploymentOwnership
 
 logger = logging.getLogger(__name__)
@@ -125,9 +126,6 @@ class Epoch:
     # retire tail waits for the generation's waiters without holding the loop.
     _wait_ended: asyncio.Event = field(default_factory=asyncio.Event)
     _periodic_cancels: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
-    # Sub-app lifespans that served this generation and were dropped from the sub-MCP cache
-    # while it was live (see :meth:`adopt_transport`); closed with ``supervisor``.
-    _adopted_transports: list[SubAppLifespan] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         """Start the generation idle, before any work has entered it."""
@@ -168,7 +166,7 @@ class Epoch:
         return None if self._surface is None else self._surface()
 
     def drop_serving_surface(self) -> None:
-        """Drop this generation's serving handle, core, lifespan supervisor and adopted sub-app lifespans.
+        """Drop this generation's serving handle, core and lifespan supervisor.
 
         The retire calls it once the generation is drained and closed, so the epoch object
         the retire itself keeps no longer reaches the generation's collaborators (and the
@@ -177,39 +175,16 @@ class Epoch:
         self.serving_app = None
         self.core = None
         self.supervisor = None
-        self._adopted_transports.clear()
-
-    def adopt_transport(self, lifespan: SubAppLifespan) -> None:
-        """Take ownership of a sub-app lifespan that served this generation, closing it with :meth:`close_transports`.
-
-        A rebuild drops every cached sub-MCP app while this generation still serves; a
-        session on such an app (a tool call over ``/app/{slug}`` that drives the reload)
-        is this generation's to retire, together with its own session manager.
-        """
-        self._adopted_transports.append(lifespan)
 
     async def close_transports(self) -> None:
-        """Close this generation's FastMCP lifespan and every adopted sub-app lifespan.
+        """Close this generation's FastMCP lifespan, and with it the sub-MCP apps opened for this generation.
 
-        Each lifespan's close first ends the sessions its transport keeps outside the
-        lifespan (an SSE app's, see :meth:`~tai42_skeleton.app.sub_mcp_app.SubAppLifespan.aclose`);
-        the streamable-HTTP session manager terminates its own on the lifespan's exit. Each close runs even when another
-        fails; a failure is re-raised once every close was attempted (one failure as itself,
-        several as an ``ExceptionGroup``).
+        The lifespan's close first ends the sessions its transport keeps outside the lifespan
+        (an SSE app's, see :meth:`~tai42_skeleton.app.sub_mcp_lifespan.SubAppLifespan.aclose`);
+        the streamable-HTTP session manager terminates its own on the lifespan's exit.
         """
-        lifespans = [self.supervisor] if self.supervisor is not None else []
-        lifespans.extend(self._adopted_transports)
-        self._adopted_transports.clear()
-        errors: list[Exception] = []
-        for lifespan in lifespans:
-            try:
-                await lifespan.aclose()
-            except Exception as exc:
-                errors.append(exc)
-        if len(errors) == 1:
-            raise errors[0]
-        if errors:
-            raise ExceptionGroup(f"epoch {self.number}: transport close failures", errors)
+        if self.supervisor is not None:
+            await self.supervisor.aclose()
 
     @property
     def engaged(self) -> bool:
@@ -396,7 +371,7 @@ _boot_stateless_http: bool | None = None
 # The epoch a build's work in this context belongs to; ``None`` for work no build started.
 # Set by :func:`building` in the build's own steps; a task those steps start keeps it after the
 # epoch is swapped in, when it serves that same generation live (a sub-app's lifespan
-# supervisor, :mod:`~tai42_skeleton.app.sub_mcp_app`). Work sees it when it runs in a
+# supervisor, :mod:`~tai42_skeleton.app.sub_mcp_lifespan`). Work sees it when it runs in a
 # context that carries it: an asyncio task or an ``asyncio.to_thread`` call those steps start
 # copies the current context and sees it; one run in a context built without it (passed as
 # ``context=`` or entered with ``Context.run``, as ``fork_gate.rebuild_context()`` is), a
@@ -511,7 +486,7 @@ def serving_app_builder() -> Callable[[], ASGIApp]:
 
 
 async def clear_epoch() -> None:
-    """Drop the process serving generation, closing its FastMCP lifespan and adopted sub-app lifespans.
+    """Drop the process serving generation, closing its FastMCP lifespan.
 
     Terminating its transports so a later lifespan in the same process starts
     from a clean slate.
@@ -553,8 +528,8 @@ async def _outside_any_request[T](step: Callable[[], Awaitable[T]], *, builds: E
     retiring generation's app) and its caller's identity. The new generation's long-lived
     tasks — its FastMCP lifespan supervisor and its periodic loops — are created in the
     steps run through here, so they start from no request's context, the same on every
-    door. The step is still the re-import's own work, so it starts from the fork gate's
-    :meth:`~tai42_kit.fork_gate.ForkGate.rebuild_context`: a fork it makes while the rebuild
+    door. The step is still the re-import's own work, so it starts from the reload gate's
+    :meth:`~tai42_skeleton.app.reload_gate.ReloadGate.step_context`: a fork it makes while the rebuild
     holds the gate is the rebuild's own and does not wait on it. The tasks it creates outlive
     the rebuild and the job that may have driven it, so the context carries no job span:
     a span or a fork they make later is one of their own.
@@ -570,7 +545,7 @@ async def _outside_any_request[T](step: Callable[[], Awaitable[T]], *, builds: E
         with building(builds):
             return await step()
 
-    return await asyncio.create_task(_step(), context=fork_gate.rebuild_context())
+    return await asyncio.create_task(_step(), context=reload_gate.step_context())
 
 
 @dataclass
@@ -710,8 +685,9 @@ async def build_and_swap_epoch(
       cancelled, in-flight work + supervisors drained, transports closed once the work
       that drives or waits on the reload gate has answered, retired pools closed, and its
       settings swept for stale-config leaks once its serving surface is collected),
-      and run the post-swap handlers on THIS serving loop. The applied env STAYS live; the
-      caller persists it;
+      and run the post-swap handlers on THIS serving loop. A cancel that arrives after the
+      swap is raised once the retire and the handlers have ended. The applied env STAYS live;
+      the caller persists it;
     - FAILURE: the half-built epoch is DISCARDED (a lifespan it entered is closed),
       ``os.environ`` is restored from the snapshot (restore-on-failure only,
       :func:`~tai42_skeleton.app.applied_env.restore_env`),
@@ -742,8 +718,14 @@ async def build_and_swap_epoch(
     # imported never registers again, so its group binds here under the env the generation now
     # serving was built under.
     bind_unbound_respawn_class_env()
-    await retire_epoch(old_epoch, retired, drain_deadline)
-    # AFTER the retire cancelled the previous generation's loops, so a loop a handler starts
-    # never overlaps the previous generation's.
-    await _outside_any_request(run_post_swap_handlers)
+
+    async def _finish_swap() -> None:
+        await retire_epoch(old_epoch, retired, drain_deadline)
+        # AFTER the retire cancelled the previous generation's loops, so a loop a handler starts
+        # never overlaps the previous generation's.
+        await _outside_any_request(run_post_swap_handlers)
+
+    # The new generation serves from the swap on: a cancel of the reload that comes now is
+    # raised once its loops run.
+    await finish_through_cancellation(_finish_swap(), what="the retire of the previous serving epoch")
     return new_epoch

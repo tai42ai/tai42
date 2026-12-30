@@ -20,6 +20,7 @@ from urllib.parse import urlencode
 import pytest
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
+from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, post_inbound
 from tai42_e2e.httpapi import _is_reloading
 from tai42_e2e.manifests import BRIDGE_TWILIO_FROM
 from tai42_e2e.probe_records import wait_decoded_records
@@ -27,7 +28,7 @@ from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.tool_runs import run_result
 from tai42_e2e.waiting import wait_for_async
 
-from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound
+from ._bridge_support import BridgeHarness
 
 # One fan-out reload has been measured at 13.6-25.9 s under load. The bound on one awaited fan-out
 # reload is the derived 150 s (the 30 s bus apply timeout plus a 120 s boot-scale build), more than

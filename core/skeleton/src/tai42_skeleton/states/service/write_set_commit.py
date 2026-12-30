@@ -16,6 +16,7 @@ from tai42_skeleton.states.outbox.drain import drained
 from tai42_skeleton.states.outbox.keys import record_key
 from tai42_skeleton.states.outbox.models import OutboxPending
 from tai42_skeleton.states.service.base import _StatesServiceBase
+from tai42_skeleton.states.service.gate import GatedEntries
 from tai42_skeleton.states.service.staging import (
     RecordName,
     StagedItemRecord,
@@ -26,10 +27,11 @@ from tai42_skeleton.states.service.staging import (
 from tai42_skeleton.states.store.writes import ProjectedWrite
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Awaitable, Callable, Sequence
 
     from psycopg import AsyncConnection
-    from tai42_contract.states.models import StateBatchWrite
+    from tai42_contract.ownership import PrincipalId
+    from tai42_contract.states.models import CompletedOrigin, StateBatchWrite
 
 
 def replace_result(result: ApplyResult, seq: float | None) -> ApplyResult:
@@ -40,69 +42,73 @@ def replace_result(result: ApplyResult, seq: float | None) -> ApplyResult:
 class _WriteSetCommitMixin(_StatesServiceBase):
     """The facet's one way to write a whole write set: all of it lands or none."""
 
+    async def _commit_batch(self, writes: Sequence[StateBatchWrite]) -> list[ApplyResult]:
+        """Apply an ordered batch as ONE transaction of its own, one :class:`ApplyResult` per item in input order.
+
+        Items are STABLY sorted by ``(state, surviving subject)`` so two concurrent multi-subject commits take the
+        record locks in one order rather than opposing; the items of one record keep their input order whichever
+        of its names they use, so a record's writes land as authored. Each is written on the shared connection,
+        so items on one subject read each other's uncommitted writes in order. Any item that raises propagates
+        out of the transaction, rolling the WHOLE batch back — no partial write survives, loud. Each state is
+        asked once of each distinct principal of its items.
+        """
+        keys = sorted({record_key(w.state, w.subject) for w in writes})
+        asked = list(dict.fromkeys((w.state, w.principal) for w in writes))
+        return await self._after_pending_saves(keys, lambda own: self._write_batch(own, writes), asked=asked)
+
+    async def _after_pending_saves[T](
+        self,
+        keys: list[str],
+        write: Callable[[AsyncConnection[Any]], Awaitable[T]],
+        *,
+        asked: Sequence[tuple[str, PrincipalId | None]],
+    ) -> T:
+        """What ``write`` gives in one transaction of its own, after the pending saves on the records ``keys``.
+
+        ``write`` asks what it writes. Where a pending save holds it up, the use of each state of ``asked`` is asked
+        of its principal, the acting one where ``None``, before the save is met.
+        """
+
+        async def own_transaction() -> T:
+            async with self._store.begin() as own:
+                # The write runs on this transaction's connection, so the pending-save check its own
+                # reads would make runs here, before it.
+                if not await self._store.outbox_check_records(own, keys):
+                    return await write(own)
+            for state, principal in asked:
+                await self._used_scalars(state, [principal])
+            raise OutboxPending(keys)
+
+        return await drained(self, own_transaction)
+
+    async def _write_batch(self, conn: AsyncConnection[Any], writes: Sequence[StateBatchWrite]) -> list[ApplyResult]:
+        targets = await self._surviving_targets(conn, writes)
+        entries = {w.principal: GatedEntries(self._catalog, w.principal) for w in writes}
+        results: dict[int, ApplyResult] = {}
+        for i in sorted(range(len(writes)), key=lambda i: targets[i]):
+            item = writes[i]
+            origin = self._complete_origin(item.origin)
+            results[i] = await self._write_item(item, conn, origin=origin, entries=entries[item.principal])
+        return [results[i] for i in range(len(writes))]
+
     async def _commit_writes(
         self,
         writes: Sequence[StateBatchWrite | StagedReplace],
         *,
-        staged: Sequence[StagedItemRecord] | None = None,
-        conn: AsyncConnection[Any] | None = None,
-    ) -> list[ApplyResult]:
-        """Apply an ordered write set — ops/template_jq batch items and whole-document replaces — as ONE transaction.
-
-        One :class:`ApplyResult` per item in input order. Items are STABLY sorted by ``(state, surviving subject)``
-        so two concurrent multi-subject commits take the record locks in one order rather than
-        opposing; the items of one record keep their input order whichever of its names they use, so a
-        record's writes land as authored. Any item that raises propagates out of the transaction, rolling
-        the WHOLE batch back — no partial write survives, loud. An empty set returns ``[]`` without opening
-        a transaction.
-
-        Without ``staged`` (``apply_batch``) each item is dispatched on the shared connection — a replace
-        through :meth:`replace`, an ``ops`` item through :meth:`apply`, a ``template_jq`` item through
-        :meth:`apply_template_jq` — so items on one subject read each other's uncommitted writes in
-        order. With ``staged`` (a unit's commit, one record per item) each record's validated projected
-        document is written under a compare-and-set; a record whose base, declaration version or
-        ledger moved, or whose names were merged since they were staged, replays its items through the
-        store's apply path, validated once per staged batch.
-        With ``conn`` everything runs on the caller's transaction (no ``begin``, no commit of its own).
-        """
-        if not writes:
-            return []
-        if conn is not None:
-            return await self._commit_on(conn, writes, staged)
-
-        async def own_transaction() -> list[ApplyResult]:
-            async with self._store.begin() as own:
-                if staged is None:
-                    # The batch's items run on this transaction's connection, so the pending-save
-                    # check their own reads would make runs here, before any write.
-                    keys = sorted({record_key(w.state, w.subject) for w in writes})
-                    if await self._store.outbox_check_records(own, keys):
-                        raise OutboxPending(keys)
-                return await self._commit_on(own, writes, staged)
-
-        return await drained(self, own_transaction)
-
-    async def _surviving_targets(
-        self, conn: AsyncConnection[Any], writes: Sequence[StateBatchWrite | StagedReplace]
-    ) -> list[RecordName]:
-        """The record each write lands on, named by its state and surviving subject; one name alone needs no read."""
-        names = list(dict.fromkeys((w.state, w.subject) for w in writes))
-        survivors = await self._store.surviving_subjects(names, conn=conn) if len(names) > 1 else {}
-        return [record_name(w.state, survivors.get((w.state, w.subject), w.subject)) for w in writes]
-
-    async def _commit_on(
-        self,
+        staged: Sequence[StagedItemRecord],
         conn: AsyncConnection[Any],
-        writes: Sequence[StateBatchWrite | StagedReplace],
-        staged: Sequence[StagedItemRecord] | None,
     ) -> list[ApplyResult]:
+        """Apply what a unit staged — batch items and whole-document replaces — on the caller's transaction ``conn``.
+
+        One :class:`ApplyResult` per item in input order, ordered and rolled back as :meth:`_commit_batch` is.
+        ``staged`` holds one record per item: each record's validated projected document is written under a
+        compare-and-set; a record whose base, declaration version or ledger moved, or whose names were merged since
+        they were staged, replays its items through the store's apply path, validated once per staged batch.
+        The set was admitted as it was staged, so nothing is asked.
+        """
         results: dict[int, ApplyResult] = {}
         targets = await self._surviving_targets(conn, writes)
         order = sorted(range(len(writes)), key=lambda i: targets[i])
-        if staged is None:
-            for i in order:
-                results[i] = await self._dispatch(writes[i], conn)
-            return [results[i] for i in range(len(writes))]
         groups: dict[RecordName, list[int]] = {}
         for i in order:
             groups.setdefault(targets[i], []).append(i)
@@ -134,17 +140,62 @@ class _WriteSetCommitMixin(_StatesServiceBase):
             results.update(zip(indices, replayed, strict=True))
         return [results[i] for i in range(len(writes))]
 
-    async def _dispatch(self, item: StateBatchWrite | StagedReplace, conn: AsyncConnection[Any]) -> ApplyResult:
-        """Apply one item on ``conn`` through its facet door (validated per item)."""
+    async def _surviving_targets(
+        self, conn: AsyncConnection[Any], writes: Sequence[StateBatchWrite | StagedReplace]
+    ) -> list[RecordName]:
+        """The record each write lands on, named by its state and surviving subject; one name alone needs no read."""
+        names = list(dict.fromkeys((w.state, w.subject) for w in writes))
+        survivors = await self._store.surviving_subjects(names, conn=conn) if len(names) > 1 else {}
+        return [record_name(w.state, survivors.get((w.state, w.subject), w.subject)) for w in writes]
+
+    async def _write_item(
+        self,
+        item: StateBatchWrite | StagedReplace,
+        conn: AsyncConnection[Any],
+        *,
+        origin: CompletedOrigin,
+        validate: bool = True,
+        admit_erasing: bool = False,
+        entries: GatedEntries | None = None,
+    ) -> ApplyResult:
+        """Write one item on ``conn`` under its completed ``origin``, by the write its kind names."""
         if isinstance(item, StagedReplace):
-            record = await self.replace(item.state, item.subject, item.data, origin=item.origin, conn=conn)
+            record = await self._replace_completed(
+                item.state,
+                item.subject,
+                item.data,
+                origin=origin,
+                conn=conn,
+                validate=validate,
+                admit_erasing=admit_erasing,
+                entries=entries,
+            )
             return ApplyResult(applied=True, data=record.data, seq=record.seq, skipped=[])
         if item.ops is not None:
-            return await self.apply(item.state, item.subject, item.ops, op_id=item.op_id, origin=item.origin, conn=conn)
+            return await self._apply_completed(
+                item.state,
+                item.subject,
+                item.ops,
+                op_id=item.op_id,
+                origin=origin,
+                conn=conn,
+                validate=validate,
+                admit_erasing=admit_erasing,
+                entries=entries,
+            )
         if item.template_jq is None:
             raise AssertionError
-        outcome = await self.apply_template_jq(
-            item.state, item.subject, item.template_jq, item.input, op_id=item.op_id, origin=item.origin, conn=conn
+        outcome = await self._apply_template_jq_completed(
+            item.state,
+            item.subject,
+            item.template_jq,
+            item.input,
+            op_id=item.op_id,
+            origin=origin,
+            conn=conn,
+            validate=validate,
+            admit_erasing=admit_erasing,
+            entries=entries,
         )
         return ApplyResult(applied=outcome.applied, data=outcome.data, seq=outcome.seq, skipped=outcome.skipped)
 
@@ -169,40 +220,9 @@ class _WriteSetCommitMixin(_StatesServiceBase):
         out: list[ApplyResult] = []
         for i in indices:
             item = writes[i]
-            origin = staged[i].completed_origin
-            if isinstance(item, StagedReplace):
-                record = await self._replace_completed(
-                    item.state, item.subject, item.data, origin=origin, conn=conn, validate=False, admit_erasing=True
-                )
-                result = ApplyResult(applied=True, data=record.data, seq=record.seq, skipped=[])
-            elif item.ops is not None:
-                result = await self._apply_completed(
-                    item.state,
-                    item.subject,
-                    item.ops,
-                    op_id=item.op_id,
-                    origin=origin,
-                    conn=conn,
-                    validate=False,
-                    admit_erasing=True,
-                )
-            else:
-                if item.template_jq is None:
-                    raise AssertionError
-                with current_user_of_record(staged[i].current_user):
-                    outcome = await self._apply_template_jq_completed(
-                        item.state,
-                        item.subject,
-                        item.template_jq,
-                        item.input,
-                        op_id=item.op_id,
-                        origin=origin,
-                        conn=conn,
-                        validate=False,
-                        admit_erasing=True,
-                    )
-                result = ApplyResult(
-                    applied=outcome.applied, data=outcome.data, seq=outcome.seq, skipped=outcome.skipped
+            with current_user_of_record(staged[i].current_user):
+                result = await self._write_item(
+                    item, conn, origin=staged[i].completed_origin, validate=False, admit_erasing=True
                 )
             out.append(result)
             if last_of_batch[staged[i].batch] == i:

@@ -8,10 +8,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from tai42_contract.conversations import ConversationRoute
+from tai42_contract.conversations import ConversationRoute, PersonAddress
 
 from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
-from tai42_skeleton.conversations.person_thread import person_routes
+from tai42_skeleton.conversations.person_thread import listed_person
 from tai42_skeleton.conversations.record_pages import TRANSCRIPT_ORDERS, RouteSearchPosition, TranscriptPage
 from tai42_skeleton.conversations.thread_ids import (
     PERSON_THREAD_PREFIX,
@@ -41,7 +41,7 @@ from .models import (
     ThreadListQuery,
     TranscriptQuery,
 )
-from .record_reach import assert_record_reader, person_routes_in_reach, record_view
+from .record_reach import addresses_on, assert_record_reader, record_view, routes_in_reach
 from .routes import _route_in_reach, _route_named, _validate_route_name
 
 
@@ -107,16 +107,18 @@ async def list_conversation_threads(
     substring. Neither has a direct index — the per-status indexes are GLOBAL over
     ``message_id``s, not per-route thread ids — so a filter is a BOUNDED app-side post-scan
     and a page that spent its scan budget answers ``truncated: true`` LOUDLY, never a silent
-    cut. An unknown ``status`` is a loud 400.
+    cut: it may be short or empty while its ``next_cursor`` goes on to the threads not looked at
+    yet. An unknown ``status`` is a loud 400.
 
     A route not in the caller's reach is the one 404 whether the name routes or not, a
     disabled one a sharee reads a 409; a ``cursor`` no page of a listing returned is a 400.
     Over HTTP, a ``page_size`` that is no integer or below 1 is a 422 naming it; as a tool
     call, one below 1 is a 400. Returns
-    ``{"items", "total", "page_size", "next_cursor", "truncated", "unreadable"}``, where
-    ``total`` counts the route's indexed threads for an unfiltered listing, or the matches the
-    bounded scan found for a filtered one, ``next_cursor`` is ``None`` on the last page, and
-    ``unreadable`` counts the threads with no readable record.
+    ``{"items", "total", "page_size", "next_cursor", "examined", "truncated", "unreadable"}``,
+    where ``total`` counts the route's indexed threads for an unfiltered listing, or the matches
+    this page found for a filtered one, ``next_cursor`` is ``None`` on the last page,
+    ``examined`` counts the threads this page looked at, and ``unreadable`` those with no
+    readable record.
     """
     _validate_route_name(route_name)
     manager = _require_backend()
@@ -143,6 +145,7 @@ async def list_conversation_threads(
         "total": listed.total,
         "page_size": limit,
         "next_cursor": listed.next.to_token() if listed.next is not None else None,
+        "examined": listed.examined,
         "truncated": listed.truncated,
         "unreadable": unreadable,
     }
@@ -172,7 +175,8 @@ async def get_conversation_thread(
 
     ``q`` filters to records whose inbound text or answer contains that substring — a BOUNDED
     scan (the searched text lives inside the record content blob), so a page that spent its
-    scan budget answers ``truncated: true`` LOUDLY. A ``q`` read never answers the unknown-thread
+    scan budget answers ``truncated: true`` LOUDLY and its ``next_cursor`` goes on to the
+    records not looked at yet. A ``q`` read never answers the unknown-thread
     404: that 404 below is gated on an UNFILTERED read, so under ``q`` an unknown thread and one
     that matched nothing alike read as an EMPTY page.
 
@@ -191,11 +195,16 @@ async def get_conversation_thread(
     NOT that 404: it reads as an empty page carrying the indexed ``total``, until the prune
     pass reclaims the members and the thread becomes unknown.
 
-    Returns ``{"items", "total", "page_size", "next_cursor", "order", "truncated",
-    "unreadable", "person_id"}``, where ``total`` counts the thread's indexed records for an
-    unfiltered read, or the matches a bounded ``q`` scan found, ``next_cursor`` is ``None`` on the
-    last page, ``unreadable`` counts the members whose row was gone or unparseable, and
-    ``person_id`` names the linked person of a person thread (``None`` for a route-keyed thread).
+    A person thread opens on every route it is listed on, whoever the person has become: after an
+    unlink, and after a link that merged the person into another.
+
+    Returns ``{"items", "total", "page_size", "next_cursor", "order", "examined", "truncated",
+    "unreadable", "person_id", "person_addresses"}``, where ``total`` counts the thread's indexed
+    records for an unfiltered read, or the matches this page of a bounded ``q`` scan found,
+    ``next_cursor`` is ``None`` on the last page, ``examined`` counts the records this page looked
+    at, ``unreadable`` the members whose row was gone or unparseable, ``person_id`` names who the
+    person of a person thread is now, and ``person_addresses`` holds that person's addresses on
+    the routes the caller reads (both ``None`` for a route-keyed thread).
     """
     _validate_route_name(route_name)
     if not thread_id.strip():
@@ -241,7 +250,13 @@ async def get_conversation_thread(
     if needle is None and transcript.total == 0:
         raise _thread_not_found(thread_id)
     return _transcript_response(
-        transcript, {route_name: route}, limit=limit, order=order, unreadable=unreadable, person_id=None
+        transcript,
+        {route_name: route},
+        limit=limit,
+        order=order,
+        unreadable=unreadable,
+        person_id=None,
+        person_addresses=None,
     )
 
 
@@ -253,13 +268,14 @@ def _transcript_response(
     order: str,
     unreadable: int,
     person_id: str | None,
+    person_addresses: list[PersonAddress] | None,
 ) -> dict[str, Any]:
     """Build the shared transcript page shape both the route-keyed and aggregated-person reads return.
 
     ``routes`` holds every route the page's records were written on, each record projected
     against its own. ``unreadable`` counts the members whose row was gone or unparseable,
-    omitted from the page. ``person_id`` is the linked person a person thread aggregates,
-    ``None`` for a route-keyed thread.
+    omitted from the page. ``person_id`` and ``person_addresses`` are the linked person of a person
+    thread and its addresses as the caller reads them, ``None`` for a route-keyed thread.
     """
     return {
         "items": [record_view(record, routes[record.route_name]) for record in transcript.records],
@@ -267,9 +283,13 @@ def _transcript_response(
         "page_size": limit,
         "next_cursor": transcript.next.to_token() if transcript.next is not None else None,
         "order": order,
+        "examined": transcript.examined,
         "truncated": transcript.truncated,
         "unreadable": unreadable,
         "person_id": person_id,
+        "person_addresses": None
+        if person_addresses is None
+        else [address.model_dump(mode="json") for address in person_addresses],
     }
 
 
@@ -286,31 +306,32 @@ async def _read_person_thread(
 ) -> dict[str, Any]:
     """Return one page of a LINKED person's AGGREGATED transcript, keyed by ``bridge:@person:{person_id}``.
 
-    The merged history across the routes the person has written under that the caller reads.
-    A person thread names no principal, so the route's readers alone read it: the supplied
-    ``route_name`` is read through the one check (out of reach, unknown or not, the one 404; a
-    disabled one a sharee reads a 409) and must be one of the person's routes, while the fetch
-    spans the indexes of every route of the person the caller reaches. A target mismatch, an
-    unknown person, or a route the person never wrote under answers the uniform thread
-    not-found. An empty aggregate is that 404 for an unfiltered read; under a ``q`` search it
-    is an empty page (the person is real, the search simply matched nothing).
+    The stored messages of the thread ``person_id`` names, merged across the routes it is listed on
+    that the caller reads, whoever the person has become. A person thread names no principal, so
+    the route's readers alone read it: the supplied ``route_name`` is read through the one check
+    (out of reach, unknown or not, the one 404; a disabled one a sharee reads a 409) and must be one
+    the thread is listed on. An unknown person, or a route the thread is not listed on, answers the
+    uniform thread not-found. An empty aggregate is that 404 for an unfiltered read; under a ``q``
+    search it is an empty page (the person is real, the search simply matched nothing).
     """
-    route = await _route_in_reach(route_name)
-    person = await manager.persons.get_by_id(person_id)
-    if (
-        person is None
-        or (route.target_kind, route.target_name) != (person.target_kind, person.target_name)
-        or route_name not in person_routes(person)
-    ):
+    await _route_in_reach(route_name)
+    listed = await listed_person(manager.persons, person_id)
+    if listed is None or route_name not in listed.routes:
         raise _thread_not_found(thread_id)
-    reached = await person_routes_in_reach(manager, person)
+    reached = await routes_in_reach(manager, listed.routes)
     transcript, unreadable = await manager.records.list_person_thread_records(
         list(reached), thread_id, limit=limit, after=after, newest_first=order == "desc", q=q
     )
     if q is None and transcript.total == 0:
         raise _thread_not_found(thread_id)
     return _transcript_response(
-        transcript, reached, limit=limit, order=order, unreadable=unreadable, person_id=person_id
+        transcript,
+        reached,
+        limit=limit,
+        order=order,
+        unreadable=unreadable,
+        person_id=listed.person.person_id,
+        person_addresses=addresses_on(listed.person, reached),
     )
 
 
@@ -332,16 +353,17 @@ async def search_conversation_messages(
     the caller-safe projection, as the transcript serves them. ``q`` is REQUIRED and non-blank.
     There is no per-route record index, so the search is a BOUNDED nested scan of the route's
     threads and their records; a page that spent its scan budget answers ``truncated: true``
-    LOUDLY, never a silent cut.
+    LOUDLY, never a silent cut, and its ``next_cursor`` goes on to the records not looked at yet.
 
     A route not in the caller's reach is the one 404 whether the name routes or not, a disabled
     one a sharee reads a 409; a ``cursor`` no page returned is a 400. Over HTTP, a query the
     door's model refuses (a missing or blank ``q``, a ``page_size`` that is no integer or below
     1) is a 422 naming its members; as a tool call, a blank ``q`` or a ``page_size`` below 1 is
     a 400. Returns
-    ``{"items", "total", "page_size", "next_cursor", "truncated", "unreadable"}``, where ``total``
-    is the matches the bounded scan found, ``next_cursor`` is ``None`` on the last page and
-    ``unreadable`` counts the scanned members whose row was gone or unparseable.
+    ``{"items", "total", "page_size", "next_cursor", "examined", "truncated", "unreadable"}``,
+    where ``total`` is the matches this page found, ``next_cursor`` is ``None`` on the last page,
+    ``examined`` counts the records this page looked at and ``unreadable`` those whose row was gone
+    or unparseable.
     """
     _validate_route_name(route_name)
     if not q.strip():
@@ -356,6 +378,7 @@ async def search_conversation_messages(
         "total": found.total,
         "page_size": limit,
         "next_cursor": found.next.to_token() if found.next is not None else None,
+        "examined": found.examined,
         "truncated": found.truncated,
         "unreadable": unreadable,
     }

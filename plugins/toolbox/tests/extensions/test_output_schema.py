@@ -4,8 +4,11 @@ import asyncio
 import inspect
 
 import pytest
+from fastmcp.exceptions import ValidationError
+from fastmcp.tools import FunctionTool
 from fastmcp.tools.function_parsing import ParsedFunction
 from tai42_contract.extensions import ExtensionKind
+from tai42_contract.tools import ComposedToolRef
 from tai42_kit.utils.data.json_schema_util import (
     InvalidJsonSchemaError,
     JsonSchemaValidationError,
@@ -55,6 +58,14 @@ def test_declares_its_settings_schema():
     validate_against_json_schema({"schema": _USER_SCHEMA}, declared)
 
 
+def test_a_call_names_the_tool_with_the_whole_blob_as_its_arguments():
+    reads = capture_extensions(output_schema_module).tool_refs["output_schema"]
+    assert reads is not None
+    assert list(reads("ask", {"tools": ["measure"]})) == [
+        ComposedToolRef(name="ask", site="the wrapped tool", tool_kwargs={"tools": ["measure"]})
+    ]
+
+
 def test_factory_is_config_accepting_four_arg():
     # The apply site binds author config only to a factory that declares a ``config`` parameter
     # after ``func``/``name``/``description``, so the signature must present it.
@@ -64,10 +75,14 @@ def test_factory_is_config_accepting_four_arg():
     assert config_param.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
 
 
-def test_branch_is_named_and_concrete():
+def test_a_refused_argument_is_told_under_the_tools_name():
+    branch = output_schema(_get_user, "get-user", "desc", {"schema": _USER_SCHEMA})
+    with pytest.raises(ValidationError, match=r"call\[get_user\]"):
+        asyncio.run(FunctionTool.from_function(branch).run({"user_id": "x"}))
+
+
+def test_branch_presents_the_wrapped_tools_own_input_signature():
     branch = output_schema(_get_user, "get_user", "desc", {"schema": _USER_SCHEMA})
-    assert branch.__name__ == "get_user_output_schema"
-    # The branch presents the wrapped tool's own concrete input signature.
     assert set(inspect.signature(branch).parameters) == {"user_id"}
 
 

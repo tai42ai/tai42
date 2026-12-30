@@ -7,10 +7,10 @@ scenario asserts — never a secret, only a fingerprint of each field. Registers
 
 from __future__ import annotations
 
-import hashlib
-
 from tai42_contract.app import tai42_app
 from tai42_contract.connectors.call import call_connection
+
+from tai42_e2e_fixtures.fingerprint import fingerprint
 
 
 def connection_view() -> dict:
@@ -21,10 +21,7 @@ def connection_view() -> dict:
         "connector_id": connection.connector_id,
         "way": connection.way,
         "shared": connection.shared,
-        "fields": {
-            key: hashlib.sha256(value.get_secret_value().encode()).hexdigest()[:12]
-            for key, value in connection.credential.fields.items()
-        },
+        "fields": {key: fingerprint(value.get_secret_value()) for key, value in connection.credential.fields.items()},
     }
 
 

@@ -116,7 +116,7 @@ async def test_a_self_disabled_receiver_s_untold_receipt_waits_for_their_enable_
         await enable_principal(other.key, receiver.principal)
         reader = receiver.key
     else:
-        await remove_principal(other.key, receiver.principal)
+        await remove_principal(other.key, receiver.principal, owned="keep")
         reader = other.account
     opening = f"{holder_name}'s account was disabled."
     await told_once_between(reader, opening, f"Passed to you: 1 presets ({passed}).")

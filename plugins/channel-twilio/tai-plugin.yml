@@ -30,6 +30,37 @@ provides:
     description: >-
       Deliver ask questions to a phone over Twilio SMS/WhatsApp and bridge the
       reply back.
+    connector:
+      id: twilio
+      category: communication
+      cardinality: many
+      noun:
+        one: number
+        many: numbers
+      details_labels:
+        - key: account_sid
+          label: Account SID
+      ways:
+        - id: paste
+          label: Enter the values yourself
+          credential:
+            kind: form
+            fields:
+              - key: account_sid
+                label: Account SID
+                required: true
+                target: env
+              - key: auth_token
+                label: Auth Token
+                required: true
+                secret: true
+                target: env
+              - key: from_number
+                label: >-
+                  From number: the Twilio number people text, as +15550001111; a
+                  WhatsApp sender as whatsapp:+15550001111
+                required: true
+                target: env
     routes:
       base: channels/twilio
       paths:
@@ -37,7 +68,7 @@ provides:
           methods:
             - POST
           public: true
-        - path: /status
+        - path: /status/{identity}
           methods:
             - POST
           public: true

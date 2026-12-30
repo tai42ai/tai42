@@ -3,6 +3,7 @@ it answers and driven through the route's answer delivery before the send return
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ from tai42_contract.template import TemplatedText
 from tai42_kit.utils.data import current_user_of_record
 from tests._fakes.reply_texts import reply_texts_in
 
+from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import session_replies as session_replies_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.persons import PairingTarget
@@ -31,6 +33,7 @@ from .._fakes.hooks_manager import RecordingHooksManager
 from .conftest import (
     FakeChannel,
     FakeManager,
+    _accepting_callback,
     _api_route,
     _channel_route,
     _settle,
@@ -134,8 +137,42 @@ async def test_a_line_sends_the_route_s_catalogue_text(monkeypatch, line, texts,
 
     record = await _store().get_record("session-s1-input-i1")
     assert record is not None
-    assert (record.answer_status, record.answer) == ("answered", sent)
+    assert (record.answer_status, record.answer) == ("error", sent)
     assert [message.message for message in channel.sends] == [sent]
+
+
+@pytest.mark.parametrize("line", ["unavailable", "error"])
+async def test_a_line_reaches_the_api_route_s_callback_as_an_error(monkeypatch, line):
+    posted: list[dict] = []
+    monkeypatch.setattr(
+        delivery_module,
+        "_post_callback",
+        _accepting_callback(posted, record=lambda url, body, signature: json.loads(body)),
+    )
+    _wire(monkeypatch, FakeManager(_api_route("line")))
+
+    await send_session_reply(_reply("session-s1-input-i1", text=None, line=line, address="alice/user-7"))
+    await _settle()
+
+    record = await _store().get_record("session-s1-input-i1")
+    assert record is not None
+    [body] = posted
+    assert (body["status"], body["answer"]) == ("error", record.answer)
+
+
+@pytest.mark.parametrize("multichannel", [True, False])
+async def test_a_reply_s_pairing_code_is_masked_on_its_record_where_the_target_is_multichannel(
+    conversations_env, monkeypatch, multichannel
+):
+    seed_target_config(conversations_env, target_kind="agent", target_name="echo", multichannel=multichannel)
+    _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel())
+
+    await send_session_reply(_reply(text="your code is LINK-ABCD1234"))
+
+    record = await _store().get_record("session-s1-7")
+    assert record is not None
+    assert record.multichannel is multichannel
+    assert record.answer == ("your code is LINK-********" if multichannel else "your code is LINK-ABCD1234")
 
 
 async def test_an_engine_turn_s_reply_is_marked_on_its_record(monkeypatch):

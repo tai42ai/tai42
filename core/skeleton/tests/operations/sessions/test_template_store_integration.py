@@ -44,7 +44,7 @@ async def test_a_version_stores_the_fields_it_was_given_and_reads_back_whole(
     body = AgentTemplateBody(kind="neutral", instructions="be brief", tools=["docs_*"], kind_settings={"depth": 2})
     await templates.create(name, body, AgentTemplateOwnership(owner="p-1"))
     (version,) = await templates.versions(name)
-    assert "network" not in version.body
+    assert "sandbox_profile" not in version.body
     assert version.body["tools"] == ["docs_*"]
     assert await templates.active(name) == (1, body)
     assert (await templates.ownership(name)).owner == "p-1"

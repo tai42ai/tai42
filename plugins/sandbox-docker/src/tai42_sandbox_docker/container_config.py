@@ -9,6 +9,7 @@ from typing import Any
 from tai42_contract.sandbox import SandboxDisk, SandboxDurability, SandboxSessionSpec, SandboxSpecRejectedError
 from tai42_kit.sandbox import ComputeMarkers, ReadyEnvironment, image_of, workspace_key_of
 
+from tai42_sandbox_docker.exec_control import PRIVATE_DIR_PATH
 from tai42_sandbox_docker.sessions import WORKSPACE_PATH
 from tai42_sandbox_docker.tier_networks import TIER_NETWORKS
 
@@ -85,7 +86,8 @@ def build_container_config(
 
     Rejects what the provider cannot enforce. Hardening is stamped on EVERY container
     (``no-new-privileges``, all capabilities dropped, never privileged, a writable rootfs only so
-    ``/workspace`` is writable), and the mount set is exactly the session's own volumes. The spec's
+    ``/workspace`` is writable), and the mount set is exactly the session's own volumes and
+    the platform's private ``tmpfs``. The spec's
     env is in no part of the payload, which the engine shows to whoever inspects the container.
     """
     network = TIER_NETWORKS[spec.network].name
@@ -135,6 +137,8 @@ def _host_config(
         "ReadonlyRootfs": False,
         "NetworkMode": network_mode,
         "Mounts": _disk_mounts(spec, workspace_key),
+        # Writable by any user an image runs as.
+        "Tmpfs": {PRIVATE_DIR_PATH: "mode=1777"},
         # The engine's init runs as PID 1 and starts the idle command: it reaps every process
         # reparented to it, as the anchor of each exec's process group and any process an exec
         # leaves behind once it ends.

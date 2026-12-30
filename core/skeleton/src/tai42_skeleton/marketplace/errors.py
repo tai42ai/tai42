@@ -13,12 +13,23 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from tai42_kit.utils.error_text import error_text
+
 from tai42_skeleton.exceptions.exceptions import TaiMCPServerError
-from tai42_skeleton.runs.recorded_values import error_text
 
 if TYPE_CHECKING:
     from tai42_skeleton.config.recycle_roll import RollOutcome
     from tai42_skeleton.marketplace.environments.findings import Finding
+
+# How much of a long text (a package install's output, a failed unwind's message) an answer carries, from its end.
+_TAIL_CHARS = 4000
+
+
+def text_tail(text: str) -> str:
+    """The end of ``text`` an answer carries, marked where earlier text was cut."""
+    if len(text) <= _TAIL_CHARS:
+        return text
+    return f"... (truncated) {text[-_TAIL_CHARS:]}"
 
 
 class MarketplaceError(TaiMCPServerError):
@@ -148,6 +159,10 @@ class PipFailedError(MarketplaceError):
         self.returncode = returncode
         self.output = output
 
+    def output_tail(self) -> str:
+        """The end of ``output``, where pip says why it failed, marked where earlier text was cut."""
+        return text_tail(self.output.strip())
+
 
 class ManifestComposeError(MarketplaceError):
     """A composed manifest failed ``Manifest.model_validate``.
@@ -172,13 +187,6 @@ class ConnectorDeclarationError(MarketplaceError):
     """An item's connector declaration the install refuses: a key in two homes, or a connector it uses no item ships.
 
     The caller's own input, mapped at the boundary to a 400 carrying the refusal text.
-    """
-
-
-class ConnectorInUseError(MarketplaceError):
-    """An uninstall refused while a ``connected`` or ``expired`` connection of a connector the plugin ships exists.
-
-    Mapped at the boundary to a 409; nothing was changed.
     """
 
 

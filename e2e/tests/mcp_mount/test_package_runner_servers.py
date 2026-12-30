@@ -40,6 +40,7 @@ from tai42_e2e import Infra, StackConfig, StackResources, wait_for_async
 from tai42_e2e.booting import boot_stack
 from tai42_e2e.child_env import child_path
 from tai42_e2e.manifests import build_core_stack
+from tai42_e2e.manifests.manifest_mcp import served_tool_name
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.variants import Variants
@@ -62,8 +63,8 @@ _SETTINGS = HarnessSettings()
 
 @dataclass(frozen=True)
 class _RunnerServer:
-    """A public MCP server package started by a package runner, and the served names (lower
-    case, ``-`` turned into ``_``) of tools it advertises."""
+    """A public MCP server package started by a package runner, and the names of tools it advertises, as they
+    are served (lower case, ``-`` turned into ``_``)."""
 
     command: str
     args: tuple[str, ...]
@@ -156,7 +157,7 @@ async def test_a_package_runner_server_binds_its_tools(
 ) -> None:
     server = _SERVERS[runner]
     title = uniq(f"{runner}server")
-    expected = {f"{title}_{tool}" for tool in server.tools}
+    expected = {served_tool_name(title, tool) for tool in server.tools}
     api = runner_stack.api()
     entry = {
         "title": title,

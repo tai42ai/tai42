@@ -80,14 +80,14 @@ def _first_received_key(message_sid: str) -> str:
     return f"channel:twilio:first-received:{message_sid}"
 
 
-def _connect() -> AbstractAsyncContextManager[KitAsyncRedis]:
+def open_redis() -> AbstractAsyncContextManager[KitAsyncRedis]:
     """The plugin's pooled Redis connection for one step."""
     return tai42_app.clients.client_ctx(RedisClient, twilio_redis_settings())
 
 
 # The store is stateless, so one instance serves the deliver and inbound paths (the channel hands
 # it to the shared ladder explicitly).
-twilio_correlation_store = RedisCorrelationStore("channel:twilio:pending:", _connect)
+twilio_correlation_store = RedisCorrelationStore("channel:twilio:pending:", open_redis)
 
 
 async def reserve_pending(
@@ -140,13 +140,13 @@ async def claim_delivery(delivery_id: str) -> DeliveryClaim | None:
 
     ``None`` = already handled; ``DeliveryInFlightError`` = another delivery is handling it now.
     """
-    async with _connect() as redis:
+    async with open_redis() as redis:
         return await claim_inbound_delivery(redis, _seen_key(delivery_id))
 
 
 def settle_delivery(claim: DeliveryClaim) -> AbstractAsyncContextManager[None]:
     """Mark ``claim`` handled for ``dedupe_ttl`` when the block returns; release it when the block raises."""
-    return settle_inbound_delivery(_connect, claim, window_seconds=twilio_settings().dedupe_ttl)
+    return settle_inbound_delivery(open_redis, claim, window_seconds=twilio_settings().dedupe_ttl)
 
 
 async def mark_reply_window(twilio_number: str, human_number: str, message_sid: str) -> None:
@@ -159,7 +159,7 @@ async def mark_reply_window(twilio_number: str, human_number: str, message_sid: 
     """
     now = datetime.now(UTC)
     now_ms = (now - _EPOCH) // _MILLISECOND
-    async with _connect() as redis:
+    async with open_redis() as redis:
         stored = await cast(
             "Awaitable[str | bytes]",
             redis.eval(
@@ -184,5 +184,5 @@ async def reply_window(twilio_number: str, human_number: str) -> ReplyWindow:
 
     A stored value that is not an integer raises ``ValueError``.
     """
-    async with _connect() as redis:
+    async with open_redis() as redis:
         return await read_reply_window(redis, _reply_window_key(twilio_number, human_number), now=datetime.now(UTC))

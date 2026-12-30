@@ -172,15 +172,15 @@ class AppContext:
             self._read_timeout = resolve_timeout(self._timeout_override)
         return self._read_timeout
 
-    def client(self, *, anonymous: bool = False) -> ApiClient:
-        """A configured client for the resolved server + API key.
+    def client(self, *, anonymous: bool = False, server: str | None = None) -> ApiClient:
+        """A configured client for ``server``, or the resolved one where it is ``None``, with the API key.
 
         With ``anonymous=True`` the client carries NO credential — the api-key
         resolution (and its interactive prompt) is never triggered — for the public
         doors ``tai auth claim`` calls (it has no key yet).
         """
         return ApiClient(
-            self.server_url,
+            server or self.server_url,
             None if anonymous else self.api_key,
             read_timeout=self.read_timeout,
         )

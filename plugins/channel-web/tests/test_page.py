@@ -85,7 +85,7 @@ def test_load_build_rejects_a_linked_file_absent_from_the_integrity_map(public_b
 
 def test_render_page_links_every_asset_with_its_integrity(public_build: Path):
     build = load_build()
-    html = render_page(IDENTITY, "Chat", build, "/api/channels/web")
+    html = render_page(IDENTITY, "Chat", build, "/api/channels/web", "")
     assert html.startswith("<!doctype html>")
     assert (
         f'<script type="module" src="/api/channels/web/assets/{ENTRY_ASSET}" integrity="sha384-{ENTRY_ASSET}">'
@@ -94,7 +94,8 @@ def test_render_page_links_every_asset_with_its_integrity(public_build: Path):
         f'<link rel="stylesheet" href="/api/channels/web/assets/{STYLE_ASSET}" integrity="sha384-{STYLE_ASSET}">'
     ) in html
     assert (
-        '<div id="root" data-identity="site-alpha" data-api-base="/api/channels/web" data-max-attachments="10" '
+        '<div id="root" data-identity="site-alpha" data-api-base="/api/channels/web" data-deployment-root="" '
+        'data-max-attachments="10" '
         'data-reaction-endpoint="/api/channels/web/questions/{interaction_id}/react"></div>'
     ) in html
     assert 'name="theme-color"' in html
@@ -104,7 +105,7 @@ def test_render_page_carries_the_reaction_endpoint_on_root_for_the_bundle(public
     # The reacting-form widget reads #root's data-reaction-endpoint to override its default
     # in-app door with this plugin's own session react door — per-interaction, under the
     # serving mount, with the ticket never in the URL (the door holds it server-side).
-    html = render_page(IDENTITY, "Chat", load_build(), "/api/channels/relay")
+    html = render_page(IDENTITY, "Chat", load_build(), "/api/channels/relay", "")
     assert 'data-reaction-endpoint="/api/channels/relay/questions/{interaction_id}/react"' in html
     assert "/api/channels/web/questions/" not in html
 
@@ -116,7 +117,7 @@ def test_render_page_carries_the_attachment_cap_on_root_for_the_bundle(
     # an over-cap selection before send; the value is the operator's, not a hardcoded
     # default.
     monkeypatch.setattr(page, "web_settings", lambda: SimpleNamespace(max_attachments_per_message=3))
-    html = render_page(IDENTITY, "Chat", load_build(), "/api/channels/web")
+    html = render_page(IDENTITY, "Chat", load_build(), "/api/channels/web", "")
     assert 'data-max-attachments="3"' in html
     assert 'data-max-attachments="10"' not in html
 
@@ -124,7 +125,7 @@ def test_render_page_carries_the_attachment_cap_on_root_for_the_bundle(
 def test_render_page_hangs_asset_urls_off_the_given_mount_base(public_build: Path):
     # A remapped mount base moves the asset URLs with it — the default is never
     # hardcoded into the served shell.
-    html = render_page(IDENTITY, "Chat", load_build(), "/api/channels/relay")
+    html = render_page(IDENTITY, "Chat", load_build(), "/api/channels/relay", "")
     assert f'src="/api/channels/relay/assets/{ENTRY_ASSET}"' in html
     assert "/api/channels/web/assets/" not in html
 
@@ -132,13 +133,22 @@ def test_render_page_hangs_asset_urls_off_the_given_mount_base(public_build: Pat
 def test_render_page_carries_the_mount_base_on_root_for_the_bundle(public_build: Path):
     # The bundle reads its API base off #root's data-api-base; a remapped mount is
     # carried there too, so the browser's own calls follow it rather than a default.
-    html = render_page(IDENTITY, "Chat", load_build(), "/api/channels/relay")
+    html = render_page(IDENTITY, "Chat", load_build(), "/api/channels/relay", "")
     assert f'data-identity="{IDENTITY}" data-api-base="/api/channels/relay"' in html
     assert 'data-api-base="/api/channels/web"' not in html
 
 
+def test_render_page_carries_the_deployment_root_on_root_for_the_bundle(public_build: Path):
+    # The bundle draws a picture the deployment serves under this root; at the host's root the
+    # attribute is there and empty.
+    mounted = render_page(IDENTITY, "Chat", load_build(), "/ops/api/channels/web", "/ops")
+    assert 'data-deployment-root="/ops"' in mounted
+    at_host_root = render_page(IDENTITY, "Chat", load_build(), "/api/channels/web", "")
+    assert 'data-deployment-root=""' in at_host_root
+
+
 def test_render_page_escapes_interpolated_values(public_build: Path):
-    html = render_page('x" onload="boom', "</title><script>", load_build(), "/api/channels/web")
+    html = render_page('x" onload="boom', "</title><script>", load_build(), "/api/channels/web", "")
     assert 'onload="boom' not in html
     assert "<script>" not in html.split('<script type="module"')[0]
 

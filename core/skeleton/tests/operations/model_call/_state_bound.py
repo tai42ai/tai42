@@ -14,6 +14,7 @@ from tai42_contract.tools import get_run_delivery_id, tool_call_frame
 
 from tai42_skeleton.interactions import run_completion
 
+from ..._fakes.settled_attaches import settled
 from ._another_driver import at_door
 
 _BINDING = StateBinding(states=[StateAttach(state="status", subject_expr=TemplatedText(content=".c"))])
@@ -26,7 +27,7 @@ def state_bound_door(name: str) -> Iterator[None]:
         run_id = get_run_delivery_id()
         assert run_id is not None
         with deferred_binding_scope(
-            DeferredBinding(binding=_BINDING, run_input={}, door_id=name, run_delivery_id=run_id)
+            DeferredBinding(attaches=settled(_BINDING), run_input={}, door_id=name, run_delivery_id=run_id)
         ):
             yield
 

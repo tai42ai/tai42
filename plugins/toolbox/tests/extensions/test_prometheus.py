@@ -1,9 +1,14 @@
 """Tests for the ``prometheus_metrics`` tool extension."""
 
 import asyncio
+import importlib
 import inspect
+import sys
+import threading
 
 import pytest
+from fastmcp.exceptions import ValidationError
+from fastmcp.tools import FunctionTool
 from prometheus_client import REGISTRY
 from tai42_contract.extensions import ExtensionKind
 
@@ -16,6 +21,10 @@ from .conftest import FakeTools
 
 def _tool(x: int) -> str:
     return str(x)
+
+
+def _failing_tool() -> None:
+    raise ValueError("boom")
 
 
 class _ResultWithError:
@@ -37,6 +46,12 @@ def test_composed_signature_equals_original_exactly():
     original = inspect.signature(_tool)
     composed = inspect.signature(prometheus_metrics(_tool, "tool", "desc"))
     assert composed == original
+
+
+def test_a_refused_argument_is_told_under_the_tools_name():
+    branch = prometheus_metrics(_tool, "some-tool", "desc")
+    with pytest.raises(ValidationError, match=r"call\[some_tool\]"):
+        asyncio.run(FunctionTool.from_function(branch).run({"x": "y"}))
 
 
 def test_counter_increments_on_call(bind_fake_app):
@@ -95,6 +110,57 @@ def test_wraps_a_synchronous_tool(bind_fake_app):
     after = REGISTRY.get_sample_value(sample_name, labels) or 0.0
 
     assert after - before == 1.0
+
+
+def test_the_loop_goes_on_while_a_plain_tool_blocks(bind_fake_app):
+    bind_fake_app(FakeTools(tool_title=lambda func: "BlockingTitle"))
+    released = threading.Event()
+
+    def tool() -> bool:
+        return released.wait(timeout=5)
+
+    wrapped = prometheus_metrics(tool, "prom_blocking_tool", "desc")
+
+    async def run() -> bool:
+        asyncio.get_running_loop().call_soon(released.set)
+        return await wrapped()
+
+    assert asyncio.run(run()) is True
+
+
+def test_a_metered_tool_answers_and_counts_after_the_package_is_imported_again(bind_fake_app, monkeypatch):
+    bind_fake_app(FakeTools(tool_title=lambda func: "AgainTitle"))
+    settings = prometheus_settings()
+    labels = {"title": "AgainTitle", "name": "prom_again_tool", "runtime": settings.prometheus_runtime}
+    sample_name = f"{settings.prometheus_metrics_namespace}_tool_call_count_total"
+
+    def tool(x: int) -> str:
+        return str(x)
+
+    before_import = prometheus_metrics(tool, "prom_again_tool", "desc")
+    before = REGISTRY.get_sample_value(sample_name, labels) or 0.0
+    assert asyncio.run(before_import(7)) == "7"
+
+    for name in [name for name in sys.modules if name.split(".")[0] == "tai42_toolbox"]:
+        monkeypatch.delitem(sys.modules, name)
+    again = importlib.import_module("tai42_toolbox.extensions.prometheus")
+    assert again is not prometheus_module
+    after_import = again.prometheus_metrics(tool, "prom_again_tool", "desc")
+
+    assert asyncio.run(after_import(8)) == "8"
+    assert asyncio.run(before_import(9)) == "9"
+    assert (REGISTRY.get_sample_value(sample_name, labels) or 0.0) - before == 3.0
+
+
+def test_the_error_count_says_what_it_counts(bind_fake_app):
+    bind_fake_app(FakeTools(tool_title=lambda func: "HelpTitle"))
+    with pytest.raises(ValueError, match="boom"):
+        asyncio.run(prometheus_metrics(_failing_tool, "prom_help_tool", "desc")())
+
+    name = f"{prometheus_settings().prometheus_metrics_namespace}_tool_error_count"
+    [help_text] = [metric.documentation for metric in REGISTRY.collect() if metric.name == name]
+    assert "raised" in help_text
+    assert "error result is not counted" in help_text
 
 
 def test_raising_call_counts_error_and_propagates(bind_fake_app):

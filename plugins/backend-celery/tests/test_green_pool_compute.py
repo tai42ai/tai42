@@ -38,9 +38,11 @@ bind_future_chaining()
 os.environ["TAI_PROCESS_PRELUDE"] = "celery:maybe_patch_concurrency"
 os.environ["COMPUTE_WORKERS"] = "1"
 
+from tai42_kit.utils.data.jq_library import NO_LIBRARY, pinned
 from tai42_kit.utils.data.jq_util import run_jq_first
 
-print(json.dumps(asyncio.run(run_jq_first("[.[] * 2]", [1, 2, 3]))), flush=True)
+with pinned(NO_LIBRARY):
+    print(json.dumps(asyncio.run(run_jq_first("[.[] * 2]", [1, 2, 3]))), flush=True)
 """
 
 

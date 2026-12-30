@@ -17,14 +17,28 @@ from __future__ import annotations
 from datetime import datetime
 
 import pytest
+from pydantic import ValidationError
+from tai42_contract.access_control.models import AccessPolicy
 from tests._fakes.person_limits import MemoryPersonLimits, install_person_limits
 from tests._route_door import TEST_ROUTES_DOOR
 
 import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version, principal_lifecycle, roles
+from tai42_skeleton.access_control.owed_completions import OwnedKeysNotRevokedError
+from tai42_skeleton.access_control.policy import policy_enforcer
 from tai42_skeleton.access_control.role_surface import seed_default_roles
+from tai42_skeleton.access_control.settings import AccessControlSettings
+from tai42_skeleton.access_control.standing import (
+    StandingDenied,
+    StandingDenyReason,
+    account_anchor,
+    resolve_standing,
+)
 from tai42_skeleton.access_control.user import DeploymentPrincipalRemovalError
+from tai42_skeleton.access_control.write_audience import Addressee
 from tai42_skeleton.app.route_registry import _SpecApp
+from tai42_skeleton.channels import notifications_sink
+from tai42_skeleton.channels.notifications_sink import read_notifications, record_notification
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,
@@ -33,14 +47,18 @@ from tai42_skeleton.operations import (
     register_operation_route,
 )
 from tai42_skeleton.operations import principals as principals_ops
+from tai42_skeleton.operations._authority import Caller
 from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.limits.store import PersonLimitsOverride
 
+from .._fakes.access_control_gate import set_access_control
 from .._fakes.memory_versioned_store import MemoryVersionedStore
 from .._fakes.resolved_caller import resolve_caller_as_admin, resolve_caller_as_editor
 from .._http_requests import json_request
 from .._http_responses import response_data, response_json
 from .conftest import FakeAccessControlPg, FakeRedis, SpyApiKeyProvider
+
+pytestmark = pytest.mark.usefixtures("process_app_bound")
 
 _LAST_ADMIN_TEXT = "the last enabled admin principal cannot be demoted, disabled or deleted"
 
@@ -132,6 +150,100 @@ async def test_create_principal_creates_row_and_applies_role(
     assert pg.policy("svc") is not None
 
 
+@pytest.mark.parametrize("user_id", ["ci/runner", ".", "..", "ci\\runner", "ci\nrunner", "ci\x7frunner"])
+def test_the_create_refuses_an_id_no_principal_s_address_can_carry(user_id: str) -> None:
+    with pytest.raises(ValidationError, match="user_id"):
+        principals_ops.PrincipalCreate(user_id=user_id, kind="service", display_name="S", role="editor")
+
+
+@pytest.mark.parametrize("user_id", [None, "ci-runner", "ci runner", "ci%2Frunner", "auth0|42", "a@b.example", "né"])
+def test_the_create_takes_an_id_a_principal_s_address_carries(user_id: str | None) -> None:
+    created = principals_ops.PrincipalCreate(user_id=user_id, kind="service", display_name="S", role="editor")
+    assert created.user_id == user_id
+
+
+async def test_the_create_route_answers_a_4xx_naming_an_id_its_routes_cannot_carry(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
+) -> None:
+    await _seed_roles(pg)
+    create = register_operation_route(
+        _SpecApp(),
+        operation_metadata_of(principals_ops.create_principal),
+        path="/api/auth/principals",
+        method="POST",
+        action="fenced",
+        door=TEST_ROUTES_DOOR.name,
+    )
+    body = {"user_id": "ci/runner", "kind": "service", "display_name": "S", "role": "editor"}
+    refused = await create(json_request("POST", "/api/auth/principals", body=body))
+    assert refused.status_code == 422
+    assert "user_id" in bytes(refused.body).decode()
+    assert pg.principal("ci/runner") is None
+
+
+async def test_a_key_left_over_from_a_removed_principal_does_not_work_for_one_created_under_its_id(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller, monkeypatch
+) -> None:
+    await _seed_roles(pg)
+    await principals_ops.create_principal(user_id="a", kind="service", display_name="A", role="editor")
+    await principals_ops.create_principal(user_id="b", kind="service", display_name="B", role="editor")
+    await api_key_lifecycle.add_user_api_key("a-key", "machine", ["*"], owner_user_id="a")
+    await api_key_lifecycle.add_user_api_key("b-key", "machine", ["*"], owner_user_id="b")
+
+    async def down(_user_id: str) -> None:
+        raise ConnectionError("key store down")
+
+    with monkeypatch.context() as revocation:
+        revocation.setattr(principal_lifecycle, "revoke_owned_keys", down)
+        with pytest.raises(OwnedKeysNotRevokedError):
+            await principals_ops.delete_principal(user_id="a")
+    assert pg.policy("a-key") is not None
+
+    await principals_ops.create_principal(user_id="a", kind="service", display_name="Another", role="editor")
+
+    assert pg.policy("a-key") is None
+    assert pg.policy("b-key") is not None
+
+
+async def test_what_was_bound_to_a_removed_principal_does_not_run_as_one_created_under_its_id(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
+) -> None:
+    await _seed_roles(pg)
+    enforcer = policy_enforcer(AccessControlSettings())
+    await principals_ops.create_principal(user_id="a", kind="service", display_name="A", role="editor")
+    bound = account_anchor(AccessPolicy(**pg.policy_body("a")))
+    await principals_ops.update_principal(user_id="a", role="viewer")
+    await resolve_standing(enforcer, "a", version=1, verified_claims=None, bound_fingerprint=bound)
+
+    await principals_ops.delete_principal(user_id="a")
+    await principals_ops.create_principal(user_id="a", kind="service", display_name="Another", role="editor")
+
+    for left_over in (bound, ""):
+        with pytest.raises(StandingDenied) as denied:
+            await resolve_standing(enforcer, "a", version=2, verified_claims=None, bound_fingerprint=left_over)
+        assert denied.value.reason is StandingDenyReason.FINGERPRINT_MISMATCH
+
+
+async def test_a_removed_principal_s_cached_standing_ends_though_its_keys_revocation_failed(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller, monkeypatch
+) -> None:
+    await _seed_roles(pg)
+    await principals_ops.create_principal(user_id="a", kind="service", display_name="A", role="editor")
+    bumped: list[bool] = []
+
+    async def bump() -> None:
+        bumped.append(pg.principal("a") is None)
+
+    async def down(_user_id: str) -> None:
+        raise ConnectionError("key store down")
+
+    monkeypatch.setattr(policy_version, "bump_policy_version", bump)
+    monkeypatch.setattr(principal_lifecycle, "revoke_owned_keys", down)
+    with pytest.raises(OwnedKeysNotRevokedError, match="its owned keys are not all revoked: key store down"):
+        await principals_ops.delete_principal(user_id="a")
+    assert bumped == [True]
+
+
 async def test_the_create_route_answers_a_503_marked_as_owing_its_completion(
     pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller, monkeypatch
 ) -> None:
@@ -177,6 +289,58 @@ async def test_create_duplicate_principal_is_409(
     pg.add_principal("svc", kind="service", display_name="X")
     with pytest.raises(ConflictError, match="already exists"):
         await principals_ops.create_principal(user_id="svc", kind="service", display_name="X", role="editor")
+
+
+async def test_a_created_principal_reads_no_notification_left_under_its_id(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller, sink_redis
+) -> None:
+    await _seed_roles(pg)
+    await record_notification("for the former", address=Addressee(principal="bob", kind="human"))
+    assert len(await read_notifications("bob", deployment_wide=False)) == 1
+
+    await principals_ops.create_principal(user_id="bob", kind="human", display_name="B", role="viewer")
+
+    assert await read_notifications("bob", deployment_wide=False) == []
+
+
+async def test_a_refused_create_keeps_the_feed_of_the_principal_or_key_that_bears_the_id(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller, sink_redis
+) -> None:
+    await _seed_roles(pg)
+    pg.add_principal("owner", kind="human", display_name="O")
+    pg.add_policy("owner", scopes=["*"])
+    await api_key_lifecycle.add_user_api_key("key-1", "d", ["*"], owner_user_id="owner")
+    await record_notification("by the key", address=Addressee(principal="owner", kind="human"), key="key-1")
+
+    for taken in ("owner", "key-1"):
+        with pytest.raises(ConflictError):
+            await principals_ops.create_principal(user_id=taken, kind="human", display_name="T", role="viewer")
+        assert len(await read_notifications(taken, deployment_wide=False)) == 1
+
+
+async def test_a_create_whose_feed_delete_fails_fails_with_nothing_written(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller, monkeypatch
+) -> None:
+    async def down(_identity: str) -> None:
+        raise ConnectionError("feed store down")
+
+    await _seed_roles(pg)
+    monkeypatch.setattr(notifications_sink, "remove_identity_feed", down)
+    with pytest.raises(ConnectionError, match="feed store down"):
+        await principals_ops.create_principal(user_id="bob", kind="human", display_name="B", role="viewer")
+
+
+async def test_create_principal_while_a_session_of_the_id_stands_is_409(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
+) -> None:
+    await _seed_roles(pg)
+    pg.session_owners.add("bob")
+    with pytest.raises(ConflictError) as refused:
+        await principals_ops.create_principal(user_id="bob", kind="human", display_name="B", role="viewer")
+    assert refused.value.message == "principal 'bob' was removed and its end is not yet complete"
+
+    pg.session_owners.clear()
+    await principals_ops.create_principal(user_id="bob", kind="human", display_name="B", role="viewer")
 
 
 async def test_create_principal_over_a_minted_key_id_is_409(
@@ -240,6 +404,16 @@ async def test_list_principals(
     pg.add_principal("b", display_name="B")
     rows = await principals_ops.list_principals()
     assert {r.user_id for r in rows.root} == {"a", "b"}
+
+
+async def test_the_display_names_are_every_principals_and_none_with_access_control_off(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pg.add_principal("a", display_name="A")
+    pg.add_principal("b", display_name="B")
+    assert await management.principal_display_names() == {"a": "A", "b": "B"}
+    set_access_control(monkeypatch, enable=False)
+    assert await management.principal_display_names() == {}
 
 
 async def test_the_listing_carries_each_principal_s_role(
@@ -540,9 +714,23 @@ async def test_an_accounts_provider_s_removal_of_the_deployment_s_own_principal_
     await _seed_roles(pg)
     await principal_lifecycle.seed_deployment_principal("editor")
     with pytest.raises(DeploymentPrincipalRemovalError):
-        await principal_lifecycle.SkeletonAccountsAdminServices().remove_policy("deployment")
+        await principal_lifecycle.SkeletonAccountsAdminServices().remove_policy("deployment", None)
     assert pg.principal("deployment") is not None
     assert pg.policy("deployment") is not None
+
+
+async def test_a_principal_created_by_an_administrator_s_key_names_the_administrator(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, monkeypatch
+) -> None:
+    await _seed_roles(pg)
+    key = Caller(caller_id="admin1-key", policy=AccessPolicy(scopes=["*"]), is_admin=True, owner_claim="admin1")
+
+    async def by_key() -> Caller:
+        return key
+
+    monkeypatch.setattr(principals_ops, "resolve_caller", by_key)
+    row = await principals_ops.create_principal(user_id="svc", kind="service", display_name="S", role="editor")
+    assert row.created_by == "admin1"
 
 
 async def test_delete_missing_principal_is_404(

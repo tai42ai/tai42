@@ -9,6 +9,7 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.utils.error_text import named_error_text
 
 from tai42_skeleton.app.bus.models import (
     _OP_PAYLOAD_KEY,
@@ -26,7 +27,6 @@ from tai42_skeleton.app.bus.models import (
 )
 from tai42_skeleton.app.bus.ops import FleetOp, fleet_op_wire
 from tai42_skeleton.app.bus.replies import WorkerBusRepliesMixin, _ReplyLink
-from tai42_skeleton.runs.recorded_values import named_error_text
 from tai42_skeleton.utils.redis_typing import eval_script
 
 if TYPE_CHECKING:

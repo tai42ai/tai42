@@ -21,6 +21,7 @@ from tai42_contract.app import TaiApp
 from tai42_contract.presets import PresetInputSchemaSupport
 from tai42_contract.secrets import SecretValue
 from tai42_kit.compute import ComputeWorkerLostError
+from tai42_kit.presets.testing import StoredPresets
 from tai42_kit.utils.data import JqBudgetExceededError
 
 from tai42_skeleton.presets import bind as bind_module
@@ -32,7 +33,10 @@ from tai42_skeleton.tools.run_value import _tool_result_value, serialize_tool_re
 from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
 from .._fakes.edge_run import edge_run
+from .._fakes.jq_owner_views import serve_broken_library, serve_owner_views
 from ._bind_app_fakes import OneToolTools
+
+pytestmark = pytest.mark.usefixtures("stored_presets")
 
 
 class _FakePresets:
@@ -264,6 +268,30 @@ async def test_input_map_failure_names_the_preset_and_quotes_nothing(expression:
     assert "pinned" not in repr(caught.value)
     assert caught.value.__cause__ is None
     assert caught.value.__suppress_context__ is True
+
+
+async def test_an_input_map_composes_in_the_view_of_the_owner_the_preset_has_at_the_call(stored_presets: StoredPresets):
+    asked = serve_owner_views(deployment="def whose: 0;", alice='def whose: "alice";', bob='def whose: "bob";')
+    whose = "{payload: {whose: whose}}"
+    tool = await preset_bind(_app(_runner()), "runner", {}, name="p", input_schema=_PLACE_SCHEMA, input_map=whose)
+    assert asked == ["deployment"]
+    for owner in ("alice", "bob"):
+        stored_presets.put("p", owner=owner)
+        out = await edge_run(tool, {"place": "xy"})
+        assert out.structured_content == {"payload": {"whose": owner}, "image": "x"}
+    stored_presets.put("p", owner="carol")
+    with pytest.raises(ToolError, match=r"^preset 'p' input map failed$"):
+        await edge_run(tool, {"place": "xy"})
+    stored_presets.remove("p")
+    with pytest.raises(ToolError, match=r"^preset p does not exist \(deleted\)$"):
+        await edge_run(tool, {"place": "xy"})
+
+
+async def test_a_library_that_does_not_build_refuses_a_map_and_no_preset_without_one():
+    serve_broken_library()
+    await preset_bind(_app(_runner()), "runner", {}, name="p")
+    with pytest.raises(PresetMapError, match=r"^output_map is refused: jq library defs call each other in a cycle$"):
+        await preset_bind(_app(_runner()), "runner", {}, name="p", output_map=".")
 
 
 async def test_input_map_past_its_budget_is_a_tool_error(monkeypatch: pytest.MonkeyPatch):

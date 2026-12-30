@@ -73,6 +73,10 @@ def decorated(number: int, limit: int | None = None) -> dict[str, int | None]:
     return {"number": number, "limit": limit}
 
 
+def undocumented(number: int) -> dict[str, int]:
+    return {"number": number}
+
+
 def _times(number: int, factor: int) -> dict[str, int]:
     """Return ``number`` times ``factor``."""
     return {"number": number * factor}
@@ -88,4 +92,5 @@ tai42_app.tools.tool(_Open())
 tai42_app.tools.tool(_Inheriting())
 tai42_app.tools.tool(_Undescribed())
 tai42_app.tools.tool(decorated)
+tai42_app.tools.tool(undocumented)
 tai42_app.tools.tool(_tripled)

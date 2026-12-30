@@ -10,12 +10,20 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from tai42_contract.conversations import ConversationDoor, ConversationRoute, Person, PersonAddress, channel_door
+from tai42_contract.conversations import ConversationDoor, ConversationRoute, Person, PersonAddress
 
 from tai42_skeleton.conversations import cache
+from tai42_skeleton.conversations.address import answers_for
 from tai42_skeleton.conversations.pair_codes import MintingConversation
+from tai42_skeleton.conversations.person_thread import listed_person, written_threads
 from tai42_skeleton.conversations.persons import PairingTarget
-from tai42_skeleton.conversations.thread_ids import person_id_of, person_thread_id, route_thread_id
+from tai42_skeleton.conversations.thread_ids import (
+    PersonThreadId,
+    RouteThreadId,
+    person_id_of,
+    person_thread_id,
+    route_thread_id,
+)
 from tai42_skeleton.conversations.turn.errors import ConversationRouteResolutionError
 from tai42_skeleton.conversations.turn.keys import _throttle_source_key
 
@@ -139,6 +147,28 @@ async def resolve_thread_id(route: ConversationRoute, address: str) -> str:
     return (await _resolve_thread(route, multichannel, address)).thread_id
 
 
+async def resolve_listed_thread(route: ConversationRoute, listed: RouteThreadId | PersonThreadId) -> _Thread | None:
+    """The conversation the thread ``listed`` of ``route`` stands for now, with its person.
+
+    A route-keyed thread stands for the conversation its address writes in. A person's thread stands for the person
+    the id names or the survivor of the link that absorbed them: their own thread while they hold two addresses or
+    more, else their one address's route-keyed thread on ``route``. ``None`` for a person's thread that names nobody,
+    is not listed on ``route``, or whose conversation is on another route.
+    """
+    if isinstance(listed, RouteThreadId):
+        address = listed.client_address
+        return await _resolve_thread(
+            route, await _multichannel_context(route, address=address, accountable=address), address
+        )
+    found = await listed_person(cache.get_conversations_manager().persons, listed.person_id)
+    if found is None or route.route_name not in found.routes:
+        return None
+    person = found.person
+    on_the_route = (person_thread_id(person.person_id), route_thread_id(route.route_name, person.addresses[0].address))
+    thread_id = next((thread for thread in written_threads(person) if thread in on_the_route), None)
+    return None if thread_id is None else _Thread(thread_id, person)
+
+
 async def _address_person(multichannel: _Multichannel | None) -> Person | None:
     """The existing person of the sending address, read READ-ONLY; ``None`` with multichannel off."""
     if multichannel is None:
@@ -173,10 +203,7 @@ async def _resolve_channel_route(channel: str, our_identity_canonical: str) -> C
     corrupt table and raises rather than picking one.
     """
     routes, _ = await cache.get_conversations_manager().list_routes()
-    door = channel_door(channel)
-    matches = [
-        route for route in routes.values() if route.door == door and route.our_identity == our_identity_canonical
-    ]
+    matches = [route for route in routes.values() if answers_for(route, channel, our_identity_canonical)]
     if not matches:
         raise ConversationRouteResolutionError(
             f"no channel route bound to channel {channel!r} identity {our_identity_canonical!r}"

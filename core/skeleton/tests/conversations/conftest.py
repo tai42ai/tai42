@@ -12,7 +12,7 @@ import json
 import logging
 import sys
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -21,6 +21,7 @@ from typing import Any, ClassVar
 
 import pytest
 from fakeredis import aioredis
+from tai42_contract.access_control import acting_principal
 from tai42_contract.channels import ChannelDeliveryError, ReplyWindow
 from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.conversations import (
@@ -37,6 +38,7 @@ from tai42_contract.conversations import (
     conversation_door_kind,
 )
 from tai42_contract.interactions.models import MediaKind
+from tai42_contract.sessions import AgentTemplateOwnership
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ToolRunKind
 from tai42_kit.clients.testing import client_ctx_yielding
@@ -65,10 +67,11 @@ from tai42_skeleton.conversations.managers.base_conversations_manager import (
 )
 from tai42_skeleton.conversations.managers.redis_conversations_manager import RedisConversationsManager
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
-from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, SentMessage
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.route_ownership import RouteOwnership
 from tai42_skeleton.conversations.route_turn import RouteTurns
+from tai42_skeleton.conversations.send_models import SentMessage
 from tai42_skeleton.conversations.settings import ConversationsSettings, conversations_settings
 from tai42_skeleton.conversations.target_validators import TargetBindValidatorRegistry
 from tai42_skeleton.conversations.turn import accessors as accessors_module
@@ -514,7 +517,8 @@ def line_record_redis(redis_conversations_backend: None) -> FakeRecordRedis:
 
 @pytest.fixture
 def line_record_store(monkeypatch: pytest.MonkeyPatch, line_record_redis: FakeRecordRedis) -> ConversationRecordStore:
-    """The record store on ``line_record_redis``."""
+    """The record store on ``line_record_redis``, the ``line`` route standing."""
+    serve_routes(monkeypatch, _channel_route())
     return store_on_fake_redis(monkeypatch, line_record_redis, ConversationRecordStore)
 
 
@@ -543,10 +547,18 @@ def _areturn(value: object) -> Callable[..., Awaitable[object]]:
 AGENT_TEMPLATES = frozenset({"relay", "mute", "asker", "echo", "assistant"})
 
 
+class _WritersOwnTemplates:
+    """The template store's read of its records by name: :data:`AGENT_TEMPLATES`, each the writer's own."""
+
+    async def ownership_named(self, names: Collection[str]) -> list[tuple[str, AgentTemplateOwnership]]:
+        owned = AgentTemplateOwnership(owner=acting_principal() or "root")
+        return [(name, owned) for name in sorted(AGENT_TEMPLATES & set(names))]
+
+
 @pytest.fixture(autouse=True)
 def _templates_and_no_sessions_of_a_thread(monkeypatch: pytest.MonkeyPatch) -> None:
     """The template store holds :data:`AGENT_TEMPLATES`; no agent route's address has opened a session."""
-    monkeypatch.setattr(reference_check_module, "_agent_template_names", _areturn(set(AGENT_TEMPLATES)))
+    monkeypatch.setattr(reference_check_module, "agent_template_store", _WritersOwnTemplates)
     monkeypatch.setattr(thread_sessions_module, "map_entry", _areturn(None))
 
 
@@ -730,6 +742,10 @@ def serve_tool(monkeypatch: pytest.MonkeyPatch, tools: DeclaresNoRunKind) -> Non
     monkeypatch.setattr(instance.app.tools, "run_kind", tools.run_kind)
 
 
+#: The installation's answer retention, what a store writer is handed for a route that sets none of its own.
+RETENTION: int = ConversationsSettings.model_fields["answer_retention_ttl_seconds"].default
+
+
 class FakeManager(BaseConversationsManager):
     """A durable manager over fixed routing rows; its accessors serve the real stores on the faked Redis."""
 
@@ -764,6 +780,13 @@ class FakeManager(BaseConversationsManager):
     async def route_ownership(self, route_name: str) -> RouteOwnership | None:
         row = await self.get_route(route_name)
         return None if row is None else RouteOwnership.model_validate(row.model_dump())
+
+
+def serve_routes(monkeypatch: pytest.MonkeyPatch, *routes: ConversationRoute) -> FakeManager:
+    """Have the conversations manager every store resolves a route through hold ``routes``."""
+    manager = FakeManager(*routes)
+    monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
+    return manager
 
 
 class FakeChannel(AddressingChannel):
@@ -808,6 +831,17 @@ class _FakeTemplateApp:
         self.storage = _FakeTemplateStorage(FakeTemplateRenderer(by_id or {}))
 
 
+#: A value of its own for each installation setting a route may set.
+ROUTE_OWN_SETTINGS: dict[str, Any] = {
+    "answer_retention_ttl_seconds": 86400,
+    "sync_wait_max_seconds": 20,
+    "working_signal_max_seconds": 0,
+    "max_outbound_chunks": 3,
+    "pair_code_ttl_seconds": 120,
+    "owed_greeting_ttl_seconds": 600,
+}
+
+
 def _channel_route(
     route_name: str = "line",
     our_identity: str = "+15550001111",
@@ -818,7 +852,9 @@ def _channel_route(
     turns_per_hour_override: int | None = None,
     reply_texts: ReplyTexts | None = None,
     locale: str | None = None,
+    **own: Any,
 ) -> ConversationRoute:
+    """A stored route row; ``own`` holds its own values over the installation's settings."""
     return ChannelConversationRoute(
         owner="svc",
         route_name=route_name,
@@ -832,6 +868,7 @@ def _channel_route(
         turns_per_hour_override=turns_per_hour_override,
         reply_texts=reply_texts,
         locale=locale,
+        **own,
     )
 
 
@@ -843,7 +880,9 @@ def _api_route(
     turns_per_hour_override: int | None = None,
     reply_texts: ReplyTexts | None = None,
     locale: str | None = None,
+    **own: Any,
 ) -> ConversationRoute:
+    """A stored route row; ``own`` holds its own values over the installation's settings."""
     return ApiConversationRoute(
         owner="svc",
         route_name=route_name,
@@ -858,6 +897,7 @@ def _api_route(
         turns_per_hour_override=turns_per_hour_override,
         reply_texts=reply_texts,
         locale=locale,
+        **own,
     )
 
 
@@ -1279,7 +1319,7 @@ def answer_checkpoints_with(monkeypatch: pytest.MonkeyPatch, saver: object) -> N
     from tai42_skeleton.operations.model_call import thread_store as model_call_thread_store
 
     class _Registry:
-        async def get_checkpointer(self, provider: str, conn_string: str | None) -> object:
+        async def get_checkpointer(self, provider: str, conn_string: str | None, retention: object = None) -> object:
             return saver
 
     class _ProviderSettings:
@@ -1303,7 +1343,9 @@ def model_call_savers(monkeypatch: pytest.MonkeyPatch) -> dict[str, RecordingSav
     savers: dict[str, RecordingSaver] = {}
 
     class _Registry:
-        async def get_checkpointer(self, *, provider: str, conn_string: str | None = None) -> RecordingSaver:
+        async def get_checkpointer(
+            self, *, provider: str, conn_string: str | None = None, retention: object = None
+        ) -> RecordingSaver:
             if provider == "gone":
                 raise UnknownCheckpointProviderError("Unsupported checkpoint provider: 'gone'; known: kept, memory")
             return savers.setdefault(provider, RecordingSaver())
@@ -1566,12 +1608,6 @@ DOOR_RULE_REFUSALS = [
         "String should match pattern",
     ),
     ({"door": "api:conversations-messages", "callback_url": "http://cb.example/x"}, "String should match pattern"),
-    (
-        {
-            "door": "channel:twilio",
-        },
-        "Field required",
-    ),
     ({"door": "channel:twi:lio", "our_identity": "+15550001111"}, CONVERSATION_DOOR_RULE),
     (
         {"door": "channel:twilio", "our_identity": "+1", "callback_url": "https://cb.example/x"},

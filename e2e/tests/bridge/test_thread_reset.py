@@ -24,12 +24,13 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, post_inbound
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT, BRIDGE_TWILIO_FROM
 from tai42_e2e.state_records import declare_state, record_path, wait_subjects
 from tai42_e2e.waiting import wait_for_async
 
-from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, thread_delete_path, transcript_path
+from ._bridge_support import BridgeHarness, thread_delete_path, transcript_path
 
 # The twilio signed inbound is the 'twilio' mock leg. The checkpoint provider must be configured:
 # the reset deletes the thread's agent checkpoint unconditionally.

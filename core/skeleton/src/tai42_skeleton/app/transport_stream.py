@@ -10,17 +10,25 @@ an SSE session is counted against the drain until its stream has written its rep
 app records, when it is assembled, how its live sessions are ended
 (:func:`bind_sse_session_ender`); the lifespan that owns the app ends them when its
 generation closes its transports.
+
+The MCP SDK caps a transport's request body on its own, and fastmcp passes it no size; each app's
+assembly lifts that cap (:func:`lift_sse_body_cap`, :func:`lift_streamable_http_body_cap`), so
+:class:`~tai42_skeleton.middleware.body_limit.BodyLimitMiddleware` in front of it is the one limit.
 """
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+import sys
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
+from fastmcp.server.http import StreamableHTTPASGIApp
 from fastmcp.server.middleware import Middleware as McpMiddleware
 from mcp.server.auth.middleware.bearer_auth import RequireAuthMiddleware
 from mcp.server.sse import SseServerTransport
-from starlette.routing import Mount
+from mcp.server.transport_security import RequestBodyLimitMiddleware
+from starlette.routing import Mount, Route
 
 from tai42_skeleton.access_control.path_canon import decoded_request_path
 from tai42_skeleton.access_control.request_binding import carried_call_scope
@@ -129,6 +137,11 @@ class SessionCallAdmissionMiddleware(McpMiddleware):
             return await call_next(context)
 
 
+def _behind_auth(endpoint: Any) -> Any:
+    """``endpoint``, or what it guards when it is the wrapper fastmcp puts around an authenticated transport."""
+    return endpoint.app if isinstance(endpoint, RequireAuthMiddleware) else endpoint
+
+
 def _sse_transport(app: Starlette, message_path: str) -> SseServerTransport:
     """The MCP SDK transport behind ``app``'s message-path mount, as fastmcp's ``create_sse_app`` assembles it.
 
@@ -139,9 +152,7 @@ def _sse_transport(app: Starlette, message_path: str) -> SseServerTransport:
     for route in app.routes:
         if not (isinstance(route, Mount) and route.path == path):
             continue
-        endpoint = route.app
-        if isinstance(endpoint, RequireAuthMiddleware):
-            endpoint = endpoint.app
+        endpoint = _behind_auth(route.app)
         transport = getattr(endpoint, "__self__", None)
         if (
             isinstance(transport, SseServerTransport)
@@ -151,9 +162,9 @@ def _sse_transport(app: Starlette, message_path: str) -> SseServerTransport:
             return transport
         raise RuntimeError(
             f"the SSE app's message mount {path!r} does not serve the MCP SDK's "
-            "SseServerTransport.handle_post_message with its session table; its sessions cannot be ended"
+            "SseServerTransport.handle_post_message with its session table"
         )
-    raise RuntimeError(f"the SSE app has no message mount at {path!r}; its sessions cannot be ended")
+    raise RuntimeError(f"the SSE app has no message mount at {path!r}")
 
 
 def bind_sse_session_ender(app: Starlette, message_path: str) -> None:
@@ -183,3 +194,44 @@ def transport_session_ender(app: object) -> Callable[[], Awaitable[None]] | None
     if state is None:
         return None
     return getattr(state, _SSE_SESSION_ENDER, None)
+
+
+def _lift_body_cap(capped: object) -> None:
+    """Make the SDK's body cap ``capped`` pass every body; raises when it is not the SDK's cap."""
+    if not isinstance(capped, RequestBodyLimitMiddleware):
+        raise RuntimeError(  # noqa: TRY004 the library's layout is not the pinned one, no caller's argument
+            f"the MCP SDK transport holds no RequestBodyLimitMiddleware as its body cap, but {capped!r}"
+        )
+    capped.max_body_size = sys.maxsize
+
+
+def lift_sse_body_cap(app: Starlette, message_path: str) -> None:
+    """Lift the MCP SDK's own body cap on the SSE ``app``; raises when the app's layout is not the pinned one."""
+    _lift_body_cap(getattr(_sse_transport(app, message_path), "_post_message_app", None))
+
+
+def lift_streamable_http_body_cap(app: Starlette) -> None:
+    """Lift the MCP SDK's own body cap on the streamable-HTTP ``app``, each time its lifespan starts.
+
+    fastmcp makes the session manager that holds the cap anew on every lifespan start. Raises when no
+    route serves the transport; the start raises when its session manager holds no such cap.
+    """
+    transport = next(
+        (
+            endpoint
+            for route in app.routes
+            if isinstance(route, Route) and isinstance(endpoint := _behind_auth(route.endpoint), StreamableHTTPASGIApp)
+        ),
+        None,
+    )
+    if transport is None:
+        raise RuntimeError("the streamable-HTTP app has no route served by fastmcp's StreamableHTTPASGIApp")
+    start = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def lifespan(starting: Starlette) -> AsyncIterator[Any]:
+        async with start(starting) as state:
+            _lift_body_cap(getattr(transport.session_manager, "asgi_app", None))
+            yield state
+
+    app.router.lifespan_context = lifespan

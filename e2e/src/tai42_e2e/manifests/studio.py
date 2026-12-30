@@ -5,16 +5,37 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
+from tai42_e2e.manifests.agent_templates import with_fake_kinds
 from tai42_e2e.manifests.auth import _SETUP_TOKEN
-from tai42_e2e.manifests.channels import _web_channel_env
+from tai42_e2e.manifests.bridge import _bridge_whatsapp_env
+from tai42_e2e.manifests.channels import _telegram_channel_env, _web_channel_env
 from tai42_e2e.manifests.connectors import (
+    CONNECTOR_TYPE_MODULE,
+    CONNECTORS_TYPE_MODULE,
+    DOCUMENT_ORIGIN,
+    EXTERNAL_USER_MODULE,
     FIXTURE_IDP_BASE_PLACEHOLDER,
     MANAGED_SERVER_RELOAD_PROBE_ENV,
+    PAIR_CONNECTOR,
+    TOOL_CONNECTOR,
+    TOOL_CONNECTOR_MODULE,
+    connector_keys_env,
+    discovered_fixture_connectors,
+    fake_item_connector,
     fixture_connector_manifest,
+    open_installed_connector,
+    packaged_installed_connector,
 )
 from tai42_e2e.manifests.feature_env import _base_env, _memory_checkpoint_env
 from tai42_e2e.manifests.marketplace import stack_plugins_dir
+from tai42_e2e.manifests.sessions import (
+    CONNECT_ASK_STEP_MODULE,
+    SANDBOX_FAKE_MODULE,
+    SESSIONS_NETWORK_CEILING,
+    SIGNIN_WAY_HOSTS_RESOLVING_MODULE,
+)
 from tai42_e2e.manifests.tool_entries import (
+    _CONNECTIONS_TOOLS_ENTRY,
     _EXTENSION_MODULES,
     _PROJECTED_API_TOOLS,
     _builtin_entries,
@@ -23,6 +44,8 @@ from tai42_e2e.manifests.tool_entries import (
 )
 from tai42_e2e.seeding import STUDIO_PATH_PATTERNS
 from tai42_e2e.topology import StackConfig, StackResources, Topology
+from tai42_e2e_fixtures.sandbox_isolation import ISOLATION_SETTING
+from tai42_e2e_kinds.names import EXTERNAL_CHANNEL, EXTERNAL_CHANNEL_MODULE, EXTERNAL_CONNECTOR
 
 if TYPE_CHECKING:
     from tai42_e2e.variants import Variants
@@ -34,6 +57,11 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
     (the browser origin: the SPA and ``/api`` share it). Loads the selected identity
     provider, the Postgres accounts provider (password login + opaque ``tai-sess-``
     sessions), the github webhook verifier, and the fixture OAuth connector provider.
+
+    The fake agent kinds run their sessions over the fake sandbox provider, with the connect-ask step, so a
+    session asks its person for a connection. The provider claims to isolate, as a deployment of several members
+    needs it to for the connector types whose servers run in a sandbox; ``CONNECTORS_COMMAND_IMAGE`` is left
+    unset, so those types are not offered until a spec sets it.
 
     Served surface — ``default_routers="all"``: the skeleton mounts its whole
     ``DEFAULT_API_ROUTERS`` set (a curated manifest that omits one leaves its Studio page
@@ -53,6 +81,15 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
     if res.studio_dist_path is None:
         raise RuntimeError("build_studio_stack requires resources.studio_dist_path (the built Studio dist)")
     fixtures = fixture_connector_manifest(res.idp_base_url or FIXTURE_IDP_BASE_PLACEHOLDER)
+    others = [
+        fake_item_connector(EXTERNAL_CHANNEL),
+        open_installed_connector(),
+        packaged_installed_connector("tai42_channel_whatsapp"),
+        packaged_installed_connector("tai42_channel_telegram"),
+    ]
+    if res.oauth_mcp_base_url is not None:
+        discovered = discovered_fixture_connectors(res.oauth_mcp_base_url)
+        others += [each for each in discovered if each.connector.id == PAIR_CONNECTOR]
     manifest = {
         "default_routers": "all",
         "lifecycle_modules": [
@@ -62,10 +99,20 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
             # Its accounts_* tables ride the per-stack clone of the e2e template DB.
             "tai42_accounts_postgres",
             "tai42_webhook_verifier_github",
+            CONNECTOR_TYPE_MODULE,
+            CONNECTORS_TYPE_MODULE,
+            CONNECT_ASK_STEP_MODULE,
+            SIGNIN_WAY_HOSTS_RESOLVING_MODULE,
         ],
-        # The fixture items' connectors and managed entries, as their installs write them.
-        "connectors": fixtures["connectors"],
-        "mcp": fixtures["mcp"],
+        "sandbox_module": SANDBOX_FAKE_MODULE,
+        # The fixture items' connectors, as their installs write them; the fake channel item's whose
+        # service refuses an account: its form is its one way, the page way's setting being unset; the
+        # one that asks for nothing; the WhatsApp and Telegram channels'; and one whose sign-in is
+        # discovered at the OAuth MCP fixture.
+        "connectors": [
+            *fixtures["connectors"],
+            *(each.model_dump(mode="json", exclude_none=True) for each in others),
+        ],
         # The ``"all"`` default set already mounts every core + feature router; the only
         # routers NOT in it are the accounts plugin's own routes, so they are the sole
         # extras named here. The SPA catch-all is force-appended last by the loader.
@@ -85,6 +132,10 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
             # notify_user projects via ``api_tools``; notify_user(channel=None) records to
             # the internal sink the notifications screen renders.
             *_builtin_entries(),
+            _CONNECTIONS_TOOLS_ENTRY,
+            {"title": TOOL_CONNECTOR_MODULE, "module": TOOL_CONNECTOR_MODULE, "connector": TOOL_CONNECTOR},
+            # The fake channel item's connector in use: a tool says its service refused a connection.
+            {"title": EXTERNAL_USER_MODULE, "module": EXTERNAL_USER_MODULE, "connector": EXTERNAL_CONNECTOR},
         ],
         # Installed studio plugins whose built ``studio/`` dists the skeleton serves via
         # the injected import map: the reference plugin. The accounts plugin ships no Studio
@@ -93,8 +144,14 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
         # The web channel: its PUBLIC chat page, asset, stream and answer routes serve the
         # browser widget alongside the Studio, so the ``ui/`` suite can drive a real
         # web-channel ``ask`` in the rendered widget. The routes are ``public: true``
-        # and bypass access control by their own declaration (as in build_bridge_stack).
-        "channel_modules": ["tai42_channel_web.register"],
+        # and bypass access control by their own declaration (as in build_bridge_stack). The WhatsApp
+        # and Telegram channels serve their connectors' sign-up pages.
+        "channel_modules": [
+            "tai42_channel_web.register",
+            "tai42_channel_whatsapp.register",
+            "tai42_channel_telegram.register",
+            EXTERNAL_CHANNEL_MODULE,
+        ],
         "api_tools": _PROJECTED_API_TOOLS,
         "user_tools": ["ask", "notify_user", "reload_config"],
     }
@@ -103,6 +160,11 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
     # The web channel's own transcript store + limiter windows, so the widget's chat page
     # mints a session and its stream/answer doors work under the browser origin.
     env.update(_web_channel_env(res))
+    # The browser suite plays the vendors' side itself, so both vendors are stand-ins on every run.
+    env.update(_bridge_whatsapp_env(res, real=False))
+    env.update(_telegram_channel_env(res, real=False))
+    env[ISOLATION_SETTING] = "container"
+    env["TAI_MCP_SANDBOX_EGRESS"] = SESSIONS_NETWORK_CEILING
     # The run panel's subject sub-form offers conversation-route targets, and a run keyed
     # to such a subject parks its caller asks under it: back the conversation bridge's
     # store so a browser suite creates a real route to key its runs to.
@@ -134,14 +196,11 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
     # interactions_callback / trigger are lifted for their own harness fan-outs.
     env["TAI_RATE_LIMIT_FAMILIES__ROOT__LIMIT"] = "100000"
     env["TAI_RATE_LIMIT_FAMILIES__ROOT__BURST"] = "100000"
-    # Lift the ``interactions_callback`` family too. The browser suite's answers — the
-    # callback form page posting to the door, and every web widget answer this server
-    # forwards to it — all land on ``/api/interactions/callback/{ticket}`` from the one
-    # 127.0.0.1 bucket, and the door's declared budget allows 10 per fixed 10s window. The
-    # serial form specs answer more than that within a few seconds, so whenever their answers
-    # fall inside one window the next is refused 429 (the widget then shows its send-failure
-    # alert instead of the answered badge) — a failure that depends only on wall-clock phase.
-    # The limiter stays ON.
+    # Lift the ``interactions_callback`` family too. Every load and submit of the callback form
+    # page lands on ``/api/interactions/callback/{ticket}`` from the one 127.0.0.1 bucket, and
+    # the door's declared budget allows 10 per fixed 10s window: a serial suite that passes it
+    # inside one window is refused 429, a failure that depends only on wall-clock phase. The
+    # limiter stays ON.
     env["TAI_RATE_LIMIT_FAMILIES__INTERACTIONS_CALLBACK__LIMIT"] = "100000"
     env["TAI_RATE_LIMIT_FAMILIES__INTERACTIONS_CALLBACK__BURST"] = "100000"
     # No failed-MCP reprobe-interval override: the reprobe probes OFF the reload gate (only the
@@ -153,9 +212,8 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
     if res.gh_webhook_secret is not None:
         env["E2E_GH_WEBHOOK_SECRET"] = res.gh_webhook_secret
     # ask mints its callback ticket against the stack's OWN app origin, filled at boot
-    # (app_origin_env_keys below): the web channel's answer door forwards the widget's answer
-    # to that callback URL, so it must resolve back on this single-port stack, not an
-    # off-host placeholder.
+    # (app_origin_env_keys below): the browser opens the callback form page at that URL, so it
+    # must resolve back on this single-port stack, not an off-host placeholder.
     env.update(_memory_checkpoint_env())
     if res.llm_base_url is not None:
         env["LLM_BASE_URL"] = res.llm_base_url
@@ -166,11 +224,8 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
     # its Redis cache rides the shared ``_redis_feature_env``. Wire the fixture provider's
     # crypto keys when the runner supplied them — mirroring build_connections_stack. The fixture
     # OAuth endpoints are stamped into the installed connectors above; a spec sets the vendor app
-    # through the marketplace's vendor-app route.
-    if res.connectors_kek is not None:
-        env["CONNECTORS_KEK"] = res.connectors_kek
-    if res.connectors_state_hmac_key is not None:
-        env["CONNECTORS_STATE_HMAC_KEY"] = res.connectors_state_hmac_key
+    # through the connector's vendor-app route.
+    env.update(connector_keys_env(res))
     # Optional marketplace wiring for the browser leg. The marketplace router is always
     # mounted under ``"all"``, so this block only points it at the harness-run registry;
     # with marketplace_url unset the router still answers non-404 but has no registry to
@@ -188,7 +243,7 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
     return StackConfig(
         name="studio",
         topology=Topology.MULTIWORKER,
-        manifest=manifest,
+        manifest=with_fake_kinds(manifest, res.idp_base_url),
         env=env,
         workers=2,
         run_backend=True,
@@ -198,8 +253,11 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
         # CONNECTORS_REDIRECT_URI_ALLOWLIST fail-closed; the app port is only known at
         # boot, so the stack fills this with its own origin.
         origin_allowlist_env_keys=["CONNECTORS_REDIRECT_URI_ALLOWLIST"],
-        # The ask callback base the web channel's answer door forwards to must be this
-        # stack's own reachable origin (single app port, known only at boot).
+        # An ``https`` origin, which the platform's client document needs: a sign-in service that
+        # takes such documents is then offered one, though every flow here starts at the http origin.
+        extra_allowlist_origins=[DOCUMENT_ORIGIN],
+        # The base of the callback URLs the browser opens must be this stack's own reachable
+        # origin (single app port, known only at boot).
         app_origin_env_keys=["TAI_PUBLIC_BASE_URL"],
     )
 

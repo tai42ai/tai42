@@ -11,11 +11,13 @@ from typing import TYPE_CHECKING
 
 from tai42_contract.states.errors import StatesNotConfiguredError
 
+from tai42_skeleton.states.service.attachment_reads import _AttachmentReadsMixin
 from tai42_skeleton.states.service.attachments import _AttachmentMixin
 from tai42_skeleton.states.service.attachments_lock import _AttachmentsLockMixin
 from tai42_skeleton.states.service.catalog import CatalogSnapshot
 from tai42_skeleton.states.service.declarations import _DeclarationMixin
 from tai42_skeleton.states.service.functions import _FunctionsMixin
+from tai42_skeleton.states.service.gate import _GateMixin
 from tai42_skeleton.states.service.migration import _MigrationMixin
 from tai42_skeleton.states.service.pending_saves import _PendingSavesMixin
 from tai42_skeleton.states.service.provenance import _ProvenanceMixin
@@ -41,6 +43,7 @@ if TYPE_CHECKING:
 
 class StatesService(
     _ProvenanceMixin,
+    _GateMixin,
     _TemplateMixin,
     _FunctionsMixin,
     _TemplateJqMixin,
@@ -50,6 +53,7 @@ class StatesService(
     _MigrationMixin,
     _RecordMixin,
     _AttachmentMixin,
+    _AttachmentReadsMixin,
     _AttachmentsLockMixin,
     _RegistrationMixin,
     _ReconcileMixin,
@@ -81,10 +85,6 @@ class StatesService(
         self._seeds = seeds or StateTemplateSeedRegistry()
         self._catalog = CatalogSnapshot(self._store)
         self._rendered_cache = RenderedTemplates()
-        # The platform's own template-document reconciler: it settles a state's open records
-        # against a declarations edit through the template's ``reconcile`` contract. A no-op
-        # for a first attach or a template that declares no ``reconcile``, so it is always on.
-        self._attach_reconcilers.register(self._reconcile_template_records)
 
     @staticmethod
     def _ensure_available() -> None:

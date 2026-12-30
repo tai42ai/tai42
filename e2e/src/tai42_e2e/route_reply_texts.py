@@ -15,4 +15,7 @@ SLOW_DOWN_TEXT = "You are sending messages faster than I can answer. Please wait
 #: The built-in ``reply_texts.rejected_unsupported_type``: a message refused for its content.
 UNSUPPORTED_TEXT = "This content type is not supported here."
 
-__all__ = ["ERROR_ANSWER_TEXT", "SLOW_DOWN_TEXT", "UNAVAILABLE_TEXT", "UNSUPPORTED_TEXT"]
+#: The built-in ``reply_texts.rejected_too_large``: a file over the size its account takes.
+TOO_LARGE_TEXT = "That file is too large to accept here."
+
+__all__ = ["ERROR_ANSWER_TEXT", "SLOW_DOWN_TEXT", "TOO_LARGE_TEXT", "UNAVAILABLE_TEXT", "UNSUPPORTED_TEXT"]

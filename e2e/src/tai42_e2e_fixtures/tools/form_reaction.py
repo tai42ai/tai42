@@ -4,12 +4,15 @@ the reaction handlers those forms run while they are open. Each registers at imp
 
 from __future__ import annotations
 
+import json
 import os
-from typing import Any
+from collections.abc import Awaitable
+from typing import Any, cast
 
 from tai42_contract.app import tai42_app
 
-from tai42_e2e_fixtures.probe_record import push_probe_record
+from tai42_e2e_fixtures.form_reaction_script import SCRIPTED_FORM_REACTION, reaction_answers_key
+from tai42_e2e_fixtures.probe_record import open_probe_store, push_probe_record
 from tai42_e2e_fixtures.tools.ask_results import parked
 from tai42_e2e_fixtures.tools.driving import driving_as
 
@@ -20,8 +23,8 @@ FORM_REACTION_LABEL_PREFIX = "picked "
 # The tier whose pick makes the handler raise, so a leg reads a channel's could-not-update line.
 FORM_REACTION_FAILING_TIER = "silver"
 
-# The tier whose pick the handler answers with a field error on ``tier`` (this sentence), so a
-# leg reads a channel's error line for a reaction's field errors.
+# The tier whose pick, and whose submit, the handler answers with a field error on ``tier`` (this
+# sentence), so a leg reads a channel's error line for a reaction's field errors.
 FORM_REACTION_REFUSED_TIER = "bronze"
 FORM_REACTION_REFUSED_SENTENCE = "The e2e reaction refuses this tier"
 
@@ -33,28 +36,34 @@ FORM_REACTION_CLEARING_TIER = "plain"
 # it with a routed image so the load needs no network.
 FORM_IMAGE_SLOT_SOURCE = "https://images.e2e.test/slot.png"
 
+# The longest a scripted reaction waits for its answer; the platform's reaction deadline cuts it sooner.
+_SCRIPTED_ANSWER_CEILING_SECONDS = 30
 
-async def _park_reacting_form(
-    *,
+
+@tai42_app.tools.tool(tags={"e2e"})
+async def e2e_reacting_form_ask(
     question: str,
-    channel: str,
-    recipient: str,
+    channel: str | None,
+    recipient: str | None,
     schema: dict[str, Any],
     reactions: dict[str, Any],
-    reaction_tool: str,
     expiry_seconds: float,
-    pages: list[dict[str, Any]] | None = None,
     wording: dict[str, Any] | None = None,
+    pages: list[dict[str, Any]] | None = None,
+    on_mismatch: str = "retry",
+    reaction_tool: str = "e2e_form_reaction",
 ) -> dict:
-    """Park an async form ask over ``channel`` whose open form runs ``reaction_tool``.
+    """Park an async form ask over ``channel``, or in the inbox alone, whose open form runs ``reaction_tool``.
 
-    Binds ``e2e_async_resume`` as the resume continuation and drives under the caller's own
-    execution identity (the door binds it from the calling key), so the reaction handler and
-    the resume both run as that key. Returns the parked ``interaction_id``; the answer fires
-    ``e2e_async_resume``, which records it under ``async_resume:{interaction_id}``.
+    ``wording``, ``pages`` and ``on_mismatch`` are the ask's own, passed as they are. Binds
+    ``e2e_async_resume`` as the resume continuation and drives under the caller's own execution
+    identity (the door binds it from the calling key), so the reaction handler and the resume both
+    run as that key. Returns the parked ``interaction_id``; the answer fires ``e2e_async_resume``,
+    which records it under ``async_resume:{interaction_id}``.
     """
     from datetime import UTC, datetime, timedelta
 
+    from tai42_contract.interactions import AnswerMismatchPolicy
     from tai42_skeleton.interactions import ask
 
     with driving_as(continuation="e2e_async_resume"):
@@ -69,65 +78,12 @@ async def _park_reacting_form(
                 reaction_tool=reaction_tool,
                 reactions=reactions,
                 wording=wording,
+                on_mismatch=AnswerMismatchPolicy(on_mismatch),
                 mode="async",
                 expiry_at=datetime.now(UTC) + timedelta(seconds=expiry_seconds),
             )
         )
     return {"interaction_id": suspended.interaction_id}
-
-
-@tai42_app.tools.tool(tags={"e2e"})
-async def e2e_reacting_form_ask(
-    question: str,
-    channel: str,
-    recipient: str,
-    schema: dict[str, Any],
-    reactions: dict[str, Any],
-    expiry_seconds: float,
-    wording: dict[str, Any] | None = None,
-) -> dict:
-    """Park an async form ask over ``channel`` whose open form runs ``e2e_form_reaction``.
-
-    ``wording`` is the ask's caller words, passed as they are. Returns the parked
-    ``interaction_id``; the answer fires ``e2e_async_resume``.
-    """
-    return await _park_reacting_form(
-        question=question,
-        channel=channel,
-        recipient=recipient,
-        schema=schema,
-        reactions=reactions,
-        reaction_tool="e2e_form_reaction",
-        expiry_seconds=expiry_seconds,
-        wording=wording,
-    )
-
-
-@tai42_app.tools.tool(tags={"e2e"})
-async def e2e_image_slot_form_ask(
-    question: str,
-    channel: str,
-    recipient: str,
-    schema: dict[str, Any],
-    pages: list[dict[str, Any]],
-    reactions: dict[str, Any],
-    expiry_seconds: float,
-) -> dict:
-    """Park an async paged form ask over ``channel`` whose open form runs ``e2e_form_image_reaction``.
-
-    ``pages`` carries the display elements whose ``chart`` image slot and ``total`` text slot the
-    handler fills. Returns the parked ``interaction_id``; the answer fires ``e2e_async_resume``.
-    """
-    return await _park_reacting_form(
-        question=question,
-        channel=channel,
-        recipient=recipient,
-        schema=schema,
-        reactions=reactions,
-        reaction_tool="e2e_form_image_reaction",
-        expiry_seconds=expiry_seconds,
-        pages=pages,
-    )
 
 
 @tai42_app.tools.tool(tags={"e2e"})
@@ -139,7 +95,8 @@ async def e2e_form_reaction(interaction_id: str, event: dict[str, Any], values: 
     of ``tier`` by re-filling ``label`` with :data:`FORM_REACTION_LABEL_PREFIX` and the picked
     tier — except a pick of :data:`FORM_REACTION_FAILING_TIER`, which raises, a pick of
     :data:`FORM_REACTION_REFUSED_TIER`, which answers :data:`FORM_REACTION_REFUSED_SENTENCE` as
-    the field's error, and a pick of :data:`FORM_REACTION_CLEARING_TIER`, which clears ``label``;
+    the field's error, and a pick of :data:`FORM_REACTION_CLEARING_TIER`, which clears ``label``.
+    A ``submitted`` whose values hold :data:`FORM_REACTION_REFUSED_TIER` gets that same error;
     every other event gets an empty update.
     """
 
@@ -152,12 +109,36 @@ async def e2e_form_reaction(interaction_id: str, event: dict[str, Any], values: 
         if values.get("tier") == FORM_REACTION_CLEARING_TIER:
             return {"values": {"label": None}}
         return {"values": {"label": f"{FORM_REACTION_LABEL_PREFIX}{values.get('tier', '')}"}}
+    if event.get("kind") == "submitted" and values.get("tier") == FORM_REACTION_REFUSED_TIER:
+        return {"errors": {"tier": FORM_REACTION_REFUSED_SENTENCE}}
     return {}
+
+
+@tai42_app.tools.tool(name=SCRIPTED_FORM_REACTION, tags={"e2e"})
+async def e2e_scripted_form_reaction(interaction_id: str, event: dict[str, Any], values: dict[str, Any]) -> dict:
+    """The reaction handler whose every answer a test leaves for it, before the call or while it is held.
+
+    RPUSHes ``{"event", "values", "pid"}`` onto ``e2e:rec:form_reaction:{interaction_id}``, then takes the oldest
+    answer left on :func:`reaction_answers_key`, waiting until one is there: the form update it returns, or ``null``,
+    on which it raises.
+    """
+    await push_probe_record(f"form_reaction:{interaction_id}", {"event": event, "values": values, "pid": os.getpid()})
+    async with open_probe_store() as client:
+        taken = await cast(
+            "Awaitable[list[bytes | str] | None]",
+            client.blpop([reaction_answers_key(interaction_id)], timeout=_SCRIPTED_ANSWER_CEILING_SECONDS),
+        )
+    if taken is None:
+        raise TimeoutError(f"no answer was left for a reaction of the form {interaction_id}")
+    update = json.loads(taken[1])
+    if update is None:
+        raise RuntimeError("the scripted reaction raises")
+    return update
 
 
 @tai42_app.tools.tool(tags={"e2e"})
 async def e2e_form_image_reaction(interaction_id: str, event: dict[str, Any], values: dict[str, Any]) -> dict:
-    """The reaction handler of a form parked by ``e2e_image_slot_form_ask``.
+    """The reaction handler of a form whose pages hold an image slot ``chart`` and a text slot ``total``.
 
     Answers a ``field_changed`` of ``picture``: ``show`` fills the ``chart`` image slot with
     :data:`FORM_IMAGE_SLOT_SOURCE` and the ``total`` text slot with ``"shown"``; ``clear`` sets

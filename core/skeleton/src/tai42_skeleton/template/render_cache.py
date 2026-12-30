@@ -2,14 +2,18 @@
 
 Five caches feed a render: stored templates compiled by id (a TTL/LRU cache when the settings
 give it a positive size and TTL), inline sources compiled once by content, ids storage answered
-"not found" for, the engine's own cache of ``{% include %}``/``{% extends %}`` targets, and the
-literal dependency names of each stored template parsed. :class:`RenderCache` owns all five and
+"not found" for, the engine's own cache of ``{% include %}``/``{% extends %}`` targets (each kept
+the same TTL, or for the render that loaded it where the settings cache nothing), and the literal
+dependency names of each stored template parsed. :class:`RenderCache` owns all five and
 drops what a store write made stale — one id, everything under a prefix, or everything.
 """
 
 import logging
+import time
 import weakref
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from typing import NamedTuple
 
@@ -24,6 +28,26 @@ from tai42_skeleton.template.dependency_names import DependencyNames
 from tai42_skeleton.template.settings import TemplateCacheSettings
 
 logger = logging.getLogger(__name__)
+
+#: A loaded source as the engine takes it from a loader: its text, no file name, and whether it is still fresh.
+type TimedSource = tuple[str, None, Callable[[], bool]]
+
+_RENDER_BEGAN: ContextVar[float | None] = ContextVar("tai42_render_began", default=None)
+
+
+@contextmanager
+def render_began_now() -> Iterator[None]:
+    """A block that is one render: a dependency kept fresh as it begins stays fresh to its end."""
+    token = _RENDER_BEGAN.set(time.monotonic())
+    try:
+        yield
+    finally:
+        _RENDER_BEGAN.reset(token)
+
+
+def _render_time() -> float:
+    began = _RENDER_BEGAN.get()
+    return time.monotonic() if began is None else began
 
 
 class TemplateReferences(NamedTuple):
@@ -65,6 +89,18 @@ def _references(ast: nodes.Template) -> TemplateReferences:
     return TemplateReferences(frozenset(key for key in keys if key is not None), None in names)
 
 
+def source_references(env: Environment, source: str) -> TemplateReferences:
+    """The templates ``source`` includes, extends or imports, parsed in ``env``.
+
+    A source that does not parse is the author's body fault
+    (:class:`~tai42_contract.template.TemplateBodyError`).
+    """
+    try:
+        return _references(env.parse(source))
+    except Exception as exc:
+        raise TemplateBodyError(str(exc)) from exc
+
+
 def compile_source(env: Environment, source: str) -> CompiledTemplate:
     """Compile ``source`` in ``env``.
 
@@ -98,12 +134,18 @@ class RenderCache:
         # condition/expr (e.g. a hook rendered on every fire) is re-parsed on
         # every render.
         self.inline: Callable[[str], CompiledTemplate] = lru_cache(maxsize=settings.max_size)(self._compile)
+        # Parse-only references of a source that is not stored (yet), such as a text a write checks.
+        self.references: Callable[[str], TemplateReferences] = lru_cache(maxsize=settings.max_size)(
+            self._source_references
+        )
 
         # Only cache if we have BOTH storage space (>0) AND retention time (>0).
         # If ttl is 0, items expire instantly, making caching useless.
         self.enabled = (settings.max_size is None or settings.max_size > 0) and (
             settings.ttl is None or settings.ttl > 0
         )
+        # Seconds an engine-cached dependency stays fresh (``None``: until evicted).
+        self._dependency_ttl: float | None = settings.ttl if self.enabled else 0
         # Ids storage answered "not found" for (an absent locale variant or include target), so a
         # render does not re-read them; dropped by every eviction, so a platform write is seen at once.
         self.absent = AbsentTemplateIds(ttl=settings.ttl, max_size=settings.max_size, enabled=self.enabled)
@@ -138,6 +180,9 @@ class RenderCache:
         """Compile ``source`` in the manager's environment."""
         return compile_source(self._env, source)
 
+    def _source_references(self, source: str) -> TemplateReferences:
+        return source_references(self._env, source)
+
     def dependencies_of(self, name: str, source: str) -> frozenset[str]:
         """The store keys of the templates the stored template ``name`` whose text is ``source`` names by a literal.
 
@@ -154,11 +199,25 @@ class RenderCache:
         """``roots`` and every stored template they reach by a literal name, as far as the parsed sources name them."""
         return self._names.closure(roots)
 
+    def dependency(self, source: str) -> TimedSource:
+        """``source``, a dependency the current render loaded, as the engine's loader answers it with its freshness.
+
+        The engine asks the freshness before it serves its compiled entry again, and loads one no longer
+        fresh anew. A render judges it, and dates what it loads, by the moment the render began: a
+        dependency it loaded serves it to its end whatever the TTL, and no render serves a text
+        older than the TTL.
+        """
+        ttl, loaded = self._dependency_ttl, _render_time()
+        return source, None, lambda: ttl is None or _render_time() <= loaded + ttl
+
     def has_dependency(self, name: str) -> bool:
-        """Whether the engine holds the dependency ``name`` compiled, so a render resolves it without a read."""
+        """Whether the engine holds the dependency ``name`` compiled and fresh: a render resolves it without a read."""
         cache, loader = self._env.cache, self._env.loader
+        if cache is None or loader is None:
+            return False
         # The engine keys each entry ``(weakref.ref(loader), name)``, as the eviction below reads it.
-        return cache is not None and loader is not None and (weakref.ref(loader), name) in cache
+        kept = cache.get((weakref.ref(loader), name))
+        return kept is not None and kept.is_up_to_date
 
     async def compiled(self, template_id: str) -> CompiledTemplate:
         """The compiled template ``template_id``; a not-found answer is remembered and raised again without a read.
@@ -176,9 +235,8 @@ class RenderCache:
 
         ``{% include %}`` and ``{% extends %}`` resolve their target through the
         loader into the engine's own template cache, keyed by name and separate
-        from the compiled-template cache keyed by id. The loader serves stored
-        text with no up-to-date signal, so a target re-uploaded under the same
-        name stays served from this cache until the process restarts unless its
+        from the compiled-template cache keyed by id. A target re-uploaded under
+        the same name stays served from this cache until its TTL ends unless its
         entry is dropped when the source changes. Removing the matching entries here
         makes the next render reload the new source. A top-level render compiles via
         ``from_string`` and never populates this cache, so only dependency entries

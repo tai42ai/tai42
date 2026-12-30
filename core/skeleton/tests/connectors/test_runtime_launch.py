@@ -118,3 +118,16 @@ def test_an_http_server_becomes_an_http_typed_url_config():
     server = McpServerDescriptor(type="http", url="https://acme.test/mcp", extra_headers={"H": "v"})
     cfg = mcp_config_for(server)
     assert (cfg.type, cfg.url, cfg.headers, cfg.command) == ("http", "https://acme.test/mcp", {"H": "v"}, None)
+
+
+def test_a_sandbox_server_is_never_written_as_a_manifest_transport():
+    server = McpServerDescriptor(type="sandbox", command="uvx", args=["acme-mcp"])
+    with pytest.raises(ValueError, match="no manifest transport reaches it"):
+        mcp_config_for(server)
+
+
+def test_a_declared_sandbox_server_is_resolved_as_it_is():
+    server = McpServerDescriptor(type="sandbox", command="uvx", args=["acme-mcp"], files={"main.py": "x = 1"})
+    desc = make_form_http_descriptor()
+    object.__setattr__(desc.sub_services["main"], "mcp_server", server)
+    assert resolve_mcp_server(desc, "main") == server

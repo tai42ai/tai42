@@ -171,6 +171,23 @@ async def test_a_put_on_a_failed_session_wakes_its_compute_and_the_compute_stays
     assert await get_session_file(session_id, "woken.txt") == WorkspaceRead(content=b"y", directory=False)
 
 
+async def test_the_files_of_a_failed_keep_running_session_are_served_on_its_woken_compute_and_no_engine_starts(
+    world: SessionWorld,
+) -> None:
+    session_id = await world.kept_running_then_failed()
+    starts = world.kind.calls.count("start")
+    await put_session_file(session_id, "woken.txt", b"y", directory=False)
+    assert await get_session_file(session_id, "woken.txt") == WorkspaceRead(content=b"y", directory=False)
+    await world.released(session_id)
+    record = await read_record(session_id)
+    assert record is not None
+    assert (record.state, await compute_state(record.sandbox_session_id)) == ("failed", "running")
+    assert world.kind.calls.count("start") == starts
+    assert world.sandbox.destroyed == [session_id]
+    names = await world.event_names(session_id)
+    assert (names.count("session.woke"), names.count("session.failed")) == (1, 1)
+
+
 async def test_a_get_at_the_idle_boundary_is_never_slept_under_by_a_sleep_taken_after_its_compute_read(
     world: SessionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:

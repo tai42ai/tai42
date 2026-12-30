@@ -23,9 +23,22 @@ from tai42_contract.states import StateAttach, StateBinding
 from tai42_contract.template import TemplatedText
 from tai42_kit.interactions.park_index import Waiter
 
+from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.interactions import continuation as continuation_module
-from tai42_skeleton.interactions import delivery_ladder, door_delivery, park_turn_writes, run_end, waiter_doors
+from tai42_skeleton.interactions import (
+    continuation_frame,
+    delivery_ladder,
+    door_delivery,
+    drive_end,
+    park_turn_writes,
+    received_run,
+    run_end,
+    waiter_doors,
+)
+from tai42_skeleton.interactions.run_completion import run_completion_id
+from tai42_skeleton.interactions.waiter_frame import waiter_frame
 
+from .._fakes.settled_attaches import settled
 from .._interactions_store import configure_interactions_store
 from ._continuation_support import bind_identity_without_authentication, make_wired
 from ._neutral_driver import neutral_driver, park_seams
@@ -178,7 +191,7 @@ async def test_the_waiting_runs_state_updates_are_made_once_over_its_end_and_the
         monkeypatch.setattr(module, "apply_deferred_binding", _apply)
     monkeypatch.setattr(run_end, "settle_by_stages", _stage)
     xs, questions = (
-        DeferredBinding(binding=_BINDING, run_input={}, door_id=door, run_delivery_id=run)
+        DeferredBinding(attaches=settled(_BINDING), run_input={}, door_id=door, run_delivery_id=run)
         for door, run in (("xs-door", "rd-x"), ("questions-door", "rd-receiver"))
     )
     await _x_waits_on_b(runs, deferred_binding=xs)
@@ -295,3 +308,91 @@ async def test_a_receiver_that_is_a_run_reads_its_calls_end_and_the_waiting_runs
         reset_chained_resume(routed)
 
     assert runs.fired == [("x_address", PARK_COMPLETION_SUCCEEDED, "x's end")]
+
+
+@pytest.mark.parametrize("ends_with", ["b's end", Asks("b-asks-again"), RunFailed(outcome={"b": "failed"})])
+async def test_an_end_taken_once_the_receiver_has_its_own_goes_to_the_waiting_runs_address(
+    runs: WaitingRuns, wired: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, ends_with: Any
+) -> None:
+    await runs.wait("x")
+    await runs.driver.park("b")
+    runs.acts["b"].append(ends_with)
+    nested: list[str] = []
+
+    async def _x_ends_with_the_drive(*_owed: Any) -> None:
+        async with waiter_frame("x"):
+            await door_delivery.deliver_run_end("x's end", "x")
+        nested.append("x")
+
+    async def _nested_in_x(_question: str) -> list[str]:
+        return ["x"]
+
+    monkeypatch.setattr(drive_end, "_complete_owed_kills", _x_ends_with_the_drive)
+    monkeypatch.setattr(received_run, "nesting_of_key", _nested_in_x)
+
+    if isinstance(ends_with, RunFailed):
+        with pytest.raises(RunTerminalFailed) as raised:
+            await answer(wired, "b")
+        assert raised.value.outcome == {"b": "failed"}
+    elif isinstance(ends_with, Asks):
+        assert isinstance(await answer(wired, "b"), SuspendedInteraction)
+    else:
+        assert await answer(wired, "b") == ends_with
+
+    assert nested == ["x"]
+    assert runs.fired == [("x_address", PARK_COMPLETION_SUCCEEDED, "x's end")]
+
+
+@pytest.fixture
+def refused(monkeypatch: pytest.MonkeyPatch) -> IdentityBindError:
+    """The identity of the run that asked is refused; that of each run that waits is bound."""
+    refusal = IdentityBindError(door="continuation", cause="its key is disabled")
+    bind = continuation_frame.bind_execution_identity
+
+    def _bind(identity: str, **named: Any) -> Any:
+        if identity == "svc-key":
+            raise refusal
+        return bind(identity, **named)
+
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", _bind)
+    return refusal
+
+
+async def test_a_run_ended_because_its_identity_is_refused_is_told_to_the_run_that_waits_which_goes_on(
+    runs: WaitingRuns, wired: SimpleNamespace, refused: IdentityBindError
+) -> None:
+    await _x_waits_on_b(runs)
+    runs.acts["x"].append("x went on")
+
+    await answer(wired, "b", received=False)
+
+    ((given_up, failure),) = runs.driver.given_up
+    assert (given_up, failure.message, failure.answer_abandoned) == ("b", str(refused), False)
+    assert runs.fired == [("x_address", PARK_COMPLETION_SUCCEEDED, "x went on")]
+    assert not await wired.store.continuation_due_present(wired.fake, "b")
+    assert await wired.store.claim_outcome(wired.fake, run_completion_id("rd-receiver")) is None
+
+
+async def test_the_receiver_of_a_run_whose_identity_is_refused_reads_what_the_waiting_run_comes_to(
+    runs: WaitingRuns, wired: SimpleNamespace, refused: IdentityBindError
+) -> None:
+    await _x_waits_on_b(runs)
+    runs.acts["x"].append("x went on")
+
+    assert await answer(wired, "b") == "x went on"
+
+    assert [run for run, _failure in runs.driver.given_up] == ["b"]
+    assert runs.fired == []
+
+
+async def test_a_run_whose_identity_is_refused_with_no_run_waiting_is_ended_by_its_driver_and_the_refusal_raised(
+    runs: WaitingRuns, wired: SimpleNamespace, refused: IdentityBindError
+) -> None:
+    await runs.driver.park("b")
+
+    with pytest.raises(IdentityBindError) as raised:
+        await answer(wired, "b")
+
+    assert raised.value is refused
+    assert [run for run, _failure in runs.driver.given_up] == ["b"]
+    assert not await wired.store.continuation_due_present(wired.fake, "b")

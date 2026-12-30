@@ -39,10 +39,11 @@ from enum import Enum, auto
 from threading import RLock
 
 from cachetools import LRUCache, TTLCache, cached
-from tai42_contract.conversations import ThreadQueueOverflowError
+from tai42_contract.conversations import ConversationRoute, ThreadQueueOverflowError
 from tai42_contract.errors import UnavailableError
 from tai42_kit.settings import register_settings_reset
 
+from tai42_skeleton.conversations.route_settings import route_settings
 from tai42_skeleton.conversations.settings import ConversationsSettings, conversations_settings
 from tai42_skeleton.conversations.thread_lease import ThreadTurnLease
 
@@ -245,9 +246,9 @@ class TurnCaps:
             self._applied_rate = new_rate
         self._gate.set_limit(current.max_concurrent_turns)
 
-    def clamp_sync_wait(self, seconds: int) -> int:
-        """``seconds`` bounded by ``sync_wait_max_seconds`` — the one clamp every door's sync wait takes."""
-        return min(seconds, self.settings.sync_wait_max_seconds)
+    def clamp_sync_wait(self, seconds: int, route: ConversationRoute) -> int:
+        """``seconds`` bounded by ``route``'s ``sync_wait_max_seconds`` — the one clamp every door's sync wait takes."""
+        return min(seconds, route_settings(route, self.settings).sync_wait_max_seconds)
 
     def effective_rate(self, override: int | None) -> int:
         """The per-hour turn rate a key runs at: a route's ``override``, else ``per_address_turns_per_hour``."""

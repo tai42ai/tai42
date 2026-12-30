@@ -9,13 +9,21 @@ per-entry / api_tools edits). ``_ReloadAdmin`` is the reload surface both pipeli
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors.models import ConnectorRef
+from tai42_contract.connectors.providers import ConnectorDescriptor, McpServerDescriptor
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.connectors.custom.record import CustomConnectorOwnership
+from tai42_skeleton.connectors.managed_listing import MountedServer
+from tai42_skeleton.connectors.providers.registry import ConnectorEntry, CustomSource, MarketplaceSource
+from tai42_skeleton.connectors.store.mounted_settings_store import MountedServerSettings
+from tai42_skeleton.operations.manifest import reads
 
 from ..._fakes.bus import FakeBus
 from ..._fakes.write_span import ExclusiveWriteStore
@@ -43,6 +51,12 @@ class _Admin:
     def list_failed_mcps(self) -> object:
         return self._dispatch("list_failed_mcps")
 
+    def live_mcp_status(self) -> object:
+        return self._dispatch("live_mcp_status")
+
+    async def advertised_mcp_tools(self, title: str) -> object:
+        return self._dispatch("advertised_mcp_tools", title)
+
     async def reload_mcp(self, title: str) -> object:
         return self._dispatch("reload_mcp", title)
 
@@ -61,6 +75,56 @@ def _install(
     bus = bus or FakeBus()
     monkeypatch.setattr(instance.app, "_bus", bus)
     return bus
+
+
+def _mounted(connector_id: str, *, name: str | None = None, include: list[str] | None = None) -> MountedServer:
+    """The one mounted server of ``connector_id``, a command in a sandbox, its tools served under ``name``."""
+    return MountedServer(
+        title=connector_id,
+        connector=ConnectorEntry(
+            descriptor=ConnectorDescriptor(id=connector_id),
+            name=name or connector_id,
+            source=MarketplaceSource(item=connector_id, plugin=connector_id),
+            display_name=connector_id,
+            description="",
+            icon_url=None,
+        ),
+        prefix=name or connector_id,
+        ref=ConnectorRef(connector_id=connector_id, sub_service="mail"),
+        launch=McpServerDescriptor(type="sandbox", command="serve"),
+        settings=MountedServerSettings(connector_id=connector_id, sub_service="mail", include=include or []),
+        kept_tools=None,
+    )
+
+
+def _mount(monkeypatch: pytest.MonkeyPatch, *servers: MountedServer, in_reach: set[str]) -> None:
+    """Mount ``servers`` on the live generation; the caller's reach holds the connectors ``in_reach``."""
+
+    async def reach(principal: str | None) -> dict[str, None]:
+        return dict.fromkeys(in_reach)
+
+    monkeypatch.setattr(instance.app, "_mounted_servers", {server.title: server for server in servers})
+    monkeypatch.setattr(reads, "connectors_in_reach", reach)
+
+
+def _mounted_custom(connector_id: str, *, display_name: str) -> MountedServer:
+    """The mounted server of the custom connector ``connector_id``, shown as ``display_name``."""
+    server = _mounted(connector_id)
+    connector = replace(server.connector, source=CustomSource(type="mcp-command"), display_name=display_name)
+    return replace(server, connector=connector)
+
+
+def _own_custom_connectors(monkeypatch: pytest.MonkeyPatch, owners: dict[str, str], names: dict[str, str]) -> None:
+    """Store a custom connector's record per id of ``owners``; ``names`` holds the principal rows' display names."""
+
+    async def ownership() -> list[tuple[str, CustomConnectorOwnership]]:
+        return [(connector_id, CustomConnectorOwnership(owner=owner)) for connector_id, owner in owners.items()]
+
+    async def display_names() -> dict[str, str]:
+        return names
+
+    monkeypatch.setattr(reads, "custom_connectors_ownership", ownership)
+    monkeypatch.setattr(reads, "principal_display_names", display_names)
 
 
 class _ReplaceStore(ExclusiveWriteStore):

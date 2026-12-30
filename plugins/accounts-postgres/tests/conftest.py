@@ -27,6 +27,7 @@ import psycopg
 import pytest
 import tai42_kit.doors
 from starlette.requests import Request
+from tai42_contract.accounts import OwnedChoice
 from tai42_contract.accounts.errors import LastAdminError, PrincipalEndRefusedError
 from tai42_contract.app import HostedUiPaths
 from tai42_contract.doors import DoorDeclaration
@@ -355,7 +356,13 @@ class FakeUsersStore:
         invited = any(
             invite["user_id"] == user_id and self.invites.is_open(invite) for invite in self.invites.rows.values()
         )
-        return {"user_id": user_id, "email": row["email"], "created_at": row["created_at"], "invited": invited}
+        return {
+            "user_id": user_id,
+            "email": row["email"],
+            "created_at": row["created_at"],
+            "has_password": row["password_hash"] is not None,
+            "invited": invited,
+        }
 
     async def list(self) -> list[dict[str, Any]]:
         return [
@@ -364,7 +371,7 @@ class FakeUsersStore:
                 "email": r["email"],
                 "disabled": r["disabled"],
                 "created_at": r["created_at"],
-                "pending_invite": r["password_hash"] is None,
+                "has_password": r["password_hash"] is not None,
             }
             for r in self.rows.values()
         ]
@@ -471,12 +478,14 @@ class FakeAdminServices:
     Records every call. ``roles`` holds each principal's role (``create_principal`` and
     ``apply_role`` write it, ``remove_policy`` drops it) and ``disabled`` the disabled
     principals; ``principal_roles`` answers from ``roles``; ``remove_person_limits`` is only
-    recorded. The last-admin rule is the platform's: a demotion, a disable or a removal of the
-    last enabled ``admin`` raises ``LastAdminError`` with nothing written. ``known_roles`` mirrors role application: a
-    name outside it raises ``KeyError`` before writing. ``None`` accepts every name.
-    ``fail_apply_role`` fails role application with a store fault. The principals in
+    recorded; ``acting`` is the principal acting now. The last-admin rule is the platform's: a
+    demotion, a disable or a removal of the last enabled ``admin`` raises ``LastAdminError`` with
+    nothing written. ``known_roles`` mirrors role application: a name outside it raises
+    ``KeyError`` before writing. ``None`` accepts every name. ``fail_apply_role`` fails role application
+    with a store fault. The principals in
     ``holding`` hold things nobody can receive: their disable and removal raise
-    ``PrincipalEndRefusedError`` with nothing written. The principals in ``owing`` land their
+    ``PrincipalEndRefusedError`` with nothing written. The principals in ``owning`` own things the
+    keep-or-delete choice decides: their removal with no choice raises it too. The principals in ``owing`` land their
     create, role, disable, enable or removal and raise ``CompletionOwedError`` for what the platform still owes of it.
 
     ``guard`` is the principal guard: a disable's or enable's flip and its ``credential_write`` run
@@ -489,10 +498,12 @@ class FakeAdminServices:
 
     calls: list[tuple[Any, ...]] = field(default_factory=list)
     fail_apply_role: bool = False
+    acting: str | None = None
     known_roles: set[str] | None = None
     roles: dict[str, str | None] = field(default_factory=dict)
     disabled: set[str] = field(default_factory=set)
     holding: set[str] = field(default_factory=set)
+    owning: set[str] = field(default_factory=set)
     owing: set[str] = field(default_factory=set)
     guard: asyncio.Lock = field(default_factory=asyncio.Lock)
     guard_waiters: int = 0
@@ -511,7 +522,7 @@ class FakeAdminServices:
     def _refuse_if_holding(self, user_id: str) -> None:
         if user_id in self.holding:
             raise PrincipalEndRefusedError(
-                f"principal {user_id} holds 1 things and no administrator is bound to receive them"
+                f"the end of principal {user_id} has 1 things to settle and no administrator is bound to perform it"
             )
 
     def _raise_if_owing(self, user_id: str, change: str) -> None:
@@ -548,12 +559,20 @@ class FakeAdminServices:
         self.roles[user_id] = role
         self._raise_if_owing(user_id, f"given the role {role}")
 
-    async def remove_policy(self, user_id: str) -> None:
-        self.calls.append(("remove_policy", user_id))
+    def acting_principal(self) -> str | None:
+        return self.acting
+
+    async def role_exists(self, role: str) -> bool:
+        return self.known_roles is None or role in self.known_roles
+
+    async def remove_policy(self, user_id: str, owned: OwnedChoice | None) -> None:
+        self.calls.append(("remove_policy", user_id, owned))
         if user_id not in self.roles:
             raise KeyError(f"cannot remove unknown principal: {user_id!r}")
         self._refuse_if_last_admin(user_id)
         self._refuse_if_holding(user_id)
+        if user_id in self.owning and owned is None:
+            raise PrincipalEndRefusedError(f"{user_id} owns things: choose to keep or delete them")
         self.roles.pop(user_id)
         self.disabled.discard(user_id)
         self._raise_if_owing(user_id, "removed")

@@ -7,21 +7,43 @@ per-tool input model, plus ``execution_mode``, ``max_concurrent``, and ``fail_fa
 """
 
 import inspect
-import sys
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastmcp.server.dependencies import without_injected_parameters
 from makefun import create_function
-from pydantic import ConfigDict, Field, create_model
+from pydantic import ConfigDict, Field, ValidatorFunctionWrapHandler, WrapValidator, create_model
 from tai42_contract.app import tai42_app
 from tai42_contract.extensions import ExtensionKind
+from tai42_contract.tools import ComposedToolRef
 from tai42_kit.utils.data import makefun_func_name, snake_to_pascal
 from tai42_kit.utils.lc import resolved_type_hints
 
+from tai42_toolbox._internal.extensions.base_call import chosen_connection
 from tai42_toolbox._internal.extensions.batch_executor import execute_batch
 
 
-@tai42_app.extensions.extension(kind=ExtensionKind.TRANSFORMER, name="batch", pauses=True)
+def _checked_as_given(item: Any, check: ValidatorFunctionWrapHandler) -> Any:
+    """``item`` as the caller gave it, once ``check`` passed it: the tool's call reads it by the same schema."""
+    check(item)
+    return item
+
+
+def _composed_tools(extended_tool: str, kwargs: dict[str, Any]) -> list[ComposedToolRef]:
+    """The tools a batched call names: the extended one, once per item with the item as its arguments."""
+    params = kwargs.get("params")
+    if params is None:
+        return []
+    if not isinstance(params, list):
+        raise ValueError("params must be a list")  # noqa: TRY004 a blob off the shape is answered by ValueError
+    composed = []
+    for index, item in enumerate(params):
+        if not isinstance(item, dict):
+            raise ValueError(f"params[{index}] must be an object")  # noqa: TRY004 a blob off the shape is answered by ValueError
+        composed.append(ComposedToolRef(name=extended_tool, site=f"params[{index}]", tool_kwargs=item))
+    return composed
+
+
+@tai42_app.extensions.extension(kind=ExtensionKind.TRANSFORMER, name="batch", pauses=True, tool_refs=_composed_tools)
 def batch(func, orig_name, orig_desc):
     """Branch ``func`` into a batched ``<orig_name>_batch`` variant."""
     # A caller gives no argument the server injects, so an item has no field for it.
@@ -47,18 +69,12 @@ def batch(func, orig_name, orig_desc):
     input_name = f"{snake_to_pascal(orig_name)}Input"
     input_class = create_model(input_name, **input_fields, __config__=config, __module__=func.__module__)
 
-    # Expose the model in the tool's module so its schema ``$ref`` resolves by qualified name.
-    module = sys.modules[func.__module__]
-    setattr(module, input_name, input_class)
-
-    raw_name = f"{orig_name}_{batch.__name__}"
-    safe_name = makefun_func_name(raw_name)
-
-    async def func_impl(*args: Any, **kwargs: Any):
-        params: list[Any] = kwargs["params"]
+    async def batched(*args: Any, **kwargs: Any):
+        params: list[dict[str, Any]] = kwargs["params"]
+        connection = await chosen_connection(orig_name, sig.parameters)
         return await execute_batch(
             orig_name,
-            [param.model_dump() for param in params],
+            [param | connection for param in params],
             execution_mode=kwargs["execution_mode"],
             max_concurrent=kwargs["max_concurrent"],
             fail_fast=kwargs["fail_fast"],
@@ -66,7 +82,11 @@ def batch(func, orig_name, orig_desc):
 
     composed_sig = inspect.Signature(
         parameters=[
-            inspect.Parameter("params", inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=list[input_class]),
+            inspect.Parameter(
+                "params",
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                annotation=list[Annotated[input_class, WrapValidator(_checked_as_given)]],
+            ),
             inspect.Parameter(
                 "execution_mode",
                 inspect.Parameter.POSITIONAL_OR_KEYWORD,
@@ -83,12 +103,13 @@ def batch(func, orig_name, orig_desc):
 
     description = f"""Batch extension for '{orig_name}'.
 Runs multiple instances of the original tool sequentially or in parallel.
+If one item pauses, this call answers with that pause; once it is answered, the other items' results are not returned.
 
 Args:
     params: list[{input_name}] — Input parameters for each run.
     execution_mode: 'sequential' or 'parallel'. Defaults to 'sequential'.
     max_concurrent: Limit concurrent tasks in parallel mode.
-    fail_fast: Stop on first error if True; otherwise continue.
+    fail_fast: Stop on first error if True; otherwise continue, a text saying how it failed in a failed item's place.
 
 Returns:
     List of results in input order.
@@ -97,15 +118,11 @@ Original doc:
 {orig_desc}
 """
 
-    branch = create_function(
+    return create_function(
         func_signature=composed_sig,
-        func_impl=func_impl,
-        func_name=safe_name,
-        qualname=safe_name,
+        func_impl=batched,
+        # A refused argument is told under this name.
+        func_name=makefun_func_name(orig_name),
         module_name=func.__module__,
         doc=description,
     )
-    # The branch loop registers a branch by its ``__name__``; restore the raw
-    # intended name so a hyphenated name isn't collapsed to its makefun alias.
-    branch.__name__ = raw_name
-    return branch

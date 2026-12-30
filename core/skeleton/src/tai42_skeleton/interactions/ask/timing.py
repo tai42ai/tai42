@@ -78,9 +78,9 @@ def mint_callback_ticket(
 ) -> CallbackTicket | None:
     """Mint the callback ticket + URL when ``force``, else ``None``.
 
-    ``force`` is set for an external format or a channel-delivered question, which bridges the reply
-    back through the public callback route. The ticket TTL is the seconds to the stored deadline
-    (ceiled, floor 1s) plus — for an async park — the same retention horizon
+    ``force`` is set for an external format , answered at the public callback route, or a
+    channel-delivered question, whose reply is claimed by the ticket. The ticket TTL is the seconds
+    to the stored deadline (ceiled, floor 1s) plus — for an async park — the same retention horizon
     (``idle_ttl_seconds``) the park's state ``_key_ttl`` adds, so the callback door and the
     authenticated ``/answer`` door stay answerable through the identical park window.
     """

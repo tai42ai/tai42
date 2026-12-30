@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from tai42_contract.jq_library import FunctionText
+from tai42_contract.states.models import StateTemplateDocument
+from tai42_contract.states.ownership import StateOwnership, StateTemplateOwnership
 from tai42_kit.compute import compute_pool
 from tai42_kit.states.template_jq import attachment_functions
+from tai42_kit.states.templates import effective_parameters
+from tai42_kit.utils.data.jq_errors import JqLibraryError
 from tai42_kit.utils.data.jq_library import build_library
 from tai42_kit.utils.data.jq_settings import jq_settings
 
@@ -25,6 +30,33 @@ class AttachedPrograms:
     parameters: dict[str, Any]
     declarations: dict[str, Any]
     programs: dict[str, str]
+    owner: str
+    """The template's owner, in whose view the calls of its programs are read."""
+
+
+@dataclass(frozen=True, slots=True)
+class StoredAttachedPrograms:
+    """A stored attachment's programs and the ownership of the state they are attached on."""
+
+    programs: AttachedPrograms
+    state_ownership: StateOwnership
+
+
+class SharedFunctionError(JqLibraryError):
+    """Attachments that make one jq function; the message names the first two.
+
+    ``states`` are those of every attachment that makes a function another makes too.
+    """
+
+    def __init__(self, message: str, states: frozenset[str]) -> None:
+        """Refuse with the library's own ``message`` the functions the attachments on ``states`` share."""
+        super().__init__(message, states)
+        self.message = message
+        self.states = states
+
+    def __str__(self) -> str:
+        """The library's own message."""
+        return self.message
 
 
 def input_programs(template_jq: Mapping[str, Any] | None, programs: Mapping[str, str]) -> dict[str, str]:
@@ -44,6 +76,7 @@ def library_functions(attached: Sequence[AttachedPrograms]) -> list[FunctionText
             declarations=one.declarations,
             parameters=one.parameters,
             programs=one.programs,
+            owner=one.owner,
         )
     ]
 
@@ -54,37 +87,58 @@ async def functions_in_worker(attached: Sequence[AttachedPrograms]) -> list[Func
 
 
 def _build_functions(attached: Sequence[AttachedPrograms]) -> None:
-    build_library({}, library_functions(attached))
+    made = [(one.state, library_functions([one])) for one in attached]
+    try:
+        build_library({}, [function for _state, functions in made for function in functions])
+    except JqLibraryError as exc:
+        makers: defaultdict[str, list[str]] = defaultdict(list)
+        for state, functions in made:
+            for function in functions:
+                makers[function.key].append(state)
+        shared = frozenset(state for states in makers.values() if len(states) > 1 for state in states)
+        raise SharedFunctionError(str(exc), shared) from exc
 
 
 class _FunctionsMixin(_StatesServiceBase):
-    async def attached_programs(self) -> list[AttachedPrograms]:
+    async def template_ownership(self) -> list[tuple[str, StateTemplateOwnership]]:
+        """Every template's name and its ownership; none while the feature is off."""
+        from tai42_skeleton.states import service as _pkg
+
+        return await self._store.list_template_ownership() if _pkg.states_store_configured() else []
+
+    async def attached_programs(self) -> list[StoredAttachedPrograms]:
         """Every stored attachment with its input programs; none while the feature is off."""
         from tai42_skeleton.states import service as _pkg
 
         if not _pkg.states_store_configured():
             return []
         return [
-            AttachedPrograms(
-                state=row["state"],
-                template=row["template"],
-                path=tuple(row["path"] or ()),
-                parameters=dict(row["parameters"] or {}),
-                declarations=dict(row["declarations"] or {}),
-                programs=input_programs(row["template_jq"], row["programs"]),
+            StoredAttachedPrograms(
+                AttachedPrograms(
+                    state=row["state"],
+                    template=row["template"],
+                    path=tuple(row["path"] or ()),
+                    parameters=effective_parameters(
+                        StateTemplateDocument.model_validate(row["body"]), row["parameters"]
+                    ),
+                    declarations=dict(row["declarations"] or {}),
+                    programs=input_programs(row["body"].get("template_jq"), row["programs"]),
+                    owner=row["template_ownership"].owner,
+                ),
+                row["state_ownership"],
             )
             for row in await self._store.list_attached_programs()
         ]
 
     async def _refuse_shared_functions(
-        self, written: Sequence[AttachedPrograms], *, replaced: Collection[str] = ()
+        self, written: Sequence[AttachedPrograms], *, replaced: str | None = None
     ) -> None:
         """Refuse a write whose attachments ``written`` make a function another attachment makes.
 
-        The stored attachments of the templates ``replaced`` are left out. Raises
-        :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` naming the function and both its owners.
+        The stored attachments of the template ``replaced`` are left out. Raises
+        :class:`SharedFunctionError` naming the function and both its attachments.
         """
         if not any(one.programs for one in written):
             return
-        stored = [one for one in await self.attached_programs() if one.template not in replaced]
+        stored = [one.programs for one in await self.attached_programs() if one.programs.template != replaced]
         await compute_pool().run(_build_functions, [*stored, *written], timeout=jq_settings().timeout_seconds)

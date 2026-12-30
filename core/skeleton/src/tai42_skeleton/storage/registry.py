@@ -20,7 +20,7 @@ _StorageT = TypeVar("_StorageT", bound=Storage)
 
 
 class StorageRegistry:
-    """Holds the active :class:`Storage` provider for one app instance."""
+    """Holds the active :class:`Storage` provider of one serving generation."""
 
     def __init__(self) -> None:
         """Start with no active storage provider."""

@@ -33,8 +33,8 @@ from tai42_contract.backup import BackupSectionInfo, BackupSectionReport
 from tai42_kit.backup.import_mode import bound_import_mode
 from tai42_kit.backup.import_mode import current_import_mode as current_import_mode
 from tai42_kit.backup.report import keeping_report, section_report
+from tai42_kit.utils.error_text import error_text
 
-from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.utils.finite_json import readable_model_json
 
 logger = logging.getLogger(__name__)

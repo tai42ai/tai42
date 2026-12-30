@@ -16,7 +16,7 @@ from ruamel.yaml.error import MarkedYAMLError as PreservedMarkedYAMLError
 from ruamel.yaml.error import YAMLError as PreservedYAMLError
 from tai42_contract.config.manager import ConfigManager
 from tai42_kit.model_refusals import refusals_text
-from tai42_kit.utils.data import ManifestTagError
+from tai42_kit.utils.data import ManifestShapeError, ManifestTagError
 
 from tai42_skeleton.manifest import Manifest
 
@@ -68,6 +68,8 @@ def parse_manifest_text[T](parse: Callable[[str], T], text: str, target: str) ->
         return _read_or_refuse(target, lambda: parse(text))
     except InvalidManifestError:
         raise
+    except ManifestShapeError:
+        raise InvalidManifestError(f"{target} is not a mapping") from None
     except Exception as exc:
         raise InvalidManifestError(f"{target} holds {ManifestTagError(exc)}") from None
 

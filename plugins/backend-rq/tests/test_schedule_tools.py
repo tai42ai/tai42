@@ -364,24 +364,24 @@ async def test_list_schedules_job_without_the_tool_key_raises(monkeypatch):
 )
 async def test_update_to_a_new_cadence_goes_through_the_one_schedule_writer(monkeypatch, new_schedule, kind_meta):
     """A new cadence's entry is built by ``schedule_entry_for``, carrying the job's custom meta and the
-    asked first run, and written by ``write_schedule_entry``, whichever kind the new cadence is."""
+    asked first run, and written by ``queue_schedule_entry``, whichever kind the new cadence is."""
     store = {"sched-1": echo_schedule_job(meta={"interval": 60.0, "keep": 1, "ownership": SCHEDULE_OWNERSHIP_JSON})}
     zset = bind_stored_schedules(monkeypatch, store)
     built: list[tuple[dict, ScheduleEntry]] = []
     written: list[ScheduleEntry] = []
-    build, write = schedule_store.schedule_entry_for, schedule_store.write_schedule_entry
+    build, write = schedule_store.schedule_entry_for, schedule_store.queue_schedule_entry
 
     def _build_spy(cadence, **kwargs):
         entry = build(cadence, **kwargs)
         built.append((kwargs, entry))
         return entry
 
-    async def _write_spy(connection, entry, *args):
+    def _write_spy(pipe, entry, *args, **kwargs):
         written.append(entry)
-        await write(connection, entry, *args)
+        write(pipe, entry, *args, **kwargs)
 
     monkeypatch.setattr(schedule_store, "schedule_entry_for", _build_spy)
-    monkeypatch.setattr(schedule_store, "write_schedule_entry", _write_spy)
+    monkeypatch.setattr(schedule_store, "queue_schedule_entry", _write_spy)
 
     at = datetime(2031, 5, 1, tzinfo=UTC)
     result = await tools.backend_update_schedule("sched-1", new_schedule=new_schedule, next_run_at_ts=at.timestamp())

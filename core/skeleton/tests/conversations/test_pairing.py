@@ -446,6 +446,36 @@ async def test_greeting_with_placeholder_mints_a_live_code(conversations_env, mo
     assert answer.startswith("Hi! Pair with LINK-")
 
 
+@pytest.mark.parametrize(("own", "seconds"), [({}, 900), ({"pair_code_ttl_seconds": 60}, 60)])
+async def test_a_code_minted_on_a_route_lives_as_long_as_the_route_says(conversations_env, monkeypatch, own, seconds):
+    seed_target_config(conversations_env, greeting_template="Hi! Pair with {pairing_code}")
+    route = pairing_channel_route(**own)
+    wire_pairing(monkeypatch, FakeManager(route), FakeChannel())
+    keyspace = ConversationsSettings().keyspace
+
+    async def _code_answering(text: str, provider_message_id: str) -> str:
+        mid = await turn_module.accept(
+            "twilio",
+            "+15550001111",
+            "+2000",
+            "+2000",
+            text,
+            provider_message_id,
+            medium_message_id=None,
+            reply_to_medium_message_id=None,
+        )
+        await _settle()
+        match = LINK_CODE_RE.search(await answer_of(mid))
+        assert match is not None
+        return match.group(0)
+
+    greeted = await _code_answering("hi", "PID-1")
+    assert conversations_env.ttl_ms[keyspace.pair_code_key(hash_api_key(greeted))] == seconds * 1000
+    linked = await _code_answering("/link", "PID-2")
+    assert linked != greeted
+    assert conversations_env.ttl_ms[keyspace.pair_code_key(hash_api_key(linked))] == seconds * 1000
+
+
 async def test_first_contact_redeem_greets_and_links_in_one_reply(conversations_env, monkeypatch):
     # A first admitted message that is itself a redeem greets AND links.
     seed_target_config(conversations_env, greeting_template="Welcome!")
@@ -488,7 +518,8 @@ async def test_a_redeem_of_a_tool_minted_code_ensures_the_minting_side(conversat
             door="channel:twilio",
             our_identity="+15550001111",
             address="+1000",
-        )
+        ),
+        900,
     )
     mid = await turn_module.accept(
         "twilio",
@@ -552,6 +583,41 @@ async def test_a_locked_source_does_not_burn_a_valid_code_and_leaks_no_oracle(co
 
     # ...and the valid code was NOT consumed — the lock refused before the code store.
     assert ConversationsSettings().keyspace.pair_code_key(hash_api_key(good_code)) in conversations_env._strings
+
+
+async def test_a_code_sent_back_in_its_own_conversation_stays_open_and_counts_no_attempt(
+    conversations_env, monkeypatch
+):
+    monkeypatch.setenv("CONVERSATIONS_REDEEM_BACKOFF_THRESHOLD", "1")
+    seed_target_config(conversations_env)
+    route = pairing_channel_route()
+    code = await mint_via_link(monkeypatch, conversations_env, route, address="+1000", provider="PID-A")
+    wire_pairing(monkeypatch, FakeManager(route), FakeChannel())
+
+    async def say(address: str, text: str, provider: str) -> str:
+        mid = await turn_module.accept(
+            "twilio",
+            route.our_identity,
+            address,
+            address,
+            text,
+            provider,
+            medium_message_id=None,
+            reply_to_medium_message_id=None,
+        )
+        await _settle()
+        return await answer_of(mid)
+
+    # One guess counted: the refusals below neither lock the source nor clear its count.
+    assert await say("+1000", "LINK-QQQQQQQQ", "PID-0") == pairing_module._INVALID_CODE_TEXT
+    for index in range(3):
+        assert await say("+1000", f"here: {code}", f"PID-O{index}") == (
+            "This code was sent to you here. Send it from your other conversation to link the two."
+        )
+    assert await say("+1000", "LINK-QQQQQQQQ", "PID-1") == pairing_module._INVALID_CODE_TEXT
+    assert await say("+1000", code, "PID-L") == pairing_module._INVALID_CODE_TEXT  # locked by the second guess
+
+    assert await say("+2000", code, "PID-B") == pairing_module._LINKED_TEXT
 
 
 async def test_api_redeem_throttle_keys_on_the_caller_not_the_rotatable_external_user_id(
@@ -868,7 +934,9 @@ async def test_greeting_due_first_contact_with_an_error_outcome_keeps_the_greeti
 
 async def test_an_owed_greeting_rides_ahead_of_a_failed_outcome_as_a_leading_part(conversations_env, monkeypatch):
     wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel())
-    await _store().record_owed_greeting("bridge:line:+2000", "Welcome!", carries_pair_code=False)
+    await _store().record_owed_greeting(
+        "bridge:line:+2000", "Welcome!", carries_pair_code=False, route=pairing_channel_route()
+    )
     failed = outcome_module._FailedOutcome(error="detail", reply=None)
 
     outcome, burn = await pairing_module._deliver_with_owed_greeting("bridge:line:+2000", failed)
@@ -1237,6 +1305,7 @@ _ROUTE_PAIRING_TEXTS = reply_texts_in(
     pairing_unlinked="Listo, ya no están unidas.",
     pairing_not_linked="No hay nada que separar.",
     pairing_code_invalid="Ese código no sirve.",
+    pairing_code_own_conversation="Envíalo desde la otra conversación.",
     pairing_code="Tu código es {pairing_code}, válido hasta {expires_at}.",
 )
 
@@ -1272,6 +1341,20 @@ async def test_each_pairing_reply_draws_the_route_words(conversations_env, monke
     assert match is not None, link_answer
     code, expiry = match.groups()
     assert datetime.fromisoformat(expiry).tzinfo is not None
+
+    # The code sent back where it was minted.
+    own = await turn_module.accept(
+        "twilio",
+        "+15550001111",
+        "+1000",
+        "+1000",
+        code,
+        "PID-O",
+        medium_message_id=None,
+        reply_to_medium_message_id=None,
+    )
+    await _settle()
+    assert await answer_of(own) == "Envíalo desde la otra conversación."
 
     # /unlink on an address linked to nothing.
     not_linked = await turn_module.accept(

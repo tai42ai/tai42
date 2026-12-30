@@ -4,8 +4,8 @@ A ``TaiBaseSettings`` subclass reading the ``CHANNEL_TWILIO_`` env group through
 accessors cached by ``tai42_kit.settings.settings_cache`` (dropped on a soft
 restart). ``CHANNEL_TWILIO_ALLOWED_RECIPIENTS`` whitelists caller-requested
 destinations; ``CHANNEL_TWILIO_DEFAULT_RECIPIENT`` is used when none is
-requested. The auth token is a ``SecretStr`` (never in a repr/log/traceback);
-the plaintext is read only at the HTTP Basic auth and signature-HMAC seams.
+requested. A number's account SID, auth token and address are its connection's, never a
+setting: ``CHANNEL_TWILIO_DEFAULT_CONNECTION`` names the connection a send with no sender uses.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from typing import Annotated
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import NoDecode, SettingsConfigDict
 from tai42_contract.channels import ChannelDeliveryError
 from tai42_kit.clients import RedisConnectionSettings
@@ -25,14 +25,10 @@ class TwilioSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="CHANNEL_TWILIO_")
 
-    account_sid: str | None = Field(default=None, description="Twilio account SID used to send messages.")
-    auth_token: SecretStr | None = Field(
-        default=None, description="Twilio auth token used to send messages and to verify incoming webhook signatures."
-    )
-    from_number: str | None = Field(
+    default_connection: str | None = Field(
         default=None,
-        validation_alias="CHANNEL_TWILIO_FROM",
-        description="Number messages are sent from (Twilio's From); a whatsapp:-prefixed number is used as is.",
+        description="Id of the connection a message goes out from when its sender is not given, "
+        "as `tai connections list` prints it.",
     )
     allowed_recipients: Annotated[list[str], NoDecode] = Field(
         default_factory=list,
@@ -47,7 +43,7 @@ class TwilioSettings(TaiBaseSettings):
         description="Origin of the Twilio REST API; change it only to point at a test stand-in.",
     )
     http_timeout_seconds: float = Field(
-        default=30.0, gt=0, description="Longest one call to Twilio, or one forward of an answer, may take, in seconds."
+        default=30.0, gt=0, description="Longest one call to Twilio may take, in seconds."
     )
     dedupe_ttl: int = Field(
         default=172_800,
@@ -103,14 +99,3 @@ def require_delivery_setting(value: str | None, env_name: str) -> str:
     if not value:
         raise ChannelDeliveryError(f"Twilio channel is not configured: set {env_name}.")
     return value
-
-
-def require_delivery_secret(value: SecretStr | None, env_name: str) -> str:
-    """The plaintext secret an outbound send needs.
-
-    Raises ``ChannelDeliveryError`` (naming only the env var, never the value) when unset.
-    """
-    secret = value.get_secret_value() if value is not None else ""
-    if not secret:
-        raise ChannelDeliveryError(f"Twilio channel is not configured: set {env_name}.")
-    return secret

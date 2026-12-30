@@ -15,7 +15,9 @@
 * ``list_hook_runs`` lists the kept hook runs (outstanding, failed, or both) with their
   totals, never their payloads; ``retry_hook_run`` re-queues a failed run as a fresh run
   with the same id; ``discard_hook_run`` deletes a failed run. A missing run is a 404 and a
-  run that is not failed, or whose hook committed a resume or a take (retry only), a 409.
+  run that is not failed, or whose hook committed a resume or a take (retry only), a 409. A
+  run whose hook stands out of the caller's reach is, to them, missing: not listed, not
+  counted, a 404 to retry or discard.
 
 These operations are the single source the ``/api/hooks*`` routes, the ``tai hooks``
 CLI, and the MCP tool surface derive from — one definition behind every edge. Not all of
@@ -41,6 +43,7 @@ taken BEFORE the write, so a refusal leaves no record behind.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, NoReturn
 
@@ -59,7 +62,7 @@ from tai42_contract.ownership import OwnedKindRegistration, OwnershipAct, Record
 from tai42_contract.sessions import SessionInput
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
-from tai42_kit.ownership import whole_store_registration
+from tai42_kit.ownership import records_to_remove, whole_store_registration
 
 from tai42_skeleton.hooks.cache import get_hooks_manager
 from tai42_skeleton.hooks.runs import runtime as hook_runs_runtime
@@ -67,9 +70,9 @@ from tai42_skeleton.hooks.runs.listing import listed_sections
 from tai42_skeleton.hooks.runs.metrics import hook_run_metrics
 from tai42_skeleton.hooks.runs.models import HookRun, HookRunsCursor
 from tai42_skeleton.hooks.trigger_auth import webhook_trigger_auth
-from tai42_skeleton.operations import BadRequestError, NotFoundError, ValidationRejectedError, operation
+from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
 from tai42_skeleton.operations._authority import assert_runs_as_bindable, resolve_caller
-from tai42_skeleton.operations._paging import page_limit, read_cursor
+from tai42_skeleton.operations._paging import PageCursor, page_limit, page_size_field, read_cursor
 from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.definition_door import definition_door
 from tai42_skeleton.operations.errors import ConflictError, OperationFailedError
@@ -83,7 +86,7 @@ from tai42_skeleton.operations.ownership_acts import (
 )
 from tai42_skeleton.operations.record_target import (
     record_input_written,
-    release_unnamed_record_media,
+    record_media_let_go,
 )
 from tai42_skeleton.operations.reference_check import RegistryReference
 from tai42_skeleton.operations.reference_graph import assert_blob_references_resolve
@@ -274,6 +277,7 @@ async def register_hook(
     *,
     subject: HookSubject | None = None,
     state_binding: StateBinding | None = None,
+    run_max_attempts: int | None = None,
 ) -> dict[str, Any]:
     """Register a hook from its flat parameters — an UPSERT (the create path and the edit path).
 
@@ -304,6 +308,7 @@ async def register_hook(
             "runs_as": runs_as,
             "tool_kwargs": tool_kwargs or {},
             "input": input,
+            "run_max_attempts": run_max_attempts,
             "subject": subject,
             "state_binding": state_binding,
             "condition": condition,
@@ -350,13 +355,17 @@ async def unregister_hook(name: str) -> dict[str, Any]:
 
     Returns ``{"removed", "name"}``.
     """
-    manager = get_hooks_manager()
     async with owners_write(HOOK_KIND, name, OwnershipAct.DELETE, read=lambda: _reached_hook(name)) as hook:
-        if not await manager.unregister(name=name):
+        if not await _removed_hook(hook):
             raise RecordOutOfReachError(HOOK_KIND, name)
-        if hook.input is not None:
-            await release_unnamed_record_media("hook", name, hook.input.attachments, ())
     return {"removed": True, "name": name}
+
+
+async def _removed_hook(hook: HookParams) -> bool:
+    """Remove ``hook`` and let go of the media its stored input held; whether one was stored."""
+    held = [] if hook.input is None else hook.input.attachments
+    async with record_media_let_go("hook", hook.name, held, ()):
+        return await get_hooks_manager().unregister(name=hook.name)
 
 
 @operation(
@@ -410,8 +419,19 @@ def hook_registration() -> OwnedKindRegistration:
     async def read_all() -> list[tuple[str, HookParams]]:
         return list((await get_hooks_manager().list_hooks()).items())
 
+    async def remove_with_owner(owner: str, names: Sequence[str]) -> list[str]:
+        leaving = records_to_remove(owner, names, await read_all())
+        for hook in leaving.values():
+            if hook is not None:
+                await _removed_hook(hook)
+        return list(leaving)
+
     return whole_store_registration(
-        HOOK_KIND, read_all=read_all, rewrite=lambda _name, _as_read, hook: _rewrite_hook(hook)
+        HOOK_KIND,
+        read_all=read_all,
+        rewrite=lambda _name, _as_read, hook: _rewrite_hook(hook),
+        remove_with_owner=remove_with_owner,
+        share_route="/api/hooks/{name}/share",
     )
 
 
@@ -484,6 +504,7 @@ async def delete_topic_verifier(topic: str) -> dict[str, Any]:
 # -- hook runs: the operator doors over failed and outstanding runs ------------
 
 _MAX_RUNS_PAGE_SIZE = 200
+_DEFAULT_RUNS_PAGE_SIZE = 50
 
 
 def _run_time(value: float) -> datetime:
@@ -526,36 +547,71 @@ def _refused_retry_text(run: HookRun) -> str:
     )
 
 
+def _no_run(run_id: str) -> NotFoundError:
+    return NotFoundError(f"no hook run {run_id}")
+
+
+async def _out_of_reach(standing: Mapping[str, HookParams]) -> frozenset[tuple[str, str]]:
+    """The hooks of ``standing``, keyed by name, the caller does not reach, each its topic and its name."""
+    reached = {name for name, _ in await records_in_reach(standing.items())}
+    return frozenset((hook.topic, name) for name, hook in standing.items() if name not in reached)
+
+
+async def _assert_run_reached(run_id: str) -> None:
+    """Refuse, as a run that is not there, one whose hook stands under its topic and name out of the caller's reach."""
+    manager = get_hooks_manager()
+    run = await manager.get_hook_run(run_id)
+    if run is None:
+        raise _no_run(run_id)
+    hook = (await manager.list_hooks_by_topic(run.topic)).get(run.hook)
+    if await _out_of_reach({} if hook is None else {run.hook: hook}):
+        raise _no_run(run_id)
+
+
 def _refuse_absent(run_id: str, outcome: str) -> NoReturn:
     if outcome == "missing":
-        raise NotFoundError(f"no hook run {run_id}")
+        raise _no_run(run_id)
     raise ConflictError(f"hook run {run_id} is not failed")
+
+
+class HookRunsQuery(BaseModel):
+    """The page of kept hook runs to read: those in one ``status``, or every one."""
+
+    status: Literal["outstanding", "failed"] | None = Field(
+        default=None,
+        description="`outstanding` lists the pending and running runs, `failed` the failed ones; omit for both.",
+    )
+    page_size: int = page_size_field("Runs", _DEFAULT_RUNS_PAGE_SIZE)
+    cursor: PageCursor = None
 
 
 @operation(
     summary="List hook runs",
     tags=["hooks"],
-    errors=[BadRequestError, ValidationRejectedError],
+    errors=[BadRequestError],
+    request_model=HookRunsQuery,
     response_model=HookRunsPage,
 )
 async def list_hook_runs(
-    status: Literal["outstanding", "failed"] | None = None, page_size: int = 50, cursor: str | None = None
+    status: Literal["outstanding", "failed"] | None = None,
+    page_size: int = _DEFAULT_RUNS_PAGE_SIZE,
+    cursor: str | None = None,
 ) -> dict[str, Any]:
     """Kept hook runs, with the outstanding and failed totals; never their payloads.
 
+    The runs of a standing hook out of the caller's reach are neither listed nor counted.
     ``status`` ``outstanding`` lists the pending and running runs, the soonest due first;
     ``failed`` the failed runs, the most recently failed first; none lists both, outstanding
     first. A page holds at most ``page_size`` runs, capped at the door's largest page, never refused
     above it; a ``page_size`` below 1 is a 400. ``cursor`` continues from a page's ``next_cursor``.
     """
-    if status not in (None, "outstanding", "failed"):
-        raise ValidationRejectedError(f"status is 'outstanding' or 'failed', got {status!r}")
     limit = page_limit(page_size, max_page_size=_MAX_RUNS_PAGE_SIZE)
     sections = listed_sections(status)
     after = read_cursor(cursor, lambda token: HookRunsCursor.from_token(token, sections))
     manager = get_hooks_manager()
-    page = await manager.list_hook_runs(status, limit, after)
-    counts = await manager.count_hook_runs()
+    hidden = await _out_of_reach(await manager.list_hooks())
+    page = await manager.list_hook_runs(status, limit, after, hidden=hidden)
+    counts = await manager.count_hook_runs(hidden=hidden)
     return {
         "items": [hook_run_view(run) for run in page.items],
         "next_cursor": page.next_cursor,
@@ -576,8 +632,10 @@ async def retry_hook_run(id: str) -> dict[str, Any]:  # noqa: A002 - the door's 
 
     A run whose hook started its tool replays that start alone; any other runs its hook again on
     the current parked entries. A run whose hook committed a resume or a take is refused: retrying
-    it would act twice, so it can only be discarded. Answers the re-queued run.
+    it would act twice, so it can only be discarded. A run of a hook out of the caller's reach is a 404.
+    Answers the re-queued run.
     """
+    await _assert_run_reached(id)
     manager = get_hooks_manager()
     now = hook_runs_runtime.now()
     spawn = hook_runs_runtime.spawns_attempts_now()
@@ -614,9 +672,13 @@ async def retry_hook_run(id: str) -> dict[str, Any]:  # noqa: A002 - the door's 
     response_model=HookRunDiscarded,
 )
 async def discard_hook_run(id: str) -> dict[str, Any]:  # noqa: A002 - the door's path parameter
-    """Delete a failed hook run for good: its hook never runs again for that event."""
+    """Delete a failed hook run for good: its hook never runs again for that event.
+
+    A run of a hook out of the caller's reach is a 404.
+    """
     from tai42_skeleton.access_control.user import request_identity
 
+    await _assert_run_reached(id)
     outcome = await get_hooks_manager().discard_hook_run(id)
     if outcome != "ok":
         _refuse_absent(id, outcome)

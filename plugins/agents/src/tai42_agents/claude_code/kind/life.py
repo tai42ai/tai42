@@ -229,7 +229,7 @@ def _start_frame(rt: SessionRuntime, home: str) -> StartFrame:
         log_tail_lines=settings.log_tail_lines,
         lock_wait_interval_seconds=settings.lock_wait_interval_seconds,
         event_result_max_bytes=rt.event_result_max_bytes,
-        turn_timeout_seconds=settings.turn_timeout_seconds,
+        turn_timeout_seconds=asked.turn_timeout_seconds or settings.turn_timeout_seconds,
         exec_timeout_seconds=settings.exec_timeout_seconds,
         remote_control=rt.session.id if asked.remote_control.enabled else None,
     )

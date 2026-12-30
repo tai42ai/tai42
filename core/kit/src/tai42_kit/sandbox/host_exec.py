@@ -126,13 +126,13 @@ class HostExecHandle(SandboxExecHandle):
     that left the process group still holds its pipes: with its exit item, or
     with that stdin cut when the exec's own exit came before the kill and cut its input; the
     kill never causes a cut and never clears one. The handle holds the exec's process group
-    until :meth:`kill` or the session's teardown, the exec's own exit included.
+    until :meth:`kill` or the session's teardown, the exec's own exit included. An exec with no
+    deadline runs, and its output is waited for, until it ends or is killed.
     """
 
-    def __init__(self, process: HostProcess, *, deadline: ExecDeadline) -> None:
-        """Bind the handle to a started ``process``, bounded by the exec's ``deadline``."""
+    def __init__(self, process: HostProcess, *, deadline: ExecDeadline | None) -> None:
+        """Bind the handle to a started ``process``, bounded by the exec's ``deadline``, ``None`` by none."""
         self._process = process
-        self._deadline = deadline
         # Serializes concurrent write_stdin calls so a single call's bytes are never
         # interleaved with another's; the provider does no framing beyond this.
         self._write_lock = asyncio.Lock()
@@ -187,13 +187,12 @@ class HostExecHandle(SandboxExecHandle):
         after it, wins: the exec is over by that kill, so its output ends as :meth:`kill`
         states instead of a timeout.
         """
-        loop = asyncio.get_running_loop()
         while not self._stopped:
-            if self._deadline_stop.due():
+            if (deadline := self._deadline_stop.due()) is not None:
                 verdict = await asyncio.shield(self._deadline_stop.start())
                 if verdict.ran_past and not self._stopped:
                     timeout = SandboxExecTimeoutError(
-                        timeout_seconds=self._deadline.timeout_seconds,
+                        timeout_seconds=deadline.timeout_seconds,
                         stdout_len=self._process.stdout_len,
                         stderr_len=self._process.stderr_len,
                     )
@@ -202,7 +201,7 @@ class HostExecHandle(SandboxExecHandle):
                     raise timeout
                 continue
             read, item = await receive_within(
-                self._process.next_output, self._deadline.at - loop.time(), (self._deadline_stop.started,)
+                self._process.next_output, self._deadline_stop.left(), (self._deadline_stop.started,)
             )
             if read:
                 return item

@@ -1,11 +1,13 @@
 """The worker side of the jq seam, run in-process: program shape, the compiled-program cache, the jobs."""
 
 import json
+import traceback
 
 import pytest
 from pydantic import ValidationError
 from tai42_contract.jq_library import FunctionText
 
+from tai42_kit.compute.job import pack, run_job
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.data import jq_worker
 from tai42_kit.utils.data.jq_errors import JqCacheBoundError, JqCompileError, JqEvaluationError
@@ -246,7 +248,7 @@ class TestBareThenBoundedCompile:
         assert _all(program, None, {"n": 2}) == [11]
         assert len(compiles) == 2
         bare, bounded = compiles
-        text = "def base : 5 ;\ndef scaled ( $by ; f ) : base * $by + f ;\ndef own : 1 ;\nscaled($n; own)"
+        text = "def base: 5;\ndef scaled($by; f): base * $by + f;\ndef own: 1;\nscaled($n; own)"
         assert bare.startswith("label $__halt | def halt:")
         assert bare.endswith(f"| \n{text}")
         assert "limit($__in.n; (" not in bare
@@ -276,10 +278,12 @@ class TestBareThenBoundedCompile:
         program = ", ".join(f"{name}{_DEFS_OF_A_CHAIN - 1}" for name in "abcde"[:chains])
         composition = build_library(files).compose(program, "")
         assert len(composition.library) == chains * _DEFS_OF_A_CHAIN
-        with pytest.raises(
-            JqCompileError, match=r"too many function parameters or local function definitions \(max 4095"
-        ):
+        with pytest.raises(JqCompileError) as exc:
             compile_jq(JqSource(program, composition.prelude, (), composition.library))
+        assert str(exc.value) == (
+            "too many function parameters or local function definitions (max 4095)\njq: 1 compile error"
+        )
+        assert "label $__halt" not in str(exc.value)
         assert len(compiles) == 1
 
     def test_a_bounded_compile_that_fails_after_the_bare_one_is_a_fault_of_the_wrapping(self, monkeypatch):
@@ -323,8 +327,12 @@ class TestBareThenBoundedCompile:
         assert _all(_compile(".a + $n", variables=("n",)), {"a": 1}, {"n": 10}) == [11]
 
 
+# A string an author continues on the next line, which jq reads as a bad escape: a backslash before a line break.
+_CONTINUED_STRING = 'if .size > 17 then "above the limit, \\\nsend an alert" else "ok" end'
+
+
 class TestCompileErrorMessage:
-    """A compile error names the author's own line and column and quotes only the author's text."""
+    """A compile error names the author's own line and column and quotes no line of the program."""
 
     @pytest.mark.parametrize(
         ("expression", "prelude", "variables", "message"),
@@ -333,46 +341,33 @@ class TestCompileErrorMessage:
                 "this is (not valid",
                 "",
                 (),
-                "jq: error: syntax error, unexpected IDENT, expecting end of file at <top-level>, line 1, column 6:\n"
-                "    this is (not valid\n"
-                "         ^^\n"
+                "jq: error: syntax error, unexpected IDENT, expecting end of file at <top-level>, line 1, column 6\n"
                 "jq: 1 compile error",
             ),
             (
                 ". |",
                 "",
                 (),
-                "jq: error: syntax error, unexpected end of file at <top-level>, line 1, column 3:\n"
-                "    . |\n"
-                "      ^\n"
-                "jq: 1 compile error",
+                "jq: error: syntax error, unexpected end of file at <top-level>, line 1, column 3\njq: 1 compile error",
             ),
             (
                 ".a |\n.b |\n.c d",
                 "def a: 1;\ndef b: 2;\ndef c: 3;\ndef d: 4;",
                 (),
-                "jq: error: syntax error, unexpected IDENT, expecting end of file at <top-level>, line 3, column 4:\n"
-                "    .c d\n"
-                "       ^\n"
+                "jq: error: syntax error, unexpected IDENT, expecting end of file at <top-level>, line 3, column 4\n"
                 "jq: 1 compile error",
             ),
             (
                 ".a + $nope",
                 "",
                 (),
-                "jq: error: $nope is not defined at <top-level>, line 1, column 6:\n"
-                "    .a + $nope\n"
-                "         ^^^^^\n"
-                "jq: 1 compile error",
+                "jq: error: $nope is not defined at <top-level>, line 1, column 6\njq: 1 compile error",
             ),
             (
                 ".a + $nope",
                 "def a: 1;",
                 ("x",),
-                "jq: error: $nope is not defined at <top-level>, line 1, column 6:\n"
-                "    .a + $nope\n"
-                "         ^^^^^\n"
-                "jq: 1 compile error",
+                "jq: error: $nope is not defined at <top-level>, line 1, column 6\njq: 1 compile error",
             ),
         ],
     )
@@ -386,17 +381,11 @@ class TestCompileErrorMessage:
         [
             (
                 "def f: ;",
-                "jq: error: syntax error, unexpected ';' at <prelude>, line 1, column 8:\n"
-                "    def f: ;\n"
-                "           ^\n"
-                "jq: 1 compile error",
+                "jq: error: syntax error, unexpected ';' at <prelude>, line 1, column 8\njq: 1 compile error",
             ),
             (
                 "def g: 1;\ndef f: ;",
-                "jq: error: syntax error, unexpected ';' at <prelude>, line 2, column 8:\n"
-                "    def f: ;\n"
-                "           ^\n"
-                "jq: 1 compile error",
+                "jq: error: syntax error, unexpected ';' at <prelude>, line 2, column 8\njq: 1 compile error",
             ),
         ],
     )
@@ -404,6 +393,13 @@ class TestCompileErrorMessage:
         with pytest.raises(ValueError, match="jq: 1 compile error") as exc:
             _compile(".", prelude, ("x",))
         assert str(exc.value) == message
+
+    def test_an_error_in_a_prelude_def_of_several_lines_names_the_line_and_column_typed(self):
+        with pytest.raises(JqCompileError) as exc:
+            compile_jq(_composed("f", "# note\ndef f:\n  .a\n  | $nope;"))
+        assert str(exc.value) == (
+            "jq: error: $nope is not defined at <prelude>, def f/0, line 3, column 5\njq: 1 compile error"
+        )
 
     @pytest.mark.parametrize("prelude", ["", "def f: 1;"])
     @pytest.mark.parametrize("expression", ["", "   ", "\n\t"])
@@ -416,10 +412,7 @@ class TestCompileErrorMessage:
         with pytest.raises(JqCompileError) as exc:
             _compile("module {a:1}; .")
         assert str(exc.value) == (
-            "jq: error: syntax error, unexpected module at <top-level>, line 1, column 1:\n"
-            "    module {a:1}; .\n"
-            "    ^^^^^^\n"
-            "jq: 1 compile error"
+            "jq: error: syntax error, unexpected module at <top-level>, line 1, column 1\njq: 1 compile error"
         )
 
     @pytest.mark.parametrize(
@@ -427,33 +420,119 @@ class TestCompileErrorMessage:
         [('include "nope"; .', "include"), ('import "nope" as n; .', "import")],
     )
     def test_an_include_or_import_directive_is_refused_by_jqs_grammar(self, expression, token):
-        with pytest.raises(JqCompileError, match=f"unexpected {token} at <top-level>, line 1, column 1:"):
+        with pytest.raises(JqCompileError, match=f"unexpected {token} at <top-level>, line 1, column 1\n"):
             _compile(expression)
 
-    def test_a_location_quoted_in_the_authors_text_is_kept_verbatim(self):
+    def test_a_location_written_in_the_authors_text_is_not_read_as_the_errors(self):
         expression = '"at <top-level>, line 1, column 5:" | $nope'
         with pytest.raises(JqCompileError) as exc:
             _compile(expression, "def f: 1;")
         assert str(exc.value) == (
-            "jq: error: $nope is not defined at <top-level>, line 1, column 39:\n"
-            f"    {expression}\n"
-            f"    {' ' * 38}^^^^^\n"
-            "jq: 1 compile error"
+            "jq: error: $nope is not defined at <top-level>, line 1, column 39\njq: 1 compile error"
         )
 
     def test_an_error_after_a_two_line_prelude_names_the_expression_line(self):
         with pytest.raises(JqCompileError) as exc:
             _compile(".a |\n.b |\n.c |", "def f: 1;\ndef g: 2;")
-        assert str(exc.value).startswith(
-            "jq: error: syntax error, unexpected end of file at <top-level>, line 3, column 4:\n    .c |\n       ^"
+        assert str(exc.value) == (
+            "jq: error: syntax error, unexpected end of file at <top-level>, line 3, column 4\njq: 1 compile error"
         )
+
+    def test_a_string_jq_cannot_read_is_told_by_its_bad_escape_alone(self):
+        with pytest.raises(JqCompileError) as exc:
+            _compile('"marker \\q 17"')
+        assert str(exc.value) == (
+            "jq: error: Invalid escape at line 1, column 4 (while parsing '\"\\q\"') at <top-level>, line 1, column 9\n"
+            "jq: 1 compile error"
+        )
+
+    @pytest.mark.parametrize(
+        ("source", "place"),
+        [
+            (JqSource(_CONTINUED_STRING, "", ()), "<top-level>, line 1, column 38"),
+            (JqSource(f".a |\n.b |\n{_CONTINUED_STRING}", "", ()), "<top-level>, line 3, column 38"),
+            (JqSource("f", f"def f: {_CONTINUED_STRING};\n", ()), "<prelude>, line 1, column 45"),
+            (
+                JqSource(
+                    "f",
+                    f"def f: {_CONTINUED_STRING};\n",
+                    (),
+                    (ComposedDef(1, 2, "jq library file 'private.jq'", "f/0"),),
+                ),
+                "jq library file 'private.jq', def f/0, line 1, column 45",
+            ),
+        ],
+    )
+    def test_a_string_continued_by_a_backslash_is_told_by_its_escape_and_place_alone(self, source, place):
+        with pytest.raises(JqCompileError) as exc:
+            compile_jq(source)
+        assert str(exc.value) == (
+            f"jq: error: Invalid escape at line 2, column 1 (while parsing '\"\\\n\"') at {place}\njq: 1 compile error"
+        )
+        assert "above the limit" not in str(exc.value)
+
+    def test_every_error_whose_cause_holds_a_line_break_is_located(self):
+        with pytest.raises(JqCompileError) as exc:
+            _compile('"x\\\n" | nosuch | "y\\\n"')
+        cause = "jq: error: Invalid escape at line 2, column 1 (while parsing '\"\\\n\"')"
+        assert str(exc.value) == (
+            f"{cause} at <top-level>, line 1, column 3\n{cause} at <top-level>, line 2, column 16\njq: 2 compile errors"
+        )
+
+    def test_an_error_jq_gives_no_place_is_its_cause_alone(self):
+        parameters = ";".join(f"a{n}" for n in range(4100))
+        arguments = ";".join("1" for _ in range(4100))
+        with pytest.raises(JqCompileError) as exc:
+            _compile(f"def f({parameters}): 1; f({arguments})")
+        assert str(exc.value) == (
+            "jq: error: too many function parameters or local function definitions (max 4095)\njq: 1 compile error"
+        )
+
+    def test_an_error_text_of_another_shape_is_a_fault_that_holds_nothing_of_it(self, monkeypatch):
+        import jq
+
+        def _refuse(source):
+            raise ValueError("jq: error: x at <top-level>, line 2, column 1:\n  marker 17\njq: 1 compile error")
+
+        monkeypatch.setattr(jq, "compile", _refuse)
+        with pytest.raises(RuntimeError, match="not of the shape the kit reads") as exc:
+            _compile(".a")
+        assert exc.value.__cause__ is None
+        assert exc.value.__context__ is None
+        assert "marker 17" not in "".join(traceback.format_exception(exc.value))
+
+    def test_a_library_defs_error_names_its_file_and_def_and_holds_nothing_of_its_text(self):
+        prelude = 'def hidden: if . then "marker 17" else base end;\n'
+        library = (ComposedDef(1, 1, "jq library file 'private.jq'", "hidden/0"),)
+        with pytest.raises(JqCompileError) as exc:
+            compile_jq(JqSource("hidden", prelude, (), library))
+        assert str(exc.value) == (
+            "jq: error: base/0 is not defined at jq library file 'private.jq', def hidden/0, line 1, column 40\n"
+            "jq: 1 compile error"
+        )
+
+    def test_a_library_defs_error_carries_nothing_of_its_text_in_its_chain(self):
+        library = (ComposedDef(1, 1, "jq library file 'private.jq'", "hidden/0"),)
+        source = JqSource("hidden", 'def hidden: if . then "marker 17" else base end;\n', (), library)
+        with pytest.raises(JqCompileError) as exc:
+            compile_jq(source)
+        assert exc.value.__cause__ is None
+        assert exc.value.__context__ is None
+        assert "marker 17" not in "".join(traceback.format_exception(exc.value))
+
+    def test_a_compile_jobs_traceback_holds_nothing_of_a_library_defs_text(self):
+        library = build_library({"private.jq": 'def hidden: if . then "marker 17" else base end;'})
+        outcome = run_job(pack(compile_job, (library, "k", JqProgram("hidden", "", ()))))
+        assert outcome.traceback is not None
+        assert "jq library file 'private.jq', def hidden/0, line 1" in outcome.traceback
+        assert "marker 17" not in outcome.traceback
 
     def test_every_error_of_a_program_is_located(self):
         with pytest.raises(JqCompileError) as exc:
             _compile("$a | $b")
         message = str(exc.value)
-        assert "jq: error: $a is not defined at <top-level>, line 1, column 1:" in message
-        assert "jq: error: $b is not defined at <top-level>, line 1, column 6:" in message
+        assert "jq: error: $a is not defined at <top-level>, line 1, column 1\n" in message
+        assert "jq: error: $b is not defined at <top-level>, line 1, column 6\n" in message
         assert message.endswith("jq: 2 compile errors")
 
     @pytest.mark.parametrize(("expression", "prelude"), [('1\x00 | error("x")', ""), (".", "def f: 1;\x00")])
@@ -466,6 +545,14 @@ class TestCompileErrorMessage:
         with pytest.raises(JqCompileError) as exc:
             _compile('"\ud800"')
         assert str(exc.value) == "jq: the program is not valid Unicode text at offset 1: surrogates not allowed"
+
+    def test_a_lone_surrogates_refusal_carries_nothing_of_the_program_in_its_chain(self):
+        expression = '"marker 17 \ud800"'
+        with pytest.raises(JqCompileError) as exc:
+            _compile(expression)
+        assert exc.value.__cause__ is None
+        assert exc.value.__context__ is None
+        assert "marker 17" not in "".join(traceback.format_exception(exc.value))
 
     def test_a_lone_surrogate_in_the_prelude_is_located_in_the_authors_text(self):
         with pytest.raises(JqCompileError) as exc:

@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from tai42_skeleton.manifest.curated_operation import CuratedOperation
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -43,8 +45,8 @@ class HostSideChecks:
     """The live-surface checks of a host-side process.
 
     It serves no tool, registers no extension and serves no operation surface, so it has no base
-    to hand a check, and every combo and the ``api_tools`` curation are left to the deployment's
-    next start.
+    to hand a check, and every combo, extended tool and the ``api_tools`` curation are left to the
+    deployment's next start.
     """
 
     async def served_bases(self) -> dict[str, Tool]:
@@ -64,3 +66,17 @@ class HostSideChecks:
         A host-side process registers no operation, so it holds no face to check a curated name
         against; the projection at the next start checks it.
         """
+
+    def curated_operation(self, name: str, config: ApiToolsConfig) -> CuratedOperation:
+        """An operation ``config`` lets be a tool, for any ``name``: an extended tool is left to the next start.
+
+        A host-side process registers no operation, so it cannot tell a name that is none.
+        """
+        return CuratedOperation()
+
+    async def name_holder(self, name: str) -> str | None:
+        """Refuse: a host-side process binds no tool to ask for a name; a write that adds no title asks none."""
+        raise RuntimeError(
+            "a host-side process cannot list the names a running server serves; "
+            "run this change against the running server"
+        )

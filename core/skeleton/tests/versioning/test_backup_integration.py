@@ -88,8 +88,8 @@ async def test_backup_round_trip_preserves_history_and_soft_delete(
     assert created.updated == 0
 
     # The append log restored intact: active pointer at v2, both bodies + tags present.
-    version, body = await store.get_active_version_and_body(kind1, "a")
-    assert (version, body) == (2, {"n": 2})
+    restored = await store.get_active_version_and_body(kind1, "a")
+    assert (restored.version, restored.body) == (2, {"n": 2})
     versions = {v.version: (v.body, v.tags) for v in await store.list_versions(kind1, "a")}
     assert versions == {1: ({"n": 1}, ["first"]), 2: ({"n": 2}, ["second"])}
 
@@ -117,8 +117,8 @@ async def test_a_body_reads_back_as_written_from_the_store_and_through_the_backu
 
     as_written = {1: written(DOCUMENT), 2: written(FORM)}
     assert await bodies() == as_written
-    _version, active = await store.get_active_version_and_body(kind1, "a")
-    assert written(active) == written(FORM)
+    active = await store.get_active_version_and_body(kind1, "a")
+    assert written(active.body) == written(FORM)
 
     payload = _scope(await export_versioned_documents(), kind1, kind2)
     assert {v["version"]: written(v["body"]) for v in payload["versions"]} == as_written
@@ -195,7 +195,8 @@ async def test_an_overwriting_restore_over_a_record_that_moved_on_moves_its_mark
 
     for _restore in range(2):
         await import_versioned_documents(payload, "overwrite")
-        assert await store.get_active_version_and_body(kind1, "a") == (1, {"n": 1})
+        active = await store.get_active_version_and_body(kind1, "a")
+        assert (active.version, active.body) == (1, {"n": 1})
         assert [v.version for v in await store.list_versions(kind1, "a")] == [1, 2]
 
 
@@ -213,7 +214,8 @@ async def test_an_archive_of_a_rolled_back_record_restores_over_its_earlier_vers
 
     for _restore in range(2):
         await import_versioned_documents(payload, "overwrite")
-        assert await store.get_active_version_and_body(kind1, "a") == (2, {"n": 2})
+        active = await store.get_active_version_and_body(kind1, "a")
+        assert (active.version, active.body) == (2, {"n": 2})
         assert {v.version: v.body for v in await store.list_versions(kind1, "a")} == {
             1: {"n": 1},
             2: {"n": 2},
@@ -237,7 +239,8 @@ async def test_an_overwriting_restore_adds_nothing_to_a_standing_policy_history(
     report = await import_versioned_documents(payload, "overwrite")
 
     assert (report.updated, report.details["skipped_existing"], report.errors) == (0, 1, [])
-    assert await store.get_active_version_and_body("ac_policy", policy_history) == (2, {"n": 2})
+    active = await store.get_active_version_and_body("ac_policy", policy_history)
+    assert (active.version, active.body) == (2, {"n": 2})
     assert [v.version for v in await store.list_versions("ac_policy", policy_history)] == [1, 2]
 
 

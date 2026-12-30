@@ -41,13 +41,14 @@ class ThreadPage:
     thread lies past the page.
 
     That total is the route's indexed thread count for an unfiltered listing, or the number of
-    matches a bounded filter scan FOUND. ``truncated`` is True when a filter scan spent its
-    budget before the index was exhausted, so the page (and ``total``) is a bounded view and
-    matches may lie beyond it — surfaced LOUDLY, never a silent cut.
+    matches this page of a bounded filter scan FOUND. ``examined`` is how many threads this page
+    looked at. ``truncated`` is True when a filter scan spent its budget before the index was
+    exhausted, so matches may lie past ``next`` — surfaced LOUDLY, never a silent cut.
     """
 
     threads: list[ThreadSummary]
     total: int
+    examined: int
     truncated: bool = False
     next: SortedSetPosition | None = None
 
@@ -58,37 +59,34 @@ class TranscriptPage:
 
     Oldest first by default, newest first under ``newest_first``. For an unfiltered read that total
     is the thread's indexed record count and a ``total`` of 0 is a thread the index no longer holds
-    at all; for a ``q`` search it is the number of matches a bounded scan FOUND. ``truncated`` is
-    True when a search spent its budget before the index was exhausted, so matches may lie beyond
-    the page — surfaced LOUDLY, never a silent cut. ``next`` is the place in the thread's index the
-    next page reads after, ``None`` when no record lies past the page.
+    at all; for a ``q`` search it is the number of matches this page of a bounded scan FOUND.
+    ``examined`` is how many records this page looked at. ``truncated`` is True when a search spent
+    its budget before the index was exhausted, so matches may lie past ``next`` — surfaced LOUDLY,
+    never a silent cut. ``next`` is the place in the thread's index the next page reads after,
+    ``None`` when no record lies past the page.
     """
 
     records: list[ConversationRecord]
     total: int
+    examined: int
     truncated: bool = False
     next: SortedSetPosition | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class RouteSearchPosition:
-    """A route search match's place: its thread's place in the route's activity index, then its own in the thread's.
+    """A route search's place: a thread's place in the route's activity index, then a record's in the thread's.
 
-    The search walks both newest first, so a place past another is lower in that pair's order.
+    ``record`` is ``None`` where the thread was read to its end.
     """
 
     thread: SortedSetPosition
-    record: SortedSetPosition
-
-    def follows(self, boundary: RouteSearchPosition) -> bool:
-        """Whether this place lies past ``boundary`` in the search's order."""
-        mine = (self.thread.score, self.thread.member, self.record.score, self.record.member)
-        theirs = (boundary.thread.score, boundary.thread.member, boundary.record.score, boundary.record.member)
-        return mine < theirs
+    record: SortedSetPosition | None
 
     def to_token(self) -> str:
         """The place as an opaque page cursor."""
-        return pack_cursor(*self.thread.to_parts(), *self.record.to_parts())
+        record = ("", "") if self.record is None else self.record.to_parts()
+        return pack_cursor(*self.thread.to_parts(), *record)
 
     @classmethod
     def from_token(cls, token: str) -> RouteSearchPosition:
@@ -99,20 +97,22 @@ class RouteSearchPosition:
     def _from_parts(cls, thread_score: str, thread_id: str, record_score: str, message_id: str) -> RouteSearchPosition:
         return cls(
             thread=SortedSetPosition.from_parts(thread_score, thread_id),
-            record=SortedSetPosition.from_parts(record_score, message_id),
+            record=SortedSetPosition.from_parts(record_score, message_id) if record_score or message_id else None,
         )
 
 
 @dataclass(frozen=True)
 class MessageSearchPage:
-    """One page of a route search's matches, newest-active thread first, with the matches the bounded scan found.
+    """One page of a route search's matches, newest-active thread first; ``total`` counts this page's.
 
-    ``truncated`` is True when the scan spent a budget before the route was exhausted; ``next`` is the
-    place the next page reads after, ``None`` when no match lies past the page.
+    ``examined`` is how many records this page looked at. ``truncated`` is True when the scan spent a
+    budget before the route was exhausted; ``next`` is the place the next page reads after, ``None``
+    when the route is exhausted.
     """
 
     records: list[ConversationRecord]
     total: int
+    examined: int
     truncated: bool
     next: RouteSearchPosition | None
 

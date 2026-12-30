@@ -11,7 +11,7 @@ the interaction store runs on the interactions fake.
 from __future__ import annotations
 
 import asyncio
-import importlib
+import base64
 import json
 import logging
 import time
@@ -22,20 +22,37 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
-from tai42_contract.channels import ChannelDelivery, ChannelDeliveryError, ChannelNotification, SendOutcome
-from tai42_contract.conversations import ReplyTo, ReplyToStatus, channel_door
-from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse, ResumeItem
+from tai42_contract.channels import (
+    AnswerClaim,
+    AnswerClaimOutcome,
+    ChannelDelivery,
+    ChannelDeliveryError,
+    ChannelNotification,
+    SendOutcome,
+)
+from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
+from tai42_contract.conversations import ReplyTo, ReplyToStatus, TargetConversationConfig
+from tai42_contract.interactions import (
+    MEDIA_ROUTE_PREFIX,
+    AnswerFormat,
+    InteractionRequest,
+    InteractionResponse,
+    ResumeItem,
+)
 from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_kit.time_testing import park_until, wait_reached
 from tai42_kit.utils.state_context import state_context
 from tests._fakes.addressing_channels import AddressingChannel
 
+from tai42_skeleton.channels import notify as notify_module
+from tai42_skeleton.conversations import route_connection, working_signal
 from tai42_skeleton.conversations import sends as sends_module
-from tai42_skeleton.conversations import working_signal
-from tai42_skeleton.conversations.models import AskReply, AskSend, ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.pair_code_mask import PAIR_CODE_MASK
+from tai42_skeleton.conversations.send_models import AskReply, AskSend
 from tai42_skeleton.conversations.thread_ids import route_thread_id
 from tai42_skeleton.conversations.turn import completion_delivery
-from tai42_skeleton.interactions import InteractionStore, continuation_due, continuation_frame
+from tai42_skeleton.interactions import InteractionStore, callback_claim, continuation_due, continuation_frame
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions import reaper as reaper_module
@@ -64,6 +81,7 @@ from .._interactions_store import configure_interactions_store
 from .._refused_characters import refused_characters
 from ._working_signal_support import CountingChannel, actives, install_app, settle, stop_all
 from .conftest import LuaEnv, _channel_route, create_record, keys_naming, past_deadline
+from .fetched_media import PICTURE, image
 
 _IDENTITY = "+15550001111"
 _ADDRESS = "+15550002222"
@@ -76,22 +94,6 @@ _CALLER_CONTEXT = StateContext(
     actor="u-1",
     turn_id="t-1",
 )
-
-
-def _router():
-    from tai42_contract.app import tai42_app
-
-    from tai42_skeleton.app.instance import app as skeleton_app
-
-    with tai42_app.bound(skeleton_app):
-        from tai42_skeleton.routers import interactions as router
-
-    return router
-
-
-def _callback():
-    _router()
-    return importlib.import_module("tai42_skeleton.routers.interactions.callback")
 
 
 class _AskChannel(AddressingChannel):
@@ -126,13 +128,27 @@ class _AskChannel(AddressingChannel):
         raise NotImplementedError
 
 
+class _KeepingChannel(_AskChannel):
+    """A channel that accepts its one delivery and keeps the frame it was handed."""
+
+    fetches_media_from_this_deployment = False
+
+    def __init__(self) -> None:
+        super().__init__("ok")
+        self.delivered: list[ChannelDelivery] = []
+
+    async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:
+        self.delivered.append(delivery)
+        return await super().deliver(delivery)
+
+
 @pytest.fixture
 def interactions(monkeypatch, fake_redis, fake_client_ctx):
     """The interaction store, every door that touches it pointed at the one interactions fake."""
     configure_interactions_store(monkeypatch)
     set_public_base_url(monkeypatch, "https://cb.example")
     settings = InteractionsSettings(delivery_max_attempts=3, delivery_retry_backoff_seconds=0.01)
-    for module in (helper_module, _router(), continuation_module, continuation_due, interaction_ops):
+    for module in (helper_module, callback_claim, continuation_module, continuation_due, interaction_ops):
         monkeypatch.setattr(module, "client_ctx", fake_client_ctx)
         monkeypatch.setattr(module, "interactions_settings", lambda: settings)
 
@@ -214,18 +230,21 @@ async def _the_record(lua_env: LuaEnv) -> ConversationRecord:
     return record
 
 
-async def _claim_over_the_channel(
-    interactions, answer, medium_message_id: str | None = "reply-mid-1", reply_to_medium_message_id: str | None = None
-):
+async def _claim(interactions, answer, *, external: bool = False, **medium_ids: str | None) -> AnswerClaim:
     state = await interactions.store.get_state(interactions.fake, _INTERACTION)
     assert state is not None
-    return await _router()._record_callback_answer(
-        interactions.fake,
-        interactions.store,
-        interactions.settings,
-        "tkt",
-        _INTERACTION,
-        state,
+    if external:
+        asked = {"answer_format": AnswerFormat.EXTERNAL, "format_payload": {"url": "https://cb.example/x"}}
+        state = state.model_copy(update={"request": state.request.model_copy(update=asked)})
+    beside = {"medium_message_id": None, "reply_to_medium_message_id": None, **medium_ids}
+    return await callback_claim.claim_typed_answer(_INTERACTION, state, answer, ticket="tkt", params=None, **beside)
+
+
+async def _claim_over_the_channel(
+    interactions, answer, medium_message_id: str | None = "reply-mid-1", reply_to_medium_message_id: str | None = None
+) -> AnswerClaim:
+    return await _claim(
+        interactions,
         answer,
         medium_message_id=medium_message_id,
         reply_to_medium_message_id=reply_to_medium_message_id,
@@ -273,7 +292,7 @@ async def test_a_stranded_ask_never_claims_a_count_of_attempts(lua_env, interact
     await past_deadline(lua_env, seen[0].message_id)
     await lua_env.store.settle_due_sends()
     seen.append(await _the_record(lua_env))
-    assert (await _claim_over_the_channel(interactions, "yes")).status_code == 200
+    assert (await _claim_over_the_channel(interactions, "yes")).outcome is AnswerClaimOutcome.ANSWERED
     seen.append(await _the_record(lua_env))
 
     assert [record.delivery_status for record in seen] == [
@@ -422,7 +441,7 @@ async def test_an_ask_past_its_timeout_whose_question_is_gone_ends_failed_with_n
     record = await _the_record(lua_env)
     assert channel.calls == 0
     assert record.delivery_status is DeliveryStatus.FAILED
-    assert record.error == "no delivery attempt went out: the question was answered or gone first"
+    assert "already timed out" in (record.error or "")
     assert record.sends == []
     assert record.ask == AskSend(
         interaction_id=_INTERACTION, answer_format="text", sensitive=False, attempts=0, timed_out_attempts=[]
@@ -435,7 +454,7 @@ async def test_an_ask_past_its_timeout_answered_first_ends_failed_with_nothing_s
     async def answer_first():
         state = await interactions.store.get_state(interactions.fake, _INTERACTION)
         assert state is not None
-        assert (await _claim_over_the_channel(interactions, "yes")).status_code == 200
+        assert (await _claim_over_the_channel(interactions, "yes")).outcome is AnswerClaimOutcome.ANSWERED
 
     await _ask(lua_env, interactions, channel, timed_out=True, before=answer_first)
 
@@ -452,8 +471,8 @@ async def test_a_reply_that_landed_before_the_last_attempt_failed_ends_delivered
 
     async def during(call):
         if call == 3:
-            response = await _claim_over_the_channel(interactions, "yes")
-            assert response.status_code == 200
+            claim = await _claim_over_the_channel(interactions, "yes")
+            assert claim.outcome is AnswerClaimOutcome.ANSWERED
         statuses.append((await _the_record(lua_env)).delivery_status)
 
     channel = _AskChannel("raise", "raise", "raise", during=during)
@@ -531,9 +550,9 @@ async def test_a_reply_after_the_ask_ended_without_an_outcome_moves_it_to_delive
 async def test_a_reply_on_a_provisional_ask_moves_it_to_delivered(lua_env, interactions):
     await _ask(lua_env, interactions, _AskChannel("ok"))
 
-    response = await _claim_over_the_channel(interactions, "yes")
+    claim = await _claim_over_the_channel(interactions, "yes")
 
-    assert response.status_code == 200
+    assert claim.outcome is AnswerClaimOutcome.ANSWERED
     record = await _the_record(lua_env)
     assert record.delivery_status is DeliveryStatus.DELIVERED
     assert record.ask_reply is not None
@@ -565,16 +584,10 @@ async def test_a_reply_on_a_sending_ask_is_kept_and_its_end_writes_delivered(scr
 
 async def test_an_external_reply_claimed_at_the_callback_door_sets_ask_reply(lua_env, interactions):
     await _ask(lua_env, interactions, _AskChannel("ok"))
-    state = await interactions.store.get_state(interactions.fake, _INTERACTION)
-    assert state is not None
-    external = {"answer_format": AnswerFormat.EXTERNAL, "format_payload": {"url": "https://cb.example/x"}}
-    state = state.model_copy(update={"request": state.request.model_copy(update=external)})
 
-    response = await _callback()._claim_external(
-        interactions.fake, interactions.store, interactions.settings, "tkt", _INTERACTION, state, {"ok": 1}
-    )
+    claim = await _claim(interactions, {"ok": 1}, external=True)
 
-    assert response.status_code == 200
+    assert claim.outcome is AnswerClaimOutcome.ANSWERED
     record = await _the_record(lua_env)
     assert record.delivery_status is DeliveryStatus.DELIVERED
     assert record.ask_reply is not None
@@ -586,9 +599,9 @@ async def test_an_external_reply_claimed_at_the_callback_door_sets_ask_reply(lua
 async def test_a_reply_to_a_sensitive_ask_is_recorded_without_its_body(sensitive, lua_env, interactions):
     await _ask(lua_env, interactions, _AskChannel("ok"), sensitive=sensitive)
 
-    response = await _claim_over_the_channel(interactions, "s3cret-reply")
+    claim = await _claim_over_the_channel(interactions, "s3cret-reply")
 
-    assert response.status_code == 200
+    assert claim.outcome is AnswerClaimOutcome.ANSWERED
     record = await _the_record(lua_env)
     assert record.delivery_status is DeliveryStatus.DELIVERED
     assert record.ask is not None
@@ -613,20 +626,9 @@ async def test_a_reply_to_a_sensitive_ask_is_recorded_without_its_body(sensitive
 async def test_a_channel_reply_carries_its_medium_id_onto_the_stored_response(lua_env, interactions):
     await _ask(lua_env, interactions, _AskChannel("ok"))
 
-    state = await interactions.store.get_state(interactions.fake, _INTERACTION)
-    assert state is not None
-    response = await _router()._record_callback_answer(
-        interactions.fake,
-        interactions.store,
-        interactions.settings,
-        "tkt",
-        _INTERACTION,
-        state,
-        "yes",
-        medium_message_id="reply-mid-1",
-    )
+    claim = await _claim_over_the_channel(interactions, "yes")
 
-    assert response.status_code == 200
+    assert claim.outcome is AnswerClaimOutcome.ANSWERED
     answered = await interactions.store.get_state(interactions.fake, _INTERACTION)
     assert answered is not None
     assert answered.response is not None
@@ -636,9 +638,9 @@ async def test_a_channel_reply_carries_its_medium_id_onto_the_stored_response(lu
 async def test_a_channel_reply_carries_both_its_medium_ids_onto_the_stored_response(lua_env, interactions):
     await _ask(lua_env, interactions, _AskChannel("ok"))
 
-    response = await _claim_over_the_channel(interactions, "yes", reply_to_medium_message_id="ask-1")
+    claim = await _claim_over_the_channel(interactions, "yes", reply_to_medium_message_id="ask-1")
 
-    assert response.status_code == 200
+    assert claim.outcome is AnswerClaimOutcome.ANSWERED
     state = await interactions.store.get_state(interactions.fake, _INTERACTION)
     assert state is not None
     assert state.response is not None
@@ -650,9 +652,9 @@ async def test_a_channel_reply_carries_both_its_medium_ids_onto_the_stored_respo
 async def test_a_reply_quoting_the_ask_records_the_quote_on_its_ask_reply(sensitive, lua_env, interactions):
     await _ask(lua_env, interactions, _AskChannel("ok"), sensitive=sensitive)
 
-    response = await _claim_over_the_channel(interactions, "yes", reply_to_medium_message_id="ask-1")
+    claim = await _claim_over_the_channel(interactions, "yes", reply_to_medium_message_id="ask-1")
 
-    assert response.status_code == 200
+    assert claim.outcome is AnswerClaimOutcome.ANSWERED
     record = await _the_record(lua_env)
     assert record.ask_reply is not None
     quote = ReplyTo(message_id="ask-1", status=ReplyToStatus.FOUND, text="proceed?")
@@ -687,7 +689,7 @@ async def _seed_quoted(lua_env: LuaEnv) -> None:
 
 async def _quoting_answer_recorded(interactions) -> None:
     """Claim the ask with a reply quoting ``mid-quoted`` in the interaction store alone, so the
-    waiter can wake before the callback door has written the ask record's ``ask_reply``."""
+    waiter can wake before the ask record's ``ask_reply`` is written."""
     response = InteractionResponse(
         interaction_id=_INTERACTION,
         answer="yes",
@@ -733,19 +735,18 @@ async def test_a_sync_ask_answered_through_the_door_frames_the_answers_message(l
     install_app(monkeypatch, channel)
 
     async def _target(route_name: str, client_address: str):
-        route: Any = SimpleNamespace(door=channel_door("twilio"), our_identity=_IDENTITY)
-        return completion_delivery.CompletionTarget(route, _ADDRESS)
+        return completion_delivery.CompletionTarget(_channel_route(our_identity=_IDENTITY), _ADDRESS)
 
     monkeypatch.setattr(completion_delivery, "resolve_completion_target", _target)
     await _ask(lua_env, interactions, _AskChannel("ok"))
     newest_at_claim: list[str | None] = []
-    claim = interactions.store.record_answer
+    record_answer = InteractionStore.record_answer
 
-    async def _claim(*args, **kwargs):
+    async def _record_answer(*args, **kwargs):
         newest_at_claim.append(await lua_env.store.newest_inbound_message_id("twilio", _IDENTITY, _ADDRESS))
-        return await claim(*args, **kwargs)
+        return await record_answer(*args, **kwargs)
 
-    monkeypatch.setattr(interactions.store, "record_answer", _claim)
+    monkeypatch.setattr(InteractionStore, "record_answer", _record_answer)
 
     async def _sync_ask() -> None:
         await _await_the_answer(interactions)
@@ -758,11 +759,11 @@ async def test_a_sync_ask_answered_through_the_door_frames_the_answers_message(l
             await settle()
             assert channel.calls == []
 
-            response = await _claim_over_the_channel(interactions, "yes", medium_message_id="M-9")
+            claim = await _claim_over_the_channel(interactions, "yes", medium_message_id="M-9")
             await waiter
             await settle()
 
-            assert response.status_code == 200
+            assert claim.outcome is AnswerClaimOutcome.ANSWERED
             assert newest_at_claim == ["M-9"]
             assert actives(channel)[0] == (True, _ADDRESS, "M-9")
     finally:
@@ -804,9 +805,9 @@ async def test_the_interaction_store_keeps_the_quoted_id_and_never_the_quoted_te
     await _ask(lua_env, interactions, _AskChannel("ok"))
     await _seed_quoted(lua_env)
 
-    response = await _claim_over_the_channel(interactions, "yes", reply_to_medium_message_id="mid-quoted")
+    claim = await _claim_over_the_channel(interactions, "yes", reply_to_medium_message_id="mid-quoted")
 
-    assert response.status_code == 200
+    assert claim.outcome is AnswerClaimOutcome.ANSWERED
     record = await _the_record(lua_env)
     assert record.ask_reply is not None
     assert record.ask_reply.reply_to == ReplyTo(
@@ -824,7 +825,7 @@ async def test_the_interaction_store_keeps_the_quoted_id_and_never_the_quoted_te
 async def test_a_reply_quoting_nothing_records_no_quote(lua_env, interactions):
     await _ask(lua_env, interactions, _AskChannel("ok"))
 
-    assert (await _claim_over_the_channel(interactions, "yes")).status_code == 200
+    assert (await _claim_over_the_channel(interactions, "yes")).outcome is AnswerClaimOutcome.ANSWERED
 
     record = await _the_record(lua_env)
     assert record.ask_reply is not None
@@ -841,9 +842,9 @@ async def test_a_store_fault_resolving_the_quote_leaves_the_won_claim_answered(
 
     monkeypatch.setattr(lua_env.store, "resolve_message_ref", _broken)
     with caplog.at_level(logging.ERROR):
-        response = await _claim_over_the_channel(interactions, "yes", reply_to_medium_message_id="ask-1")
+        claim = await _claim_over_the_channel(interactions, "yes", reply_to_medium_message_id="ask-1")
 
-    assert response.status_code == 200
+    assert claim.outcome is AnswerClaimOutcome.ANSWERED
     assert "ask reply for interaction i-1 not recorded" in caplog.text
     record = await _the_record(lua_env)
     assert record.ask_reply is None
@@ -993,8 +994,8 @@ async def test_with_no_conversations_store_an_ask_still_delivers_and_its_reply_i
     await _ask(None, interactions, channel)
 
     assert channel.calls == 1
-    response = await _claim_over_the_channel(interactions, "yes")
-    assert response.status_code == 200
+    claim = await _claim_over_the_channel(interactions, "yes")
+    assert claim.outcome is AnswerClaimOutcome.ANSWERED
     state = await interactions.store.get_state(interactions.fake, _INTERACTION)
     assert state is not None
     assert state.status == "answered"
@@ -1023,9 +1024,9 @@ async def test_an_ask_forgotten_in_its_retry_loop_is_deleted_by_its_end_and_a_la
     assert await keys_naming(lua_env, mid) == set()
     assert any(mid in message and "forgotten" in message for message in caplog.messages)
 
-    response = await _claim_over_the_channel(interactions, "yes")
+    claim = await _claim_over_the_channel(interactions, "yes")
 
-    assert response.status_code == 200
+    assert claim.outcome is AnswerClaimOutcome.ANSWERED
     assert await lua_env.redis.exists(lua_env.store.settings.keyspace.record_key(mid)) == 0
     assert await keys_naming(lua_env, mid) == set()
 
@@ -1038,9 +1039,9 @@ async def test_a_reply_whose_ask_record_is_gone_is_a_warning_naming_the_interact
     await lua_env.redis.delete(lua_env.store.settings.keyspace.record_key(record.message_id))
 
     with caplog.at_level(logging.WARNING):
-        response = await _claim_over_the_channel(interactions, "yes")
+        claim = await _claim_over_the_channel(interactions, "yes")
 
-    assert response.status_code == 200
+    assert claim.outcome is AnswerClaimOutcome.ANSWERED
     assert any(
         _INTERACTION in message and record.message_id in message and "gone" in message for message in caplog.messages
     )
@@ -1057,29 +1058,29 @@ async def test_an_asks_send_record_is_found_gone_or_unknown(lua_env, interaction
     assert await lua_env.store.ask_send_record(_INTERACTION) == (record.message_id, None)
 
 
-async def test_a_session_s_ask_names_the_session_as_its_own_output_and_no_turn(lua_env, interactions, monkeypatch):
+async def _session_ask(lua_env: LuaEnv, monkeypatch, channel: _AskChannel, shape: AskShape, answer_format: str) -> str:
+    """Raise and deliver the session ``s-1``'s ask over ``channel`` on the route ``line``; returns its id."""
     from tai42_contract.app import tai42_app
 
     from tai42_skeleton.app.instance import app as skeleton_app
 
     principal_rows(monkeypatch, {"alice": "human"})
-    await lua_env.manager.put_route(_channel_route())
     place = SessionAskPlace(
         session_id="s-1",
         owner="alice",
         identity="svc-key",
         fingerprint="",
         state_context=None,
-        address=AnsweredAddress("twilio", _ADDRESS, _IDENTITY),
+        address=AnsweredAddress("twilio", _ADDRESS, _IDENTITY, "line"),
     )
     skeleton_app._channel_registry.reset()
     try:
         with tai42_app.bound(skeleton_app):
-            tai42_app.channels.register("twilio", _AskChannel("ok"))
+            tai42_app.channels.register("twilio", channel)
             draft = await draft_session_ask(
                 place,
-                AskShape(question="proceed?"),
-                answer_format="text",
+                shape,
+                answer_format=answer_format,
                 schema=None,
                 verifier=None,
                 expiry_at=datetime.now(UTC) + timedelta(minutes=5),
@@ -1089,9 +1090,145 @@ async def test_a_session_s_ask_names_the_session_as_its_own_output_and_no_turn(l
             await deliver_session_ask(prepared, "s-1")
     finally:
         skeleton_app._channel_registry.reset()
+    return draft.interaction_id
 
-    message_id = await lua_env.redis.get(lua_env.store.settings.keyspace.ask_send_key(draft.interaction_id))
+
+async def _record_of_ask(lua_env: LuaEnv, interaction_id: str) -> ConversationRecord:
+    message_id = await lua_env.redis.get(lua_env.store.settings.keyspace.ask_send_key(interaction_id))
+    assert message_id is not None
     record = await lua_env.store.get_record(message_id)
     assert record is not None
+    return record
+
+
+async def test_a_session_s_ask_names_the_session_as_its_own_output_and_no_turn(lua_env, interactions, monkeypatch):
+    await lua_env.manager.put_route(_channel_route())
+
+    asked = await _session_ask(lua_env, monkeypatch, _AskChannel("ok"), AskShape(question="proceed?"), "text")
+
+    record = await _record_of_ask(lua_env, asked)
     assert (record.sent_by, record.answer) == ("ask", "proceed?")
     assert (record.target_kind, record.target_name, record.turn_message_id) == ("session", "s-1", None)
+
+
+async def test_a_structured_ask_with_no_question_is_sent_and_recorded_as_its_payload_s_text(
+    lua_env, interactions, monkeypatch
+):
+    await lua_env.manager.put_route(_channel_route())
+    channel = _KeepingChannel()
+
+    shape = AskShape(question="", payload={"intent": "approve", "amount": 3})
+    asked = await _session_ask(lua_env, monkeypatch, channel, shape, "free")
+
+    [frame] = channel.delivered
+    assert (frame.answer_format, frame.question) == ("text", '{"intent": "approve", "amount": 3}')
+    assert (await _record_of_ask(lua_env, asked)).answer == frame.question
+
+
+@pytest.mark.parametrize(
+    ("from_this_deployment", "base"), [(False, "https://cb.example"), (True, "")], ids=["a-vendor", "a-served-page"]
+)
+async def test_a_question_s_picture_is_kept_as_the_platform_s_and_sent_as_the_channel_s_reader_fetches_it(
+    from_this_deployment, base, lua_env, interactions, monkeypatch, fake_client_ctx
+):
+    monkeypatch.setattr(notify_module, "client_ctx", fake_client_ctx)
+    await lua_env.manager.put_route(_channel_route())
+    channel = _KeepingChannel()
+    channel.fetches_media_from_this_deployment = from_this_deployment
+    picture = image(f"data:image/png;base64,{base64.b64encode(PICTURE).decode('ascii')}")
+
+    asked = await _session_ask(lua_env, monkeypatch, channel, AskShape(question="this one?", media=[picture]), "text")
+
+    state = await interactions.store.get_state(interactions.fake, asked)
+    assert state is not None
+    [kept] = state.request.media
+    assert kept.url.startswith(MEDIA_ROUTE_PREFIX)
+    [frame] = channel.delivered
+    assert [item.url for item in frame.media or []] == [base + kept.url]
+    [part] = (await _record_of_ask(lua_env, asked)).answer_parts or []
+    assert part.media == [kept]
+
+
+async def test_a_refused_connection_of_the_ask_s_route_ends_the_question_and_fails_its_record(
+    lua_env, interactions, monkeypatch
+):
+    async def _refused(connection_id: str, principal: str) -> Any:
+        raise ConnectionRefusedByResolverError("reconnect the account")
+
+    async def _standing(connection_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(route_connection, "resolve_named_connection", _refused)
+    monkeypatch.setattr(route_connection, "load_connection", _standing)
+    await lua_env.manager.put_route(_channel_route().model_copy(update={"connection_id": "conn-1"}))
+    channel = _KeepingChannel()
+
+    with pytest.raises(ChannelDeliveryError, match="reconnect the account") as caught:
+        await _session_ask(lua_env, monkeypatch, channel, AskShape(question="proceed?", interaction_id="i-9"), "text")
+
+    assert caught.value.retryable is False
+    assert channel.delivered == []
+    assert await interactions.store.get_state(interactions.fake, "i-9") is None
+    record = await _record_of_ask(lua_env, "i-9")
+    assert record.delivery_status is DeliveryStatus.FAILED
+    assert "reconnect the account" in (record.error or "")
+
+
+async def _multichannel(lua_env: LuaEnv, *, on: bool) -> None:
+    await lua_env.manager.target_configs.upsert(
+        TargetConversationConfig(target_kind="agent", target_name="echo", multichannel=on)
+    )
+
+
+@pytest.mark.parametrize("multichannel", [True, False])
+@pytest.mark.parametrize(
+    ("answer", "masked"),
+    [
+        ("it is LINK-ABCD1234", f"it is {PAIR_CODE_MASK}"),
+        ({"code": "LINK-ABCD1234", "size": 3}, {"code": PAIR_CODE_MASK, "size": 3}),
+    ],
+)
+async def test_a_reply_carrying_a_pairing_code_is_recorded_masked_and_handed_over_as_given(
+    answer, masked, multichannel, lua_env, interactions
+):
+    await _multichannel(lua_env, on=multichannel)
+    await _ask(lua_env, interactions, _AskChannel("ok"))
+
+    claim = await _claim(interactions, answer, external=isinstance(answer, dict))
+
+    assert claim.outcome is AnswerClaimOutcome.ANSWERED
+    record = await _the_record(lua_env)
+    assert record.ask_reply is not None
+    assert record.ask_reply.answer == (masked if multichannel else answer)
+    state = await interactions.store.get_state(interactions.fake, _INTERACTION)
+    assert state is not None
+    assert state.response is not None
+    assert state.response.answer == answer
+
+
+@pytest.mark.parametrize(("sent_on", "replied_on"), [(False, True), (True, False)])
+async def test_a_reply_is_masked_by_its_routes_target_as_it_stands_at_the_reply(
+    sent_on, replied_on, lua_env, interactions
+):
+    await _multichannel(lua_env, on=sent_on)
+    await _ask(lua_env, interactions, _AskChannel("ok"))
+    await _multichannel(lua_env, on=replied_on)
+
+    await _claim_over_the_channel(interactions, "LINK-ABCD1234")
+
+    record = await _the_record(lua_env)
+    assert record.ask_reply is not None
+    assert record.ask_reply.answer == (PAIR_CODE_MASK if replied_on else "LINK-ABCD1234")
+
+
+@pytest.mark.parametrize("multichannel", [True, False])
+async def test_a_reply_whose_route_is_gone_is_masked_by_what_its_record_states(multichannel, lua_env, interactions):
+    await _multichannel(lua_env, on=multichannel)
+    await _ask(lua_env, interactions, _AskChannel("ok"))
+    assert await lua_env.manager.delete_route("line")
+
+    await _claim_over_the_channel(interactions, "LINK-ABCD1234")
+
+    record = await _the_record(lua_env)
+    assert record.ask_reply is not None
+    assert record.ask_reply.answer == (PAIR_CODE_MASK if multichannel else "LINK-ABCD1234")

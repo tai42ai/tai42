@@ -37,11 +37,27 @@ afterEach(() => {
 });
 
 describe('terminal states', () => {
+  it("draws the route's own ended sentence on the banner and in the composer", () => {
+    const root = document.createElement('div');
+    root.id = 'root';
+    root.dataset.words = JSON.stringify({ session_ended: 'This talk is over.' });
+    document.body.appendChild(root);
+    stream.state = streamState({ sessionExpired: true });
+
+    render(app());
+    root.remove();
+
+    expect(screen.getByRole('alert')).toHaveTextContent('This talk is over.');
+    expect(screen.getByLabelText('Message')).toHaveAttribute('placeholder', 'This talk is over.');
+  });
+
   it('asks for a reload once the session is gone, and refuses to send', () => {
     stream.state = streamState({ sessionExpired: true });
     render(app());
 
-    expect(screen.getByRole('alert')).toHaveTextContent('Reload the page');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Your chat session ended — reload the page to start a new one.',
+    );
     expect(screen.getByLabelText('Message')).toBeDisabled();
   });
 
@@ -54,7 +70,7 @@ describe('terminal states', () => {
 
     await send(user, 'hello');
 
-    expect(await screen.findByText(/Reload the page to start a new one/)).toBeInTheDocument();
+    expect(await screen.findByText(/reload the page to start a new one/)).toBeInTheDocument();
   });
 
   it('says so plainly when the deployment runs no transcript store', () => {
@@ -107,7 +123,7 @@ describe('questions', () => {
 
     await user.click(screen.getByRole('button', { name: 'Yes' }));
 
-    expect(api.answerQuestion).toHaveBeenCalledWith('int-1', true);
+    expect(api.answerQuestion).toHaveBeenCalledWith('site-alpha', 'int-1', true);
     expect(screen.getByLabelText('Message')).toHaveFocus();
   });
 
@@ -124,7 +140,7 @@ describe('questions', () => {
     // The cookie is the whole credential: a question the door no longer knows the
     // session for takes the page down with it, rather than leaving live widgets
     // and a composer on a session that can accept nothing.
-    expect(screen.getByText(/Reload the page to start a new one/)).toBeInTheDocument();
+    expect(screen.getByText(/reload the page to start a new one/)).toBeInTheDocument();
     expect(screen.getByText('Session ended')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Yes' })).not.toBeInTheDocument();
     expect(screen.getByLabelText('Message')).toBeDisabled();
@@ -141,7 +157,9 @@ describe('form cards', () => {
     await user.type(screen.getByRole('textbox', { name: /note/i }), 'ship it');
     await user.click(screen.getByRole('button', { name: 'Send' }));
 
-    await waitFor(() => expect(api.submitForm).toHaveBeenCalledWith('tok-1', { note: 'ship it' }));
+    await waitFor(() =>
+      expect(api.submitForm).toHaveBeenCalledWith('site-alpha', 'tok-1', { note: 'ship it' }),
+    );
     expect(await screen.findByText('Sent')).toBeInTheDocument();
   });
 
@@ -156,7 +174,7 @@ describe('form cards', () => {
     await user.type(screen.getByRole('textbox', { name: /note/i }), 'ship it');
     await user.click(screen.getByRole('button', { name: 'Send' }));
 
-    expect(await screen.findByText(/Reload the page to start a new one/)).toBeInTheDocument();
+    expect(await screen.findByText(/reload the page to start a new one/)).toBeInTheDocument();
     // The locked page withdraws the form's controls behind the badge.
     expect(screen.getByText('Session ended')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument();

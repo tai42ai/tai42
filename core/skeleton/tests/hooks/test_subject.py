@@ -4,6 +4,7 @@ state write during the fire is keyed and attributed to the fire's acting princip
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 
 import pytest
@@ -126,7 +127,7 @@ async def test_key_expr_that_is_not_a_nonempty_string_fails_the_fire(make_app, p
             target_kind="tool", target_name="assistant", kind="person", key_expr=TemplatedText(content=".actor")
         )
     )
-    with pytest.raises(ValueError, match="must yield a non-empty string"):
+    with pytest.raises(ValueError, match=r"^hook 'h' subject key_expr must yield a non-empty string, got "):
         await InMemoryHooksManager._run_hook(
             hook, payload, door="hook", idempotency_key="run-1", mark_acted=MarkRecorder()
         )
@@ -150,6 +151,26 @@ async def test_key_expr_by_id_renders_then_resolves_the_subject_key(make_app) ->
     assert ctx is not None
     assert ctx.candidates is not None
     assert ctx.candidates.by_kind == {"person": "p-42"}
+
+
+@pytest.mark.usefixtures("process_app_bound")
+@pytest.mark.parametrize(
+    ("program", "refusal"),
+    [
+        ("this is ( not jq", "subject.key_expr is refused: "),
+        ("$parked[0].id", "subject.key_expr is refused: "),
+        ("{{ missing.field }}", "subject.key_expr "),
+    ],
+    ids=["no jq", "a variable the key reads none of", "no render"],
+)
+async def test_a_key_expr_that_would_fail_each_fire_is_refused_at_the_write(program: str, refusal: str) -> None:
+    manager = _manager()
+    hook = _hook(
+        HookSubject(target_kind="tool", target_name="assistant", kind="person", key_expr=TemplatedText(content=program))
+    )
+    with pytest.raises(ValueError, match=f"hook 'h': {re.escape(refusal)}"):
+        await manager.register(hook)
+    assert await manager.list_hooks() == {}
 
 
 async def test_hook_deposits_its_state_binding_on_the_ambient_invocation(make_app) -> None:
@@ -177,6 +198,7 @@ async def test_hook_deposits_its_state_binding_on_the_ambient_invocation(make_ap
     inv = seen[0]
     assert inv is not None
     assert inv.state_binding == binding
+    assert inv.binding_owner == "owner-alice"
 
 
 def _manager() -> InMemoryHooksManager:

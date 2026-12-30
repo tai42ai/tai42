@@ -54,9 +54,7 @@ def uninstall_notes(spec: PluginSpec) -> list[str]:
         for item in env_selected_items(spec)
     ]
     for item in mcp_entry_items(spec):
-        # An item serving its connector's sub-services carries no ``mcp`` block of its own.
-        block = {} if item.mcp is None else item.mcp.model_dump(exclude_none=True)
-        orphaned = sorted({ref.var for ref in scan_env_marker_refs(block)})
+        orphaned = sorted({ref.var for ref in scan_env_marker_refs(item.model_dump(exclude_none=True)["mcp"])})
         if orphaned:
             notes.append(
                 f"removed MCP server {item.name!r}; its stored env value(s) are LEFT untouched — "

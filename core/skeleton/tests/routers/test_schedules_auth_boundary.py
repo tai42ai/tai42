@@ -13,6 +13,8 @@ from __future__ import annotations
 import pytest
 from starlette.routing import Route
 
+from tai42_skeleton.access_control.path_canon import canonicalize_path
+from tai42_skeleton.access_control.role_gate import reset_route_index, resolve_route_meta
 from tai42_skeleton.routers import schedules as router
 
 from ._auth_boundary import AUTHED, boundary_client
@@ -50,3 +52,15 @@ def test_server_datetime_rejected_without_auth(guarded_client):
 
 def test_delete_rejected_without_auth(guarded_client):
     assert guarded_client.delete("/api/schedules/nightly").status_code in (401, 403)
+
+
+@pytest.mark.parametrize(
+    ("method", "action"), [("DELETE", ""), ("POST", "/share"), ("POST", "/unshare")], ids=["delete", "share", "unshare"]
+)
+def test_the_access_decision_reads_an_encoded_slash_as_part_of_the_schedule_s_name(method: str, action: str) -> None:
+    reset_route_index()
+
+    meta = resolve_route_meta(canonicalize_path(f"/api/schedules/reports%2Fdaily{action}"), method)
+
+    assert meta is not None
+    assert meta.path == f"/api/schedules/{{schedule_name}}{action}"

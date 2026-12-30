@@ -1,11 +1,15 @@
 ---
 title: WhatsApp channel (Meta Cloud API)
-description: Configure the Meta Cloud API WhatsApp channel — the CHANNEL_WHATSAPP_ env group, the single webhook, rich messages, and the template window.
+description: Connect WhatsApp numbers through the Meta Cloud API — the CHANNEL_WHATSAPP_ settings, the Meta app, rich messages, and the template window.
 ---
 
 Bridge a WhatsApp number carried by the Meta Cloud API to an agent, or deliver
 `ask` questions into it. Unlike Twilio, this channel sends interactive
 controls, media, and pre-approved templates.
+
+Each number is a [connection](/concepts/connectors) of the connector `whatsapp`, which this
+plugin ships. The plugin's settings describe the deployment and its Meta app; a number's token,
+ids and PIN are its connection's and stand in no setting.
 
 ## Enable it
 
@@ -21,30 +25,43 @@ inherited connection-tuning fields) point the plugin-owned correlation store.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `CHANNEL_WHATSAPP_ACCESS_TOKEN` | unset | Graph API bearer token for the send (one token serves many numbers). Secret. |
-| `CHANNEL_WHATSAPP_APP_SECRET` | unset | Keys the `X-Hub-Signature-256` HMAC the inbound door checks over the raw body. Secret. |
-| `CHANNEL_WHATSAPP_VERIFY_TOKEN` | unset | Shared secret echoed during Meta's GET webhook verification handshake. Secret. |
-| `CHANNEL_WHATSAPP_API_BASE_URL` | `https://graph.facebook.com/v23.0` | Graph API origin with a pinned version. Overridable so a test stub can stand in; production leaves the default. |
-| `CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID` | unset | `phone_number_id` used as the sender for `ask` when none is routed. |
-| `CHANNEL_WHATSAPP_ALLOWED_RECIPIENTS` | empty | Whitelist of `wa_id`s a caller-requested recipient must be on (`ask` only). Comma-separated or JSON list. |
-| `CHANNEL_WHATSAPP_HTTP_TIMEOUT_SECONDS` | `30` | Timeout for the outbound send and the loopback answer forward. |
-| `CHANNEL_WHATSAPP_DEDUPE_TTL` | `172800` | Seconds a handled `wamid` stays remembered (replay guard). |
-| `CHANNEL_WHATSAPP_TEMPLATE_CONTACT_WINDOW_DAYS` | `30` | Rolling "seen within N days" window for template-send recipient policy; `0` disables known-contact tracking (allowlist-only). |
-| `CHANNEL_WHATSAPP_REDIS_URL` | unset | Connection for the correlation store. |
-| `CHANNEL_WHATSAPP_WABA_ID` | unset | WhatsApp Business Account id that owns Flows; required on the `form` paths. |
-| `CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY` | unset | Business RSA-2048 private key (PEM) the Flow data endpoint decrypts with; required only for an **endpoint-driven** form (one that reacts, carries a shape the Flow cannot check itself, or draws a field per case). Secret. |
+| `CHANNEL_WHATSAPP_APP_ID` | unset | The Meta app's id. The sign-up page opens Meta's dialog with it, and the sign-up's code is exchanged under it. Meta's word that a business removed the app is matched by it too, so set it even where numbers are only pasted. |
+| `CHANNEL_WHATSAPP_APP_SECRET` | unset | The Meta app's secret. Keys the `X-Hub-Signature-256` HMAC the inbound door checks over the raw body, and exchanges the sign-up's code. Secret. |
+| `CHANNEL_WHATSAPP_VERIFY_TOKEN` | unset | Shared secret Meta sends in its GET webhook verification handshake; each number's webhook subscription is made with it. Secret. |
+| `CHANNEL_WHATSAPP_SIGNUP_CONFIG_ID` | unset | The id of the Meta app's sign-up configuration the dialog is opened with. Needed only for the sign-up way. |
+| `CHANNEL_WHATSAPP_DEFAULT_CONNECTION` | unset | The connection that sends where no route names one: a `notify_user` that names a recipient, or a question asked outside any conversation. A connection id, as `tai connections list` prints it. Unset, such a send is refused. |
+| `CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY` | unset | The deployment's RSA-2048 private key (PEM) the Flow data endpoint decrypts with; required only for an **endpoint-driven** form (one that reacts, carries a shape the Flow cannot check itself, or draws a field per case). Secret. |
 | `CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY_PASSPHRASE` | unset | Passphrase for an encrypted `CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY` PEM. Secret. |
-| `CHANNEL_WHATSAPP_FLOW_ENDPOINT_URI` | unset | Public URL of the Flow data endpoint, configured on an endpoint-driven Flow; required only for an endpoint-driven form. |
+| `CHANNEL_WHATSAPP_API_BASE_URL` | `https://graph.facebook.com/v23.0` | Graph API origin with a pinned version. Overridable so a test stub can stand in; production leaves the default. |
+| `CHANNEL_WHATSAPP_ALLOWED_RECIPIENTS` | empty | WhatsApp ids a template send may reach when the recipient is not a known contact of the sending number; comma-separated or a JSON list. Questions and replies are not fenced by it. |
+| `CHANNEL_WHATSAPP_HTTP_TIMEOUT_SECONDS` | `30` | Timeout for each call to the Graph API. |
+| `CHANNEL_WHATSAPP_DEDUPE_TTL` | `172800` | Seconds a handled `wamid` stays remembered (replay guard). |
+| `CHANNEL_WHATSAPP_TEMPLATE_CONTACT_WINDOW_DAYS` | `30` | Rolling "seen within N days" window for template-send recipient policy; `0` disables known-contact tracking (allowlist-only). A number may set its own ([below](#a-numbers-own-settings)). |
 
-## Point the webhook at the deployment
+Two platform settings matter here too. `TAI_PUBLIC_BASE_URL` is the deployment's public HTTPS
+address: the webhook address a number is subscribed with and the forms' data endpoint are both
+built from it, so a number cannot connect without it. `CHANNELS_PROBE_INTERVAL_SECONDS`
+(default `300`) is how often each number's credential is checked
+([below](#when-meta-refuses-a-numbers-credential)).
 
-Meta uses a **single** webhook endpoint for verification, inbound messages, and
-delivery statuses (configured in the Meta App dashboard):
+## Set up the Meta app
 
-- Callback URL → `{public base URL}/api/channels/whatsapp/inbound`
-- Verify token → the value of `CHANNEL_WHATSAPP_VERIFY_TOKEN`
+The Meta app is the deployment's, and these steps are done once, in Meta's App Dashboard:
 
-On subscribe, Meta sends a `GET` with `hub.challenge`; the door echoes it as a
+1. **The webhook.** One endpoint serves verification, inbound messages, delivery statuses and
+   account events:
+   - Callback URL → `{public base URL}/api/channels/whatsapp/inbound`
+   - Verify token → the value of `CHANNEL_WHATSAPP_VERIFY_TOKEN`
+2. **The webhook fields.** Subscribe the app to `messages` and to `account_update`. Connecting a
+   number points its messaging account's messages at this deployment by itself, but Meta sends
+   account events to the app's own callback URL alone. Where one Meta app serves several deployments, a
+   deployment whose address is not that callback URL receives no account events.
+3. **The sign-up**, only where people connect by the sign-up way. Create a sign-up
+   configuration and put its id in `CHANNEL_WHATSAPP_SIGNUP_CONFIG_ID`; that configuration also
+   decides whether the tokens it yields expire. Add the deployment's public host, over HTTPS, to
+   the app's **Allowed domains** and **Valid OAuth redirect URIs**.
+
+When it verifies the callback URL, Meta sends a `GET` with `hub.challenge`; the door echoes it as a
 `text/plain` body only when the verify token matches. Inbound messages and delivery statuses then arrive
 as signed `POST`s on the same URL. A delivery status for a **bridge** message
 updates its answer record (a `failed` ends it `failed`); a status for a
@@ -52,38 +69,151 @@ updates its answer record (a `failed` ends it `failed`); a status for a
 `delivery_receipt` event onto that send's monitoring trace — `failed` as an
 `ERROR`. A status neither owns is acknowledged and ignored.
 
+## Connect a number
+
+Connect a number on the Studio's Connectors screen or with `tai connections connect`. There are
+two ways:
+
+- **Sign up with Meta** (`signup`) — asks for the number's PIN, then opens a page of this
+  deployment with one button, *Continue with Meta*. Sign in there, pick the number and finish
+  Meta's dialog; the number is connected when the dialog finishes. A dialog closed before its end
+  connects nothing: start again from the Connectors screen. A sign-up that does not hand back one
+  number and exactly one messaging account is refused; connect that number by entering its values.
+- **Enter the values yourself** (`paste`) — takes the phone number id, the messaging account id
+  (Meta's WhatsApp Business Account id), an access token of this deployment's Meta app, and the
+  PIN. The token is tried on the number before anything is kept, and Meta's refusal is shown as
+  Meta words it.
+
+```bash
+tai connections connect whatsapp --way paste \
+  --field phone_number_id=109999888877776 --field waba_id=102222333344445 \
+  --field-file access_token=token.txt --field-file pin=pin.txt
+```
+
+The **PIN** is the number's six-digit two-step verification PIN. A number that has one gives its
+own; a number without one takes the six digits given here.
+
+The connection is known by the number's **`phone_number_id`** and shows its messaging account id
+and its display number. A number is connected once on a deployment. An expiry is shown only where
+Meta states one when the sign-up completes; whether a sign-up's token expires is chosen in the
+app's sign-up configuration.
+
+**A number still in use in the WhatsApp Business app does not connect**, by either way, and no
+message history is brought over. Take the number out of the app first, and back up its chats
+before that: Meta deletes them with the account there. After a sign-up refused for this reason the
+number stays onboarded at Meta until you end that in the app (Settings > Account > Business
+Platform > Disconnect Account); then take the number out of the app and connect it again.
+
+### What a connect does at Meta
+
+Every connect and every reconnect does the same three things with the number's token, and doing
+them again is safe:
+
+1. It subscribes the Meta app to the messaging account's webhooks, with this deployment's
+   `/api/channels/whatsapp/inbound` as the address. Reconnect after `TAI_PUBLIC_BASE_URL`
+   changes.
+2. It registers the number for the Cloud API with its PIN. Meta allows a number **10
+   registrations in 72 hours**, and blocks it for 72 hours past that; each connect and each
+   reconnect spends one.
+3. Where `CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY` is set, it registers the matching public key on the
+   number, which endpoint-driven forms need ([Form asks](#form-asks)). Reconnect each number
+   after setting or changing the key.
+
+A refusal by Meta at any of them refuses the connect with Meta's text; at a reconnect the
+connection stays as it was.
+
+### What a disconnect leaves at Meta
+
+A disconnect ends the connection here and calls nothing at Meta: the app's subscription to the
+messaging account stays, and the token stays live. To end those, the business removes the app from
+its account at Meta.
+
+### A number's own settings
+
+A number may set its own value over some of the deployment's settings, on its card on the
+Studio's Connectors screen or with `tai connections settings`. One left unset uses the
+deployment's value.
+
+| Setting | Over | Effect |
+| --- | --- | --- |
+| `template_contact_window_days` | `CHANNEL_WHATSAPP_TEMPLATE_CONTACT_WINDOW_DAYS` | Days a person who wrote to this number may be sent a template without being on the allowed list. It counts from the person's next message; `0` records no known contact for this number. |
+| `media` | the `MEDIA_INGEST_*` caps and allowlists | The largest file of each kind this number receives, and the types it accepts: `max_image_bytes`, `max_audio_bytes`, `max_video_bytes`, `max_document_bytes`, `image_mime_allowlist`, `audio_mime_allowlist`, `video_mime_allowlist`, `document_mime_allowlist`, `document_none_sniff_mime_allowlist`. A number that sets the document list and leaves `document_none_sniff_mime_allowlist` unset has the deployment's types of the second that are on its own list. |
+
+```bash
+tai connections settings <connection-id> \
+  --settings '{"template_contact_window_days": 7, "media": {"max_image_bytes": 2000000}}'
+```
+
+What is given replaces all the number had set.
+
+### When Meta refuses a number's credential
+
+When Meta refuses the credential itself (error code `190` or `0`), the connection goes to the
+state `error` with Meta's text and its owner is told. That is found in two places: at a send, which
+fails with the same refusal, and at a check of every connected number once per
+`CHANNELS_PROBE_INTERVAL_SECONDS`. Any other failure — a rate limit, a `5xx`, a refused
+recipient — says nothing about the credential and changes nothing on the connection.
+
+Two account events do the same to every connection of the messaging account they name, and the
+connection then reads:
+
+- *WhatsApp reported PARTNER_APP_UNINSTALLED: the business removed the app from this account.* —
+  only where the app removed is the one `CHANNEL_WHATSAPP_APP_ID` names; with that setting unset
+  this event changes nothing.
+- *WhatsApp reported DISABLED_UPDATE: this WhatsApp Business account is disabled.*
+
+The way back is **Reconnect** on the connection's row, or `tai connections reconnect <id>` with the
+way's fields.
+
 ## Create a bridge route
 
-`our_identity` is the number's **`phone_number_id`** (from the Meta dashboard),
-not the display number:
+A WhatsApp route names the connection it answers from:
 
 ```bash
 tai conversations create chat-line \
   --door channel:whatsapp --target-name chat --runs-as chat-bot \
-  --identity 109999888877776
+  --connection <connection id>
 ```
 
-In Studio, pick whatsapp as the route's Channel; the Our identity field then shows this hint.
+`tai connections list` prints the id. In Studio, pick whatsapp as the route's channel, then the
+number under **Connection**. The connection is one of the route owner's own or one shared with
+everyone; any other is refused. The route's `our_identity` is the number's `phone_number_id`,
+written from the connection, so `--identity` is refused on this channel.
+
+One number answers through one route: a second route for the same number is refused, whoever owns
+the first. Every reply on the route goes out with its connection, read for the route's owner at
+each send. When that read is refused (the connection was disconnected, needs a reconnect, or is
+no longer shared) nothing goes out, and the message is listed among the failed ones
+([below](#the-24-hour-window-and-templates)).
+
+An inbound message for a number that has no connection here, or whose connection cannot be used,
+is dropped and logged. Meta is answered as if it was accepted, so it does not send it again.
 
 ## Rich messages
 
-- **Interactive select asks** — when a `select` question is delivered, its
-  options render as native WhatsApp controls: a short set becomes tappable reply
+- **Interactive asks** — the options of a `select` question, and the suggested replies of a
+  `text` question, render as native WhatsApp controls: a short set becomes tappable reply
   buttons, a longer set a list message. Past WhatsApp's row cap, or when an
   option's text is too long for a button or row, the ask falls back to the
-  numbered-text prompt so the person always sees every option in full. Either way
-  the answer is the option text.
+  numbered-text prompt so the person always sees every option in full. Either way a tap
+  answers with the option text; a `text` question also takes any words typed.
+- **Long questions** — a question sent as plain text (a `text` question, a numbered list, a
+  link) that is longer than WhatsApp's 4096 characters goes out as several messages, in order,
+  with nothing cut.
 - **Rich notifications** — `notify_user` renders the full outbound vocabulary:
   **media** (image / document / video / audio each as its own native message; a
   link appended to the body), tappable **options** (`ReplyOption` → reply
   buttons or a list, sending an authored `id` on the wire when set; a lone
   `LinkOption` → a `cta_url` URL button), multi-section **lists** with per-row
-  descriptions (`sections`), a media **header** + text **footer** on an
+  descriptions (`sections`; more than ten rows across all the sections go out as numbered
+  text), a media **header** + text **footer** on an
   interactive message, a shared **location**, an **ask-less form** (`schema`, an
   in-chat Flow), and out-of-window
   [**templates**](#the-24-hour-window-and-templates). A choice surface, `schema`,
   and `template` are mutually exclusive on one send; media and location may
-  combine with a choice surface. A channel that cannot render a given field never
+  combine with a choice surface. An image, video or document header sits on top of reply
+  buttons or a URL button; a WhatsApp list and numbered text take no media header, so there the
+  header goes out first, as its own message. An audio header is always its own message. A channel that cannot render a given field never
   receives it (the send gates on the matching `supports_*` capability flag).
 
 ## Form asks
@@ -107,6 +237,16 @@ keeps the value of the case whose condition holds under the field's own name. A
 `format: date` or `format: date-time` field's `minDate`, `maxDate` and `unavailableDates`
 values ride each send's form data, not the published Flow, which holds only which of
 those bounds the field has: forms that differ only in a date bound's value share one Flow.
+
+A `visibleWhen` condition compares its controlling field as that field's control holds the value: a
+text field as text, a number as a number (`007` is `7`), a yes/no as a yes/no. On a later page of
+an endpoint-driven form (below) a number is compared as the text the person typed. A field is hidden
+whenever its controlling field is hidden, on the same page and on a later one, and the review page
+follows the same conditions. The controlling field cannot be one whose control holds a list — a
+multiple-choice field or a chip grid, single or multiple pick — because WhatsApp cannot compare a
+list. Such a form is refused before anything is sent (a session's form question then goes out as a
+link to the question): *form property '…': visibleWhen names '…',
+whose value is a list; WhatsApp compares a text, a number or a yes/no alone*.
 
 A `format: date-time` field is drawn as a calendar and, under it, a time field when the send
 names its `time_zone`: the person's date and clock time are read in that zone and come back as one
@@ -251,15 +391,15 @@ button that opens the Flow reads `wording.form.open` (else *Fill form*, ≤20
 characters), a page-less form's screen title reads `wording.form.title` (else *Form*)
 and its terminal button reads `wording.form.submit` (else *Submit*, ≤35 characters),
 each page's own primary button reads its `button_label` (else *Continue*/*Submit*,
-≤35 characters), and a `select` ask's or options/sections notification's list-opening
-button reads `wording.choice.label` (else *Choose an option*, ≤20 characters) with its
-numbered-text fallback hint reading `wording.choice.reply_hint` (else *Reply with the
-text of one option.*). A non-form `confirm`/`external` ask is a text link whose line
+≤35 characters), and the list-opening button of a `select` ask, a `text` ask's suggested
+replies or an options/sections notification reads `wording.choice.label` (else *Choose an
+option*, ≤20 characters) with its numbered-text fallback hint reading
+`wording.choice.reply_hint` (else *Reply with the text of one option.*). A non-form `confirm`/`external` ask is a text link whose line
 reads `wording.lines.answer_link` (its `{url}` token filled with the callback link,
-else *Answer here: {url}*); WhatsApp draws no `wording.answer` button. When the callback
-door rejects a form answer, the re-sent Flow's body reads `wording.answer.rejected`
+else *Answer here: {url}*); WhatsApp draws no `wording.answer` button. When the platform
+refuses a form answer, the re-sent Flow's body reads `wording.answer.rejected`
 with its `{reason}` token filled with the line: the sender's `wording.form.error_line`
-when set, else the door's reason led by the field label. The token is empty when there is
+when set, else the platform's reason led by the field label. The token is empty when there is
 neither. Without `wording.answer.rejected` the body reads a generic lead and the line.
 The template is capped at deliver so the line always fits Meta's message body, and an
 `error_line` longer than 500 characters is refused at deliver too.
@@ -270,12 +410,12 @@ several values) publishes as an endpoint-driven Flow whose footers
 and reacting controls call this plugin's encrypted Flow **data endpoint**
 (`/api/channels/whatsapp/flow-data`, which answers the encrypted reply as a `text/plain`
 body); a declared reaction runs only once the screen's shapes are clean. Such a form —
-an ask or an ask-less form notification alike — needs the business key material
-(`CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY` + `CHANNEL_WHATSAPP_FLOW_ENDPOINT_URI`, and the
-public key registered for the sending number through the admin-only
-`POST /api/channels/whatsapp/flow-encryption` route, which derives it from the private
-key) and is refused loudly, before anything is sent, without it. See the plugin README
-for the provisioning steps.
+an ask or an ask-less form notification alike — needs `CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY`
+and is refused loudly, before anything is sent, without it (a session's form question then goes
+out as a link to the question). The endpoint's address is built from
+`TAI_PUBLIC_BASE_URL`, and the public key is registered on each number when it connects
+([What a connect does at Meta](#what-a-connect-does-at-meta)). Every Flow is created and
+published under the messaging account of the number that sends it.
 
 Each schema property name may use any character, while a Flow component name must be
 an identifier (`[A-Za-z_][A-Za-z0-9_]*`). The channel maps each property to a unique
@@ -303,9 +443,9 @@ one that is not a JSON object) is logged at warning and the participant gets one
 or the route's `reply_texts.rejected_unreadable`) with a rejection event of kind `form`;
 a redelivery of the same message sends no second notice.
 
-If the platform rejects a submitted answer (a value fails the answer schema at the
-door — a case no in-form check could see), the **same form is re-sent** — same steps,
-same prefill, with the door's reason shown above it as *Label: sentence* (*Your last
+If the platform refuses a submitted answer (a value fails the answer schema
+— a case no in-form check could see), the **same form is re-sent** — same steps,
+same prefill, with the platform's reason shown above it as *Label: sentence* (*Your last
 answer could not be accepted: Email address: Enter a valid email address*) — so the
 participant can correct and resubmit. This repeats
 up to a fixed retry cap; past the cap the participant reads the sender's
@@ -323,14 +463,14 @@ chat; a late reply to it arrives as a new inbound turn.
 
 ## Inbound entry parameters
 
-When an inbound message enters the conversation **bridge** as a fresh turn (no
-pending question to answer), the channel forwards opaque **entry parameters**
-alongside the turn text, delivered verbatim to a `tool` target's payload under
-`params`. The platform attaches no meaning and no trust; a consumer opts into the
-keys it understands:
+The channel forwards opaque **entry parameters** beside what the participant sent. On a
+message that enters the conversation **bridge** as a fresh turn they are delivered
+verbatim to a `tool` target's payload under `params`; on a reply that answers a pending
+question they reach the asker beside the answer. The platform attaches no meaning and no
+trust; a consumer opts into the keys it understands:
 
-- `reply_id` (+ `reply_description` for a list row) — an interactive tap that is
-  not an answer carries its question-bound wire id.
+- `reply_id` (+ `reply_description` for a list row) — an interactive tap carries the wire
+  id of the button or row.
 - `flow_token` — a completed Flow (`nfm_reply`) that is not an answer to a pending
   ask (the ask was withdrawn, lapsed or already answered, or the token is another
   ask's) carries the token the Flow held; the submitted values ride as the turn
@@ -350,7 +490,7 @@ keys it understands:
 Entry params are bounded at the door (at most 16 keys, each value at most 512 characters,
 the whole set at most 2048 bytes). Because Meta redelivers a failed webhook, this door
 **drops** rather than refuses: an over-cap value is dropped on its own, an over-bound set is
-dropped whole, and the participant's message still bridges. Every drop is logged at
+dropped whole, and the participant's message still bridges or answers. Every drop is logged at
 `WARNING` (naming the door and the bound, never a value) and counted on
 `tai_entry_params_dropped_total{door="channel:whatsapp"}`.
 
@@ -371,8 +511,9 @@ list row), a template quick-reply and a completed Flow carry the `context.id` of
 that held the buttons or the Flow, so each is a reply to that message.
 
 When the reply answers a pending question, the asker receives the same `reply_to` beside
-the unchanged answer. WhatsApp sends no entry parameters with an answer, so the asker's
-`params` is `null`. A reaction is not a reply: `reaction_message_id` names the message the
+the unchanged answer, and the reply's button and ad details as `params` (`reply_id`,
+`reply_description`, `button_payload` and the `referral_*` keys; `null` when it carried
+none). A reaction is not a reply: `reaction_message_id` names the message the
 emoji was applied to.
 
 ## Inbound media
@@ -389,9 +530,9 @@ there is none.
 
 If the bytes cannot be received, the participant is told once and the media is not bridged:
 
-- **too large** — the object exceeds the operator's per-kind byte cap;
-- **unsupported type** — the sniffed content is not on its kind's allowlist (or the declared
-  and sniffed types disagree);
+- **too large** — the object exceeds its kind's byte cap, the number's own or else the operator's;
+- **unsupported type** — the sniffed content is not on its kind's allowlist, the number's own
+  or else the operator's (or the declared and sniffed types disagree);
 - **could not receive** — the media object has expired or is gone, or no media store is
   configured.
 
@@ -400,8 +541,7 @@ the message is never lost. A **transient** fetch fault (a `5xx`, a timeout, or a
 is not rejected: the webhook returns non-2xx, Meta redelivers, and the per-message claim
 guards against a double turn.
 
-Params ride only on the bridge path — a tap or quick-reply that **answers** a
-pending question surfaces none (the answer path carries no params). Meta inbound
+Meta inbound
 error notices (`errors[]`) are always logged at warning and never bridged; an
 **unsupported-message-type** notice (`code 131051`) — participant content the
 channel cannot receive — additionally sends the participant the one generic
@@ -461,10 +601,11 @@ per-button `buttons` (`{"kind": "quick_reply", "payload": ...}` or
 key is refused before the send. Because
 a template is billed and delivered cold, the
 channel fences who may receive one: the recipient must be on
-`CHANNEL_WHATSAPP_ALLOWED_RECIPIENTS`, or be a **known contact** — a number the
-inbound webhook received a message from within
-`CHANNEL_WHATSAPP_TEMPLATE_CONTACT_WINDOW_DAYS`. A template send to a cold,
-unlisted number is refused loudly.
+`CHANNEL_WHATSAPP_ALLOWED_RECIPIENTS`, or be a **known contact** of the sending number —
+someone that number received a message from within its own `template_contact_window_days`, or
+else `CHANNEL_WHATSAPP_TEMPLATE_CONTACT_WINDOW_DAYS`. A template send to a cold,
+unlisted recipient is refused loudly. The list fences nothing else: questions, replies and
+media reach any recipient the caller names, inside the 24-hour window.
 
 ## Message ids and addresses
 
@@ -472,9 +613,20 @@ The conversation bridge records every message this channel sends to a participan
 the ids and addresses it records:
 
 - An inbound message, and a reply to a question, passes its `wamid` as the medium message id.
-- `resolve_address` returns the sending phone number id and the recipient as the caller names
-  it. A completed send reports Meta's `contacts[0].wa_id` for the recipient, the id an inbound
-  message from them carries as `from`; it can differ in form from the number the send named.
+- A participant's address is what Meta names them by: their number, in digits with no `+`, or,
+  where WhatsApp withholds the number, the **business-scoped user id** Meta gives in its place
+  (two letters, a period, then letters and digits: `US.13491208655302741918`). The platform
+  treats either as an opaque address. A person Meta shows by number in one message and by id in
+  another has one conversation per address, which the pairing command joins
+  ([Link a person across channels](/guides/link-a-person-across-channels)).
+- A send takes a number or such an id as its recipient. A typed number is one address however it
+  is written: `+1 555-000-1111` is the person who writes from `15550001111`. It goes to Meta as
+  typed, so write the `+` and the country code: without the `+`, Meta puts the sending number's
+  own country code in front.
+- An id goes to Meta as an id. Meta refuses one kind of message to it, an authentication
+  template with a one-tap, zero-tap or copy-code button, and the send fails with Meta's error.
+- A completed send reports the recipient as Meta's answer names them, a number for a send to a
+  number and the id for a send to an id. A number may come back in another form than the one sent.
   A send that went out as several messages reports every `wamid`, in send order.
 
 ## Working-on-it signal
@@ -482,7 +634,8 @@ the ids and addresses it records:
 While a reply is owed to the participant — a message's turn once its target starts
 running, the wait after they answer a question, a parked run that resumes — the
 platform re-sends WhatsApp's **typing indicator** ahead of Meta's ~25 s dismissal
-window until the reply is sent, so the participant sees it for the wait
+window until the reply is sent — for a message a session took as its input, until the
+session's reply is sent or its turn on the message ends — so the participant sees it for the wait
 rather than only the first few seconds — best effort: Meta dismisses it on any message
 the run sends mid-way, and it returns at the next refresh. A message's turn shows nothing while it waits for its
 slot, or when its thread is in manual mode; a parked run that resumes in a manual-mode
@@ -493,9 +646,10 @@ indicator points at the participant's newest WhatsApp message, so a parked run t
 resumes by its expiry, by an answer from someone else, or by an answer given through
 the link shows it too; only a conversation in which the participant has not written
 within the answer retention shows none. One stretch of showing it is
-bounded by the `CONVERSATIONS_WORKING_SIGNAL_MAX_SECONDS` ceiling (`0` disables it
-entirely), with `CONVERSATIONS_WORKING_SIGNAL_REFRESH_MARGIN_SECONDS` the margin it
-refreshes ahead of each lapse. An inbound message is marked **read** the moment it is received,
+bounded by the route's own `working_signal_max_seconds`, else by
+`CONVERSATIONS_WORKING_SIGNAL_MAX_SECONDS` (`0` disables it entirely), with
+`CONVERSATIONS_WORKING_SIGNAL_REFRESH_MARGIN_SECONDS` the margin it refreshes ahead of
+each lapse. An inbound message is marked **read** the moment it is received,
 independent of the indicator.
 
 ## See also

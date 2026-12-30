@@ -101,7 +101,11 @@ def _namespaces_held() -> list[str]:
 def test_an_exec_finds_its_disks_and_private_directory_where_the_session_s_root_mounts_them(
     runtime: LocalSandboxSession,
 ) -> None:
-    assert (runtime.workspace_path, runtime.home_path, runtime.private_dir_path) == ("/workspace", "/home/user", "/tmp")
+    assert (runtime.workspace_path, runtime.home_path, runtime.private_dir_path) == (
+        "/workspace",
+        "/home/user",
+        "/.tai42",
+    )
 
 
 # -- the exec's way in -------------------------------------------------------------
@@ -112,7 +116,7 @@ async def test_an_exec_is_handed_whole_to_the_entry_with_the_holder_s_namespaces
 ) -> None:
     # A provider that is not root: the entry's command differs for one that is.
     monkeypatch.setattr(os, "geteuid", lambda: 1000)
-    wrapped = ["sh", "-c", 'exec "$@"', "tai-exec", "/tmp/tai-env", "0", "cat", "a file"]
+    wrapped = ["sh", "-c", 'exec "$@"', "tai-exec", "/.tai42/tai-env", "0", "cat", "a file"]
     result = await runtime._exec(wrapped, cwd="/workspace/sub", timeout_seconds=30, max_output_bytes=1 << 20)
     assert (result.exit_code, result.stderr) == (0, "")
     seen = json.loads(result.stdout)

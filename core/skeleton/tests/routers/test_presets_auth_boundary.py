@@ -29,6 +29,7 @@ _ROUTES = [
     Route("/api/presets/{name}/rollback", router.rollback_preset, methods=["POST"]),
     Route("/api/presets/{name}/rename", router.rename_preset, methods=["POST"]),
     Route("/api/presets/validate", router.validate_preset, methods=["POST"]),
+    Route("/api/presets/{name}/versions/validate", router.validate_version, methods=["POST"]),
     Route("/api/presets/{name}/referees", router.preset_referees, methods=["GET"]),
     Route("/api/presets/{name}/versions/{version}/tags", router.set_preset_version_tags, methods=["PUT"]),
 ]
@@ -93,6 +94,11 @@ def test_rename_rejected_without_auth(monkeypatch):
 def test_validate_rejected_without_auth(monkeypatch):
     client = boundary_client(monkeypatch, _ROUTES, _STANCES)
     assert client.post("/api/presets/validate", json={"name": "p"}).status_code in (401, 403)
+
+
+def test_validate_version_rejected_without_auth(monkeypatch):
+    client = boundary_client(monkeypatch, _ROUTES, _STANCES)
+    assert client.post("/api/presets/p/versions/validate", json={}).status_code in (401, 403)
 
 
 def test_referees_rejected_without_auth(monkeypatch):

@@ -26,6 +26,7 @@ CORE_DOORS = frozenset(
         "api:checkpoints",
         "api:config",
         "api:connections",
+        "api:connectors",
         "api:conversations",
         "api:conversations-messages",
         "api:doors",
@@ -62,7 +63,9 @@ CORE_DOORS = frozenset(
         "api:tool-meta",
         "api:tools",
         "api:trigger-links",
+        "api:variables",
         "client-identity",
+        "code",
         "continuation",
         "engine",
         "health",
@@ -80,7 +83,17 @@ CORE_DOORS = frozenset(
 
 # The core doors that run a tool: the model call starts on each beside the tool run.
 CORE_TOOL_DOORS = frozenset(
-    {"api:tools", "mcp", "sub-mcp", "api:conversations-messages", "schedule", "hook", "trigger-link", "continuation"}
+    {
+        "api:tools",
+        "mcp",
+        "sub-mcp",
+        "api:conversations-messages",
+        "schedule",
+        "hook",
+        "trigger-link",
+        "code",
+        "continuation",
+    }
 )
 
 # The management doors whose request dispatches a backend tool.

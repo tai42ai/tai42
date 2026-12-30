@@ -146,6 +146,14 @@ _BUILTIN_ROWS: list[dict[str, str]] = [
         "description": "State the language a conversation is held in.",
     },
     {
+        "name": "signal_working",
+        "kind": "tool",
+        "package": "tai42-skeleton",
+        "source": "builtin",
+        "module": "tai42_skeleton.tools.builtin.working_signal",
+        "description": "Show or stop the typing indicator of the current conversation.",
+    },
+    {
         "name": "send_conversation_message",
         "kind": "tool",
         "package": "tai42-skeleton",

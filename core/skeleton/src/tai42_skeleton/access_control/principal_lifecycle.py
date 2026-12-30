@@ -7,11 +7,12 @@ The accounts providers reach these through :class:`SkeletonAccountsAdminServices
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Literal
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Final, Literal
 
-from tai42_contract.access_control import OWNER_USER_ID_CLAIM
+from tai42_contract.access_control import OWNER_USER_ID_CLAIM, acting_principal
 from tai42_contract.access_control.models import AddedPrincipalKind
+from tai42_contract.accounts import OwnedChoice
 
 from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version, roles
 from tai42_skeleton.access_control.owed_completions import (
@@ -19,13 +20,19 @@ from tai42_skeleton.access_control.owed_completions import (
     OwnedKeysNotRevokedError,
     PolicyHistoryNotWrittenError,
 )
+from tai42_skeleton.access_control.policy_rows import ACCOUNT_ANCHOR_CLAIM, new_account_anchor
 from tai42_skeleton.access_control.policy_store import ac_policy_store
 from tai42_skeleton.access_control.store import access_control_store
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL, DeploymentPrincipalRemovalError
+from tai42_skeleton.access_control.user import (
+    DEPLOYMENT_PRINCIPAL,
+    DeploymentPrincipalRemovalError,
+)
 from tai42_skeleton.operations.limits.store import person_limits_store
 
 if TYPE_CHECKING:
     from tai42_skeleton.access_control.principals_mixin import PrincipalGuard
+
+_DELETE_OWNED_KEY_POLICIES_SQL: Final = "DELETE FROM access_control_policies WHERE policy_data ->> %s = %s"
 
 
 async def create_principal(
@@ -38,12 +45,31 @@ async def create_principal(
 ) -> dict[str, Any]:
     """Create a principal row and apply its role in one guarded transaction: both land or neither.
 
-    A duplicate ``user_id`` raises ``ValueError``; the rest as
+    An id may be one a removed principal bore, and nothing of that principal works for this one: the
+    policy rows of keys it left, and its notifications feed, are deleted with the create, so none is this
+    principal's; this principal's own anchor is a new one, so nothing bound to the former runs as this
+    one; and while the former's end is not done, or a session of it still stands, what it owned still
+    stands under the id, so the create is refused.
+
+    That refusal and a duplicate ``user_id`` raise ``ValueError``; the rest as
     :func:`~tai42_skeleton.access_control.roles.create_under_role`. Returns the created principal row.
     """
+    # The end's modules read the ownership registry off the app, whose server imports this module.
+    from tai42_skeleton.channels.notifications_sink import remove_identity_feed
+    from tai42_skeleton.ownership.end_rows import open_ends_on
+    from tai42_skeleton.sessions.store import owner_has_sessions_on
 
     async def create(guard: PrincipalGuard) -> dict[str, Any]:
-        return await guard.create_principal(user_id, kind, display_name, created_by)
+        created = await guard.create_principal(user_id, kind, display_name, created_by)
+        if await open_ends_on(guard.connection, user_id) or await owner_has_sessions_on(guard.connection, user_id):
+            raise ValueError(f"principal {user_id!r} was removed and its end is not yet complete")
+        await guard.connection.execute(_DELETE_OWNED_KEY_POLICIES_SQL, (OWNER_USER_ID_CLAIM, user_id))
+        # A row there already is an api key's own: the role's assignment refuses its id.
+        if await guard.policy_body(user_id) is None:
+            anchored = {ACCOUNT_ANCHOR_CLAIM: new_account_anchor()}
+            await guard.write_policy(user_id, {"scopes": [], "policy_data": anchored, "condition": None})
+            await remove_identity_feed(user_id)
+        return created
 
     return await roles.create_under_role(user_id, role, create)
 
@@ -139,25 +165,45 @@ async def set_principal_disabled(
         await complete_end(opened.row, opened.holder)
 
 
-async def delete_principal(user_id: str, *, person: str | None = None) -> None:
+async def refuse_removals(user_ids: Collection[str], owned: OwnedChoice | None) -> None:
+    """Raise what refuses the removal of ``user_ids`` together under the one choice ``owned``; write nothing.
+
+    Each is judged as :func:`delete_principal` judges it, the others gone with it: an administrator among
+    them is no enabled admin left and receives nothing. An id with no principal has no end to refuse.
+    """
+    # The end's modules read the ownership registry off the app, whose server imports this module.
+    from tai42_skeleton.ownership.principal_end import refuse_principal_removal
+
+    async with access_control_store().principal_guard_txn() as guard:
+        for user_id in user_ids:
+            if await guard.read(user_id) is None:
+                continue
+            await guard.refuse_if_last_admin(user_id, leaving=user_ids)
+            await refuse_principal_removal(guard, user_id, owned, leaving=user_ids)
+
+
+async def delete_principal(user_id: str, owned: OwnedChoice | None, *, person: str | None = None) -> None:
     """Delete a principal's policy row and principal row under the advisory-locked guard, then revoke owned keys.
 
     Deleting the last enabled admin principal raises
     :class:`~tai42_contract.accounts.errors.LastAdminError` with nothing written. The delete is
     the principal's end: what it holds is listed under the guard and the end refused as
     :func:`~tai42_skeleton.ownership.principal_end.list_principal_end` refuses it, nothing written;
-    its record is written with the delete. The guard deletes both rows in one transaction, with
-    ``person``'s per-person settings override where ``person`` is given, so the rows and the override
-    go together or not at all. After it commits, the owned keys are revoked (see
-    :func:`revoke_owned_keys`), the policy version is bumped, and the end is completed
-    (:func:`~tai42_skeleton.ownership.end_steps.complete_end`). The first of them to fail raises, and
-    nothing after it runs in this call: the keys' revocation as :class:`OwnedKeysNotRevokedError`, the
-    bump as :class:`EnforcementNotRefreshedError`, the end's completion as ``complete_end`` names it,
-    the end left to the ownership completer. The principal is expected to EXIST: a missing policy row
-    or principal row is an invariant breach and raises ``KeyError`` (loud) rather than proceeding
-    silently. The deployment's own principal, the identity the stdio transport serves as, is never
-    removed: its removal raises :class:`~tai42_skeleton.access_control.user.DeploymentPrincipalRemovalError`,
-    nothing written.
+    its record is written with the delete. ``owned`` says whether the team things and shared connections
+    the principal owns are kept, each passing to the administrator performing the removal, or deleted;
+    ``None``, no choice made, stands for a principal that owns none. The guard deletes both rows in
+    one transaction, with ``person``'s per-person settings override where ``person`` is given, so
+    the rows and the override go together or not at all. After it commits, the policy version is
+    bumped, so the principal and every key it owned are refused from the next request, the owned
+    keys are revoked (see :func:`revoke_owned_keys`), and the end is completed
+    (:func:`~tai42_skeleton.ownership.end_steps.complete_end`). The first of them to fail raises,
+    and nothing after it runs in this call: the bump as :class:`EnforcementNotRefreshedError`, the
+    keys' revocation as :class:`OwnedKeysNotRevokedError`, the end's completion as ``complete_end``
+    names it, the end left to the ownership completer. The principal is expected to EXIST: a missing
+    policy row or principal row is an invariant breach and raises ``KeyError`` (loud) rather than
+    proceeding silently. The deployment's own principal, the identity the stdio transport serves as,
+    is never removed: its removal raises
+    :class:`~tai42_skeleton.access_control.user.DeploymentPrincipalRemovalError`, nothing written.
     """
     # The end's modules read the ownership registry off the app, whose server imports this module.
     from tai42_skeleton.ownership.end_steps import complete_end
@@ -167,7 +213,7 @@ async def delete_principal(user_id: str, *, person: str | None = None) -> None:
         raise DeploymentPrincipalRemovalError
     async with access_control_store().principal_guard_txn() as guard:
         await guard.refuse_if_last_admin(user_id)
-        listed = await list_principal_end(guard, user_id, "removed")
+        listed = await list_principal_end(guard, user_id, "removed", owned)
         policy_existed, principal_existed = await guard.delete(user_id)
         if not policy_existed:
             raise KeyError(f"cannot remove policy for unknown principal: {user_id!r}")
@@ -177,13 +223,13 @@ async def delete_principal(user_id: str, *, person: str | None = None) -> None:
             await person_limits_store().remove(person, conn=guard.connection)
         opened = await record_principal_end(guard, listed)
     try:
-        await revoke_owned_keys(user_id)
-    except Exception as exc:
-        raise OwnedKeysNotRevokedError(user_id, exc) from exc
-    try:
         await policy_version.bump_policy_version()
     except Exception as exc:
         raise EnforcementNotRefreshedError(user_id, "removed", exc) from exc
+    try:
+        await revoke_owned_keys(user_id)
+    except Exception as exc:
+        raise OwnedKeysNotRevokedError(user_id, exc) from exc
     if opened is not None:
         await complete_end(opened.row, opened.holder)
 
@@ -217,9 +263,13 @@ class SkeletonAccountsAdminServices:
         """
         await roles.apply_role(user_id, role, change=f"given the role {role}")
 
-    async def remove_policy(self, user_id: str) -> None:
+    async def remove_policy(self, user_id: str, owned: OwnedChoice | None) -> None:
         """Delete a principal's policy AND principal row and revoke every key it owned; see :func:`delete_principal`."""
-        await delete_principal(user_id)
+        await delete_principal(user_id, owned)
+
+    async def refuse_removals(self, user_ids: Collection[str], owned: OwnedChoice | None) -> None:
+        """Raise what refuses the removal of ``user_ids`` together, nothing written; see :func:`refuse_removals`."""
+        await refuse_removals(user_ids, owned)
 
     async def set_user_disabled(
         self, user_id: str, disabled: bool, *, credential_write: Callable[[], Awaitable[None]] | None = None
@@ -230,6 +280,14 @@ class SkeletonAccountsAdminServices:
     async def principal_roles(self, user_ids: Sequence[str]) -> Mapping[str, str | None]:
         """The role each principal holds; see :func:`~tai42_skeleton.access_control.roles.principal_roles`."""
         return await roles.principal_roles(user_ids)
+
+    async def role_exists(self, role: str) -> bool:
+        """Whether ``role`` names a role; see :func:`~tai42_skeleton.access_control.roles.role_exists`."""
+        return await roles.role_exists(role)
+
+    def acting_principal(self) -> str | None:
+        """The principal acting now; see :func:`~tai42_contract.access_control.acting_principal`."""
+        return acting_principal()
 
     async def remove_person_limits(self, person: str) -> None:
         """Delete ``person``'s per-person settings override; a person with none: nothing done."""

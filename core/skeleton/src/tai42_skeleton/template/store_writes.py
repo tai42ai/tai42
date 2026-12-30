@@ -2,9 +2,11 @@
 
 Every write evicts the render state of what it replaced, so the next render reads the new content;
 every delete first refuses an object a holder still names, directly or through a held text that
-includes, extends or imports it at any depth. The check reads the holders' stored records
-under the holder fault mapping (:meth:`StoreWrites._gathered`) and everything else outside it, so
-a fault there propagates as itself.
+includes, extends or imports it at any depth, the held text's language variants included, or that
+holds it alone, its own text holding nothing.
+One removal asks no holder (:meth:`StoreWrites.remove_objects_unasked`). The check reads the
+holders' stored records under the holder fault mapping (:meth:`StoreWrites._gathered`) and
+everything else outside it, so a fault there propagates as itself.
 """
 
 import logging
@@ -25,6 +27,10 @@ from tai42_skeleton.template.errors import (
 
 logger = logging.getLogger(__name__)
 
+#: The holders that hold each of a set of stored ids alone, nothing its text includes held with it, keyed by id; an
+#: id none holds is left out.
+type HeldAlone = Callable[[frozenset[str]], Awaitable[dict[str, list[ReferenceHolder]]]]
+
 
 def _file_delete_head(path: str) -> str:
     return f"file {path} cannot be deleted"
@@ -35,20 +41,24 @@ class _Holds:
     """One read of what holds a set of stored ids, judged for any part of the set.
 
     ``held`` is every held stored id with its holders; ``reaching`` the held ids that reach each id
-    of the set through the texts the walk read.
+    of the set through the texts the walk read, by their own text or a language variant's; ``alone``
+    the holders that hold an id of the set alone.
     """
 
     held: dict[str, list[ReferenceHolder]]
     reaching: dict[str, frozenset[str]]
+    alone: dict[str, list[ReferenceHolder]]
 
     def of(self, ids: frozenset[str]) -> list[ReferenceHolder]:
         """Each holder a delete of one of ``ids``, a part of the set read, breaks.
 
         The holders in ``held`` of one of them or of a held text reaching one, each once and in
-        ``held``'s order.
+        ``held``'s order; then each id's ``alone`` holders, in id order.
         """
         reaching = frozenset().union(*(self.reaching.get(id_, frozenset()) for id_ in ids))
-        return [holder for root, holders in self.held.items() if root in ids or root in reaching for holder in holders]
+        return [
+            holder for root, holders in self.held.items() if root in ids or root in reaching for holder in holders
+        ] + [holder for id_ in sorted(ids) for holder in self.alone.get(id_, [])]
 
 
 class StoreWrites:
@@ -58,9 +68,11 @@ class StoreWrites:
     ``held_templates`` answers every held stored id with its holders (the composition layer's
     referee gather); ``roots_reaching_each`` answers, for each of a set of ids, which of a set of
     stored texts include, extend or import it at any depth, never reading the ids of a third set,
-    those a check judges first; ``evict_id`` drops the render state of one id
-    and ``evict_dir`` of everything under a directory. ``held_templates`` reads the holders' stored
-    records and runs under the holder fault mapping; ``roots_reaching_each`` runs outside it.
+    those a check judges first; ``stored_variants`` answers the stored language variants of a set of
+    ids, each with the id it is a variant of; ``held_alone`` answers the holders that hold one of a
+    set of ids alone; ``evict_id`` drops the render state of one id and ``evict_dir`` of everything
+    under a directory. ``held_templates`` and ``held_alone`` read the holders' stored records and run under
+    the holder fault mapping; ``stored_variants`` and ``roots_reaching_each`` run outside it.
     """
 
     def __init__(
@@ -71,17 +83,21 @@ class StoreWrites:
         roots_reaching_each: Callable[
             [frozenset[str], frozenset[str], frozenset[str]], Awaitable[dict[str, frozenset[str]]]
         ],
+        stored_variants: Callable[[frozenset[str]], Awaitable[dict[str, str]]],
+        held_alone: HeldAlone,
         evict_id: Callable[[str], None],
         evict_dir: Callable[[str], None],
     ) -> None:
         """Write through the provider ``storage`` returns.
 
-        A delete is checked against ``held_templates``, walked forward from the held ids through
-        ``roots_reaching_each``.
+        A delete is checked against ``held_templates``, walked forward from the held ids and their
+        ``stored_variants`` through ``roots_reaching_each``, and against ``held_alone``.
         """
         self._storage = storage
         self._held_templates = held_templates
         self._roots_reaching_each = roots_reaching_each
+        self._stored_variants = stored_variants
+        self._held_alone = held_alone
         self._evict_id = evict_id
         self._evict_dir = evict_dir
 
@@ -111,15 +127,25 @@ class StoreWrites:
     async def _holds(self, ids: frozenset[str], head: str, judged_first: frozenset[str]) -> _Holds:
         """What holds ``ids``, read once, for a check that judges ``judged_first`` before any other id.
 
-        The walk starts from every held id and never reads an id of ``judged_first``, as a root or as a
-        text another root reaches: one of those is judged before any id its text could link, so its
-        text changes no answer. The holders' records are
-        read under their fault mapping, ``head`` naming the refused change; the held texts and what they
-        include are read after them and outside it, so a store fault propagates as itself.
+        The walk starts from every held id and from its stored language variants, any of which a render
+        of it may read in its place: what a variant reaches, the held id reaches. No holder holds a
+        variant itself, a render without it reading another, so one of ``ids`` starts no walk. The walk
+        never reads an id of ``judged_first``, as a root or as a text another root reaches: one of those
+        is judged before any id its text could link, so its text changes no answer. The holders' records
+        are read under their fault mapping, ``head`` naming the refused change; the variants' ids, the
+        held texts and what they include are read after them and outside it, so a store fault propagates
+        as itself.
         """
         held = await self._gathered(self._held_templates(), head)
-        reaching = await self._roots_reaching_each(frozenset(held), ids, judged_first)
-        return _Holds(held, reaching)
+        alone = await self._gathered(self._held_alone(ids), head)
+        variants = await self._stored_variants(frozenset(held))
+        starting = {variant: text for variant, text in variants.items() if variant not in ids}
+        reaching = await self._roots_reaching_each(frozenset({*held, *starting}), ids, judged_first)
+        return _Holds(
+            held,
+            {id_: roots.union(starting[root] for root in roots if root in starting) for id_, roots in reaching.items()},
+            alone,
+        )
 
     async def _refuse_held(self, ids: frozenset[str], head: str) -> None:
         """Raise :class:`StoredObjectHeldError` under ``head`` naming every holder of ``ids``; nothing held passes."""
@@ -148,6 +174,17 @@ class StoreWrites:
         """
         await self._storage().upload_bytes(path, data, content_type)
         self._evict_id(path)
+
+    def _evict_each(self, paths: list[str]) -> None:
+        """Evict each of ``paths`` though an eviction raises, then raise the failures as one :class:`ExceptionGroup`."""
+        failures: list[Exception] = []
+        for path in paths:
+            try:
+                self._evict_id(path)
+            except Exception as exc:
+                failures.append(exc)
+        if failures:
+            raise ExceptionGroup("evicting the deleted objects' compiled entries failed", failures)
 
     @staticmethod
     async def _delete_set(storage: Storage, ids: list[str], *, evict: Callable[[], None]) -> None:
@@ -202,18 +239,16 @@ class StoreWrites:
         """
         async with standing:
             await self.refuse_held_objects(paths)
+            await self._delete_set(self._storage(), paths, evict=lambda: self._evict_each(paths))
 
-            def evict_each() -> None:
-                failures: list[Exception] = []
-                for path in paths:
-                    try:
-                        self._evict_id(path)
-                    except Exception as exc:
-                        failures.append(exc)
-                if failures:
-                    raise ExceptionGroup("evicting the deleted objects' compiled entries failed", failures)
+    async def remove_objects_unasked(self, paths: list[str]) -> None:
+        """Delete the stored objects at ``paths`` whoever names them: no holder is read and none refuses.
 
-            await self._delete_set(self._storage(), paths, evict=evict_each)
+        For the undo of a create, whose object is no stored file yet, and for the removal of a
+        file with its owner's account. The set is deleted and evicted as :meth:`delete_objects`
+        does; an object already absent is deleted already.
+        """
+        await self._delete_set(self._storage(), paths, evict=lambda: self._evict_each(paths))
 
     async def delete_template(self, path: str, *, standing: AbstractAsyncContextManager[object]) -> None:
         """Delete the stored template at ``path`` and evict its compiled entry.

@@ -27,7 +27,7 @@ from tai42_kit.settings import reset_all_settings
 from tai42_channel_telegram.channel import TelegramChannel
 from tai42_channel_telegram.inbound import inbound
 
-from .conftest import make_inbound_request
+from .conftest import CONNECTION_ID, make_inbound_request
 
 _BOT = "123456"
 _HANDLE = "@name"
@@ -76,46 +76,48 @@ def _delivery(
 # -- resolve_address ---------------------------------------------------------------------------
 
 
-def test_resolve_address_with_no_recipient_is_the_bot_and_the_default_chat():
-    assert TelegramChannel().resolve_address(None, None) == ChannelAddress(our_identity=_BOT, address="777")
+async def test_resolve_address_with_no_recipient_is_the_bot_and_the_default_chat():
+    assert await TelegramChannel().resolve_address(None, None) == ChannelAddress(our_identity=_BOT, address="777")
 
 
-def test_resolve_address_keeps_an_allowlisted_recipient():
-    assert TelegramChannel().resolve_address("888", None) == ChannelAddress(our_identity=_BOT, address="888")
+async def test_resolve_address_keeps_an_allowlisted_recipient():
+    assert await TelegramChannel().resolve_address("888", None) == ChannelAddress(our_identity=_BOT, address="888")
 
 
-def test_resolve_address_returns_an_allowlisted_handle_as_given(handle_allowed):
-    assert TelegramChannel().resolve_address(_HANDLE, None).address == _HANDLE
+async def test_resolve_address_returns_an_allowlisted_handle_as_given(handle_allowed):
+    assert (await TelegramChannel().resolve_address(_HANDLE, None)).address == _HANDLE
 
 
-def test_resolve_address_refuses_a_recipient_off_the_allowlist():
+async def test_resolve_address_refuses_a_recipient_off_the_allowlist():
     with pytest.raises(ChannelAddressError, match="not on CHANNEL_TELEGRAM_ALLOWED_RECIPIENTS"):
-        TelegramChannel().resolve_address("666", None)
+        await TelegramChannel().resolve_address("666", None)
 
 
-def test_resolve_address_with_no_recipient_and_no_default_is_an_address_error(monkeypatch: pytest.MonkeyPatch):
+async def test_resolve_address_with_no_recipient_and_no_default_is_an_address_error(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("CHANNEL_TELEGRAM_DEFAULT_RECIPIENT")
     reset_all_settings()
     with pytest.raises(ChannelAddressError, match="CHANNEL_TELEGRAM_DEFAULT_RECIPIENT"):
-        TelegramChannel().resolve_address(None, None)
+        await TelegramChannel().resolve_address(None, None)
 
 
-def test_resolve_address_with_this_bots_identity_takes_the_recipient_verbatim():
-    assert TelegramChannel().resolve_address("555", _BOT) == ChannelAddress(our_identity=_BOT, address="555")
+async def test_resolve_address_with_this_bots_identity_takes_the_recipient_verbatim():
+    assert await TelegramChannel().resolve_address("555", _BOT) == ChannelAddress(our_identity=_BOT, address="555")
 
 
-def test_resolve_address_refuses_another_bots_identity():
-    with pytest.raises(ChannelDeliveryError, match="is not this bot's identity") as refused:
-        TelegramChannel().resolve_address("555", "999999")
-    assert not isinstance(refused.value, ChannelAddressError)
+async def test_resolve_address_takes_the_connected_bot_the_sender_identity_names(connectors):
+    connectors.connect("222", "222:other-token", "0b7e4b5e-1111-4a6b-9c55-000000000002")
+    assert await TelegramChannel().resolve_address("555", "222") == ChannelAddress(our_identity="222", address="555")
 
 
-def test_resolve_address_with_a_malformed_token_is_a_delivery_error(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("CHANNEL_TELEGRAM_BOT_TOKEN", "no-colon-token")
-    reset_all_settings()
-    with pytest.raises(ChannelDeliveryError) as refused:
-        TelegramChannel().resolve_address(None, None)
-    assert not isinstance(refused.value, ChannelAddressError)
+async def test_resolve_address_refuses_an_identity_no_connection_holds():
+    with pytest.raises(ChannelAddressError, match="no connected Telegram bot has the id 999999"):
+        await TelegramChannel().resolve_address("555", "999999")
+
+
+async def test_resolve_address_carries_the_text_a_refused_connection_gives(connectors):
+    connectors.refusals[CONNECTION_ID] = "The bot's token was refused."
+    with pytest.raises(ChannelAddressError, match="The bot's token was refused"):
+        await TelegramChannel().resolve_address(None, None)
 
 
 # -- the outcome of a completed send -----------------------------------------------------------
@@ -136,7 +138,7 @@ async def test_a_notify_to_a_handle_reports_the_numeric_chat_the_inbound_door_na
     assert (call["our_identity"], call["client_address"]) == (outcome.our_identity, outcome.address)
 
 
-async def test_a_multi_part_notify_reports_every_message_in_send_order(http_recorder, fake_redis):
+async def test_a_multi_part_notify_reports_every_message_in_send_order(http_recorder, fake_redis, media_fetch):
     http_recorder.responder = _numbered()
     media = [MediaItem(kind=MediaKind.IMAGE, url="https://cdn.test/a.png")]
     location = LocationElement(latitude=1.5, longitude=2.5)
@@ -170,7 +172,7 @@ async def test_a_deliver_to_a_handle_reports_the_numeric_chat(handle_allowed, ht
     assert (outcome.our_identity, outcome.address, outcome.message_ids) == (_BOT, "12345", ["50"])
 
 
-async def test_a_deliver_with_media_reports_the_media_then_the_question(http_recorder, fake_redis):
+async def test_a_deliver_with_media_reports_the_media_then_the_question(http_recorder, fake_redis, media_fetch):
     http_recorder.responder = _numbered()
     media = [MediaItem(kind=MediaKind.IMAGE, url="https://cdn.test/a.png")]
 

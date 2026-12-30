@@ -3,7 +3,7 @@
 
 ``refusing`` refuses the setting ``label == "x"`` (and raises with an empty message on
 ``"blank"``); ``labelled`` and ``labelled_n`` declare required settings; ``sameret``
-returns its input unchanged (a same-name return); ``localw`` requires body locality;
+returns its input unchanged, under the name it has; ``localw`` requires body locality;
 ``relocx`` and ``relocy`` are two relocating backends. Every factory call is recorded
 in :data:`CALLS` by extension name.
 """

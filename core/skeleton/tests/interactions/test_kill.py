@@ -1405,6 +1405,30 @@ async def test_cancel_parks_for_thread_also_reaches_the_extra_subjects(wired, mo
     assert await wired.store.get_state(wired.fake, "bythread") is None
 
 
+async def test_cancel_parks_for_thread_leaves_the_parks_its_filter_does_not_name(wired, monkeypatch, kill_handlers):
+    from tai42_skeleton.interactions.helper import cancel_parks_for_thread
+
+    _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_recording_handler([]))
+    thread = "bridge:chat:f"
+    candidates = SubjectCandidates(target_kind="agent", target_name="scope-f", by_kind={"thread": thread})
+    here, there = (DeliveryAddress(tool="deliver_tool", context={"place": place}) for place in ("here", "there"))
+    await _add_park(wired, iid="bound", delivery=here, run_delivery_id="rd-1", thread_id=thread)
+    await _add_park(wired, iid="about", delivery=here, run_delivery_id="rd-2", candidates=candidates)
+    await _add_park(wired, iid="kept", delivery=there, run_delivery_id="rd-3", thread_id=thread)
+    await _add_park(wired, iid="unaddressed", delivery=None, run_delivery_id="rd-4", thread_id=thread)
+    await wired.fake.sadd(wired.store.thread_parks_key(thread), "vanished")
+
+    reached = await cancel_parks_for_thread(thread, addressed=lambda address: address == here, reason="route_deleted")
+
+    assert set(reached) == {"bound", "about"}
+    assert await wired.store.get_state(wired.fake, "bound") is None
+    assert await wired.store.get_state(wired.fake, "about") is None
+    # Each park left stands in the thread's index, so a later delete still reaches it; an orphan entry goes.
+    assert set(await wired.store.thread_park_members(wired.fake, thread)) == {"kept", "unaddressed"}
+    assert set(await cancel_parks_for_thread(thread, reason="thread_deleted")) == {"kept", "unaddressed"}
+
+
 async def test_rekey_park_subjects_skips_a_move_onto_itself(wired, monkeypatch, kill_handlers):
     from tai42_skeleton.interactions.helper import rekey_park_subjects
 

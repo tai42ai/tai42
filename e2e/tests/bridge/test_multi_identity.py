@@ -1,15 +1,18 @@
 """Multi-identity: two routed numbers under one fake twilio account.
 
 Each deployment number is its own conversation route; an inbound to one fires that route's
-turn and the answer leaves FROM that number, never the other's.
+turn and the answer leaves FROM that number, never the other's, and names that number's own
+status address, whose receipt, ``delivered`` or ``read``, settles the answer's record.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Any
 
 import pytest
 
+from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, post_inbound, twilio_status_path
 from tai42_e2e.manifests import (
     BRIDGE_TWILIO_CLIENT,
     BRIDGE_TWILIO_CLIENT_B,
@@ -18,7 +21,7 @@ from tai42_e2e.manifests import (
 )
 from tai42_e2e.recorded_sends import wait_one_send
 
-from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound
+from ._bridge_support import BridgeHarness, answer_record, post_twilio_status, wait_record_status
 
 # FakeTwilio is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL, not in CI.
 pytestmark = [
@@ -32,6 +35,17 @@ pytestmark = [
     ),
     pytest.mark.leg("mock", "twilio"),
 ]
+
+
+async def _settled_by_its_own_address(
+    bridge: BridgeHarness, route_name: str, send: dict[str, Any], answer: str
+) -> None:
+    """``send`` names the status address of the number it left from, and the receipt posted there settles its record."""
+    origin = bridge.stack.origin(bridge.stack.port_b)
+    assert send["status_callback"] == f"{origin}{twilio_status_path(send['from'])}"
+    record = await answer_record(bridge, route_name, answer)
+    assert record is not None, f"no record on {route_name} answers {answer!r}"
+    await wait_record_status(bridge, route_name, record["message_id"], {"delivered"})
 
 
 async def test_two_numbers_each_reply_from_their_own_identity(
@@ -65,7 +79,10 @@ async def test_two_numbers_each_reply_from_their_own_identity(
     send_a = await wait_one_send(bridge.fake_twilio, answer_a)
     assert send_a["from"] == BRIDGE_TWILIO_FROM
     assert send_a["to"] == BRIDGE_TWILIO_CLIENT
+    await _settled_by_its_own_address(bridge, route_a, send_a, answer_a)
 
+    # This one is reported opened alone, which says it arrived.
+    bridge.fake_twilio.receipts.withhold(answer_b)
     inbound_b = bridge.twilio_inbound(
         our_identity=BRIDGE_TWILIO_FROM_B, client=BRIDGE_TWILIO_CLIENT_B, text=f"from-b {answer_b}", port=port
     )
@@ -73,3 +90,5 @@ async def test_two_numbers_each_reply_from_their_own_identity(
     send_b = await wait_one_send(bridge.fake_twilio, answer_b)
     assert send_b["from"] == BRIDGE_TWILIO_FROM_B
     assert send_b["to"] == BRIDGE_TWILIO_CLIENT_B
+    await post_twilio_status(bridge, send_b, "read")
+    await _settled_by_its_own_address(bridge, route_b, send_b, answer_b)

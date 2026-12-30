@@ -566,14 +566,22 @@ async def test_state_binding_is_deposited_around_start_only():
         invocation = current_tool_invocation()
         seen["tool_name"] = invocation.tool_name if invocation is not None else None
         seen["binding"] = invocation.state_binding if invocation is not None else None
+        seen["owner"] = invocation.binding_owner if invocation is not None else None
         return {"ok": 1}
 
     outcome = await visit_module.visit(
-        target_name="tgt", cancel=[], resume=[], start=_start, extras={}, state_binding=binding
+        target_name="tgt",
+        cancel=[],
+        resume=[],
+        start=_start,
+        extras={},
+        state_binding=binding,
+        binding_owner="alice",
     )
     assert outcome.action == "started"
     assert seen["tool_name"] == "tgt"
     assert seen["binding"] is binding
+    assert seen["owner"] == "alice"
     # Reset after the visit: no ambient invocation lingers.
     assert current_tool_invocation() is None
 

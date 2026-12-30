@@ -129,17 +129,11 @@ async def _preset_bindings() -> list[tuple[BindingHolder, StateBinding]]:
 
 async def _conversation_config_bindings() -> list[tuple[BindingHolder, StateBinding]]:
     """Each stored conversation target config's door binding; a non-durable backend holds none."""
-    from tai42_skeleton.conversations.cache import get_conversations_manager
+    from tai42_skeleton.operations.reference_graph import stored_target_configs
 
-    manager = get_conversations_manager()
-    if not manager.durable:
-        return []
-    configs, unreadable = await manager.target_configs.list()
-    if unreadable:
-        raise RuntimeError(f"{unreadable} stored conversation config(s) could not be read")
     return [
         (conversation_config_holder(target_kind, target_name), config.state_binding)
-        for (target_kind, target_name), config in sorted(configs.items())
+        for (target_kind, target_name), config in sorted((await stored_target_configs()).items())
         if config.state_binding is not None
     ]
 
@@ -159,16 +153,11 @@ async def _schedule_bindings() -> list[tuple[BindingHolder, StateBinding]]:
     """Each stored schedule's door binding, read under the kit's reserved key; no scheduling backend holds none."""
     from tai42_kit.utils.schedule_subject import SCHEDULE_STATE_BINDING_ARG
 
-    from tai42_skeleton.operations import NotSupportedError
-    from tai42_skeleton.operations.schedules import export_schedules_raw
+    from tai42_skeleton.operations.schedules import stored_schedules
 
-    try:
-        records = await export_schedules_raw()
-    except NotSupportedError:
-        return []
     return [
         (schedule_holder(record.name), StateBinding.model_validate(raw))
-        for record in records
+        for record in await stored_schedules()
         if (raw := record.kwargs.get(SCHEDULE_STATE_BINDING_ARG)) is not None
     ]
 

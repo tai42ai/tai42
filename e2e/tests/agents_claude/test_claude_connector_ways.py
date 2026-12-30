@@ -94,10 +94,9 @@ async def test_a_reconnect_through_the_cli_under_another_way_re_makes_the_connec
     [
         (
             {"fields": {"anthropic_api_key": "acme"}},
-            f"connector {CLAUDE_CODE} declares 19 ways; name one in way: "
-            + ", ".join(f"{way} ({label})" for way, label in _LABELS.items()),
+            "invalid request body",
         ),
-        ({"way": "paste", "fields": {}}, f"connector {CLAUDE_CODE} declares no way paste"),
+        ({"way": "paste", "fields": {}}, f"paste is not a way of connector {CLAUDE_CODE}"),
         ({"way": "api_key", "fields": {}}, "anthropic_api_key is required"),
         (
             {"way": "api_key", "fields": {"anthropic_api_key": "acme", "anthropic_auth_token": "acme"}},

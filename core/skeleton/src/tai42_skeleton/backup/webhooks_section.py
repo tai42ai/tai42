@@ -135,9 +135,8 @@ async def _restore_hooks(
             continue
         try:
             # A stored hook takes the write rule and must name a usable, token-free-evaluable
-            # key under its bound fingerprint. Not asserted: that the key is the owner's (a
-            # transferred hook keeps its former owner's key, which its fire's bind refuses)
-            # and the pass-role half (this route is admin-only fenced).
+            # key under its bound fingerprint. Not asserted: that the key is the owner's (its
+            # fire's bind asks that) and the pass-role half (this route is admin-only fenced).
             await scan.assert_usable("hook", params.runs_as, bound_fingerprint=params.runs_as_fingerprint)
         except (RunsAsWriteError, IdentityAuthorityError, TokenFreeConditionError) as exc:
             # Only these are per-record faults; other types propagate as the section's failure.

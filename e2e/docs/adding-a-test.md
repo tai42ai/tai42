@@ -29,7 +29,7 @@ count is the speed budget. The profiles:
 - `extensions_stack` — MULTIWORKER(1), no backend, loading the cache / chain /
   output_schema / monitor / ask_external tool extensions with the fixture
   monitoring backend. One worker, because the `cache` store is process-local.
-- `connectors_stack` — REPLICAS + the stub OAuth IdP + random encryption keys.
+- `connections_stack` — REPLICAS + the stub OAuth IdP + random encryption keys.
 - `monitoring_stack` — opt-in, the langfuse plugin against the compose stack.
 - `marketplace_stack` — opt-in, MULTIWORKER(1) wired at the harness-run
   tai42-marketplace registry (short advisories poll, local package index).

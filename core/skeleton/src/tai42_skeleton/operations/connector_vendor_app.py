@@ -1,12 +1,10 @@
-"""The vendor app of an installed item's connector: the deployment's own registration at the vendor.
+"""The vendor app of a connector: the deployment's own registration at the vendor.
 
-Four administrator-only operations under the marketplace's door, ``{item}`` the installed item's name
-and ``{connector}`` the id of the connector it ships: the vendor app's ``PUT``, ``GET`` (never the
-secret: ``secret_set``) and ``DELETE``, and its discovery. One store, the sealed client store's manual
-row, holds the vendor app of every connector whose ways include ``oauth`` — shipped by an installed
-item or created from an address alike. Each refuses with the named 501 ``connectors-not-configured``
-while the connector store is not configured. The client secret is never logged, never answered and
-never written to the manifest.
+Four administrator-only operations, each taking the connector's id or name: the vendor app's set, read (never
+the secret: ``secret_set``) and removal, and its discovery. One store, the sealed client store's manual
+row, holds the vendor app of every connector whose ways include ``oauth``. Each refuses with the
+named 501 ``connectors-not-configured`` while the connector store is not configured. The client
+secret is never logged, never answered and never written to the manifest.
 """
 
 from __future__ import annotations
@@ -14,24 +12,26 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from tai42_contract.connectors.installed import InstalledConnector
-from tai42_contract.connectors.models import VendorAppDiscoveryView, VendorAppRequest, VendorAppView
+from tai42_contract.access_control import acting_principal
+from tai42_contract.connectors.errors import ConnectorError, ConnectorOutOfReachError
+from tai42_contract.connectors.models import AutomaticClient, VendorAppDiscoveryView, VendorAppRequest, VendorAppView
 from tai42_contract.connectors.providers import OAuthSignIn
+from tai42_contract.secrets import SecretText
 
-from tai42_skeleton.connectors.oauth import discovery
+from tai42_skeleton.connectors.oauth import authorization, client_document, discovery, redirect
 from tai42_skeleton.connectors.oauth.client import ClientAuthMethod
-from tai42_skeleton.connectors.oauth.discovery import DiscoveredAuthorization
-from tai42_skeleton.connectors.providers.registry import get_connector
-from tai42_skeleton.connectors.store import client_store
-from tai42_skeleton.connectors.store.client_store import ConnectorStoreNotConfiguredError
-from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, operation
-from tai42_skeleton.operations.connector_discovery import (
-    NOT_CONFIGURED_CODE,
-    discover_or_refuse,
-    document_client,
-    redirect_uri_for,
-    require_connector_store,
+from tai42_skeleton.connectors.oauth.discovery import OAuthDiscoveryError, ProtectedResource
+from tai42_skeleton.connectors.providers.registry import (
+    ConnectorEntry,
+    CustomSource,
+    get_connector,
+    written_connector,
 )
+from tai42_skeleton.connectors.store import client_store
+from tai42_skeleton.connectors.store.client_store import StoredClient
+from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, operation
+from tai42_skeleton.operations.connector_discovery import discover_or_refuse, resource_or_refuse
+from tai42_skeleton.operations.connector_store_gate import connector_store_refusals, require_connector_store
 
 logger = logging.getLogger(__name__)
 
@@ -42,39 +42,37 @@ _ISSUER_REQUIRED_CODE = "connector-client-issuer-required"
 _SECRET_METHODS: tuple[ClientAuthMethod, ...] = ("client_secret_post", "client_secret_basic")
 
 
-def _vendor_app_connector(item: str, connector: str) -> tuple[InstalledConnector, OAuthSignIn]:
-    """The installed connector ``item`` ships under ``connector``, and its sign-in; ``404`` / ``400`` otherwise."""
+async def _vendor_app_connector(connector_id: str) -> tuple[ConnectorEntry, OAuthSignIn]:
+    """The installed connector ``connector_id``, an id or a name, and its sign-in; ``404`` / ``400`` otherwise."""
     try:
-        entry = get_connector(connector)
-    except KeyError:
-        entry = None
-    if entry is None or entry.item != item:
-        raise NotFoundError(f"no installed item {item} ships connector {connector}")
-    sign_in = entry.connector.sign_in
-    if sign_in is None:
-        raise BadRequestError(f"connector {connector} takes no vendor app: none of its ways is oauth")
-    return entry, sign_in
+        entry = get_connector(await written_connector(connector_id, acting_principal()))
+    except KeyError as exc:
+        raise NotFoundError(str(ConnectorOutOfReachError(connector_id))) from exc
+    if isinstance(entry.source, CustomSource):
+        raise BadRequestError("the client of a custom connector is its maker's: edit the connector")
+    try:
+        return entry, authorization.sign_in_of(entry.descriptor)
+    except authorization.NoOAuthWayError as exc:
+        raise BadRequestError(str(exc)) from exc
 
 
-def _listed(found: DiscoveredAuthorization, issuer: str) -> str | None:
-    """The server's own spelling of ``issuer`` when it lists it, else ``None``."""
-    return next((server for server in found.authorization_servers if discovery.same_issuer(server, issuer)), None)
-
-
-def _client_method(
+def client_method(
     requested: ClientAuthMethod | None, has_secret: bool, advertised: tuple[str, ...] | None
 ) -> ClientAuthMethod:
-    """The token-endpoint authentication method the vendor app is stored with.
+    """The token-endpoint authentication method a connector's client is stored with.
 
     The requested one, else the first of ``client_secret_post`` / ``client_secret_basic`` the server
     lists when there is a secret (``client_secret_post`` when it lists none), else ``none``. Refused
-    when it does not fit the secret, or when the server lists methods and not this one.
+    under ``client_secret`` when it does not fit the secret, and under ``token_endpoint_auth_method``
+    when the server lists methods and not this one.
     """
     method: ClientAuthMethod
     if requested is not None:
         if (requested == "none") == has_secret:
-            need = "a method other than 'none'" if has_secret else "'none'"
-            raise BadRequestError(f"credentials {'with' if has_secret else 'without'} a secret need {need}")
+            raise BadRequestError(
+                "none takes no client secret" if has_secret else f"{requested} needs a client secret",
+                extra={"field": "client_secret"},
+            )
         method = requested
     elif has_secret:
         listed: list[ClientAuthMethod] = [m for m in _SECRET_METHODS if advertised and m in advertised]
@@ -84,19 +82,21 @@ def _client_method(
     if advertised and method not in advertised:
         raise BadRequestError(
             f"the sign-in service does not accept the authentication method {method!r}; "
-            f"it lists: {', '.join(advertised)}"
+            f"it lists: {', '.join(advertised)}",
+            extra={"field": "token_endpoint_auth_method"},
         )
     return method
 
 
 async def _chosen_issuer(
-    entry: InstalledConnector, sign_in: OAuthSignIn, requested: str | None
+    entry: ConnectorEntry, sign_in: OAuthSignIn, requested: str | None
 ) -> tuple[str, tuple[str, ...] | None]:
     """The sign-in service the vendor app belongs to, and the authentication methods it lists.
 
     A declared sign-in's one issuer (``requested`` must name it); a discovered sign-in's server lists
     them: ``requested`` names one, else the vendor app already stored names one it still lists; with
-    neither, a ``400`` ``connector-client-issuer-required`` naming the listed ones.
+    neither, a ``400`` ``connector-client-issuer-required`` naming the listed ones. Of the listed
+    ones the chosen one alone is asked for its metadata.
     """
     if sign_in.issuer is not None:
         if requested is not None and not discovery.same_issuer(requested, sign_in.issuer):
@@ -105,34 +105,49 @@ async def _chosen_issuer(
                 extra={"issuers": [sign_in.issuer]},
             )
         return sign_in.issuer, None
-    url = entry.connector.discovery_url
-    found = await discover_or_refuse(url)
-    listed = list(found.authorization_servers)
+    url = entry.descriptor.discovery_url
+    resource = await resource_or_refuse(url)
+    listed = list(resource.authorization_servers)
     if requested is not None:
-        chosen = _listed(found, requested)
+        chosen = resource.listed_server(requested)
         if chosen is None:
             raise BadRequestError(
                 f"the server does not list the sign-in service {requested!r}; it lists: {', '.join(listed)}",
                 extra={"issuers": listed},
             )
     else:
-        stored_issuer = await client_store.active_client_store().manual_issuer(entry.connector.id)
-        chosen = None if stored_issuer is None else _listed(found, stored_issuer)
+        stored_issuer = await client_store.active_client_store().manual_issuer(entry.descriptor.id)
+        chosen = None if stored_issuer is None else resource.listed_server(stored_issuer)
         if chosen is None:
             raise BadRequestError(
                 "choose the sign-in service these credentials belong to; the server lists: " + ", ".join(listed),
                 extra={"code": _ISSUER_REQUIRED_CODE, "issuers": listed},
             )
-    metadata = (
-        found if discovery.same_issuer(found.issuer, chosen) else await discover_or_refuse(url, bound_issuer=chosen)
+    found = await discover_or_refuse(url, bound_issuer=chosen, resource=resource)
+    return chosen, found.token_endpoint_auth_methods_supported
+
+
+async def _automatic_client(url: str, resource: ProtectedResource) -> AutomaticClient:
+    """The client a sign-in with no vendor app gets at the first service ``resource`` lists, the one it goes to.
+
+    A first service no sign-in can use gives none; the others stay the administrator's to choose.
+    """
+    try:
+        found = await discovery.discover(url, fresh=True, resource=resource)
+    except OAuthDiscoveryError as exc:
+        logger.warning("connectors: the first sign-in service listed by %s cannot be used: %s", url, exc)
+        return "none"
+    return client_document.automatic_client(
+        registration_published=found.registration_endpoint is not None,
+        client_document_accepted=found.client_id_document_supported,
     )
-    return chosen, metadata.token_endpoint_auth_methods_supported
 
 
-async def _view(connector: str, item: str) -> dict[str, Any]:
-    stored = await client_store.active_client_store().manual(connector)
-    if stored is None:
-        raise NotFoundError(f"connector {connector} of {item} has no vendor app")
+def _no_vendor_app(connector_id: str) -> NotFoundError:
+    return NotFoundError(f"connector {connector_id} has no vendor app")
+
+
+def _view(stored: StoredClient) -> dict[str, Any]:
     return VendorAppView(
         client_id=stored.client_id,
         token_endpoint_auth_method=stored.auth_method,
@@ -142,95 +157,113 @@ async def _view(connector: str, item: str) -> dict[str, Any]:
 
 
 @operation(
-    summary="Set the vendor app of an installed item's connector",
-    tags=["marketplace"],
+    summary="Set the vendor app of a connector",
+    tags=["connectors"],
     authority_changing=True,
     errors=[BadRequestError, NotFoundError, NotSupportedError],
     request_model=VendorAppRequest,
     response_model=VendorAppView,
 )
 async def put_vendor_app(
-    item: str,
-    connector: str,
+    connector_id: str,
     client_id: str,
-    client_secret: str | None = None,
+    client_secret: SecretText | None = None,
     token_endpoint_auth_method: ClientAuthMethod | None = None,
     issuer: str | None = None,
 ) -> dict[str, Any]:
-    """Store the vendor app — the client the administrator registered at the vendor — of ``item``'s ``connector``.
+    """Store the vendor app — the client the administrator registered at the vendor — of ``connector_id``.
 
     It belongs to one sign-in service: a declared sign-in's issuer, or one a discovered sign-in's
     server lists (``issuer``, else the one the stored vendor app names while the server still lists
     it). The secret goes only to the sealed client store and is sent to no other sign-in service.
     """
     require_connector_store()
-    entry, sign_in = _vendor_app_connector(item, connector)
+    entry, sign_in = await _vendor_app_connector(connector_id)
+    connector_id = entry.descriptor.id
     chosen, advertised = await _chosen_issuer(entry, sign_in, issuer)
-    method = _client_method(token_endpoint_auth_method, bool(client_secret), advertised)
-    try:
-        await client_store.active_client_store().put_manual(connector, chosen, client_id, client_secret, method)
-    except ConnectorStoreNotConfiguredError as exc:
-        raise NotSupportedError(str(exc), extra={"code": NOT_CONFIGURED_CODE}) from exc
-    logger.info("connectors: vendor app of connector %s set for %s (%s)", connector, chosen, method)
-    return await _view(connector, item)
+    method = client_method(token_endpoint_auth_method, bool(client_secret), advertised)
+    with connector_store_refusals():
+        stored = await client_store.active_client_store().put_manual(
+            connector_id, chosen, client_id, client_secret, method
+        )
+    logger.info("connectors: vendor app of connector %s set for %s (%s)", connector_id, chosen, method)
+    return _view(stored)
 
 
 @operation(
-    summary="Read the vendor app of an installed item's connector",
-    tags=["marketplace"],
+    summary="Read the vendor app of a connector",
+    tags=["connectors"],
     errors=[BadRequestError, NotFoundError, NotSupportedError],
     response_model=VendorAppView,
 )
-async def get_vendor_app(item: str, connector: str) -> dict[str, Any]:
-    """The vendor app of ``item``'s ``connector``: its client id, method and issuer, and whether a secret is set."""
+async def get_vendor_app(connector_id: str) -> dict[str, Any]:
+    """The vendor app of ``connector_id``: its client id, method and issuer, and whether a secret is set."""
     require_connector_store()
-    _vendor_app_connector(item, connector)
-    return await _view(connector, item)
+    entry, _sign_in = await _vendor_app_connector(connector_id)
+    connector_id = entry.descriptor.id
+    with connector_store_refusals():
+        stored = await client_store.active_client_store().manual(connector_id)
+    if stored is None:
+        raise _no_vendor_app(connector_id)
+    return _view(stored)
 
 
 @operation(
-    summary="Remove the vendor app of an installed item's connector",
-    tags=["marketplace"],
+    summary="Remove the vendor app of a connector",
+    tags=["connectors"],
     destructive=True,
     errors=[BadRequestError, NotFoundError, NotSupportedError],
     response_model=VendorAppView,
 )
-async def delete_vendor_app(item: str, connector: str) -> dict[str, Any]:
-    """Remove the vendor app of ``item``'s ``connector`` and nothing else; answers the vendor app removed.
+async def delete_vendor_app(connector_id: str) -> dict[str, Any]:
+    """Remove the vendor app of ``connector_id`` and nothing else; answers the vendor app removed.
 
     The connections already made stay their owners' records; a refresh that then needs it refuses.
+    Of a vendor app no key opens the answer leaves the sealed facts, its method and ``secret_set``, null.
     """
     require_connector_store()
-    _vendor_app_connector(item, connector)
-    removed = await _view(connector, item)
-    await client_store.active_client_store().delete_manual(connector)
-    logger.info("connectors: vendor app of connector %s removed", connector)
-    return removed
+    entry, _sign_in = await _vendor_app_connector(connector_id)
+    connector_id = entry.descriptor.id
+    with connector_store_refusals():
+        removed = await client_store.active_client_store().delete_manual(connector_id)
+    if removed is None:
+        raise _no_vendor_app(connector_id)
+    logger.info("connectors: vendor app of connector %s removed", connector_id)
+    try:
+        return _view(client_store.open_row(removed))
+    except (ConnectorError, ValueError) as exc:
+        logger.warning("connectors: the vendor app removed of connector %s could not be opened: %s", connector_id, exc)
+        return VendorAppView(
+            client_id=removed.client_id, token_endpoint_auth_method=None, issuer=removed.issuer, secret_set=None
+        ).model_dump(mode="json")
 
 
 @operation(
-    summary="Discover the sign-in services of an installed item's connector",
-    tags=["marketplace"],
+    summary="Discover the sign-in services of a connector",
+    tags=["connectors"],
     errors=[BadRequestError, NotFoundError, NotSupportedError],
     response_model=VendorAppDiscoveryView,
 )
-async def discover_vendor_app(item: str, connector: str, origin: str | None = None) -> dict[str, Any]:
-    """The sign-in services the connector lists, the redirect URI an app must allow, whether a client is set.
+async def discover_vendor_app(connector_id: str) -> dict[str, Any]:
+    """The sign-in services the connector lists, the redirect URIs an app must allow, and its client.
 
-    A discovered sign-in's server is asked; a declared one answers its one issuer, no call made.
-    Persists nothing.
+    The client is whether a vendor app is set, and the one a sign-in gets without it. A discovered
+    sign-in's server is asked; a declared one answers its one issuer, no call made. Persists nothing.
     """
     require_connector_store()
-    entry, sign_in = _vendor_app_connector(item, connector)
-    vendor_app_set = await client_store.active_client_store().manual(connector) is not None
+    entry, sign_in = await _vendor_app_connector(connector_id)
+    connector_id = entry.descriptor.id
     if sign_in.issuer is not None:
-        servers, automatic = [sign_in.issuer], False
+        servers = [sign_in.issuer]
+        automatic = client_document.automatic_client(registration_published=False, client_document_accepted=False)
     else:
-        found = await discover_or_refuse(entry.connector.discovery_url)
-        servers = list(found.authorization_servers)
-        automatic = found.registration_endpoint is not None or document_client(found, origin)
+        url = entry.descriptor.discovery_url
+        resource = await resource_or_refuse(url)
+        servers = list(resource.authorization_servers)
+        automatic = await _automatic_client(url, resource)
     return VendorAppDiscoveryView(
         authorization_servers=servers,
-        redirect_uri=redirect_uri_for(origin),
-        client_set=vendor_app_set or automatic,
+        redirect_uris=redirect.callback_uris(),
+        client_set=await client_store.active_client_store().manual_issuer(connector_id) is not None,
+        automatic_client=automatic,
     ).model_dump(mode="json")

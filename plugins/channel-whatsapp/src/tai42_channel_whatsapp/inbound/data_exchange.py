@@ -45,16 +45,19 @@ from tai42_contract.interactions import (
     QuestionFormat,
     SubmittedEvent,
 )
-from tai42_kit.interactions import display_slot_text, offered_picks
 
 from tai42_channel_whatsapp.channel.forms import NOTIFY_FORM_TOKEN_PREFIX
 from tai42_channel_whatsapp.endpoint_form_sidecar import EndpointForm, get_endpoint_form
 from tai42_channel_whatsapp.flow_form_sidecar import CachedFlowForm, get_cached_flow_form
-from tai42_channel_whatsapp.flow_pictures import embed_display_pictures
 from tai42_channel_whatsapp.flows import FORM_ENTRY_SCREEN, SUCCESS_SCREEN, page_screen_id
-from tai42_channel_whatsapp.flows_components import component_names, payload_labels
+from tai42_channel_whatsapp.flows_components import (
+    component_names,
+    number_keypads,
+    number_read_fields,
+    payload_labels,
+)
 from tai42_channel_whatsapp.flows_data_budget import require_screen_data_fits
-from tai42_channel_whatsapp.flows_date_time import field_of, joined_values, split_parts, split_values
+from tai42_channel_whatsapp.flows_date_time import field_of, joined_values, split_parts
 from tai42_channel_whatsapp.flows_dates import (
     floor_carriers,
     forwarded_bound_carriers,
@@ -71,30 +74,24 @@ from tai42_channel_whatsapp.flows_endpoint import (
     form_line_carrier,
     same_screen_floor_starts,
 )
-from tai42_channel_whatsapp.flows_readback import picked_carrier, picked_names
 from tai42_channel_whatsapp.flows_resolve import (
     form_drawing_order,
-    pages_without_picture_content,
     slot_datanames,
     slot_keys,
-    slot_start_data,
 )
 from tai42_channel_whatsapp.flows_screen_data import review_choices
-from tai42_channel_whatsapp.flows_second_line import data_source_rows
-from tai42_channel_whatsapp.flows_send_data import field_init_value, range_init_value
+from tai42_channel_whatsapp.flows_send_data import compared_data, field_init_value
 from tai42_channel_whatsapp.flows_shapes import channel_word
-from tai42_channel_whatsapp.flows_visibility import compared_values
 from tai42_channel_whatsapp.inbound.form_geometry import form_geometry, screen_fields
-from tai42_channel_whatsapp.inbound.forms import coerce_value, parse_notify_form_token
+from tai42_channel_whatsapp.inbound.form_lines import caller_sentence, error_line, form_line
+from tai42_channel_whatsapp.inbound.form_update import drawn_update, update_data, with_dropped_picks
+from tai42_channel_whatsapp.inbound.forms import parse_notify_form_token
 from tai42_channel_whatsapp.inbound.step_values import (
     answer_with_update,
     filled_values,
     partial_values,
-    range_pair_values,
     read_split_answers,
-    shown_carriers,
 )
-from tai42_channel_whatsapp.settings import whatsapp_settings
 
 logger = logging.getLogger(__name__)
 
@@ -114,13 +111,12 @@ async def _resolve_form(flow_token: str) -> tuple[EndpointForm, CachedFlowForm |
 
     An ask's token is its interaction id, resolving its :class:`EndpointForm` sidecar; its reactions
     may run. An ask-less form's ``tai42-nf:`` token carries its schema hash, resolving the notify
-    sidecar under the configured WABA; such a form reacts to nothing, and its sentences, lines and
+    sidecar; such a form reacts to nothing, and its sentences, lines and
     date bound values ride the request. Raises :class:`FlowTokenInvalidError` on a miss.
     """
     if flow_token.startswith(NOTIFY_FORM_TOKEN_PREFIX):
         schema_hash, _ = parse_notify_form_token(flow_token)
-        waba_id = whatsapp_settings().waba_id
-        cached = await get_cached_flow_form(waba_id, schema_hash) if waba_id else None
+        cached = await get_cached_flow_form(schema_hash)
         if cached is None:
             logger.warning("whatsapp flow endpoint: no form sidecar for notify token %s", flow_token)
             raise FlowTokenInvalidError
@@ -233,7 +229,7 @@ async def _answer_field_change(
         form,
         {
             "screen": screen,
-            "data": _screen_answer(form, screen, data, await _update_data(update, form, data), answer=answer),
+            "data": _screen_answer(form, screen, data, await update_data(update, form, data, screen), answer=answer),
         },
     )
 
@@ -274,55 +270,14 @@ async def _react(
     """Run the consumer's reaction; its FORM UPDATE (empty when it returned none) over the picks ``data`` holds.
 
     The update comes back with the held picks its replaced choice lists no longer offer dropped
-    (:func:`_with_dropped_picks`), so every answer built from it — the same screen, the next one, or
+    (:func:`with_dropped_picks`), so every answer built from it — the same screen, the next one, or
     a submit's completion — reads the same fold.
     """
     if isinstance(event, FieldChangedEvent):
         event = FieldChangedEvent(field=field_of(form.schema, event.field))
     values = joined_values(form.schema, partial, half=False)
-    update = _drawn_update(await tai42_app.interactions.react(flow_token, event, values) or {}, form)
-    return _with_dropped_picks(update, form, data)
-
-
-def _drawn_update(update: dict[str, Any], form: EndpointForm) -> dict[str, Any]:
-    """A reaction's ``update`` over the fields the Flow draws: a date and time's value split, its error on its date."""
-    parts = split_parts(form.schema)
-    out = dict(update)
-    if update.get("values"):
-        out["values"] = split_values(form.schema, update["values"])
-    if update.get("errors"):
-        out["errors"] = {parts.get(name, (name,))[0]: message for name, message in update["errors"].items()}
-    return out
-
-
-def _with_dropped_picks(update: dict[str, Any], form: EndpointForm, data: dict[str, Any]) -> dict[str, Any]:
-    """``update`` with each held pick its new choice lists no longer offer dropped before its own values.
-
-    A field the update gives a new list holds the pick the request carried for it — its value, or
-    for a field on a later screen its ``__init`` carrier — read as its schema type. What the new
-    list no longer offers (:func:`~tai42_kit.interactions.offered_picks`) becomes a value of the
-    update: a single pick ``None`` (cleared), a multiple pick the entries the list still offers. The
-    update's own values are laid over those, never filtered.
-    """
-    options = update.get("options") or {}
-    if not options:
-        return update
-    properties = form.schema.get("properties")
-    properties = properties if isinstance(properties, dict) else {}
-    names = component_names(properties)
-    held: dict[str, Any] = {}
-    for name in options:
-        prop = properties.get(name)
-        if not isinstance(prop, dict):
-            continue
-        value = coerce_value(data[name] if name in data else data.get(f"{names[name]}__init"), prop)
-        if value not in (None, "", []):
-            held[name] = value
-    kept = offered_picks(held, options)
-    dropped = {name: kept.get(name) for name, value in held.items() if kept.get(name) != value}
-    if not dropped:
-        return update
-    return {**update, "values": {**dropped, **(update.get("values") or {})}}
+    update = drawn_update(await tai42_app.interactions.react(flow_token, event, values) or {}, form)
+    return with_dropped_picks(update, form, data)
 
 
 def _fitting(form: EndpointForm, answer: dict[str, Any]) -> dict[str, Any]:
@@ -359,29 +314,9 @@ def _error_response(
     screen's END pickers floor from (:func:`_screen_answer`), ``None`` when the form's date bounds
     could not be read.
     """
-    template = _form_line(form, data, "update_failed")
+    template = form_line(form, data, "update_failed")
     notice = template.replace("{reason}", reason) if template is not None else _REACTION_FAILURE_NOTICE
     return {"screen": screen, "data": _screen_answer(form, screen, data, {"error_message": notice}, answer=answer)}
-
-
-def _form_line(form: EndpointForm, data: dict[str, Any], member: str) -> str | None:
-    """The caller's form-level ``member`` line: an ask's sidecar, else the carrier an ask-less form forwarded.
-
-    ``None`` when the caller set none (an ask-less form carries the empty string for an unset line).
-    """
-    own = form.lines.get(member)
-    if own:
-        return own
-    carried = data.get(form_line_carrier(member))
-    return carried if isinstance(carried, str) and carried else None
-
-
-def _error_line(form: EndpointForm, data: dict[str, Any], items: list[tuple[str, str]]) -> str:
-    """A refusal's pop-up summary: the caller's ``error_line``, else ``Label: sentence`` per failing field."""
-    line = _form_line(form, data, "error_line")
-    if line is not None:
-        return line
-    return "; ".join(f"{label}: {text}" for label, text in items)
 
 
 def _screen_answer(
@@ -433,17 +368,6 @@ def _error_bindings(
     required_raw = form.schema.get("required")
     required = {str(name) for name in required_raw} if isinstance(required_raw, list) else set()
     return error_fields(properties, required, set(form.option_fields), names, set(range_merges)), range_merges
-
-
-def _sentence(form: EndpointForm, data: dict[str, Any], names: dict[str, str], name: str, member: str) -> str | None:
-    # The caller's ``invalid`` or ``required`` sentence (``member``) for a field: an ask's sidecar,
-    # else the ``__invalid`` / ``__required`` carrier an ask-less form's request forwarded; ``None``
-    # when the caller set none.
-    own = (form.required if member == "required" else form.invalid).get(name)
-    if own:
-        return own
-    carried = data.get(f"{names[name]}__{member}")
-    return carried if isinstance(carried, str) and carried else None
 
 
 def _shape_refusal(
@@ -502,18 +426,18 @@ def _refusal(
     screen: str,
     data: dict[str, Any],
     errors: list[FormShapeError],
-    update_data: dict[str, Any],
+    updated: dict[str, Any],
     answer: dict[str, Any],
 ) -> dict[str, Any]:
-    """Keep the form on ``screen`` with each of ``errors`` shown, over the screen data ``update_data`` sets.
+    """Keep the form on ``screen`` with each of ``errors`` shown, over the screen data ``updated`` holds.
 
     Each failing field on the screen shows its sentence — the caller's ``required`` for a missing
     value or ``invalid`` for any other shape, else this channel's word for the shape — in its
     ``error-message`` (a merged range end's on its own end of the pair's one error object); every
     other field's is cleared; the snackbar is the caller's ``error_line``, else each failing field's
-    label and sentence (:func:`_error_line`). The answer carries the screen's whole data
-    (:func:`_screen_answer`, its floors from the checked ``answer``) with ``update_data`` (a
-    reaction's update, :func:`_update_data`) laid on before the sentences.
+    label and sentence (:func:`error_line`). The answer carries the screen's whole data
+    (:func:`_screen_answer`, its floors from the checked ``answer``) with ``updated`` (a
+    reaction's update, :func:`update_data`) laid on before the sentences.
     """
     properties = form.schema.get("properties")
     properties = properties if isinstance(properties, dict) else {}
@@ -526,12 +450,12 @@ def _refusal(
     items: list[tuple[str, str]] = []
     for error in errors:
         member = "required" if error.kind is FormShapeKind.REQUIRED else "invalid"
-        sentence = _sentence(form, data, names, error.field, member)
+        sentence = caller_sentence(form, data, names, error.field, member)
         if error.field in this_fields:
             shown[error.field] = sentence or channel_word(error.kind, error.params)
         items.append((labels.get(error.field, error.field), sentence or error.message))
-    out: dict[str, Any] = {**update_data, **error_carriers(this_fields, names, bound, range_merges, shown)}
-    out["error_message"] = _error_line(form, data, items)
+    out: dict[str, Any] = {**updated, **error_carriers(this_fields, names, bound, range_merges, shown)}
+    out["error_message"] = error_line(form, data, items)
     return {"screen": screen, "data": _screen_answer(form, screen, data, out, answer=answer)}
 
 
@@ -564,7 +488,7 @@ async def _translate_update(
     if update.get("values") and not errors:
         refused = _shape_errors(form, screen, event, answer, folded=True)
         if refused:
-            refusal = _refusal(form, screen, data, refused, await _update_data(update, form, data), answer)
+            refusal = _refusal(form, screen, data, refused, await update_data(update, form, data, screen), answer)
             return _fitting(form, refusal)
     if isinstance(event, SubmittedEvent) and not errors:
         properties, _, _, merges = form_geometry(form)
@@ -578,57 +502,10 @@ async def _translate_update(
         {
             "screen": screen,
             "data": _screen_answer(
-                form, screen, data, await _update_data(update, form, data), answer=answer, clear_errors=True
+                form, screen, data, await update_data(update, form, data, screen), answer=answer, clear_errors=True
             ),
         },
     )
-
-
-async def _update_data(update: dict[str, Any], form: EndpointForm, data: dict[str, Any]) -> dict[str, Any]:
-    """The screen-``data`` keys a FORM UPDATE sets: field values, option lists, display slots, error message.
-
-    A field value is shaped for its control by the one shaper the send uses (a ``None`` value is the
-    control's empty default); a member of a merged range pair re-shapes the START's pair object over
-    the pair the request carried, and the END writes nothing of its own. A display value on an image
-    slot that is a link is fetched, and one that is a stored-media reference is read, and embedded
-    (:func:`embed_display_pictures`). A slot's data is a string: a ``None`` value leaves the slot
-    unfilled (a text block's own text, or empty; an image's empty source, so its alt text shows),
-    and a number or boolean is written as the web widget writes it
-    (:func:`~tai42_kit.interactions.display_slot_text`). The error message of an update carrying
-    field errors is the caller's ``error_line`` (an ask's sidecar or the carrier of ``data``, the
-    request's), else ``Label: message`` per field.
-    """
-    properties, _, _, range_merges = form_geometry(form)
-    names = component_names(properties)
-    labels = payload_labels(properties)
-    slots = slot_datanames(form.pages)
-    update_values = update.get("values") or {}
-    out: dict[str, Any] = {}
-    for end, start in range_merges.items():
-        if start in update_values or end in update_values:
-            out[f"{names[start]}__init"] = range_init_value(
-                start, end, range_pair_values(start, end, properties, data, update_values)
-            )
-    for name in update_values:
-        if name in range_merges or name in range_merges.values():
-            continue
-        prop = properties.get(name)
-        out[f"{names[name]}__init"] = field_init_value(name, prop if isinstance(prop, dict) else {}, update_values)
-    for name, option_list in (update.get("options") or {}).items():
-        prop = properties.get(name)
-        prop = prop if isinstance(prop, dict) else {}
-        out[f"{names[name]}__ds"] = data_source_rows(name, prop, option_list)
-    unfilled = slot_start_data(pages_without_picture_content(form.pages) or [], slots)
-    for slot, value in (await embed_display_pictures(update.get("display"), form.pages) or {}).items():
-        if slot in slots:
-            key = slots[slot]
-            out[key] = unfilled[key] if value is None else display_slot_text(value)
-    errors = update.get("errors") or {}
-    if errors:
-        out["error_message"] = _error_line(
-            form, data, [(labels.get(str(field), str(field)), str(message)) for field, message in errors.items()]
-        )
-    return out
 
 
 def _completion(
@@ -667,13 +544,12 @@ def _forwarded_carriers(
     bound_carriers: list[str],
 ) -> dict[str, Any]:
     # The carriers the next screen declares that the request carried — each later field's
-    # ``__init``/``__ds``/``__err`` and the values its condition compares with, every ``__invalid`` and
-    # ``__required``, the form-line carriers, the ``__ds`` of each field a later review page draws, the
-    # later pages' display slots and the date ``bound_carriers`` it declares — passed on verbatim. The rest
-    # of the screen's data (its own fields' carriers, the ``__val`` carriers rebuilt here, its own page's
-    # slots) is not the next screen's.
+    # ``__init``/``__ds``/``__err``, every ``__invalid`` and ``__required``, the form-line carriers, the
+    # ``__ds`` of each field a later review page draws, the later pages' display slots and the date
+    # ``bound_carriers`` it declares — passed on verbatim. The rest of the screen's data (its own fields'
+    # carriers, the ``__val`` carriers and compared values rebuilt for each screen, its own page's slots) is
+    # not the next screen's.
     keys = {f"{names[name]}{suffix}" for name in later_fields for suffix in ("__init", "__ds", "__err")}
-    keys |= set(compared_values(later_fields, properties, names))
     keys |= {f"{cname}{suffix}" for cname in names.values() for suffix in ("__invalid", "__required")}
     keys |= {form_line_carrier(member) for member in FORM_LINE_MEMBERS}
     keys |= {f"{names[name]}__ds" for name in review_lists}
@@ -693,18 +569,17 @@ async def _advance_screen(
     """The next-screen response for a clean page advance, or ``None`` when there is no next screen.
 
     Stateless: the next screen's whole data is the carriers the step footer carried for it (each
-    later field's ``__init``/``__ds``/``__err``, the values its condition compares with and the bound
+    later field's ``__init``/``__ds``/``__err`` and the bound
     carriers its ``CalendarPicker`` binds — every date field's bound carriers when ``every_screen`` —
     every ``__invalid`` and ``__required``, the form-line carriers, the lists a later review page draws, and the later
     pages' display slots — each as the send
-    started it or a reaction since set it), a ``__val`` carrier for each field collected so far —
-    the control-shaped value the request carried (a merged range START its pair's object), or the
-    reaction's value shaped for the control (a merged pair the reaction touched re-shaped over the
-    pair the request carried) — with the update applied on top. Each later date-range END picker
+    started it or a reaction since set it), the values the later fields' conditions compare with, each in the
+    kind the next screen reads its controlling field in
+    (:func:`~tai42_channel_whatsapp.flows_send_data.compared_data`), and a ``__val`` carrier for each field
+    collected so far — the control-shaped value the request carried (a merged range START its pair's object) —
+    with the update applied on top (:func:`update_data`). Each later date-range END picker
     drawing its START's floor gets the floor the collected ``answer`` gives
-    (:func:`~tai42_channel_whatsapp.flows_dates.floor_carriers`). A review page also gets whether each
-    per-case field was shown (:func:`shown_carriers`) and the names of each choice field's picks
-    (:func:`~tai42_channel_whatsapp.flows_readback.picked_names`).
+    (:func:`~tai42_channel_whatsapp.flows_dates.floor_carriers`).
     """
     properties, resolved, _, range_merges = form_geometry(form)
     names = component_names(properties)
@@ -713,11 +588,10 @@ async def _advance_screen(
         return None
     next_screen = page_screen_id(current + 1)
     merged_ends = set(range_merges)
-    merged_starts = {start: end for end, start in range_merges.items()}
-    update_values = update.get("values") or {}
+    option_fields = set(form.option_fields)
     later = [field for group in fields_by_screen[current + 1 :] for field in group]
     bound_carriers = forwarded_bound_carriers(
-        properties, names, set(form.option_fields), range_merges, later, every_screen=every_screen
+        properties, names, option_fields, range_merges, later, every_screen=every_screen
     )
     collected = [field for group in fields_by_screen[: current + 1] for field in group]
     later_pages = resolved[current + 1 :]
@@ -726,39 +600,27 @@ async def _advance_screen(
         properties,
         names,
         later,
-        review_choices(collected, later_pages, properties, set(form.option_fields)),
+        review_choices(collected, later_pages, properties, option_fields),
         slot_keys(later_pages, slot_datanames(resolved)),
         bound_carriers,
     )
+    number_read = number_read_fields(
+        fields_by_screen[current + 1], number_keypads(properties, option_fields), endpoint=True
+    )
+    drawn = [name for name in later if name not in merged_ends]
+    data_out.update(compared_data(drawn, properties, names, number_read))
     for name in collected:
         if name in merged_ends:
             # A merged END carries no value of its own — its START holds the pair's object ``__val``.
             continue
-        cname = names[name]
-        if name in merged_starts:
-            end = merged_starts[name]
-            if name in update_values or end in update_values:
-                data_out[f"{cname}__val"] = range_init_value(
-                    name, end, range_pair_values(name, end, properties, data, update_values)
-                )
-            else:
-                data_out[f"{cname}__val"] = data.get(name, {"start-date": "", "end-date": ""})
-            continue
-        prop = properties.get(name)
-        prop = prop if isinstance(prop, dict) else {}
-        if name in update_values or name not in data:
-            # The ``__val`` carrier must carry the field's control shape exactly as its ``__init``
-            # does; ``field_init_value`` is the one shaper both carriers share, so they never drift.
-            data_out[f"{cname}__val"] = field_init_value(name, prop, update_values)
+        if name in data:
+            value = data[name]
+        elif name in range_merges.values():
+            value = {"start-date": "", "end-date": ""}
         else:
-            data_out[f"{cname}__val"] = data[name]
-    if later_pages[0].get("kind") == "review":
-        data_out.update(shown_carriers(properties, names, fields_by_screen[: current + 1], data))
+            prop = properties.get(name)
+            value = field_init_value(name, prop if isinstance(prop, dict) else {}, {})
+        data_out[f"{names[name]}__val"] = value
     data_out.update(_floors(form, later, answer))
-    data_out.update(await _update_data(update, form, data))
-    if later_pages[0].get("kind") == "review":
-        for name in review_choices(collected, later_pages, properties, set(form.option_fields)):
-            cname = names[name]
-            names_key = picked_carrier(cname, properties)
-            data_out[names_key] = picked_names(data_out[f"{cname}__val"], data_out[f"{cname}__ds"])
+    data_out.update(await update_data(update, form, data, next_screen))
     return {"screen": next_screen, "data": data_out}

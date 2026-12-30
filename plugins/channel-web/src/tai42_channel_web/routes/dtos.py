@@ -1,11 +1,10 @@
 """Request/response wire shapes for the web-chat doors, and the pure visitor-value validators.
 
-The validators bound a visitor-sent value before any door forwards it.
+The validators bound a visitor-sent value before any door acts on it.
 """
 
 from __future__ import annotations
 
-import json
 import math
 import re
 from datetime import UTC, datetime
@@ -13,6 +12,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 from tai42_contract.channels import OPTION_ID_MAX_CHARS
+from tai42_contract.conversations import validate_bounded_object
 from tai42_contract.interactions import MEDIA_ID_RE
 
 # A web route identity is a URL segment naming a configured route; longer than this
@@ -21,19 +21,12 @@ _MAX_IDENTITY_CHARS = 256
 # The longest single visitor message the door accepts. Well under the body cap, so
 # an over-long text is a precise 422 rather than an opaque 413.
 _MAX_TEXT_CHARS = 8000
-# The longest string answer the door forwards — it is persisted verbatim into the
+# The longest string answer the door takes — it is persisted verbatim into the
 # transcript frame the page replays.
 _MAX_ANSWER_CHARS = 8000
 # A scalar answer (text / confirm / select) is one of these. ``bool`` is listed for
 # the reader; it is already an ``int`` subclass.
 _ANSWER_TYPES = (str, bool, int, float)
-# The largest form answer the door forwards, measured as its serialized UTF-8 bytes.
-# A form answer is a structured object rather than one scalar, so it is bounded by
-# total size instead of the scalar cap's character count. Kept well under the default
-# request body cap (``max_body_bytes``), exactly as the scalar cap is: an over-large
-# object is then a precise 422 rather than an opaque 413. This bounds only what is
-# forwarded — the callback door validates the object against the question's schema.
-_MAX_ANSWER_OBJECT_BYTES = 32 * 1024
 
 # The retry key a page may put on a message POST: opaque to the server, and the only
 # thing that makes a re-POST resolve to the turn the lost first attempt started.
@@ -192,8 +185,8 @@ class MessageBody(IdentityBody):
         return value
 
 
-class FormSubmissionBody(BaseModel):
-    """One ask-less form submission: the values object and an optional retry key.
+class FormSubmissionBody(IdentityBody):
+    """One ask-less form submission: the chat, the values object and an optional retry key.
 
     ``values`` must be a NON-EMPTY JSON object — a transport-shape rule ({} carries
     nothing to bridge and would render a blank message), never schema validation:
@@ -247,7 +240,7 @@ class UploadAcceptedResponse(BaseModel):
 
 
 class AnswerResultResponse(BaseModel):
-    """Ack of a forwarded answer that the callback door accepted and recorded."""
+    """Ack of an answer the platform recorded."""
 
     status: Literal["answered"]
 
@@ -259,8 +252,7 @@ class ReactionResultResponse(BaseModel):
     update the form applies. Each key is present only when the reaction supplied it:
     ``values`` sets fields (a ``null`` member clears its field), ``options`` replaces the choice
     list of an option-bearing field, ``errors`` carries per-field messages, and ``display`` fills
-    declared display slots. The ticket react door validated it against the form's own schema
-    before it reached here.
+    declared display slots. The platform validated it against the form's own schema.
     """
 
     values: dict[str, Any] | None = None
@@ -329,46 +321,25 @@ class WordsClearedResponse(BaseModel):
     status: Literal["cleared"]
 
 
-def _object_refusal(value: dict[str, Any], what: str) -> str | None:
-    """The ONE transport bound on a visitor-sent JSON object.
-
-    The answer door's form answer and the form door's values ride it alike;
-    ``what`` names the field in the refusal. ``None`` when the object is
-    forwardable.
-
-    ``allow_nan=False`` rejects a non-finite float nested in the object:
-    ``json.loads`` accepts ``Infinity``/``NaN``, and forwarding one emits invalid
-    JSON downstream AND persists a bad token into the transcript, which then fails
-    the page's own JSON parse on every reconnect for the whole transcript TTL. The
-    dump also measures the exact forwarded bytes. ``RecursionError`` is caught with
-    the same refusal: the encoder's depth limit is its own, so an object the parse
-    admitted can still overrun it here.
-    """
-    try:
-        serialized = json.dumps(value, allow_nan=False)
-    except (ValueError, RecursionError):
-        return f"{what} must contain only finite numbers"
-    if len(serialized.encode("utf-8")) > _MAX_ANSWER_OBJECT_BYTES:
-        return f"{what} must serialize to at most {_MAX_ANSWER_OBJECT_BYTES} bytes"
-    return None
-
-
 def _answer_refusal(answer: Any) -> str | None:
-    """The refusal for an answer value this door will not forward, or ``None``.
+    """The refusal for an answer value this door will not take, or ``None``.
 
     A scalar answer (text/confirm/select) is one string, number, or boolean; a form
-    answer is a JSON object bounded by its serialized size. The callback door stays
-    authoritative on format and schema match — this only bounds what is forwarded.
+    answer is a JSON object within the platform's one bound of a participant's object.
+    The claim stays authoritative on format and schema match.
     """
     if isinstance(answer, dict):
-        return _object_refusal(answer, "answer object")
+        try:
+            validate_bounded_object(answer, what="answer")
+        except ValueError as exc:
+            return str(exc)
+        return None
     if not isinstance(answer, _ANSWER_TYPES):
         return "answer must be a string, number, boolean, or object"
     if isinstance(answer, float) and not math.isfinite(answer):
         # ``json.loads`` accepts ``Infinity``/``NaN`` and overflows ``1e999`` to inf.
-        # Forwarding one emits invalid JSON to the callback door AND persists a
-        # ``Infinity`` token into the transcript, which then fails the page's own
-        # JSON parse on every reconnect for the whole transcript TTL.
+        # Taking one persists an ``Infinity`` token into the transcript, which then
+        # fails the page's own JSON parse on every reconnect for the whole transcript TTL.
         return "answer must be a finite number"
     if isinstance(answer, str) and len(answer) > _MAX_ANSWER_CHARS:
         return f"answer must be at most {_MAX_ANSWER_CHARS} characters"
@@ -376,23 +347,18 @@ def _answer_refusal(answer: Any) -> str | None:
 
 
 def _reaction_refusal(event: Any, values: Any) -> str | None:
-    """The refusal for a mid-form reaction body this door will not forward, or ``None``.
+    """The refusal for a mid-form reaction body this door will not take, or ``None``.
 
-    The reaction forwards ``{"event": {...}, "values": {...}}`` to the interaction's ticket
-    react door, which stays authoritative on the event's declared triggers and on the
-    values' fit against the form's schema. This bounds only the transport SHAPE: ``event``
-    a JSON object carrying a non-blank string ``kind``, and ``values`` a JSON object within
-    the SAME serialized-size bound a form answer rides (both size-capped so an over-large
-    object is a precise 422 rather than an opaque 413).
+    This bounds only the transport SHAPE: ``event`` a JSON object carrying a non-blank string
+    ``kind``, and ``values`` a JSON object, both within the bound a form answer rides. The
+    reaction stays authoritative on the event's declared triggers and on the values' fit
+    against the form's schema.
     """
-    if not isinstance(event, dict):
-        return "event must be a JSON object"
-    kind = event.get("kind")
+    try:
+        kind = validate_bounded_object(event, what="event").get("kind")
+        validate_bounded_object(values, what="values")
+    except ValueError as exc:
+        return str(exc)
     if not isinstance(kind, str) or not kind.strip():
         return "event must carry a non-blank 'kind'"
-    bad_event = _object_refusal(event, "event object")
-    if bad_event is not None:
-        return bad_event
-    if not isinstance(values, dict):
-        return "values must be a JSON object"
-    return _object_refusal(values, "values object")
+    return None

@@ -13,8 +13,9 @@ from typing import Any
 from arq.jobs import JobStatus
 from tai42_kit.backend import CALLBACK_OPTION, CallbackSchema, callback_execution
 from tai42_kit.backend.job_run import run_dispatched_tool
+from tai42_kit.utils.run_bound import bounded_run
 
-from tai42_backend_arq.jobs import job_handle
+from tai42_backend_arq.jobs import assert_queued, job_handle
 from tai42_backend_arq.scheduler import wait_job_result
 from tai42_backend_arq.settings import arq_settings
 
@@ -29,13 +30,22 @@ async def callback_job(
     A predecessor that is missing raises ``RuntimeError``, one still unfinished at the settings'
     ``callback_timeout`` raises ``TimeoutError``, and one that failed raises its
     ``TaskFailedError``: arq records this callback a failed job in each case, as it does a
-    failure of the callback's own execution.
+    failure of the callback's own execution. The wait and the callback together run under the
+    settings' ``task_timeout``.
     """
     # The schema crosses the queue as JSON, so it arrives as a plain mapping.
     if not isinstance(callback, CallbackSchema):
         callback = CallbackSchema.model_validate(callback)
-    job = await job_handle(ctx["redis"], previous_job_id)
-    timeout = arq_settings().callback_timeout
+    settings = arq_settings()
+    # The wait for the predecessor spends the job's budget too, so the bound starts ahead of it.
+    async with bounded_run(settings.task_timeout):
+        result = await _predecessor_result(ctx["redis"], previous_job_id, settings.callback_timeout)
+        return await callback_execution(result, callback, settings=settings)
+
+
+async def _predecessor_result(redis: Any, previous_job_id: str, timeout: int) -> Any:
+    """The result of the job a callback follows, once it completed, waited for ``timeout`` seconds at most."""
+    job = await job_handle(redis, previous_job_id)
     start_time = time.time()
 
     while True:
@@ -50,19 +60,20 @@ async def callback_job(
             )
         await asyncio.sleep(0.1)
 
-    result = await wait_job_result(job)
-    return await callback_execution(result, callback, settings=arq_settings())
+    return await wait_job_result(job)
 
 
 async def tool_execution(ctx: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
     """Run the tool named by the ``tool_name_arg`` kwarg, as the job ``ctx["job_id"]`` names.
 
     When ``callback_kwargs`` rode along and the tool succeeded, chain a callback job keyed to
-    this job's id; a tool that raised chains nothing.
+    this job's id; a tool that raised chains nothing. A callback arq did not confirm as queued
+    raises ``RuntimeError``, so the job fails instead of leaving its callback out unseen.
     """
     callback = kwargs.pop(CALLBACK_OPTION, None)
     result = await run_dispatched_tool(kwargs, job_id=ctx["job_id"], settings=arq_settings())
     if callback is not None:
         # The worker pool's default queue is this worker's queue: the job's own.
-        await ctx["redis"].enqueue_job("callback_job", ctx["job_id"], callback)
+        chained = await ctx["redis"].enqueue_job("callback_job", ctx["job_id"], callback)
+        assert_queued(chained, f"the callback of job {ctx['job_id']}")
     return result

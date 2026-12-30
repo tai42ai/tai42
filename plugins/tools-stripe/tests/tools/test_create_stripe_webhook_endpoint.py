@@ -138,3 +138,12 @@ def test_missing_or_empty_secret_key_raises(stripe_env: Callable[..., None], sec
 def test_registration(load_registrations: Callable[[str], Any]) -> None:
     app = load_registrations("tai42_tools_stripe.tools.create_stripe_webhook_endpoint")
     assert set(app.tools.registered) == {"create_stripe_webhook_endpoint"}
+
+
+def test_description_says_who_receives_the_signing_secret() -> None:
+    description = " ".join((create_stripe_webhook_endpoint.__doc__ or "").split())
+    assert "A model the platform runs never sees it" in description
+    assert "A caller over MCP, a model calling over MCP included, receives it in plain text, once" in description
+    assert "Only a call answered while the caller waits hands the secret over" in description
+    assert "a background run creates the endpoint, but its result is kept with every secret masked" in description
+    assert "that endpoint's secret can never be had" in description

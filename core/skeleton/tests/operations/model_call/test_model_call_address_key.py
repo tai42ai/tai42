@@ -63,7 +63,11 @@ def _fields(llm_kwargs: dict[str, str], llm_provider: str = "openai") -> LoopFie
         response_format=None,
         tools=None,
         presets=[],
+        stop_after_tools=[],
+        structured_output_retries=None,
         max_steps=1,
+        context_overflow=None,
+        thread_retention=None,
         system_content_kwargs=None,
     )
 

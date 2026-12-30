@@ -9,6 +9,10 @@ reading a store; a row it cannot read raises.
 Each holder, under the id it names: locator ``{"template": <id>, "site": <site>}`` plus the
 kind's own fields, summary ``<kind> '<name>' names '<id>' at <site>``; one holder per (row, id,
 site), in the row's read order. Each holder carries its kind's feature tag (:mod:`~tai42_skeleton.tools.holder_kinds`).
+
+An agent names stored files too, but holds each alone: its files are copied and never rendered, so
+what one's text includes is not held. It is no referee, whose ids a delete walks on from; it
+answers through :func:`agent_holders_of`.
 """
 
 from __future__ import annotations
@@ -85,7 +89,7 @@ async def _hook_referee() -> _Held:
     return held
 
 
-def _schedule_tool_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
+def schedule_tool_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
     """A stored schedule's tool arguments: its kwargs without the reserved keys the platform stamps."""
     from tai42_contract.backend.scheduling import SCHEDULE_CADENCE_KEY
     from tai42_kit.utils.schedule_subject import RESERVED_SCHEDULE_PREFIX, SCHEDULE_STATE_BINDING_REQUEST_KEY
@@ -103,19 +107,14 @@ async def _schedule_referee() -> _Held:
     from tai42_contract.states import StateBinding
     from tai42_kit.utils.schedule_subject import SCHEDULE_CONTRACT_ARG, SCHEDULE_STATE_BINDING_ARG
 
-    from tai42_skeleton.operations import NotSupportedError
     from tai42_skeleton.operations.reference_graph import kwargs_template_refs
-    from tai42_skeleton.operations.schedules import export_schedules_raw
+    from tai42_skeleton.operations.schedules import stored_schedules
     from tai42_skeleton.template.stored_refs import binding_template_refs, door_contract_template_refs
 
-    try:
-        records = await export_schedules_raw()
-    except NotSupportedError:
-        return {}
     held: _Held = {}
-    for record in records:
+    for record in await stored_schedules():
         refs = (
-            await kwargs_template_refs(record.target_name, _schedule_tool_kwargs(record.kwargs))
+            await kwargs_template_refs(record.target_name, schedule_tool_kwargs(record.kwargs))
             if record.target_kind == "tool"
             else []
         )
@@ -147,17 +146,11 @@ async def _conversation_route_referee() -> _Held:
 
 
 async def _conversation_config_referee() -> _Held:
-    from tai42_skeleton.conversations.cache import get_conversations_manager
+    from tai42_skeleton.operations.reference_graph import stored_target_configs
     from tai42_skeleton.template.stored_refs import binding_template_refs
 
-    manager = get_conversations_manager()
-    if not manager.durable:
-        return {}
-    configs, unreadable = await manager.target_configs.list()
-    if unreadable:
-        raise RuntimeError(f"{unreadable} stored conversation config(s) could not be read")
     held: _Held = {}
-    for (target_kind, target_name), config in sorted(configs.items()):
+    for (target_kind, target_name), config in sorted((await stored_target_configs()).items()):
         if config.state_binding is None:
             continue
         refs = binding_template_refs(config.state_binding)
@@ -252,10 +245,40 @@ PLATFORM_TEMPLATE_DELETE_REFEREES: tuple[TemplateDeleteReferee, ...] = (
 )
 
 
+async def agent_holders_of(ids: frozenset[str]) -> _Held:
+    """The agents whose active version pins one of ``ids``, under each id; none for an installed skill's own file."""
+    from tai42_contract.storage import directory_prefix
+
+    from tai42_skeleton.marketplace.skill_files import INSTALLED_SKILLS_DIR_ID
+    from tai42_skeleton.sessions.template_folders import pinned_folders
+    from tai42_skeleton.sessions.template_store import agent_template_store
+
+    installed = directory_prefix(INSTALLED_SKILLS_DIR_ID)
+    asked = {file_id for file_id in ids if not file_id.startswith(installed)}
+    if not asked or not _skeleton_store_configured():
+        return {}
+    held: _Held = {}
+    for name, (version, body) in sorted((await agent_template_store().list_active()).items()):
+        refs = [
+            TemplateRef(id=file_id, site=each.label)
+            for each, files in pinned_folders(name, version, body)
+            for file_id in files
+            if file_id in asked
+        ]
+        _hold(held, holder_kinds.AGENT, name, refs)
+    return held
+
+
 def register_platform_template_delete_referees() -> None:
     """Register the platform's template-delete referees into the epoch being built (a startup and reload handler)."""
     for referee in PLATFORM_TEMPLATE_DELETE_REFEREES:
         tai42_app.storage.register_template_delete_referee(referee)
 
 
-__all__ = ["CONFIGURATION_REFEREES", "PLATFORM_TEMPLATE_DELETE_REFEREES", "register_platform_template_delete_referees"]
+__all__ = [
+    "CONFIGURATION_REFEREES",
+    "PLATFORM_TEMPLATE_DELETE_REFEREES",
+    "agent_holders_of",
+    "register_platform_template_delete_referees",
+    "schedule_tool_kwargs",
+]

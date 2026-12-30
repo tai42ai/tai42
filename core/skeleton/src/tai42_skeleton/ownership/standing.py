@@ -46,7 +46,7 @@ async def read_owners_standing(
 
 
 @asynccontextmanager
-async def owned_writes(kind: OwnedKind, owners: Collection[str | None]) -> AsyncIterator[None]:
+async def owned_writes(kind: OwnedKind, owners: Collection[str | None]) -> AsyncIterator[SharedPrincipalGuard | None]:
     """Run the ``async with`` body — a request's write of ``kind`` records owned by ``owners`` — under their standing.
 
     One transaction of the principal guard's pool under one share of the guard's lock,
@@ -54,7 +54,7 @@ async def owned_writes(kind: OwnedKind, owners: Collection[str | None]) -> Async
     for a write that read its standing before it, and a write that starts after the end began
     reads the ended standing; the records' store writes are made inside the body, each on its
     own store's connection, never on the share's. With access control off nothing is read:
-    the one principal has no row and never ends.
+    the one principal has no row and never ends. Yields the share, ``None`` with access control off.
 
     Raises :class:`~tai42_contract.ownership.OwnerUnboundError` for an empty owner, before any
     read, and :class:`~tai42_contract.ownership.OwnerEndedError` for the first owner in id order
@@ -66,11 +66,11 @@ async def owned_writes(kind: OwnedKind, owners: Collection[str | None]) -> Async
             raise OwnerUnboundError(kind)
         named.add(owner)
     if not owners_have_standing():
-        yield
+        yield None
         return
     async with access_control_store().shared_guard_txn(()) as share:
         await read_owners_standing(share, kind, named)
-        yield
+        yield share
 
 
 def creating_owner(kind: OwnedKind) -> str:

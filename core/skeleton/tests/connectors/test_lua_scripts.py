@@ -1,47 +1,38 @@
 """End-to-end execution of the load-bearing Redis Lua scripts.
 
-The store's cache-coherence fences (version-fenced set-if-newer, delete
-tombstone) and the connection lock's compare-and-delete release are Lua run
-server-side by Redis. The rest of the suite drives them through Python fakes;
-this module runs the REAL script text against a Lua-capable Redis stand-in
-(``fakeredis[lua]``) so a bug in the actual Lua is caught, not modelled away.
+The cache's coherence fences (version-fenced set-if-newer, delete tombstone, the drop of an
+outdated entry) and the connection lock's compare-and-delete release are Lua run server-side by
+Redis; this module runs their real text against a Lua-capable Redis stand-in
+(``fakeredis[lua]``).
 """
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from fakeredis import aioredis
-from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.clients.testing import client_ctx_yielding
 
 import tai42_skeleton.connectors.runtime.locks as locks
-import tai42_skeleton.connectors.store.redis_pg as redis_pg
+import tai42_skeleton.connectors.store.connection_cache as connection_cache
 from tai42_skeleton.connectors.runtime.locks import _lock_key, _release
-from tai42_skeleton.connectors.store.redis_pg import (
-    _BLOB_FIELD,
-    _CACHE_TOMBSTONE_LUA,
-    _VER_FIELD,
-    RedisPgConnectorTokenStore,
-    StoredConnection,
-)
-from tai42_skeleton.utils.redis_typing import eval_script
+from tai42_skeleton.connectors.settings import connector_store_settings
+from tai42_skeleton.connectors.store.connection_cache import ConnectionCache
+from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
+from tai42_skeleton.utils.redis_typing import awaited
 
-from ._connections_pg import SLOT, FakePg, connection_row
+from ._connections_pg import FakePg, FlakyRedis, stored, wire_store
 from .conftest import CID
 
 
 @pytest.fixture
 async def lua_redis(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[aioredis.FakeRedis]:
-    """A Lua-executing fake Redis wired behind the store's + lock's client_ctx."""
+    """A Lua-executing fake Redis wired behind the cache's + lock's client_ctx."""
     client = aioredis.FakeRedis()
-
     fake_client_ctx = client_ctx_yielding(client)
-
-    monkeypatch.setattr(redis_pg, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(connection_cache, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(locks, "client_ctx", fake_client_ctx)
     try:
         yield client
@@ -49,114 +40,76 @@ async def lua_redis(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[aioredis.F
         await client.aclose()
 
 
-def _rec_key(cid: str) -> str:
-    return f"connectors:rec:{cid}"
+@pytest.fixture
+def cache(lua_redis: aioredis.FakeRedis) -> ConnectionCache:
+    return ConnectionCache(connector_store_settings())
 
 
-# -- set-if-newer cache write (redis_pg._CACHE_SET_IF_NEWER_LUA) --------------
+async def _entry(client: aioredis.FakeRedis) -> tuple[bytes | None, bytes | None]:
+    """The entry's (blob, version) fields."""
+    entry = await awaited(client.hgetall(f"connectors:rec:{CID}"))
+    return entry.get(b"blob"), entry.get(b"ver")
 
 
-async def test_set_if_newer_installs_when_absent(lua_redis):
-    store = RedisPgConnectorTokenStore()
-    await store._cache_set(CID, b"cipher", None, 1)
-    assert await lua_redis.hget(_rec_key(CID), _BLOB_FIELD) == b"cipher"
-    assert await lua_redis.hget(_rec_key(CID), _VER_FIELD) == b"1"
+# -- set-if-newer --------------------------------------------------------------
 
 
-async def test_set_if_newer_advances_on_newer_version(lua_redis):
-    store = RedisPgConnectorTokenStore()
-    await store._cache_set(CID, b"v1", None, 1)
-    await store._cache_set(CID, b"v2", None, 2)
-    assert await lua_redis.hget(_rec_key(CID), _BLOB_FIELD) == b"v2"
-    assert await lua_redis.hget(_rec_key(CID), _VER_FIELD) == b"2"
+@pytest.mark.parametrize(
+    ("standing", "incoming", "kept"),
+    [(None, 1, b"incoming"), (1, 2, b"incoming"), (5, 3, b"standing"), (4, 4, b"standing")],
+    ids=["absent", "newer", "older", "equal"],
+)
+async def test_an_entry_is_installed_over_an_older_one_alone(lua_redis, cache, standing, incoming, kept):
+    if standing is not None:
+        await cache.install(stored(blob=b"standing"), standing)
+    await cache.install(stored(blob=b"incoming"), incoming)
+    assert await _entry(lua_redis) == (kept, str(max(standing or 0, incoming)).encode())
 
 
-async def test_set_if_newer_fences_out_older_version(lua_redis):
-    """A stale late write-back holding an older version is a no-op — the cache
-    never regresses below the latest durable write."""
-    store = RedisPgConnectorTokenStore()
-    await store._cache_set(CID, b"v5", None, 5)
-    await store._cache_set(CID, b"stale", None, 3)
-    assert await lua_redis.hget(_rec_key(CID), _BLOB_FIELD) == b"v5"
-    assert await lua_redis.hget(_rec_key(CID), _VER_FIELD) == b"5"
+async def test_a_clock_read_version_is_compared_exactly(lua_redis, cache):
+    version = 1_900_000_000_000_001
+    await cache.install(stored(blob=b"first"), version)
+    await cache.install(stored(blob=b"second"), version + 1)
+    assert await _entry(lua_redis) == (b"second", str(version + 1).encode())
 
 
-async def test_set_if_newer_rejects_equal_version(lua_redis):
-    """The fence is strict ``<``: an equal-version re-write does not overwrite."""
-    store = RedisPgConnectorTokenStore()
-    await store._cache_set(CID, b"first", None, 4)
-    await store._cache_set(CID, b"second", None, 4)
-    assert await lua_redis.hget(_rec_key(CID), _BLOB_FIELD) == b"first"
+async def test_an_installed_entry_expires(lua_redis, cache):
+    await cache.install(stored(), 1)
+    assert 0 < await lua_redis.ttl(f"connectors:rec:{CID}") <= 60
 
 
-async def test_set_if_newer_persists_key_without_expiry(lua_redis):
-    """No ``session_expires_at`` → the script PERSISTs the key (no TTL)."""
-    store = RedisPgConnectorTokenStore()
-    await store._cache_set(CID, b"cipher", None, 1)
-    assert await lua_redis.ttl(_rec_key(CID)) == -1
+# -- tombstone ------------------------------------------------------------------
 
 
-async def test_set_if_newer_sets_expireat_with_session_expiry(lua_redis):
-    store = RedisPgConnectorTokenStore()
-    exp = datetime.now(UTC) + timedelta(hours=1)
-    await store._cache_set(CID, b"cipher", exp, 1)
-    assert await lua_redis.ttl(_rec_key(CID)) > 0
+@pytest.mark.parametrize("standing", [None, 5, 7], ids=["absent", "older", "equal"])
+async def test_a_tombstone_leaves_the_version_alone(lua_redis, cache, standing):
+    if standing is not None:
+        await cache.install(stored(), standing)
+    await cache.tombstone(CID, 7)
+    assert await _entry(lua_redis) == (None, b"7")
+    assert await lua_redis.ttl(f"connectors:rec:{CID}") > 60
+    await cache.install(stored(blob=b"loaded before the delete"), 7)
+    assert await _entry(lua_redis) == (None, b"7")
 
 
-# -- delete tombstone (redis_pg._CACHE_TOMBSTONE_LUA) ------------------------
-#
-# ARGV mirrors the store's delete() call: KEYS[1]=record key, ARGV[1]=version
-# field, ARGV[2]=deleted version, ARGV[3]=tombstone expireat.
+async def test_a_tombstone_older_than_the_entry_is_a_no_op(lua_redis, cache):
+    await cache.install(stored(), 9)
+    await cache.tombstone(CID, 4)
+    assert await _entry(lua_redis) == (b"sealed", b"9")
 
 
-def _future_expireat() -> int:
-    return int((datetime.now(UTC) + timedelta(seconds=300)).timestamp())
+# -- the drop of an outdated entry ------------------------------------------------
 
 
-async def test_tombstone_replaces_blob_with_version_marker(lua_redis):
-    store = RedisPgConnectorTokenStore()
-    key = _rec_key(CID)
-    await store._cache_set(CID, b"live", None, 5)
-    rv = await eval_script(lua_redis, _CACHE_TOMBSTONE_LUA, 1, key, _VER_FIELD, 5, _future_expireat())
-    assert rv == 1
-    # The blob is gone; only the version marker survives.
-    assert await lua_redis.hget(key, _BLOB_FIELD) is None
-    assert await lua_redis.hget(key, _VER_FIELD) == b"5"
-
-
-async def test_tombstone_overwrites_equal_version_blob(lua_redis):
-    """The fence is ``<=``: a tombstone at the same version a racing read just
-    installed must still overwrite it (connection ids are never reused)."""
-    store = RedisPgConnectorTokenStore()
-    key = _rec_key(CID)
-    await store._cache_set(CID, b"resurrected", None, 7)
-    rv = await eval_script(lua_redis, _CACHE_TOMBSTONE_LUA, 1, key, _VER_FIELD, 7, _future_expireat())
-    assert rv == 1
-    assert await lua_redis.hget(key, _BLOB_FIELD) is None
-
-
-async def test_tombstone_installs_when_absent(lua_redis):
-    key = _rec_key(CID)
-    rv = await eval_script(lua_redis, _CACHE_TOMBSTONE_LUA, 1, key, _VER_FIELD, 3, _future_expireat())
-    assert rv == 1
-    assert await lua_redis.hget(key, _VER_FIELD) == b"3"
-
-
-async def test_tombstone_fences_out_older_version(lua_redis):
-    """A tombstone carrying a version older than the cached one is a no-op — a
-    newer durable write already superseded the delete."""
-    store = RedisPgConnectorTokenStore()
-    key = _rec_key(CID)
-    await store._cache_set(CID, b"newer", None, 9)
-    rv = await eval_script(lua_redis, _CACHE_TOMBSTONE_LUA, 1, key, _VER_FIELD, 4, _future_expireat())
-    assert rv == 0
-    assert await lua_redis.hget(key, _BLOB_FIELD) == b"newer"
-
-
-async def test_tombstone_sets_ttl(lua_redis):
-    key = _rec_key(CID)
-    await eval_script(lua_redis, _CACHE_TOMBSTONE_LUA, 1, key, _VER_FIELD, 1, _future_expireat())
-    assert await lua_redis.ttl(key) > 0
+async def test_the_entry_serving_the_blob_is_dropped_alone(lua_redis, cache):
+    await cache.install(stored(blob=b"newer"), 2)
+    await cache.drop_served(CID, b"older")
+    assert await _entry(lua_redis) == (b"newer", b"2")
+    await cache.drop_served(CID, b"newer")
+    assert await _entry(lua_redis) == (None, None)
+    await cache.tombstone(CID, 3)
+    await cache.drop_served(CID, b"newer")
+    assert await _entry(lua_redis) == (None, b"3")
 
 
 # -- lock release (runtime/locks._RELEASE_LUA) ------------------------------
@@ -178,102 +131,59 @@ async def test_release_leaves_lock_held_by_another_token(lua_redis):
     assert await lua_redis.get(key) == b"later-holder"
 
 
-# -- restore write-back against a racing read-populate ------------------------
+# -- a restore's write-back against a racing read-populate -------------------------
 #
-# A read-populate is ``get``'s cache-miss path: it loads (blob, version) from
-# Postgres and installs it through the set-if-newer script. The restore writes the
-# row at V+1 and then installs (or tombstones) V+1. Whatever order the two take,
-# the cache ends at V+1.
+# A read-populate is ``get``'s cache-miss path: it loads the row at V from Postgres and installs
+# it. The restore writes the row at V+1 and then installs (or tombstones) V+1. Whatever order
+# the two take, the cache ends at V+1.
 
 
 @pytest.fixture
-async def restore_stack(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[aioredis.FakeRedis, FakePg]]:
-    """Lua-executing Redis plus a stateful Postgres fake behind the store's client_ctx."""
-    client = aioredis.FakeRedis()
-    pg = FakePg()
-
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        yield pg if client_cls is PostgresClient else client
-
-    monkeypatch.setattr(redis_pg, "client_ctx", fake_client_ctx)
-    try:
-        yield client, pg
-    finally:
-        await client.aclose()
+def restoring(monkeypatch: pytest.MonkeyPatch) -> tuple[RedisPgConnectorTokenStore, FlakyRedis, FakePg]:
+    """The store over a table holding the row at version 1."""
+    redis, pg = wire_store(monkeypatch)
+    pg.keep(stored(blob=b"old"), version=1)
+    return RedisPgConnectorTokenStore(), redis, pg
 
 
-def _record(blob: bytes, exp: datetime | None = None) -> StoredConnection:
-    return StoredConnection(connection_id=CID, slot=SLOT, encrypted_blob=blob, session_expires_at=exp)
-
-
-async def _cached(client) -> tuple[bytes | None, bytes | None]:
-    """The record's (blob, version) fields."""
-    key = _rec_key(CID)
-    return await client.hget(key, _BLOB_FIELD), await client.hget(key, _VER_FIELD)
-
-
-async def test_refill_at_the_old_version_before_restore_is_overtaken(restore_stack):
-    client, pg = restore_stack
-    pg.rows[CID] = connection_row(b"old", ver=1)
-    store = RedisPgConnectorTokenStore()
-    await store._cache_set(CID, b"old", None, 1)
-    await store.restore([_record(b"restored")], overwrite=True)
-    assert await _cached(client) == (b"restored", b"2")
-
-
-async def test_refill_at_the_old_version_after_restore_is_a_no_op(restore_stack):
-    """A reader that loaded the pre-restore row installs it only after the restore's write-back."""
-    client, pg = restore_stack
-    pg.rows[CID] = connection_row(b"old", ver=1)
-    store = RedisPgConnectorTokenStore()
-    await store.restore([_record(b"restored")], overwrite=True)
-    await store._cache_set(CID, b"old", None, 1)
-    assert await _cached(client) == (b"restored", b"2")
-
-
-async def test_refill_after_the_commit_and_before_the_write_back_holds(restore_stack, monkeypatch):
-    """A reader that loads the restored row between the commit and the write-back installs V+1 itself."""
-    client, pg = restore_stack
-    pg.rows[CID] = connection_row(b"old", ver=1)
-    store = RedisPgConnectorTokenStore()
-    install = store._cache_install
-    write_backs: list[int] = []
-
-    async def refill_then_install(connection_id, blob, session_expires_at, version):
-        if not write_backs:
-            write_backs.append(version)
-            await store.get(connection_id)  # the refill's own install goes straight to Redis
-            assert await _cached(client) == (b"restored", b"2")
-        await install(connection_id, blob, session_expires_at, version)
-
-    monkeypatch.setattr(store, "_cache_install", refill_then_install)
-    await store.restore([_record(b"restored")], overwrite=True)
-    assert write_backs == [2]
-    assert await _cached(client) == (b"restored", b"2")
-
-
-async def test_warm_key_at_the_old_version_moves_to_the_restored_version(restore_stack):
-    client, pg = restore_stack
-    pg.rows[CID] = connection_row(b"old", ver=1)
-    store = RedisPgConnectorTokenStore()
+async def test_a_refill_at_the_old_version_before_the_restore_is_overtaken(restoring):
+    store, redis, pg = restoring
     await store.get(CID)
-    assert await _cached(client) == (b"old", b"1")
-    await store.restore([_record(b"restored")], overwrite=True)
-    assert await _cached(client) == (b"restored", b"2")
-    assert await store.get(CID) == b"restored"
+    assert await _entry(redis.real) == (b"old", b"1")
+    await store.restore([stored(blob=b"restored")], overwrite=True)
+    assert await _entry(redis.real) == (b"restored", str(pg.version(CID)).encode())
 
 
-async def test_expired_restore_tombstones_and_fences_a_late_refill(restore_stack):
-    """An expired restored row leaves a tombstone at V+1; a refill holding V cannot re-install the old blob."""
-    client, pg = restore_stack
-    pg.rows[CID] = connection_row(b"old", ver=1)
-    store = RedisPgConnectorTokenStore()
-    await store.get(CID)
-    past = datetime(2000, 1, 1, tzinfo=UTC)
-    await store.restore([_record(b"lapsed", past)], overwrite=True)
-    assert await _cached(client) == (None, b"2")
-    assert await client.ttl(_rec_key(CID)) > 0
-    await store._cache_set(CID, b"old", None, 1)
-    assert await _cached(client) == (None, b"2")
+async def test_a_refill_at_the_old_version_after_the_restore_is_a_no_op(restoring):
+    store, redis, pg = restoring
+    await store.restore([stored(blob=b"restored")], overwrite=True)
+    await store._cache.install(stored(blob=b"old"), 1)
+    assert await _entry(redis.real) == (b"restored", str(pg.version(CID)).encode())
+
+
+async def test_a_refill_between_the_commit_and_the_write_back_holds(restoring, monkeypatch):
+    store, redis, pg = restoring
+    install = store._cache.install
+    refilled: list[bytes | None] = []
+
+    async def refill_then_install(connection, version):
+        if not refilled:
+            refilled.append(None)
+            await store.get(CID)
+            refilled[0] = (await _entry(redis.real))[0]
+        await install(connection, version)
+
+    monkeypatch.setattr(store._cache, "install", refill_then_install)
+    await store.restore([stored(blob=b"restored")], overwrite=True)
+    assert refilled == [b"restored"]
+    assert await _entry(redis.real) == (b"restored", str(pg.version(CID)).encode())
+
+
+async def test_a_lapsed_restored_row_fences_a_late_refill(restoring):
+    store, redis, pg = restoring
+    await store.restore(
+        [stored(blob=b"lapsed", session_expires_at=datetime.now(UTC) - timedelta(days=1))], overwrite=True
+    )
+    await store._cache.install(stored(blob=b"old"), 1)
+    assert await _entry(redis.real) == (None, str(pg.version(CID)).encode())
     assert await store.get(CID) is None

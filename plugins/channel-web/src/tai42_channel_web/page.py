@@ -212,14 +212,18 @@ def _reaction_endpoint(mount_base: str) -> str:
     mount: the widget fills the ``{interaction_id}`` placeholder with the open question's id.
     This OVERRIDES the widget's default (the in-app authenticated react door) so a form in the
     web chat reacts through this plugin's OWN session door — and the ticket never rides this
-    URL: the door holds it server-side and forwards the reaction to the interaction's ticket
-    react door.
+    URL: the door holds it server-side.
     """
     return f"{mount_base}/questions/{{interaction_id}}/react"
 
 
 def render_page(
-    identity: str, title: str, build: PublicBuild, mount_base: str, words: dict[str, str] | None = None
+    identity: str,
+    title: str,
+    build: PublicBuild,
+    mount_base: str,
+    deployment_root: str,
+    words: dict[str, str] | None = None,
 ) -> str:
     """The chat page shell around the built bundle.
 
@@ -230,7 +234,9 @@ def render_page(
     The bundle reads the route it talks to from ``#root``'s ``data-identity`` and the
     mount its own API doors sit under from ``#root``'s ``data-api-base`` (this same
     ``mount_base``), so a remapped mount is followed there too rather than a default
-    assumed. ``data-max-attachments`` carries the operator's
+    assumed. ``data-deployment-root`` carries ``deployment_root``, the path the deployment is
+    mounted under (empty at the host's root), which the bundle puts before every picture the
+    deployment serves. ``data-max-attachments`` carries the operator's
     ``max_attachments_per_message`` so the bundle refuses an over-cap selection in the
     compose tray before it is sent; the messages door's 422 stays the authoritative
     backstop. ``data-reaction-endpoint`` carries the reaction-door URL template the form
@@ -261,6 +267,7 @@ def render_page(
     words_attr = f' data-words="{escape(json.dumps(words))}"' if words else ""
     body = [
         f'<div id="root" data-identity="{escape(identity)}" data-api-base="{escape(mount_base)}" '
+        f'data-deployment-root="{escape(deployment_root)}" '
         f'data-max-attachments="{escape(str(max_attachments))}" '
         f'data-reaction-endpoint="{escape(_reaction_endpoint(mount_base))}"{words_attr}></div>',
         f'<script type="module" src="{escape(_asset_url(mount_base, build.entry))}" '

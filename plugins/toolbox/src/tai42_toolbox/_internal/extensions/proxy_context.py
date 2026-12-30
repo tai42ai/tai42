@@ -1,6 +1,6 @@
 """Proxy configuration parsing for the ``proxy`` tool extension.
 
-Turns a chosen proxy URL into a :class:`RouteConfig` the routing core dispatches on.
+Turns a chosen proxy URL into the :class:`RouteConfig` its connections are tunnelled by.
 The pool source and selection policy live in :class:`ProxySettings`:
 
 - ``allow_caller_urls=False`` (default): the ``proxies`` kwarg may only select entries
@@ -15,7 +15,7 @@ host is resolved and validated (see :func:`build_route`).
 from __future__ import annotations
 
 import random
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from pydantic import Field
 from pydantic_settings import SettingsConfigDict
@@ -23,7 +23,7 @@ from tai42_kit.logging import redact_url_userinfo
 from tai42_kit.net import url_guard
 from tai42_kit.settings import TaiBaseSettings, settings_cache
 
-from tai42_toolbox._internal.extensions.socket_routing import RouteConfig, load_socks
+from tai42_toolbox._internal.extensions.proxy_tunnel import RouteConfig, load_socks
 
 
 class ProxySettings(TaiBaseSettings):
@@ -77,6 +77,11 @@ def _select_proxy_url(proxies: list[str] | None, settings: ProxySettings) -> str
     return random.choice(candidates)  # noqa: S311 non-cryptographic randomness (jitter/backoff/id)
 
 
+def _unescaped(part: str | None) -> str | None:
+    """Return a user name or password as itself, a URL holding it percent-escaped."""
+    return None if part is None else unquote(part)
+
+
 async def build_route(proxies: list[str] | None) -> RouteConfig:
     """Select a proxy URL and parse it into a :class:`RouteConfig`.
 
@@ -94,11 +99,11 @@ async def build_route(proxies: list[str] | None) -> RouteConfig:
     host = parsed.hostname
     if not host:
         raise ValueError(f"Proxy URL has no host: {redact_url_userinfo(proxy_url)!r}")
-    # ``.port`` raises a bare "Port out of range"; surface a domain-specific error instead.
+    # ``.port`` raises a bare error whose text may quote a part of the password; surface a domain-specific one alone.
     try:
         explicit_port = parsed.port
-    except ValueError as exc:
-        raise ValueError(f"Proxy URL has an out-of-range port: {redact_url_userinfo(proxy_url)!r}") from exc
+    except ValueError:
+        raise ValueError(f"Proxy URL has an out-of-range port: {redact_url_userinfo(proxy_url)!r}") from None
 
     if scheme.startswith("socks"):
         socks = load_socks()
@@ -132,8 +137,8 @@ async def build_route(proxies: list[str] | None) -> RouteConfig:
         proxy_host=host,
         proxy_port=port,
         connect_address=connect_address,
-        username=parsed.username,
-        password=parsed.password,
+        username=_unescaped(parsed.username),
+        password=_unescaped(parsed.password),
         rdns=rdns,
         connect_timeout=settings.connect_timeout,
         socks_type=socks_type,

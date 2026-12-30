@@ -717,9 +717,9 @@ def test_the_tai_audit_log_env_prefix_controls_the_enable_toggle(monkeypatch):
 
 async def _built_sub_app(router, slug: str):
     await router.register_sub_mcp_app(slug, [], transport="http")
-    sub_app = await router._get_or_build_app(slug)
-    assert sub_app is not None
-    return sub_app
+    built = await router._get_or_build_app(slug)
+    assert built is not None
+    return built.asgi_app
 
 
 async def test_sub_mcp_sub_app_registers_the_audit_middleware_outside_the_body_cap(monkeypatch):

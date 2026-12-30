@@ -28,6 +28,7 @@ from tai42_skeleton.app.recycle import RECYCLED, FreshLife, RecycleError, Recycl
 from tai42_skeleton.config.deployment_env import published_deployment_keys, published_env_readers
 from tai42_skeleton.config.recycle_policy import RecycleDecision
 from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.manifest.curated_operation import CuratedOperation
 from tai42_skeleton.operations.projection import refuse_curation_naming_no_face
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 
@@ -51,14 +52,21 @@ class FakeLiveSurfaceChecks:
     test can change it mid-write. With ``refuse`` set, a combo carrying that value anywhere in an
     element's settings is refused with :class:`ExtensionComboRefusedError` naming the extension
     and the tool. ``faces`` are the operation faces an ``api_tools`` curation is checked against.
+    ``holders`` is who holds each taken name.
     """
 
     def __init__(
-        self, *, refuse: object = None, served: Mapping[str, Any] | None = None, faces: frozenset[str] = frozenset()
+        self,
+        *,
+        refuse: object = None,
+        served: Mapping[str, Any] | None = None,
+        faces: frozenset[str] = frozenset(),
+        holders: Mapping[str, str] | None = None,
     ) -> None:
         self.refuse = refuse
         self.served: Mapping[str, Any] = dict(served or {})
         self.faces = faces
+        self.holders: Mapping[str, str] = dict(holders or {})
         self.calls: list[tuple[str, list[ExtensionElement], Any]] = []
 
     async def served_bases(self) -> Mapping[str, Any]:
@@ -74,6 +82,12 @@ class FakeLiveSurfaceChecks:
 
     def check_curation(self, config: ApiToolsConfig) -> None:
         refuse_curation_naming_no_face(config, self.faces)
+
+    def curated_operation(self, name: str, config: ApiToolsConfig) -> CuratedOperation | None:
+        return CuratedOperation() if name in self.faces else None
+
+    async def name_holder(self, name: str) -> str | None:
+        return self.holders.get(name)
 
 
 class FakeConfigStore:

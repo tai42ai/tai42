@@ -21,7 +21,7 @@ from pydantic import BaseModel
 from tai42_kit.llm import structured
 from tai42_kit.llm.models import (
     get_llm,
-    native_binding_makes_tools_strict,
+    native_beside_tools_refusal,
     native_structured_output_kwargs,
     supports_native_structured_output,
 )
@@ -975,7 +975,7 @@ def _chat_model(provider: str, **kwargs: Any) -> BaseChatModel:
     ],
     ids=["openai", "xai", "openai-responses", "anthropic", "google"],
 )
-def test_a_run_with_tools_takes_the_tool_tier_only_where_the_native_binding_makes_them_strict(
+def test_a_run_with_tools_takes_the_tool_tier_only_where_the_native_binding_cannot_stand_beside_them(
     provider: str, kwargs: dict[str, Any], mode: str
 ) -> None:
     llm = _chat_model(provider, **kwargs)
@@ -983,6 +983,24 @@ def test_a_run_with_tools_takes_the_tool_tier_only_where_the_native_binding_make
 
     assert plan_structured_output(llm, provider, schema, binds_tools=True).mode == mode
     assert plan_structured_output(llm, provider, schema, binds_tools=False).mode == "native"
+
+
+@pytest.mark.parametrize(
+    ("model", "mode"),
+    [
+        ("gemini-2.0-flash", "tool"),
+        ("gemini-2.5-flash", "tool"),
+        ("models/gemini-2.5-pro", "tool"),
+        ("gemini-3.8-flash", "native"),
+        ("gemini-4-neon", "native"),
+        ("gemini-helium", "native"),
+    ],
+)
+def test_a_gemini_run_with_tools_takes_the_native_tier_from_the_third_series_on(model: str, mode: str) -> None:
+    llm = get_llm("google", model=model, api_key="k").model_copy(update={"profile": {"structured_output": True}})
+
+    assert plan_structured_output(llm, "google", _SCHEMA, binds_tools=True).mode == mode
+    assert plan_structured_output(llm, "google", _SCHEMA, binds_tools=False).mode == "native"
 
 
 def test_a_run_whose_tools_would_be_strict_is_refused_where_the_model_refuses_forced_choice() -> None:
@@ -994,8 +1012,8 @@ def test_a_run_whose_tools_would_be_strict_is_refused_where_the_model_refuses_fo
         plan_structured_output(llm, "openai", _SCHEMA, binds_tools=True)
 
 
-def test_a_provider_without_a_native_binding_makes_no_tool_strict_and_an_unknown_one_is_refused() -> None:
+def test_a_provider_without_a_native_binding_refuses_no_tools_and_an_unknown_one_is_refused() -> None:
     for provider in ("mistral", "ollama", "huggingface"):
-        assert native_binding_makes_tools_strict(provider, _llm({})) is False
+        assert native_beside_tools_refusal(provider, _llm({})) is None
     with pytest.raises(ValueError, match="Unsupported chat model provider"):
-        native_binding_makes_tools_strict("nope", _llm({}))
+        native_beside_tools_refusal("nope", _llm({}))

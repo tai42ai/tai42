@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+import inspect
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from typing import Literal
 
 import pytest
 from pydantic import BaseModel
@@ -26,6 +28,7 @@ from tai42_contract.accounts.models import (
     MemberAction,
     MemberEntry,
     MemberListing,
+    OwnedChoice,
     PasswordCredential,
     SessionRevocation,
 )
@@ -422,7 +425,10 @@ class _StandInAdmin:
     async def apply_role(self, user_id: str, role: str) -> None:
         return None
 
-    async def remove_policy(self, user_id: str) -> None:
+    async def remove_policy(self, user_id: str, owned: OwnedChoice | None) -> None:
+        return None
+
+    async def refuse_removals(self, user_ids: Collection[str], owned: OwnedChoice | None) -> None:
         return None
 
     async def set_user_disabled(
@@ -432,6 +438,12 @@ class _StandInAdmin:
 
     async def principal_roles(self, user_ids: Sequence[str]) -> Mapping[str, str | None]:
         return dict.fromkeys(user_ids)
+
+    async def role_exists(self, role: str) -> bool:
+        return role == "editor"
+
+    def acting_principal(self) -> str | None:
+        return None
 
     async def remove_person_limits(self, person: str) -> None:
         return None
@@ -455,10 +467,19 @@ def test_admin_services_protocol_requires_principal_roles():
         async def apply_role(self, user_id: str, role: str) -> None:
             return None
 
-        async def remove_policy(self, user_id: str) -> None:
+        async def remove_policy(self, user_id: str, owned: OwnedChoice | None) -> None:
+            return None
+
+        async def refuse_removals(self, user_ids: Collection[str], owned: OwnedChoice | None) -> None:
             return None
 
         async def set_user_disabled(self, user_id: str, disabled: bool) -> None:
+            return None
+
+        async def role_exists(self, role: str) -> bool:
+            return True
+
+        def acting_principal(self) -> str | None:
             return None
 
         async def remove_person_limits(self, person: str) -> None:
@@ -475,7 +496,10 @@ def test_admin_services_protocol_requires_remove_person_limits():
         async def apply_role(self, user_id: str, role: str) -> None:
             return None
 
-        async def remove_policy(self, user_id: str) -> None:
+        async def remove_policy(self, user_id: str, owned: OwnedChoice | None) -> None:
+            return None
+
+        async def refuse_removals(self, user_ids: Collection[str], owned: OwnedChoice | None) -> None:
             return None
 
         async def set_user_disabled(self, user_id: str, disabled: bool) -> None:
@@ -484,7 +508,84 @@ def test_admin_services_protocol_requires_remove_person_limits():
         async def principal_roles(self, user_ids: Sequence[str]) -> Mapping[str, str | None]:
             return dict.fromkeys(user_ids)
 
+        async def role_exists(self, role: str) -> bool:
+            return True
+
+        def acting_principal(self) -> str | None:
+            return None
+
     assert not isinstance(_NoPersonLimits(), AccountsAdminServices)
+
+
+def test_admin_services_protocol_requires_role_exists():
+    class _NoRoleRead:
+        async def create_principal(self, user_id: str, **_kwargs: object) -> None:
+            return None
+
+        async def apply_role(self, user_id: str, role: str) -> None:
+            return None
+
+        async def remove_policy(self, user_id: str, owned: OwnedChoice | None) -> None:
+            return None
+
+        async def refuse_removals(self, user_ids: Collection[str], owned: OwnedChoice | None) -> None:
+            return None
+
+        async def set_user_disabled(self, user_id: str, disabled: bool) -> None:
+            return None
+
+        async def principal_roles(self, user_ids: Sequence[str]) -> Mapping[str, str | None]:
+            return dict.fromkeys(user_ids)
+
+        def acting_principal(self) -> str | None:
+            return None
+
+        async def remove_person_limits(self, person: str) -> None:
+            return None
+
+    assert not isinstance(_NoRoleRead(), AccountsAdminServices)
+
+
+def test_admin_services_protocol_requires_acting_principal():
+    class _NoActingPrincipal:
+        async def create_principal(self, user_id: str, **_kwargs: object) -> None:
+            return None
+
+        async def apply_role(self, user_id: str, role: str) -> None:
+            return None
+
+        async def remove_policy(self, user_id: str, owned: OwnedChoice | None) -> None:
+            return None
+
+        async def refuse_removals(self, user_ids: Collection[str], owned: OwnedChoice | None) -> None:
+            return None
+
+        async def set_user_disabled(self, user_id: str, disabled: bool) -> None:
+            return None
+
+        async def principal_roles(self, user_ids: Sequence[str]) -> Mapping[str, str | None]:
+            return dict.fromkeys(user_ids)
+
+        async def role_exists(self, role: str) -> bool:
+            return True
+
+        async def remove_person_limits(self, person: str) -> None:
+            return None
+
+    assert not isinstance(_NoActingPrincipal(), AccountsAdminServices)
+
+
+def test_admin_services_protocol_requires_refuse_removals():
+    class _NoRemovalsJudged(_StandInAdmin):
+        refuse_removals = None  # type: ignore[assignment]
+
+    assert not isinstance(_NoRemovalsJudged(), AccountsAdminServices)
+
+
+def test_remove_policy_takes_the_choice_over_what_the_principal_owns_with_no_default():
+    owned = inspect.signature(AccountsAdminServices.remove_policy, eval_str=True).parameters["owned"]
+    assert owned.default is inspect.Parameter.empty
+    assert owned.annotation == Literal["keep", "delete"] | None
 
 
 def test_last_admin_error_is_its_own_conflict_family():

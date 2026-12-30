@@ -4,7 +4,7 @@ engine + store.
 Every case drives the route handlers directly (the router-test pattern) inside a
 live ``app.app_context`` with the true ``PostgresVersionedStore`` +
 ``PresetStoreView`` over the stateful fake Postgres (the ``versioning_pg`` fixture) and the
-real ``PresetManager`` — so create/edit atomicity, the wire-diff emit matrix, and
+real ``PresetManager`` — so create/edit atomicity, the emit matrix, and
 the base-plus-branch teardown are exercised end-to-end, not mocked. ``emit`` swaps
 the concrete server's ``emit_list_changed`` for a recorder so each mutation's
 notification count is asserted exactly.
@@ -22,9 +22,8 @@ from typing import Any
 import pytest
 from starlette.requests import Request
 from tai42_contract.presets import PresetBody
-from tai42_contract.presets.errors import PresetNotFoundError
+from tai42_contract.presets.errors import PresetNameConflictError, PresetNotFoundError
 from tai42_contract.tools import ReferenceHolder
-from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.compute import ComputePool
 from tai42_kit.settings import EnvReader, reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
@@ -49,16 +48,15 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.routers import presets as router
 from tai42_skeleton.tools.binding import UnknownToolError
 
-from .._fakes.binding_save_seam import patch_binding_save, patch_saved_binding
+from .._fakes.binding_save_seam import admit_every_state, patch_binding_save, patch_saved_binding
 from .._fakes.client_ctx import client_ctx_raising
 from .._fakes.mcp_surface import presets_and_tools_removed_after
 from .._fakes.memory_storage import InMemoryBytesStorage
-from .._fakes.preset_ownership import DEPLOYMENT_PRESET, DEPLOYMENT_PRESET_FIELDS
+from .._fakes.preset_ownership import DEPLOYMENT_PRESET, DEPLOYMENT_PRESET_FIELDS, store_preset_body
 from .._http_requests import json_request, raw_json_request
 from .._http_responses import response_data, response_error, response_json
 from .._writer_exit_edge import stand_in_edge
-from ..versioning._backup_pg import FakeVersioningBackupPg
-from ..versioning.conftest import FakeVersioningPg
+from ..versioning.conftest import serve_backup_over
 from ._boot_seed_documents import non_boot_documents
 
 pytestmark = [
@@ -284,7 +282,7 @@ def test_create_quarantined_name_409(versioning_pg, emit):
             assert instance.app.preset_manager.is_quarantined("orphan")
             resp = await router.create_preset(json_request("POST", "/api/presets", body=_create_body("orphan")))
             assert resp.status_code == 409
-            assert "delete the quarantined record first" in response_error(resp)
+            assert response_error(resp) == "orphan is taken by preset orphan"
 
     asyncio.run(run())
 
@@ -353,14 +351,23 @@ _EMPTY_COMBO_400 = (
 )
 
 
-def test_create_explicit_empty_extensions_400(versioning_pg, emit):
+@pytest.mark.parametrize("sent", [{}, {"extensions": []}], ids=["left-out", "empty"])
+def test_create_and_validate_with_no_extensions(versioning_pg, emit, sent):
     async def run():
         async with instance.app.app_context(_manifest()):
-            resp = await router.create_preset(
-                json_request("POST", "/api/presets", body=_create_body("x", base_tool="echo", extensions=[]))
-            )
-            assert resp.status_code == 400
-            assert response_error(resp) == "explicit empty 'extensions' is rejected; omit the field for no extensions"
+            body = _create_body("x", base_tool="echo", **sent)
+            assert response_data(await _validate(body)) == {"valid": True, "error": None}
+            resp = await router.create_preset(json_request("POST", "/api/presets", body=body))
+            assert resp.status_code == 200, response_error(resp)
+            view = response_data(await router.get_preset(json_request("GET", "/api/presets/x", name="x")))
+            assert view["extensions"] == []
+
+    asyncio.run(run())
+
+
+def test_create_malformed_extensions_400(versioning_pg, emit):
+    async def run():
+        async with instance.app.app_context(_manifest()):
             resp = await router.create_preset(
                 json_request("POST", "/api/presets", body=_create_body("x", base_tool="echo", extensions=[[]]))
             )
@@ -572,7 +579,7 @@ def test_save_version_bad_fixed_kwargs_rejected_before_write(versioning_pg, emit
     asyncio.run(run())
 
 
-def test_save_version_residual_reload_failure_repoints_active_no_emit(versioning_pg, emit, monkeypatch):
+def test_save_version_residual_reload_failure_repoints_active_and_emits(versioning_pg, emit, monkeypatch):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", base_tool="echo", fixed_kwargs={})
@@ -581,7 +588,7 @@ def test_save_version_residual_reload_failure_repoints_active_no_emit(versioning
             # Force a RESIDUAL reload failure (the environment changed after the
             # pre-write validation passed): the appended row stays as inert history,
             # but the active version is re-pointed to the prior one so the store and
-            # live never diverge, and no emit fires.
+            # live never diverge, and the clients are told once.
             async def _boom(_name):
                 raise TaiValidationError("residual reload failure")
 
@@ -594,7 +601,7 @@ def test_save_version_residual_reload_failure_repoints_active_no_emit(versioning
             # active_version re-pointed back to 1 (the appended v2 stays as history).
             record = await instance.app.presets.store.get_preset("wv")
             assert record.active_version == 1
-            assert emit == []
+            assert emit == ["tool"]
 
     asyncio.run(run())
 
@@ -737,18 +744,18 @@ def test_emit_baked_key_change_emits(versioning_pg, emit):
 
 
 @pytest.mark.usefixtures("as_the_platform")
-def test_emit_baked_value_only_change_emits_nothing(versioning_pg, emit):
+def test_emit_baked_value_only_change_emits(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v1"})
             emit.clear()
-            # SAME baked-key set, only the hidden VALUE changes — the serialized wire
-            # tool is byte-identical, so a correct wire-diff guard emits nothing.
+            # SAME baked-key set, only the hidden VALUE changes: the listed tool reads the same,
+            # and the clients are told all the same.
             resp = await router.save_version(
                 json_request("POST", "/api/presets/wv/versions", name="wv", body={"fixed_kwargs": {"units": "v2"}})
             )
             assert resp.status_code == 200
-            assert emit == []
+            assert emit == ["tool"]
             # The persisted value DID change (proving the save committed).
             assert await instance.app.tools.run_tool("wv", {"city": "x"}) == {"city": "x", "units": "v2"}
 
@@ -761,7 +768,7 @@ def test_emit_description_only_change_emits(versioning_pg, emit):
             await _create_versioned("wv", fixed_kwargs={"units": "v"}, description="original")
             emit.clear()
             # ``description`` is the bound tool's docstring, so a description-only save
-            # changes the serialized wire tool — the guard must fire the emit.
+            # changes the listed tool.
             resp = await router.save_version(
                 json_request("POST", "/api/presets/wv/versions", name="wv", body={"description": "changed"})
             )
@@ -778,8 +785,7 @@ def test_emit_extensions_only_change_emits(versioning_pg, emit):
             await _create_versioned("wv", base_tool="echo", fixed_kwargs={}, extensions=[["exta"]])
             assert await instance.app.tools.run_tool("wv_exta", {"text": "hi"}) == "hi|a"
             emit.clear()
-            # The BASE tool's wire dump is unchanged; only the branch set changes —
-            # the guard's extensions comparison must still fire the emit.
+            # The BASE tool is listed as before; only the branch set changes.
             resp = await router.save_version(
                 json_request("POST", "/api/presets/wv/versions", name="wv", body={"extensions": [["extb"]]})
             )
@@ -847,22 +853,6 @@ def test_save_version_clearing_extensions_tears_branch_and_emits(versioning_pg, 
     asyncio.run(run())
 
 
-def test_emit_noop_save_emits_nothing(versioning_pg, emit):
-    async def run():
-        async with instance.app.app_context(_manifest()):
-            await _create_versioned("wv", fixed_kwargs={"units": "v"}, description="same")
-            emit.clear()
-            # A save that re-sends the SAME description leaves the serialized wire tool
-            # byte-identical and the extensions unchanged, so the guard emits nothing.
-            resp = await router.save_version(
-                json_request("POST", "/api/presets/wv/versions", name="wv", body={"description": "same"})
-            )  # identical
-            assert resp.status_code == 200
-            assert emit == []
-
-    asyncio.run(run())
-
-
 def test_emit_rollback_baked_key_change_emits(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -879,29 +869,6 @@ def test_emit_rollback_baked_key_change_emits(versioning_pg, emit):
     asyncio.run(run())
 
 
-def test_emit_reordered_output_fields_emit(versioning_pg, emit):
-    async def run():
-        async with instance.app.app_context(_manifest()):
-            fields = {"city": {"type": "string"}, "units": {"type": "string"}}
-            reordered = {"type": "object", "properties": dict(reversed(fields.items()))}
-            await _create_versioned("wv", output_schema={"type": "object", "properties": fields})
-            for emitted in (["tool"], []):  # the reorder, then the same version again
-                emit.clear()
-                resp = await router.save_version(
-                    json_request("POST", "/api/presets/wv/versions", name="wv", body={"output_schema": reordered})
-                )
-                assert resp.status_code == 200
-                assert emit == emitted
-            emit.clear()
-            resp = await router.rollback_preset(
-                json_request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
-            )
-            assert resp.status_code == 200
-            assert emit == ["tool"]
-
-    asyncio.run(run())
-
-
 @pytest.mark.usefixtures("as_the_platform")
 def test_emit_rollback_extensions_only_change_emits(versioning_pg, emit):
     async def run():
@@ -913,9 +880,7 @@ def test_emit_rollback_extensions_only_change_emits(versioning_pg, emit):
             )
             assert "wv_exta" not in set(await instance.app.tools.get_tools())
             emit.clear()
-            # Rolling back to v1 changes ONLY the extensions (base wire unchanged), so the
-            # rollback door's extensions-comparison term must fire the emit — the rollback
-            # partner of the save-version extensions-change guard (guards are duplicated inline).
+            # Rolling back to v1 changes ONLY the extensions; the base tool is listed as before.
             resp = await router.rollback_preset(
                 json_request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
             )
@@ -1110,9 +1075,8 @@ def test_create_blank_or_whitespace_description_400(versioning_pg, emit):
 def test_create_over_unrehydrated_store_row_409(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
-            # A store row that was seeded but NEVER registered/rehydrated slips past
-            # the manager's quarantine/collision/duplicate pre-checks, so the store's
-            # own duplicate guard is the one that fires — a 409, nothing new persisted.
+            # A store row that was seeded but NEVER registered/rehydrated holds its name
+            # all the same: the door reads the stored names — a 409, nothing new persisted.
             body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
             await instance.app.versioning.store.create(
                 "preset", "seeded", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
@@ -1122,7 +1086,7 @@ def test_create_over_unrehydrated_store_row_409(versioning_pg, emit):
                 json_request("POST", "/api/presets", body=_create_body("seeded", base_tool="echo"))
             )
             assert resp.status_code == 409
-            assert "already exists" in response_error(resp)
+            assert response_error(resp) == "seeded is taken by preset seeded"
             assert [dict(d) for d in non_boot_documents(versioning_pg)] == before  # no second active row
             assert emit == []
 
@@ -1193,7 +1157,7 @@ def test_rollback_absent_404(versioning_pg, emit):
     asyncio.run(run())
 
 
-def test_rollback_residual_reload_failure_repoints_active_no_emit(versioning_pg, emit, monkeypatch):
+def test_rollback_residual_reload_failure_repoints_active_and_emits(versioning_pg, emit, monkeypatch):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", base_tool="echo", fixed_kwargs={})
@@ -1204,7 +1168,7 @@ def test_rollback_residual_reload_failure_repoints_active_no_emit(versioning_pg,
             # Force a RESIDUAL reload failure (the environment changed after the
             # target validation passed): the re-point to v1 is committed, then reload
             # raises, so the active version is re-pointed back to the prior one (v2)
-            # so store + live never diverge, and no emit fires. Mirrors the
+            # so store + live never diverge, and the clients are told once. Mirrors the
             # save_version residual case on the rollback path.
             async def _boom(_name):
                 raise TaiValidationError("residual reload failure")
@@ -1218,7 +1182,7 @@ def test_rollback_residual_reload_failure_repoints_active_no_emit(versioning_pg,
             # active_version re-pointed back to 2 (the prior active), never left at 1.
             record = await instance.app.presets.store.get_preset("wv")
             assert record.active_version == 2
-            assert emit == []
+            assert emit == ["tool"]
 
     asyncio.run(run())
 
@@ -1268,7 +1232,7 @@ def test_list_reads_active_bodies_in_one_batched_query(versioning_pg, emit):
             batched = [
                 s
                 for s in versioning_pg.executed
-                if s.startswith("SELECT d.name, d.active_version, v.body FROM versioned_documents d")
+                if s.startswith("SELECT d.name, d.id, d.active_version, v.body FROM versioned_documents d")
             ]
             per_row = [s for s in versioning_pg.executed if s.startswith("SELECT v.body FROM versioned_documents d")]
             assert len(batched) == 1
@@ -1525,7 +1489,7 @@ def test_rename_onto_foreign_live_tool_409(versioning_pg, emit):
                 json_request("POST", "/api/presets/old/rename", name="old", body={"new_name": "weather"})
             )
             assert resp.status_code == 409
-            assert "collides with an existing tool" in response_error(resp)
+            assert response_error(resp) == "weather is taken by the manifest entry fx"
             # Untouched: old still bound, store row still "old", no emit.
             assert await instance.app.tools.run_tool("old", {"text": "hi"}) == "hi"
             assert [d["name"] for d in non_boot_documents(versioning_pg)] == ["old"]
@@ -1543,7 +1507,7 @@ def test_rename_onto_existing_preset_409(versioning_pg, emit):
                 json_request("POST", "/api/presets/old/rename", name="old", body={"new_name": "taken"})
             )
             assert resp.status_code == 409
-            assert "already exists" in response_error(resp)
+            assert response_error(resp) == "taken is taken by preset taken"
 
     asyncio.run(run())
 
@@ -1560,7 +1524,7 @@ def test_rename_quarantined_old_409(versioning_pg, emit):
                 json_request("POST", "/api/presets/orphan/rename", name="orphan", body={"new_name": "clean"})
             )
             assert resp.status_code == 409
-            assert "delete-only" in response_error(resp)
+            assert response_error(resp) == "preset 'orphan' is conflicted: tool gone_tool does not exist (deleted)"
 
     asyncio.run(run())
 
@@ -1578,7 +1542,7 @@ def test_rename_onto_quarantined_new_409(versioning_pg, emit):
                 json_request("POST", "/api/presets/old/rename", name="old", body={"new_name": "orphan"})
             )
             assert resp.status_code == 409
-            assert "delete the quarantined record first" in response_error(resp)
+            assert response_error(resp) == "orphan is taken by preset orphan"
 
     asyncio.run(run())
 
@@ -2173,6 +2137,69 @@ def test_preset_tool_reloader_remove_conflicted_spares_foreign_tool(versioning_p
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("as_the_platform")
+def test_preset_tool_reloader_remove_spares_a_tool_no_preset_is_registered_under(versioning_pg, emit):
+    async def run():
+        async with instance.app.app_context(_manifest()):
+            await instance.app.admin.run_tool_reload("preset", "remove", "weather")
+            assert await instance.app.tools.run_tool("weather", {"city": "x"}) == {"city": "x", "units": "metric"}
+
+    asyncio.run(run())
+
+
+@pytest.mark.usefixtures("as_the_platform")
+def test_preset_tool_reloader_removes_a_preset_that_was_conflicted_and_then_bound(versioning_pg, emit):
+    async def run():
+        async with instance.app.app_context(_manifest()):
+            mgr = instance.app.preset_manager
+            await store_preset_body("late", "absent_tool")
+            await mgr.rehydrate()
+            assert mgr.is_quarantined("late")
+
+            async def absent_tool(text: str) -> str:
+                """Answer the text."""
+                return text
+
+            instance.app.tools.tool(absent_tool, force=True)
+            await instance.app.admin.run_tool_reload("preset", "reload", "late")
+            assert not mgr.is_quarantined("late")
+
+            await instance.app.admin.run_tool_reload("preset", "remove", "late")
+            assert not mgr.is_registered("late")
+            assert "late" not in await instance.app.tools.get_tools()
+
+    asyncio.run(run())
+
+
+@pytest.mark.usefixtures("as_the_platform")
+def test_preset_tool_reloader_tells_the_clients_of_this_worker_of_each_change(versioning_pg, emit):
+    async def run():
+        async with instance.app.app_context(_manifest()):
+            await store_preset_body("wv", "weather", {"units": "v1"})
+            for action in ("reload", "remove"):
+                await instance.app.admin.run_tool_reload("preset", action, "wv")
+                assert emit == ["tool"]
+                emit.clear()
+
+    asyncio.run(run())
+
+
+@pytest.mark.usefixtures("as_the_platform")
+def test_preset_tool_reloader_holds_a_preset_whose_name_this_worker_binds_to_another_tool(versioning_pg, emit):
+    async def run():
+        async with instance.app.app_context(_manifest()):
+            await store_preset_body("weather", "echo")
+            with pytest.raises(PresetNameConflictError):
+                await instance.app.admin.run_tool_reload("preset", "reload", "weather")
+            assert await instance.app.tools.run_tool("weather", {"city": "x"}) == {"city": "x", "units": "metric"}
+            mgr = instance.app.preset_manager
+            assert mgr.quarantine_reason("weather") == "its name 'weather' is taken"
+            assert mgr.displaced_from("weather") == "weather"
+            assert emit == ["tool"]
+
+    asyncio.run(run())
+
+
 def test_preset_tool_reloader_reload_missing_row_raises(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -2209,7 +2236,7 @@ def test_conflicted_reason_present_in_list_and_detail(versioning_pg, emit):
             rows = response_data(await router.list_presets(json_request("GET", "/api/presets")))
             row = next(r for r in rows if r["name"] == "weather")
             assert row["conflicted"] is True
-            assert "occupied by an existing tool" in row["conflicted_reason"]
+            assert row["conflicted_reason"] == "its name 'weather' is taken"
 
     asyncio.run(run())
 
@@ -2380,11 +2407,16 @@ def test_delete_is_refused_while_a_stored_preset_composes_a_name_it_removes(vers
     asyncio.run(run())
 
 
-# -- validate door: create mode ----------------------------------------------
+# -- the create's dry run ----------------------------------------------
 
 
 def _validate(body: dict[str, Any]):
     return router.validate_preset(json_request("POST", "/api/presets/validate", body=body))
+
+
+def _validate_version(name: str, body: dict[str, Any]):
+    path = f"/api/presets/{name}/versions/validate"
+    return router.validate_version(json_request("POST", path, body=body, name=name))
 
 
 def test_validate_create_valid(versioning_pg, emit):
@@ -2463,7 +2495,7 @@ def test_validate_create_name_collision(versioning_pg, emit):
             # ``weather`` is a live base tool — a create under that name collides.
             data = response_data(await _validate({"name": "weather", "base_tool": "echo"}))
             assert data["valid"] is False
-            assert "collides with an existing tool" in data["error"]
+            assert data["error"] == "weather is taken by the manifest entry fx"
 
     asyncio.run(run())
 
@@ -2478,9 +2510,11 @@ def test_validate_create_missing_base_tool_400(versioning_pg, emit):
     asyncio.run(run())
 
 
-def test_validate_create_good_state_binding_is_clean(versioning_pg, emit):
+def test_validate_create_good_state_binding_is_clean(versioning_pg, emit, monkeypatch):
     # The validate door must not IGNORE ``state_binding``: a well-formed binding validates
     # clean, and the dry run writes nothing (no attach).
+    admit_every_state(monkeypatch)
+
     async def run():
         async with instance.app.app_context(_manifest()):
             data = response_data(
@@ -2500,9 +2534,11 @@ def test_validate_create_good_state_binding_is_clean(versioning_pg, emit):
     asyncio.run(run())
 
 
-def test_validate_create_bad_state_binding_is_an_invalid_verdict(versioning_pg, emit):
+def test_validate_create_bad_state_binding_is_an_invalid_verdict(versioning_pg, emit, monkeypatch):
     # A binding the create/save door would refuse (here an un-compilable subject jq) is an
     # invalid verdict at the validate door too — not a silently-passed check.
+    admit_every_state(monkeypatch)
+
     async def run():
         async with instance.app.app_context(_manifest()):
             data = response_data(
@@ -2523,33 +2559,34 @@ def test_validate_create_bad_state_binding_is_an_invalid_verdict(versioning_pg, 
     asyncio.run(run())
 
 
-def test_validate_version_bad_state_binding_is_an_invalid_verdict(versioning_pg, emit):
-    # VERSION mode threads ``state_binding`` through the same check.
+def test_validate_version_bad_state_binding_is_an_invalid_verdict(versioning_pg, emit, monkeypatch):
+    admit_every_state(monkeypatch)
+
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("ver", fixed_kwargs={"units": "v"})
             data = response_data(
-                await _validate(
+                await _validate_version(
+                    "ver",
                     {
-                        "name": "ver",
                         "state_binding": {"states": [{"state": "status", "subject_expr": {"content": "broken ( jq"}}]},
-                    }
+                    },
                 )
             )
             assert data["valid"] is False
-            assert "state_binding" in data["error"]
+            assert data["error"].startswith("invalid state_binding: jq: error: syntax error")
 
     asyncio.run(run())
 
 
-# -- validate door: version mode ---------------------------------------------
+# -- the new version's dry run ---------------------------------------------
 
 
 def test_validate_version_valid(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("ver", fixed_kwargs={"units": "v"})
-            data = response_data(await _validate({"name": "ver", "fixed_kwargs": {"units": "y"}}))
+            data = response_data(await _validate_version("ver", {"fixed_kwargs": {"units": "y"}}))
             assert data == {"valid": True, "error": None}
 
     asyncio.run(run())
@@ -2559,7 +2596,7 @@ def test_validate_version_invalid_combo(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("ver", base_tool="echo")
-            data = response_data(await _validate({"name": "ver", "extensions": [["ghost_ext"]]}))
+            data = response_data(await _validate_version("ver", {"extensions": [["ghost_ext"]]}))
             assert data["valid"] is False
             assert "unknown extension" in data["error"]
 
@@ -2572,21 +2609,36 @@ def test_validate_version_absent_fields_carry_forward(versioning_pg, emit):
             await _create_versioned("ver", fixed_kwargs={"units": "v"})
             # No fields at all — everything carries forward from the active body, so
             # the draft is valid.
-            data = response_data(await _validate({"name": "ver"}))
+            data = response_data(await _validate_version("ver", {}))
             assert data == {"valid": True, "error": None}
 
     asyncio.run(run())
 
 
-def test_validate_version_provided_differing_base_tool(versioning_pg, emit):
+def test_validate_version_refuses_a_field_the_save_does_not_know_as_the_save_does(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("ver", base_tool="weather", fixed_kwargs={"units": "v"})
-            data = response_data(await _validate({"name": "ver", "base_tool": "echo"}))
-            assert data["valid"] is False
-            assert data["error"] == (
-                "base_tool differs from the preset's active base tool; a version cannot change the base tool"
-            )
+            draft = {"base_tool": "echo"}
+            saved = await router.save_version(json_request("POST", "/api/presets/ver/versions", body=draft, name="ver"))
+            checked = await _validate_version("ver", draft)
+            assert (saved.status_code, checked.status_code) == (400, 400)
+            assert response_error(checked) == response_error(saved)
+            assert response_error(checked).startswith("invalid preset version: ")
+
+    asyncio.run(run())
+
+
+def test_validate_create_refuses_a_field_the_create_does_not_know_as_the_create_does(versioning_pg, emit):
+    async def run():
+        async with instance.app.app_context(_manifest()):
+            draft = {"name": "newp", "base_tool": "weather", "description": "d", "colour": "red"}
+            created = await router.create_preset(json_request("POST", "/api/presets", body=draft))
+            checked = await _validate(draft)
+            assert (created.status_code, checked.status_code) == (400, 400)
+            refusal = response_error(created)
+            assert "Extra inputs are not permitted" in refusal
+            assert response_error(checked) == refusal.replace("preset create", "preset validate")
 
     asyncio.run(run())
 
@@ -2597,7 +2649,7 @@ def test_validate_version_differing_description_ok(versioning_pg, emit):
             await _create_versioned("ver", fixed_kwargs={"units": "v"}, description="original")
             # ``description`` IS a settable version field now — a differing non-empty
             # value is a valid version draft, not a refusal.
-            data = response_data(await _validate({"name": "ver", "description": "changed"}))
+            data = response_data(await _validate_version("ver", {"description": "changed"}))
             assert data == {"valid": True, "error": None}
 
     asyncio.run(run())
@@ -2608,20 +2660,9 @@ def test_validate_version_empty_description_invalid(versioning_pg, emit):
         async with instance.app.app_context(_manifest()):
             await _create_versioned("ver", fixed_kwargs={"units": "v"}, description="original")
             # An explicit empty description is an invalid version draft (the body rule's verdict).
-            data = response_data(await _validate({"name": "ver", "description": ""}))
+            data = response_data(await _validate_version("ver", {"description": ""}))
             assert data["valid"] is False
             assert "description must not be empty" in data["error"]
-
-    asyncio.run(run())
-
-
-def test_validate_matching_base_tool_and_description_ok(versioning_pg, emit):
-    async def run():
-        async with instance.app.app_context(_manifest()):
-            await _create_versioned("ver", base_tool="weather", fixed_kwargs={"units": "v"}, description="keep")
-            # Providing the SAME base_tool / description as active is not a change.
-            data = response_data(await _validate({"name": "ver", "base_tool": "weather", "description": "keep"}))
-            assert data == {"valid": True, "error": None}
 
     asyncio.run(run())
 
@@ -2632,7 +2673,7 @@ def test_validate_version_quarantined_is_invalid(versioning_pg, emit):
             # A stored preset whose NAME is a live tool rehydrates into quarantine —
             # a transient cause (the name is occupied) that leaves the base tool
             # ``echo`` fully bindable, so the bind chain alone would say valid. The
-            # version-mode door must mirror save_version's first gate and reject it.
+            # dry run must mirror save_version's first gate and reject it.
             body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
             await instance.app.versioning.store.create(
                 "preset", "weather", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
@@ -2640,9 +2681,9 @@ def test_validate_version_quarantined_is_invalid(versioning_pg, emit):
             await instance.app.preset_manager.rehydrate()
             assert instance.app.preset_manager.is_quarantined("weather")
 
-            data = response_data(await _validate({"name": "weather", "fixed_kwargs": {}}))
+            data = response_data(await _validate_version("weather", {"fixed_kwargs": {}}))
             assert data["valid"] is False
-            assert data["error"] == "preset 'weather' is conflicted and is delete-only"
+            assert data["error"] == "preset 'weather' is conflicted: its name 'weather' is taken"
 
     asyncio.run(run())
 
@@ -2941,10 +2982,12 @@ _ROUTE_BINDING = {"states": [{"state": "status", "subject_expr": {"content": ".x
 _ROUTE_BINDING2 = {"states": [{"state": "alerts", "subject_expr": {"content": ".y"}}]}
 
 
-def test_create_and_save_version_thread_the_state_binding_over_http(versioning_pg, emit):
+def test_create_and_save_version_thread_the_state_binding_over_http(versioning_pg, emit, monkeypatch):
     # The HTTP extractors must not drop ``state_binding``: create stores it, save-version
     # replaces it, an omitted key carries forward, and an explicit ``null`` clears it.
     from tai42_contract.states import StateBinding
+
+    admit_every_state(monkeypatch)
 
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -2985,11 +3028,11 @@ def test_create_and_save_version_thread_the_state_binding_over_http(versioning_p
 
 
 def test_create_refuses_a_state_binding_naming_an_id_the_store_lacks(versioning_pg, emit, monkeypatch):
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", InMemoryBytesStorage())
     binding = {"states": [{"state": "status", "subject_expr": {"id": "jq/subject"}}]}
 
     async def run():
         async with instance.app.app_context(_manifest()):
+            monkeypatch.setattr(instance.app._storage_registry, "_provider", InMemoryBytesStorage())
             resp = await router.create_preset(
                 json_request("POST", "/api/presets", body=_create_body("wv", state_binding=binding))
             )
@@ -3042,6 +3085,7 @@ def _patch_fake_states(monkeypatch, *, existing: set[str], attached: set[tuple[s
     monkeypatch.setattr(facet, "attach", attach)
     monkeypatch.setattr(facet, "take_back_attachment", take_back_attachment)
     monkeypatch.setattr(facet, "attachments_lock", contextlib.nullcontext)
+    admit_every_state(monkeypatch)
     return calls
 
 
@@ -3137,7 +3181,7 @@ def _patch_binding_seams(monkeypatch, *, attach_error=None, validate_error=None)
         "validate": [],
     }
 
-    async def _validate_only(app, binding, *, holder) -> None:
+    async def _validate_only(app, binding, *, holder, owner) -> None:
         calls["validate"].append(binding)
         if validate_error is not None:
             raise validate_error
@@ -3289,17 +3333,6 @@ def test_a_save_version_carrying_the_binding_forward_attaches_nothing(versioning
 # -- the preset restore judges the document, never the live registries --------------------------
 
 
-def _wire_backup_onto(pg: FakeVersioningPg, monkeypatch) -> None:
-    """Point the versioned-document backup's SQL at the SAME in-memory tables the preset store reads."""
-    import tai42_skeleton.versioning.backup as versioning_backup
-
-    backup_pg = FakeVersioningBackupPg()
-    backup_pg.documents = pg.documents
-    backup_pg.versions = pg.versions
-
-    monkeypatch.setattr(versioning_backup, "client_ctx", client_ctx_yielding(backup_pg))
-
-
 def _preset_document(doc_id: int, name: str, body: dict[str, Any]) -> tuple[dict, dict]:
     created_at = "2024-01-01T00:00:00+00:00"
     document = {
@@ -3324,7 +3357,7 @@ def test_a_preset_restore_never_runs_a_live_registry_rule(versioning_pg, emit, m
     from tai42_skeleton.operations.presets.authoring import _dry_run_bind_error
     from tai42_skeleton.versioning.backup import import_versioned_documents
 
-    _wire_backup_onto(versioning_pg, monkeypatch)
+    serve_backup_over(versioning_pg, monkeypatch)
     payload = _restore_payload(
         (9001, "probe-base", {"base_tool": "weather", "description": "d"}),
         (9002, "probe-chained", {"base_tool": "probe-base", "description": "d"}),
@@ -3341,8 +3374,8 @@ def test_a_preset_restore_never_runs_a_live_registry_rule(versioning_pg, emit, m
             await mgr.rehydrate()
             assert mgr.is_registered("probe-base")
             assert mgr.quarantined_names() == {"probe-chained", "probe-later"}
-            assert mgr._quarantine["probe-chained"] == "its base tool 'probe-base' is itself a preset"
-            assert mgr._quarantine["probe-later"] == "its base tool 'later-tool' is not a registered tool"
+            assert mgr.quarantine_reason("probe-chained") == "its base tool 'probe-base' is itself a preset"
+            assert mgr.quarantine_reason("probe-later") == "tool later-tool does not exist (deleted)"
 
             # The same document again, with ``probe-base`` now live: the same checks, the same verdicts.
             again = await import_versioned_documents(payload, "overwrite")
@@ -3366,7 +3399,7 @@ def test_a_preset_restore_refuses_a_body_failing_a_document_rule_with_the_door_t
 ) -> None:
     from tai42_skeleton.versioning.backup import import_versioned_documents
 
-    _wire_backup_onto(versioning_pg, monkeypatch)
+    serve_backup_over(versioning_pg, monkeypatch)
     bad_schema = {"base_tool": "weather", "description": "d", "output_schema": {"type": "string"}}
     payload = _restore_payload(
         (9011, "probe-schema", bad_schema),
@@ -3395,7 +3428,7 @@ def test_a_preset_restore_refuses_a_row_with_no_or_an_invalid_ownership_record_p
 ) -> None:
     from tai42_skeleton.versioning.backup import import_versioned_documents
 
-    _wire_backup_onto(versioning_pg, monkeypatch)
+    serve_backup_over(versioning_pg, monkeypatch)
     body = {"base_tool": "weather", "description": "d"}
     payload = _restore_payload((9031, "probe-none", body), (9032, "probe-shared", body), (9033, "probe-good", body))
     payload["documents"][0]["ownership"] = None
@@ -3422,7 +3455,7 @@ def test_a_preset_restore_attaches_its_binding_and_refuses_a_bad_one_per_documen
 
     from tai42_skeleton.versioning.backup import import_versioned_documents
 
-    _wire_backup_onto(versioning_pg, monkeypatch)
+    serve_backup_over(versioning_pg, monkeypatch)
     calls = _patch_binding_seams(
         monkeypatch,
         attach_error=lambda b: (
@@ -3454,7 +3487,7 @@ def test_a_store_fault_during_a_preset_restore_fails_the_section_and_skips_nothi
     from tai42_skeleton.routers.backup import import_backup
 
     fault = getattr(states_errors, fault_class)("store down")
-    _wire_backup_onto(versioning_pg, monkeypatch)
+    serve_backup_over(versioning_pg, monkeypatch)
     calls = _patch_binding_seams(monkeypatch, attach_error=fault)
     payload = _restore_payload(
         (9031, "probe-bound", {"base_tool": "weather", "description": "d", "state_binding": _ROUTE_BINDING}),
@@ -3899,7 +3932,7 @@ def test_rollback_restores_the_target_versions_maps(versioning_pg, emit):
     asyncio.run(run())
 
 
-def test_validate_judges_the_maps_in_both_modes(versioning_pg, emit):
+def test_each_dry_run_judges_the_maps(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_maps_manifest()):
             draft = {key: value for key, value in _mapped_body("newm").items() if key != "description"}
@@ -3908,16 +3941,16 @@ def test_validate_judges_the_maps_in_both_modes(versioning_pg, emit):
             assert response_data(await _validate(unpaired)) == {"valid": False, "error": _PAIRING}
 
             await _create_mapped("m")
-            assert response_data(await _validate({"name": "m", "output_map": "ascii_downcase"})) == {
+            assert response_data(await _validate_version("m", {"output_map": "ascii_downcase"})) == {
                 "valid": True,
                 "error": None,
             }
             # The input map carries forward, so clearing the schema is the pairing verdict.
-            assert response_data(await _validate({"name": "m", "input_schema": None})) == {
+            assert response_data(await _validate_version("m", {"input_schema": None})) == {
                 "valid": False,
                 "error": _PAIRING,
             }
-            verdict = response_data(await _validate({"name": "m", "output_map": "{"}))
+            verdict = response_data(await _validate_version("m", {"output_map": "{"}))
             assert verdict["valid"] is False
             assert verdict["error"].startswith("output_map is refused: ")
             assert non_boot_documents(versioning_pg)[0]["name"] == "m"
@@ -3929,7 +3962,7 @@ def test_validate_judges_the_maps_in_both_modes(versioning_pg, emit):
 def test_a_preset_restore_refuses_an_input_map_without_an_input_schema(versioning_pg, emit, monkeypatch) -> None:
     from tai42_skeleton.versioning.backup import import_versioned_documents
 
-    _wire_backup_onto(versioning_pg, monkeypatch)
+    serve_backup_over(versioning_pg, monkeypatch)
     unpaired = {
         "base_tool": "payload_echo",
         "description": "d",
@@ -4030,7 +4063,7 @@ def test_save_version_refuses_extensions_over_an_input_schema_they_cannot_presen
             assert resp.status_code == 400
             assert response_error(resp) == reason
             assert response_data(
-                await _validate({"name": "b", "extensions": [["exta"]], "input_schema": _OPEN_SCHEMA})
+                await _validate_version("b", {"extensions": [["exta"]], "input_schema": _OPEN_SCHEMA})
             ) == {
                 "valid": False,
                 "error": reason,
@@ -4041,7 +4074,7 @@ def test_save_version_refuses_extensions_over_an_input_schema_they_cannot_presen
             resp = await _save("b", {"extensions": [["exta"]]})
             assert resp.status_code == 400
             assert response_error(resp) == reason
-            assert response_data(await _validate({"name": "b", "extensions": [["exta"]]})) == {
+            assert response_data(await _validate_version("b", {"extensions": [["exta"]]})) == {
                 "valid": False,
                 "error": reason,
             }
@@ -4076,7 +4109,7 @@ def test_a_preset_restore_refuses_extensions_over_an_input_schema_they_cannot_pr
 ) -> None:
     from tai42_skeleton.versioning.backup import import_versioned_documents
 
-    _wire_backup_onto(versioning_pg, monkeypatch)
+    serve_backup_over(versioning_pg, monkeypatch)
     body = {
         "base_tool": "payload_echo",
         "description": "d",

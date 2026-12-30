@@ -60,6 +60,7 @@ from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import FailingHolds, install_stored_file_ownership, recorded_holds
 from .._platform_chains import apply_platform_chains
+from ..template._manager_fixtures import _none_held_alone
 
 pytestmark = pytest.mark.integration
 
@@ -319,6 +320,10 @@ async def _reaching_none(
     return dict.fromkeys(ids, frozenset())
 
 
+async def _no_variants(_template_ids: frozenset[str]) -> dict[str, str]:
+    return {}
+
+
 async def _refusing_no_write() -> list[ReferenceHolder]:
     return []
 
@@ -328,7 +333,9 @@ def _store_writes(objects: InMemoryBytesStorage, held_templates) -> StoreWrites:
     return StoreWrites(
         lambda: objects,
         held_templates=held_templates,
+        held_alone=_none_held_alone,
         roots_reaching_each=_reaching_none,
+        stored_variants=_no_variants,
         evict_id=lambda _path: None,
         evict_dir=lambda _path: None,
     )

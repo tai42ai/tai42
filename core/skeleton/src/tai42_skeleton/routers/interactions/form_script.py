@@ -5,8 +5,8 @@ it, Back/Next, Submit only on the last step — a single-step form hides Back/Ne
 is the shown step's primary button), collects every shown field across all steps (coercing numbers,
 booleans, radio choices and multi-select / list fields, omitting empty optional fields; a whole
 number past the browser's number type keeps its digits), shows/hides each conditional field by its
-``visibleWhen`` predicate read on the shown fields alone (a hidden field is dropped from the
-answer), bounds each range END's date picker by its shown START's date, fills a review step's
+``visibleWhen`` predicate, hidden too with the field that predicate reads (a hidden field is dropped
+from the answer), bounds each range END's date picker by its shown START's date, fills a review step's
 readback from the entered values, and best-effort-rejects an unavailable date before POSTing the
 union as ``{"answer": {...}}`` JSON to THIS same callback URL. Before a step advances or the form
 submits it checks every visible control's declared shape (:mod:`.form_script_shapes`) and pins the
@@ -203,18 +203,21 @@ FORM_SUBMIT_SCRIPT = "".join(
     if ('in' in vw) { return vw['in'].some(function (one) { return sameValue(v, one); }); }
     return !isEmpty(v);
   }
-  // Each conditional row shown or hidden by its rule. A rule reads only the shown fields' values,
-  // which is what the answer door is sent, so a row that hides may hide the rows that follow it:
-  // the rules are judged again until no row changes, at most once per conditional row.
+  // Each conditional row shown or hidden: hidden where its rule fails on the entered values, or
+  // where the row of the field its rule reads is hidden, so a row that hides may hide the rows
+  // that follow it: they are judged again until no further row hides.
   function applyConditional() {
     var i;
     for (i = 0; i < rows.length; i++) { rows[i].hidden = false; }
-    for (var pass = 0, changed = true; changed && pass < rows.length; pass++) {
-      var values = collect();
+    var values = collect();
+    for (var changed = true; changed;) {
       changed = false;
       for (i = 0; i < rows.length; i++) {
-        var hide = !evalVisible(rules[i], values);
-        if (rows[i].hidden !== hide) { rows[i].hidden = hide; changed = true; }
+        var read = rowOfField(rules[i].field);
+        if (!rows[i].hidden && ((read && read.hidden) || !evalVisible(rules[i], values))) {
+          rows[i].hidden = true;
+          changed = true;
+        }
       }
     }
   }
@@ -305,13 +308,6 @@ FORM_SUBMIT_SCRIPT = "".join(
     }
     return out;
   }
-  function rowFor(name) {
-    var allRows = form.querySelectorAll('[data-field-row]');
-    for (var i = 0; i < allRows.length; i++) {
-      if (allRows[i].getAttribute('data-field-row') === name) { return allRows[i]; }
-    }
-    return null;
-  }
   function setFieldValue(name, value) {
     var cs = controlsFor(name);
     for (var i = 0; i < cs.length; i++) {
@@ -341,10 +337,9 @@ FORM_SUBMIT_SCRIPT = "".join(
     var prev = form.querySelectorAll('.field-error');
     for (var i = 0; i < prev.length; i++) { prev[i].parentNode.removeChild(prev[i]); }
   }
-  // A field's row, or (for an END drawn inside a grouped date range) the row its control sits in.
+  // The row a field's control sits in: its own, or, for a date range's END or a time drawn inside a
+  // grouped range, the START's row, which carries the same rule.
   function rowOfField(name) {
-    var row = rowFor(name);
-    if (row) { return row; }
     var cs = controlsFor(name);
     return cs.length ? cs[0].closest('[data-field-row]') : null;
   }

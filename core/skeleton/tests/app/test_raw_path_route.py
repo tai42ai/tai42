@@ -121,6 +121,17 @@ def test_record_doors_are_marked_raw_path_matched() -> None:
     assert all(m.raw_path_matched for m in record)
 
 
+def test_the_doors_of_one_titled_entry_are_marked_raw_path_matched() -> None:
+    from tai42_skeleton.app.route_registry import load_all_routes, route_registry
+
+    load_all_routes()
+    prefixes = ("/api/mcp-config/", "/api/tools-config/", "/api/agents-config/", "/api/mcp-status/")
+    doors = [m for m in route_registry.routes() if m.path.startswith(prefixes)]
+    titled = {m.path for m in doors if "{title}" in m.path}
+    assert len(titled) == 8
+    assert {m.path for m in doors if m.raw_path_matched} == titled
+
+
 def test_use_raw_path_key_upgrades_the_served_routes_to_raw_path_routes() -> None:
     # The served-table counterpart: registering the record doors into an app and applying
     # ``use_raw_path_key`` upgrades every one of them to a ``RawPathRoute`` in place.

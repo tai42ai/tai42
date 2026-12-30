@@ -4,7 +4,7 @@ The versioned-document store is body-opaque and kind-agnostic, so a kind that ha
 registers a checker opener here, keyed by its ``kind``. The restore opens the checker of each
 kind it is about to write before it opens its own connection, runs it over the row and the ACTIVE
 version body of each document of that kind, and closes it after the import committed (or failed). A
-kind with no registered opener restores unchecked.
+kind with no registered opener restores with no save rule run.
 
 The checker is opened around the import rather than called per document because what it judges
 must not change before the import commits: the preset kind's checker is one binding save region,
@@ -20,6 +20,10 @@ the same document differently on a fresh and on a live deployment.
 A check refuses a document by raising a ``ValueError`` or a binding refusal of the states store
 (the restore skips that document and reports it); any other error is a store or transport
 failure that fails the section.
+
+A kind may register how one of its stored bodies is read. The restore then reads every version body
+of a document it writes, a deleted document's too: the active version failing refuses the document,
+another failing leaves that version out, each reported. The bodies of any other kind are not read.
 
 A kind whose documents are deployment-wide configurations registers how a document is read as
 one: its name, as a refusal prints it, and the stored-file references its active body names. The
@@ -41,6 +45,7 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import Any
 
+from pydantic import BaseModel
 from tai42_contract.tools import TemplateRef
 from tai42_contract.versioning.models import DocumentRecord
 
@@ -63,6 +68,29 @@ def register_restore_check(kind: str, open_checker: RestoreCheckOpener) -> None:
 def restore_check_opener(kind: str) -> RestoreCheckOpener | None:
     """The restore checker opener registered for ``kind``, or ``None`` when the kind registers none."""
     return _openers.get(kind)
+
+
+@dataclass(frozen=True)
+class BodyReader:
+    """How a kind reads a stored version body: ``read`` raises ``ValidationError`` for one ``model`` refuses."""
+
+    model: type[BaseModel]
+    read: Callable[[dict[str, Any]], BaseModel]
+
+
+_body_readers: dict[str, BodyReader] = {}
+
+
+def register_body_reader(kind: str, reader: BodyReader) -> None:
+    """Register ``reader`` as how ``kind``'s stored version bodies are read; a second one for a kind raises."""
+    if kind in _body_readers:
+        raise ValueError(f"a body reader for versioned-document kind {kind!r} is already registered")
+    _body_readers[kind] = reader
+
+
+def body_reader(kind: str) -> BodyReader | None:
+    """The body reader registered for ``kind``, or ``None`` when the kind registers none."""
+    return _body_readers.get(kind)
 
 
 #: A configuration read from a document row and its active version body: its name and the references it names.
@@ -136,14 +164,17 @@ def after_restore(kind: str) -> AfterRestore | None:
 __all__ = [
     "AfterRestore",
     "AfterRestoreOutcome",
+    "BodyReader",
     "ConfigurationReader",
     "RestoreCheckOpener",
     "RestoreChecker",
     "RestoredLive",
     "after_restore",
+    "body_reader",
     "configuration_reader",
     "is_history_only",
     "register_after_restore",
+    "register_body_reader",
     "register_configuration_reader",
     "register_history_only",
     "register_restore_check",

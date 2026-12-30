@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from tai42_contract.errors import ERROR_KIND_ATTR, CompletionOwedError, ErrorKind
+from tai42_contract.ownership import HeldNameGoneError
 
 from tai42_skeleton.hooks.managers import base_hooks_manager
 from tai42_skeleton.operations.errors import ConflictError, NotFoundError, PermissionDeniedError
@@ -81,3 +82,26 @@ async def test_a_kept_run_of_a_hook_that_cannot_fire_fails_at_once_and_is_report
     assert (run.status, run.attempts, run.last_error_kind, run.last_error) == ("failed", 1, kind, error)
     assert len(notices) == 1
     assert world.tools.calls == []
+
+
+async def test_a_hook_at_a_deleted_agent_fails_after_one_attempt_and_is_reported(
+    backend, world, hook_runs, notices, monkeypatch
+) -> None:
+    manager = hook_runs.use(backend.manager())
+    await manager.register(
+        hook("a").model_copy(update={"target_kind": "agent", "target_name": "helper", "tool_kwargs": {}})
+    )
+
+    async def _fire(*_args, **_kwargs):
+        raise HeldNameGoneError("agent helper does not exist (deleted)")
+
+    monkeypatch.setattr(base_hooks_manager, "fire_hook_input", _fire)
+
+    [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
+    await hook_runs.drain()
+
+    run = await get_run(manager, run_id)
+    assert run is not None
+    assert (run.status, run.attempts, run.last_error_kind) == ("failed", 1, "not_found")
+    assert run.last_error == "HeldNameGoneError: agent helper does not exist (deleted)"
+    assert len(notices) == 1

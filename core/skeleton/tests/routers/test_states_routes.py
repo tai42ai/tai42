@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_contract.ownership import HeldNameGoneError
 from tai42_contract.states import RecordCheckPage, StateAttached
 from tai42_contract.states.errors import (
     StatesError,
@@ -25,12 +26,11 @@ from tai42_contract.states.errors import (
 )
 from tai42_contract.states.models import (
     CompletedOrigin,
-    ConsumerLink,
-    ConsumerRow,
     StateDeclaration,
     WriteEntry,
     WritesPage,
 )
+from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.facets.states import StatesFacet
@@ -39,7 +39,9 @@ from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupport
 from tai42_skeleton.operations import state_templates as template_ops
 from tai42_skeleton.operations import states as ops
 from tai42_skeleton.routers import states as router
+from tai42_skeleton.tools import holder_kinds
 
+from .._fakes.access_control_gate import set_access_control
 from .._fakes.bus import FakeBus
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.stored_file_ownership import install_held_stored_files
@@ -78,6 +80,8 @@ _EXPECTED: set[tuple[str, str]] = {
     ("PUT", "/api/states/{name}"),
     ("DELETE", "/api/states/{name}"),
     ("GET", "/api/states/{name}/stats"),
+    ("POST", "/api/states/{name}/share"),
+    ("POST", "/api/states/{name}/unshare"),
     ("GET", "/api/states/{name}/migrations"),
     ("GET", "/api/states/{name}/attachments"),
     ("GET", "/api/states/{name}/attachments/{template}"),
@@ -85,6 +89,7 @@ _EXPECTED: set[tuple[str, str]] = {
     ("PATCH", "/api/states/{name}/attachments/{template}"),
     ("DELETE", "/api/states/{name}/attachments/{template}"),
     ("GET", "/api/states/{name}/attachments/{template}/referees"),
+    ("POST", "/api/states/{name}/attachments/{template}/check"),
     ("GET", "/api/states/{name}/subjects"),
     ("POST", "/api/states/{name}/records/search"),
     ("POST", "/api/states/{name}/records/validate"),
@@ -101,6 +106,8 @@ _EXPECTED: set[tuple[str, str]] = {
     ("GET", "/api/state-templates/{name}"),
     ("PUT", "/api/state-templates/{name}"),
     ("DELETE", "/api/state-templates/{name}"),
+    ("POST", "/api/state-templates/{name}/share"),
+    ("POST", "/api/state-templates/{name}/unshare"),
     ("POST", "/api/state-retention/prune"),
 }
 
@@ -254,8 +261,22 @@ class _FakeStates:
 
     async def list_templates_catalog(self):
         return [
-            {"kind": "state-template", "name": "tagmod", "schema": {}, "attached_to": 2, "shipped_default": True},
-            {"kind": "state-template", "name": "loose", "schema": {}, "attached_to": 0, "shipped_default": False},
+            {
+                "name": "tagmod",
+                "attached_to_own": 2,
+                "attached_to_others": 1,
+                "delete_refusal": "held",
+                "shipped_default": True,
+                "owner": "a",
+            },
+            {
+                "name": "loose",
+                "attached_to_own": 0,
+                "attached_to_others": 0,
+                "delete_refusal": None,
+                "shipped_default": False,
+                "owner": "a",
+            },
         ]
 
     async def attach(self, state, template, body, *, origin):
@@ -267,15 +288,17 @@ class _FakeStates:
     async def put_template(self, doc, *, replace, jq=None, migration, origin):
         raise TemplateValidationError(_VALIDATOR_REFUSAL)
 
-    async def list_declarations(self):
+    async def served_declarations(self):
         raise _UnmappedStatesError("a brand-new store error class the map does not know")
 
     async def consumers(self, name):
         return [
-            ConsumerRow(kind="hook", name="on-alert", detail="supplies kind person", link=ConsumerLink(token="hooks")),
-            ConsumerRow(kind="schedule", unavailable="no scheduling backend"),
-            ConsumerRow(kind="relay", name="main", detail="uses state_read", link=ConsumerLink(plugin_path="relay")),
-            ConsumerRow(kind="preset", name="greeter", detail="binds state_merge", link=ConsumerLink(token="presets")),
+            holder_kinds.CONVERSATION_CONFIG.holder(
+                name="echo",
+                locator={"target_kind": "tool"},
+                summary=f"conversation config tool/echo binds state {name!r}",
+            ),
+            ReferenceHolder(kind="relay", tag="relays", name="main", summary=f"relay 'main' binds state {name!r}"),
         ]
 
 
@@ -316,62 +339,17 @@ def test_writes_listing_pages_through_the_fake(monkeypatch: pytest.MonkeyPatch) 
     assert items[1]["origin"]["door"] == "api:tools"
 
 
-class _ServingStates:
-    """A facet that serves a real declaration carrying ``updated_at`` (a datetime), for the
-    route-level encoder regression: the list and single reads must reach the client through
-    the JSON response encoder, so a raw datetime would 500 unless the op dumps ``mode=json``."""
-
-    async def list_declarations(self):
-        return [
-            StateDeclaration(
-                name="alerts",
-                schema={"type": "object"},
-                subject_kinds=["thread"],
-                default_subject_kind="thread",
-                updated_at=datetime(2026, 9, 6, 12, 0, tzinfo=UTC),
-            )
-        ]
-
-    async def served_declaration(self, name):
-        return {
-            "name": name,
-            "description": "",
-            "schema": {"type": "object"},
-            "effective_schema": {"type": "object"},
-            "subject_kinds": ["thread"],
-            "default_subject_kind": "thread",
-            "attachments": [],
-            "regimes": [],
-            "updated_at": "2026-09-06T12:00:00Z",
-        }
-
-
-def test_declaration_reads_serve_updated_at_as_an_iso_string_through_the_encoder(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(ops, "states_facet", lambda: _ServingStates())
-    # The list route encodes its body through the real JSON encoder — a raw datetime would
-    # raise here; ``mode="json"`` renders ``updated_at`` an ISO string the response carries.
-    list_resp = _run(router.list_states(json_request("GET", "/api/states")))
-    assert list_resp.status_code == 200
-    listed = response_data(list_resp)
-    assert listed[0]["updated_at"] == "2026-09-06T12:00:00Z"
-    # The single read serves the same ISO timestamp.
-    get_resp = _run(router.get_state(json_request("GET", "/api/states/alerts", name="alerts")))
-    assert get_resp.status_code == 200
-    got = response_data(get_resp)
-    # The single read serves the same ISO ``…Z`` format as the list, never a second shape.
-    assert got["updated_at"] == "2026-09-06T12:00:00Z"
-
-
 def test_module_listing_serves_the_catalog_columns(monkeypatch: pytest.MonkeyPatch) -> None:
     _install_fake_states(monkeypatch)
+    set_access_control(monkeypatch, enable=False)
     out = asyncio.run(template_ops.list_state_templates())
     # Each document carries the catalog columns the module screen reads.
     by_name = {row["name"]: row for row in out}
-    assert by_name["tagmod"]["attached_to"] == 2
+    assert (by_name["tagmod"]["attached_to_own"], by_name["tagmod"]["attached_to_others"]) == (2, 1)
+    assert by_name["tagmod"]["delete_refusal"] == "held"
     assert by_name["tagmod"]["shipped_default"] is True
-    assert by_name["loose"]["attached_to"] == 0
+    assert (by_name["loose"]["attached_to_own"], by_name["loose"]["attached_to_others"]) == (0, 0)
+    assert by_name["loose"]["delete_refusal"] is None
     assert by_name["loose"]["shipped_default"] is False
 
 
@@ -405,10 +383,10 @@ _ATTACHMENT_ROW: dict[str, Any] = {
 
 
 class _AttachmentReads:
-    """A facet stand-in whose ``list_attachments`` serves one known attachment, so the single read and
+    """A facet stand-in whose ``served_attachments`` serves one known attachment, so the single read and
     the collection read draw from the same row."""
 
-    async def list_attachments(self, name: str, *, template: str | None = None) -> list[dict[str, Any]]:
+    async def served_attachments(self, name: str, *, template: str | None = None) -> list[dict[str, Any]]:
         if template is None:
             return [_ATTACHMENT_ROW]
         return [_ATTACHMENT_ROW] if template == _ATTACHMENT_ROW["template"] else []
@@ -433,7 +411,7 @@ def test_get_attachment_absent_is_404(monkeypatch: pytest.MonkeyPatch) -> None:
 class _AttachedOnce:
     """Reports ``tagmod`` attached on ``alerts`` and nothing else."""
 
-    async def list_attachments(self, state=None, *, template=None):
+    async def served_attachments(self, state, *, template=None):
         return [_ATTACHMENT_ROW] if (state, template) == ("alerts", "tagmod") else []
 
 
@@ -615,20 +593,28 @@ def test_unmapped_store_error_reraises_not_500(monkeypatch: pytest.MonkeyPatch) 
         asyncio.run(ops.list_states())
 
 
-def test_consumers_union_serializes_every_family_including_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_consumers_door_answers_the_holders_as_the_gather_makes_them(monkeypatch: pytest.MonkeyPatch) -> None:
     _install_fake_states(monkeypatch)
+    set_access_control(monkeypatch, enable=False)
     rows = asyncio.run(ops.state_consumers("alerts"))
-    kinds = [r["kind"] for r in rows]
-    assert kinds == ["hook", "schedule", "relay", "preset"]
-    # The muted, cannot-list row survives serialization (surfaced, never swallowed).
-    schedule_row = next(r for r in rows if r["kind"] == "schedule")
-    assert schedule_row["unavailable"] == "no scheduling backend"
-    assert schedule_row["name"] is None
-    hook_row = next(r for r in rows if r["kind"] == "hook")
-    assert hook_row["link"]["token"] == "hooks"
-    preset_row = next(r for r in rows if r["kind"] == "preset")
-    assert preset_row["detail"] == "binds state_merge"
-    assert preset_row["link"]["token"] == "presets"
+    assert rows == [
+        {
+            "kind": "conversation config",
+            "tag": "conversations",
+            "name": "echo",
+            "locator": {"target_kind": "tool"},
+            "summary": "conversation config tool/echo binds state 'alerts'",
+            "owned_kind": None,
+        },
+        {
+            "kind": "relay",
+            "tag": "relays",
+            "name": "main",
+            "locator": {},
+            "summary": "relay 'main' binds state 'alerts'",
+            "owned_kind": None,
+        },
+    ]
 
 
 # --------------------------------------------------------------------------- #
@@ -680,6 +666,7 @@ def _real_states_door(monkeypatch: pytest.MonkeyPatch):
     svc = StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
     facet = StatesFacet(SimpleNamespace(_states_service=svc))  # type: ignore[arg-type]
     monkeypatch.setattr(template_ops, "states_facet", lambda: facet)
+    monkeypatch.setattr(instance.app._serving_core, "_states_service", svc)
     monkeypatch.setattr(instance.app, "_bus", FakeBus())
     return _App()
 
@@ -761,6 +748,35 @@ def test_put_state_template_by_id_body_that_is_not_text_fails_loudly(monkeypatch
     assert excinfo.value.status == 422
     assert "could not be fetched" in str(excinfo.value)
     assert "is not a text template" in str(excinfo.value)
+
+
+def test_a_stored_schema_that_is_no_json_is_a_422_naming_the_template_and_the_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = _real_states_door(monkeypatch)
+    request = json_request(
+        "PUT",
+        "/api/state-templates/summary",
+        body={"document": {"schema": {"id": "stored-any-due"}}},
+        name="summary",
+    )
+    with tai42_app.bound(app):
+        answer = _run(router.put_state_template(request))
+    assert answer.status_code == 422
+    assert response_json(answer)["error"].startswith(
+        "template 'summary' schema: its stored id 'stored-any-due' did not render to valid JSON"
+    )
+
+
+def test_a_name_a_record_holds_that_is_gone_is_a_404_saying_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Gone:
+        async def stats(self, state: str) -> dict[str, Any]:
+            raise HeldNameGoneError("state template m does not exist (deleted)")
+
+    monkeypatch.setattr(ops, "states_facet", _Gone)
+    answer = _run(router.state_stats(json_request("GET", "/api/states/alerts/stats", name="alerts")))
+    assert answer.status_code == 404
+    assert response_json(answer) == {"error": "state template m does not exist (deleted)"}
 
 
 def test_put_state_template_keeps_an_explicit_null_parameter_default(monkeypatch: pytest.MonkeyPatch) -> None:

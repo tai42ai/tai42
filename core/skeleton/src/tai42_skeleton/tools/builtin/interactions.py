@@ -77,8 +77,7 @@ async def ask(
             is a convenience, not a constraint. Forbidden for every other format.
         schema: A JSON schema describing the answer; required for "form", optional for
             "external" and "free" (the answer is checked against it). A "form"
-            delivered over a ``channel`` must use the channel-deliverable subset
-            (it is answered on a server-rendered page): root object with a
+            delivered over a ``channel`` must use the channel-deliverable subset: root object with a
             non-empty ``properties`` map, every property a scalar
             (string/boolean/integer/number), ``enum`` only on a string property
             (a non-empty list of strings), and ``required`` naming only declared
@@ -128,8 +127,8 @@ async def ask(
             An "async" ask requires a resuming driver bound by the engine.
         expiry_at: The async park deadline — when the parked question expires.
             Only valid with mode="async" and mutually exclusive with ``timeout``.
-        on_mismatch: What a channel-delivered ask does with a participant reply the
-            answer door REJECTS on a LIVE ask (its format did not fit):
+        on_mismatch: What a channel-delivered ask does with a participant reply a
+            LIVE ask REFUSES (its format did not fit):
             - "retry" (the default): keep the ask parked and tell the participant what
               is expected so they answer again in place.
             - "bridge": treat an unmatched reply as a DIGRESSION — keep the ask
@@ -163,7 +162,8 @@ async def ask(
             object declaring the triggers — ``field_changed``, ``page_advanced``,
             ``submitted`` — that run ``reaction_tool`` while the form is open, and the
             ``choices`` fields a reaction may re-supply (any ``choices`` field requires the
-            ``submitted`` trigger). Pairs with ``reaction_tool`` — each requires the other.
+            ``submitted`` trigger). ``deadline_seconds`` is the seconds one reaction may take
+            (omitted, the deployment's own deadline). Pairs with ``reaction_tool`` — each requires the other.
         wording: The caller's per-send catalogue of the question's platform-drawn texts, in the
             end-user's language (absent, every surface shows its own word). An object grouped by
             what each word decorates — ``form`` (a form's chrome: title/open/cancel/back/submit,

@@ -11,7 +11,7 @@ from tai42_e2e.diagnostics import _mask
     "key",
     [
         "CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY",
-        "CHANNEL_WHATSAPP_ACCESS_TOKEN",
+        "CHANNEL_WHATSAPP_VERIFY_TOKEN",
         "CHANNEL_WHATSAPP_APP_SECRET",
         "TAI_DB_PASSWORD",
         "TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL",
@@ -22,4 +22,4 @@ def test_a_secret_shaped_setting_is_masked(key: str) -> None:
 
 
 def test_a_plain_setting_is_shown() -> None:
-    assert _mask("CHANNEL_WHATSAPP_WABA_ID", "waba000111") == "waba000111"
+    assert _mask("CHANNEL_WHATSAPP_APP_ID", "app000111") == "app000111"

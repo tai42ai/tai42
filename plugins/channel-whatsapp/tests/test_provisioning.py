@@ -1,115 +1,70 @@
-"""Reacting-form key provisioning: register the derived public key, and loud failures when settings are missing."""
+"""The forms key's registration on a number: the public key derived from the deployment's private key."""
 
 from __future__ import annotations
-
-from collections.abc import Iterator
 
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from tai42_contract.channels import ChannelDeliveryError
+from pydantic import SecretStr
 from tai42_kit.clients.testing import queued_response
 from tai42_kit.settings import reset_all_settings
 
 from tai42_channel_whatsapp.flow_crypto import public_key_pem
-from tai42_channel_whatsapp.provisioning import flow_encryption_material, provision_flow_encryption
+from tai42_channel_whatsapp.provisioning import provision_flow_encryption
 
 from .conftest import PHONE_NUMBER_ID, FakeHttpx
 
 _KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-_PRIVATE_PEM = _KEY.private_bytes(
-    encoding=serialization.Encoding.PEM,
-    format=serialization.PrivateFormat.PKCS8,
-    encryption_algorithm=serialization.NoEncryption(),
-).decode()
+_TOKEN = SecretStr("number-token")
 
 
-@pytest.fixture
-def provision_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setenv("CHANNEL_WHATSAPP_ACCESS_TOKEN", "test-access-token")
-    monkeypatch.setenv("CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID", PHONE_NUMBER_ID)
-    monkeypatch.setenv("CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY", _PRIVATE_PEM)
+def _private_pem(encryption: serialization.KeySerializationEncryption) -> str:
+    return _KEY.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=encryption,
+    ).decode()
+
+
+@pytest.fixture(autouse=True)
+def _env(whatsapp_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY", raising=False)
+    monkeypatch.delenv("CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY_PASSPHRASE", raising=False)
     reset_all_settings()
-    yield
+
+
+@pytest.mark.parametrize("passphrase", [None, "key-passphrase"])
+async def test_the_derived_public_key_is_registered_with_the_numbers_token(
+    monkeypatch: pytest.MonkeyPatch, fake_httpx: FakeHttpx, passphrase: str | None
+):
+    if passphrase is None:
+        pem = _private_pem(serialization.NoEncryption())
+    else:
+        pem = _private_pem(serialization.BestAvailableEncryption(passphrase.encode()))
+        monkeypatch.setenv("CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY_PASSPHRASE", passphrase)
+    monkeypatch.setenv("CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY", pem)
     reset_all_settings()
-
-
-async def test_provision_registers_the_derived_public_key(provision_env, fake_httpx: FakeHttpx):
     fake_httpx.responses.append(queued_response(200, json={"success": True}))
 
-    await provision_flow_encryption()
+    await provision_flow_encryption(PHONE_NUMBER_ID, _TOKEN)
 
-    call = fake_httpx.calls[0]
+    (call,) = fake_httpx.calls
     assert call["url"] == f"https://graph.facebook.com/v23.0/{PHONE_NUMBER_ID}/whatsapp_business_encryption"
-    assert call["json"]["business_public_key"] == public_key_pem(_KEY)
+    assert call["json"] == {"business_public_key": public_key_pem(_KEY)}
+    assert call["headers"] == {"Authorization": "Bearer number-token"}
 
 
-async def test_provision_targets_an_explicit_number(provision_env, fake_httpx: FakeHttpx):
-    fake_httpx.responses.append(queued_response(200, json={"success": True}))
+async def test_with_no_key_set_nothing_is_registered(fake_httpx: FakeHttpx):
+    await provision_flow_encryption(PHONE_NUMBER_ID, _TOKEN)
 
-    await provision_flow_encryption("99999")
-
-    assert fake_httpx.calls[0]["url"].endswith("/99999/whatsapp_business_encryption")
-
-
-async def test_provision_without_private_key_raises(monkeypatch: pytest.MonkeyPatch, fake_httpx: FakeHttpx):
-    monkeypatch.delenv("CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY", raising=False)
-    monkeypatch.setenv("CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID", PHONE_NUMBER_ID)
-    reset_all_settings()
-    try:
-        with pytest.raises(ChannelDeliveryError, match="CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY"):
-            await provision_flow_encryption()
-        assert fake_httpx.calls == []
-    finally:
-        reset_all_settings()
-
-
-async def test_provision_without_a_sending_number_raises(monkeypatch: pytest.MonkeyPatch, fake_httpx: FakeHttpx):
-    monkeypatch.setenv("CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY", _PRIVATE_PEM)
-    monkeypatch.delenv("CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID", raising=False)
-    reset_all_settings()
-    try:
-        with pytest.raises(ChannelDeliveryError, match="DEFAULT_PHONE_NUMBER_ID"):
-            await provision_flow_encryption()
-    finally:
-        reset_all_settings()
-
-
-def test_material_derives_the_public_key_for_the_default_number(provision_env, fake_httpx: FakeHttpx):
-    material = flow_encryption_material()
-
-    assert material.phone_number_id == PHONE_NUMBER_ID
-    assert material.public_key_pem == public_key_pem(_KEY)
     assert fake_httpx.calls == []
 
 
-def test_material_targets_an_explicit_number(provision_env, fake_httpx: FakeHttpx):
-    material = flow_encryption_material("99999")
+async def test_an_unreadable_key_is_refused_before_any_call(monkeypatch: pytest.MonkeyPatch, fake_httpx: FakeHttpx):
+    monkeypatch.setenv("CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY", "not a key")
+    reset_all_settings()
 
-    assert material.phone_number_id == "99999"
-    assert material.public_key_pem == public_key_pem(_KEY)
+    with pytest.raises(ValueError, match="not a readable PEM private key"):
+        await provision_flow_encryption(PHONE_NUMBER_ID, _TOKEN)
+
     assert fake_httpx.calls == []
-
-
-def test_material_without_private_key_raises(monkeypatch: pytest.MonkeyPatch, fake_httpx: FakeHttpx):
-    monkeypatch.delenv("CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY", raising=False)
-    monkeypatch.setenv("CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID", PHONE_NUMBER_ID)
-    reset_all_settings()
-    try:
-        with pytest.raises(ChannelDeliveryError, match="CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY"):
-            flow_encryption_material()
-        assert fake_httpx.calls == []
-    finally:
-        reset_all_settings()
-
-
-def test_material_without_a_sending_number_raises(monkeypatch: pytest.MonkeyPatch, fake_httpx: FakeHttpx):
-    monkeypatch.setenv("CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY", _PRIVATE_PEM)
-    monkeypatch.delenv("CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID", raising=False)
-    reset_all_settings()
-    try:
-        with pytest.raises(ChannelDeliveryError, match="CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID"):
-            flow_encryption_material()
-        assert fake_httpx.calls == []
-    finally:
-        reset_all_settings()

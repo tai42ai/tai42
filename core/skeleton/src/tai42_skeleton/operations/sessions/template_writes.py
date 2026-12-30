@@ -14,9 +14,8 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, Final
 
-from tai42_contract.ownership import OwnershipAct
+from tai42_contract.ownership import OwnershipAct, OwnerUnboundError
 from tai42_contract.presets import PRESET_NAME_PATTERN
-from tai42_contract.sandbox.models import SandboxNetwork
 from tai42_contract.sessions import (
     AGENT_TEMPLATE_KIND,
     AgentTemplateBody,
@@ -95,8 +94,9 @@ def _body(
     skills: list[StoredFolder] | None,
     kind_folders: list[StoredFolder] | None,
     tools: TemplateTools | None,
-    network: SandboxNetwork | None,
+    sandbox_profile: str | None,
     keep_running: bool,
+    retention_seconds: int | None,
     kind_settings: dict[str, Any] | None,
 ) -> AgentTemplateBody:
     """The template body a write's fields give; one the model refuses is a 422 naming the fields."""
@@ -109,8 +109,9 @@ def _body(
             "skills": skills if skills is not None else [],
             "kind_folders": kind_folders if kind_folders is not None else [],
             "tools": tools,
-            "network": network,
+            "sandbox_profile": sandbox_profile,
             "keep_running": keep_running,
+            "retention_seconds": retention_seconds,
             "kind_settings": kind_settings if kind_settings is not None else {},
         },
         "agent",
@@ -154,13 +155,25 @@ async def create_agent(
     skills: list[StoredFolder] | None = None,
     kind_folders: list[StoredFolder] | None = None,
     tools: TemplateTools | None = None,
-    network: SandboxNetwork | None = None,
+    sandbox_profile: str | None = None,
     keep_running: bool = False,
+    retention_seconds: int | None = None,
     kind_settings: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Create version 1 of the agent template ``name``, owned by the acting principal and private."""
     _refuse_name(name, "name")
-    body = _body(kind, instructions, environment, skills, kind_folders, tools, network, keep_running, kind_settings)
+    body = _body(
+        kind,
+        instructions,
+        environment,
+        skills,
+        kind_folders,
+        tools,
+        sandbox_profile,
+        keep_running,
+        retention_seconds,
+        kind_settings,
+    )
     require_versioned_store()
     checked = await checked_template(body)
     await _refuse_beyond_calling_session(body)
@@ -184,15 +197,27 @@ async def save_agent_version(
     skills: list[StoredFolder] | None = None,
     kind_folders: list[StoredFolder] | None = None,
     tools: TemplateTools | None = None,
-    network: SandboxNetwork | None = None,
+    sandbox_profile: str | None = None,
     keep_running: bool = False,
+    retention_seconds: int | None = None,
     kind_settings: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Add a version of the agent template ``name`` — the whole document — and make it the active one."""
-    body = _body(kind, instructions, environment, skills, kind_folders, tools, network, keep_running, kind_settings)
+    body = _body(
+        kind,
+        instructions,
+        environment,
+        skills,
+        kind_folders,
+        tools,
+        sandbox_profile,
+        keep_running,
+        retention_seconds,
+        kind_settings,
+    )
     require_versioned_store()
-    await reached_template(name, OwnershipAct.NEW_VERSION)
-    checked = await checked_template(body)
+    ownership = await reached_template(name, OwnershipAct.NEW_VERSION)
+    checked = await checked_template(body, owner=ownership.owner)
     await _refuse_beyond_calling_session(body)
     async with template_owner_write(name, OwnershipAct.NEW_VERSION):
         try:
@@ -205,7 +230,7 @@ async def save_agent_version(
 @operation(
     summary="Validate an agent",
     tags=["agents"],
-    errors=[BadRequestError, OperationFailedError, ValidationRejectedError],
+    errors=[BadRequestError, OperationFailedError, OwnerUnboundError, ValidationRejectedError],
     request_model=AgentTemplateBody,
     response_model=AgentTemplateValidation,
 )
@@ -216,12 +241,24 @@ async def validate_agent(
     skills: list[StoredFolder] | None = None,
     kind_folders: list[StoredFolder] | None = None,
     tools: TemplateTools | None = None,
-    network: SandboxNetwork | None = None,
+    sandbox_profile: str | None = None,
     keep_running: bool = False,
+    retention_seconds: int | None = None,
     kind_settings: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Check a draft against every refusal a create or a new version makes; writes nothing."""
-    body = _body(kind, instructions, environment, skills, kind_folders, tools, network, keep_running, kind_settings)
+    body = _body(
+        kind,
+        instructions,
+        environment,
+        skills,
+        kind_folders,
+        tools,
+        sandbox_profile,
+        keep_running,
+        retention_seconds,
+        kind_settings,
+    )
     await checked_template(body)
     await _refuse_beyond_calling_session(body)
     return {"valid": True}

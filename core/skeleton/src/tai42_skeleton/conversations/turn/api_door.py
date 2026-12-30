@@ -50,8 +50,8 @@ async def submit_api_message(
 ) -> ApiSubmitResult:
     """Accept one authed API-door message and run its turn.
 
-    ``wait_seconds`` (clamped here to ``sync_wait_max_seconds``, ``0`` for the pure-async
-    path) bounds a sync wait: a turn that finishes inside it answers in the
+    ``wait_seconds`` (clamped here to the route's ``sync_wait_max_seconds``, ``0`` for the
+    pure-async path) bounds a sync wait: a turn that finishes inside it answers in the
     ``200`` with the callback suppressed, otherwise the door returns ``202`` and the answer
     is POSTed to the callback. The inline ``200`` is claimed only while ``client_connected``
     reports the caller still connected; a hung-up caller's answer is left to the route's
@@ -152,6 +152,7 @@ async def submit_api_message(
             inbound_location=checked_location,
             inbound_reply_to=inbound_reply_to,
             inbound_locale=checked_locale,
+            multichannel=multichannel is not None,
             delivery_status=DeliveryStatus.ACCEPTED,
         )
         try:
@@ -176,7 +177,7 @@ async def submit_api_message(
     )
 
     return await _api_wait_or_callback(
-        completed, message_id, thread_id, caps.clamp_sync_wait(wait_seconds), client_connected
+        completed, message_id, thread_id, caps.clamp_sync_wait(wait_seconds, route), client_connected
     )
 
 

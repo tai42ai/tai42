@@ -30,20 +30,21 @@ logger = logging.getLogger(__name__)
 # put: KEYS[1]=names index, KEYS[2]=the route's own key, KEYS[3]=the route's thread index,
 # KEYS[4]=the table's version key, KEYS[5]=the route's stored door kind; ARGV = route_name,
 # route_json, door kind, token. Returns 1 when the row already existed (a replace), 0 when it is
-# newly created, or ``{held, stored_door}`` — writing nothing, token included — when the write
-# would flip the door kind of a route that still holds threads. A change of channel keeps the kind
-# and is no flip.
+# newly created, or — writing nothing, token included — ``{held, stored_door}`` when the write
+# would flip the door kind of a route that still holds threads, and -1 when no row stands and the
+# name still holds threads. A change of channel keeps the kind and is no flip.
 _PUT_LUA = """
 -- conversations:route:put:atomic
 local names_key, route_key, threads_key, version_key, kind_key = KEYS[1], KEYS[2], KEYS[3], KEYS[4], KEYS[5]
 local route_name, route_json, kind, token = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
 local existing = redis.call('GET', route_key)
+local held = redis.call('ZCARD', threads_key)
 if existing then
-  local stored_kind = redis.call('GET', kind_key)
-  local held = redis.call('ZCARD', threads_key)
-  if stored_kind ~= kind and held > 0 then
+  if redis.call('GET', kind_key) ~= kind and held > 0 then
     return {held, cjson.decode(existing)['door']}
   end
+elseif held > 0 then
+  return -1
 end
 redis.call('SET', route_key, route_json)
 redis.call('SET', kind_key, kind)
@@ -52,6 +53,9 @@ redis.call('SET', version_key, token)
 if existing then return 1 end
 return 0
 """
+
+# The put's reply for a name with no row whose thread index a stopped delete left.
+_THREADS_LEFT = -1
 
 # rewrite: KEYS[1]=the route's own key, KEYS[2]=the table's version key; ARGV = route_json, token.
 # Replaces a stored row only; returns 1 when it did, 0 — writing nothing — when none is stored.
@@ -111,12 +115,29 @@ class RedisConversationsManager(BaseConversationsManager):
         Raises :class:`DoorFlipRefusedError` when the write would flip the door kind (``api`` ↔
         ``channel``) of a route that still holds threads; the kind is the manager's own stored fact,
         written beside the row.
+
+        A name whose last route's delete stopped short of its thread indexes has them dropped
+        before the row is written; the drop reclaims only while no row stands under the name, so a
+        route another put writes meanwhile keeps its own.
         """
         kind = conversation_door_kind(route.door)
         if kind is None:
             raise ValueError(f"conversation route {route.route_name!r} names door {route.door!r}, of no kind")
+        existed = await self._put_row(route, kind)
+        while existed == _THREADS_LEFT:
+            await self.records.drop_route_threads(route.route_name)
+            existed = await self._put_row(route, kind)
+        # A list reply is the refusal: ``{held, stored_door}``, and nothing was written.
+        if isinstance(existed, list):
+            held, stored_door = existed
+            raise DoorFlipRefusedError(route.route_name, _as_str(stored_door), route.door, int(held))
+        # ``existed`` truthy ⇒ a replace; falsy ⇒ a fresh create.
+        return not bool(existed)
+
+    async def _put_row(self, route: ConversationRoute, kind: str) -> Any:
+        """Run the put script for ``route``, whose door is of ``kind``; its raw reply."""
         async with client_ctx(RedisClient, self.settings.redis) as r:
-            existed = await eval_script(
+            return await eval_script(
                 r,
                 _PUT_LUA,
                 5,
@@ -130,12 +151,6 @@ class RedisConversationsManager(BaseConversationsManager):
                 kind,
                 new_write_token(),
             )
-        # A list reply is the refusal: ``{held, stored_door}``, and nothing was written.
-        if isinstance(existed, list):
-            held, stored_door = existed
-            raise DoorFlipRefusedError(route.route_name, _as_str(stored_door), route.door, int(held))
-        # ``existed`` truthy ⇒ a replace; falsy ⇒ a fresh create.
-        return not bool(existed)
 
     async def rewrite_route(self, route: ConversationRoute) -> bool:
         """Replace the stored row ``route`` names with ``route`` atomically; ``False`` when none is stored."""

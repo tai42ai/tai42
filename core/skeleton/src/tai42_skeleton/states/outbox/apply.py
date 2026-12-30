@@ -27,8 +27,8 @@ from psycopg.errors import LockNotAvailable
 from tai42_contract.errors import ErrorKind, error_kind
 from tai42_contract.monitoring import TraceContext
 from tai42_kit.utils.data import current_user_of_record
+from tai42_kit.utils.error_text import named_error_text
 
-from tai42_skeleton.runs.recorded_values import named_error_text
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.service.staging import staged_from_outbox
 

@@ -10,7 +10,20 @@ from typing import Any
 from tai42_contract.extensions import ExtensionKind
 
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
-from tai42_skeleton.tools.binding.schema import _VAR_PARAM_KINDS, _derive_input_schema, _drop_empty_required
+from tai42_skeleton.tools.binding.schema import (
+    _VAR_PARAM_KINDS,
+    _derive_input_schema,
+    _drop_empty_required,
+    _injected_parameters,
+)
+
+
+def reserved_params(extension_func: Callable[..., Any]) -> frozenset[str]:
+    """The control parameters a wrapper's factory declares it adds for itself, none where it declares none.
+
+    The registry decorator returns the factory unchanged, so the attribute survives registration.
+    """
+    return getattr(extension_func, "reserved_params", frozenset())
 
 
 def _enforce_extension_schema(
@@ -45,9 +58,8 @@ def _enforce_wrapper_schema(
     branch = _derive_input_schema(curr_func)
 
     # A wrapper may add control kwargs for itself (e.g. cache's ``exp``),
-    # declared as a ``reserved_params`` attribute on the factory (it survives
-    # registration — the registry decorator returns the factory unchanged).
-    reserved = getattr(extension_func, "reserved_params", frozenset())
+    # declared as a ``reserved_params`` attribute on the factory.
+    reserved = reserved_params(extension_func)
     baseline_props = baseline.get("properties", {})
     branch_props = branch.get("properties", {})
     for name in reserved:
@@ -66,7 +78,7 @@ def _enforce_wrapper_schema(
     _drop_empty_required(baseline)
     _drop_empty_required(branch)
 
-    if branch != baseline:
+    if branch != baseline or _injected_parameters(curr_func) != _injected_parameters(prev_func):
         raise TaiValidationError(
             f"wrapper tool extension '{extension}' changed the schema of tool '{tool}'; "
             "wrapper-kind extensions must preserve the input schema exactly"

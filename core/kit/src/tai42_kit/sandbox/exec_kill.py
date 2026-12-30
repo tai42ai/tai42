@@ -160,26 +160,21 @@ async def kill_on_failure(
     kill: Callable[[], Awaitable[KillResult]],
     exec_id: str,
     *,
-    failure_of: Callable[[BaseException], BaseException] = lambda exc: exc,
     exec_started: Callable[[BaseException], bool] = lambda exc: True,
 ) -> AsyncIterator[None]:
     """Kill exec ``exec_id`` when the call in the block ends with an error, then raise that error.
 
-    The block's error ``exc`` (a cancellation included) becomes the caller's error
-    ``failure_of(exc)``, raised from ``exc`` when the mapping gives another error and as it came
-    otherwise. Unless ``exec_started(exc)`` says the exec never started, the kill that ``kill()``
-    starts runs through :func:`kill_for_failure` first, so a kill that fails or leaves a process
-    holding the exec's output is noted on that error, and a cancellation during the kill waits for it.
+    The block's error ``exc`` (a cancellation included) is raised as it came. Unless
+    ``exec_started(exc)`` says the exec never started, the kill that ``kill()`` starts runs through
+    :func:`kill_for_failure` first, so a kill that fails or leaves a process holding the exec's
+    output is noted on that error, and a cancellation during the kill waits for it.
     """
     try:
         yield
     except BaseException as exc:
-        failure = failure_of(exc)
         if exec_started(exc):
-            await kill_for_failure(kill(), failure, exec_id)
-        if failure is exc:
-            raise
-        raise failure from exc
+            await kill_for_failure(kill(), exc, exec_id)
+        raise
 
 
 def _report_kill(task: asyncio.Future[KillResult], failure: BaseException, exec_id: str) -> None:

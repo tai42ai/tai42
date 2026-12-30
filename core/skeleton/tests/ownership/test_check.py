@@ -2,33 +2,43 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
-from typing import ClassVar
+from collections.abc import Collection, Sequence
+from typing import Any, ClassVar
 
 import pytest
 from tai42_contract.ownership import (
+    KeySharesWithEveryoneError,
     KindNoun,
+    MemberSharesWithEveryoneError,
     OwnedKind,
     OwnedRecord,
     OwnershipAct,
     OwnershipLevel,
     RecordDisabledError,
     RecordOutOfReachError,
+    UnknownShareeError,
 )
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY, INTERNAL_PRINCIPAL
+from tai42_skeleton.operations.errors import OperationFailedError
+from tai42_skeleton.operations.limits import person as person_module
+from tai42_skeleton.operations.limits.store import PersonLimitsOverride
 from tai42_skeleton.ownership import check as check_module
 from tai42_skeleton.ownership.check import (
+    act_refusals,
     check_act,
     check_acts,
     check_principal_act,
+    check_principal_acts,
+    check_share_with,
     records_in_reach,
     records_permitting,
 )
 
 from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.person_limits import MemoryPersonLimits
 
 FEATURE = "widgets-feature"
 OUT_OF_REACH = r"^widget w1 is not yours or does not exist$"
@@ -209,6 +219,32 @@ async def test_the_records_permitting_a_use_are_those_the_check_lets_be_used(rol
     assert role_reads == [{FEATURE}]
 
 
+async def test_the_refusals_of_an_act_are_those_the_check_raises_for_each_record(role_reads: list[Collection[str]]):
+    keyed = {
+        "own": Widget(owner="bob"),
+        "own_disabled": Widget(owner="bob", enabled=False),
+        "named": _widget(shared_with=["bob"]),
+        "shared_disabled": _widget(shared_with=["bob"], enabled=False),
+        "private": _widget(),
+    }
+
+    with bound_caller_identity("bob"):
+        uses = await act_refusals(keyed.items(), OwnershipAct.USE)
+        assert role_reads == [{FEATURE}]
+        deletes = await act_refusals(keyed.items(), OwnershipAct.DELETE)
+
+    assert role_reads == [{FEATURE}]
+    not_theirs = {
+        name: f"widget {name} is not yours or does not exist" for name in ("named", "shared_disabled", "private")
+    }
+    assert {name: str(refusal) for name, refusal in deletes.items() if refusal is not None} == not_theirs
+    assert {name: str(refusal) for name, refusal in uses.items() if refusal is not None} == {
+        "own_disabled": "widget own_disabled is disabled",
+        "shared_disabled": "widget shared_disabled is disabled",
+        "private": not_theirs["private"],
+    }
+
+
 async def test_records_each_used_by_their_sharee_are_checked_on_one_role_read(role_reads: list[Collection[str]]):
     keyed = [("w1", Widget(owner="bob")), ("w2", _widget(shared_with=["bob"])), ("w3", _widget(shared_with="*"))]
 
@@ -312,3 +348,97 @@ async def test_a_named_owner_does_not_use_its_disabled_record(principal_role_rea
 async def test_a_named_principal_owns_every_record_with_access_control_off(gate_off: None):
     with execution_identity_scope(DEPLOYMENT_IDENTITY):
         await check_principal_act("deployment", _widget(), OwnershipAct.USE, name="w1")
+
+
+async def test_a_named_principal_s_acts_read_its_role_once_and_name_the_first_record_refused(
+    principal_role_reads: list[tuple[str, Collection[str]]],
+):
+    shared = [("w1", _widget(shared_with=["bob"])), ("w2", _widget(shared_with="*"))]
+    with bound_caller_identity("root", is_admin=True):
+        await check_principal_acts("bob", shared, OwnershipAct.USE)
+        with pytest.raises(RecordOutOfReachError, match=r"^widget w3 is not yours or does not exist$"):
+            await check_principal_acts("bob", [*shared, ("w3", _widget())], OwnershipAct.USE)
+
+    assert principal_role_reads == [("bob", {FEATURE}), ("bob", {FEATURE})]
+
+
+# -- whom a record may be shared with -------------------------------------------------------------
+
+
+class _PrincipalRows:
+    """Alice and bob, two people; ``named`` lists every set of ids whose rows were read."""
+
+    def __init__(self) -> None:
+        self.named: list[Sequence[str]] = []
+
+    async def get_principal(self, user_id: str) -> dict[str, Any] | None:
+        names = {"alice": "Alice Acme", "bob": "Bob Acme"}
+        if user_id not in names:
+            return None
+        return {"user_id": user_id, "kind": "human", "display_name": names[user_id]}
+
+    async def principal_policies(self, user_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+        self.named.append(user_ids)
+        return {user_id: {} for user_id in user_ids if user_id in ("alice", "bob")}
+
+
+@pytest.fixture
+def principal_rows(
+    monkeypatch: pytest.MonkeyPatch, role_reads: list[Collection[str]], active_auth_providers: dict[str, Any]
+) -> _PrincipalRows:
+    """Gate on; no accounts provider, so each human is a person of one."""
+    rows = _PrincipalRows()
+    monkeypatch.setattr(check_module, "access_control_store", lambda: rows)
+    monkeypatch.setattr(person_module, "access_control_store", lambda: rows)
+    return rows
+
+
+@pytest.mark.parametrize("is_admin", [False, True])
+async def test_a_key_shares_with_nobody_but_named_principals(principal_rows: _PrincipalRows, is_admin: bool):
+    with bound_caller_identity("k-1", owner="alice", is_admin=is_admin):
+        with pytest.raises(
+            KeySharesWithEveryoneError, match=r"^sharing with everyone is done signed in, not with a key$"
+        ):
+            await check_share_with("*")
+        await check_share_with(["bob"])
+
+
+async def test_a_member_shares_with_everyone_until_an_administrator_turns_it_off(
+    principal_rows: _PrincipalRows, person_limits: MemoryPersonLimits
+):
+    with bound_caller_identity("alice"):
+        await check_share_with("*")
+        person_limits.rows["alice"] = PersonLimitsOverride(share_with_everyone=False)
+        with pytest.raises(MemberSharesWithEveryoneError, match=r"^Alice Acme may not share with everyone$"):
+            await check_share_with("*")
+        await check_share_with(["bob"])
+    with bound_caller_identity("bob"):
+        await check_share_with("*")
+
+
+async def test_a_share_names_principals_that_exist_read_in_one_query(principal_rows: _PrincipalRows):
+    with bound_caller_identity("alice"):
+        await check_share_with(["alice", "bob"])
+        with pytest.raises(UnknownShareeError, match=r"^principal bbo does not exist$"):
+            await check_share_with(["bob", "bbo"])
+        await check_share_with(None)
+
+    assert principal_rows.named == [["alice", "bob"], ["bob", "bbo"]]
+
+
+async def test_sharing_with_everyone_needs_an_acting_principal(principal_rows: _PrincipalRows):
+    with pytest.raises(OperationFailedError, match="no principal acts"):
+        await check_share_with("*")
+
+
+@pytest.mark.parametrize("share_with", ["*", ["ghost"]])
+async def test_a_principal_that_owns_every_record_is_asked_nothing_of_a_sharing(
+    principal_rows: _PrincipalRows, monkeypatch: pytest.MonkeyPatch, share_with: Any
+):
+    with execution_identity_scope(INTERNAL_PRINCIPAL):
+        await check_share_with(share_with)
+    monkeypatch.setattr(check_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    with execution_identity_scope(DEPLOYMENT_IDENTITY):
+        await check_share_with(share_with)
+
+    assert principal_rows.named == []

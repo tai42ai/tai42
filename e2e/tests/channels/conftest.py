@@ -5,21 +5,28 @@ the top-level ``tests/conftest.py``."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import pytest
 
 from tai42_e2e.channel_stubs import FakeSlack, FakeTelegram, FakeTwilio
+from tai42_e2e.channel_stubs.receipts import assert_receipts_accepted
 from tai42_e2e.stack import TaiStack
 
 from ._support import CASE_CLASSES, STUBBED_CHANNELS, ChannelCase
 
 
 @pytest.fixture(autouse=True)
-def _reset_channel_stubs(fake_telegram: FakeTelegram, fake_slack: FakeSlack, fake_twilio: FakeTwilio) -> None:
+def _reset_channel_stubs(fake_telegram: FakeTelegram, fake_slack: FakeSlack, fake_twilio: FakeTwilio) -> Iterator[None]:
     """Clear every stub's records before each channel spec — combined with the
-    per-spec ``uniq`` text filter, an assertion never leans on shared state."""
+    per-spec ``uniq`` text filter, an assertion never leans on shared state — and fail on
+    any twilio receipt the deployment refused, before the spec and after it."""
+    assert_receipts_accepted(fake_twilio.receipts, when="before this spec")
     fake_telegram.reset()
     fake_slack.reset()
     fake_twilio.reset()
+    yield
+    assert_receipts_accepted(fake_twilio.receipts, when="during this spec")
 
 
 @pytest.fixture(params=STUBBED_CHANNELS)

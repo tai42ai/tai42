@@ -17,6 +17,7 @@ from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStat
 from ._working_signal_support import (
     LOGGER,
     REAL_SLEEP,
+    ROUTE,
     CountingChannel,
     GatedChannel,
     InstantClock,
@@ -30,6 +31,7 @@ from ._working_signal_support import (
     record,
     stop_all,
 )
+from .conftest import _channel_route
 
 
 @pytest.fixture(autouse=True)
@@ -66,7 +68,7 @@ def _install_reader(monkeypatch, reader) -> None:
 
 async def _run_turn(rec: ConversationRecord, *, until=lambda: False, steps: int = 10_000) -> asyncio.Task:
     """Start ``rec``'s turn loop and let it run until ``until()`` holds or it ends; then stop it."""
-    working_signal.start_turn(rec)
+    working_signal.start_turn(rec, ROUTE)
     task = working_signal._SIGNALS[rec.message_id].task
     assert task is not None
     for _ in range(steps):
@@ -103,13 +105,14 @@ async def test_refreshes_until_the_send_then_clears_once(monkeypatch):
     assert rec.message_id not in working_signal._SIGNALS
 
 
-async def test_kill_switch_starts_nothing(monkeypatch):
-    monkeypatch.setenv("CONVERSATIONS_WORKING_SIGNAL_MAX_SECONDS", "0")
+@pytest.mark.parametrize(("installation", "own"), [(0, None), (60, 0)])
+async def test_kill_switch_starts_nothing(monkeypatch, installation, own):
+    _limits(monkeypatch, ceiling=installation)
     channel = CountingChannel()
     install_app(monkeypatch, channel)
     rec = record()
 
-    working_signal.start_turn(rec)
+    working_signal.start_turn(rec, _channel_route(working_signal_max_seconds=own))
 
     assert not working_signal.has_loop(rec.message_id)
     assert channel.calls == []
@@ -129,7 +132,7 @@ async def test_a_channel_with_no_expiry_never_loops(monkeypatch):
     install_app(monkeypatch, channel)
     rec = record()
 
-    working_signal.start_turn(rec)
+    working_signal.start_turn(rec, ROUTE)
 
     assert not working_signal.has_loop(rec.message_id)
     assert channel.calls == []
@@ -140,7 +143,7 @@ async def test_an_api_door_record_never_loops(monkeypatch):
     install_app(monkeypatch, channel)
     rec = record(door="api:conversations-messages", provider_message_id=None)
 
-    working_signal.start_turn(rec)
+    working_signal.start_turn(rec, ROUTE)
 
     assert not working_signal.has_loop(rec.message_id)
     assert channel.calls == []
@@ -152,7 +155,7 @@ async def test_an_unregistered_channel_never_loops(monkeypatch, caplog):
     rec = record()
 
     with caplog.at_level(logging.DEBUG, logger=LOGGER):
-        working_signal.start_turn(rec)
+        working_signal.start_turn(rec, ROUTE)
 
     assert not working_signal.has_loop(rec.message_id)
     assert channel.calls == []
@@ -174,7 +177,7 @@ async def test_a_non_positive_expiry_warns_and_starts_nothing(monkeypatch, caplo
     rec = record()
 
     with caplog.at_level(logging.WARNING, logger=LOGGER):
-        working_signal.start_turn(rec)
+        working_signal.start_turn(rec, ROUTE)
 
     assert not working_signal.has_loop(rec.message_id)
     assert channel.calls == []
@@ -261,7 +264,7 @@ async def test_a_record_out_of_flight_ends_the_loop_and_a_missing_record_does_no
     install_store(monkeypatch, store)
     rec = record()
 
-    working_signal.start_turn(rec)
+    working_signal.start_turn(rec, ROUTE)
     await clock.advance(60.0)  # three refresh ticks, each reading a record that is not there
     assert len(actives(channel)) == 4
     assert working_signal.has_loop(rec.message_id)
@@ -284,7 +287,7 @@ async def test_a_turn_whose_record_left_flight_before_its_first_assert_shows_not
     rec = record()
     store.records[rec.message_id] = record(rec.message_id, status=DeliveryStatus.DELIVERED)
 
-    working_signal.start_turn(rec)
+    working_signal.start_turn(rec, ROUTE)
     await clock.advance(60.0)
 
     assert store.record_reads == [rec.message_id]
@@ -306,7 +309,7 @@ async def test_stop_cancels_a_running_loop_and_the_clear_fires(monkeypatch):
     monkeypatch.setattr(asyncio, "sleep", _parking_sleep)
     rec = record()
 
-    working_signal.start_turn(rec)
+    working_signal.start_turn(rec, ROUTE)
     task = working_signal._SIGNALS[rec.message_id].task
     assert task is not None
     await asyncio.wait_for(reached_sleep.wait(), timeout=WAIT_TIMEOUT_S)
@@ -328,7 +331,7 @@ async def test_a_stop_during_the_first_assert_still_clears_once(monkeypatch):
     install_store(monkeypatch, SignalStore())
     rec = record()
 
-    working_signal.start_turn(rec)
+    working_signal.start_turn(rec, ROUTE)
     task = working_signal._SIGNALS[rec.message_id].task
     assert task is not None
     await asyncio.wait_for(channel.entered.wait(), timeout=WAIT_TIMEOUT_S)
@@ -354,7 +357,7 @@ async def test_the_ceiling_clears_once_and_leaves_the_loop_dormant(monkeypatch):
     install_store(monkeypatch, SignalStore())
     rec = record()
 
-    working_signal.start_turn(rec)
+    working_signal.start_turn(rec, ROUTE)
     await clock.advance(200.0)
 
     # A 20 s interval (25 s lifetime, 5 s margin) fits ceil(60 / 20) = 3 asserts in the stretch.
@@ -365,6 +368,21 @@ async def test_the_ceiling_clears_once_and_leaves_the_loop_dormant(monkeypatch):
     working_signal.stop(rec.message_id)
     await REAL_SLEEP(0)
     assert len(clears(channel)) == 1  # nothing was shown since the ceiling, so the stop clears nothing
+
+
+@pytest.mark.parametrize(("installation", "own"), [(60.0, 20.0), (60.0, 100.0), (0.0, 40.0)])
+async def test_a_route_s_own_ceiling_bounds_the_stretch_of_its_turns(monkeypatch, installation, own):
+    clock = install_clock(monkeypatch, ManualClock())
+    _limits(monkeypatch, ceiling=installation)
+    channel = CountingChannel()
+    install_app(monkeypatch, channel)
+    install_store(monkeypatch, SignalStore())
+
+    working_signal.start_turn(record(), _channel_route(working_signal_max_seconds=own))
+    await clock.advance(200.0)
+
+    assert len(actives(channel)) == math.ceil(own / 20.0)
+    assert len(clears(channel)) == 1
 
 
 class _SlowCountingChannel(CountingChannel):

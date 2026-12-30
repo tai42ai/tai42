@@ -23,6 +23,7 @@ def test_the_index_names_every_code() -> None:
         "describe_failed",
         "engine_turn_refused",
         "credential_unresolved",
+        "held_name_gone",
         "rewind_refused",
         "transcript_redaction_failed",
         "credential_removal_failed",

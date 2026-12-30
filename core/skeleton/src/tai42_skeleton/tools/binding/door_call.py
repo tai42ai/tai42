@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.binding.in_process_run import in_process_answer, in_process_body
+from tai42_skeleton.tools.failed_result import ResultFailure, result_failure
 from tai42_skeleton.tools.tool_errors import is_tool_failure
 
 if TYPE_CHECKING:
@@ -73,8 +74,19 @@ class InProcessCall:
         return await in_process_answer(self._name, tool, returned)
 
     async def settle(self, scope: DispatchScope, tool: Tool, returned: Any, value: Any) -> None:
-        """Record ``value``."""
-        scope.observe(value)
+        """Record the run."""
+        scope.observe(returned, value)
+
+
+class FailureNotingCall(InProcessCall):
+    """The in-process call of a door that raises a failed call's result; :attr:`failure` is the one met, if any."""
+
+    failure: ResultFailure | None = None
+
+    async def settle(self, scope: DispatchScope, tool: Tool, returned: Any, value: Any) -> None:
+        """Note the failure ``returned`` stands for, then record the run."""
+        self.failure = result_failure(returned)
+        await super().settle(scope, tool, returned, value)
 
 
 class ToolFailureNote:
@@ -112,4 +124,4 @@ class ToolFailureNote:
         return exc is self._failure
 
 
-__all__ = ["DoorCall", "InProcessCall", "ToolFailureNote"]
+__all__ = ["DoorCall", "FailureNotingCall", "InProcessCall", "ToolFailureNote"]

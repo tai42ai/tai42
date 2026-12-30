@@ -4,9 +4,8 @@ name: channel-telegram
 package: tai42-channel-telegram
 version: 17.1.1
 description: >-
-  Telegram channel plugin for the TAI ecosystem — delivers ask questions to a
-  Telegram chat and bridges the typed reply back to the interactions callback
-  door.
+  Telegram channel plugin for the TAI ecosystem — connects Telegram bots,
+  delivers ask questions to a Telegram chat and bridges the typed reply back.
 license: Apache-2.0
 homepage: https://tai42.ai
 repository: https://github.com/tai42ai/tai42/tree/main/plugins/channel-telegram
@@ -27,10 +26,55 @@ provides:
     name: telegram
     module: tai42_channel_telegram.register
     description: Deliver ask questions to a Telegram chat and bridge the typed reply back.
+    settings:
+      - key: CHANNEL_TELEGRAM_WEBHOOK_SECRET
+        secret: true
+        stands_for: deployment
+      - key: CHANNEL_TELEGRAM_MANAGER_BOT_TOKEN
+        secret: true
+        stands_for: deployment
+    connector:
+      id: telegram
+      cardinality: many
+      noun:
+        one: bot
+        many: bots
+      details_labels:
+        - key: username
+          label: Username
+      ways:
+        - id: signup
+          label: Create a bot here
+          credential:
+            kind: external
+          page: /signup
+          setting: CHANNEL_TELEGRAM_MANAGER_BOT_TOKEN
+        - id: paste
+          label: Enter the values yourself
+          credential:
+            kind: form
+            fields:
+              - key: bot_token
+                label: Bot token
+                required: true
+                secret: true
+                target: env
     routes:
       base: channels/telegram
       paths:
-        - path: /inbound
+        - path: /inbound/{bot_id}
+          methods:
+            - POST
+          public: true
+        - path: /signup
+          methods:
+            - GET
+          public: true
+        - path: /signup/status/{ticket}
+          methods:
+            - GET
+          public: true
+        - path: /manager
           methods:
             - POST
           public: true

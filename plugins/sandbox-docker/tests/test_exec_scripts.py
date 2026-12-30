@@ -3,7 +3,7 @@
 The scripts' ``/proc`` scan must see only the test's own processes, as in the exec's container it
 sees only that container's. So the module runs only in a container of its own, with
 ``SANDBOX_DOCKER_PROCESS_NAMESPACE=1`` set; selected without it, each test fails naming the variable.
-Each script's ``/tmp`` pidfile path is moved into the test's own directory, and the wrapper is started
+Each script's in-container pidfile path is moved into the test's own directory, and the wrapper is started
 as a session leader, as the engine starts every exec. The container needs ``setsid``.
 """
 
@@ -22,7 +22,7 @@ from tai42_kit.process_testing import kill_process, kill_process_group, process_
 from tai42_kit.sandbox.exec_group_scripts import KILL_NOTHING_RUNNING, KILL_SIGNALLED, KILL_SIGNALLED_OUTPUT_HELD
 from tai42_kit.sandbox.exec_status_scripts import STATUS_WAIT_SECONDS
 
-from tai42_sandbox_docker.exec_control import EXEC_WRAPPER, KILL_WRAPPER
+from tai42_sandbox_docker.exec_control import EXEC_WRAPPER, KILL_WRAPPER, PRIVATE_DIR_PATH
 
 _PROCESS_NAMESPACE_ENV = "SANDBOX_DOCKER_PROCESS_NAMESPACE"
 
@@ -47,7 +47,7 @@ _SCRIPT_TIMEOUT = 10
 
 def _host_script(script: str, pidfile_dir: Path) -> str:
     """``script`` with its in-container pidfile path moved into ``pidfile_dir``."""
-    return script.replace("/tmp/tai-exec", f"{pidfile_dir}/tai-exec")
+    return script.replace(f"{PRIVATE_DIR_PATH}/tai-exec", f"{pidfile_dir}/tai-exec")
 
 
 async def _run_kill(pidfile_dir: Path, exec_id: str) -> tuple[int, bytes, bytes]:

@@ -28,10 +28,7 @@ from tai42_contract.backend import (
 from tai42_contract.extensions import ExtensionKind
 from tai42_contract.ownership import created_ownership
 from tai42_kit.utils.data import makefun_func_name
-from tai42_kit.utils.schedule_subject import (
-    SCHEDULE_STAMPED_DOOR_OPTS,
-    SCHEDULE_STATE_BINDING_REQUEST_KEY,
-)
+from tai42_kit.utils.schedule_subject import SCHEDULE_STAMPED_DOOR_OPTS
 
 from tai42_skeleton.ownership import creating_owner
 
@@ -42,7 +39,6 @@ captured_schedules: list[dict] = []
 _SCHEDULE_OPTS: dict[str, Any] = {
     SCHEDULE_NAME_KEY: str,
     SCHEDULE_CADENCE_KEY: dict[str, Any],
-    SCHEDULE_STATE_BINDING_REQUEST_KEY: dict[str, Any] | None,
     **SCHEDULE_STAMPED_DOOR_OPTS,
 }
 

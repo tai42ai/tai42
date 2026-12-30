@@ -29,6 +29,7 @@ from tai42_channel_web.routes.envelope import _NO_STORE, _NOSNIFF, _REFERRER_POL
 from tai42_channel_web.routes.limits import CHAT_RATE_LIMIT_BUDGET, CHAT_RATE_LIMIT_FAMILY
 from tai42_channel_web.routes.session_access import (
     _STORE_OFF_CODE,
+    _deployment_root,
     _mint_session,
     _mount_base,
     _serves,
@@ -47,6 +48,9 @@ from tai42_channel_web.words import WebWords, page_refusal
 tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
 
 logger = logging.getLogger(__name__)
+
+# The facet answers only while this module imports.
+_SERVED_MOUNT_BASE = tai42_app.http.mount_base()
 
 # Minting a session is a state change, so only a top-level navigation may do it: a
 # cross-site subresource pointed at the chat URL would otherwise overwrite a live
@@ -152,7 +156,7 @@ async def web_chat_page(request: Request) -> Response:
     and a name with no web route behind it surfaces on the visitor's first send —
     a friendly 404 for a canonical name, a 422 for one the sending doors refuse
     outright (blank, over-long, or ``:``-bearing) — rather than as a dead URL.
-    A cookie that resolves to no registration —
+    A cookie of this chat that resolves to no registration —
     or to one minted on ANOTHER web route — gets a fresh token AND a fresh visitor id
     here, one of the two places a session is minted, so a planted, invented or foreign
     cookie value is replaced rather than adopted. A resolving one for this route is
@@ -188,7 +192,7 @@ async def web_chat_page(request: Request) -> Response:
         return params_refusal
     entry_code = request.query_params.get("tai_entry")
 
-    token = session_token(request, settings)
+    token = session_token(request, settings, identity)
     try:
         registration = await resolve_session(token) if token is not None else None
     except SessionRecordError:
@@ -216,7 +220,14 @@ async def web_chat_page(request: Request) -> Response:
         return _refusal_page(_words_page(words, "page_unavailable"), 500)
     mount_base = _mount_base(request, "/chat/{identity}")
     response = Response(
-        render_page(raw_identity, settings.page_title, build, mount_base, words.transport_payload() if words else None),
+        render_page(
+            raw_identity,
+            settings.page_title,
+            build,
+            mount_base,
+            _deployment_root(mount_base, _SERVED_MOUNT_BASE),
+            words.transport_payload() if words else None,
+        ),
         media_type=HTML_CONTENT_TYPE,
         headers={"content-security-policy": PAGE_CSP, **_NOSNIFF, "cache-control": _NO_STORE, **_REFERRER_POLICY},
     )
@@ -227,10 +238,14 @@ async def web_chat_page(request: Request) -> Response:
         if params and navigation:
             assert registration is not None  # noqa: S101 (type-narrowing invariant guaranteed above; assert keeps the complexity floor)
             await update_session_params(existing, registration, params)
-        set_session_cookie(response, existing, settings, mount_base)
+        set_session_cookie(response, existing, settings, mount_base, identity)
     else:
         await _mint_session(response, identity, settings, params, mount_base)
     return response
+
+
+# A chat's name may hold a ``/``: it travels as ``%2F`` in its one segment.
+tai42_app.http.use_raw_path_key(f"{_SERVED_MOUNT_BASE}/chat")
 
 
 @tai42_app.http.custom_route(

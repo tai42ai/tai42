@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from celery.backends.cache import CacheBackend
 from kombu.serialization import dumps, loads
 from pydantic import TypeAdapter
 from tai42_kit.utils.data import json_schema_to_pydantic_model
@@ -71,7 +72,9 @@ def _over_the_wire(kwargs: dict[str, Any]) -> dict[str, Any]:
     return decoded
 
 
-def test_the_worker_runs_the_tool_with_the_schema_built_models_data(stub_app: Any, sent: list[dict[str, Any]]) -> None:
+def test_the_worker_runs_the_tool_with_the_schema_built_models_data(
+    stub_app: Any, sent: list[dict[str, Any]], result_backend: CacheBackend
+) -> None:
     _kind, factory = stub_app.extensions.registered["async_task"]
     # The submit runs on a loop of its own; the job then runs on the task's, as on a worker.
     asyncio.run(factory(schema_tool, "schema_tool", "doc")(target=Target(label="a", **{"item-count": 3})))

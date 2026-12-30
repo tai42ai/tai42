@@ -12,6 +12,7 @@ import time
 
 from tai42_contract.channels import Channel, ChannelNotification
 from tai42_contract.conversations import AnswerPart, door_channel
+from tai42_kit.conversations.message_split import split_message
 
 from tai42_skeleton.channels.capabilities import RICH_CAPABILITIES, check_channel_part, unsupported_capability
 from tai42_skeleton.conversations.models import ConversationRecord
@@ -19,7 +20,9 @@ from tai42_skeleton.conversations.record_scripts import FAILED_BY_RECEIPT
 from tai42_skeleton.conversations.record_store_base import Landing
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.sends import notification_part, recorded_send
+from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn_sender import answers_participant_turn
+from tai42_skeleton.interactions.form_schema import option_fields_of
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +48,8 @@ async def notify_refusal(store: ConversationRecordStore, record: ConversationRec
     holds one (a fault reading either falls back to the built-in text). A transport end of a reply whose counted
     message the channel already reported failed sends it too, once, from the write that ends the record.
 
+    It goes as the identity of the reply's route as it stands, the record's own where no route is read.
+
     The notice is a ``notice`` send record of its own, bounded by ``delivery_send_timeout_seconds``
     and never retried; it never changes the state of the failed reply's record. The send is
     best-effort and loud: a store fault on the notice's own record write stops the notice before it
@@ -63,10 +68,11 @@ async def notify_refusal(store: ConversationRecordStore, record: ConversationRec
     from tai42_skeleton.conversations.turn.standing_locales import line_wording
 
     route, locales = await line_wording(record)
+    sender_identity = record.our_identity if route is None else route.our_identity
     notification = ChannelNotification(
         message=_error_answer_text(route, locales),
         recipient=record.client_address,
-        sender_identity=record.our_identity,
+        sender_identity=sender_identity,
     )
     channel_name = door_channel(record.door)
     if channel_name is None:
@@ -75,11 +81,12 @@ async def notify_refusal(store: ConversationRecordStore, record: ConversationRec
         await recorded_send(
             channel=channel_name,
             channel_obj=channel,
-            address=channel.resolve_address(record.client_address, record.our_identity),
+            address=await channel.resolve_address(record.client_address, sender_identity),
             parts=[notification_part(notification)],
             sent_by="notice",
             send=lambda: channel.notify(notification),
             bound=store.settings.delivery_send_timeout_seconds,
+            route_name=record.route_name,
         )
     except Exception:
         logger.error(
@@ -120,6 +127,7 @@ async def admit_channel_send(
     max_chars: int,
     attempts: int,
     token: str,
+    settings: ConversationsSettings,
 ) -> int | None:
     """The pre-first-chunk admission refusals for a fresh send.
 
@@ -133,11 +141,11 @@ async def admit_channel_send(
     retroactive; a resume (called only when nothing is sent) is never refused here.
 
     ``pending`` is the send plan the send loop then runs, so a part's check reads the exact final
-    chunk its template or schema rides.
+    chunk its template or schema rides. ``settings`` are the record's route's.
     """
     missing = unsupported_rich_capability(channel, parts)
     if missing is not None:
-        return await _refuse_unrenderable_parts(store, record, channel, missing, attempts, token)
+        return await _refuse_unrenderable_parts(store, record, channel, missing, attempts, token, settings)
     final_chunks = {part_index: chunk for part_index, chunk, final in pending if final}
     for part_index, part in enumerate(parts):
         if part.template is None and part.schema is None:
@@ -148,17 +156,16 @@ async def admit_channel_send(
                 message=final_chunks[part_index],
                 template=part.template,
                 schema=part.schema,
+                option_fields=option_fields_of(part.data),
                 time_zone=part.time_zone,
             )
         except ValueError as exc:
-            return await _refuse_undrawable_part(store, record, channel, part_index, exc, attempts, token)
+            return await _refuse_undrawable_part(store, record, channel, part_index, exc, attempts, token, settings)
     # The cap counts the chunks of EVERY part (each part is chunked independently — its
     # boundaries are message boundaries), so the whole ordered answer is bounded by one knob.
-    from tai42_skeleton.conversations import delivery as _pkg
-
-    answer_chunks = sum(len(_pkg.split_message(text, max_chars)) for text in part_texts)
-    if answer_chunks > store.settings.max_outbound_chunks:
-        return await _refuse_oversized_answer(store, record, channel, answer_chunks, attempts, token)
+    answer_chunks = sum(len(split_message(text, max_chars)) for text in part_texts)
+    if answer_chunks > settings.max_outbound_chunks:
+        return await _refuse_oversized_answer(store, record, channel, answer_chunks, attempts, token, settings)
     return None
 
 
@@ -169,6 +176,7 @@ async def _refuse_oversized_answer(
     chunk_count: int,
     attempts: int,
     token: str,
+    settings: ConversationsSettings,
 ) -> int:
     """Refuse an answer past the fan-out cap: fail the record loudly, then notify the participant.
 
@@ -177,7 +185,6 @@ async def _refuse_oversized_answer(
     through the same channel; a foreign takeover owns the record, so this worker sends no notice.
     Returns the failed write's code.
     """
-    settings = store.settings
     logger.error(
         "conversations: record %s answer splits into %d chunk(s), over the max_outbound_chunks cap of %d on "
         "channel %r; failing the record and notifying the participant",
@@ -186,7 +193,14 @@ async def _refuse_oversized_answer(
         settings.max_outbound_chunks,
         door_channel(record.door),
     )
-    failed = await store.mark_failed(record.message_id, attempts, time.time(), token, sends=[])
+    failed = await store.mark_failed(
+        record.message_id,
+        attempts,
+        time.time(),
+        token,
+        sends=[],
+        retention_ttl_seconds=settings.answer_retention_ttl_seconds,
+    )
     if notice_due(failed, refused=True):
         await notify_refusal(store, record, channel)
     return failed.code
@@ -199,6 +213,7 @@ async def _refuse_unrenderable_parts(
     missing: str,
     attempts: int,
     token: str,
+    settings: ConversationsSettings,
 ) -> int:
     """Fail a record whose parts need a richer-send capability the channel does not advertise, then notify.
 
@@ -215,7 +230,14 @@ async def _refuse_unrenderable_parts(
         missing,
         door_channel(record.door),
     )
-    failed = await store.mark_failed(record.message_id, attempts, time.time(), token, sends=[])
+    failed = await store.mark_failed(
+        record.message_id,
+        attempts,
+        time.time(),
+        token,
+        sends=[],
+        retention_ttl_seconds=settings.answer_retention_ttl_seconds,
+    )
     if notice_due(failed, refused=True):
         await notify_refusal(store, record, channel)
     return failed.code
@@ -229,6 +251,7 @@ async def _refuse_undrawable_part(
     refusal: ValueError,
     attempts: int,
     token: str,
+    settings: ConversationsSettings,
 ) -> int:
     """Fail a record with a template or form part the channel's own checks refuse, then notify.
 
@@ -247,7 +270,14 @@ async def _refuse_undrawable_part(
         door_channel(record.door),
         refusal,
     )
-    failed = await store.mark_failed(record.message_id, attempts, time.time(), token, sends=[])
+    failed = await store.mark_failed(
+        record.message_id,
+        attempts,
+        time.time(),
+        token,
+        sends=[],
+        retention_ttl_seconds=settings.answer_retention_ttl_seconds,
+    )
     if notice_due(failed, refused=True):
         await notify_refusal(store, record, channel)
     return failed.code

@@ -83,19 +83,24 @@ def test_a_nested_group_s_json_name_classes_as_the_group_s_field() -> None:
 def test_a_generated_secret_key_never_takes_a_nested_group_s_json_name() -> None:
     import tai42_skeleton.access_control.settings  # noqa: F401  — registers the access-control groups
 
-    assert _resolve_secret_env_key(None, "access_control_redis", "v", {}) != "ACCESS_CONTROL_REDIS"
+    assert (
+        _resolve_secret_env_key(None, "access_control_redis", "v", {}, DeploymentOwnership()) != "ACCESS_CONTROL_REDIS"
+    )
 
 
 def test_a_generated_secret_key_never_takes_a_delimited_name_of_a_field() -> None:
     import tai42_skeleton.settings.rate_limit  # noqa: F401  — registers the rate-limit groups
 
-    key = _resolve_secret_env_key(None, "tai_rate_limit_redis__redis_url", "v", {})
+    key = _resolve_secret_env_key(None, "tai_rate_limit_redis__redis_url", "v", {}, DeploymentOwnership())
 
     assert key != "TAI_RATE_LIMIT_REDIS__REDIS_URL"
 
 
 def test_a_generated_secret_key_never_takes_another_spelling_of_a_stored_key() -> None:
-    assert _resolve_secret_env_key(None, "relay_token", "v", {"relay_token": "old"}) == "RELAY_TOKEN_2"
+    assert (
+        _resolve_secret_env_key(None, "relay_token", "v", {"relay_token": "old"}, DeploymentOwnership())
+        == "RELAY_TOKEN_2"
+    )
 
 
 async def test_a_merge_that_adds_another_spelling_of_a_stored_name_is_refused_naming_both() -> None:

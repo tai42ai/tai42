@@ -29,6 +29,7 @@ from tai42_kit.utils.state_context import state_context
 from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWERED_BY
 from tai42_skeleton.interactions.session_ask import SESSION_ANSWER_TOOL
 from tai42_skeleton.operations.sessions import stop_session
+from tai42_skeleton.runs.chokepoint import resume_origin
 from tai42_skeleton.sessions.actor import turns
 from tai42_skeleton.sessions.actor.failure import Ending
 from tai42_skeleton.sessions.actor.held import HeldSession, RunningTurn
@@ -87,7 +88,8 @@ def _loss_and_error(events: list[LoggedEvent]) -> list[tuple[str, int, str | Non
 
 async def _fire_expiry(session_id: str, ask_id: str) -> None:
     """Run the ask's expiry as the machinery runs it: in the context the ask was raised in."""
-    with state_context(StateContext(door="continuation", candidates=None, thread=session_id, run=None)):
+    context = StateContext(door="continuation", candidates=None, thread=session_id, run=None)
+    with state_context(context), resume_origin(ask_id):
         await session_answer(ask_id, {"answer": None, "reply_to": None, "params": None}, EXPIRY_ANSWERED_BY)
 
 

@@ -15,13 +15,12 @@ consumes these builders.
 from __future__ import annotations
 
 import copy
-import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, NamedTuple
 
 from tai42_contract.channels import ChannelInputError
 
-from tai42_channel_whatsapp.flows_choices import chips_single_pick
+from tai42_channel_whatsapp.flows_choices import chips_single_pick, draws_boolean_radio
 
 # Meta's ``If`` components nest at most three deep, so a ``visibleWhen`` dependency chain
 # (a field gated on a field that is itself gated, …) renders at most this many nested ``If``.
@@ -39,9 +38,8 @@ _Condition = tuple[str, dict[str, Any]]
 
 
 class ComparedValue(NamedTuple):
-    """A value ``field``'s ``visibleWhen`` compares its ``controller`` with."""
+    """A value a ``visibleWhen`` compares its ``controller`` with."""
 
-    field: str
     controller: str
     value: Any
 
@@ -61,22 +59,40 @@ def _named_values(predicate: dict[str, Any]) -> list[Any]:
 def compared_values(
     fields: Iterable[str], properties: dict[str, Any], names: dict[str, str]
 ) -> dict[str, ComparedValue]:
-    """Each value the ``visibleWhen`` of ``fields`` names, by the screen-``data`` key its ``If`` condition reads.
+    """Each value the conditions of ``fields`` compare with, by the screen-``data`` key an ``If`` reads it by.
 
+    A field is drawn under its controlling field's conditions too, so the values those name are among them.
     Meta refuses or never matches some characters in a text written into a condition, so a condition holds
     a reference to the value instead. A controlling field the form lacks draws no condition, so its values are
     left out.
     """
     out: dict[str, ComparedValue] = {}
-    for name in fields:
-        predicate = properties[name].get("visibleWhen")
-        if not isinstance(predicate, dict):
-            continue
-        controller = str(predicate.get("field"))
-        if controller in properties:
+    read: set[str] = set()
+    for field in fields:
+        name = field
+        while name in properties and name not in read:
+            read.add(name)
+            predicate = properties[name].get("visibleWhen")
+            controller = str(predicate.get("field")) if isinstance(predicate, dict) else None
+            if not isinstance(predicate, dict) or controller not in properties:
+                break
             for index, value in enumerate(_named_values(predicate)):
-                out[_compared_key(names[name], index)] = ComparedValue(name, controller, value)
+                out[_compared_key(names[name], index)] = ComparedValue(controller, value)
+            name = controller
     return out
+
+
+def refuse_list_controllers(properties: Mapping[str, dict[str, Any]]) -> None:
+    """Refuse a ``visibleWhen`` over a field whose control holds a list, which no Flow expression reads."""
+    for name, prop in properties.items():
+        predicate = prop.get("visibleWhen")
+        controller = str(predicate.get("field")) if isinstance(predicate, dict) else None
+        controlling = properties.get(controller) if controller is not None else None
+        if controlling is not None and (controlling.get("type") == "array" or chips_single_pick(controlling)):
+            raise ChannelInputError(
+                f"form property {name!r}: visibleWhen names {controller!r}, whose value is a list; WhatsApp compares "
+                "a text, a number or a yes/no alone"
+            )
 
 
 def earlier_ref(name: str, names: dict[str, str], number_refs: Mapping[str, str]) -> str:
@@ -118,18 +134,19 @@ def _screen_cases(
 
     The one derivation behind :func:`screen_field_variants` (the drawn ``If`` expressions) and
     :func:`split_answer_cases` (the predicates the data endpoint evaluates to pick the shown case).
+    A field stands under its controlling field's conditions first, whichever screen up to this one that
+    field is on.
     """
-    memo: dict[str, list[tuple[str, list[_Condition]]]] = {}
+    readable = {*this_fields, *earlier_fields}
 
-    def resolve(name: str) -> list[tuple[str, list[_Condition]]]:
-        if name in memo:
-            return memo[name]
+    def resolve(name: str, dependents: tuple[str, ...] = ()) -> list[tuple[str, list[_Condition]]]:
+        # ``dependents`` are the fields whose conditions are being read through ``name``: the condition of
+        # one of them is among theirs already.
         predicate = properties[name].get("visibleWhen")
         controller = predicate.get("field") if isinstance(predicate, dict) else None
-        if not isinstance(predicate, dict) or not isinstance(controller, str):
-            memo[name] = [("", [])]
-            return memo[name]
-        controller_variants = resolve(controller) if controller in this_fields else [("", [])]
+        if name in dependents or not isinstance(predicate, dict) or not isinstance(controller, str):
+            return [("", [])]
+        controller_variants = resolve(controller, (*dependents, name)) if controller in readable else [("", [])]
         values = _named_values(predicate)
         if values:
             tests = [
@@ -139,9 +156,12 @@ def _screen_cases(
                 )
                 for index, value in enumerate(values)
             ]
-            suffixes = [f"__{_slug_value(value)}" for value in values] if len(values) > 1 else [""]
+            suffixes = [f"__{index}" for index in range(len(values))] if len(values) > 1 else [""]
         elif "in" in predicate:
             raise ChannelInputError(f"form property {name!r}: visibleWhen 'in' names no value")
+        elif controller in properties and _holds_tick(properties[controller]):
+            # A tick box always holds an answer, so only its own conditions are left.
+            return controller_variants
         else:
             filled = "({ref} >= 0) || ({ref} < 0)" if controller in number_refs else "{ref} != ''"
             tests = [(filled, {"field": controller, "notEmpty": True})]
@@ -155,13 +175,18 @@ def _screen_cases(
             for suffix, (comparison, test) in zip(suffixes, tests, strict=True):
                 condition = (comparison.format(ref=ref), test)
                 variants.append((controller_suffix + suffix, [*controller_conditions, condition]))
-        drawn = [(suffix, [expression for expression, _ in conditions]) for suffix, conditions in variants]
-        _guard_variants(name, drawn)
-        _guard_split_value_type(name, properties[name], drawn)
-        memo[name] = variants
+        _guard_nesting(name, variants)
         return variants
 
-    return {name: resolve(name) for name in this_fields}
+    cases = {name: resolve(name) for name in this_fields}
+    for name, variants in cases.items():
+        _guard_split_value_type(name, properties[name], len(variants))
+    return cases
+
+
+def _holds_tick(prop: dict[str, Any]) -> bool:
+    # Whether a field's control is an ``OptIn``, whose value is a boolean from the start.
+    return prop.get("type") == "boolean" and not draws_boolean_radio(prop)
 
 
 def screen_field_variants(
@@ -180,11 +205,11 @@ def screen_field_variants(
     unconditional variant ``("", [])``. A field shown when a controller equals ONE value (``equals``,
     a single-entry ``in``) or is non-empty (``notEmpty``) keeps one variant with an empty suffix and
     one ``If`` condition. A field shown for SEVERAL values (a multi-entry ``in``) splits into one
-    variant per value, each with a distinct ``__<value>`` suffix and its own equality
+    variant per value, each with the ``__<index>`` suffix of its place in the list and its own equality
     condition — Meta's ``||`` refuses a disjunction of equality comparisons, so the disjunction is
-    expressed as sibling ``If`` branches instead. When the controller is itself split, the dependent
-    inherits each of the controller's variants (its conditions prepended), so a dependency chain
-    renders as nested ``If`` under the matching case.
+    expressed as sibling ``If`` branches instead. The dependent inherits each of the controller's
+    variants (its conditions prepended), on this screen or an earlier one, so a dependency chain
+    renders as nested ``If`` under the matching case. ``notEmpty`` over a tick box adds no condition.
     """
     cases = _screen_cases(this_fields, earlier_fields, properties, names, number_refs or {})
     return {
@@ -255,25 +280,8 @@ def form_splits_fields(properties: dict[str, Any], names: dict[str, str], fields
     return bool(form_case_names(properties, names, fields_by_screen))
 
 
-def _slug_value(value: Any) -> str:
-    """A ``visibleWhen`` value as an identifier-safe component-name suffix fragment.
-
-    Lower-cased, with every run of non-``[a-z0-9]`` characters collapsed to a single ``_`` and the
-    ends trimmed. Raises when a value slugs to the empty string — a name suffix must be a real token.
-    """
-    slug = re.sub(r"[^a-z0-9]+", "_", str(value).lower()).strip("_")
-    if not slug:
-        raise ChannelInputError(f"visibleWhen value {value!r} has no identifier-safe characters for a case name")
-    return slug
-
-
-def _guard_variants(name: str, variants: list[_Variant]) -> None:
-    """Refuse a variant set Meta would reject: colliding case names, or a chain past the nesting cap."""
-    suffixes = [suffix for suffix, _ in variants]
-    if len(set(suffixes)) != len(suffixes):
-        raise ChannelInputError(
-            f"form property {name!r}: visibleWhen 'in' values collide after sanitising to identifier-safe case names"
-        )
+def _guard_nesting(name: str, variants: list[tuple[str, list[_Condition]]]) -> None:
+    """Refuse a dependency chain past Meta's nesting cap."""
     for _, conditions in variants:
         if len(conditions) > _MAX_IF_NESTING:
             raise ChannelInputError(
@@ -282,14 +290,14 @@ def _guard_variants(name: str, variants: list[_Variant]) -> None:
             )
 
 
-def _guard_split_value_type(name: str, prop: dict[str, Any], variants: list[_Variant]) -> None:
+def _guard_split_value_type(name: str, prop: dict[str, Any], case_count: int) -> None:
     """Refuse a ``boolean``, ``array`` or chips field drawn as several per-case controls.
 
     A multi-value ``visibleWhen`` is supported on string-valued conditional fields only on this
     channel; an OptIn, CheckboxGroup or ChipsSelector shown for several values of its controller is
     refused loudly.
     """
-    if len(variants) <= 1:
+    if case_count <= 1:
         return
     prop_type = prop.get("type")
     if prop_type in ("boolean", "array") or chips_single_pick(prop):

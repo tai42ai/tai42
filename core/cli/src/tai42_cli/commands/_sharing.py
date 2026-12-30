@@ -1,8 +1,8 @@
 """The share and unshare verbs every owned kind's noun carries.
 
 A noun registers its pair with :func:`register_sharing_commands`: ``share <name>`` posts
-``{"with": [...]}`` (one ``--with`` per principal) or ``{"with": "*"}`` (``--everyone``) to the
-record's ``.../share`` route, and ``unshare <name>`` posts to its ``.../unshare`` route.
+``{"with": [...]}``, one ``--with`` per principal, to the record's ``.../share`` route, and
+``unshare <name>`` posts to its ``.../unshare`` route.
 """
 
 # Annotations are evaluated at definition: the verbs' parameter help is built per noun.
@@ -13,14 +13,6 @@ from typing import Annotated, Any
 import typer
 
 from tai42_cli.commands._common import app_context, covers, emit_result, seg
-
-
-def share_target(principals: list[str] | None, everyone: bool) -> list[str] | str:
-    """The share body's ``with``: the principals named, or ``*``; exactly one of the two is given."""
-    if everyone == bool(principals):
-        raise typer.BadParameter("give one or more --with principals, or --everyone", param_hint="--with/--everyone")
-    return "*" if everyone else list(principals or [])
-
 
 # The one path parameter of a record's route template.
 _PATH_PARAMETER = re.compile(r"\{[^{}/]+\}")
@@ -52,7 +44,7 @@ def register_sharing_commands(
         return _PATH_PARAMETER.sub(lambda _match: encode(name), template, count=1)
 
     share_help = (
-        f"Share {noun_with_article} with everyone or with named principals.\n\n"
+        f"Share {noun_with_article} with named principals.\n\n"
         f"Example: ``tai {group} {share_name} <name> --with <principal>``"
     )
     unshare_help = f"Stop sharing {noun_with_article}.\n\nExample: ``tai {group} {unshare_name} <name>``"
@@ -62,15 +54,11 @@ def register_sharing_commands(
     def share(
         ctx: typer.Context,
         name: Annotated[str, typer.Argument(help=argument_help)],
-        principals: Annotated[
-            list[str] | None, typer.Option("--with", help="A principal to share with; repeat for more.")
-        ] = None,
-        everyone: Annotated[bool, typer.Option("--everyone", help="Share with the whole deployment.")] = False,
+        principals: Annotated[list[str], typer.Option("--with", help="A principal to share with; repeat for more.")],
     ) -> None:
         ctx_obj = app_context(ctx)
-        body = {"with": share_target(principals, everyone)}
         with ctx_obj.client() as client:
-            data = client.post(_route(share_path, name), json=body)
+            data = client.post(_route(share_path, name), json={"with": principals})
         emit_result(ctx_obj, data)
 
     @app.command(unshare_name, help=unshare_help)

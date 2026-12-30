@@ -13,12 +13,13 @@ from tai42_contract.conversations import DeliveryReceipt
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.conversations import records as _records
-from tai42_skeleton.conversations.models import DeliveryStatus, SentMessage
+from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.record_keys import _member
 from tai42_skeleton.conversations.record_scripts import (
     _BUMP_ATTEMPT_LUA,
     _CLAIM_DELIVERY_LUA,
     _DELIVERED_LUA,
+    _F_DATA,
     _FAILED_LUA,
     _PROVISIONAL_LUA,
     _RECEIPT_LUA,
@@ -28,6 +29,8 @@ from tai42_skeleton.conversations.record_send_scripts import (
     _INDEX_OUTBOUND_LUA,
 )
 from tai42_skeleton.conversations.record_store_base import Landing, RecordStoreBase, decode_landing
+from tai42_skeleton.conversations.route_settings import named_route_settings
+from tai42_skeleton.conversations.send_models import SentMessage
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
 
 logger = logging.getLogger(__name__)
@@ -70,14 +73,22 @@ class RecordDeliveryMixin(RecordStoreBase):
             return int(await eval_script(r, _BUMP_ATTEMPT_LUA, 1, self.settings.keyspace.record_key(message_id)))
 
     async def mark_provisional(
-        self, message_id: str, sends: list[SentMessage], attempts: int, now: float, token: str
+        self,
+        message_id: str,
+        sends: list[SentMessage],
+        attempts: int,
+        now: float,
+        token: str,
+        *,
+        retention_ttl_seconds: int,
     ) -> int:
         """Move ``message_id`` to ``provisional`` awaiting an async delivery receipt or grace expiry.
 
         Returns 1 transitioned, 0 already terminal, -1 gone, -3 a different worker's live lease. Where
         the receipts the record took during the send already decide it, this same step writes that
         terminal (skipping ``provisional``): 2 when every message was reported ``delivered``, 3 when
-        any was reported ``failed``. ``token`` is the delivery lease this caller holds.
+        any was reported ``failed``, the row then kept ``retention_ttl_seconds``. ``token`` is the delivery lease
+        this caller holds.
         """
         grace_deadline = now + self.settings.delivery_grace_seconds
         keys = self._record_keys(message_id, DeliveryStatus.PROVISIONAL)
@@ -94,18 +105,25 @@ class RecordDeliveryMixin(RecordStoreBase):
                     now,
                     token,
                     message_id,
-                    self._index_score(DeliveryStatus.PROVISIONAL, now),
-                    self.settings.answer_retention_ttl_seconds * 1000,
-                    self._index_score(DeliveryStatus.DELIVERED, now),
+                    self._index_score(DeliveryStatus.PROVISIONAL, now, retention_ttl_seconds),
+                    retention_ttl_seconds * 1000,
+                    self._index_score(DeliveryStatus.DELIVERED, now, retention_ttl_seconds),
                 )
             )
         await self._announce_landed(message_id, landing)
         return landing.code
 
     async def mark_delivered(
-        self, message_id: str, sends: list[SentMessage], attempts: int, now: float, token: str
+        self,
+        message_id: str,
+        sends: list[SentMessage],
+        attempts: int,
+        now: float,
+        token: str,
+        *,
+        retention_ttl_seconds: int,
     ) -> int:
-        """Terminal delivered write with the retention TTL.
+        """Terminal delivered write, the row kept ``retention_ttl_seconds`` from it.
 
         Returns 1 transitioned, 0 already delivered, -1 gone, -2 already failed, -3 a different
         worker's live lease. ``token`` is the delivery lease this caller holds.
@@ -121,19 +139,26 @@ class RecordDeliveryMixin(RecordStoreBase):
                     _sends_json(sends),
                     attempts,
                     now,
-                    self.settings.answer_retention_ttl_seconds * 1000,
+                    retention_ttl_seconds * 1000,
                     token,
                     message_id,
-                    self._index_score(DeliveryStatus.DELIVERED, now),
+                    self._index_score(DeliveryStatus.DELIVERED, now, retention_ttl_seconds),
                 )
             )
         await self._announce_landed(message_id, landing)
         return landing.code
 
     async def mark_failed(
-        self, message_id: str, attempts: int, now: float, token: str, *, sends: list[SentMessage]
+        self,
+        message_id: str,
+        attempts: int,
+        now: float,
+        token: str,
+        *,
+        sends: list[SentMessage],
+        retention_ttl_seconds: int,
     ) -> Landing:
-        """Terminal failed write with the retention TTL, recording the parts already sent (``sends``).
+        """Terminal failed write recording the parts already sent (``sends``), kept ``retention_ttl_seconds`` from it.
 
         The landing's ``code`` is 1 transitioned, 0 already failed, -1 gone, -2 the send already
         completed (delivered/shed/provisional), -3 a different worker's live lease. Its ``detail`` is
@@ -150,10 +175,10 @@ class RecordDeliveryMixin(RecordStoreBase):
                     *keys,
                     attempts,
                     now,
-                    self.settings.answer_retention_ttl_seconds * 1000,
+                    retention_ttl_seconds * 1000,
                     token,
                     message_id,
-                    self._index_score(DeliveryStatus.FAILED, now),
+                    self._index_score(DeliveryStatus.FAILED, now, retention_ttl_seconds),
                     _sends_json(sends),
                 )
             )
@@ -163,6 +188,8 @@ class RecordDeliveryMixin(RecordStoreBase):
     async def mark_unreadable(self, message_id: str, now: float) -> int:
         """Move an unrecoverable sweep row to the terminal ``failed`` state, applying the retention TTL.
 
+        The installation's retention: a row that does not parse names no route.
+
         The sweep-owned terminal primitive: it holds no delivery lease, so it threads no token or
         ``attempts`` and reads a corrupt row's status opaquely. Returns 1 transitioned, 0 already
         failed, -1 the row is gone, -2 the send already completed (delivered/shed), -3 a DIFFERENT
@@ -170,6 +197,7 @@ class RecordDeliveryMixin(RecordStoreBase):
         it, or its lease lapses and the next sweep transitions it) and the -3 is logged at WARNING, a
         defined next state, never a swallow.
         """
+        retention = self.settings.answer_retention_ttl_seconds
         keys = self._record_keys(message_id, DeliveryStatus.FAILED)
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
             landing = decode_landing(
@@ -179,9 +207,9 @@ class RecordDeliveryMixin(RecordStoreBase):
                     len(keys),
                     *keys,
                     now,
-                    self.settings.answer_retention_ttl_seconds * 1000,
+                    retention * 1000,
                     message_id,
-                    self._index_score(DeliveryStatus.FAILED, now),
+                    self._index_score(DeliveryStatus.FAILED, now, retention),
                 )
             )
         await self._announce_landed(message_id, landing)
@@ -222,6 +250,7 @@ class RecordDeliveryMixin(RecordStoreBase):
     async def _apply_receipt(
         self, keys: list[str], message_id: str, target: DeliveryStatus, now: float, provider_message_id: str
     ) -> int:
+        retention = await self._row_retention_ttl_seconds(message_id)
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
             landing = decode_landing(
                 await eval_script(
@@ -231,25 +260,41 @@ class RecordDeliveryMixin(RecordStoreBase):
                     *keys,
                     target.value,
                     now,
-                    self.settings.answer_retention_ttl_seconds * 1000,
+                    retention * 1000,
                     message_id,
-                    self._index_score(target, now),
+                    self._index_score(target, now, retention),
                     provider_message_id,
                 )
             )
         await self._announce_landed(message_id, landing)
         return landing.code
 
+    async def _row_retention_ttl_seconds(self, message_id: str) -> int:
+        """The answer retention of the route ``message_id``'s row names; the installation's where the row is gone."""
+        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+            content = await awaited(r.hget(self.settings.keyspace.record_key(message_id), _F_DATA))
+        if content is None:
+            return self.settings.answer_retention_ttl_seconds
+        route_name = json.loads(content)["route_name"]
+        return (await named_route_settings(route_name, self.settings)).answer_retention_ttl_seconds
+
     # -- outbound reverse index (keyspace 3) ---------------------------------
 
     async def index_outbound(
-        self, channel: str, our_identity: str, client_address: str, outbound_ids: list[str], message_id: str
+        self,
+        channel: str,
+        our_identity: str,
+        client_address: str,
+        outbound_ids: list[str],
+        message_id: str,
+        *,
+        retention_ttl_seconds: int,
     ) -> int:
         """Map each sent provider id back to ``message_id``: keyspace 3 for receipts and the message refs.
 
         One script on the record's row, idempotent per (key, record), so re-indexing a chunk that
         is already indexed changes nothing. ``client_address`` is the address inbound uses for the
-        participant (the record's own). Written with the retention TTL; the receipt a flag
+        participant (the record's own). Kept ``retention_ttl_seconds``; the receipt a flag
         holds of an id reported before it was indexed is taken onto the record. Returns 1
         written (or nothing to write), -1 the row is gone and nothing was written.
         """
@@ -268,7 +313,7 @@ class RecordDeliveryMixin(RecordStoreBase):
                     len(keys),
                     *keys,
                     message_id,
-                    self.settings.answer_retention_ttl_seconds * 1000,
+                    retention_ttl_seconds * 1000,
                     len(ids),
                     json.dumps(ids),
                 )
@@ -309,15 +354,21 @@ class RecordDeliveryMixin(RecordStoreBase):
         return raw.decode() if isinstance(raw, bytes) else raw
 
     async def record_newest_inbound(
-        self, channel: str, our_identity: str, client_address: str, medium_message_id: str
+        self,
+        channel: str,
+        our_identity: str,
+        client_address: str,
+        medium_message_id: str,
+        *,
+        retention_ttl_seconds: int,
     ) -> None:
         """Set ``medium_message_id`` as the newest message the participant sent on this conversation.
 
-        Kept for the answer retention from this write. A store fault raises.
+        Kept ``retention_ttl_seconds`` from this write. A store fault raises.
         """
         key = self.settings.keyspace.newest_inbound_key(channel, our_identity, client_address)
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
-            await awaited(r.set(key, medium_message_id, px=self.settings.answer_retention_ttl_seconds * 1000))
+            await awaited(r.set(key, medium_message_id, px=retention_ttl_seconds * 1000))
 
     async def resolve_outbound(self, channel: str, outbound_id: str) -> str | None:
         """The ``message_id`` an outbound provider id maps to, or ``None`` when the index holds no such id.

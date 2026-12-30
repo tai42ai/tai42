@@ -249,7 +249,7 @@ async def test_a_nested_tool_s_payload_ask_goes_as_its_text_form(
         (delivered,) = await wait_channel_acts(stack, asked.sender, "deliver")
 
         assert delivered["interaction_id"] == asked.ask_id
-        assert delivered["answer_format"] == "free"
+        assert delivered["answer_format"] == "text"
         question, payload_text = delivered["question"].split("\n\n", 1)
         assert (question, json.loads(payload_text)) == (asked.question, logged["payload"])
         await asked.api.post(f"/api/interactions/{asked.ask_id}/answer", json={"answer": 7})

@@ -39,6 +39,7 @@ def test_a_mount_recorded_after_the_index_was_built_resolves_as_a_served_surface
         methods=MOUNT_METHODS,
         name="probe_mount",
         summary="probe mount",
+        ahead_of_handlers=False,
         door=TEST_ROUTES_DOOR.name,
     )
     served = role_gate.resolve_served_surface("/probe-xport/svc/sse", "GET")
@@ -54,6 +55,7 @@ def test_a_transport_recorded_after_the_index_was_built_resolves_as_a_served_sur
         methods=["GET", "POST", "DELETE"],
         name="probe_transport",
         summary="probe",
+        ahead_of_handlers=True,
         door=TEST_ROUTES_DOOR.name,
     )
     served = role_gate.resolve_served_surface("/probe-endpoint", "POST")

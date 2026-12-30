@@ -3,8 +3,8 @@
 Covers ``/api/states*``, the siblings ``/api/state-templates*`` and ``/api/state-pending-saves*``,
 and ``/api/state-retention/prune``.
 Thin adapters over the operations in :mod:`tai42_skeleton.operations.states` (the template collection's in
-:mod:`tai42_skeleton.operations.state_templates`); each door's
-body/query is parsed at the HTTP edge into the operation's flat kwargs. The sibling
+:mod:`tai42_skeleton.operations.state_templates`, the shares in :mod:`tai42_skeleton.operations.state_shares`); a
+door whose body is no plain model is parsed at the HTTP edge into the operation's flat kwargs. The sibling
 ``/api/state-templates`` collection keeps the templates OFF the ``/api/states/{name}``
 position, so a state literally named ``templates`` stays reachable at ``GET
 /api/states/templates`` while ``GET /api/state-templates`` lists templates; the
@@ -28,7 +28,12 @@ from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import JSON_PARSE_ERRORS, read_body_int, read_json_object, read_page_window
+from tai42_skeleton.operations.adapter import (
+    JSON_PARSE_ERRORS,
+    read_body_int,
+    read_json_object,
+    read_optional_json_object,
+)
 from tai42_skeleton.operations.response_models.states import (
     StateApplyRequest,
     StateAttachmentUpdateRequest,
@@ -38,6 +43,18 @@ from tai42_skeleton.operations.response_models.states import (
     StateSearchRequest,
     StateTemplateJqApplyRequest,
     StateValidateRequest,
+)
+from tai42_skeleton.operations.state_shares import (
+    share_state as _share_state_op,
+)
+from tai42_skeleton.operations.state_shares import (
+    share_state_template as _share_state_template_op,
+)
+from tai42_skeleton.operations.state_shares import (
+    unshare_state as _unshare_state_op,
+)
+from tai42_skeleton.operations.state_shares import (
+    unshare_state_template as _unshare_state_template_op,
 )
 from tai42_skeleton.operations.state_templates import (
     delete_state_template as _delete_state_template_op,
@@ -59,6 +76,9 @@ from tai42_skeleton.operations.states import (
 )
 from tai42_skeleton.operations.states import (
     attach_state_template as _attach_state_template_op,
+)
+from tai42_skeleton.operations.states import (
+    check_state_attach as _check_state_attach_op,
 )
 from tai42_skeleton.operations.states import (
     check_state_records as _check_state_records_op,
@@ -207,9 +227,9 @@ async def _extract_attach(request: Request) -> dict[str, Any]:
 
 async def _extract_detach(request: Request) -> dict[str, Any]:
     """The optional ``migration`` of a detach; a request with no body carries none."""
-    if not (await request.body()).strip():
+    body = await read_optional_json_object(request)
+    if body is None:
         return {"migration": None}
-    body = await read_json_object(request)
     _refuse_unknown_fields(body, "migration")
     return {"migration": _optional_migration(body)}
 
@@ -220,10 +240,6 @@ async def _extract_attach_declarations(request: Request) -> dict[str, Any]:
     if "options" in body:
         ctx["options"] = _require_object(body, "options")
     return ctx
-
-
-async def _extract_subjects_query(request: Request) -> dict[str, Any]:
-    return {"kind": request.query_params.get("kind"), **await read_page_window(request)}
 
 
 async def _extract_search(request: Request) -> dict[str, Any]:
@@ -319,10 +335,6 @@ async def _extract_template_install(request: Request) -> dict[str, Any]:
     }
 
 
-async def _extract_pending_saves_query(request: Request) -> dict[str, Any]:
-    return {"status": request.query_params.get("status"), **await read_page_window(request)}
-
-
 # -- route registrations (literal siblings + retention FIRST) -----------------
 
 # The single-record doors. ``{key}`` is one path segment addressed by its
@@ -367,13 +379,28 @@ delete_state_template = register_operation_route(
     method="DELETE",
     action="write",
 )
+share_state_template = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_share_state_template_op),
+    door=API_STATES_DOOR.name,
+    path="/api/state-templates/{name}/share",
+    method="POST",
+    action="write",
+)
+unshare_state_template = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_unshare_state_template_op),
+    door=API_STATES_DOOR.name,
+    path="/api/state-templates/{name}/unshare",
+    method="POST",
+    action="write",
+)
 list_state_pending_saves = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_state_pending_saves_op),
     door=API_STATES_DOOR.name,
     path="/api/state-pending-saves",
     method="GET",
-    context_extractor=_extract_pending_saves_query,
     action="read",
 )
 retry_state_pending_save = register_operation_route(
@@ -434,6 +461,22 @@ delete_state = register_operation_route(
     method="DELETE",
     action="write",
 )
+share_state = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_share_state_op),
+    door=API_STATES_DOOR.name,
+    path="/api/states/{name}/share",
+    method="POST",
+    action="write",
+)
+unshare_state = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_unshare_state_op),
+    door=API_STATES_DOOR.name,
+    path="/api/states/{name}/unshare",
+    method="POST",
+    action="write",
+)
 state_stats = register_operation_route(
     tai42_app,
     operation_metadata_of(_state_stats_op),
@@ -475,6 +518,16 @@ attach_state_template = register_operation_route(
     context_extractor=_extract_attach,
     action="write",
 )
+# A POST, so its authz class is the write class, though it writes nothing.
+check_state_attach = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_check_state_attach_op),
+    door=API_STATES_DOOR.name,
+    path="/api/states/{name}/attachments/{template}/check",
+    method="POST",
+    context_extractor=_extract_attach,
+    action="write",
+)
 update_state_attachment = register_operation_route(
     tai42_app,
     operation_metadata_of(_update_state_attachment_op),
@@ -508,7 +561,6 @@ list_state_subjects = register_operation_route(
     door=API_STATES_DOOR.name,
     path="/api/states/{name}/subjects",
     method="GET",
-    context_extractor=_extract_subjects_query,
     action="read",
 )
 search_state_records = register_operation_route(
@@ -544,7 +596,6 @@ check_state_records = register_operation_route(
     door=API_STATES_DOOR.name,
     path="/api/states/{name}/records/check",
     method="GET",
-    context_extractor=_extract_subjects_query,
     action="read",
 )
 read_state_record = register_operation_route(
@@ -609,7 +660,6 @@ list_state_writes = register_operation_route(
     door=API_STATES_DOOR.name,
     path=f"{_RECORD_PATH}/writes",
     method="GET",
-    context_extractor=read_page_window,
     action="read",
 )
 # The template_jq sub-actions on a record. Registered BEFORE ``use_raw_path_key``

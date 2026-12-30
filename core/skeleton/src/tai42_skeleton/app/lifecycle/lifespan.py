@@ -253,6 +253,8 @@ class LifespanMixin(LifecycleState):
                 ("credential refreshes close", refresh_owner.aclose),
                 # Shutdown keeps swallow-and-log so teardown runs every handler.
                 ("shutdown handlers", lambda: self._run_handlers(list(self._shutdown_handlers.values()))),
+                # Cancel the notices still waiting for a client to read.
+                ("list_changed sends cancel", lambda: self._session_registry.cancel_sends()),
                 # End this process life's census record once the last declared shutdown wait is
                 # over: the announced drain covers exactly the steps the row lived through.
                 ("census leave", self.bus.leave_census),

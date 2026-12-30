@@ -10,12 +10,13 @@ states store.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
 
 import pytest
 from tai42_contract.states import StateBinding
 
+from tai42_skeleton.app.facets.states import StatesFacet
 from tai42_skeleton.tools import binding_save
 from tai42_skeleton.tools.programs_attach_guard import BindingHolder
 
@@ -35,7 +36,9 @@ def patch_saved_binding(
     calls: list[tuple[StateBinding, BindingHolder | None]] = []
 
     @asynccontextmanager
-    async def _saved(app: object, binding: StateBinding, *, holder: BindingHolder | None) -> AsyncIterator[None]:
+    async def _saved(
+        app: object, binding: StateBinding, *, holder: BindingHolder | None, owner: str | None = None
+    ) -> AsyncIterator[None]:
         calls.append((binding, holder))
         refusal = error(binding) if callable(error) else error
         if refusal is not None:
@@ -54,6 +57,19 @@ def patch_saved_binding(
     return calls
 
 
+def admit_every_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let a save use every state its binding names, and each one's templates, for a test whose store declares none."""
+
+    async def assert_usable(_facet: StatesFacet, _states: Iterable[str]) -> None:
+        return None
+
+    async def assert_templates_usable(_facet: StatesFacet, _state: str, _templates: Iterable[str]) -> None:
+        return None
+
+    monkeypatch.setattr(StatesFacet, "assert_usable", assert_usable)
+    monkeypatch.setattr(StatesFacet, "assert_templates_usable", assert_templates_usable)
+
+
 class FakeBindingSave:
     """A save region that records each admission and counts the times its body undid it."""
 
@@ -62,14 +78,16 @@ class FakeBindingSave:
         self.calls: list[tuple[StateBinding, BindingHolder | None]] = []
         self.undone = 0
 
-    async def admit(self, binding: StateBinding, *, holder: BindingHolder | None) -> None:
+    async def admit(self, binding: StateBinding, *, holder: BindingHolder | None, owner: str | None = None) -> None:
         self.calls.append((binding, holder))
         refusal = self._error(binding) if callable(self._error) else self._error
         if refusal is not None:
             raise refusal
 
-    async def admit_restored(self, binding: StateBinding, *, holder: BindingHolder | None) -> None:
-        await self.admit(binding, holder=holder)
+    async def admit_restored(
+        self, binding: StateBinding, *, holder: BindingHolder | None, owner: str | None = None
+    ) -> None:
+        await self.admit(binding, holder=holder, owner=owner)
 
     async def undo(self, *, cause: BaseException | None = None) -> None:
         self.undone += 1

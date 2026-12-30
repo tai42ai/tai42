@@ -257,6 +257,15 @@ async def _active_role_body(role_name: str) -> dict[str, Any]:
         raise KeyError(f"unknown role: {role_name!r}") from exc
 
 
+async def role_exists(role_name: str) -> bool:
+    """Whether a role named ``role_name`` is stored."""
+    try:
+        await _active_role_body(role_name)
+    except KeyError:
+        return False
+    return True
+
+
 def _assignable_role(role_name: str, body: Mapping[str, Any]) -> StoredRole:
     """``body`` as the role an assignment copies; a non-``allow_all`` role with no condition raises ``ValueError``."""
     role = StoredRole(**body)

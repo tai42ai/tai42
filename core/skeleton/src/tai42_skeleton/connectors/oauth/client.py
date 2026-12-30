@@ -30,12 +30,11 @@ from tai42_contract.urls import is_loopback_host
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.http import HttpxClient
 from tai42_kit.net import GuardedRequestError, UrlGuardError, guarded_request
+from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.connectors.settings import connector_engine_config
-from tai42_skeleton.runs.recorded_values import error_text
 
 if TYPE_CHECKING:
-    from tai42_contract.connectors.models import UpstreamRevokeOutcome
     from tai42_contract.connectors.providers import ConnectorDescriptor
 
     from tai42_skeleton.connectors.oauth.authorization import ResolvedAuthorization, ResolvedClient
@@ -119,10 +118,11 @@ CLIENT_AUTH_METHODS: tuple[ClientAuthMethod, ...] = ("client_secret_post", "clie
 class TokenRefreshFailedError(OAuthError):
     """Provider rejected the refresh_token grant.
 
-    ``reason`` is ``"invalid_grant"`` when the refresh token is revoked/expired
-    (→ Reconnect required), ``"invalid_client"`` when a dynamically registered
-    client is gone (→ Reconnect required), or ``"transient"`` for everything to
-    retry. The resolver uses ``reason`` to dispatch the right state transition;
+    ``reason`` is ``"invalid_grant"`` when the refresh token is revoked/expired, by the
+    standard's word or one the sign-in declares (→ Reconnect required),
+    ``"invalid_client"`` when a dynamically registered client is gone (→ Reconnect
+    required), or ``"transient"`` for everything to retry. The resolver uses
+    ``reason`` to dispatch the right state transition;
     ``error_code`` is the provider's RFC 6749 ``error`` when its answer carried one.
     """
 
@@ -311,7 +311,10 @@ def _parse_token_response(
     # ``token_type`` is not checked: a shipped vendor's token endpoint answers a non-"Bearer" value.
     access = payload.get("access_token")
     if not access:
-        raise CodeExchangeFailedError("provider response is missing access_token" + provider_error_suffix(payload))
+        raise CodeExchangeFailedError(
+            "provider response is missing access_token" + provider_error_suffix(payload),
+            error_code=_error_word(payload),
+        )
     if not isinstance(access, str):
         raise CodeExchangeFailedError(f"provider returned a non-string access_token (got {type(access).__name__})")
     refresh = payload.get("refresh_token") or fallback_refresh_token
@@ -340,6 +343,17 @@ def _parse_token_response(
         granted_scopes=granted,
         raw=payload,
     )
+
+
+def _token_object(answer: _TokenAnswer) -> dict:
+    """The JSON object a 200 token answer carries; anything else is a :class:`CodeExchangeFailedError`."""
+    try:
+        raw = answer.json()
+    except ValueError as exc:
+        raise CodeExchangeFailedError("provider returned a non-JSON body") from exc
+    if not isinstance(raw, dict):
+        raise CodeExchangeFailedError(f"provider returned a non-object body (got {type(raw).__name__})")
+    return raw
 
 
 # -- Token-endpoint transport --------------------------------------------------
@@ -414,14 +428,28 @@ def _client_auth(client: ResolvedClient) -> tuple[dict[str, str], dict[str, str]
     return form, headers
 
 
-def _payload_error(answer: _TokenAnswer) -> str | None:
-    try:
-        payload = answer.json()
-    except ValueError:
-        return None
+def _error_word(payload: Any) -> str | None:
     if isinstance(payload, dict) and isinstance(payload.get("error"), str):
         return payload["error"]
     return None
+
+
+def _refuses(answer: _TokenAnswer) -> bool:
+    """Whether a token answer is a refusal: by its status, or, as some services do, in a 200 that gives no token."""
+    if answer.status_code != 200:
+        return True
+    try:
+        payload = answer.json()
+    except ValueError:
+        return False
+    return bool(_error_word(payload)) and not payload.get("access_token")
+
+
+def _payload_error(answer: _TokenAnswer) -> str | None:
+    try:
+        return _error_word(answer.json())
+    except ValueError:
+        return None
 
 
 # -- Code → token exchange ---------------------------------------------------
@@ -486,23 +514,16 @@ async def exchange_code(
         )
 
     try:
-        raw = answer.json()
-    except ValueError as exc:
-        logger.warning(
-            "connectors: token exchange returned non-JSON 200 body (%s)",
-            descriptor.id,
-            exc_info=True,
-        )
-        raise CodeExchangeFailedError("provider returned a non-JSON body") from exc
-    if not isinstance(raw, dict):
-        raise CodeExchangeFailedError(f"provider returned a non-object body (got {type(raw).__name__})")
+        return _first_tokens(answer, guarded=resolved.guarded, require_refresh_token=require_refresh_token)
+    except (CodeExchangeFailedError, RefreshTokenMissingError) as exc:
+        logger.warning("connectors: token exchange answer refused (%s): %s", descriptor.id, exc)
+        raise
 
-    parsed = _parse_token_response(raw, guarded=resolved.guarded)
+
+def _first_tokens(answer: _TokenAnswer, *, guarded: bool, require_refresh_token: bool) -> TokenResponse:
+    """The tokens a 200 answer to a code exchange carries."""
+    parsed = _parse_token_response(_token_object(answer), guarded=guarded)
     if require_refresh_token and not parsed.refresh_token:
-        logger.warning(
-            "connectors: provider %s returned no refresh_token on first consent",
-            descriptor.id,
-        )
         raise RefreshTokenMissingError("provider returned no refresh_token; aborting Connect")
     return parsed
 
@@ -547,27 +568,18 @@ async def _send_refresh(
 def _refresh_rejection(
     descriptor: ConnectorDescriptor, answer: _TokenAnswer, client: ResolvedClient
 ) -> TokenRefreshFailedError:
-    """Classify a non-200 refresh answer.
+    """Classify a refused refresh, whatever its status: the word it carries decides.
 
-    RFC 6749 §5.2: ``invalid_grant`` means the refresh token itself is dead (terminal → Reconnect);
-    ``invalid_client`` is terminal only for a dynamically registered client (its registration is
-    gone) — an env, manual or document client may be mid-rotation. Everything else (5xx, 401, 403,
-    429, other 400s) is operational — back off and retry.
+    RFC 6749 §5.2: ``invalid_grant``, or a word the sign-in declares for a dead grant, means the
+    refresh token itself is dead (terminal → Reconnect); ``invalid_client`` is terminal only for a
+    dynamically registered client (its registration is gone) — a manual or document client may be
+    mid-rotation. Everything else is operational — back off and retry.
     """
-    if 500 <= answer.status_code < 600:
-        logger.warning(
-            "connectors: refresh transient failure (%s) status=%s",
-            descriptor.id,
-            answer.status_code,
-        )
-        return TokenRefreshFailedError(
-            f"provider returned status {answer.status_code}",
-            reason="transient",
-            http_status=answer.status_code,
-        )
     err = _payload_error(answer) or ""
+    sign_in = descriptor.sign_in
+    dead_words = ["invalid_grant", *(sign_in.dead_grant_errors if sign_in is not None else [])]
     reason: RefreshFailureReason
-    if err == "invalid_grant":
+    if err in dead_words:
         reason = "invalid_grant"
     elif err == "invalid_client" and client.source == "dynamic":
         reason = "invalid_client"
@@ -581,7 +593,7 @@ def _refresh_rejection(
         err,
     )
     return TokenRefreshFailedError(
-        f"provider returned status {answer.status_code} error={err!r}",
+        f"provider returned status {answer.status_code}" + (f" error={err!r}" if err else ""),
         reason=reason,
         http_status=answer.status_code,
         error_code=err or None,
@@ -593,32 +605,11 @@ def _refreshed_tokens(
 ) -> TokenResponse:
     """Parse a 200 refresh answer; a provider may omit refresh_token on refresh — the old one is kept."""
     try:
-        raw = answer.json()
-    except ValueError as exc:
-        logger.warning(
-            "connectors: refresh returned non-JSON 200 body (%s)",
-            descriptor.id,
-            exc_info=True,
-        )
-        raise TokenRefreshFailedError(
-            "provider returned a non-JSON body",
-            reason="transient",
-        ) from exc
-    if not isinstance(raw, dict):
-        raise TokenRefreshFailedError(
-            f"provider returned a non-object body (got {type(raw).__name__})", reason="transient"
-        )
-    try:
-        return _parse_token_response(raw, fallback_refresh_token=refresh_token, guarded=guarded)
+        return _parse_token_response(_token_object(answer), fallback_refresh_token=refresh_token, guarded=guarded)
     except CodeExchangeFailedError as exc:
-        # ``_parse_token_response`` is shared with the exchange path and raises
-        # CodeExchangeFailedError on a malformed body; re-map it to the refresh path's
+        # The parse is shared with the exchange path; its error is re-mapped to the refresh path's
         # single documented error contract so it never escapes unclassified.
-        logger.warning(
-            "connectors: refresh returned a malformed 200 body (%s)",
-            descriptor.id,
-            exc_info=True,
-        )
+        logger.warning("connectors: refresh answer refused (%s): %s", descriptor.id, exc)
         raise TokenRefreshFailedError(str(exc), reason="transient") from exc
 
 
@@ -634,8 +625,8 @@ async def refresh(
 
     Raises :class:`TokenRefreshFailedError` on every error, with ``reason`` set to
     ``"invalid_grant"`` on revocation/expiry, ``"invalid_client"`` when a dynamically registered
-    client is refused, or ``"transient"`` on everything else (network, 5xx, the deadline, a refused
-    URL) so the caller can dispatch to the right state transition.
+    client is refused, or ``"transient"`` on everything else (network, any other refusal, the
+    deadline, a refused URL) so the caller can dispatch to the right state transition.
     """
     auth_form, auth_headers = _client_auth(client)
     body = {
@@ -646,7 +637,7 @@ async def refresh(
     if resource is not None:
         body["resource"] = resource
     answer = await _send_refresh(descriptor, resolved, body, auth_headers)
-    if answer.status_code != 200:
+    if _refuses(answer):
         raise _refresh_rejection(descriptor, answer, client)
     return _refreshed_tokens(descriptor, answer, refresh_token=refresh_token, guarded=resolved.guarded)
 
@@ -658,7 +649,7 @@ async def refresh(
 class RevokeOutcome:
     """The result of an upstream token revocation attempt, with any HTTP status."""
 
-    outcome: UpstreamRevokeOutcome
+    outcome: Literal["success", "failed", "skipped"]
     http_status: int | None = None
 
 

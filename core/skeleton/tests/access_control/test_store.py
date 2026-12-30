@@ -17,7 +17,7 @@ from psycopg.errors import UniqueViolation
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 
 from tai42_skeleton.access_control.settings import access_control_settings
-from tai42_skeleton.access_control.store import access_control_store
+from tai42_skeleton.access_control.store import RouteChange, access_control_store, public_route, scope_route
 
 from .conftest import FakeAccessControlPg
 
@@ -28,21 +28,21 @@ PUBLIC = access_control_settings().public_resource_id
 # -- route / scope CRUD ------------------------------------------------------
 
 
-async def test_add_url_to_scope_and_enumerate(pg: FakeAccessControlPg) -> None:
-    await STORE().add_url_to_scope("scope-a", "/a")
+async def test_a_placed_route_is_enumerated(pg: FakeAccessControlPg) -> None:
+    await STORE().place_routes([scope_route("scope-a", "/a")])
     assert await STORE().get_all_existing_scopes() == {"/a": "scope-a"}
     assert pg.route("/a")["scope_id"] == "scope-a"
 
 
 async def test_the_scope_enumeration_is_ordered_by_url(pg: FakeAccessControlPg) -> None:
-    await STORE().add_url_to_scope("scope-a", "/b")
-    await STORE().add_url_to_scope("scope-a", "/a")
+    await STORE().place_routes([scope_route("scope-a", "/b")])
+    await STORE().place_routes([scope_route("scope-a", "/a")])
     assert list(await STORE().get_all_existing_scopes()) == ["/a", "/b"]
 
 
 async def test_public_route_excluded_from_scope_enumeration(pg: FakeAccessControlPg) -> None:
-    await STORE().add_url_to_scope("scope-a", "/a")
-    await STORE().add_url_to_scope(PUBLIC, "/open")
+    await STORE().place_routes([scope_route("scope-a", "/a")])
+    await STORE().place_routes([scope_route(PUBLIC, "/open")])
     # The public marker names no scope, so a public route is filtered out of the
     # scope enumeration but present in the full route mapping a backup needs.
     assert await STORE().get_all_existing_scopes() == {"/a": "scope-a"}
@@ -60,7 +60,7 @@ async def test_public_route_excluded_from_scope_enumeration(pg: FakeAccessContro
     ],
 )
 async def test_add_url_stores_the_canonical_form(pg: FakeAccessControlPg, written: str, stored: str) -> None:
-    await STORE().add_url_to_scope("scope-a", written)
+    await STORE().place_routes([scope_route("scope-a", written)])
     assert [row["url"] for row in pg.routes] == [stored]
     assert await STORE().fetch_route(stored) == "scope-a"
 
@@ -70,9 +70,9 @@ async def test_route_writers_refuse_a_url_with_no_canonical_form(pg: FakeAccessC
     from tai42_skeleton.access_control.path_canon import MalformedPathError
 
     with pytest.raises(MalformedPathError):
-        await STORE().add_url_to_scope("scope-a", url)
+        await STORE().place_routes([scope_route("scope-a", url)])
     with pytest.raises(MalformedPathError):
-        await STORE().pin_route_public(url)
+        await STORE().place_routes([public_route(url)])
     with pytest.raises(MalformedPathError):
         await STORE().remove_url_from_scope(url)
     with pytest.raises(MalformedPathError):
@@ -81,23 +81,22 @@ async def test_route_writers_refuse_a_url_with_no_canonical_form(pg: FakeAccessC
 
 
 async def test_remove_and_unpin_address_a_row_by_any_spelling_of_its_canonical_url(pg: FakeAccessControlPg) -> None:
-    await STORE().add_url_to_scope("scope-a", "/a/b")
-    existed, _ = await STORE().remove_url_from_scope("/a/./b/")
-    assert existed is True
-    await STORE().pin_route_public("/open")
+    await STORE().place_routes([scope_route("scope-a", "/a/b")])
+    assert await STORE().remove_url_from_scope("/a/./b/") is not None
+    await STORE().place_routes([public_route("/open")])
     assert await STORE().unpin_public_route("//open/") is True
     assert pg.routes == []
 
 
 async def test_add_url_with_pattern_registers_dynamic_pattern(pg: FakeAccessControlPg) -> None:
-    await STORE().add_url_to_scope("scope-a", "/events/{id}", pattern=r"/events/\d+")
+    await STORE().place_routes([scope_route("scope-a", "/events/{id}", pattern=r"/events/\d+")])
     assert await STORE().get_all_existing_patterns() == {"/events/{id}": r"/events/\d+"}
     assert await STORE().fetch_dynamic_patterns() == [(r"/events/\d+", "/events/{id}")]
 
 
 async def test_dynamic_patterns_answer_every_row_of_one_pattern_by_url(pg: FakeAccessControlPg) -> None:
-    await STORE().add_url_to_scope("scope-a", "/events/{id}", pattern=r"/events/\d+")
-    await STORE().pin_route_public("/events/{event}", pattern=r"/events/\d+")
+    await STORE().place_routes([scope_route("scope-a", "/events/{id}", pattern=r"/events/\d+")])
+    await STORE().place_routes([public_route("/events/{event}", pattern=r"/events/\d+")])
     assert await STORE().fetch_dynamic_patterns() == [
         (r"/events/\d+", "/events/{event}"),
         (r"/events/\d+", "/events/{id}"),
@@ -105,8 +104,8 @@ async def test_dynamic_patterns_answer_every_row_of_one_pattern_by_url(pg: FakeA
 
 
 async def test_repoint_url_replaces_scope_and_pattern(pg: FakeAccessControlPg) -> None:
-    await STORE().add_url_to_scope("scope-a", "/x", pattern=r"/x/\d+")
-    await STORE().add_url_to_scope("scope-b", "/x")
+    await STORE().place_routes([scope_route("scope-a", "/x", pattern=r"/x/\d+")])
+    await STORE().place_routes([scope_route("scope-b", "/x")])
     # The upsert replaces both the scope and the (now dropped) pattern — no orphan.
     assert pg.route("/x")["scope_id"] == "scope-b"
     assert pg.route("/x")["pattern"] is None
@@ -121,120 +120,194 @@ async def test_fetch_route_unknown_is_none(pg: FakeAccessControlPg) -> None:
 # -- remove_url_from_scope ---------------------------------------------------
 
 
-async def test_remove_unmapped_url_reports_not_existed(pg: FakeAccessControlPg) -> None:
-    existed, affected = await STORE().remove_url_from_scope("/ghost")
-    assert existed is False
-    assert affected == []
+async def test_remove_unmapped_url_answers_none(pg: FakeAccessControlPg) -> None:
+    assert await STORE().remove_url_from_scope("/ghost") is None
 
 
 async def test_remove_url_cascades_scope_out_of_token_policies(pg: FakeAccessControlPg) -> None:
-    await STORE().add_url_to_scope("scope-a", "/a")
+    await STORE().place_routes([scope_route("scope-a", "/a")])
     pg.add_policy("u1", scopes=["scope-a", "keep"])
-    existed, affected = await STORE().remove_url_from_scope("/a")
-    assert existed is True
     # The scope lost its last url, so it is stripped from every token that held it,
     # and the committed body is returned for the caller's version record.
-    assert affected == [
-        (
-            "u1",
-            {"scopes": ["keep"], "policy_data": {}, "condition": None},
-        )
-    ]
+    assert await STORE().remove_url_from_scope("/a") == RouteChange(
+        emptied_scopes=("scope-a",),
+        rewritten={"u1": {"scopes": ["keep"], "policy_data": {}, "condition": None}},
+    )
     assert pg.policy("u1")["scopes"] == ["keep"]
 
 
 async def test_remove_url_keeps_scope_with_remaining_urls(pg: FakeAccessControlPg) -> None:
-    await STORE().add_url_to_scope("scope-a", "/a")
-    await STORE().add_url_to_scope("scope-a", "/b")
+    await STORE().place_routes([scope_route("scope-a", "/a")])
+    await STORE().place_routes([scope_route("scope-a", "/b")])
     pg.add_policy("u1", scopes=["scope-a"])
-    existed, affected = await STORE().remove_url_from_scope("/a")
-    assert existed is True
     # The scope still has /b, so no cascade fires and the token keeps the scope.
-    assert affected == []
+    assert await STORE().remove_url_from_scope("/a") == RouteChange()
     assert pg.policy("u1")["scopes"] == ["scope-a"]
 
 
-async def test_add_url_to_scope_rejects_the_universal_scope_and_writes_nothing(pg: FakeAccessControlPg) -> None:
+async def test_a_scope_route_rejects_the_universal_scope_and_writes_nothing(pg: FakeAccessControlPg) -> None:
     # A route mapped to "*" would let removing its last url cascade "*" out of every admin's grant.
     pg.add_policy("admin", scopes=["*"])
     with pytest.raises(ValueError, match="universal grant"):
-        await STORE().add_url_to_scope("*", "/x")
+        await STORE().place_routes([scope_route("*", "/x")])
     assert pg.routes == []
     assert pg.policy("admin")["scopes"] == ["*"]
 
 
 async def test_remove_public_url_skips_cascade(pg: FakeAccessControlPg) -> None:
-    await STORE().add_url_to_scope(PUBLIC, "/open")
+    await STORE().place_routes([scope_route(PUBLIC, "/open")])
     pg.add_policy("u1", scopes=[PUBLIC])
-    existed, affected = await STORE().remove_url_from_scope("/open")
-    assert existed is True
-    assert affected == []
+    assert await STORE().remove_url_from_scope("/open") == RouteChange()
     # A public url owns no scope, so no token policy is touched.
     assert pg.policy("u1")["scopes"] == [PUBLIC]
+
+
+# -- a scope a route write leaves with no address ----------------------------
+
+
+async def test_a_url_mapped_elsewhere_strips_the_scope_it_emptied(pg: FakeAccessControlPg) -> None:
+    await STORE().place_routes([scope_route("scope-a", "/a")])
+    pg.add_policy("u1", scopes=["scope-a", "keep"])
+    pg.add_policy("u2", scopes=["keep"])
+    change = await STORE().place_routes([scope_route("scope-b", "/a")])
+    assert pg.policy("u1")["scopes"] == ["keep"]
+    assert change == RouteChange(
+        emptied_scopes=("scope-a",),
+        rewritten={"u1": {"scopes": ["keep"], "policy_data": {}, "condition": None}},
+    )
+
+
+async def test_a_url_pinned_public_strips_the_scope_it_emptied(pg: FakeAccessControlPg) -> None:
+    await STORE().place_routes([scope_route("scope-a", "/a")])
+    pg.add_policy("u1", scopes=["scope-a", "keep"])
+    change = await STORE().place_routes([public_route("/a")])
+    assert pg.policy("u1")["scopes"] == ["keep"]
+    assert change.emptied_scopes == ("scope-a",)
+    assert list(change.rewritten) == ["u1"]
+
+
+async def test_a_scope_with_an_address_left_keeps_its_keys_when_a_url_moves(pg: FakeAccessControlPg) -> None:
+    await STORE().place_routes([scope_route("scope-a", "/a")])
+    await STORE().place_routes([scope_route("scope-a", "/b")])
+    pg.add_policy("u1", scopes=["scope-a"])
+    assert await STORE().place_routes([scope_route("scope-b", "/a")]) == RouteChange()
+    assert pg.policy("u1")["scopes"] == ["scope-a"]
+
+
+async def test_a_url_mapped_again_to_its_own_scope_empties_nothing(pg: FakeAccessControlPg) -> None:
+    await STORE().place_routes([scope_route("scope-a", "/a")])
+    pg.add_policy("u1", scopes=["scope-a"])
+    assert await STORE().place_routes([scope_route("scope-a", "/a", pattern="/a/.*")]) == RouteChange()
+    assert pg.route("/a")["pattern"] == "/a/.*"
+    assert pg.policy("u1")["scopes"] == ["scope-a"]
+
+
+async def test_an_emptied_scope_no_key_held_is_answered_with_nothing_rewritten(pg: FakeAccessControlPg) -> None:
+    await STORE().place_routes([scope_route("scope-a", "/a")])
+    assert await STORE().place_routes([scope_route("scope-b", "/a")]) == RouteChange(emptied_scopes=("scope-a",))
+
+
+async def test_a_public_url_mapped_to_a_scope_empties_no_scope(pg: FakeAccessControlPg) -> None:
+    await STORE().place_routes([public_route("/a")])
+    pg.add_policy("u1", scopes=[PUBLIC])
+    assert await STORE().place_routes([scope_route("scope-a", "/a")]) == RouteChange()
+    assert pg.policy("u1")["scopes"] == [PUBLIC]
+
+
+async def test_routes_placed_together_strip_only_a_scope_the_whole_change_emptied(pg: FakeAccessControlPg) -> None:
+    pg.add_route("/a", "moved")
+    pg.add_route("/b", "gone-1")
+    pg.add_route("/c", "gone-2")
+    pg.add_policy("u1", scopes=["moved", "gone-1", "gone-2"])
+    change = await STORE().place_routes(
+        [
+            scope_route("other", "/a"),
+            public_route("/b"),
+            scope_route("other", "/c"),
+            scope_route("moved", "/d", "/d/.*"),
+        ]
+    )
+    # ``moved`` changed its address, so the key keeps it; the two emptied scopes leave the key in one rewrite.
+    assert change == RouteChange(
+        emptied_scopes=("gone-1", "gone-2"),
+        rewritten={"u1": {"scopes": ["moved"], "policy_data": {}, "condition": None}},
+    )
+    assert await STORE().get_all_route_mappings() == {"/a": "other", "/b": PUBLIC, "/c": "other", "/d": "moved"}
+    assert await STORE().get_all_existing_patterns() == {"/d": "/d/.*"}
+
+
+async def test_a_fault_in_the_strip_leaves_the_url_where_it_was(pg: FakeAccessControlPg) -> None:
+    pg.add_route("/a", "scope-a")
+    pg.add_policy("u1", scopes=["scope-a"])
+    pg.fault = ("UPDATE access_control_policies SET scopes = array_remove", RuntimeError("pg down"))
+    with pytest.raises(RuntimeError, match="pg down"):
+        await STORE().place_routes([scope_route("scope-b", "/a")])
+    assert pg.route("/a")["scope_id"] == "scope-a"
+    assert pg.policy("u1")["scopes"] == ["scope-a"]
 
 
 # -- public route pins -------------------------------------------------------
 
 
-async def test_pin_route_public_writes_marker(pg: FakeAccessControlPg) -> None:
-    await STORE().pin_route_public("/open")
+async def test_a_public_pin_writes_marker(pg: FakeAccessControlPg) -> None:
+    await STORE().place_routes([public_route("/open")])
     assert pg.route("/open")["scope_id"] == PUBLIC
     # No scope-membership row for the marker — it is not a scope.
     assert await STORE().get_all_existing_scopes() == {}
     assert await STORE().get_public_route_pins() == ["/open"]
 
 
-async def test_pin_route_public_repoints_off_scope_and_clears_pattern(pg: FakeAccessControlPg) -> None:
+async def test_a_public_pin_repoints_off_scope_and_clears_pattern(pg: FakeAccessControlPg) -> None:
     # A previously scope-mapped url (with a dynamic pattern) is re-pointed OFF its
     # scope to the marker, and its prior pattern is cleared by the same upsert.
-    await STORE().add_url_to_scope("scope-a", "/x", pattern=r"/x/\d+")
-    await STORE().pin_route_public("/x")
+    await STORE().place_routes([scope_route("scope-a", "/x", pattern=r"/x/\d+")])
+    await STORE().place_routes([public_route("/x")])
     assert pg.route("/x")["scope_id"] == PUBLIC
     assert pg.route("/x")["pattern"] is None
     assert await STORE().get_all_existing_scopes() == {}
     assert await STORE().get_public_route_pins() == ["/x"]
 
 
-async def test_pin_route_public_with_pattern_registers_it(pg: FakeAccessControlPg) -> None:
-    await STORE().pin_route_public("/events/{id}", pattern=r"/events/\d+")
+async def test_a_public_pin_with_pattern_registers_it(pg: FakeAccessControlPg) -> None:
+    await STORE().place_routes([public_route("/events/{id}", pattern=r"/events/\d+")])
     assert pg.route("/events/{id}")["scope_id"] == PUBLIC
     assert await STORE().fetch_dynamic_patterns() == [(r"/events/\d+", "/events/{id}")]
 
 
-async def test_pin_route_public_stores_the_canonical_form(pg: FakeAccessControlPg) -> None:
-    await STORE().pin_route_public("//open/./x/")
+async def test_a_public_pin_stores_the_canonical_form(pg: FakeAccessControlPg) -> None:
+    await STORE().place_routes([public_route("//open/./x/")])
     assert pg.route("/open/x") is not None
     assert await STORE().get_public_route_pins() == ["/open/x"]
 
 
-async def test_pin_route_public_rejects_a_reserved_prefix_reached_through_dot_segments(
+async def test_a_public_pin_rejects_a_reserved_prefix_reached_through_dot_segments(
     pg: FakeAccessControlPg,
 ) -> None:
     # The reserved-prefix test runs on the canonical url, so a spelling that only resolves
     # under the control plane after its dot segments are removed is refused too.
     with pytest.raises(ValueError, match="reserved"):
-        await STORE().pin_route_public("/api/x/../auth/api-keys")
+        await STORE().place_routes([public_route("/api/x/../auth/api-keys")])
     assert pg.routes == []
 
 
-async def test_pin_route_public_rejects_reserved_management_prefix(pg: FakeAccessControlPg) -> None:
+async def test_a_public_pin_rejects_reserved_management_prefix(pg: FakeAccessControlPg) -> None:
     # The control plane must not be pinnable public. The sole public-pin writer rejects
     # a reserved-prefix url loudly and writes nothing — the invariant holds for every
     # caller (router, backup restore), not just the HTTP door.
     with pytest.raises(ValueError, match="reserved"):
-        await STORE().pin_route_public("/api/auth/api-keys")
+        await STORE().place_routes([public_route("/api/auth/api-keys")])
     with pytest.raises(ValueError, match="reserved"):
-        await STORE().pin_route_public("/api/auth")
+        await STORE().place_routes([public_route("/api/auth")])
     assert pg.routes == []
     # A sibling prefix that only shares a string boundary is NOT reserved.
-    await STORE().pin_route_public("/api/authorized")
+    await STORE().place_routes([public_route("/api/authorized")])
     assert await STORE().get_public_route_pins() == ["/api/authorized"]
 
 
 async def test_get_public_route_pins_returns_only_marker_urls_sorted(pg: FakeAccessControlPg) -> None:
-    await STORE().add_url_to_scope("scope-a", "/a")
-    await STORE().pin_route_public("/z")
-    await STORE().pin_route_public("/m")
+    await STORE().place_routes([scope_route("scope-a", "/a")])
+    await STORE().place_routes([public_route("/z")])
+    await STORE().place_routes([public_route("/m")])
     assert await STORE().get_public_route_pins() == ["/m", "/z"]
     # Public pins are excluded from scope enumeration but present in the full mapping.
     assert await STORE().get_all_existing_scopes() == {"/a": "scope-a"}
@@ -246,7 +319,7 @@ async def test_get_public_route_pins_empty(pg: FakeAccessControlPg) -> None:
 
 
 async def test_unpin_public_route_removes_route_and_pattern(pg: FakeAccessControlPg) -> None:
-    await STORE().pin_route_public("/open", pattern=r"/open/\d+")
+    await STORE().place_routes([public_route("/open", pattern=r"/open/\d+")])
     assert await STORE().unpin_public_route("/open") is True
     assert pg.route("/open") is None
     assert await STORE().get_public_route_pins() == []
@@ -254,7 +327,7 @@ async def test_unpin_public_route_removes_route_and_pattern(pg: FakeAccessContro
 
 
 async def test_unpin_scope_mapped_url_is_false_and_leaves_scope_row(pg: FakeAccessControlPg) -> None:
-    await STORE().add_url_to_scope("scope-a", "/a")
+    await STORE().place_routes([scope_route("scope-a", "/a")])
     assert await STORE().unpin_public_route("/a") is False
     # A scope-mapped url is not unpinnable through this path; its row is untouched.
     assert pg.route("/a")["scope_id"] == "scope-a"
@@ -266,11 +339,11 @@ async def test_unpin_absent_url_is_false(pg: FakeAccessControlPg) -> None:
 
 async def test_remove_url_from_scope_on_marker_deletes_route_only(pg: FakeAccessControlPg) -> None:
     # The generic DELETE door on a marker-valued url is a single guarded delete:
-    # ``(True, [])`` (the mapping existed, no cascade), the route row gone, and every
+    # the mapping existed and emptied no scope, the route row gone, and every
     # scope row / policy untouched.
-    await STORE().pin_route_public("/open")
+    await STORE().place_routes([public_route("/open")])
     pg.add_policy("u1", scopes=[PUBLIC])
-    assert await STORE().remove_url_from_scope("/open") == (True, [])
+    assert await STORE().remove_url_from_scope("/open") == RouteChange()
     assert pg.route("/open") is None
     assert pg.policy("u1")["scopes"] == [PUBLIC]
 
@@ -293,18 +366,13 @@ async def test_remove_scope_rejects_the_universal_scope_and_writes_nothing(pg: F
 
 
 async def test_remove_scope_strips_policies_and_returns_count(pg: FakeAccessControlPg) -> None:
-    await STORE().add_url_to_scope("scope-a", "/a")
-    await STORE().add_url_to_scope("scope-a", "/b")
+    await STORE().place_routes([scope_route("scope-a", "/a")])
+    await STORE().place_routes([scope_route("scope-a", "/b")])
     pg.add_policy("u1", scopes=["scope-a", "other"])
     deleted, affected = await STORE().remove_scope("scope-a")
     # 2 route rows deleted + 1 policy stripped.
     assert deleted == 3
-    assert affected == [
-        (
-            "u1",
-            {"scopes": ["other"], "policy_data": {}, "condition": None},
-        )
-    ]
+    assert affected == {"u1": {"scopes": ["other"], "policy_data": {}, "condition": None}}
     assert pg.policy("u1")["scopes"] == ["other"]
     assert pg.scope_urls("scope-a") == set()
 
@@ -312,7 +380,7 @@ async def test_remove_scope_strips_policies_and_returns_count(pg: FakeAccessCont
 async def test_remove_unknown_scope_returns_zero(pg: FakeAccessControlPg) -> None:
     deleted, affected = await STORE().remove_scope("nope")
     assert deleted == 0
-    assert affected == []
+    assert affected == {}
 
 
 async def test_remove_scope_inconsistent_state_reports_mutation(pg: FakeAccessControlPg) -> None:
@@ -321,7 +389,7 @@ async def test_remove_scope_inconsistent_state_reports_mutation(pg: FakeAccessCo
     pg.add_policy("u1", scopes=["scope-a"])
     deleted, affected = await STORE().remove_scope("scope-a")
     assert deleted == 1
-    assert affected == [("u1", {"scopes": [], "policy_data": {}, "condition": None})]
+    assert affected == {"u1": {"scopes": [], "policy_data": {}, "condition": None}}
 
 
 # -- policy body read / write ------------------------------------------------
@@ -412,7 +480,7 @@ async def test_delete_policy_deletes_only_the_row_of_the_named_key(pg: FakeAcces
 
 
 async def test_update_scopes_only_preserves_other_fields(pg: FakeAccessControlPg) -> None:
-    await STORE().add_url_to_scope("s2", "/b")
+    await STORE().place_routes([scope_route("s2", "/b")])
     pg.add_policy("u1", scopes=["s1"], policy_data={"k": 1}, condition={"content": ".c", "kwargs": {}})
     body = await STORE().update_policy_fields("u1", {"scopes": ["s2"]})
     assert body == {
@@ -504,7 +572,7 @@ async def test_oidc_subject_round_trips(pg: FakeAccessControlPg, user_id: str) -
 
 
 async def test_scope_id_with_metacharacters_round_trips(pg: FakeAccessControlPg) -> None:
-    await STORE().add_url_to_scope("team:read@x", "/a")
+    await STORE().place_routes([scope_route("team:read@x", "/a")])
     assert await STORE().get_all_existing_scopes() == {"/a": "team:read@x"}
     assert await STORE().fetch_route("/a") == "team:read@x"
 
@@ -515,7 +583,7 @@ async def test_scope_id_with_metacharacters_round_trips(pg: FakeAccessControlPg)
 async def test_remove_scope_cascade_is_atomic_on_fault(pg: FakeAccessControlPg) -> None:
     # A fault mid-cascade rolls the WHOLE mutation back: the route delete that ran
     # first is undone, so the scope survives intact rather than being half-removed.
-    await STORE().add_url_to_scope("scope-a", "/a")
+    await STORE().place_routes([scope_route("scope-a", "/a")])
     pg.add_policy("u1", scopes=["scope-a"])
     pg.fault = ("UPDATE access_control_policies SET scopes = array_remove", RuntimeError("boom"))
     with pytest.raises(RuntimeError, match="boom"):
@@ -528,9 +596,9 @@ async def test_grant_after_remove_is_fail_closed(pg: FakeAccessControlPg) -> Non
     # No reverse index: after a scope is removed, re-adding a route for the same
     # scope id leaves it referenced by NO policy (derived membership), so nobody is
     # authorized — fail-closed, never a corrupt index.
-    await STORE().add_url_to_scope("scope-a", "/a")
+    await STORE().place_routes([scope_route("scope-a", "/a")])
     pg.add_policy("u1", scopes=["scope-a"])
     await STORE().remove_scope("scope-a")
-    await STORE().add_url_to_scope("scope-a", "/a-again")
+    await STORE().place_routes([scope_route("scope-a", "/a-again")])
     assert await STORE().get_all_existing_scopes() == {"/a-again": "scope-a"}
     assert pg.policy("u1")["scopes"] == []

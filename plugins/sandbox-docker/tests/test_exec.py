@@ -91,6 +91,146 @@ async def test_exec_create_error_is_typed() -> None:
         await session._exec(["echo"], cwd=WORKSPACE_PATH, timeout_seconds=5, max_output_bytes=OUTPUT_UNBOUNDED)
 
 
+async def test_a_one_shot_exec_whose_creation_the_engine_never_answers_times_out() -> None:
+    container = _never_answering_an_exec_creation()
+    session = container_session(container)
+
+    with pytest.raises(SandboxExecTimeoutError) as raised:
+        # The outer bound only keeps a broken deadline from hanging the test.
+        await asyncio.wait_for(
+            session._exec(["true"], cwd=WORKSPACE_PATH, timeout_seconds=0.1, max_output_bytes=OUTPUT_UNBOUNDED), 5
+        )
+
+    assert (raised.value.timeout_seconds, raised.value.stdout_len, raised.value.stderr_len) == (0.1, 0, 0)
+    # An exec the engine never answered for is never attached to, so it never starts: nothing is there to kill.
+    assert container.execs == []
+
+
+async def test_an_exec_start_whose_creation_the_engine_never_answers_times_out() -> None:
+    container = _never_answering_an_exec_creation()
+    session = container_session(container)
+
+    with pytest.raises(SandboxExecTimeoutError) as raised:
+        # The outer bound only keeps a broken deadline from hanging the test.
+        await asyncio.wait_for(session._exec_start(["true"], cwd=WORKSPACE_PATH, timeout_seconds=0.1), 5)
+
+    assert (raised.value.timeout_seconds, raised.value.stdout_len, raised.value.stderr_len) == (0.1, 0, 0)
+    assert container.execs == []
+
+
+async def test_a_one_shot_exec_has_one_deadline_its_slow_creation_and_its_output_share(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    container = bare_container()
+    container.block_reads = True
+    _slow_exec_creation(container, 0.6, monkeypatch)
+    session = container_session(container)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+
+    with pytest.raises(SandboxExecTimeoutError) as raised:
+        await session._exec(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=1, max_output_bytes=OUTPUT_UNBOUNDED)
+
+    assert loop.time() - started < 1.5
+    assert raised.value.timeout_seconds == 1
+    assert container.execs[0].killed is True
+
+
+async def test_an_exec_start_has_one_deadline_its_slow_creation_and_its_output_share(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    container = bare_container()
+    container.block_reads = True
+    _slow_exec_creation(container, 0.6, monkeypatch)
+    session = container_session(container)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+
+    handle = await session._exec_start(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=1)
+    with pytest.raises(SandboxExecTimeoutError):
+        async for _ in handle.output:
+            pass
+
+    assert loop.time() - started < 1.5
+    assert container.execs[0].killed is True
+
+
+async def test_an_exec_with_no_deadline_has_its_output_waited_for_until_it_ends() -> None:
+    container = bare_container()
+    container.block_reads = True
+    container.exec_exit_code = 3
+    handle = await container_session(container)._exec_start(["serve"], cwd=WORKSPACE_PATH, timeout_seconds=None)
+    (command,) = container.execs
+    assert command.attachment is not None
+    draining = asyncio.ensure_future(_drain(handle))
+
+    done, _ = await asyncio.wait([draining], timeout=0.15)
+    assert not done
+    assert not command.killed
+
+    command.running = False
+    command.attachment.engine_ends()
+    assert await asyncio.wait_for(draining, 5) == [SandboxStreamExit(exit_code=3)]
+    assert container.execs == [command]
+
+
+async def test_an_exec_with_no_deadline_ends_at_a_kill() -> None:
+    container = bare_container()
+    container.block_reads = True
+    handle = await container_session(container)._exec_start(["serve"], cwd=WORKSPACE_PATH, timeout_seconds=None)
+    draining = asyncio.ensure_future(_drain(handle))
+
+    await handle.kill()
+
+    assert container.execs[0].killed is True
+    assert await asyncio.wait_for(draining, 5) == [SandboxStreamExit(exit_code=137)]
+
+
+async def test_a_start_with_no_deadline_waits_for_a_slow_engine_and_its_cancellation_kills_the_exec(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    container = bare_container()
+    container.attach_hook = _hang
+    _slow_exec_creation(container, 0.1, monkeypatch)
+    start = asyncio.ensure_future(
+        container_session(container)._exec_start(["serve"], cwd=WORKSPACE_PATH, timeout_seconds=None)
+    )
+
+    done, _ = await asyncio.wait([start], timeout=0.3)
+    assert not done
+    start.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await start
+
+    target, killer = container.execs
+    assert is_kill_exec(killer.cmd)
+    assert target.killed is True
+
+
+def _never_answering_an_exec_creation() -> FakeContainer:
+    """A container whose engine takes each request to create an exec and never answers it."""
+    container = bare_container()
+
+    async def _unanswered(**_: Any) -> FakeExec:
+        await asyncio.Event().wait()
+        raise AssertionError("the engine never answers")
+
+    container.exec = _unanswered  # type: ignore[method-assign]
+    return container
+
+
+def _slow_exec_creation(container: FakeContainer, seconds: float, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the engine answer the creation of the first exec of ``container`` after ``seconds``."""
+    create = container.exec
+
+    async def _slow(**options: Any) -> FakeExec:
+        if not container.execs:
+            await asyncio.sleep(seconds)
+        return await create(**options)
+
+    monkeypatch.setattr(container, "exec", _slow)
+
+
 async def test_exec_timeout_kills_the_process() -> None:
     container = bare_container()
     container.block_reads = True
@@ -190,7 +330,7 @@ async def test_a_one_shot_exec_the_engine_never_started_whose_kill_fails_raises_
     container = bare_container()
     session = container_session(container)
     container.attach_error = DockerError(500, "attach failed")
-    container.kill_failure = b"sh: can't create /tmp/tai-exec.x.kill: Read-only file system\n"
+    container.kill_failure = b"sh: can't create /run/tai42/tai-exec.x.kill: Read-only file system\n"
     with pytest.raises(SandboxError, match=r"docker engine error \[500\]: attach failed") as raised:
         await session._exec(["true"], cwd=WORKSPACE_PATH, timeout_seconds=5, max_output_bytes=OUTPUT_UNBOUNDED)
     assert getattr(raised.value, "__notes__", []) == []
@@ -484,7 +624,7 @@ async def test_an_exec_start_cancelled_in_the_same_tick_its_deadline_passes_rais
     async def cancel_at_the_deadline(attachment: FakeAttachment) -> None:
         # The caller's cancel is timed for the deadline's own loop time, so both reach the
         # starting task in the one tick before it runs again.
-        (deadline,) = deadlines
+        (deadline,) = set(deadlines)
         loop.call_at(deadline, start.cancel)
         await asyncio.Event().wait()
 

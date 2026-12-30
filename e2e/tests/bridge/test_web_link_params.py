@@ -25,7 +25,7 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.probe_records import wait_decoded_records
-from tai42_e2e.webchat import SESSION_COOKIE, WebChatClient, get_chat_page
+from tai42_e2e.webchat import WebChatClient, get_chat_page, session_cookie_name
 
 from ._bridge_support import BridgeHarness, create_web_tool_route, wait_probe_entries
 
@@ -219,7 +219,7 @@ async def test_bounds_violations_answer_a_400_page_and_mint_no_session(
         response = await get_chat_page(base, identity, query=query)
         assert response.status_code == 400, response.text
         assert '<meta name="tai42-refusal-code" content="link_params_invalid">' in response.text
-        assert SESSION_COOKIE not in response.cookies, "a refused navigation must mint no session"
+        assert session_cookie_name(identity) not in response.cookies, "a refused navigation must mint no session"
 
 
 @pytest.mark.needs("kind:channels:web", "store:redis")

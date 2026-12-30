@@ -26,6 +26,7 @@
 import { Button, ExternalLinkIcon, Markdown } from '@tai42/studio-sdk';
 import type { ReactElement } from 'react';
 
+import { servedMediaSrc } from '@/api';
 import type {
   CardOption,
   ChatItem,
@@ -94,17 +95,14 @@ export function MediaItems({ media }: { readonly media: readonly MediaItem[] }):
 
 /** One attachment, rendered by kind. An image is an inline picture, a document a
  * download card, a video/audio a native player, a link a safe outbound anchor. All
- * URLs are pre-vetted by the reducer (an https file source, an http(s) link). */
+ * URLs are pre-vetted by the reducer (an https file source or the platform's served
+ * reference, an http(s) link). */
 function MediaElement({ element }: { readonly element: MediaItem }): ReactElement {
+  const address = servedMediaSrc(element.url);
   if (element.kind === 'image') {
     return (
       <figure className="tcw-media-figure">
-        <img
-          className="tcw-media-image"
-          src={element.url}
-          alt={element.caption ?? ''}
-          loading="lazy"
-        />
+        <img className="tcw-media-image" src={address} alt={element.caption ?? ''} loading="lazy" />
         {element.caption !== null ? (
           <figcaption className="tcw-media-caption">{element.caption}</figcaption>
         ) : null}
@@ -117,7 +115,7 @@ function MediaElement({ element }: { readonly element: MediaItem }): ReactElemen
         {/* An agent-sent clip carries no <track>; its optional text caption renders
             as the figcaption label below. */}
         {/* eslint-disable-next-line jsx-a11y/media-has-caption -- agent video has no caption track; a text figcaption is rendered below */}
-        <video className="tcw-media-video" src={element.url} controls preload="metadata" />
+        <video className="tcw-media-video" src={address} controls preload="metadata" />
         {element.caption !== null ? (
           <figcaption className="tcw-media-caption">{element.caption}</figcaption>
         ) : null}
@@ -128,7 +126,7 @@ function MediaElement({ element }: { readonly element: MediaItem }): ReactElemen
     return (
       <figure className="tcw-media-figure">
         {/* eslint-disable-next-line jsx-a11y/media-has-caption -- agent audio has no caption track; a text figcaption is rendered below */}
-        <audio className="tcw-media-audio" src={element.url} controls preload="metadata" />
+        <audio className="tcw-media-audio" src={address} controls preload="metadata" />
         {element.caption !== null ? (
           <figcaption className="tcw-media-caption">{element.caption}</figcaption>
         ) : null}
@@ -136,10 +134,10 @@ function MediaElement({ element }: { readonly element: MediaItem }): ReactElemen
     );
   }
   if (element.kind === 'document') {
-    return <DocumentCard element={element} />;
+    return <DocumentCard element={element} address={address} />;
   }
   return (
-    <a className="tcw-media-link" href={element.url} target="_blank" rel="noreferrer noopener">
+    <a className="tcw-media-link" href={address} target="_blank" rel="noreferrer noopener">
       {element.caption ?? element.url}
     </a>
   );
@@ -150,7 +148,13 @@ function MediaElement({ element }: { readonly element: MediaItem }): ReactElemen
  * The anchor carries `download` so a same-origin file saves rather than navigates;
  * a cross-origin server still decides via its own `Content-Disposition`, and the
  * link opens in a new tab as the fallback. */
-function DocumentCard({ element }: { readonly element: MediaItem }): ReactElement {
+function DocumentCard({
+  element,
+  address,
+}: {
+  readonly element: MediaItem;
+  readonly address: string;
+}): ReactElement {
   const name = element.filename ?? element.caption ?? element.url;
   // An empty url is a preview of a file not yet served (the visitor's own bubble
   // before its durable frame lands): there is nothing to open yet, so the card is a
@@ -174,7 +178,7 @@ function DocumentCard({ element }: { readonly element: MediaItem }): ReactElemen
   return (
     <a
       className="tcw-doc-card"
-      href={element.url}
+      href={address}
       target="_blank"
       rel="noreferrer noopener"
       download={element.filename ?? undefined}

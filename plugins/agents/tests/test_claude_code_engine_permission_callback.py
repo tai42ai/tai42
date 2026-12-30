@@ -16,11 +16,10 @@ from tai42_agents.claude_code.engine.background_work import Binding, EngineTasks
 from tai42_agents.claude_code.engine.permission_callback import (
     PermissionCallback,
     plan_approval_question,
-    prompt_question,
     question_answers,
     question_form_schema,
 )
-from tai42_agents.claude_code.engine.protocol import AnswerFrame, AskFrame, AskRaisedFrame
+from tai42_agents.claude_code.engine.protocol import AnswerFrame, AskFrame, AskRaisedFrame, ToolPermission
 from tai42_agents.claude_code.engine.task_lineage import TaskLineage
 
 SEQ = 12
@@ -98,11 +97,17 @@ async def _no_agent(agent_id: str) -> Binding:
     raise AssertionError(f"asked whose work {agent_id} is")
 
 
+def _platform_tool(engine_name: str) -> str | None:
+    return "send.message" if engine_name == "mcp__tai42__send_message" else None
+
+
 def callback(person: Person) -> PermissionCallback:
-    return PermissionCallback(work_of=_no_agent, turn_in_flight=_turn_in_flight, send_ask=person.send_ask)
+    return PermissionCallback(
+        work_of=_no_agent, turn_in_flight=_turn_in_flight, send_ask=person.send_ask, platform_tool_of=_platform_tool
+    )
 
 
-def form_ask(question: str, schema: dict[str, Any]) -> AskFrame:
+def form_ask(question: str | ToolPermission, schema: dict[str, Any]) -> AskFrame:
     return AskFrame(seq=SEQ, turn=TURN, question=question, answer_format="form", schema=schema)
 
 
@@ -239,10 +244,18 @@ def test_the_plan_approval_question_of_no_plan() -> None:
 # --- Every other call -----------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("tool_name", ["Bash", "mcp__tai42__send_message"])
-def test_another_call_is_asked_about_by_its_name_and_input(tool_name: str) -> None:
+@pytest.mark.parametrize(("tool_name", "platform_tool"), [("Bash", None), ("mcp__tai42__send_message", "send.message")])
+def test_another_call_is_asked_about_by_its_names_and_its_input_as_given(
+    tool_name: str, platform_tool: str | None
+) -> None:
     async def go() -> None:
-        question = f'{tool_name}\n{{\n  "text": "h\u00e9"\n}}'
+        question = ToolPermission(
+            tool_name=tool_name,
+            platform_tool=platform_tool,
+            tool_input={"text": "h\u00e9"},
+            reason=None,
+            blocked_path=None,
+        )
         allowing = Person(answered({"decision": "allow"}))
         denying = Person(answered({"decision": "deny"}))
         call = (tool_name, {"text": "h\u00e9"}, ToolPermissionContext())
@@ -255,9 +268,17 @@ def test_another_call_is_asked_about_by_its_name_and_input(tool_name: str) -> No
     asyncio.run(go())
 
 
-def test_a_prompt_names_the_reason_and_the_blocked_path() -> None:
-    context = ToolPermissionContext(decision_reason="a hook asked", blocked_path="/etc/x")
-    assert prompt_question("Read", {}, context) == "Read\n{}\nReason: a hook asked\nBlocked path: /etc/x"
+def test_another_calls_ask_carries_the_reason_and_the_blocked_path() -> None:
+    async def go() -> None:
+        person = Person(answered({"decision": "allow"}))
+        context = ToolPermissionContext(decision_reason="a hook asked", blocked_path="/etc/x")
+        await callback(person).decide_tool_call("Read", {}, context)
+        question = ToolPermission(
+            tool_name="Read", platform_tool=None, tool_input={}, reason="a hook asked", blocked_path="/etc/x"
+        )
+        assert person.asked == [form_ask(question, DECISION_FORM)]
+
+    asyncio.run(go())
 
 
 # --- The ends of an ask ---------------------------------------------------------------------
@@ -311,7 +332,9 @@ def test_a_send_that_raises_is_not_caught() -> None:
         async def send_ask(ask_frame: Callable[[int], AskFrame]) -> AnswerFrame:
             raise ConnectionError("no relay")
 
-        asking = PermissionCallback(work_of=_no_agent, turn_in_flight=_turn_in_flight, send_ask=send_ask)
+        asking = PermissionCallback(
+            work_of=_no_agent, turn_in_flight=_turn_in_flight, send_ask=send_ask, platform_tool_of=_platform_tool
+        )
         with pytest.raises(ConnectionError, match=r"^no relay$"):
             await asking.decide_tool_call("Bash", {}, ToolPermissionContext())
 
@@ -324,7 +347,9 @@ def test_a_turn_that_cannot_be_told_raises_and_asks_nobody() -> None:
             raise LookupError("no turn")
 
         person = Person(answered({"decision": "allow"}))
-        asking = PermissionCallback(work_of=_no_agent, turn_in_flight=turn_in_flight, send_ask=person.send_ask)
+        asking = PermissionCallback(
+            work_of=_no_agent, turn_in_flight=turn_in_flight, send_ask=person.send_ask, platform_tool_of=_platform_tool
+        )
         with pytest.raises(LookupError, match=r"^no turn$"):
             await asking.decide_tool_call("Bash", {}, ToolPermissionContext())
         assert person.asked == []
@@ -338,7 +363,9 @@ def test_an_agent_whose_work_cannot_be_told_raises_and_asks_nobody() -> None:
 
     async def go() -> None:
         person = Person(answered({"decision": "allow"}))
-        asking = PermissionCallback(work_of=work_of, turn_in_flight=_turn_in_flight, send_ask=person.send_ask)
+        asking = PermissionCallback(
+            work_of=work_of, turn_in_flight=_turn_in_flight, send_ask=person.send_ask, platform_tool_of=_platform_tool
+        )
         with pytest.raises(LookupError, match=r"^no task agent$"):
             await asking.decide_tool_call("Bash", {}, ToolPermissionContext(agent_id="agent"))
         assert person.asked == []
@@ -357,7 +384,9 @@ def test_the_ask_of_an_agent_of_a_refused_turn_is_denied_and_not_sent(
 
     async def go() -> None:
         person = Person(answered({}))
-        asking = PermissionCallback(work_of=work_of, turn_in_flight=_turn_in_flight, send_ask=person.send_ask)
+        asking = PermissionCallback(
+            work_of=work_of, turn_in_flight=_turn_in_flight, send_ask=person.send_ask, platform_tool_of=_platform_tool
+        )
         result = await asking.decide_tool_call(tool_name, tool_input, ToolPermissionContext(agent_id="agent"))
         assert result == PermissionResultDeny(message="ask outside a turn names no open work")
         assert person.asked == []
@@ -418,11 +447,14 @@ def test_an_agents_ask_is_its_nearest_open_works_else_the_turn_in_flights(
 
         person = Person(answered({"decision": "allow"}))
         tasks = await _tasks(*starts)
-        asking = PermissionCallback(work_of=tasks.work_of, turn_in_flight=no_turn, send_ask=person.send_ask)
+        asking = PermissionCallback(
+            work_of=tasks.work_of, turn_in_flight=no_turn, send_ask=person.send_ask, platform_tool_of=_platform_tool
+        )
         await asking.decide_tool_call("Bash", {}, ToolPermissionContext(agent_id="agent"))
         stamp: dict[str, Any] = {} if work_id is None else {"work_id": work_id}
+        question = ToolPermission(tool_name="Bash", platform_tool=None, tool_input={}, reason=None, blocked_path=None)
         assert person.asked == [
-            AskFrame(seq=SEQ, turn=turn, question="Bash\n{}", answer_format="form", schema=DECISION_FORM, **stamp)
+            AskFrame(seq=SEQ, turn=turn, question=question, answer_format="form", schema=DECISION_FORM, **stamp)
         ]
 
     asyncio.run(go())

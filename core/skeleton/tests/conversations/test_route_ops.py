@@ -21,20 +21,35 @@ from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.record_scripts import _DROP_ROUTE_THREADS_LUA
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations import conversations as ops
-from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError, ValidationRejectedError
+from tai42_skeleton.operations.errors import (
+    BadRequestError,
+    ConflictError,
+    NotFoundError,
+    NotSupportedError,
+    ValidationRejectedError,
+)
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.jq_owner_views import serve_owner_views
 from .._fakes.live_principals import every_owner_live
 from .._fakes.memory_resource_manager import resource_manager_holding
 from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.session_target_owner import sessions_owned_by
 from .._fakes.stored_file_ownership import HeldStoredFiles, install_stored_file_ownership
-from .conftest import DOOR_RULE_REFUSALS, _assert_park_cancelled, _seed_park, conversations_router, create_record
+from .conftest import (
+    DOOR_RULE_REFUSALS,
+    ROUTE_OWN_SETTINGS,
+    _assert_park_cancelled,
+    _seed_park,
+    conversations_router,
+    create_record,
+)
 
 
 class _FakeRouteRequest:
@@ -132,6 +147,47 @@ async def test_route_create_seam_binds_extractor_to_the_operation(wired):
     stored = await wired.get_route("fast")
     assert stored is not None
     assert stored.turns_per_hour_override == 6000
+
+
+async def _create_through_the_http_door(route_name: str, **own: Any) -> None:
+    from tai42_skeleton.operations.decorator import operation_metadata_of
+
+    body = {
+        "door": "api:conversations-messages",
+        "target_kind": "agent",
+        "target_name": "relay",
+        "runs_as": "svc",
+        **own,
+    }
+    kwargs = await conversations_router()._extract_route_create(cast(Any, _FakeRouteRequest(body, route_name)))
+    await operation_metadata_of(ops.create_conversation_route).func(**kwargs)
+
+
+async def test_a_route_s_own_settings_reach_the_stored_row_and_an_edit_without_them_unsets_them(wired):
+    await _create_through_the_http_door("chat", **ROUTE_OWN_SETTINGS)
+    assert wired.rows["chat"].model_dump(include=set(ROUTE_OWN_SETTINGS)) == ROUTE_OWN_SETTINGS
+
+    await _create_through_the_http_door("chat")
+    assert wired.rows["chat"].model_dump(include=set(ROUTE_OWN_SETTINGS)) == dict.fromkeys(ROUTE_OWN_SETTINGS)
+
+
+@pytest.mark.parametrize("name", list(ROUTE_OWN_SETTINGS))
+async def test_a_refused_own_setting_leaves_the_stored_row(wired, name: str):
+    await _create_through_the_http_door("chat", **ROUTE_OWN_SETTINGS)
+    stored = wired.rows["chat"]
+    with pytest.raises(BadRequestError, match=name):
+        await _create_through_the_http_door("chat", **{name: -1})
+    # The MCP tool and a direct call bypass the HTTP extractor.
+    with pytest.raises(BadRequestError, match=name):
+        await ops.create_conversation_route(
+            route_name="chat",
+            door="api:conversations-messages",
+            target_kind="agent",
+            target_name="relay",
+            runs_as="svc",
+            **cast(Any, {name: -1}),
+        )
+    assert wired.rows["chat"] == stored
 
 
 async def test_route_create_seam_persists_reply_texts(wired):
@@ -397,7 +453,7 @@ async def test_a_second_route_claiming_one_channel_identity_is_refused(wired):
     )
     # The same number under a different spelling is one identity, so the second route is
     # refused here rather than leaving the routing table unresolvable.
-    with pytest.raises(BadRequestError, match="already routed by 'line-a'"):
+    with pytest.raises(ConflictError, match="is routed by line-a"):
         await ops.create_conversation_route(
             route_name="line-b",
             door="channel:twilio",
@@ -685,6 +741,29 @@ async def test_create_refuses_a_tool_target_only_expr_on_an_agent_target(wired):
     assert "chat" not in wired.rows
 
 
+async def test_a_create_compiles_in_its_maker_s_view_and_an_edit_in_the_stored_owner_s(wired):
+    async def write() -> None:
+        await ops.create_conversation_route(
+            route_name="chat",
+            door="api:conversations-messages",
+            target_kind="agent",
+            target_name="relay",
+            runs_as="svc",
+            start_expr=TemplatedText(content="{text: marked}"),
+        )
+
+    serve_owner_views(**{DEPLOYMENT_PRINCIPAL: 'def marked: "m";'})
+    await write()
+    assert wired.rows["chat"].owner == DEPLOYMENT_PRINCIPAL
+
+    wired.rows["chat"] = wired.rows["chat"].model_copy(update={"owner": "alice"})
+    with pytest.raises(BadRequestError, match="marked/0 is not defined"):
+        await write()
+    serve_owner_views(alice='def marked: "a";')
+    await write()
+    assert wired.rows["chat"].owner == "alice"
+
+
 async def test_create_stores_a_start_and_a_reply_expr_on_an_agent_target(wired):
     await ops.create_conversation_route(
         route_name="chat",
@@ -940,17 +1019,17 @@ async def test_an_interrupted_delete_is_finished_by_a_retry_instead_of_404ing(wi
     )
     await _seed_thread_on("chat", door="api:conversations-messages", thread_id="bridge:chat:alice/user-1")
     settings = ConversationsSettings()
-    inner = record_redis.zrem
+    inner = record_redis.eval
     blown = False
 
-    async def _blows_up_once(key, *members):
+    async def _drop_blows_up_once(script, numkeys, *keys_and_args):
         nonlocal blown
-        if not blown:
+        if script == _DROP_ROUTE_THREADS_LUA and not blown:
             blown = True
             raise TimeoutError("redis socket timeout")
-        return await inner(key, *members)
+        return await inner(script, numkeys, *keys_and_args)
 
-    monkeypatch.setattr(record_redis, "zrem", _blows_up_once)
+    monkeypatch.setattr(record_redis, "eval", _drop_blows_up_once)
 
     with pytest.raises(TimeoutError):
         await ops.delete_conversation_route("chat")
@@ -1102,7 +1181,9 @@ async def test_unclaimed_channel_identity_rejects_a_blank_identity(wired):
     from tai42_skeleton.conversations import route_writes
 
     with pytest.raises(route_writes.RouteWriteRefusedError, match="invalid our_identity"):
-        await route_writes._unclaimed_channel_identity(wired, route_name="line", channel="twilio", our_identity="   ")
+        await route_writes._unclaimed_channel_identity(
+            wired, route_name="line", channel="twilio", our_identity="   ", field="our_identity"
+        )
 
 
 async def test_operations_501_without_a_backend(monkeypatch):
@@ -1128,8 +1209,6 @@ async def test_the_route_kind_holds_no_record_without_a_backend(monkeypatch):
     registration = ops.route_registration()
     assert await registration.list_by_owner("alice") == []
     assert await registration.records_named(["chat"]) == []
-    with pytest.raises(RecordOutOfReachError):
-        await registration.write_enabled("chat", False)
 
 
 async def test_delete_route_cascade_cancels_every_thread_park(wired, record_redis, interactions_parks):
@@ -1183,9 +1262,9 @@ async def test_delete_route_cancels_parks_before_removing_the_routing_row(
     real_cancel = interactions_helper.cancel_parks_for_thread
     real_delete = manager.delete_route
 
-    async def _cancel(thread_id: str, *, also_subjects=(), reason: str):
+    async def _cancel(thread_id: str, *, addressed=None, reason: str):
         order.append("cancel")
-        return await real_cancel(thread_id, also_subjects=also_subjects, reason=reason)
+        return await real_cancel(thread_id, addressed=addressed, reason=reason)
 
     async def _delete(route_name: str):
         order.append("delete_route")
@@ -1530,7 +1609,7 @@ async def test_the_delegation_check_runs_before_the_bind_check(wired, monkeypatc
     assert "chat" not in wired.rows
 
 
-async def test_a_duplicate_channel_claim_reads_the_full_prefixed_text(wired):
+async def test_a_duplicate_channel_claim_names_the_route_that_holds_it(wired):
     await ops.create_conversation_route(
         route_name="r",
         door="channel:twilio",
@@ -1539,7 +1618,7 @@ async def test_a_duplicate_channel_claim_reads_the_full_prefixed_text(wired):
         runs_as="svc",
         our_identity="i",
     )
-    with pytest.raises(BadRequestError) as caught:
+    with pytest.raises(ConflictError) as caught:
         await ops.create_conversation_route(
             route_name="r2",
             door="channel:twilio",
@@ -1548,7 +1627,7 @@ async def test_a_duplicate_channel_claim_reads_the_full_prefixed_text(wired):
             runs_as="svc",
             our_identity="i",
         )
-    assert str(caught.value) == "invalid conversation route: channel 'twilio' identity 'i' is already routed by 'r'"
+    assert str(caught.value) == "i is routed by r"
     assert "r2" not in wired.rows
 
 

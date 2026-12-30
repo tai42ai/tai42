@@ -1,13 +1,18 @@
 """The resolver — the one place a connection is chosen and handed out, at the moment of use.
 
-``resolve_connection`` chooses a principal's connection of a connector (a ``one`` connector: the
-principal's own private one, else the deployment's shared one; a ``many`` connector: the one the
-``connection`` argument names among the principal's own and the shared ones, else the only one).
-``resolve_shared_connection`` resolves the connection a setting names, which must be shared.
-``resolve_named_connection`` resolves the connection a listing act names, which must be the principal's
-own or shared. Each refuses a connector no installed item ships, then applies the one state rule
+A principal's candidates among the connections of a connector are, on a ``one`` connector, their own
+holding their private slot, else the one holding the shared slot; on a ``many`` connector, those not
+``revoked`` among their own and the shared ones. ``resolve_connection`` serves the candidate of a
+use, ``resolve_signin_connection`` a sign-in's. ``resolve_named_connection`` serves the connection a
+listing act names, which must be the principal's own or a shared one, ``resolve_shared_connection``
+the one a setting names, which must be shared, ``resolve_own_connection`` the principal's private
+one alone. ``resolve_by_account`` and ``resolve_by_id`` serve a connection with no principal bound and
+answer a refusal instead of raising it.
+
+Each refuses a connection whose connector the principal it resolves for may not use (with no
+principal: one the registry does not hold), then applies the one state rule
 (:func:`~tai42_skeleton.connectors.runtime.refresh.serve_record`: ``connected`` used, ``expired``
-refreshed and used or refused, ``revoked`` and ``error`` refused), its refusal naming whose
+refreshed and used or refused, ``revoked`` and ``error`` refused), the refusal naming whose
 connection it is. Every refusal is a
 :class:`~tai42_contract.connectors.errors.ConnectionRefusedByResolverError` carrying the text the
 person reads. The result lives no longer than the act that asked.
@@ -15,100 +20,156 @@ person reads. The result lives no longer than the act that asked.
 
 from __future__ import annotations
 
-import logging
-from collections.abc import Callable
-
 from tai42_contract.access_control import acting_principal
-from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
-from tai42_contract.connectors.installed import InstalledConnector
-from tai42_contract.connectors.models import ConnectionCredential, ConnectionRecord, ResolvedConnection
-from tai42_contract.connectors.store import LiveConnection
+from tai42_contract.connectors.errors import ConnectionRefusedByResolverError, ConnectorOutOfReachError
+from tai42_contract.connectors.models import (
+    CONNECTION_KIND,
+    ConnectionCredential,
+    ConnectionFacts,
+    ConnectionRecord,
+    ConnectionRefusal,
+    ResolvedConnection,
+)
+from tai42_contract.connectors.store import StoredConnection
+from tai42_contract.ownership import RecordDisabledError
 
 from tai42_skeleton.authz.execution_identity import get_execution_identity
-from tai42_skeleton.connectors.providers.registry import get_connector, not_installed_message
+from tai42_skeleton.connectors.providers.registry import (
+    ConnectorEntry,
+    ConnectorRefusal,
+    ConnectorUse,
+    get_connector,
+    usable_connector,
+)
 from tai42_skeleton.connectors.runtime.refresh import ConnectorStateRefusedError, serve_record
-from tai42_skeleton.connectors.shared_setting import require_shared
+from tai42_skeleton.connectors.shared_setting import missing_refusal, require_shared
 from tai42_skeleton.connectors.store import token_store
-from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError, load_record_with_blob, open_record
-
-logger = logging.getLogger(__name__)
+from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError, load_as_stored, open_record
 
 
-def _installed(connector_id: str) -> InstalledConnector:
+class SeveralConnectionsHeldError(ConnectionRefusedByResolverError):
+    """The principal holds several connections of a ``many`` connector and none was named."""
+
+
+#: A connector as the one a connection is resolved for may use it, or why they may not.
+_Reached = ConnectorEntry | ConnectorRefusal
+
+# -- The connector ----------------------------------------------------------
+
+
+async def _connector_for(connector_id: str, principal: str | None, *, admitted: ConnectorUse | None = None) -> _Reached:
+    """The connector as ``principal`` reaches it."""
+    try:
+        return await usable_connector(connector_id, principal, admitted=admitted)
+    except (ConnectorOutOfReachError, RecordDisabledError) as exc:
+        return exc
+
+
+def _registered_connector(connector_id: str) -> _Reached:
+    """The connector as a read with no principal has it: whatever the registry holds."""
     try:
         return get_connector(connector_id)
-    except KeyError as exc:
-        raise ConnectionRefusedByResolverError(not_installed_message(connector_id)) from exc
+    except KeyError:
+        return ConnectorOutOfReachError(connector_id)
 
 
-def _none_held(connector_id: str, principal: str) -> ConnectionRefusedByResolverError:
-    return ConnectionRefusedByResolverError(
-        f"no connection for {connector_id}: {principal} has none and the deployment shares none"
-    )
+# -- The candidates ---------------------------------------------------------
+
+
+def _usable_by(facts: ConnectionFacts, principal: str) -> bool:
+    """Whether the connection is ``principal``'s own or a shared one."""
+    return facts.shared or facts.owner == principal
+
+
+def _is_candidate(facts: ConnectionFacts) -> bool:
+    """Whether it may be chosen: it holds a slot on a ``one`` connector, is not ``revoked`` on a ``many``."""
+    return facts.state != "revoked" if facts.single is None else facts.single
 
 
 def _not_yours(connection_id: str) -> ConnectionRefusedByResolverError:
     return ConnectionRefusedByResolverError(f"connection {connection_id} is not yours")
 
 
-def _usable_by(record: ConnectionRecord, principal: str) -> bool:
-    """Whether ``principal`` may use ``record``: its own private connection, or a shared one."""
-    return record.shared or record.owner == principal
-
-
-def _opened(row: LiveConnection, connector_id: str, principal: str) -> ConnectionRecord:
-    """The sealed record of a row the slot columns chose, held to the connector asked and its own owner and visibility.
-
-    The columns are plain text a restore writes beside the sealed record; a row whose columns
-    disagree with its record is refused, and the record decides whose it is.
-    """
-    record = open_record(row.connection_id, row.blob)
-    if (record.connector_id, record.owner, record.visibility) != (connector_id, row.owner, row.visibility):
-        logger.error(
-            "connectors: connection %s: its stored slot (%s, %s, %s) disagrees with its sealed record (%s, %s, %s)",
-            row.connection_id,
-            connector_id,
-            row.owner,
-            row.visibility,
-            record.connector_id,
-            record.owner,
-            record.visibility,
-        )
-        raise ConnectionRefusedByResolverError(
-            f"connection {row.connection_id}: its stored slot disagrees with its sealed record; refused"
-        )
-    if not _usable_by(record, principal):
-        raise _not_yours(row.connection_id)
-    return record
-
-
-def _own_refusal(record: ConnectionRecord, state: str) -> str:
-    return f"your connection for {record.connector_id} is {state}: reconnect it"
-
-
-def _shared_refusal(record: ConnectionRecord, state: str) -> str:
-    return (
-        f"the deployment's shared connection for {record.connector_id} is {state}: an administrator must reconnect it"
+def _none_held(connector: _Reached) -> ConnectionRefusedByResolverError:
+    if not isinstance(connector, ConnectorEntry):
+        return ConnectionRefusedByResolverError(str(connector))
+    return ConnectionRefusedByResolverError(
+        f"you have no {connector.descriptor.noun.one} for {connector.display_name}: connect it"
     )
 
 
-def _named_refusal(record: ConnectionRecord, state: str) -> str:
-    return f"connection {record.connection_id} is {state}: its owner must reconnect it"
+def _opened(row: StoredConnection) -> tuple[ConnectionRecord, StoredConnection]:
+    return open_record(row), row
 
 
-def _whose(record: ConnectionRecord) -> Callable[[ConnectionRecord, str], str]:
-    return _shared_refusal if record.shared else _own_refusal
+async def _load(connection_id: str) -> tuple[ConnectionRecord, StoredConnection] | None:
+    """The record of ``connection_id`` as stored, ``None`` where none is stored; an unreadable one raises."""
+    try:
+        return await load_as_stored(connection_id)
+    except ConnectionNotFoundError:
+        return None
 
 
-async def _hand_out(
-    loaded: tuple[ConnectionRecord, bytes], refusal: Callable[[ConnectionRecord, str], str]
-) -> ResolvedConnection:
-    """Apply the one state rule to the loaded record and build the result, refusing a refusing state by ``refusal``."""
+async def _candidate(
+    connector_id: str, connector: _Reached, principal: str
+) -> tuple[ConnectionRecord, StoredConnection] | None:
+    """The one connection ``principal`` would be served, as stored, whatever its state; ``None`` where they have none.
+
+    One store read. Their own goes before a shared one; several on a ``many`` connector are refused.
+    """
+    usable = await token_store().usable_connections(connector_id, principal)
+    candidates = [row for row in usable if _is_candidate(row.facts)]
+    if not candidates:
+        return None
+    if len(candidates) > 1 and isinstance(connector, ConnectorEntry) and connector.cardinality == "many":
+        raise SeveralConnectionsHeldError(
+            f"you hold {len(candidates)} {connector.descriptor.noun.many} for {connector.display_name}: "
+            "name one in connection"
+        )
+    return _opened(min(candidates, key=lambda row: row.facts.shared))
+
+
+async def _named_candidate(
+    connector_id: str, principal: str, connection_id: str
+) -> tuple[ConnectionRecord, StoredConnection]:
+    """The connection the ``connection`` argument names, refused where it is none of ``principal``'s candidates."""
+    loaded = await _load(connection_id)
+    if loaded is None:
+        raise _not_yours(connection_id)
     record = loaded[0]
+    if record.connector_id != connector_id or not _usable_by(record, principal) or not _is_candidate(record):
+        raise _not_yours(connection_id)
+    return loaded
+
+
+# -- Serving ----------------------------------------------------------------
+
+
+def _state_refusal(named: str, record: ConnectionRecord, refused: ConnectorStateRefusedError) -> str:
+    """The text of a connection, ``named`` as the person reads it, in the state it was ``refused`` for."""
+    if refused.state == "error":
+        return f"{named}: {refused.state_text}"
+    if not record.shared:
+        return f"{named} is {refused.state}: reconnect it"
+    return f"{named} is {refused.state}" + (f": {refused.state_text}" if refused.state_text else "")
+
+
+async def _hand_out(loaded: tuple[ConnectionRecord, StoredConnection], connector: _Reached) -> ResolvedConnection:
+    """Serve the loaded record under the one state rule, or refuse it naming whose connection it is.
+
+    A connection whose connector is out of reach or disabled is named by the words it was made under.
+    """
+    record = loaded[0]
+    whose = "the shared" if record.shared else "your"
+    if not isinstance(connector, ConnectorEntry):
+        raise ConnectionRefusedByResolverError(
+            f"{whose} {CONNECTION_KIND.noun.one} for {record.connector_display_name}: {connector}"
+        )
     try:
         served = await serve_record(record.connection_id, loaded=loaded)
     except ConnectorStateRefusedError as exc:
-        raise ConnectionRefusedByResolverError(refusal(record, exc.state)) from exc
+        named = f"{whose} {connector.descriptor.noun.one} for {connector.display_name}"
+        raise ConnectionRefusedByResolverError(_state_refusal(named, record, exc)) from exc
     assert served is not None  # noqa: S101 serve_record answers a record whenever it may refresh
     return resolved_of(served)
 
@@ -118,137 +179,115 @@ def resolved_of(served: ConnectionRecord) -> ResolvedConnection:
     return ResolvedConnection(
         id=served.connection_id,
         connector_id=served.connector_id,
-        shared=served.shared,
+        connector_display_name=served.connector_display_name,
         way=served.way,
+        kind=served.kind,
+        owner=served.owner,
+        shared=served.shared,
+        account_identity=served.account_identity,
+        details=dict(served.details),
+        settings=dict(served.settings),
         enabled_sub_services=list(served.enabled_sub_services),
+        granted_scopes=list(served.granted_scopes),
+        scopes_wanted=list(served.scopes_wanted),
+        grant=served.grant,
+        state=served.state,
+        state_text=served.state_text,
+        vendor_revocation=served.vendor_revocation,
+        single=served.single,
+        created_at=served.created_at,
+        credential_written_at=served.credential_written_at,
         expires_at=served.access_token_expires_at,
         credential=ConnectionCredential(access_token=served.access_token, fields=dict(served.config_values)),
     )
 
 
-async def _load(connection_id: str) -> tuple[ConnectionRecord, bytes] | None:
-    """The record of ``connection_id`` with its ciphertext, ``None`` where none is stored; an unreadable one raises."""
-    try:
-        return await load_record_with_blob(connection_id)
-    except ConnectionNotFoundError:
-        return None
+# -- The reads for a principal ----------------------------------------------
 
 
 async def resolve_connection(
-    connector_id: str, principal: str | None, connection: str | None = None
+    connector_id: str, principal: str | None, connection: str | None = None, *, admitted: ConnectorUse | None = None
 ) -> ResolvedConnection:
-    """``principal``'s connection of ``connector_id``, chosen and handed out under the one state rule.
+    """``principal``'s connection of ``connector_id``, chosen and served, in one store read where nothing is refreshed.
 
-    Chosen as :func:`_choose_connection` chooses it.
-    """
-    loaded = await _choose_connection(connector_id, principal, connection)
-    return await _hand_out(loaded, _whose(loaded[0]))
-
-
-async def _choose_connection(
-    connector_id: str, principal: str | None, connection: str | None = None
-) -> tuple[ConnectionRecord, bytes]:
-    """The record of ``principal``'s connection of ``connector_id`` and its ciphertext, as stored, whatever its state.
-
-    One store read per use: a ``one`` connector (``connection`` not read) reads the connector's
-    connections the principal may use, and the principal's own private one decides where one
-    exists, whatever its state (the one holding the connector's slot, where a replaced record stands
-    beside it); only a principal with none takes the deployment's shared one. A
-    ``many`` connector: ``connection`` names one of the principal's own or the shared ones, read
-    by its id (``connection <id> is not yours`` otherwise); absent, the usable ones are read and
-    exactly one is chosen, several refused naming them. With no principal bound the call is refused.
+    On a ``many`` connector ``connection`` names one of the candidates (``connection <id> is not
+    yours`` otherwise); absent, the only candidate is chosen and several are refused. A ``one``
+    connector does not read ``connection``. With no principal bound the call is refused. ``admitted``
+    is the use of a connector the dispatch gate admitted for this call.
     """
     if principal is None:
         raise ConnectionRefusedByResolverError(
             "resolve_connection refuses to resolve a connection with no execution identity bound"
         )
-    entry = _installed(connector_id)
-    if entry.cardinality == "many" and connection is not None:
-        loaded = await _load(connection)
-        if loaded is None or loaded[0].connector_id != connector_id or not _usable_by(loaded[0], principal):
-            raise _not_yours(connection)
-        return loaded
-    loaded = await _usable_chosen(entry, principal)
+    connector = await _connector_for(connector_id, principal, admitted=admitted)
+    if connection is not None and isinstance(connector, ConnectorEntry) and connector.cardinality == "many":
+        return await _hand_out(await _named_candidate(connector_id, principal, connection), connector)
+    loaded = await _candidate(connector_id, connector, principal)
     if loaded is None:
-        raise _none_held(connector_id, principal)
-    return loaded
+        raise _none_held(connector)
+    return await _hand_out(loaded, connector)
 
 
-async def _usable_chosen(entry: InstalledConnector, principal: str) -> tuple[ConnectionRecord, bytes] | None:
-    """The record the one-or-many rule chooses among ``principal``'s usable connections, and its ciphertext.
+async def resolve_own_connection(connector_id: str, principal: str) -> ResolvedConnection:
+    """``principal``'s own private connection of the ``one`` connector ``connector_id``, never the shared one.
 
-    One store read; ``None`` where the principal holds none and none is shared.
+    Served or refused as :func:`resolve_connection` serves theirs, whoever acts, in one store read
+    where nothing is refreshed.
     """
-    usable = await token_store().usable_connections(entry.connector.id, principal)
-    if not usable:
-        return None
-    return _chosen_of(usable, entry, principal)
-
-
-def _chosen_of(
-    usable: list[LiveConnection], entry: InstalledConnector, principal: str
-) -> tuple[ConnectionRecord, bytes]:
-    """The record the one-or-many rule chooses among ``usable``, which is not empty, and its ciphertext."""
-    connector_id = entry.connector.id
-    if entry.cardinality == "one":
-        own = [row for row in usable if row.visibility == "private"]
-        # A replaced record beside the principal's private one holds no slot and decides nothing.
-        holding = [row for row in own if row.single]
-        chosen = next(iter(holding or own or usable))
-        return _opened(chosen, connector_id, principal), chosen.blob
-    if len(usable) > 1:
-        records = [_opened(row, connector_id, principal) for row in usable]
-        named = ", ".join(
-            f"{record.connection_id} ({record.account_identity})" if record.account_identity else record.connection_id
-            for record in records
-        )
-        raise ConnectionRefusedByResolverError(
-            f"connector {connector_id}: {principal} holds {len(usable)} connections; name one in connection: {named}"
-        )
-    (only,) = usable
-    return _opened(only, connector_id, principal), only.blob
+    connector = await _connector_for(connector_id, principal)
+    usable = await token_store().usable_connections(connector_id, principal)
+    own = next((row for row in usable if _is_candidate(row.facts) and not row.facts.shared), None)
+    if own is None:
+        raise _none_held(connector)
+    return await _hand_out(_opened(own), connector)
 
 
 async def resolve_shared_connection(setting: str, connection_id: str) -> ResolvedConnection:
-    """The connection ``setting`` names, which must be the deployment's shared one.
+    """The connection ``setting`` names, which must be a shared one.
 
     Fails CLOSED on an identity-less door: refused before any lookup when no execution identity is
-    bound. A connection id that names no connection is refused with the no-connection text for the
-    acting principal.
+    bound.
     """
     if get_execution_identity() is None:
         raise ConnectionRefusedByResolverError(
-            "resolve_shared_connection refuses to inject a connection credential with no execution "
-            "identity bound: an identity-less door must never receive the operator's credential"
+            f"resolve_shared_connection refuses to inject the credential of the connection {setting} names with no "
+            "execution identity bound: an identity-less door must never receive the operator's credential"
         )
     loaded = await _load(connection_id)
     if loaded is None:
-        raise _none_held(connection_id, acting_principal() or "the platform")
+        raise ConnectionRefusedByResolverError(missing_refusal(connection_id))
     record = loaded[0]
-    _installed(record.connector_id)
-    require_shared(setting, record)
-    return await _hand_out(loaded, _shared_refusal)
+    require_shared(record)
+    return await _hand_out(loaded, await _connector_for(record.connector_id, acting_principal()))
 
 
 async def resolve_named_connection(connection_id: str, principal: str) -> ResolvedConnection:
-    """The connection a listing act names, which must be ``principal``'s own or the deployment's shared one."""
+    """The connection a listing act names, which must be ``principal``'s own or a shared one."""
     loaded = await _load(connection_id)
     if loaded is None or not _usable_by(loaded[0], principal):
         raise _not_yours(connection_id)
-    _installed(loaded[0].connector_id)
-    return await _hand_out(loaded, _named_refusal)
+    return await _hand_out(loaded, await _connector_for(loaded[0].connector_id, principal))
+
+
+async def _signin_candidate(
+    connector_id: str, principal: str
+) -> tuple[tuple[ConnectionRecord, StoredConnection] | None, _Reached]:
+    """``principal``'s candidate of a sign-in connector, and the connector; none held out of its reach is refused."""
+    connector = await _connector_for(connector_id, principal)
+    loaded = await _candidate(connector_id, connector, principal)
+    if loaded is None and not isinstance(connector, ConnectorEntry):
+        raise _none_held(connector)
+    return loaded, connector
 
 
 async def resolve_signin_connection(connector_id: str, principal: str) -> ResolvedConnection | None:
-    """``principal``'s sign-in connection of ``connector_id``, else the deployment's shared one; ``None`` for neither.
+    """``principal``'s sign-in connection of ``connector_id``, else the shared one; ``None`` for neither.
 
     The chain is one of existence: a connection that exists in a refusing state is refused naming it,
     never passed over, so a caller's fall-back is reached only where ``None`` is answered.
     """
-    loaded = await _usable_chosen(_installed(connector_id), principal)
-    if loaded is None:
-        return None
-    return await _hand_out(loaded, _whose(loaded[0]))
+    loaded, connector = await _signin_candidate(connector_id, principal)
+    return None if loaded is None else await _hand_out(loaded, connector)
 
 
 async def chosen_signin_record(connector_id: str, principal: str) -> ConnectionRecord | None:
@@ -256,19 +295,59 @@ async def chosen_signin_record(connector_id: str, principal: str) -> ConnectionR
 
     Its state is not read, nothing is refreshed; ``None`` where the principal holds none and none is shared.
     """
-    loaded = await _usable_chosen(_installed(connector_id), principal)
+    loaded, _ = await _signin_candidate(connector_id, principal)
     return None if loaded is None else loaded[0]
 
 
-def signin_refusal(connector_id: str, principal: str) -> ConnectionRefusedByResolverError:
+def signin_refusal(connector_id: str) -> ConnectionRefusedByResolverError:
     """The refusal of a sign-in whose order ran out: no connection held, none shared, no fall-back set."""
-    return _none_held(connector_id, principal)
+    return _none_held(_registered_connector(connector_id))
+
+
+# -- The reads with no principal --------------------------------------------
+
+
+async def _served_or_refused(
+    loaded: tuple[ConnectionRecord, StoredConnection],
+) -> ResolvedConnection | ConnectionRefusal:
+    try:
+        return await _hand_out(loaded, _registered_connector(loaded[0].connector_id))
+    except ConnectionRefusedByResolverError as exc:
+        return ConnectionRefusal(str(exc))
+
+
+async def resolve_by_account(connector_id: str, account_identity: str) -> ResolvedConnection | ConnectionRefusal | None:
+    """The connection of the ``many`` connector ``connector_id`` made for ``account_identity``, whoever owns it.
+
+    Served or refused as any other; ``None`` where the account has none not ``revoked``. No principal is needed.
+    """
+    row = await token_store().account_connection(connector_id, account_identity)
+    return None if row is None else await _served_or_refused(_opened(row))
+
+
+async def resolve_by_id(connection_id: str) -> ResolvedConnection | ConnectionRefusal | None:
+    """The connection ``connection_id`` names, whoever owns it, served or refused; ``None`` where none stands.
+
+    No principal is needed.
+    """
+    loaded = await _load(connection_id)
+    return None if loaded is None else await _served_or_refused(loaded)
+
+
+async def list_connections(connector_id: str) -> list[ConnectionFacts]:
+    """The non-secret facts of every connection of ``connector_id``, whoever owns it; no principal is needed."""
+    return [row.facts for row in await token_store().live_connections(connector_id)]
 
 
 __all__ = [
+    "SeveralConnectionsHeldError",
     "chosen_signin_record",
+    "list_connections",
+    "resolve_by_account",
+    "resolve_by_id",
     "resolve_connection",
     "resolve_named_connection",
+    "resolve_own_connection",
     "resolve_shared_connection",
     "resolve_signin_connection",
     "resolved_of",

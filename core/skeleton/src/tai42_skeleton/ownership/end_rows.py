@@ -1,7 +1,8 @@
 """``principal_ends``: one row per ended principal that had something to work on, and the hold its worker keeps on it.
 
-The row's ``works_on`` is what the act works on; ``expired``, ``revoked``, ``removed_with_account``,
-``passed`` and ``needs_key`` are what each step did, each written by the step that did it in one
+The row's ``works_on`` is what the act works on and ``holders`` what depended on each thing it
+removes, both written with the row; ``expired``, ``revoked``, ``removed_with_account``,
+``passed``, ``needs_key`` and ``released`` are what each step did, each written by the step that did it in one
 write fenced by the worker's hold, or by the close of an act not done. Every write is made on the
 connection of the principal guard's transaction it runs under, exclusive or shared; the
 completer's take opens its own.
@@ -9,11 +10,14 @@ completer's take opens its own.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final, Literal, cast
 
 from tai42_contract.access_control.models import PrincipalKind
+from tai42_contract.connectors import CONNECTION_KIND
+from tai42_contract.sessions import SESSION_KIND
+from tai42_contract.tools import ReferenceHolder
 from tai42_kit.clients.impl.postgres import Json
 
 from tai42_skeleton.db.transactions import skeleton_transaction
@@ -36,6 +40,36 @@ class KindNames:
 
 
 @dataclass(frozen=True, slots=True)
+class RemovedNames(KindNames):
+    """The records of one kind an end removes; ``served_names`` the tool names served under each that serves any."""
+
+    served_names: dict[str, list[str]] = field(default_factory=dict)
+
+    def as_json(self) -> dict[str, Any]:
+        """The JSON form a row keeps."""
+        return {**KindNames.as_json(self), "served_names": self.served_names}
+
+
+@dataclass(frozen=True, slots=True)
+class ThingHolders:
+    """What depended on one removed thing: the thing's kind key, one-form noun and name, then each holder."""
+
+    kind: str
+    noun: str
+    name: str
+    holders: list[ReferenceHolder]
+
+    def as_json(self) -> dict[str, Any]:
+        """The JSON form a row keeps."""
+        return {
+            "kind": self.kind,
+            "noun": self.noun,
+            "name": self.name,
+            "holders": [holder.model_dump() for holder in self.holders],
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class RevokedConnection:
     """A connection the act revoked, with the vendor's answer to the revocation of its grant."""
 
@@ -45,17 +79,26 @@ class RevokedConnection:
 
 @dataclass(frozen=True, slots=True)
 class WorksOn:
-    """What one end works on: sessions to expire, connections to revoke, records to remove and to pass."""
+    """What one end works on: sessions to expire, connections to revoke, records to remove, to pass and to release.
+
+    ``release`` names the records shared with the principal by name. ``sandbox`` names the principal's
+    command sandbox sessions to end with their disks.
+    """
 
     expire: list[str] = field(default_factory=list)
     revoke: list[str] = field(default_factory=list)
-    remove: list[KindNames] = field(default_factory=list)
+    remove: list[RemovedNames] = field(default_factory=list)
     passes: list[KindNames] = field(default_factory=list)
+    release: list[KindNames] = field(default_factory=list)
+    sandbox: list[str] = field(default_factory=list)
 
     def count(self) -> int:
-        """How many things the end works on."""
-        listed = sum(len(group.names) for group in (*self.remove, *self.passes))
-        return len(self.expire) + len(self.revoke) + listed
+        """How many things the end works on, one that two steps work on counted once."""
+        things = {(SESSION_KIND.key, name) for name in self.expire}
+        things.update((CONNECTION_KIND.key, name) for name in self.revoke)
+        for group in (*self.remove, *self.passes, *self.release):
+            things.update((group.kind, name) for name in group.names)
+        return len(things) + len(self.sandbox)
 
     def as_json(self) -> dict[str, Any]:
         """The JSON form a row keeps."""
@@ -64,6 +107,8 @@ class WorksOn:
             "revoke": self.revoke,
             "remove": [group.as_json() for group in self.remove],
             "pass": [group.as_json() for group in self.passes],
+            "release": [group.as_json() for group in self.release],
+            "sandbox": self.sandbox,
         }
 
 
@@ -76,9 +121,31 @@ def works_on_of(value: dict[str, Any]) -> WorksOn:
     return WorksOn(
         expire=list(value["expire"]),
         revoke=list(value["revoke"]),
-        remove=_kind_names(value["remove"]),
+        remove=[
+            RemovedNames(
+                kind=group["kind"],
+                noun=group["noun"],
+                names=list(group["names"]),
+                served_names={name: list(served) for name, served in group["served_names"].items()},
+            )
+            for group in value["remove"]
+        ],
         passes=_kind_names(value["pass"]),
+        release=_kind_names(value["release"]),
+        sandbox=list(value["sandbox"]),
     )
+
+
+def _holders_of(values: list[dict[str, Any]]) -> list[ThingHolders]:
+    return [
+        ThingHolders(
+            kind=value["kind"],
+            noun=value["noun"],
+            name=value["name"],
+            holders=[ReferenceHolder.model_validate(holder) for holder in value["holders"]],
+        )
+        for value in values
+    ]
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,11 +163,13 @@ class EndRow:
     administrator_kind: PrincipalKind
     kind: EndKind
     works_on: WorksOn
+    holders: list[ThingHolders]
     expired: list[str]
     revoked: list[RevokedConnection]
     removed_with_account: list[KindNames]
     passed: list[KindNames]
     needs_key: list[str]
+    released: list[KindNames]
     written_at: datetime
     done_at: datetime | None
     administrator_told_at: datetime | None
@@ -114,15 +183,16 @@ class EndRow:
 
 _COLUMNS: Final = (
     "id, principal, principal_name, principal_kind, performed_by, performed_by_name, administrator, "
-    "administrator_name, administrator_kind, kind, works_on, expired, revoked, removed_with_account, passed, "
-    "needs_key, written_at, done_at, administrator_told_at, owner_told_at"
+    "administrator_name, administrator_kind, kind, works_on, holders, expired, revoked, removed_with_account, passed, "
+    "needs_key, released, written_at, done_at, administrator_told_at, owner_told_at"
 )
 
 _INSERT_SQL: Final = (
     "INSERT INTO principal_ends (id, principal, principal_name, principal_kind, performed_by, performed_by_name, "  # noqa: S608 -- constant fragments
-    "administrator, administrator_name, administrator_kind, kind, works_on, holder, lease_until) "
+    "administrator, administrator_name, administrator_kind, kind, works_on, holders, holder, lease_until) "
     "VALUES (%(id)s, %(principal)s, %(principal_name)s, %(principal_kind)s, %(performed_by)s, %(performed_by_name)s, "
-    "%(administrator)s, %(administrator_name)s, %(administrator_kind)s, %(kind)s, %(works_on)s, %(holder)s, "
+    "%(administrator)s, %(administrator_name)s, %(administrator_kind)s, %(kind)s, %(works_on)s, %(holders)s, "
+    "%(holder)s, "
     f"{LEASE_AHEAD}) RETURNING {_COLUMNS}"
 )
 
@@ -142,13 +212,15 @@ _OPEN_SQL: Final = (
 
 _TALLIES: Final = (
     "expired = %(expired)s, revoked = %(revoked)s, removed_with_account = %(removed_with_account)s, "
-    "passed = %(passed)s, needs_key = %(needs_key)s"
+    "passed = %(passed)s, needs_key = %(needs_key)s, released = %(released)s"
 )
 
 # Unfenced: it runs under the guard's exclusive lock, where no step of any record is in flight.
 _CLOSE_SQL: Final = f"UPDATE principal_ends SET {_TALLIES}, done_at = now(), holder = NULL WHERE id = %(id)s"  # noqa: S608 -- constant fragment
 
 _WORKS_ON_SQL: Final = "UPDATE principal_ends SET works_on = %(works_on)s WHERE id = %(id)s"
+
+_NAMES_SQL: Final = "UPDATE principal_ends SET works_on = %(works_on)s, holders = %(holders)s WHERE id = %(id)s"
 
 _READ_SQL: Final = f"SELECT {_COLUMNS} FROM principal_ends WHERE id = %(id)s"  # noqa: S608 -- constant fragment
 
@@ -213,6 +285,7 @@ def _row(values: tuple[Any, ...]) -> EndRow:
         administrator_kind=cast("PrincipalKind", named["administrator_kind"]),
         kind=cast("EndKind", named["kind"]),
         works_on=works_on_of(named["works_on"]),
+        holders=_holders_of(named["holders"]),
         expired=list(named["expired"]),
         revoked=[
             RevokedConnection(name=item["name"], vendor_revocation=item["vendor_revocation"])
@@ -221,6 +294,7 @@ def _row(values: tuple[Any, ...]) -> EndRow:
         removed_with_account=_kind_names(named["removed_with_account"]),
         passed=_kind_names(named["passed"]),
         needs_key=list(named["needs_key"]),
+        released=_kind_names(named["released"]),
         written_at=named["written_at"],
         done_at=named["done_at"],
         administrator_told_at=named["administrator_told_at"],
@@ -245,6 +319,7 @@ async def insert_end_on(
     performer: EndParty,
     kind: EndKind,
     works_on: WorksOn,
+    holders: list[ThingHolders],
     holder: str,
 ) -> EndRow:
     """Write the end's record on ``conn``'s transaction, its receiver the performer, held by ``holder``."""
@@ -263,6 +338,7 @@ async def insert_end_on(
                 "administrator_kind": performer.kind,
                 "kind": kind,
                 "works_on": Json(works_on.as_json()),
+                "holders": Json([thing.as_json() for thing in holders]),
                 "holder": holder,
                 "lease": lease_seconds(),
             },
@@ -310,11 +386,51 @@ async def release_pass_claim_on(conn: Any, principal: str, kind: str, name: str)
         kept = [group for group in passes if group.names]
         if kept == row.works_on.passes:
             continue
-        works_on = WorksOn(
-            expire=row.works_on.expire, revoke=row.works_on.revoke, remove=row.works_on.remove, passes=kept
-        )
+        works_on = replace(row.works_on, passes=kept)
         async with conn.cursor() as cursor:
             await cursor.execute(_WORKS_ON_SQL, {"id": row.id, "works_on": Json(works_on.as_json())})
+
+
+async def move_name_in_open_ends_on(conn: Any, principal: str, kind: str, name: str, new_name: str) -> None:
+    """Rename ``kind``'s record ``name``, ``principal``'s own, to ``new_name`` in each end of theirs not done.
+
+    Written on ``conn``'s transaction. What an end removes, what it passes and what depended on the
+    record follow it; the tool names served under it are tools' names and stay.
+    """
+
+    def moved(other: str) -> str:
+        return new_name if other == name else other
+
+    for row in await open_ends_on(conn, principal):
+        works_on = replace(
+            row.works_on,
+            remove=[
+                replace(
+                    group,
+                    names=[moved(other) for other in group.names],
+                    served_names={moved(other): served for other, served in group.served_names.items()},
+                )
+                if group.kind == kind
+                else group
+                for group in row.works_on.remove
+            ],
+            passes=[
+                replace(group, names=[moved(other) for other in group.names]) if group.kind == kind else group
+                for group in row.works_on.passes
+            ],
+        )
+        holders = [replace(thing, name=moved(thing.name)) if thing.kind == kind else thing for thing in row.holders]
+        if (works_on, holders) == (row.works_on, row.holders):
+            continue
+        async with conn.cursor() as cursor:
+            await cursor.execute(
+                _NAMES_SQL,
+                {
+                    "id": row.id,
+                    "works_on": Json(works_on.as_json()),
+                    "holders": Json([thing.as_json() for thing in holders]),
+                },
+            )
 
 
 async def read_end_on(conn: Any, end_id: str) -> EndRow:
@@ -346,6 +462,7 @@ def _tallies(row: EndRow) -> dict[str, Any]:
         "removed_with_account": Json([group.as_json() for group in row.removed_with_account]),
         "passed": Json([group.as_json() for group in row.passed]),
         "needs_key": Json(row.needs_key),
+        "released": Json([group.as_json() for group in row.released]),
     }
 
 
@@ -404,13 +521,16 @@ __all__ = [
     "EndParty",
     "EndRow",
     "KindNames",
+    "RemovedNames",
     "RevokedConnection",
+    "ThingHolders",
     "WorksOn",
     "close_end_on",
     "ended_party_on",
     "insert_end_on",
     "mark_administrator_told_on",
     "mark_owner_told_on",
+    "move_name_in_open_ends_on",
     "open_ends_on",
     "pending_receipts_on",
     "read_end_on",

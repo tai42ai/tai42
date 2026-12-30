@@ -15,6 +15,7 @@ import httpx
 
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.records import ConversationRecordStore
+from tai42_skeleton.conversations.settings import ConversationsSettings
 
 logger = logging.getLogger(__name__)
 
@@ -22,21 +23,27 @@ logger = logging.getLogger(__name__)
 _SIGNATURE_HEADER = "X-Tai-Signature"
 
 
-async def _deliver_api(store: ConversationRecordStore, record: ConversationRecord, token: str) -> bool:
-    """Drive one api record to its terminal state.
+async def _deliver_api(
+    store: ConversationRecordStore, record: ConversationRecord, token: str, settings: ConversationsSettings
+) -> bool:
+    """Drive one api record to its terminal state, under ``settings``, its route's.
 
     Returns ``False`` only where the record was found gone before its callback was POSTed or its
     poll-only answer turned readable.
     """
     from tai42_skeleton.conversations import delivery as _pkg
 
-    settings = store.settings
     if record.callback_url is None:
-        return await _turn_readable(store, record, token)
+        return await _turn_readable(store, record, token, settings)
     route = await _pkg.get_conversations_manager().get_route(record.route_name)
     if route is None or route.callback_secret is None:
         failed = await store.mark_failed(
-            record.message_id, await store.bump_attempt(record.message_id), time.time(), token, sends=[]
+            record.message_id,
+            await store.bump_attempt(record.message_id),
+            time.time(),
+            token,
+            sends=[],
+            retention_ttl_seconds=settings.answer_retention_ttl_seconds,
         )
         logger.error(
             "conversations: api record %s cannot be delivered — route %r is gone or carries no callback secret "
@@ -62,10 +69,17 @@ async def _deliver_api(store: ConversationRecordStore, record: ConversationRecor
             record.callback_url, body, signature, settings.delivery_callback_timeout_seconds
         )
         if status is not None and 200 <= status < 300:
-            await _record_callback_delivered(store, record, attempt, token)
+            await _record_callback_delivered(store, record, attempt, token, settings)
             return True
         if attempt >= settings.delivery_max_attempts:
-            failed = await store.mark_failed(record.message_id, attempt, time.time(), token, sends=[])
+            failed = await store.mark_failed(
+                record.message_id,
+                attempt,
+                time.time(),
+                token,
+                sends=[],
+                retention_ttl_seconds=settings.answer_retention_ttl_seconds,
+            )
             logger.error(
                 "conversations: api callback for record %s to %s exhausted %d attempts (last status %s; failed write "
                 "returned %d)",
@@ -100,10 +114,16 @@ async def _deliver_api(store: ConversationRecordStore, record: ConversationRecor
 
 
 async def _record_callback_delivered(
-    store: ConversationRecordStore, record: ConversationRecord, attempt: int, token: str
+    store: ConversationRecordStore,
+    record: ConversationRecord,
+    attempt: int,
+    token: str,
+    settings: ConversationsSettings,
 ) -> None:
     """Mark a record whose callback succeeded on ``attempt`` delivered; a write that changed nothing is one WARNING."""
-    delivered = await store.mark_delivered(record.message_id, [], attempt, time.time(), token)
+    delivered = await store.mark_delivered(
+        record.message_id, [], attempt, time.time(), token, retention_ttl_seconds=settings.answer_retention_ttl_seconds
+    )
     if delivered == -1:
         logger.warning(
             "conversations: api record %s is gone, its thread was forgotten; its callback had succeeded",
@@ -118,12 +138,21 @@ async def _record_callback_delivered(
         )
 
 
-async def _turn_readable(store: ConversationRecordStore, record: ConversationRecord, token: str) -> bool:
+async def _turn_readable(
+    store: ConversationRecordStore, record: ConversationRecord, token: str, settings: ConversationsSettings
+) -> bool:
     """Mark a poll-only record delivered; ``False`` where it is gone."""
     # A poll-only api route declares no callback: its answer is served by the poll door
     # (GET /api/conversations/{route}/messages/{message_id}), so delivery is terminal the
     # moment the outcome is written — nothing is POSTed and no send attempt is spent.
-    delivered = await store.mark_delivered(record.message_id, [], record.attempts, time.time(), token)
+    delivered = await store.mark_delivered(
+        record.message_id,
+        [],
+        record.attempts,
+        time.time(),
+        token,
+        retention_ttl_seconds=settings.answer_retention_ttl_seconds,
+    )
     if delivered == -1:
         logger.warning(
             "conversations: api record %s is gone, its thread was forgotten; it is poll-only and its answer was "

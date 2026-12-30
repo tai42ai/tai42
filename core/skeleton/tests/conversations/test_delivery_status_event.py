@@ -29,20 +29,16 @@ from tai42_skeleton.conversations.delivery_events import (
     DELIVERY_STATUS_CHANGED_EVENT_TOPIC,
     unreadable_payload,
 )
-from tai42_skeleton.conversations.models import (
-    TERMINAL_STATUSES,
-    AskReply,
-    AskSend,
-    ConversationRecord,
-    DeliveryStatus,
-)
+from tai42_skeleton.conversations.models import TERMINAL_STATUSES, ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.record_scripts import _F_DATA
+from tai42_skeleton.conversations.send_models import AskReply, AskSend
 from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
 from tai42_skeleton.conversations.turn import deliver_tool_completion
 from tai42_skeleton.hooks import cache as hooks_cache
 from tai42_skeleton.runs.chokepoint import delivery_fire
 
 from .conftest import (
+    RETENTION,
     FakeChannel,
     LuaEnv,
     _api_route,
@@ -195,7 +191,12 @@ async def _claimed(lua_env: LuaEnv, record: ConversationRecord) -> None:
 
 async def _provisional(lua_env: LuaEnv, record: ConversationRecord) -> None:
     await _claimed(lua_env, record)
-    assert await lua_env.store.mark_provisional(record.message_id, sent("w-1"), 1, time.time(), _TOKEN) == 1
+    assert (
+        await lua_env.store.mark_provisional(
+            record.message_id, sent("w-1"), 1, time.time(), _TOKEN, retention_ttl_seconds=RETENTION
+        )
+        == 1
+    )
 
 
 def test_the_topic_name_is_the_documented_one():
@@ -245,7 +246,12 @@ async def test_a_receipt_taken_during_the_send_fires_the_status_it_settled_on_ac
     assert await lua_env.store.ingest_receipt("m-1", "w-1", receipt, time.time()) == 2
     assert hooks.landed() == []
 
-    assert await lua_env.store.mark_provisional("m-1", sent("w-1"), 1, time.time(), _TOKEN) == code
+    assert (
+        await lua_env.store.mark_provisional(
+            "m-1", sent("w-1"), 1, time.time(), _TOKEN, retention_ttl_seconds=RETENTION
+        )
+        == code
+    )
 
     assert hooks.statuses("m-1") == [status]
 
@@ -291,7 +297,12 @@ async def test_a_receipt_landing_right_after_the_acceptance_fires_each_status_on
 
     _after_script(lua_env, monkeypatch, "conversations:record:provisional", _receipt)
 
-    assert await lua_env.store.mark_provisional("m-1", sent("w-1"), 1, time.time(), _TOKEN) == 1
+    assert (
+        await lua_env.store.mark_provisional(
+            "m-1", sent("w-1"), 1, time.time(), _TOKEN, retention_ttl_seconds=RETENTION
+        )
+        == 1
+    )
 
     assert sorted(hooks.statuses("m-1")) == ["delivered", "provisional"]
 
@@ -394,7 +405,7 @@ async def test_an_api_door_reply_fires_delivered(lua_env, hooks, monkeypatch):
 
     await delivery_module.deliver("m-poll")
     await delivery_module.deliver("m-callback")
-    assert await delivery_module.mark_wait_delivered("m-wait") is True
+    assert await delivery_module.mark_wait_delivered("m-wait", "chat") is True
 
     for message_id in ("m-poll", "m-callback", "m-wait"):
         [payload] = hooks.landed(message_id)
@@ -608,7 +619,12 @@ async def test_a_completion_record_fires_with_the_turn_it_answers(lua_env, hooks
 async def test_a_lost_lease_fires_nothing(lua_env, hooks):
     await _claimed(lua_env, _reply("m-1"))
 
-    assert await lua_env.store.mark_delivered("m-1", sent("w-1"), 1, time.time(), "another-worker") == -3
+    assert (
+        await lua_env.store.mark_delivered(
+            "m-1", sent("w-1"), 1, time.time(), "another-worker", retention_ttl_seconds=RETENTION
+        )
+        == -3
+    )
 
     assert hooks.landed() == []
 
@@ -635,7 +651,12 @@ async def test_a_hooks_manager_fault_leaves_the_record_as_written(lua_env, monke
     await _claimed(lua_env, _reply("m-1"))
 
     with caplog.at_level(logging.WARNING):
-        assert await lua_env.store.mark_provisional("m-1", sent("w-1"), 1, time.time(), _TOKEN) == 1
+        assert (
+            await lua_env.store.mark_provisional(
+                "m-1", sent("w-1"), 1, time.time(), _TOKEN, retention_ttl_seconds=RETENTION
+            )
+            == 1
+        )
 
     record = await lua_env.store.get_record("m-1")
     assert record is not None

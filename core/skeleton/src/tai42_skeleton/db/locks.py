@@ -47,7 +47,7 @@ async def take_name_locks_on(conn: Any, namespace: int, names: Collection[str]) 
     """Take the fleet-wide ``(namespace, name)`` advisory lock of each of ``names`` on ``conn``'s open transaction.
 
     Held to the transaction's end. One statement takes them in key order, so two holders of
-    overlapping names never deadlock; each acquire blocks as :func:`advisory_name_lock`'s does.
+    overlapping names never deadlock; each acquire blocks as :func:`advisory_names_lock`'s does.
     ``conn`` is a connection, inside a transaction, of the database holding the fact the locks protect.
     """
     keys = sorted({_name_lock_key(name) for name in names})
@@ -58,11 +58,11 @@ async def take_name_locks_on(conn: Any, namespace: int, names: Collection[str]) 
 
 
 @asynccontextmanager
-async def advisory_name_lock(component: str, namespace: int, name: str) -> AsyncIterator[None]:
-    """Hold the fleet-wide ``(namespace, name)`` advisory lock on ``component``'s database for the context body.
+async def advisory_names_lock(component: str, namespace: int, names: Collection[str]) -> AsyncIterator[None]:
+    """Hold the fleet-wide ``(namespace, name)`` advisory lock of each of ``names`` for the context body.
 
-    ``component`` is the kit DB component whose database holds the fact the lock protects, so
-    the lock binds no database its caller does not already use.
+    One statement takes them, on ``component``'s database: the kit DB component whose database
+    holds the fact the lock protects, so the lock binds no database its caller does not already use.
 
     *namespace* is a signed-int32 constant the calling feature owns, so two features
     locking the same name do not exclude each other. The acquire BLOCKS (it is not a
@@ -79,5 +79,12 @@ async def advisory_name_lock(component: str, namespace: int, name: str) -> Async
         pinned_connection(component_store_settings(component)) as conn,
         conn.transaction(),
     ):
-        await take_name_locks_on(conn, namespace, (name,))
+        await take_name_locks_on(conn, namespace, names)
+        yield
+
+
+@asynccontextmanager
+async def advisory_name_lock(component: str, namespace: int, name: str) -> AsyncIterator[None]:
+    """The lock of :func:`advisory_names_lock` over the one name ``name``."""
+    async with advisory_names_lock(component, namespace, (name,)):
         yield

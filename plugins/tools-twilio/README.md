@@ -49,13 +49,27 @@ uv add --editable ../tai42/plugins/tools-twilio
 | `get_twilio_number_webhook` | Reads one number's inbound-message webhook and returns its `sid`, `phone_number`, `sms_url`, and `sms_method`. |
 | `set_twilio_number_webhook` | Sets a number's inbound-message webhook to an https URL and returns the updated `sid`, `phone_number`, and `sms_url`. |
 
+## The Twilio connection
+
+The tools act as a Twilio account through the connector `twilio`, which the Twilio channel
+plugin (`tai42-channel-twilio`) ships: install it before this plugin. Each call goes out
+under the account SID and auth token of a connection the caller may use, their own or a
+shared one. A caller with several names the one to act as by its id, in the call's
+`connection` argument. A call with no connection to act as is refused before any request.
+
 ## Provisioning a number's inbound webhook
 
 These tools configure the Twilio side of an inbound-message flow: they point a
 number's "A message comes in" webhook at the platform's inbound endpoint so
 Twilio POSTs each message there. `list_twilio_numbers` finds the number's sid,
 `get_twilio_number_webhook` reads its current webhook, and
-`set_twilio_number_webhook` writes a new one:
+`set_twilio_number_webhook` writes a new one, called with:
+
+```json
+{ "phone_number_sid": "PN...", "sms_url": "https://app.example/api/channels/twilio/inbound" }
+```
+
+It returns:
 
 ```json
 { "sid": "PN...", "phone_number": "+15551234567", "sms_url": "https://app.example/api/channels/twilio/inbound" }
@@ -68,18 +82,16 @@ never echoed into the error.
 
 ## Configuration
 
-The tools read the same `CHANNEL_TWILIO_` credentials as the deployment's Twilio
-channel — one account SID, auth token, and REST base configure both.
+The tools read the REST base and timeout the deployment's Twilio channel reads: one value
+configures both.
 
 | Setting | Env var | Default | Purpose |
 | --- | --- | --- | --- |
-| Account SID | `CHANNEL_TWILIO_ACCOUNT_SID` | — | The Twilio account SID. Required. |
-| Auth token | `CHANNEL_TWILIO_AUTH_TOKEN` | — | The Twilio auth token. Required. |
 | API base | `CHANNEL_TWILIO_API_BASE_URL` | `https://api.twilio.com/2010-04-01` | Twilio REST origin (carries the API version prefix). |
 | Request timeout | `CHANNEL_TWILIO_HTTP_TIMEOUT_SECONDS` | `30` | Per-request timeout. |
 
-Credentials live only in the environment. A missing or empty required credential
-raises loudly (fails closed), naming its env var and never the value.
+The account SID and auth token are the connection's, never settings. A connection that
+lacks either raises loudly (fails closed), naming the connection and never the value.
 
 ## Development
 

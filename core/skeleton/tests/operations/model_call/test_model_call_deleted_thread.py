@@ -12,11 +12,13 @@ from typing import Any
 import pytest
 from tai42_contract.interactions import SuspendedInteraction
 from tai42_contract.presets import PresetBody
+from tai42_kit.llm.checkpoint import delete_checkpoint_thread
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, wait_reached
 
 from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.interactions import kill
-from tai42_skeleton.operations.model_call import thread_lease, thread_store
+from tai42_skeleton.operations.errors import BadRequestError
+from tai42_skeleton.operations.model_call import operation, thread_lease, thread_store
 from tai42_skeleton.operations.model_call.errors import (
     OwnCallsThreadDeleteError,
     ThreadBusyError,
@@ -24,7 +26,8 @@ from tai42_skeleton.operations.model_call.errors import (
 )
 from tai42_skeleton.operations.model_call.pause import resume, takedown
 from tai42_skeleton.operations.model_call.pause.index import pause_index
-from tai42_skeleton.operations.model_call.thread_store import delete_call_thread, target_thread
+from tai42_skeleton.operations.model_call.thread_lease import held_for_delete
+from tai42_skeleton.operations.model_call.thread_store import delete_call_thread, target_thread, thread_saver
 
 from ..._fakes.scripted_chat import answer
 from ._asking_platform import AskingPlatform, ask_call, asking_platform, step, tool_call
@@ -271,3 +274,32 @@ async def test_a_delete_by_a_run_of_its_own_started_inside_the_call_waits_for_it
     assert await outer == "went on"
     await deleting
     assert list(platform.stores.savers[DURABLE].list(None)) == []
+
+
+async def test_a_call_from_a_checkpoint_deleted_while_it_waits_is_refused_and_starts_no_thread(
+    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    platform.stores.script(answer("kept"))
+    await platform.run(input={"text": "remember this"}, thread="t")
+    thread = await target_thread("model_call", "alice", "t")
+    kept = platform.stores.savers[DURABLE].get_tuple({"configurable": {"thread_id": thread.stored_name}})
+    assert kept is not None
+    checkpoint = kept.checkpoint["id"]
+    waiting, hold = asyncio.Event(), operation.thread_held_for_call
+
+    def _waiting(held: Any) -> Any:
+        waiting.set()
+        return hold(held)
+
+    monkeypatch.setattr(operation, "thread_held_for_call", _waiting)
+    model = platform.stores.script(answer("without the history"))
+    async with held_for_delete(thread):
+        later = asyncio.create_task(platform.stores.call(input={"text": "go on"}, thread="t", checkpoint=checkpoint))
+        await wait_reached(waiting, "the later call's wait for the thread")
+        await delete_checkpoint_thread(await thread_saver(DURABLE), thread.stored_name, provider=DURABLE)
+    with pytest.raises(BadRequestError) as raised:
+        await later
+
+    assert raised.value.message == f"checkpoint {checkpoint} is not a checkpoint of thread t"
+    assert model.sent == []
+    assert platform.stores.lines() == []

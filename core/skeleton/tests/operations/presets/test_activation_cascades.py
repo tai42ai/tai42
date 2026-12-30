@@ -21,12 +21,7 @@ from .conftest import _create, _manifest
 
 async def _save(name: str, **over: Any) -> dict[str, Any]:
     return await preset_ops.save_version(
-        name=name,
-        fixed_kwargs=over.get("fixed_kwargs"),
-        extensions=None,
-        output_schema=None,
-        output_schema_provided=False,
-        description=over.get("description"),
+        name=name, fixed_kwargs=over.get("fixed_kwargs"), description=over.get("description")
     )
 
 

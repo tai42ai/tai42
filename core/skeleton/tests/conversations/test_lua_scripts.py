@@ -25,7 +25,7 @@ from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStat
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
-from .conftest import create_record, sent, sent_ids
+from .conftest import RETENTION, _channel_route, create_record, sent, sent_ids, serve_routes
 from .delivery_harness import pass_delivery_lease
 
 _LEASE = 120.0
@@ -46,6 +46,7 @@ async def lua_redis(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[aioredis.F
     await client.set(ConversationsSettings().keyspace.route_key("line"), "{}")
 
     monkeypatch.setattr(records_module, "client_ctx", client_ctx_yielding(client))
+    serve_routes(monkeypatch, _channel_route())
     try:
         yield client
     finally:
@@ -304,7 +305,9 @@ async def test_the_delivery_claim_refuses_a_provisional_record(store):
     await create_record(store, _record("m-prov"))
     now = time.time()
     assert await store.claim_delivery("m-prov", now, "worker-1", _LEASE) == 1
-    assert await store.mark_provisional("m-prov", sent("out-1"), 1, now, "worker-1") == 1
+    assert (
+        await store.mark_provisional("m-prov", sent("out-1"), 1, now, "worker-1", retention_ttl_seconds=RETENTION) == 1
+    )
     assert await store.claim_delivery("m-prov", now, "worker-2", _LEASE) == 0
 
 
@@ -320,7 +323,10 @@ async def test_mark_provisional_records_the_ids_and_releases_the_lease(store, lu
     now = time.time()
     assert await store.claim_delivery("m1", now, "worker-1", _LEASE) == 1
 
-    assert await store.mark_provisional("m1", sent("out-1", "out-2"), 1, now, "worker-1") == 1
+    assert (
+        await store.mark_provisional("m1", sent("out-1", "out-2"), 1, now, "worker-1", retention_ttl_seconds=RETENTION)
+        == 1
+    )
     record = await store.get_record("m1")
     assert record.delivery_status is DeliveryStatus.PROVISIONAL
     assert sent_ids(record) == ["out-1", "out-2"]
@@ -336,9 +342,9 @@ async def test_mark_provisional_refuses_a_terminal_record(store, lua_redis):
     provisional write; resurrecting it would put a settled answer back in the sweep."""
     await create_record(store, _record("m1"))
     now = time.time()
-    assert (await store.mark_failed("m1", 1, now, "tok", sends=[])).code == 1
+    assert (await store.mark_failed("m1", 1, now, "tok", sends=[], retention_ttl_seconds=RETENTION)).code == 1
 
-    assert await store.mark_provisional("m1", sent("out-1"), 1, now, "tok") == 0
+    assert await store.mark_provisional("m1", sent("out-1"), 1, now, "tok", retention_ttl_seconds=RETENTION) == 0
     record = await store.get_record("m1")
     assert record.delivery_status is DeliveryStatus.FAILED
     assert sent_ids(record) == []
@@ -348,7 +354,10 @@ async def test_mark_provisional_refuses_a_terminal_record(store, lua_redis):
 async def test_mark_provisional_reports_a_missing_record(store, lua_redis):
     """A record swept out from under the sender must stay gone: writing the fields back
     resurrects a hash with no content blob, which every later read blows up on."""
-    assert await store.mark_provisional("gone", sent("out-1"), 1, time.time(), "tok") == -1
+    assert (
+        await store.mark_provisional("gone", sent("out-1"), 1, time.time(), "tok", retention_ttl_seconds=RETENTION)
+        == -1
+    )
     assert await lua_redis.exists(_key("gone")) == 0
 
 
@@ -356,21 +365,21 @@ async def test_the_terminal_writes_are_idempotent_and_refuse_the_opposite_outcom
     await create_record(store, _record("m-ok"))
     now = time.time()
 
-    assert await store.mark_delivered("m-ok", sent("out-1"), 1, now, "tok") == 1
-    assert await store.mark_delivered("m-ok", sent("out-1"), 1, now, "tok") == 0
-    assert (await store.mark_failed("m-ok", 1, now, "tok", sends=[])).code == -2
+    assert await store.mark_delivered("m-ok", sent("out-1"), 1, now, "tok", retention_ttl_seconds=RETENTION) == 1
+    assert await store.mark_delivered("m-ok", sent("out-1"), 1, now, "tok", retention_ttl_seconds=RETENTION) == 0
+    assert (await store.mark_failed("m-ok", 1, now, "tok", sends=[], retention_ttl_seconds=RETENTION)).code == -2
     assert sent_ids(await store.get_record("m-ok")) == ["out-1"]
     assert 0 < await lua_redis.ttl(_key("m-ok")) <= ConversationsSettings().answer_retention_ttl_seconds
 
     await create_record(store, _record("m-bad"))
-    assert (await store.mark_failed("m-bad", 8, now, "tok", sends=[])).code == 1
-    assert (await store.mark_failed("m-bad", 8, now, "tok", sends=[])).code == 0
-    assert await store.mark_delivered("m-bad", sent(), 8, now, "tok") == -2
+    assert (await store.mark_failed("m-bad", 8, now, "tok", sends=[], retention_ttl_seconds=RETENTION)).code == 1
+    assert (await store.mark_failed("m-bad", 8, now, "tok", sends=[], retention_ttl_seconds=RETENTION)).code == 0
+    assert await store.mark_delivered("m-bad", sent(), 8, now, "tok", retention_ttl_seconds=RETENTION) == -2
     # BOTH terminal writes carry the retention TTL, or a failed record leaks forever.
     assert 0 < await lua_redis.ttl(_key("m-bad")) <= ConversationsSettings().answer_retention_ttl_seconds
 
-    assert await store.mark_delivered("gone", sent(), 1, now, "tok") == -1
-    assert (await store.mark_failed("gone", 1, now, "tok", sends=[])).code == -1
+    assert await store.mark_delivered("gone", sent(), 1, now, "tok", retention_ttl_seconds=RETENTION) == -1
+    assert (await store.mark_failed("gone", 1, now, "tok", sends=[], retention_ttl_seconds=RETENTION)).code == -1
     assert await lua_redis.exists(_key("gone")) == 0
 
 
@@ -383,11 +392,13 @@ async def test_a_settled_record_holds_no_lease_and_no_stale_grace_deadline(store
     assert await store.claim_delivery("m1", now, "worker-1", _LEASE) == 1
 
     if settle == "delivered":
-        assert await store.mark_delivered("m1", sent("out-1"), 1, now, "worker-1") == 1
+        assert await store.mark_delivered("m1", sent("out-1"), 1, now, "worker-1", retention_ttl_seconds=RETENTION) == 1
     elif settle == "failed":
-        assert (await store.mark_failed("m1", 1, now, "worker-1", sends=[])).code == 1
+        assert (await store.mark_failed("m1", 1, now, "worker-1", sends=[], retention_ttl_seconds=RETENTION)).code == 1
     else:
-        assert await store.mark_provisional("m1", sent("out-1"), 1, now, "worker-1") == 1
+        assert (
+            await store.mark_provisional("m1", sent("out-1"), 1, now, "worker-1", retention_ttl_seconds=RETENTION) == 1
+        )
 
     if settle == "receipt":
         assert await store.ingest_receipt("m1", "out-1", DeliveryReceipt.DELIVERED, now) == 1
@@ -406,15 +417,19 @@ async def test_a_delivery_write_is_refused_under_another_workers_live_lease(stor
     assert await store.claim_delivery("m1", now, "worker-2", _LEASE) == 1
 
     if write == "provisional":
-        assert await store.mark_provisional("m1", sent("out-1"), 1, now, "worker-1") == -3
+        assert (
+            await store.mark_provisional("m1", sent("out-1"), 1, now, "worker-1", retention_ttl_seconds=RETENTION) == -3
+        )
     elif write == "delivered":
-        assert await store.mark_delivered("m1", sent("out-1"), 1, now, "worker-1") == -3
+        assert (
+            await store.mark_delivered("m1", sent("out-1"), 1, now, "worker-1", retention_ttl_seconds=RETENTION) == -3
+        )
     else:
-        assert (await store.mark_failed("m1", 1, now, "worker-1", sends=[])).code == -3
+        assert (await store.mark_failed("m1", 1, now, "worker-1", sends=[], retention_ttl_seconds=RETENTION)).code == -3
     assert (await store.get_record("m1")).delivery_status is DeliveryStatus.PENDING_DELIVERY
 
     # The holder's own write goes through, and a lapsed foreign lease no longer blocks.
-    assert await store.mark_provisional("m1", sent("out-1"), 1, now, "worker-2") == 1
+    assert await store.mark_provisional("m1", sent("out-1"), 1, now, "worker-2", retention_ttl_seconds=RETENTION) == 1
 
 
 async def test_a_late_failed_write_cannot_undo_a_fully_sent_answer(store):
@@ -422,10 +437,10 @@ async def test_a_late_failed_write_cannot_undo_a_fully_sent_answer(store):
     terminalise it ``failed``, or a hung worker's late refusal erases a delivered answer."""
     await create_record(store, _record("m1"))
     now = time.time()
-    assert await store.mark_provisional("m1", sent("out-1"), 1, now, "worker-2") == 1
+    assert await store.mark_provisional("m1", sent("out-1"), 1, now, "worker-2", retention_ttl_seconds=RETENTION) == 1
 
     # The claim is released by the provisional write, so only the state guard stands here.
-    assert (await store.mark_failed("m1", 1, now, "worker-1", sends=[])).code == -2
+    assert (await store.mark_failed("m1", 1, now, "worker-1", sends=[], retention_ttl_seconds=RETENTION)).code == -2
     assert (await store.get_record("m1")).delivery_status is DeliveryStatus.PROVISIONAL
 
 
@@ -435,7 +450,7 @@ async def test_a_late_failed_write_cannot_undo_a_fully_sent_answer(store):
 async def test_a_receipt_confirms_a_provisional_record_once(store, lua_redis):
     await create_record(store, _record("m1"))
     now = time.time()
-    await store.mark_provisional("m1", sent("out-1"), 1, now, "tok")
+    await store.mark_provisional("m1", sent("out-1"), 1, now, "tok", retention_ttl_seconds=RETENTION)
 
     assert await store.ingest_receipt("m1", "out-1", DeliveryReceipt.DELIVERED, now) == 1
     assert (await store.get_record("m1")).delivery_status is DeliveryStatus.DELIVERED
@@ -481,7 +496,7 @@ async def test_a_receipt_of_every_message_settles_the_record_when_the_send_compl
     now = time.time()
     assert await store.ingest_receipt("m1", "out-1", receipt, now) == 2
 
-    assert await store.mark_provisional("m1", sent("out-1"), 1, now, "tok") == code
+    assert await store.mark_provisional("m1", sent("out-1"), 1, now, "tok", retention_ttl_seconds=RETENTION) == code
     record = await store.get_record("m1")
     assert record.delivery_status is status
     assert record.receipts == {"out-1": status}
@@ -493,7 +508,12 @@ async def test_a_record_is_delivered_at_the_last_of_its_messages_receipts(store,
     await create_record(store, _record("m1"))
     now = time.time()
     assert await store.ingest_receipt("m1", "out-1", DeliveryReceipt.DELIVERED, now) == 2
-    assert await store.mark_provisional("m1", sent("out-1", "out-2", "out-3"), 1, now, "tok") == 1
+    assert (
+        await store.mark_provisional(
+            "m1", sent("out-1", "out-2", "out-3"), 1, now, "tok", retention_ttl_seconds=RETENTION
+        )
+        == 1
+    )
 
     assert await store.ingest_receipt("m1", "out-3", DeliveryReceipt.DELIVERED, now) == 2
     assert (await store.get_record("m1")).delivery_status is DeliveryStatus.PROVISIONAL
@@ -509,7 +529,9 @@ async def test_a_record_is_delivered_at_the_last_of_its_messages_receipts(store,
 async def test_any_messages_failed_receipt_fails_a_provisional_record(store, lua_redis, failed):
     await create_record(store, _record("m1"))
     now = time.time()
-    assert await store.mark_provisional("m1", sent("out-1", "out-2"), 1, now, "tok") == 1
+    assert (
+        await store.mark_provisional("m1", sent("out-1", "out-2"), 1, now, "tok", retention_ttl_seconds=RETENTION) == 1
+    )
 
     assert await store.ingest_receipt("m1", failed, DeliveryReceipt.FAILED, now) == 1
     assert (await store.get_record("m1")).delivery_status is DeliveryStatus.FAILED
@@ -522,7 +544,9 @@ async def test_a_failed_receipt_outweighs_a_delivered_one_when_the_send_complete
     assert await store.ingest_receipt("m1", "out-1", DeliveryReceipt.FAILED, now) == 2
     assert await store.ingest_receipt("m1", "out-2", DeliveryReceipt.DELIVERED, now) == 2
 
-    assert await store.mark_provisional("m1", sent("out-1", "out-2"), 1, now, "tok") == 3
+    assert (
+        await store.mark_provisional("m1", sent("out-1", "out-2"), 1, now, "tok", retention_ttl_seconds=RETENTION) == 3
+    )
 
 
 @pytest.mark.parametrize("sending", [True, False])
@@ -531,7 +555,10 @@ async def test_a_messages_first_report_stands(store, sending):
     await create_record(store, _record("m1"))
     now = time.time()
     if not sending:
-        assert await store.mark_provisional("m1", sent("out-1", "out-2"), 1, now, "tok") == 1
+        assert (
+            await store.mark_provisional("m1", sent("out-1", "out-2"), 1, now, "tok", retention_ttl_seconds=RETENTION)
+            == 1
+        )
     assert await store.ingest_receipt("m1", "out-1", DeliveryReceipt.DELIVERED, now) == 2
 
     assert await store.ingest_receipt("m1", "out-1", DeliveryReceipt.DELIVERED, now) == 0
@@ -543,7 +570,7 @@ async def test_a_record_that_sent_no_provider_id_waits_for_the_grace(store):
     await create_record(store, _record("m1"))
     now = time.time()
 
-    assert await store.mark_provisional("m1", [], 1, now, "tok") == 1
+    assert await store.mark_provisional("m1", [], 1, now, "tok", retention_ttl_seconds=RETENTION) == 1
     assert await store.confirm_after_grace("m1", now) == 1
     assert (await store.get_record("m1")).delivery_status is DeliveryStatus.DELIVERED
 
@@ -553,7 +580,9 @@ async def test_the_grace_confirms_a_record_with_some_messages_unreported(store):
     now = time.time()
     # A record still being sent has no grace to elapse.
     assert await store.confirm_after_grace("m1", now) == -3
-    assert await store.mark_provisional("m1", sent("out-1", "out-2"), 1, now, "tok") == 1
+    assert (
+        await store.mark_provisional("m1", sent("out-1", "out-2"), 1, now, "tok", retention_ttl_seconds=RETENTION) == 1
+    )
     assert await store.ingest_receipt("m1", "out-1", DeliveryReceipt.DELIVERED, now) == 2
 
     assert await store.confirm_after_grace("m1", now) == 1
@@ -565,7 +594,7 @@ async def test_the_grace_confirms_a_record_with_some_messages_unreported(store):
 async def test_a_receipt_for_a_message_outside_sends_decides_nothing(store):
     await create_record(store, _record("m1"))
     now = time.time()
-    assert await store.mark_provisional("m1", sent("w1-1"), 1, now, "tok") == 1
+    assert await store.mark_provisional("m1", sent("w1-1"), 1, now, "tok", retention_ttl_seconds=RETENTION) == 1
 
     assert await store.ingest_receipt("m1", "w1-9", DeliveryReceipt.FAILED, now) == 4
     assert (await store.get_record("m1")).delivery_status is DeliveryStatus.PROVISIONAL
@@ -580,7 +609,7 @@ async def test_the_settle_counts_only_the_messages_sends_names(store):
     now = time.time()
     assert await store.ingest_receipt("m1", "w1-9", DeliveryReceipt.FAILED, now) == 2
 
-    assert await store.mark_provisional("m1", sent("w1-1"), 1, now, "tok") == 1
+    assert await store.mark_provisional("m1", sent("w1-1"), 1, now, "tok", retention_ttl_seconds=RETENTION) == 1
     record = await store.get_record("m1")
     assert record.delivery_status is DeliveryStatus.PROVISIONAL
     assert record.receipts == {"w1-9": DeliveryStatus.FAILED}
@@ -589,9 +618,14 @@ async def test_the_settle_counts_only_the_messages_sends_names(store):
 async def test_the_grace_confirms_a_record_whose_only_failed_receipt_is_outside_its_sends(store):
     await create_record(store, _record("m1"))
     now = time.time()
-    assert await store.mark_provisional("m1", sent("w1-1"), 1, now, "tok") == 1
+    assert await store.mark_provisional("m1", sent("w1-1"), 1, now, "tok", retention_ttl_seconds=RETENTION) == 1
     await store.signal_receipt("twilio", "w1-9", DeliveryReceipt.FAILED)
-    assert await store.index_outbound("twilio", "+15550001111", "+15550002222", ["w1-9"], "m1") == 1
+    assert (
+        await store.index_outbound(
+            "twilio", "+15550001111", "+15550002222", ["w1-9"], "m1", retention_ttl_seconds=RETENTION
+        )
+        == 1
+    )
 
     assert await store.confirm_after_grace("m1", now) == 1
     record = await store.get_record("m1")
@@ -605,7 +639,9 @@ async def test_a_sender_failure_stands_and_keeps_the_receipts_recorded(store, ca
     assert await store.ingest_receipt("m1", "out-1", DeliveryReceipt.DELIVERED, now) == 2
 
     with caplog.at_level(logging.WARNING):
-        assert (await store.mark_failed("m1", 1, now, "tok", sends=sent("out-1"))).code == 1
+        assert (
+            await store.mark_failed("m1", 1, now, "tok", sends=sent("out-1"), retention_ttl_seconds=RETENTION)
+        ).code == 1
     record = await store.get_record("m1")
     assert record.delivery_status is DeliveryStatus.FAILED
     assert record.receipts == {"out-1": DeliveryStatus.DELIVERED}
@@ -617,11 +653,11 @@ async def test_the_failed_write_names_a_counted_message_reported_failed(store):
     now = time.time()
     assert await store.ingest_receipt("m1", "out-1", DeliveryReceipt.FAILED, now) == 2
 
-    failed = await store.mark_failed("m1", 1, now, "tok", sends=sent("out-1"))
+    failed = await store.mark_failed("m1", 1, now, "tok", sends=sent("out-1"), retention_ttl_seconds=RETENTION)
 
     assert (failed.code, failed.detail) == (1, "receipt_failed")
     # A second write is not the one that ended the record: it names nothing.
-    again = await store.mark_failed("m1", 1, now, "tok", sends=sent("out-1"))
+    again = await store.mark_failed("m1", 1, now, "tok", sends=sent("out-1"), retention_ttl_seconds=RETENTION)
     assert (again.code, again.detail) == (0, "")
 
 
@@ -634,7 +670,7 @@ async def test_the_failed_write_names_nothing_for_a_delivered_receipt_or_an_unco
     if receipt is not None:
         assert await store.ingest_receipt("m1", "out-1", receipt, now) == 2
 
-    failed = await store.mark_failed("m1", 1, now, "tok", sends=sent(*ids))
+    failed = await store.mark_failed("m1", 1, now, "tok", sends=sent(*ids), retention_ttl_seconds=RETENTION)
 
     assert (failed.code, failed.detail) == (1, "")
 
@@ -644,7 +680,9 @@ async def test_the_index_takes_an_early_receipt_onto_the_record(store):
     await create_record(store, _record("m1"))
     await store.signal_receipt("twilio", "1001", DeliveryReceipt.FAILED, errors=[{"code": 41}])
 
-    indexed = await store.index_outbound("twilio", "+15550001111", "+15550002222", ["1002", "1001"], "m1")
+    indexed = await store.index_outbound(
+        "twilio", "+15550001111", "+15550002222", ["1002", "1001"], "m1", retention_ttl_seconds=RETENTION
+    )
 
     assert indexed == 1
     assert (await store.get_record("m1")).receipts == {"1001": DeliveryStatus.FAILED}
@@ -663,7 +701,7 @@ async def test_a_receipt_after_provisional_is_unchanged(store, lua_redis):
     """The post-send receipt path is untouched: it settles a provisional record and returns 1."""
     await create_record(store, _record("m1"))
     now = time.time()
-    assert await store.mark_provisional("m1", sent("out-1"), 1, now, "tok") == 1
+    assert await store.mark_provisional("m1", sent("out-1"), 1, now, "tok", retention_ttl_seconds=RETENTION) == 1
 
     assert await store.ingest_receipt("m1", "out-1", DeliveryReceipt.DELIVERED, now) == 1
     assert (await store.get_record("m1")).delivery_status is DeliveryStatus.DELIVERED
@@ -683,7 +721,9 @@ async def test_an_answerless_record_still_refuses_a_receipt(store, lua_redis, re
 
     # The guard is unreachable from a real door — an answerless record has no outbound id —
     # so the invariant break is simulated by seeding the reverse index straight to it.
-    await store.index_outbound("twilio", "+15550001111", "+15550002222", ["out-x"], "m1")
+    await store.index_outbound(
+        "twilio", "+15550001111", "+15550002222", ["out-x"], "m1", retention_ttl_seconds=RETENTION
+    )
     with pytest.raises(RuntimeError, match="never sent an answer"):
         await delivery_module.record_delivery_status("twilio", "out-x", receipt)
 
@@ -696,7 +736,7 @@ async def test_the_scans_report_unfinished_work_and_skip_a_corrupt_row(store, lu
     await create_record(store, _record("m-intake", status=DeliveryStatus.ACCEPTED), intake_token="worker-1")
     await create_record(store, _record("m-shed", status=DeliveryStatus.SHED))
     await create_record(store, _record("m-prov"))
-    await store.mark_provisional("m-prov", sent("out-1"), 1, time.time(), "tok")
+    await store.mark_provisional("m-prov", sent("out-1"), 1, time.time(), "tok", retention_ttl_seconds=RETENTION)
     # A row corrupted under a live index entry — the listing reads the index, so this is
     # the shape a corrupt row reaches it in.
     await lua_redis.hset(_key("m-corrupt"), mapping={"delivery_status": "not-a-status", "attempts": "x"})
@@ -743,7 +783,7 @@ async def test_every_transition_moves_the_record_to_exactly_one_status_index(sto
     )
 
     now = time.time()
-    assert await store.mark_provisional("m1", sent("out-1"), 1, now, "tok") == 1
+    assert await store.mark_provisional("m1", sent("out-1"), 1, now, "tok", retention_ttl_seconds=RETENTION) == 1
     assert await _indexed_under(lua_redis, "m1") == ["provisional"]
 
     assert await store.ingest_receipt("m1", "out-1", DeliveryReceipt.DELIVERED, now) == 1
@@ -755,9 +795,9 @@ async def test_a_terminal_write_indexes_the_member_to_expire_with_its_row(store,
     await create_record(store, _record("m1"))
     now = time.time()
     if terminal == "delivered":
-        assert await store.mark_delivered("m1", sent("out-1"), 1, now, "tok") == 1
+        assert await store.mark_delivered("m1", sent("out-1"), 1, now, "tok", retention_ttl_seconds=RETENTION) == 1
     else:
-        assert (await store.mark_failed("m1", 1, now, "tok", sends=[])).code == 1
+        assert (await store.mark_failed("m1", 1, now, "tok", sends=[], retention_ttl_seconds=RETENTION)).code == 1
 
     assert await _indexed_under(lua_redis, "m1") == [terminal]
     # The member's score is the moment its row expires, so the index is swept with it and
@@ -844,7 +884,7 @@ async def test_the_prune_step_reclaims_a_thread_whose_index_is_already_empty(sto
     await lua_redis.delete(settings.keyspace.thread_index_key("line", thread))
     assert await lua_redis.zscore(settings.keyspace.route_threads_key("line"), thread) is not None
 
-    await store.prune_expired_terminal_indexes(["line"])
+    await store.prune_expired_terminal_indexes({"line": _channel_route()})
 
     assert await lua_redis.zscore(settings.keyspace.route_threads_key("line"), thread) is None
 
@@ -893,7 +933,7 @@ async def test_the_prune_step_drops_expired_members_and_keeps_a_thread_that_stil
     # Only one row has been swept from under the index.
     await lua_redis.delete(_key("m1"))
 
-    await store.prune_expired_terminal_indexes(["line"])
+    await store.prune_expired_terminal_indexes({"line": _channel_route()})
 
     assert await lua_redis.zrange(settings.keyspace.thread_index_key("line", thread), 0, -1) == ["m2"]
     assert await lua_redis.zscore(settings.keyspace.route_threads_key("line"), thread) is not None
@@ -907,7 +947,7 @@ async def test_the_prune_step_takes_the_thread_out_of_the_route_index_once_it_em
         await create_record(store, _aged(message_id, thread, aged + index))
         await lua_redis.delete(_key(message_id))
 
-    await store.prune_expired_terminal_indexes(["line"])
+    await store.prune_expired_terminal_indexes({"line": _channel_route()})
 
     assert await lua_redis.zcard(settings.keyspace.thread_index_key("line", thread)) == 0
     assert await lua_redis.zscore(settings.keyspace.route_threads_key("line"), thread) is None
@@ -921,7 +961,7 @@ async def test_the_prune_step_leaves_a_member_that_is_not_yet_expired(store, lua
     await create_record(store, _aged("m1", thread, time.time()))
     await lua_redis.delete(_key("m1"))
 
-    await store.prune_expired_terminal_indexes(["line"])
+    await store.prune_expired_terminal_indexes({"line": _channel_route()})
 
     assert await lua_redis.zrange(settings.keyspace.thread_index_key("line", thread), 0, -1) == ["m1"]
 
@@ -935,6 +975,7 @@ async def test_a_turn_completing_after_a_route_delete_never_resurrects_the_route
     settings = ConversationsSettings()
     intake = _record("m1", status=DeliveryStatus.ACCEPTED)
     await create_record(store, intake, intake_token="worker-1")
+    await lua_redis.delete(settings.keyspace.route_key("line"))
     await store.drop_route_threads("line")
 
     if outcome == "completed":
@@ -975,6 +1016,7 @@ async def test_dropping_a_route_deletes_its_thread_indexes(store, lua_redis):
     await create_record(store, _aged("m1", "bridge:line:a", time.time()))
     await create_record(store, _aged("m2", "bridge:line:b", time.time()))
 
+    await lua_redis.delete(settings.keyspace.route_key("line"))
     await store.drop_route_threads("line")
 
     assert await lua_redis.exists(settings.keyspace.route_threads_key("line")) == 0
@@ -1073,5 +1115,26 @@ async def test_the_index_takes_an_early_receipt_onto_the_record_whatever_its_pro
     await create_record(store, _record("m1"))
     await store.signal_receipt("twilio", "out-1", DeliveryReceipt.FAILED, errors=[{"details": "cut \ud83d"}])
 
-    assert await store.index_outbound("twilio", "+15550001111", "+15550002222", ["out-1"], "m1") == 1
+    assert (
+        await store.index_outbound(
+            "twilio", "+15550001111", "+15550002222", ["out-1"], "m1", retention_ttl_seconds=RETENTION
+        )
+        == 1
+    )
     assert (await store.get_record("m1")).receipts == {"out-1": DeliveryStatus.FAILED}
+
+
+async def test_the_end_of_a_session_turn_outlives_every_later_write_of_the_record(store, lua_redis):
+    await create_record(store, _record("m1", status=DeliveryStatus.ACCEPTED), intake_token="w")
+    assert await store.end_session_turn("m1") is True
+
+    pending = _record("m1").model_copy(update={"reply_pending": True})
+    assert await store.complete_turn(pending) == 1
+    record = await store.get_record("m1")
+    assert record.delivery_status is DeliveryStatus.PENDING_DELIVERY
+    assert record.reply_pending is False
+
+
+async def test_the_end_of_a_session_turn_on_a_gone_record_writes_nothing(store, lua_redis):
+    assert await store.end_session_turn("m1") is False
+    assert await lua_redis.exists(_key("m1")) == 0

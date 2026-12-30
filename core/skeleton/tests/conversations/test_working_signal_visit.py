@@ -25,6 +25,7 @@ from tai42_skeleton.interactions.store import InteractionStore
 from .._interactions_store import configure_interactions_store
 from ..interactions._continuation_support import bind_no_identity
 from ._working_signal_support import (
+    ROUTE,
     TARGET,
     CountingChannel,
     ManualClock,
@@ -99,7 +100,7 @@ async def test_two_resumes_of_one_turn_pause_for_the_open_sibling_and_show_again
 
     monkeypatch.setattr(continuation_module, "_run_continuation", _drive)
     turn = record("turn-1")
-    working_signal.start_turn(turn)
+    working_signal.start_turn(turn, ROUTE)
     await settle()
     assert actives(channel) == [(True, TARGET[2], "m-1")]
 

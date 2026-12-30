@@ -20,14 +20,14 @@ route adapter wraps them in ``{"data": ...}`` at the HTTP edge.
 
 The ``@operation`` doors, request models, body readers and the private helpers external
 modules and tests reach for are re-exported here, so ``tai42_skeleton.operations.presets``
-stays the one public path. ``advisory_name_lock`` and ``resolve_caller`` are bound as package
+stays the one public path. ``advisory_names_lock`` and ``resolve_caller`` are bound as package
 attributes and read through this package object at call time by the door submodules, so a
 test's ``monkeypatch.setattr`` on the package alias holds across the split (and a hot reload).
 """
 
 from __future__ import annotations
 
-from tai42_skeleton.db import advisory_name_lock as advisory_name_lock
+from tai42_skeleton.db import advisory_names_lock as advisory_names_lock
 from tai42_skeleton.operations import BadRequestError as BadRequestError
 from tai42_skeleton.operations import ConflictError as ConflictError
 from tai42_skeleton.operations import NotFoundError as NotFoundError
@@ -58,7 +58,6 @@ from tai42_skeleton.operations.presets.read import get_version as get_version
 from tai42_skeleton.operations.presets.read import list_presets as list_presets
 from tai42_skeleton.operations.presets.read import list_versions as list_versions
 from tai42_skeleton.operations.presets.read import preset_referees as preset_referees
-from tai42_skeleton.operations.presets.readers import read_create_extensions as read_create_extensions
 from tai42_skeleton.operations.presets.readers import read_edit_extensions as read_edit_extensions
 from tai42_skeleton.operations.presets.readers import read_input_map as read_input_map
 from tai42_skeleton.operations.presets.readers import read_input_schema as read_input_schema
@@ -67,6 +66,7 @@ from tai42_skeleton.operations.presets.readers import read_output_schema as read
 from tai42_skeleton.operations.presets.readers import read_state_binding as read_state_binding
 from tai42_skeleton.operations.presets.rename import rename_preset as rename_preset
 from tai42_skeleton.operations.presets.validate import validate_preset as validate_preset
+from tai42_skeleton.operations.presets.validate import validate_version as validate_version
 from tai42_skeleton.operations.presets.versions import _save_version_core as _save_version_core
 from tai42_skeleton.operations.presets.versions import rollback_preset as rollback_preset
 from tai42_skeleton.operations.presets.versions import save_version as save_version
@@ -85,7 +85,7 @@ __all__ = [
     "PresetValidate",
     "PresetVersionSave",
     "PresetVersionTags",
-    "advisory_name_lock",
+    "advisory_names_lock",
     "apply_preset_seeds",
     "create_preset",
     "delete_preset",
@@ -95,7 +95,6 @@ __all__ = [
     "list_versions",
     "preset_referees",
     "preset_registration",
-    "read_create_extensions",
     "read_edit_extensions",
     "read_input_map",
     "read_input_schema",
@@ -110,4 +109,5 @@ __all__ = [
     "share_preset",
     "unshare_preset",
     "validate_preset",
+    "validate_version",
 ]

@@ -6,11 +6,13 @@ import type { FormReactions } from '@/transcript-model';
 // react sibling of this plugin's own answer door, with the `{interaction_id}` placeholder.
 const REACTION_ENDPOINT = '/api/channels/web/questions/{interaction_id}/react';
 
-/** A mount carrying the reaction-endpoint template, so `reactToForm` finds its door. */
-export function mountRoot(): void {
+/** A mount carrying the reaction-endpoint template, so `reactToForm` finds its door, and the
+ * path the deployment is mounted at, so a served picture finds its address. */
+export function mountRoot(deploymentRoot = ''): void {
   const root = document.createElement('div');
   root.id = 'root';
   root.dataset.reactionEndpoint = REACTION_ENDPOINT;
+  root.dataset.deploymentRoot = deploymentRoot;
   document.body.appendChild(root);
 }
 

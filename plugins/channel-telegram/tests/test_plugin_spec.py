@@ -57,3 +57,41 @@ def test_pyproject_ships_the_docs_tree_as_package_data():
         "the in-package docs/ tree must ship via the 'docs/*' glob on the "
         "'tai42_channel_telegram' [tool.setuptools.package-data] key, or the wheel omits docs/index.mdx"
     )
+
+
+def test_the_channel_item_declares_the_bot_connector_and_its_two_ways():
+    (item,) = _spec().provides
+    connector = item.connector
+    assert connector is not None
+    assert connector.id == "telegram"
+    assert connector.cardinality == "many"
+    assert (connector.noun.one, connector.noun.many) == ("bot", "bots")
+    assert [(label.key, label.label) for label in connector.details_labels] == [("username", "Username")]
+    signup, paste = connector.ways
+    assert (signup.id, signup.label, signup.credential.kind) == ("signup", "Create a bot here", "external")
+    assert (signup.page, signup.setting) == ("/signup", "CHANNEL_TELEGRAM_MANAGER_BOT_TOKEN")
+    assert (paste.id, paste.label, paste.credential.kind) == ("paste", "Enter the values yourself", "form")
+    (token,) = paste.credential.fields
+    assert (token.key, token.label, token.target) == ("bot_token", "Bot token", "env")
+    assert token.required
+    assert token.secret
+
+
+def test_the_channel_item_declares_the_deployments_secrets():
+    (item,) = _spec().provides
+    assert {(setting.key, setting.secret, setting.stands_for) for setting in item.settings} == {
+        ("CHANNEL_TELEGRAM_WEBHOOK_SECRET", True, "deployment"),
+        ("CHANNEL_TELEGRAM_MANAGER_BOT_TOKEN", True, "deployment"),
+    }
+
+
+def test_the_channel_item_declares_its_public_routes():
+    (item,) = _spec().provides
+    assert item.routes is not None
+    assert item.routes.base == "channels/telegram"
+    assert [(row.path, row.methods, row.public) for row in item.routes.paths] == [
+        ("/inbound/{bot_id}", ["POST"], True),
+        ("/signup", ["GET"], True),
+        ("/signup/status/{ticket}", ["GET"], True),
+        ("/manager", ["POST"], True),
+    ]

@@ -29,7 +29,7 @@ from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.hooks import register_hook
 from tai42_skeleton.operations.presets.create import create_preset
 from tai42_skeleton.operations.presets.models import PresetCreate, PresetValidate, PresetVersionSave
-from tai42_skeleton.operations.presets.validate import validate_preset
+from tai42_skeleton.operations.presets.validate import validate_preset, validate_version
 from tai42_skeleton.operations.presets.versions import save_version
 from tai42_skeleton.operations.projection import _make_tool
 from tai42_skeleton.operations.registry import operation_registry
@@ -61,19 +61,10 @@ def test_api_key_condition_params_carry_the_access_condition_annotation(fn: Any)
     assert _tool_annotation(fn, "condition") == _ACCESS_CONDITION
 
 
-@pytest.mark.parametrize("fn", [create_preset, save_version])
+@pytest.mark.parametrize("fn", [create_preset, save_version, validate_preset, validate_version])
 def test_preset_map_params_carry_the_preset_map_annotations(fn: Any) -> None:
     assert _tool_annotation(fn, "input_map") == PRESET_INPUT_MAP_ANNOTATION
     assert _tool_annotation(fn, "output_map") == PRESET_OUTPUT_MAP_ANNOTATION
-
-
-def test_validate_preset_map_values_share_the_preset_map_schemas() -> None:
-    validate_props = _tool_parameters(validate_preset)["properties"]
-    create_props = _tool_parameters(create_preset)["properties"]
-    assert validate_props["input_map_value"] == create_props["input_map"]
-    assert validate_props["output_map_value"] == create_props["output_map"]
-    assert validate_props["input_map_value"][EXPRESSION_ANNOTATION_KEY] == PRESET_INPUT_MAP_ANNOTATION
-    assert validate_props["output_map_value"][EXPRESSION_ANNOTATION_KEY] == PRESET_OUTPUT_MAP_ANNOTATION
 
 
 def test_create_conversation_route_params_carry_the_route_annotations() -> None:

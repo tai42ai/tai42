@@ -28,8 +28,8 @@ from tai42_contract.interactions import (
     RunDoor,
 )
 from tai42_contract.states import StateContext, SubjectCandidates
+from tai42_kit.utils.error_text import named_error_text
 
-from tai42_skeleton.runs.recorded_values import named_error_text
 from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition
 
 from . import serde, ttl
@@ -473,7 +473,7 @@ class _StoreReads(_StoreKeys):
         return serde.state_from_raw(raw)
 
     async def ask_head(self, r: Redis, interaction_id: str) -> AskHead | None:
-        """What the plain fields of ``interaction_id``'s state say of it; ``None`` where none is held."""
+        """What ``interaction_id``'s state says of it, its question unread; ``None`` where none is held."""
         raw = await cast("Awaitable[dict[str | bytes, str | bytes]]", r.hgetall(self.state_key(interaction_id)))
         if not raw:
             return None
@@ -483,7 +483,7 @@ class _StoreReads(_StoreKeys):
             group_id=fields["group_id"],
             address=AskAddress.of_fields(fields),
             session=fields.get("session"),
-            withdrawn_cause=fields.get("withdrawn_cause"),
+            response=serde.response_from_fields(fields),
         )
 
     async def pending(self, r: Redis) -> tuple[list[PendingQuestion], list[UnreadableQuestion]]:

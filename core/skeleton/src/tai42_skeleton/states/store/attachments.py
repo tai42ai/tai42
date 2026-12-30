@@ -8,21 +8,21 @@ transaction's commit evicts the jq library (:mod:`tai42_skeleton.states.store.co
 from __future__ import annotations
 
 from contextlib import AbstractAsyncContextManager
-from typing import Any, Final
+from typing import Any, Final, LiteralString
 
 from psycopg import AsyncConnection
-from psycopg.rows import dict_row
 from psycopg.types.json import Json, Jsonb
 from tai42_contract.states.errors import StateNotFoundError
-from tai42_kit.clients.impl.postgres import read_connection
+from tai42_contract.states.ownership import StateOwnership, StateTemplateOwnership
 
 from tai42_skeleton.db.lock_keys import STATE_ATTACHMENTS_LOCK_NAMESPACE
 from tai42_skeleton.db.locks import advisory_name_lock
 from tai42_skeleton.states.db import STATES_COMPONENT
 
 from .base import _StoreBase
-from .configuration_write import attachments_changed
-from .connection import _pool, _settings
+from .configuration_write import library_changed
+
+_ATTACHMENT_COLUMNS: Final[LiteralString] = "state, template, template_id, path, parameters, declarations, updated_at"
 
 # The one name locked under ``STATE_ATTACHMENTS_LOCK_NAMESPACE``: the lock is fleet-wide, not per state.
 _ATTACHMENTS_LOCK_NAME: Final = "state-attachments"
@@ -41,70 +41,79 @@ class _AttachmentStore(_StoreBase):
         return advisory_name_lock(STATES_COMPONENT, STATE_ATTACHMENTS_LOCK_NAMESPACE, _ATTACHMENTS_LOCK_NAME)
 
     async def get_attachment(self, state: str, template: str) -> dict[str, Any] | None:
-        async with (
-            _pool(_settings()) as pool,
-            read_connection(pool) as conn,
-            conn.cursor(row_factory=dict_row) as cur,
-        ):
+        async with self._read_cursor(None) as cur:
             await cur.execute(
-                "SELECT state, template, path, parameters, declarations, updated_at "
-                "FROM state_attachments WHERE state = %s AND template = %s",
+                f"SELECT {_ATTACHMENT_COLUMNS} FROM state_attachments WHERE state = %s AND template = %s",  # noqa: S608 constant column list, no input
                 (state, template),
             )
             return await cur.fetchone()
 
     async def list_attachments_for_state(self, state: str) -> list[dict[str, Any]]:
-        async with (
-            _pool(_settings()) as pool,
-            read_connection(pool) as conn,
-            conn.cursor(row_factory=dict_row) as cur,
-        ):
+        async with self._read_cursor(None) as cur:
             await cur.execute(
-                "SELECT state, template, path, parameters, declarations, updated_at "
-                "FROM state_attachments WHERE state = %s ORDER BY template",
+                f"SELECT {_ATTACHMENT_COLUMNS} FROM state_attachments WHERE state = %s ORDER BY template",  # noqa: S608 constant column list, no input
                 (state,),
             )
             return list(await cur.fetchall())
 
-    async def list_attachments_of_template(self, template: str) -> list[dict[str, Any]]:
-        async with (
-            _pool(_settings()) as pool,
-            read_connection(pool) as conn,
-            conn.cursor(row_factory=dict_row) as cur,
-        ):
+    async def list_attachments_to_record(self, template_id: str) -> list[dict[str, Any]]:
+        """The attachments made to the template record ``template_id``."""
+        async with self._read_cursor(None) as cur:
             await cur.execute(
-                "SELECT state, template, path, parameters, declarations, updated_at "
-                "FROM state_attachments WHERE template = %s ORDER BY state",
+                f"SELECT {_ATTACHMENT_COLUMNS} FROM state_attachments WHERE template_id = %s ORDER BY state",  # noqa: S608 constant column list, no input
+                (template_id,),
+            )
+            return list(await cur.fetchall())
+
+    async def list_attachments_of_template(self, template: str) -> list[dict[str, Any]]:
+        """The attachments that name ``template``, whichever record under that name each was made to."""
+        async with self._read_cursor(None) as cur:
+            await cur.execute(
+                f"SELECT {_ATTACHMENT_COLUMNS} FROM state_attachments WHERE template = %s ORDER BY state",  # noqa: S608 constant column list, no input
                 (template,),
             )
             return list(await cur.fetchall())
 
-    async def list_all_attachments(self) -> list[dict[str, Any]]:
-        async with (
-            _pool(_settings()) as pool,
-            read_connection(pool) as conn,
-            conn.cursor(row_factory=dict_row) as cur,
-        ):
+    async def list_states_attaching(self, templates: list[str]) -> list[tuple[str, str]]:
+        """``(template, state)`` of every attachment made to the record of one of ``templates``, in that order."""
+        async with self._read_cursor(None) as cur:
             await cur.execute(
-                "SELECT state, template, path, parameters, declarations, updated_at "
-                "FROM state_attachments ORDER BY state, template"
+                "SELECT t.name AS template, m.state FROM state_attachments m JOIN state_templates t "
+                "ON t.id = m.template_id WHERE t.name = ANY(%s) ORDER BY t.name, m.state",
+                (templates,),
+            )
+            return [(row["template"], row["state"]) for row in await cur.fetchall()]
+
+    async def list_all_attachments(self) -> list[dict[str, Any]]:
+        async with self._read_cursor(None) as cur:
+            await cur.execute(
+                f"SELECT {_ATTACHMENT_COLUMNS} FROM state_attachments ORDER BY state, template"  # noqa: S608 constant column list, no input
             )
             return list(await cur.fetchall())
 
     async def list_attached_programs(self) -> list[dict[str, Any]]:
-        """Every attachment with its template's stored ``template_jq`` section and rendered program texts."""
-        async with (
-            _pool(_settings()) as pool,
-            read_connection(pool) as conn,
-            conn.cursor(row_factory=dict_row) as cur,
-        ):
+        """Every attachment whose template stands, with what its functions are made of and whose they are.
+
+        The template's stored ``body`` and rendered program texts, and the ownership of the state
+        (``state_ownership``) and of the template (``template_ownership``).
+        """
+        async with self._read_cursor(None) as cur:
             await cur.execute(
                 "SELECT m.state, m.template, m.path, m.parameters, m.declarations, "
-                "mo.body -> 'template_jq' AS template_jq, mo.programs "
+                "mo.body, mo.programs, d.ownership AS state_ownership, "
+                "mo.ownership AS template_ownership "
                 "FROM state_attachments m JOIN state_templates mo ON mo.name = m.template "
+                "JOIN state_declarations d ON d.name = m.state "
                 "ORDER BY m.state, m.template"
             )
-            return list(await cur.fetchall())
+            return [
+                {
+                    **row,
+                    "state_ownership": StateOwnership.model_validate(row["state_ownership"]),
+                    "template_ownership": StateTemplateOwnership.model_validate(row["template_ownership"]),
+                }
+                for row in await cur.fetchall()
+            ]
 
     async def upsert_attachment(
         self,
@@ -114,18 +123,25 @@ class _AttachmentStore(_StoreBase):
         parameters: dict[str, Any],
         declarations: dict[str, Any],
         *,
+        template_id: str,
         conn: AsyncConnection[Any] | None = None,
     ) -> None:
-        """Write an attachment row."""
+        """Write an attachment row, made to the template record ``template_id``.
+
+        The template's row is locked first, so a write of that row either sees this attachment and stamps its state
+        a new version, or is read by it.
+        """
         async with self._write_cursor(conn) as cur:
+            await cur.execute("SELECT name FROM state_templates WHERE name = %s FOR SHARE", (template,))
             await cur.execute(
-                "INSERT INTO state_attachments (state, template, path, parameters, declarations, updated_at) "
-                "VALUES (%s, %s, %s, %s, %s, now()) "
-                "ON CONFLICT (state, template) DO UPDATE SET path = EXCLUDED.path, "
+                "INSERT INTO state_attachments "
+                "(state, template, template_id, path, parameters, declarations, updated_at) "
+                "VALUES (%s, %s, %s, %s, %s, %s, now()) "
+                "ON CONFLICT (state, template) DO UPDATE SET template_id = EXCLUDED.template_id, path = EXCLUDED.path, "
                 "parameters = EXCLUDED.parameters, declarations = EXCLUDED.declarations, updated_at = now()",
-                (state, template, Jsonb(path), Json(parameters), Json(declarations)),
+                (state, template, template_id, Jsonb(path), Json(parameters), Json(declarations)),
             )
-            attachments_changed()
+            library_changed()
 
     async def update_attachment_declarations(
         self, state: str, template: str, declarations: dict[str, Any], *, conn: AsyncConnection[Any] | None = None
@@ -137,22 +153,7 @@ class _AttachmentStore(_StoreBase):
                 (Json(declarations), state, template),
             )
             _refuse_unattached(cur, state, template)
-            attachments_changed()
-
-    async def update_attachment_parameters(
-        self, state: str, template: str, parameters: dict[str, Any], *, conn: AsyncConnection[Any] | None = None
-    ) -> None:
-        """Rewrite an attachment's effective parameters; :class:`StateNotFoundError` when there is no such attachment.
-
-        A template replace stores a newly defaulted parameter into a live attachment with it.
-        """
-        async with self._write_cursor(conn) as cur:
-            await cur.execute(
-                "UPDATE state_attachments SET parameters = %s, updated_at = now() WHERE state = %s AND template = %s",
-                (Json(parameters), state, template),
-            )
-            _refuse_unattached(cur, state, template)
-            attachments_changed()
+            library_changed()
 
     async def delete_attachment(self, state: str, template: str, *, conn: AsyncConnection[Any] | None = None) -> None:
         """Delete an attachment row; :class:`StateNotFoundError` when there is no such attachment.
@@ -162,7 +163,7 @@ class _AttachmentStore(_StoreBase):
         async with self._write_cursor(conn) as cur:
             await cur.execute("DELETE FROM state_attachments WHERE state = %s AND template = %s", (state, template))
             _refuse_unattached(cur, state, template)
-            attachments_changed()
+            library_changed()
 
 
 def _refuse_unattached(cur: Any, state: str, template: str) -> None:

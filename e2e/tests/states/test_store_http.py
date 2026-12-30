@@ -101,10 +101,11 @@ async def test_core_stack_composed_state_store_path(core_stack: TaiStack, uniq: 
     row = next(d for d in listed if d["name"] == state)
     datetime.fromisoformat(row["updated_at"].replace("Z", "+00:00"))
 
-    # -- the template catalog serves ``attached_to`` + ``shipped_default`` ----------
+    # -- the template catalog serves the attached states + ``shipped_default`` ------
     templates = await api.get("/api/state-templates")
     template_row = next(m for m in templates if m["name"] == template)
-    assert template_row["attached_to"] == 1
+    assert template_row["attached_to_own"] + template_row["attached_to_others"] == 1
+    assert template_row["delete_refusal"].startswith(f"state template {template} is attached on ")
     # An operator-uploaded template is not a shipped default.
     assert template_row["shipped_default"] is False
 

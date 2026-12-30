@@ -75,11 +75,11 @@ class SandboxExecHandle(ABC):
         """The interleaved stdout/stderr stream, terminated by one :class:`SandboxStreamExit`.
 
         On ``timeout_seconds`` expiry the provider kills the exec and the iterator raises
-        :class:`SandboxExecTimeoutError`. A provider that reports a failure of the exec itself,
-        such as stdin input it accepted that the exec never got, ends the stream with a
-        :class:`SandboxError` instead of the exit item. Once :meth:`kill` has returned, the
-        stream ends as that method states, after the output the provider received before the
-        kill, which it still yields, in order.
+        :class:`SandboxExecTimeoutError`; an exec started with ``None`` has no expiry. A provider
+        that reports a failure of the exec itself, such as stdin input it accepted that the exec
+        never got, ends the stream with a :class:`SandboxError` instead of the exit item. Once
+        :meth:`kill` has returned, the stream ends as that method states, after the output the
+        provider received before the kill, which it still yields, in order.
         """
 
     @abstractmethod
@@ -153,14 +153,17 @@ class SessionSandbox(ABC):
         *,
         cwd: str | None = None,
         env: dict[str, SecretStr] | None = None,
-        timeout_seconds: float,
+        timeout_seconds: float | None,
     ) -> SandboxExecHandle:
         """Start ``argv`` as an INTERACTIVE exec, returning a :class:`SandboxExecHandle`.
 
         ``timeout_seconds`` is REQUIRED: on expiry the exec is killed and the handle's
-        ``output`` iterator raises :class:`SandboxExecTimeoutError`. ``env`` and ``cwd``
-        follow the same rules as :meth:`exec`; output past the exec output bound kills the
-        exec and its exit item carries ``output_truncated``.
+        ``output`` iterator raises :class:`SandboxExecTimeoutError`; output past the exec
+        output bound kills the exec and its exit item carries ``output_truncated``. ``None``
+        starts an exec with no deadline, whose output is under no bound: it runs until it
+        exits, :meth:`SandboxExecHandle.kill` ends it or its session's compute ends, and it
+        does not keep its session from being reaped. ``env`` and ``cwd`` follow the same rules
+        as :meth:`exec`.
         """
 
     @abstractmethod
@@ -222,7 +225,7 @@ class SandboxSession(SessionSandbox):
 
     @abstractmethod
     async def touch(self) -> None:
-        """Refresh ``expires_at`` by the session's ttl — a keep-alive turn.
+        """Refresh ``expires_at`` by the session's ttl — a keep-alive turn; a later one stands.
 
         Refused with :class:`SandboxSessionHasNoTtlError` on a session with no TTL and with
         :class:`SandboxSessionNotFoundError` on a session whose row is gone, which the call never
@@ -307,8 +310,9 @@ class Sandbox(ABC):
         """Sleep or destroy every ``running`` session whose ``expires_at`` passed.
 
         A persistent session is slept, an ephemeral one destroyed; a session with no TTL is never
-        reaped. Returns the ids acted on. A failed act raises :class:`SandboxActsFailedError`
-        after the last item, every act tried.
+        reaped. A command with a timeout moves ``expires_at`` as it starts, to the session's ttl
+        after the latest moment it may run to. Returns the ids acted on. A failed act raises
+        :class:`SandboxActsFailedError` after the last item, every act tried.
         """
 
     @abstractmethod

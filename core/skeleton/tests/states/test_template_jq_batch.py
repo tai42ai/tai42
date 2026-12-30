@@ -15,10 +15,11 @@ from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.template.stored_uses import TextHolder
 
 from .fake_service_store import _STATE, FakeStatesStore, _subject
 
-pytestmark = pytest.mark.usefixtures("door_context")
+pytestmark = pytest.mark.usefixtures("door_context", "acting_deployment")
 
 _ORIGIN = WriteOrigin(consumer="c")
 
@@ -33,6 +34,9 @@ class _InlineResourceManager:
     async def render_templated_text(self, text: TemplatedText, locales: tuple[str, ...] = ()) -> str:
         assert text.content is not None
         return text.content
+
+    async def render_held_text(self, text: TemplatedText, holder: TextHolder) -> str:
+        return await self.render_templated_text(text)
 
 
 class _Storage:
@@ -90,7 +94,7 @@ class _Counts:
         self.admits = 0
         self.resolved: list[tuple[int, str]] = []
         self.reads = 0
-        admit, resolve, read = svc._admit_subject, svc._resolve_template_jq, svc._record_data
+        admit, resolve, read = svc._validate_subject_admitted, svc._resolve_template_jq, svc._record_data
 
         async def counting_admit(*args: Any, **kwargs: Any) -> Any:
             self.admits += 1
@@ -104,7 +108,7 @@ class _Counts:
             self.reads += 1
             return await read(*args, **kwargs)
 
-        monkeypatch.setattr(svc, "_admit_subject", counting_admit)
+        monkeypatch.setattr(svc, "_validate_subject_admitted", counting_admit)
         monkeypatch.setattr(svc, "_resolve_template_jq", counting_resolve)
         monkeypatch.setattr(svc, "_record_data", counting_read)
 

@@ -1,7 +1,7 @@
 """Answer-format enums for an ``ask`` question.
 
 ``AnswerFormat`` names the shape a question's answer takes; ``AnswerMismatchPolicy``
-names what a channel-delivered ask does with a reply the answer door rejects.
+names what a channel-delivered ask does with a reply it refuses.
 """
 
 from __future__ import annotations
@@ -29,9 +29,7 @@ CALLBACK_LINK_FORMATS: Final[frozenset[AnswerFormat]] = frozenset({AnswerFormat.
 
 
 class AnswerMismatchPolicy(StrEnum):
-    """What a channel-delivered ask does with a participant reply the answer door REJECTS.
-
-    A 400 on a live ask means the reply did not fit the question's format.
+    """What a channel-delivered ask does with a participant reply that does not fit the question's format.
 
     ``RETRY`` (the default): keep the ask parked and tell the participant what's
     expected so they can answer again in place. ``BRIDGE``: treat an unmatched reply as a

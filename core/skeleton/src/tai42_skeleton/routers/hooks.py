@@ -105,7 +105,7 @@ from tai42_skeleton.hooks.runs.models import DispatchKey, ReplayClaim
 from tai42_skeleton.hooks.trigger_links import TriggerLinkError, assert_link_dispatchable, resolve_trigger_token
 from tai42_skeleton.middleware.rate_limit import SKELETON_ROUTE_BUDGET
 from tai42_skeleton.operations import operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import read_json_object, read_page_window, request_with_body, validate_body
+from tai42_skeleton.operations.adapter import read_json_object, request_with_body, validate_body
 from tai42_skeleton.operations.hooks import delete_topic_verifier as _delete_topic_verifier_op
 from tai42_skeleton.operations.hooks import discard_hook_run as _discard_hook_run_op
 from tai42_skeleton.operations.hooks import list_hook_runs as _list_hook_runs_op
@@ -457,14 +457,6 @@ async def _extract_list_query(request: Request) -> dict:
     return {"topic": request.query_params.get("topic")}
 
 
-async def _extract_hook_runs_query(request: Request) -> dict:
-    """The ``?status=``, ``?page_size=`` and ``?cursor=`` of the hook-runs listing as the operation's arguments.
-
-    The window is :func:`read_page_window`'s; the operation owns the range check.
-    """
-    return {"status": request.query_params.get("status"), **await read_page_window(request)}
-
-
 async def _extract_hook_params(request: Request) -> dict:
     """Parse + validate the client-facing hook body into the operation's flat fields.
 
@@ -629,7 +621,6 @@ list_hook_runs = register_operation_route(
     door=API_HOOKS_DOOR.name,
     path="/api/hook-runs",
     method="GET",
-    context_extractor=_extract_hook_runs_query,
     action="read",
 )
 

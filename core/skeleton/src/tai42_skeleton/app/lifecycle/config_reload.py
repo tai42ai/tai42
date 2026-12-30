@@ -1,9 +1,20 @@
 """The soft config reload — build and swap a fresh serving epoch under the persisted env."""
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tai42_skeleton.app.discarded_build import is_discarded_build_failure, state_discarded_build
 from tai42_skeleton.app.lifecycle.state import LifecycleState
+
+if TYPE_CHECKING:
+    from tai42_contract.config.manager import ConfigManager
+
+
+def stored_env(config_manager: "ConfigManager") -> dict[str, str]:
+    """The persisted env; a store never written is empty, and one that cannot be read raises."""
+    try:
+        return config_manager.read_env()
+    except FileNotFoundError:
+        return {}
 
 
 def awaiting_respawn() -> list[str]:
@@ -58,10 +69,7 @@ class ConfigReloadMixin(LifecycleState):
         logged): a stored key any worker's deployment sets is not applied. A store whose env was
         never written is an empty env, as at boot.
         """
-        try:
-            env = self._config_manager.read_env()
-        except FileNotFoundError:
-            env = {}
+        env = stored_env(self._config_manager)
 
         from tai42_skeleton.app.epoch import build_and_swap_epoch
         from tai42_skeleton.config.deployment_env import resolve_deployment_ownership

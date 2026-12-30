@@ -27,9 +27,10 @@ from typing import TYPE_CHECKING, Any
 from tai42_contract.app import tai42_app
 from tai42_contract.app.responses import FanoutSummary, RecycleRoll
 from tai42_contract.backup import BackupSectionReport
+from tai42_kit.backup.import_mode import current_import_mode
 
 from tai42_skeleton.backup.jq_library_section import register_jq_library_backup_section
-from tai42_skeleton.backup.registry import _empty_report, current_import_mode
+from tai42_skeleton.backup.registry import _empty_report
 from tai42_skeleton.backup.schedules_section import register_schedules_backup_section
 from tai42_skeleton.backup.storage_section import register_storage_backup_section
 from tai42_skeleton.backup.webhooks_section import _export_webhooks, _import_webhooks
@@ -229,7 +230,22 @@ async def _import_conversation_target_config(payload: dict[str, Any]) -> BackupS
     return await import_target_configs(payload, current_import_mode())
 
 
-# -- connector_categories / connector_connections / connector_oauth_clients ----
+# -- sandbox_profiles --------------------------------------------------------
+
+
+async def _export_sandbox_profiles() -> dict[str, Any]:
+    from tai42_skeleton.sandbox_profiles.backup import export_sandbox_profiles
+
+    return await export_sandbox_profiles()
+
+
+async def _import_sandbox_profiles(payload: dict[str, Any]) -> BackupSectionReport:
+    from tai42_skeleton.sandbox_profiles.backup import import_sandbox_profiles
+
+    return await import_sandbox_profiles(payload, current_import_mode())
+
+
+# -- connector_categories / connectors / connector_connections / connector_oauth_clients ----
 
 
 async def _export_connector_categories() -> dict[str, Any]:
@@ -242,6 +258,30 @@ async def _import_connector_categories(payload: dict[str, Any]) -> BackupSection
     from tai42_skeleton.connectors.store.backup import import_connector_categories
 
     return await import_connector_categories(payload, current_import_mode())
+
+
+async def _export_variables() -> list[dict[str, Any]]:
+    from tai42_skeleton.variables.backup import export_variables
+
+    return await export_variables()
+
+
+async def _import_variables(payload: list[Any]) -> BackupSectionReport:
+    from tai42_skeleton.variables.backup import import_variables
+
+    return await import_variables(payload, current_import_mode())
+
+
+async def _export_connectors() -> dict[str, Any]:
+    from tai42_skeleton.connectors.custom.backup import export_connectors
+
+    return await export_connectors()
+
+
+async def _import_connectors(payload: dict[str, Any]) -> BackupSectionReport:
+    from tai42_skeleton.connectors.custom.backup import import_connectors
+
+    return await import_connectors(payload, current_import_mode())
 
 
 async def _export_connector_connections() -> list[dict[str, Any]]:
@@ -319,6 +359,22 @@ def register_core_sections(registry: Any) -> None:
     # the library's defs.
     register_jq_library_backup_section(registry)
     registry.register_section("access_control", _export_access_control, _import_access_control, secret=True)
+    # The variables before the connectors, whose definitions name them. secret=True: a plain one's value
+    # travels in clear.
+    registry.register_section("variables", _export_variables, _import_variables, secret=True)
+    # The sandbox profiles before the records that name one: the connectors, and the agents' templates of
+    # ``versioned_documents``.
+    registry.register_section("sandbox_profiles", _export_sandbox_profiles, _import_sandbox_profiles)
+    # The connectors before every section whose records name a tool of theirs or a connection: a connector names
+    # its category, and a connection, like a stored client, its connector.
+    registry.register_section("connector_categories", _export_connector_categories, _import_connector_categories)
+    registry.register_section("connectors", _export_connectors, _import_connectors)
+    registry.register_section(
+        "connector_connections", _export_connector_connections, _import_connector_connections, secret=True
+    )
+    registry.register_section(
+        "connector_oauth_clients", _export_connector_oauth_clients, _import_connector_oauth_clients, secret=True
+    )
     registry.register_section("sub_mcp", _export_sub_mcp, _import_sub_mcp)
     # States before every section that restores a binding: a restored binding attaches templates
     # on states, so the declarations and stored templates it names restore first.
@@ -339,13 +395,6 @@ def register_core_sections(registry: Any) -> None:
         _import_conversation_target_config,
     )
     register_schedules_backup_section(registry)
-    registry.register_section("connector_categories", _export_connector_categories, _import_connector_categories)
-    registry.register_section(
-        "connector_connections", _export_connector_connections, _import_connector_connections, secret=True
-    )
-    registry.register_section(
-        "connector_oauth_clients", _export_connector_oauth_clients, _import_connector_oauth_clients, secret=True
-    )
     # Body-opaque and kind-agnostic, so ONE section covers every kind. secret=True:
     # the ``settings_profile`` kind stores env values verbatim, secrets included
     # (``SettingsProfileBody.env``), so the section is secret-bearing.

@@ -5,17 +5,29 @@ Thin wrappers over the authed ``/api/auth/scopes*`` routes.
 
 from __future__ import annotations
 
-from typing import Annotated
+from collections.abc import Mapping
+from typing import Annotated, Any
 
 import typer
 
 from tai42_cli.commands._common import app_context, covers, emit_records, emit_result, seg
+from tai42_cli.context import AppContext
+from tai42_cli.render import write_text
 
 app = typer.Typer(
     name="scopes",
     help="Manage access-control scopes.",
     no_args_is_help=True,
 )
+
+
+def _emit_route_write(ctx_obj: AppContext, data: Mapping[str, Any]) -> None:
+    """Render a route write's answer, honoring ``--json``: its table, then the scope it emptied on a line of its own."""
+    emit_result(ctx_obj, data)
+    if not ctx_obj.json_output and data["emptied_scope"] is not None:
+        write_text(
+            f"Scope '{data['emptied_scope']}' has no address left and was removed from {data['rewritten_keys']} key(s)."
+        )
 
 
 @app.command("list")
@@ -41,6 +53,8 @@ def add_scope_url(
 ) -> None:
     """Map a URL to a scope (optionally with a dynamic match pattern).
 
+    A URL mapped again leaves its old scope; a scope left with no URL is removed from every key that holds it.
+
     Example: ``tai scopes add read /api/tools``
     """
     ctx_obj = app_context(ctx)
@@ -49,7 +63,7 @@ def add_scope_url(
         body["pattern"] = pattern
     with ctx_obj.client() as client:
         data = client.post("/api/auth/scopes", json=body)
-    emit_result(ctx_obj, data)
+    _emit_route_write(ctx_obj, data)
 
 
 @app.command("remove-url")
@@ -59,18 +73,20 @@ def remove_scope_url(
 ) -> None:
     """Remove a URL from every scope that references it.
 
+    A scope left with no URL is removed from every key that holds it.
+
     Example: ``tai scopes remove-url /api/tools``
     """
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
         data = client.request("DELETE", "/api/auth/scopes/urls", json={"url": url})
-    emit_result(ctx_obj, data)
+    _emit_route_write(ctx_obj, data)
 
 
 @app.command("delete")
 @covers(("DELETE", "/api/auth/scopes/{scope_id}"))
 def delete_scope(ctx: typer.Context, scope_id: Annotated[str, typer.Argument(help="Scope id.")]) -> None:
-    """Delete a scope.
+    """Delete a scope: its URLs are unmapped and the scope is removed from every key that holds it.
 
     Example: ``tai scopes delete read``
     """
@@ -85,7 +101,9 @@ def delete_scope(ctx: typer.Context, scope_id: Annotated[str, typer.Argument(hel
 def list_routes(ctx: typer.Context) -> None:
     """List the app's HTTP routes with each route's scope mapping.
 
-    A ``mapped`` of ``null`` marks an unassigned route. Example: ``tai scopes routes``
+    A ``mapped`` of ``null`` marks an unassigned route.
+
+    Example: ``tai scopes routes``
     """
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
@@ -103,7 +121,7 @@ def list_public_routes(ctx: typer.Context) -> None:
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
         data = client.get("/api/auth/public-routes")
-    emit_result(ctx_obj, data)
+    emit_records(ctx_obj, data, route=("GET", "/api/auth/public-routes"))
 
 
 @app.command("public-pin")
@@ -120,6 +138,8 @@ def pin_public_route(
     registry does not describe. A route declared public at registration needs no pin, and a
     pin never re-protects a declared-public route.
 
+    A URL pinned public leaves its scope; a scope left with no URL is removed from every key that holds it.
+
     Example: ``tai scopes public-pin /metrics``
     """
     ctx_obj = app_context(ctx)
@@ -128,7 +148,7 @@ def pin_public_route(
         body["pattern"] = pattern
     with ctx_obj.client() as client:
         data = client.post("/api/auth/public-routes", json=body)
-    emit_result(ctx_obj, data)
+    _emit_route_write(ctx_obj, data)
 
 
 @app.command("public-unpin")

@@ -34,8 +34,16 @@ def _event_text(posted: dict[str, Any]) -> str:
     return json.dumps({"id": posted["event_id"], "kind": posted["kind"], "payload": posted["payload"]})
 
 
-async def _post_event(api: ApiClient, route: str, user: str, posted: dict[str, Any]) -> None:
-    await api.post(f"/api/conversations/{route}/events", json={"address": user, "event": posted}, expect=202)
+async def _thread_address(api: ApiClient, route: str) -> str:
+    """The address of the route's one thread, as the thread listing serves it."""
+    (thread,) = (await api.get(f"/api/conversations/{route}/threads"))["items"]
+    return str(thread["client_address"])
+
+
+async def _post_event(api: ApiClient, route: str, posted: dict[str, Any]) -> None:
+    """Post an event to the route's one thread, at its listed address."""
+    body = {"address": await _thread_address(api, route), "event": posted}
+    await api.post(f"/api/conversations/{route}/events", json=body, expect=202)
 
 
 async def test_an_event_is_an_input_of_the_thread_s_session_as_its_json_and_answered_at_the_address(
@@ -49,7 +57,7 @@ async def test_an_event_is_an_input_of_the_thread_s_session_as_its_json_and_answ
     assert await turn_reply(api, session_id, count=1) == "echo: hello"
     posted = _event(uniq, n=1)
 
-    await _post_event(api, route, user, posted)
+    await _post_event(api, route, posted)
 
     received = await event(api, session_id, "input.received", count=2)
     assert received["data"]["text"] == _event_text(posted)
@@ -71,7 +79,7 @@ async def test_the_start_program_builds_an_event_s_input_from_the_payload_s_even
     session_id = await route_session(api, route, target_kind, target)
     assert await turn_reply(api, session_id, count=1) == "echo: hello"
 
-    await _post_event(api, route, user, _event(uniq, n=7))
+    await _post_event(api, route, _event(uniq, n=7))
 
     assert await turn_reply(api, session_id, count=2) == "echo: event provider.update 7"
 
@@ -80,16 +88,24 @@ async def test_an_event_naming_a_thread_the_route_does_not_hold_is_refused_404(
     ownership_stack: TaiStack, uniq: Callable[[str], str], target_kind: str
 ) -> None:
     runs_as, api = route_owner(ownership_stack, uniq)
-    route, _target = await routed_session_target(api, uniq, runs_as, target_kind, kind_settings={})
+    route, target = await routed_session_target(api, uniq, runs_as, target_kind, kind_settings={})
+    user = uniq("event-user")
+    await route_message(api, route, user, "hello", wait_seconds=0)
+    session_id = await route_session(api, route, target_kind, target)
+    assert await turn_reply(api, session_id, count=1) == "echo: hello"
+    listed = await _thread_address(api, route)
+    principal, _, named = listed.partition("/")
+    assert (bool(principal), named) == (True, user)
 
-    refused = await refusal_of(
-        api,
-        "POST",
-        f"/api/conversations/{route}/events",
-        json={"address": uniq("no-thread-user"), "event": _event(uniq)},
-    )
-
-    assert refused == (404, f"no thread for address on conversation route {route!r}")
+    # The caller's own name of the user is not the thread's address; nor is an address with no thread.
+    for address in (user, listed.replace(user, uniq("no-thread-user"))):
+        refused = await refusal_of(
+            api,
+            "POST",
+            f"/api/conversations/{route}/events",
+            json={"address": address, "event": _event(uniq)},
+        )
+        assert refused == (404, f"no thread for address on conversation route {route!r}")
 
 
 async def test_an_event_in_a_manual_period_starts_no_turn_and_is_the_next_turn_s_user_line(
@@ -105,7 +121,7 @@ async def test_an_event_in_a_manual_period_starts_no_turn_and_is_the_next_turn_s
     posted = _event(uniq, n=2)
 
     await api.put(f"/api/conversations/{route}/thread/mode", json={"thread_id": thread_id, "mode": "manual"})
-    await _post_event(api, route, user, posted)
+    await _post_event(api, route, posted)
     await api.put(f"/api/conversations/{route}/thread/mode", json={"thread_id": thread_id, "mode": "agent"})
     await route_message(api, route, user, "back", wait_seconds=0)
 

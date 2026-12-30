@@ -62,6 +62,7 @@ from .._fakes.client_ctx import serve_fake_postgres
 from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .fake_service_store import _CHECK_RESOURCES, FakeStatesStore, _FakeApp
+from .owned_rows import ownership_json
 from .stored_programs import stored_programs
 
 _BASE_TIME = datetime(2024, 1, 1, tzinfo=UTC)
@@ -370,11 +371,12 @@ def _match(norm: str):
 # -- declarations ------------------------------------------------------------
 @_on(
     r"SELECT name, description, schema, effective_schema, subject_kinds, default_subject_kind, retention_days, "
-    r"updated_at, version FROM state_declarations WHERE name = %s( FOR SHARE)?$"
+    r"updated_at, version, ownership FROM state_declarations WHERE name = %s( FOR SHARE)?$"
 )
 def _get_decl(cur, pg, norm, params):
     (name,) = params
-    cur._one = pg.declarations.get(name)
+    row = pg.declarations.get(name)
+    cur._one = None if row is None else {**row, "ownership": ownership_json(row)}
 
 
 @_on(r"SELECT version FROM state_declarations WHERE name = %s$")
@@ -396,7 +398,7 @@ def _decl_versions(cur, pg, norm, params):
     cur._all = [{"name": n, "version": pg.declarations[n]["version"]} for n in names if n in pg.declarations]
 
 
-@_on(r"SELECT version, subject_kinds, default_subject_kind FROM state_declarations WHERE name = %s$")
+@_on(r"SELECT version, subject_kinds, default_subject_kind, ownership FROM state_declarations WHERE name = %s$")
 def _decl_scalars(cur, pg, norm, params):
     (name,) = params
     row = pg.declarations.get(name)
@@ -407,6 +409,7 @@ def _decl_scalars(cur, pg, norm, params):
             "version": row["version"],
             "subject_kinds": list(row["subject_kinds"]),
             "default_subject_kind": row["default_subject_kind"],
+            "ownership": ownership_json(row),
         }
     )
 
@@ -420,14 +423,38 @@ def _lock_decls(cur, pg, norm, params):
 
 @_on(
     r"SELECT name, description, schema, effective_schema, subject_kinds, default_subject_kind, retention_days, "
-    r"updated_at, version FROM state_declarations ORDER BY name$"
+    r"updated_at, version, ownership FROM state_declarations ORDER BY name$"
 )
 def _list_decl(cur, pg, norm, params):
-    cur._all = [pg.declarations[n] for n in sorted(pg.declarations)]
+    cur._all = [{**row, "ownership": ownership_json(row)} for _name, row in sorted(pg.declarations.items())]
+
+
+@_on(r"SELECT name, ownership FROM state_declarations ORDER BY name$")
+def _list_decl_ownership(cur, pg, norm, params):
+    cur._all = [{"name": name, "ownership": ownership_json(row)} for name, row in sorted(pg.declarations.items())]
+
+
+@_on(r"UPDATE state_declarations SET ownership = %s, version = nextval\('state_catalog_versions'\) WHERE name = %s$")
+def _write_decl_ownership(cur, pg, norm, params):
+    ownership, name = params
+    row = pg.declarations.get(name)
+    cur.rowcount = 0 if row is None else 1
+    if row is not None:
+        row.update(ownership=_unwrap(ownership), version=pg.next_catalog_version())
+
+
+@_on(
+    r"UPDATE state_declarations SET version = nextval\('state_catalog_versions'\) "
+    r"WHERE name IN \(SELECT state FROM state_attachments WHERE template = ANY\(%s\)\)$"
+)
+def _restamp_attached(cur, pg, norm, params):
+    (templates,) = params
+    for name in sorted({state for state, template in pg.attachments if template in templates}):
+        pg.declarations[name]["version"] = pg.next_catalog_version()
 
 
 def _upsert_declaration(pg, params):
-    (name, description, schema, effective, subject_kinds, default_subject_kind, retention_days) = params
+    (name, description, schema, effective, subject_kinds, default_subject_kind, retention_days, ownership) = params
     row = pg.declarations.get(name)
     values = {
         "name": name,
@@ -437,6 +464,7 @@ def _upsert_declaration(pg, params):
         "subject_kinds": list(_unwrap(subject_kinds)),
         "default_subject_kind": default_subject_kind,
         "retention_days": retention_days,
+        "ownership": _unwrap(ownership),
         "updated_at": pg.now(),
     }
     if row is None:
@@ -448,7 +476,7 @@ def _upsert_declaration(pg, params):
 
 @_on(
     r"INSERT INTO state_declarations \(name, description, schema, effective_schema, subject_kinds, "
-    r"default_subject_kind, retention_days, updated_at\)"
+    r"default_subject_kind, retention_days, ownership, updated_at\)"
 )
 def _insert_decl(cur, pg, norm, params):
     _upsert_declaration(pg, params)
@@ -491,11 +519,11 @@ def _lock_decl_name(cur, pg, norm, params):
     cur._one = {"name": name} if name in pg.declarations else None
 
 
-@_on(r"SELECT effective_schema FROM state_declarations WHERE name = %s( FOR (SHARE|UPDATE))?$")
-def _lock_effective_schema(cur, pg, norm, params):
+@_on(r"SELECT ownership, effective_schema FROM state_declarations WHERE name = %s$")
+def _entry_declaration(cur, pg, norm, params):
     (name,) = params
     row = pg.declarations.get(name)
-    cur._one = None if row is None else {"effective_schema": row["effective_schema"]}
+    cur._one = None if row is None else {"ownership": ownership_json(row), "effective_schema": row["effective_schema"]}
 
 
 @_on(r"SELECT version, subject_kinds FROM state_declarations WHERE name = %s FOR (SHARE|UPDATE)$")
@@ -509,7 +537,8 @@ def _lock_apply_declaration(cur, pg, norm, params):
 
 @_on(
     r"SELECT m\.template, m\.path, m\.parameters, m\.declarations, mo\.version AS template_version, mo\.body, "
-    r"mo\.programs FROM state_attachments m JOIN state_templates mo ON mo\.name = m\.template WHERE m\.state = %s "
+    r"mo\.programs, mo\.ownership AS template_ownership FROM state_attachments m "
+    r"LEFT JOIN state_templates mo ON mo\.name = m\.template WHERE m\.state = %s "
     r"ORDER BY m\.template$"
 )
 def _apply_attach_rows(cur, pg, norm, params):
@@ -520,17 +549,16 @@ def _apply_attach_rows(cur, pg, norm, params):
         if s != state:
             continue
         tpl = pg.templates.get(template)
-        if tpl is None:
-            continue
         rows.append(
             {
                 "template": template,
                 "path": attach["path"],
                 "parameters": attach["parameters"],
                 "declarations": attach["declarations"],
-                "template_version": tpl["version"],
-                "body": tpl["body"],
-                "programs": stored_programs(tpl),
+                "template_version": None if tpl is None else tpl["version"],
+                "body": None if tpl is None else tpl["body"],
+                "programs": None if tpl is None else stored_programs(tpl),
+                "template_ownership": None if tpl is None else ownership_json(tpl),
             }
         )
     rows.sort(key=lambda r: r["template"])
@@ -660,11 +688,24 @@ def _field_stats_keys(cur, pg, norm, params):
 
 
 # -- templates -----------------------------------------------------------------
-@_on(r"SELECT name, body, programs, shipped_hash, updated_at, version FROM state_templates WHERE name = %s$")
+def _template_row(row):
+    return {
+        "id": row["name"],
+        "jq_source": None,
+        **row,
+        "programs": stored_programs(row),
+        "ownership": ownership_json(row),
+    }
+
+
+@_on(
+    r"SELECT name, id, body, programs, jq_source, ownership, shipped_hash, updated_at, version FROM state_templates "
+    r"WHERE name = %s$"
+)
 def _get_template(cur, pg, norm, params):
     (name,) = params
     row = pg.templates.get(name)
-    cur._one = None if row is None else {**row, "programs": stored_programs(row)}
+    cur._one = None if row is None else _template_row(row)
 
 
 @_on(r"SELECT version FROM state_templates WHERE name = %s$")
@@ -674,56 +715,110 @@ def _template_version(cur, pg, norm, params):
     cur._one = None if row is None else {"version": row["version"]}
 
 
-@_on(r"SELECT name, body, programs, shipped_hash, updated_at, version FROM state_templates ORDER BY name$")
+@_on(
+    r"SELECT name, id, body, programs, jq_source, ownership, shipped_hash, updated_at, version FROM state_templates "
+    r"ORDER BY name$"
+)
 def _list_templates(cur, pg, norm, params):
-    cur._all = [{**row, "programs": stored_programs(row)} for _name, row in sorted(pg.templates.items())]
+    cur._all = [_template_row(row) for _name, row in sorted(pg.templates.items())]
 
 
-@_on(r"SELECT template, count\(\*\) AS n FROM state_attachments GROUP BY template$")
-def _attached_counts(cur, pg, norm, params):
-    counts: dict[str, int] = {}
-    for _state, template in pg.attachments:
-        counts[template] = counts.get(template, 0) + 1
-    cur._all = [{"template": m, "n": n} for m, n in counts.items()]
+@_on(r"SELECT name, id FROM state_templates WHERE name = ANY\(%s\)$")
+def _template_ids(cur, pg, norm, params):
+    (names,) = params
+    cur._all = [{"name": name, "id": row.get("id", name)} for name, row in pg.templates.items() if name in names]
+
+
+@_on(r"SELECT name, ownership FROM state_templates ORDER BY name$")
+def _list_template_ownership(cur, pg, norm, params):
+    cur._all = [{"name": name, "ownership": ownership_json(row)} for name, row in sorted(pg.templates.items())]
+
+
+@_on(r"UPDATE state_templates SET ownership = %s, version = nextval\('state_catalog_versions'\) WHERE name = %s$")
+def _write_template_ownership(cur, pg, norm, params):
+    ownership, name = params
+    row = pg.templates.get(name)
+    cur.rowcount = 0 if row is None else 1
+    if row is not None:
+        row.update(ownership=_unwrap(ownership), version=pg.next_catalog_version())
+
+
+@_on(r"SELECT name FROM state_templates WHERE name = %s FOR SHARE$")
+def _share_template(cur, pg, norm, params):
+    (name,) = params
+    cur._one = {"name": name} if name in pg.templates else None
+
+
+@_on(r"DELETE FROM state_templates WHERE name = ANY\(%s\)$")
+def _delete_templates(cur, pg, norm, params):
+    (names,) = params
+    pg.templates = {name: row for name, row in pg.templates.items() if name not in names}
+
+
+@_on(r"SELECT DISTINCT state FROM state_attachments WHERE template = ANY\(%s\)$")
+def _attached_states(cur, pg, norm, params):
+    (templates,) = params
+    cur._all = [{"state": s} for s in {state for state, template in pg.attachments if template in templates}]
 
 
 @_on(
-    r"INSERT INTO state_templates \(name, body, programs, shipped_hash, updated_at\) "
-    r"VALUES \(%s, %s, %s, %s, now\(\)\) "
+    r"SELECT t\.name AS template, m\.state FROM state_attachments m JOIN state_templates t ON t\.id = m\.template_id "
+    r"WHERE t\.name = ANY\(%s\) ORDER BY t\.name, m\.state$"
+)
+def _list_states_attaching(cur, pg, norm, params):
+    (templates,) = params
+    names = {row.get("id", name): name for name, row in pg.templates.items() if name in templates}
+    held = sorted((names[_record_of(row)], row["state"]) for row in pg.attachments.values() if _record_of(row) in names)
+    cur._all = [{"template": template, "state": state} for template, state in held]
+
+
+@_on(r"SELECT template_id, array_agg\(state\) AS states FROM state_attachments GROUP BY template_id$")
+def _attached_template_states(cur, pg, norm, params):
+    held: dict[str, list[str]] = {}
+    for _key, row in sorted(pg.attachments.items()):
+        held.setdefault(_record_of(row), []).append(row["state"])
+    cur._all = [{"template_id": template_id, "states": states} for template_id, states in held.items()]
+
+
+@_on(
+    r"INSERT INTO state_templates \(name, id, body, programs, jq_source, ownership, shipped_hash, updated_at\) "
+    r"VALUES \(%s, %s, %s, %s, %s, %s, %s, now\(\)\) "
     r"ON CONFLICT \(name\) DO UPDATE SET body = EXCLUDED\.body, programs = EXCLUDED\.programs, "
+    r"jq_source = EXCLUDED\.jq_source, ownership = EXCLUDED\.ownership, "
     r"shipped_hash = EXCLUDED\.shipped_hash, updated_at = now\(\), "
     r"version = nextval\('state_catalog_versions'\) RETURNING version$"
 )
 def _upsert_template(cur, pg, norm, params):
-    name, body, programs, shipped_hash = params
+    name, drawn, body, programs, jq_source, ownership, shipped_hash = params
     row = pg.templates.get(name)
     values = {
         "name": name,
         "body": _unwrap(body),
         "programs": _unwrap(programs),
+        "jq_source": jq_source,
+        "ownership": _unwrap(ownership),
         "shipped_hash": shipped_hash,
         "updated_at": pg.now(),
     }
     if row is None:
-        pg.templates[name] = {**values, "version": pg.next_catalog_version()}
+        pg.templates[name] = {**values, "id": drawn, "version": pg.next_catalog_version()}
     else:
         row.update(values)
         row["version"] = pg.next_catalog_version()
     cur._one = {"version": pg.templates[name]["version"]}
 
 
-@_on(r"DELETE FROM state_templates WHERE name = %s$")
-def _delete_template(cur, pg, norm, params):
-    (name,) = params
-    cur.rowcount = 1 if pg.templates.pop(name, None) is not None else 0
-
-
 # -- attachments ------------------------------------------------------------------
-_ATTACH_COLS = ("state", "template", "path", "parameters", "declarations", "updated_at")
+def _record_of(row):
+    """The template record an attachment row was made to; one a test stores without it, the one of its name."""
+    return row.get("template_id", row["template"])
+
+
+_ATTACH_COLS = ("state", "template", "template_id", "path", "parameters", "declarations", "updated_at")
 
 
 @_on(
-    r"SELECT state, template, path, parameters, declarations, updated_at FROM state_attachments "
+    r"SELECT state, template, template_id, path, parameters, declarations, updated_at FROM state_attachments "
     r"WHERE state = %s AND template = %s$"
 )
 def _get_attach(cur, pg, norm, params):
@@ -732,8 +827,8 @@ def _get_attach(cur, pg, norm, params):
 
 
 @_on(
-    r"SELECT state, template, path, parameters, declarations, updated_at FROM state_attachments WHERE state = %s "
-    r"ORDER BY template$"
+    r"SELECT state, template, template_id, path, parameters, declarations, updated_at FROM state_attachments "
+    r"WHERE state = %s ORDER BY template$"
 )
 def _list_attachments_for_state(cur, pg, norm, params):
     (state,) = params
@@ -742,8 +837,8 @@ def _list_attachments_for_state(cur, pg, norm, params):
 
 
 @_on(
-    r"SELECT state, template, path, parameters, declarations, updated_at FROM state_attachments WHERE template = %s "
-    r"ORDER BY state$"
+    r"SELECT state, template, template_id, path, parameters, declarations, updated_at FROM state_attachments "
+    r"WHERE template = %s ORDER BY state$"
 )
 def _list_attachments_of_template(cur, pg, norm, params):
     (template,) = params
@@ -752,7 +847,16 @@ def _list_attachments_of_template(cur, pg, norm, params):
 
 
 @_on(
-    r"SELECT state, template, path, parameters, declarations, updated_at FROM state_attachments "
+    r"SELECT state, template, template_id, path, parameters, declarations, updated_at FROM state_attachments "
+    r"WHERE template_id = %s ORDER BY state$"
+)
+def _list_attachments_to_record(cur, pg, norm, params):
+    (template_id,) = params
+    cur._all = sorted((v for v in pg.attachments.values() if _record_of(v) == template_id), key=lambda r: r["state"])
+
+
+@_on(
+    r"SELECT state, template, template_id, path, parameters, declarations, updated_at FROM state_attachments "
     r"ORDER BY state, template$"
 )
 def _list_all_attachments(cur, pg, norm, params):
@@ -760,8 +864,9 @@ def _list_all_attachments(cur, pg, norm, params):
 
 
 @_on(
-    r"SELECT m\.state, m\.template, m\.path, m\.parameters, m\.declarations, mo\.body -> 'template_jq' AS template_jq, "
-    r"mo\.programs FROM state_attachments m JOIN state_templates mo ON mo\.name = m\.template "
+    r"SELECT m\.state, m\.template, m\.path, m\.parameters, m\.declarations, mo\.body, "
+    r"mo\.programs, d\.ownership AS state_ownership, mo\.ownership AS template_ownership FROM state_attachments m "
+    r"JOIN state_templates mo ON mo\.name = m\.template JOIN state_declarations d ON d\.name = m\.state "
     r"ORDER BY m\.state, m\.template$"
 )
 def _attached_programs(cur, pg, norm, params):
@@ -772,21 +877,24 @@ def _attached_programs(cur, pg, norm, params):
             "path": attach["path"],
             "parameters": attach["parameters"],
             "declarations": attach["declarations"],
-            "template_jq": pg.templates[template]["body"].get("template_jq"),
+            "body": pg.templates[template]["body"],
             "programs": stored_programs(pg.templates[template]),
+            "state_ownership": ownership_json(pg.declarations[state]),
+            "template_ownership": ownership_json(pg.templates[template]),
         }
         for (state, template), attach in sorted(pg.attachments.items())
         if template in pg.templates
     ]
 
 
-@_on(r"INSERT INTO state_attachments \(state, template, path, parameters, declarations, updated_at\)")
+@_on(r"INSERT INTO state_attachments \(state, template, template_id, path, parameters, declarations, updated_at\)")
 def _upsert_attach(cur, pg, norm, params):
-    state, template, path, parameters, declarations = params
+    state, template, template_id, path, parameters, declarations = params
     key = (state, template)
     values = {
         "state": state,
         "template": template,
+        "template_id": template_id,
         "path": _unwrap(path),
         "parameters": _unwrap(parameters),
         "declarations": _unwrap(declarations),
@@ -804,16 +912,6 @@ def _update_attach_declarations(cur, pg, norm, params):
     row = pg.attachments.get((state, template))
     if row is not None:
         row["declarations"] = _unwrap(declarations)
-        row["updated_at"] = pg.now()
-        cur.rowcount = 1
-
-
-@_on(r"UPDATE state_attachments SET parameters = %s, updated_at = now\(\) WHERE state = %s AND template = %s$")
-def _update_attach_parameters(cur, pg, norm, params):
-    parameters, state, template = params
-    row = pg.attachments.get((state, template))
-    if row is not None:
-        row["parameters"] = _unwrap(parameters)
         row["updated_at"] = pg.now()
         cur.rowcount = 1
 
@@ -1202,6 +1300,14 @@ def _insert_applied_op(cur, pg, norm, params):
 @_on(rf"DELETE FROM state_applied_ops WHERE {_LEDGER_KEY}$")  # noqa: S608 a fake-store match pattern, never executed
 def _delete_applied_op(cur, pg, norm, params):
     cur.rowcount = int(pg.applied_ops.pop(tuple(params), None) is not None)
+
+
+@_on(r"DELETE FROM state_applied_ops WHERE state = %s$")
+def _del_applied_ops_state(cur, pg, norm, params):
+    (state,) = params
+    kept = {key: at for key, at in pg.applied_ops.items() if key[0] != state}
+    cur.rowcount = len(pg.applied_ops) - len(kept)
+    pg.applied_ops = kept
 
 
 @_on(
@@ -1735,6 +1841,33 @@ def _outbox_take_parked(cur, pg, norm, params):
     cur._all = [dict(pg.outbox.pop(i)) for i in taken]
 
 
+@_on(r"^SELECT id, status, .* FROM state_outbox WHERE states @> ARRAY\[%s\]::text\[\] ORDER BY id FOR UPDATE$")
+def _outbox_rows_of_state(cur, pg, norm, params):
+    (name,) = params
+    cur._all = [dict(o) for _i, o in sorted(pg.outbox.items()) if name in o["states"]]
+
+
+@_exact("UPDATE state_outbox SET states = %s, records = %s, subjects = %s, record_keys = %s WHERE id = %s")
+def _outbox_rewrite_states(cur, pg, norm, params):
+    states, records, subjects, record_keys, row_id = params
+    pg.outbox[row_id].update(
+        states=states, records=_unwrap(records), subjects=_unwrap(subjects), record_keys=record_keys
+    )
+
+
+@_exact(
+    "DELETE FROM state_outbox WHERE id = ANY(%s) AND states = '{}' "
+    "AND (status = 'failed' OR records_applied_at IS NULL)"
+)
+def _outbox_delete_stateless(cur, pg, norm, params):
+    (ids,) = params
+    pg.outbox = {
+        i: o
+        for i, o in pg.outbox.items()
+        if i not in ids or o["states"] or (o["status"] != "failed" and o["records_applied_at"] is not None)
+    }
+
+
 @_exact("SELECT record_keys FROM state_outbox WHERE id = %s")
 def _outbox_record_keys(cur, pg, norm, params):
     row = pg.outbox.get(params[0])
@@ -1940,6 +2073,23 @@ def _outbox_outstanding_on_targets(cur, pg, norm, params):
 
 
 @_exact(
+    "SELECT DISTINCT id, status, call ->> 'target' AS tool FROM state_outbox "
+    "CROSS JOIN LATERAL json_array_elements(calls) WITH ORDINALITY AS deferred (call, place) "
+    "WHERE place > calls_done AND call ->> 'kind' = 'tool' AND call ->> 'target' = ANY(%s::text[]) "
+    "ORDER BY id, tool"
+)
+def _outbox_calls_waiting_on(cur, pg, norm, params):
+    (tools,) = params
+    cur._all = [
+        {"id": o["id"], "status": o["status"], "tool": tool}
+        for _i, o in sorted(pg.outbox.items())
+        for tool in sorted(
+            {call["target"] for call in o["calls"][o["calls_done"] :] if call["kind"] == "tool"} & set(tools)
+        )
+    ]
+
+
+@_exact(
     "SELECT id, status, subject_keys FROM state_outbox WHERE id < %s AND subject_keys && %s::text[] "  # noqa: S608 a fake-store match pattern, never executed
     f"AND {outstanding_for('(SELECT turn_id FROM state_outbox WHERE id = %s)')} ORDER BY id LIMIT 1"
 )
@@ -2002,7 +2152,7 @@ def store() -> PostgresStatesStore:
 
 
 @pytest.fixture
-def svc(monkeypatch: pytest.MonkeyPatch) -> Iterator[StatesService]:
+def svc(monkeypatch: pytest.MonkeyPatch, acting_deployment: None) -> Iterator[StatesService]:
     """A states service over the in-memory fake store, the store configured and a fake app bound for
     the service's lifetime: the attach-check evaluation and the by-id save compile render through
     the bound resource manager."""
@@ -2019,12 +2169,19 @@ def check_resources_held(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _one_principal_and_no_library(ownership_gate_off: None, empty_jq_library: None) -> None:
+    """The deployment's own principal owns every record, and no program calls a library function."""
+
+
+@pytest.fixture(autouse=True)
 def _library_evictions_land(library_evictions_land: None) -> None:
     """Every test here writes attachments with no worker bus."""
 
 
 @pytest.fixture
-def pg_svc(states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch) -> Iterator[StatesService]:
+def pg_svc(
+    states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch, acting_deployment: None
+) -> Iterator[StatesService]:
     """A states service over the real store on the fake Postgres, a fake app bound for its lifetime."""
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
     with tai42_app.bound(_FakeApp()):
@@ -2044,7 +2201,7 @@ REAL_POSTGRES_FIXTURES = pytest.mark.usefixtures("states_fake_app_bound", "door_
 
 
 @pytest.fixture
-def unbound_svc(monkeypatch: pytest.MonkeyPatch) -> StatesService:
+def unbound_svc(monkeypatch: pytest.MonkeyPatch, acting_deployment: None) -> StatesService:
     """A states service over the in-memory fake store, the store configured and no app bound."""
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
     return StatesService(store=FakeStatesStore())  # type: ignore[arg-type]

@@ -1,4 +1,4 @@
-"""The owner's write of a named record: read, decided and written under the record's lock.
+"""The hold of a named record under its lock, and the owner's write made in it: read, decided and written.
 
 The record is read through the door's own read, the one check asked of it and its owner's
 standing read under a share of the principal guard's lock with the record locked, and the door's
@@ -6,12 +6,16 @@ store write is made inside the block; so the owner's write decides on the record
 administrator's act or an end's pass left it, and none of them writes the record meanwhile. With
 access control off nothing is locked and no standing is read: no act or pass reaches a record
 there and the one principal never ends.
+
+A transfer of the record cut before its landed mark is settled from the record read, before the
+body, so a write that removes or re-keys it loses none; the bare hold settles nothing: a write that
+removes or re-keys a record is its owner's act.
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 from tai42_contract.ownership import OwnedKind, OwnedRecord, OwnershipAct, UpsertDecision
 
@@ -19,14 +23,25 @@ from tai42_skeleton.access_control.principals_mixin import SharedPrincipalGuard
 from tai42_skeleton.ownership.check import check_act
 from tai42_skeleton.ownership.record_lock import records_locked_under_share
 from tai42_skeleton.ownership.standing import creating_owner, owners_have_standing, read_owners_standing
+from tai42_skeleton.ownership.transfer_settle import settle_transfers_on
+
+
+def record_held(kind: OwnedKind, name: str) -> AbstractAsyncContextManager[SharedPrincipalGuard | None]:
+    """Hold ``kind``'s record ``name`` as :func:`records_held` holds several."""
+    return records_held(kind, (name,))
 
 
 @asynccontextmanager
-async def _record_locked(kind: OwnedKind, name: str) -> AsyncIterator[SharedPrincipalGuard | None]:
+async def records_held(kind: OwnedKind, names: Collection[str]) -> AsyncIterator[SharedPrincipalGuard | None]:
+    """Hold ``kind``'s records ``names`` under their locks for the ``async with`` body, nothing checked.
+
+    Yields the share of the principal guard's lock they are held under; ``None``, nothing locked, with
+    access control off.
+    """
     if not owners_have_standing():
         yield None
         return
-    async with records_locked_under_share(kind.key, (name,)) as share:
+    async with records_locked_under_share(kind.key, names) as share:
         yield share
 
 
@@ -40,11 +55,12 @@ async def owners_write[R: OwnedRecord](
     :class:`~tai42_contract.ownership.OwnerEndedError` for an owner that has ended, the body never
     entered; yields the record as read under the lock.
     """
-    async with _record_locked(kind, name) as share:
+    async with record_held(kind, name) as share:
         record = await read()
         await check_act(record, act, name=name)
         if share is not None:
             await read_owners_standing(share, kind, (record.owner,))
+            await settle_transfers_on(share.connection, kind.key, (name,), {name: record})
         yield record
 
 
@@ -60,7 +76,7 @@ async def owners_upsert[R: OwnedRecord](
     :class:`~tai42_contract.ownership.OwnerEndedError` for an owner that has ended, the body never
     entered; yields the owner the write stores and the record as read under the lock, or ``None``.
     """
-    async with _record_locked(kind, name) as share:
+    async with record_held(kind, name) as share:
         record = await read()
         if record is None:
             owner = creating_owner(kind)
@@ -69,7 +85,8 @@ async def owners_upsert[R: OwnedRecord](
             owner = record.owner
         if share is not None:
             await read_owners_standing(share, kind, (owner,))
+            await settle_transfers_on(share.connection, kind.key, (name,), {} if record is None else {name: record})
         yield UpsertDecision(owner=owner, record=record)
 
 
-__all__ = ["owners_upsert", "owners_write"]
+__all__ = ["owners_upsert", "owners_write", "record_held", "records_held"]

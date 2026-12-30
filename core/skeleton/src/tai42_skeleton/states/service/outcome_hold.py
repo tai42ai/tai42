@@ -165,10 +165,9 @@ class OutcomeHold:
             )
         version, subject_kinds, _entry = await apply_context(write.state)
         await self._service._validate_subject_admitted(subject_kinds, write.state, write.subject)
-        document, template_version, body, programs, *_attachment, program = await self._service._resolve_template_jq(
-            write.state, version, write.template_jq, purpose="update"
-        )
-        template = await self._service._template_at(document.name, template_version, body, programs)
+        resolved = await self._service._resolve_template_jq(write.state, version, write.template_jq, purpose="update")
+        program = resolved.name
+        template = await self._service._template_at(resolved.document.name, resolved.stored)
         declared = list((template.template_jq or {})[program].params)
         if not declared:
             return

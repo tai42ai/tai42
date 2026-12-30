@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from starlette.responses import StreamingResponse
 from tai42_contract.channels import SendOutcome
-from tai42_contract.conversations import BlankInboundTextError, ThreadQueueOverflowError
+from tai42_contract.conversations import INBOUND_FORM_MAX_BYTES, BlankInboundTextError, ThreadQueueOverflowError
 from tai42_contract.interactions import MediaKind, MediaNotFoundError
 from tai42_kit.conversations.inbound_media import inbound_media_placeholder
 from tai42_kit.interactions import form_with_times_written
@@ -27,6 +27,7 @@ from .conftest import (
     CLIENT_HOST,
     IDENTITY,
     ORIGIN,
+    OTHER_COOKIE,
     OTHER_IDENTITY,
     SECURE_COOKIE,
     SESSION_TOKEN,
@@ -355,7 +356,7 @@ async def test_the_same_retry_key_on_another_web_route_is_a_different_dedup_id(
 
     first = await handler(build_request(json_body=body, token=SESSION_TOKEN))
     stub_app.conversations.accept_result = "turn-beta"
-    second = await handler(build_request(json_body=other, token=other_token))
+    second = await handler(build_request(json_body=other, token=other_token, cookie_name=OTHER_COOKIE))
 
     sent = [call["provider_message_id"] for call in stub_app.conversations.accept_calls]
     assert sent[0] != sent[1]
@@ -862,7 +863,7 @@ _DEFAULT_VALUES = object()  # sentinel: ``None`` is itself a value the door must
 def _form_request(
     token: str = _FORM_TOKEN, values: object = _DEFAULT_VALUES, session: str | None = SESSION_TOKEN, **kwargs
 ):
-    body = {"values": values if values is not _DEFAULT_VALUES else {"name": "Ada", "age": 42}}
+    body = {"identity": IDENTITY, "values": values if values is not _DEFAULT_VALUES else {"name": "Ada", "age": 42}}
     body.update(kwargs.pop("extra_body", {}))
     return build_request(
         path=f"/api/channels/web/forms/{token}",
@@ -1042,12 +1043,12 @@ async def test_forms_oversized_values_object_is_422(web_env, stub_app, registere
     _seed_form(registered_session)
     resp = await _handler(stub_app, _FORMS)(_form_request(values={"blob": "x" * (32 * 1024)}))
     assert resp.status_code == 422
-    assert "32768 bytes" in _body(resp)["error"]
+    assert f"over the {INBOUND_FORM_MAX_BYTES} allowed" in _body(resp)["error"]
     assert stub_app.conversations.accept_calls == []
 
 
 async def test_forms_non_finite_number_is_422(web_env, stub_app, registered_session: FakeRedis):
-    # ``json.loads`` accepts Infinity/NaN; forwarding one would persist an
+    # ``json.loads`` accepts Infinity/NaN; taking one would persist an
     # unparseable token into the transcript — refused by the shared bound.
     _seed_form(registered_session)
     resp = await _handler(stub_app, _FORMS)(_form_request(values={"x": float("inf")}))
@@ -1076,12 +1077,26 @@ async def test_forms_body_without_values_is_422(web_env, stub_app, registered_se
     resp = await _handler(stub_app, _FORMS)(
         build_request(
             path=f"/api/channels/web/forms/{_FORM_TOKEN}",
-            json_body={"answer": {"name": "Ada"}},
+            json_body={"identity": IDENTITY, "answer": {"name": "Ada"}},
             path_params={"token": _FORM_TOKEN},
             token=SESSION_TOKEN,
         )
     )
     assert resp.status_code == 422
+
+
+async def test_forms_body_naming_no_chat_is_422(web_env, stub_app, registered_session: FakeRedis):
+    _seed_form(registered_session)
+    resp = await _handler(stub_app, _FORMS)(
+        build_request(
+            path=f"/api/channels/web/forms/{_FORM_TOKEN}",
+            json_body={"values": {"name": "Ada"}},
+            path_params={"token": _FORM_TOKEN},
+            token=SESSION_TOKEN,
+        )
+    )
+    assert resp.status_code == 422
+    assert "identity" in _body(resp)["error"]
 
 
 async def test_forms_invalid_json_is_400(web_env, stub_app, registered_session: FakeRedis):

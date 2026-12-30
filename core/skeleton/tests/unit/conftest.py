@@ -62,7 +62,7 @@ def managed_providers() -> Iterator[None]:
     for descriptor in (relay, acme):
         registry.register_connector(
             InstalledConnector(
-                item=descriptor.id, cardinality="one", display_name=descriptor.id.capitalize(), connector=descriptor
+                item=descriptor.id, plugin=descriptor.id, display_name=descriptor.id.capitalize(), connector=descriptor
             )
         )
     yield

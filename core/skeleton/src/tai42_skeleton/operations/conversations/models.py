@@ -75,6 +75,17 @@ class MessageSearchQuery(ThreadWindowQuery):
     q: str = Field(min_length=1, pattern=r"\S", description="The text to search the route's records for.")
 
 
+class ThreadModeQuery(BaseModel):
+    """The mode read door's ``?thread_id=`` query.
+
+    ``thread_id`` is REQUIRED and holds at least one non-whitespace character: a blank one names no thread.
+    """
+
+    thread_id: str = Field(
+        min_length=1, pattern=r"\S", description="The thread whose mode to read, as the route's listing shows it."
+    )
+
+
 class ThreadDeleteQuery(BaseModel):
     """The thread-delete door's ``?thread_id=&force=`` query.
 
@@ -111,8 +122,8 @@ class ThreadMessageSend(BaseModel):
     text: str = Field(min_length=1, pattern=r"\S", description="The message text to send.")
     address: str | None = Field(
         default=None,
-        description="On a linked person's aggregated thread, the person address to target; "
-        "omitted, the target is the thread's newest record that is not a send record.",
+        description="Where the thread's conversation is a linked person's, the person address to target; "
+        "omitted, the target is where the person last wrote from.",
     )
     media: list[dict[str, JsonValue]] | None = Field(
         default=None, description="Display media items delivered alongside the text."

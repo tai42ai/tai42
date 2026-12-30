@@ -128,3 +128,9 @@ async def test_callback_that_asks_parks_under_the_forwarded_identity(stub_app) -
     assert stub_app.interactions.binds == [("continuation", "svc", "fp-1")]
     assert stub_app.interactions.visit_calls[0].receives_outcome is False
     assert stub_app.interactions.visit_calls[0].context.door == "continuation"
+
+
+async def test_callback_execution_over_a_paused_run_runs_nothing(stub_app):
+    paused = SuspendedInteraction(interaction_id="i-1", interaction_ids=["i-1"])
+    assert await callback_execution(paused, CallbackSchema(tool="next"), settings=celery_settings()) is None
+    assert stub_app.tools.run_calls == []

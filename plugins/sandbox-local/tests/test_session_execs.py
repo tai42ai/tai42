@@ -9,7 +9,13 @@ import signal
 
 import pytest
 from pydantic import SecretStr
-from tai42_contract.sandbox import ExecResult, SandboxActsFailedError, SandboxError, SandboxStreamExit
+from tai42_contract.sandbox import (
+    ExecResult,
+    SandboxActsFailedError,
+    SandboxError,
+    SandboxStreamChunk,
+    SandboxStreamExit,
+)
 from tai42_kit.sandbox import HostExecHandle, ListedCompute, ProviderRef, compute_directory_of
 from tai42_kit.sandbox.exec_channels import (
     base_env_file,
@@ -98,6 +104,20 @@ async def test_an_exec_in_a_compute_whose_holder_is_gone_is_a_failure_naming_it(
     await end_compute(ref)
     with pytest.raises(SandboxError, match=f"^the namespace holder of session {session_row().id} is gone$"):
         await runtime._exec(["true"], cwd=runtime.workspace_path, timeout_seconds=30, max_output_bytes=1000)
+
+
+async def test_an_interactive_exec_with_no_deadline_runs_until_the_compute_ends(sandbox: LocalSandbox) -> None:
+    ref = await create_compute(sandbox)
+    runtime = await _runtime(sandbox, ref)
+    handle = await runtime._exec_start(["cat"], cwd=runtime.workspace_path, timeout_seconds=None)
+    output = aiter(handle.output)
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        await handle.write_stdin(b"first")
+        assert await anext(output) == SandboxStreamChunk(stream="stdout", data=b"first")
+        await handle.write_stdin(b"second")
+        assert await anext(output) == SandboxStreamChunk(stream="stdout", data=b"second")
+        await sandbox._destroy_compute(ref)
+        assert [item async for item in output] == [SandboxStreamExit(exit_code=-signal.SIGKILL)]
 
 
 # -- the end of a compute's execs --------------------------------------------------

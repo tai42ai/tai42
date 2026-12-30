@@ -56,10 +56,6 @@ async def test_a_new_version_naming_an_unregistered_tool_is_refused(
             await preset_ops.save_version(
                 name="p",
                 fixed_kwargs=fixed_kwargs,
-                extensions=None,
-                output_schema=None,
-                output_schema_provided=False,
-                description=None,
             )
         assert caught.value.message == error
         assert [row["version"] for row in await preset_ops.list_versions(name="p")] == [1]

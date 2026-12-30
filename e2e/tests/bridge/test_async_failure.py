@@ -1,9 +1,9 @@
-"""Async-failure: a 2xx send then a ``failed`` delivery-status webhook flips the record.
+"""Async-failure: a 2xx send then a delivery-status webhook that says it failed flips the record.
 
 A bridge answer is accepted by the provider (the send is captured), leaving the record
-``provisional`` awaiting an out-of-band receipt; a genuinely-signed ``failed`` status webhook
-then drives it terminal ``failed`` and it surfaces on the route owner's failed-delivery listing. Both
-providers carry the same out-of-band receipt path.
+``provisional`` awaiting an out-of-band receipt; a genuinely-signed ``failed`` status webhook, or
+Twilio's ``undelivered``, then drives it terminal ``failed`` and it surfaces on the route owner's
+failed-delivery listing. Both providers carry the same out-of-band receipt path.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, WHATSAPP_INBOUND_PATH, post_inbound
 from tai42_e2e.manifests import (
     BRIDGE_TWILIO_CLIENT,
     BRIDGE_TWILIO_FROM,
@@ -20,14 +21,7 @@ from tai42_e2e.manifests import (
 )
 from tai42_e2e.recorded_sends import wait_one_send
 
-from ._bridge_support import (
-    TWILIO_INBOUND_PATH,
-    TWILIO_STATUS_PATH,
-    WHATSAPP_INBOUND_PATH,
-    BridgeHarness,
-    drive_status_to_failed,
-    post_inbound,
-)
+from ._bridge_support import BridgeHarness, drive_status_to_failed, post_twilio_status
 
 # One test drives FakeTwilio, the other FakeWhatsApp, so this module is the mock leg for the
 # 'twilio' and 'whatsapp' seams; either selection real leaves it out of the run, the real legs
@@ -44,7 +38,10 @@ pytestmark = [
 
 
 @pytest.mark.needs("kind:channels:twilio", "helper:twilio")
-async def test_twilio_failed_status_flips_the_record(bridge: BridgeHarness, uniq: Callable[[str], str]) -> None:
+@pytest.mark.parametrize("status", ["failed", "undelivered"])
+async def test_twilio_failed_status_flips_the_record(
+    status: str, bridge: BridgeHarness, uniq: Callable[[str], str]
+) -> None:
     identity = BRIDGE_TWILIO_FROM
     client = BRIDGE_TWILIO_CLIENT
     exec_key = uniq("l9-tw-exec")
@@ -63,8 +60,7 @@ async def test_twilio_failed_status_flips_the_record(bridge: BridgeHarness, uniq
     send = await wait_one_send(bridge.fake_twilio, answer)
 
     async def post_failed() -> object:
-        status = bridge.twilio_status(message_sid=send["sid"], status="failed", port=port)
-        return await post_inbound(bridge.stack, TWILIO_STATUS_PATH, status, port=port)
+        return await post_twilio_status(bridge, send, status)
 
     item = await drive_status_to_failed(bridge, post_failed, send["sid"])
     assert item["delivery_status"] == "failed"

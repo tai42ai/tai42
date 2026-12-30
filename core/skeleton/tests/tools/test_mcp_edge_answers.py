@@ -10,6 +10,9 @@ from typing import Any
 import pytest
 from fastmcp import Client, Context
 from fastmcp.exceptions import ToolError
+from fastmcp.utilities.types import File, Image
+from mcp.types import EmbeddedResource, ImageContent, TextContent
+from pydantic_core import to_jsonable_python
 from tai42_contract.errors import ErrorKind
 from tai42_contract.secrets import SECRET_PLACEHOLDER, SecretValue
 from tai42_contract.tools import ToolRetryPolicy
@@ -55,7 +58,7 @@ async def _called(server: Any, name: str, arguments: dict[str, Any] | None = Non
 def test_a_name_no_server_serves_is_an_unknown_tool() -> None:
     async def body() -> None:
         result = await _called(app._fast_mcp, "absent")
-        assert (result.is_error, result.content[0].text) == (True, "Unknown tool: 'absent'")
+        assert (result.is_error, result.content[0].text) == (True, "unknown tool: absent")
 
     _serving(body)
 
@@ -78,7 +81,7 @@ def test_a_mount_runs_the_tools_it_serves_alone(built_sub_mcp_servers: list[Any]
         [mount] = built_sub_mcp_servers
         assert (await _called(mount, "served")).data == "here"
         refused = await _called(mount, "withheld")
-        assert (refused.is_error, refused.content[0].text) == (True, "Unknown tool: 'withheld'")
+        assert (refused.is_error, refused.content[0].text) == (True, "unknown tool: withheld")
 
     _serving(body, served, withheld)
     assert ran == ["served"]
@@ -111,6 +114,39 @@ def test_an_answer_its_declared_schema_does_not_carry_is_refused_after_one_run_o
 
     _serving(body, mapping, retry=retry_policy(retryable=(ErrorKind.BAD_INPUT,)))
     assert (ran, sleeps) == ([1], [])
+
+
+@pytest.mark.parametrize("name", ["listing", "listed_preset"])
+def test_a_list_holding_a_media_is_answered_with_its_blocks_and_its_json(name: str) -> None:
+    async def listing() -> list:
+        """Answer a text, a picture, a file and a secret."""
+        return ["hi", Image(data=b"png", format="png"), File(data=b"bin", format="bin"), SecretValue("tok-x")]
+
+    async def body() -> None:
+        await app.preset_manager.register("listed_preset", "listing", {}, [], "d")
+        result = await _called(app._fast_mcp, name)
+        assert result.is_error is False, result.content
+        text, picture, file, secret = result.content
+        assert (text, secret) == (TextContent(type="text", text="hi"), TextContent(type="text", text="tok-x"))
+        assert isinstance(picture, ImageContent)
+        assert isinstance(file, EmbeddedResource)
+        assert result.data == ["hi", *to_jsonable_python([picture, file]), "tok-x"]
+        assert result.structured_content == {"result": result.data}
+
+    _serving(body, listing)
+
+
+def test_a_list_holding_a_media_where_an_object_is_declared_is_refused() -> None:
+    async def picturing() -> dict:
+        """Answer a list where an object is declared."""
+        return [Image(data=b"png", format="png")]  # type: ignore[return-value]
+
+    async def body() -> None:
+        result = await _called(app._fast_mcp, "picturing")
+        assert result.is_error is True
+        assert result.content[0].text.startswith("Error calling tool 'picturing': structured_content must be a dict")
+
+    _serving(body, picturing)
 
 
 def test_a_secret_is_revealed_to_the_client_and_masked_alone_in_the_runs_record(

@@ -15,7 +15,7 @@ command definitions: each command and handler imports the server code it runs wh
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, cast
 
 import click
@@ -55,11 +55,11 @@ def _recover_on_host(
     return recover(setup_token, key_user=key_user, key_description=key_description, manifest_path=manifest_path)
 
 
-def _uninstall_on_host(ref: str) -> dict[str, Any]:
+def _uninstall_on_host(ref: str, *, confirm: Callable[[Sequence[Mapping[str, Any]]], None]) -> dict[str, Any]:
     """The ``tai marketplace uninstall --offline`` handler: run the host-side uninstall of ``ref``."""
     from tai42_skeleton.cli.native.marketplace_uninstall import uninstall
 
-    return uninstall(ref)
+    return uninstall(ref, confirm=confirm)
 
 
 def register(group: click.Group) -> None:

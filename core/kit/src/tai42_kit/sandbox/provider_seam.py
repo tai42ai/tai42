@@ -39,20 +39,27 @@ type ProviderRef = dict[str, JsonValue]
 class ListedCompute:
     """A compute that still stands, coming up or running, as its provider lists it.
 
-    ``row_id`` is the row id the object carries, ``None`` where it carries none.
+    ``row_id`` is the row id the object carries, ``None`` where it carries none. One with a
+    ``removal_failure`` no longer stands: the listing met it fallen and could not remove it.
     """
 
     workspace_key: str
     durability: SandboxDurability
     row_id: str | None
     provider_ref: ProviderRef
+    removal_failure: SandboxError | None = None
 
 
 @dataclass(frozen=True)
 class ListedEnvironment:
-    """A prepared environment's object, or one still being prepared, as its provider lists it."""
+    """A prepared environment's object, or one still being prepared, as its provider lists it.
+
+    One with a ``removal_failure`` is the compute of a preparation that no longer stands: the
+    listing met it fallen and could not remove it.
+    """
 
     cache_key: str
+    removal_failure: SandboxError | None = None
 
 
 type ProviderObject = ListedCompute | ListedEnvironment
@@ -183,7 +190,8 @@ class ProviderPrimitives(ABC):
         """Every compute that still stands and every environment object carrying the kit's markers, and nothing else.
 
         Never a kept disk. A compute that no longer stands is the provider's own leftover: removed
-        as the listing reads it, logged at warning where this call removed it, and not listed.
+        as the listing reads it, logged at warning where this call removed it, and not listed. One
+        whose removal fails is listed with its ``removal_failure``, the listing going on over the others.
         """
 
     @abstractmethod
@@ -206,6 +214,13 @@ class ProviderPrimitives(ABC):
         no session's spec to name one.
         """
         raise SandboxVerbNotSupportedError("prepare_environment", type(self).__name__)
+
+    async def _environment_stands(self, cache_key: str, environment: ReadyEnvironment) -> bool:
+        """Whether the object a create on ``environment`` needs, as the prepare of ``cache_key`` made it, still stands.
+
+        Reads the object's presence and none of its content.
+        """
+        raise SandboxVerbNotSupportedError("the check of a prepared environment", type(self).__name__)
 
     async def _remove_environment(self, cache_key: str) -> None:
         """Remove the environment object this provider's prepare made for ``cache_key``, never one it did not make."""

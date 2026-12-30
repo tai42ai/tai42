@@ -6,6 +6,7 @@ client at the code exchange, a client that disappears mid-login, and disconnect.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -13,6 +14,7 @@ from pydantic import SecretStr
 from tai42_contract.connectors.errors import ConnectorClientRequiredError
 from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord
 from tai42_contract.connectors.service import FlowOperation, StartConnectResult
+from tai42_contract.connectors.types import OAuthCredential
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
@@ -25,9 +27,11 @@ from tai42_skeleton.connectors.service.connection_service import (
     start_connect,
     start_reconnect,
 )
+from tai42_skeleton.connectors.service.connection_service import flow as flow_module
 
 from ..client_store_fake import FakeClientStore
 from ..conftest import CID, make_discovered_descriptor
+from ..custom._records import custom_record
 from ..oauth_fakes import FakeOAuthServer, Reply
 from .conftest import install_in_place
 
@@ -66,7 +70,7 @@ async def _start(**overrides) -> StartConnectResult:
     kwargs = {
         "owner": DEPLOYMENT_PRINCIPAL,
         "connector_id": "remote",
-        "way": None,
+        "way": "signin",
         "fields": {},
         "return_url": "/connections",
         "origin": ORIGIN,
@@ -92,9 +96,11 @@ def _authorize_base(result: StartConnectResult) -> str:
 
 
 def _record(*, grant: ConnectionGrant | None, enabled: list[str] | None = None, granted: list[str] | None = None):
+    now = datetime.now(UTC)
     return ConnectionRecord(
         connection_id=CID,
         connector_id="remote",
+        connector_display_name="Remote",
         kind="oauth",
         way="signin",
         owner=DEPLOYMENT_PRINCIPAL,
@@ -104,8 +110,10 @@ def _record(*, grant: ConnectionGrant | None, enabled: list[str] | None = None, 
         access_token=SecretStr("old-at"),
         refresh_token=SecretStr("old-rt"),
         state="connected",
+        single=True,
         grant=grant,
-        created_at=datetime.now(UTC),
+        created_at=now,
+        credential_written_at=now,
     )
 
 
@@ -140,6 +148,26 @@ async def test_a_manual_clients_issuer_no_longer_listed_fails_the_start(
     assert info.value.step == "issuer-mismatch"
     assert flows == {}
     assert fake.requests_to("/b/register") == []
+
+
+@pytest.mark.parametrize("own_client_of", ["/a", "/b"])
+async def test_a_custom_connectors_login_goes_to_its_records_issuer(
+    harness, fake: FakeOAuthServer, client_store_fake: FakeClientStore, monkeypatch, own_client_of: str
+):
+    mcp = _publish(fake, servers=("/c", "/b"), registration=("/b", "/c"))
+    install_in_place(make_discovered_descriptor(mcp_url=mcp))
+    issuer = f"{fake.base}/b"
+    credential = OAuthCredential(
+        issuer=issuer, resource=mcp, scopes=[], registration_published=True, client_document_accepted=False
+    )
+    record = custom_record(connector_id="remote", credential=credential, definition={"url": mcp}, type="mcp-url")
+    monkeypatch.setattr(flow_module, "read_custom_connector", AsyncMock(return_value=record))
+    await client_store_fake.put_manual(
+        "remote", f"{fake.base}{own_client_of}", "own", "own-secret", "client_secret_post"
+    )
+    result = await _start()
+    assert _authorize_base(result) == f"{issuer}/authorize"
+    assert _query(result)["client_id"] == ["own" if own_client_of == "/b" else "dyn-b"]
 
 
 async def test_with_no_manual_client_a_new_login_goes_to_the_first_listed_server(
@@ -229,27 +257,19 @@ async def test_a_stored_client_flow_carries_the_deployments_own_callback(
 
 
 async def test_a_document_login_exchanges_with_no_secret_and_records_the_document_as_its_client(
-    harness, fake: FakeOAuthServer, client_store_fake: FakeClientStore, monkeypatch
+    harness, fake: FakeOAuthServer, client_store_fake: FakeClientStore
 ):
-    _, _, _, _, _, _ = harness
+    _, records, _, _, _, _ = harness
     install_in_place(make_discovered_descriptor(mcp_url=_publish(fake, client_id_metadata_document_supported=True)))
-    persisted: list[ConnectionRecord] = []
-
-    async def _capture(record, **kwargs):
-        persisted.append(record.model_copy())
-
-    import tai42_skeleton.connectors.service.connection_service.complete as complete_mod
-
-    monkeypatch.setattr(complete_mod, "_persist", _capture)
     result = await _start()
     assert _query(result)["client_id"] == [DOCUMENT]
     fake.route("POST", "/a/token", Reply(body={"access_token": "at", "refresh_token": "rt"}))
-    await complete_connect(flow_id=result.flow_id, code="c", iss=f"{fake.base}/a")
+    completed = await complete_connect(flow_id=result.flow_id, code="c", iss=f"{fake.base}/a")
     (token_request,) = fake.requests_to("/a/token")
     assert token_request.form["client_id"] == DOCUMENT
     assert "client_secret" not in token_request.form
     assert "authorization" not in token_request.headers
-    (record,) = persisted
+    record = records[completed.connection_id]
     assert record.grant is not None
     assert record.grant.client_id == DOCUMENT
     assert _remote_rows(client_store_fake) == []
@@ -317,7 +337,7 @@ async def test_disconnect_with_a_dead_or_removed_client_removes_the_connection(
         )
     records[CID] = _record(grant=ConnectionGrant(issuer=f"{fake.base}/a", client_id="dyn-1"))
     result = await disconnect(connection_id=CID)
-    assert result.upstream_revoke_outcome == "failed"
+    assert result.vendor_revocation == "failed"
     assert fake.requests_to("/a/revoke") == []
     assert CID in store.deleted
 
@@ -338,7 +358,7 @@ async def test_disconnect_revokes_with_the_grants_stored_client(
     records[CID] = _record(grant=ConnectionGrant(issuer=f"{fake.base}/a", client_id="dyn-1"))
     fake.route("POST", "/a/revoke", Reply(status=200))
     result = await disconnect(connection_id=CID)
-    assert result.upstream_revoke_outcome == "success"
+    assert result.vendor_revocation == "revoked"
     (revoked,) = fake.requests_to("/a/revoke")
     assert revoked.form == {"token": "old-rt", "client_id": "dyn-1", "client_secret": "dyn-secret"}
     assert CID in store.deleted

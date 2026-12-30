@@ -407,27 +407,40 @@ async def test_a_model_service_refusal_is_logged_with_its_text_and_the_turn_ends
     await close(api, session_id)
 
 
+async def _turn_stopped_at_three_seconds(
+    stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str], **fields: Any
+) -> None:
+    """A turn whose model answers nothing, on a template of ``fields``, is stopped at a timeout of three seconds."""
+    llm_stub.script([DONE])
+    llm_stub.hold()
+    api = await signed_in(stack, uniq)
+    session_id = await claude_session(api, uniq, **fields)
+    number = await sent_turn(api, session_id, "hello")
+    await model_held(llm_stub)
+    ended = await turn_ended(api, session_id, number)
+    llm_stub.release()
+
+    message = "the turn ran longer than its timeout of 3 seconds; it was stopped"
+    logged = await kind_events(api, session_id, number)
+    assert logged[0] == ("error", {"code": "turn_timeout", "message": message, "fails_turn": True})
+    assert await error_codes(api, session_id, number) == ["turn_timeout"]
+    assert logged[-1] == ("usage", {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0})
+    # The engine stopped it, not a person.
+    assert ended["data"]["stopped"] is False
+    await state(api, session_id, "idle")
+    await close(api, session_id)
+
+
+async def test_a_template_s_own_turn_timeout_stops_its_turn_before_the_deployment_s(
+    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    await _turn_stopped_at_three_seconds(claude_agent_stack, llm_stub, uniq, kind_settings={"turn_timeout_seconds": 3})
+
+
 @pytest.mark.timeout(RESTARTED_STACK_CASE_TIMEOUT)
 @pytest.mark.needs("process:restart", "mutable")
 async def test_a_turn_past_its_deadline_is_stopped_and_logged_with_the_deadline_s_text(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     with deployment_settings(claude_agent_stack, {"TAI_AGENTS_CLAUDE_TURN_TIMEOUT_SECONDS": "3"}):
-        llm_stub.script([DONE])
-        llm_stub.hold()
-        api = await signed_in(claude_agent_stack, uniq)
-        session_id = await claude_session(api, uniq)
-        number = await sent_turn(api, session_id, "hello")
-        await model_held(llm_stub)
-        ended = await turn_ended(api, session_id, number)
-        llm_stub.release()
-
-        message = "the turn ran longer than TAI_AGENTS_CLAUDE_TURN_TIMEOUT_SECONDS (3); it was stopped"
-        logged = await kind_events(api, session_id, number)
-        assert logged[0] == ("error", {"code": "turn_timeout", "message": message, "fails_turn": True})
-        assert await error_codes(api, session_id, number) == ["turn_timeout"]
-        assert logged[-1] == ("usage", {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0})
-        # The engine stopped it, not a person.
-        assert ended["data"]["stopped"] is False
-        await state(api, session_id, "idle")
-        await close(api, session_id)
+        await _turn_stopped_at_three_seconds(claude_agent_stack, llm_stub, uniq)

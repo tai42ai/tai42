@@ -6,7 +6,9 @@ current span of its run's context so producer code inside a node reaches it.
 
 Model and tool runs are recorded in full: a model call's input and output messages in the
 OpenTelemetry GenAI message shape, plus the generated message's full record under
-``GENERATION_MESSAGE_METADATA_KEY``; a tool call's arguments and result.
+``GENERATION_MESSAGE_METADATA_KEY``; a tool call's arguments and result. In every record an
+argument the schema of a bound tool marks a secret is wrapped
+(:class:`~tai42_kit.llm.recorded_calls.RecordedToolCalls`); a reference resolves to that form.
 
 Chain runs never copy the run data. In ``"references"`` mode each chain value is recorded
 as a manifest: a value already recorded is a ``payload_ref`` to the record where it first
@@ -19,7 +21,7 @@ deeper than the walk inside a container left whole is not detected: a reference 
 container resolves to its form at its origin record. In ``"producer"`` mode chain runs carry
 no input/output (the producer sets them from inside the run with ``update_current_span``).
 A run declared through :func:`declared_chain_payload` records the producer's ``build``
-result in either mode.
+result in either mode, and so does each model run directly under it.
 
 Every callback is fail-safe: a failure is logged at ERROR and never raised into the run.
 """
@@ -54,6 +56,7 @@ from tai42_contract.monitoring import (
 )
 
 from tai42_kit.llm.model_call_usage import generated_message, model_call_usage
+from tai42_kit.llm.recorded_calls import RecordedToolCalls
 from tai42_kit.monitoring import escape_pointer_token, payload_ref
 from tai42_kit.monitoring.refs import PayloadRefValue
 
@@ -83,6 +86,9 @@ def declared_chain_payload(run_id: UUID, build: Callable[[Any], Any]) -> Iterato
     The producer passes ``config["run_id"] = run_id`` to the run it starts (LangChain names
     exactly that one run with it). ``build`` is called while the run's span is current, so
     it may read ``writer.current_span_id()``.
+
+    A model run whose parent is that run records ``build(content)`` for the content of each message it is
+    sent, and its answer as given: a model called through a retry is one run per attempt under the retry's own.
     """
     token = _DECLARED.set(MappingProxyType({**_DECLARED.get(), run_id: build}))
     try:
@@ -228,7 +234,8 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
 
     ``grouping_nodes`` names the framework nodes (``langgraph_node``) that hold steps rather
     than being one; their chain records carry ``StepRole.GROUPING``. ``chain_payloads``
-    selects how chain runs record their input/output (see the module docstring).
+    selects how chain runs record their input/output (see the module docstring). ``tool_calls``
+    gives the form a call of the run's tools is recorded in; with none, every call is recorded as given.
     """
 
     run_inline = True
@@ -240,6 +247,7 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
         *,
         grouping_nodes: frozenset[str] = frozenset(),
         chain_payloads: ChainPayloads = "references",
+        tool_calls: RecordedToolCalls | None = None,
     ) -> None:
         """Bind the writer, the run's lineage and the recording options."""
         super().__init__()
@@ -247,6 +255,7 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
         self.trace_context = trace_context
         self.grouping_nodes = grouping_nodes
         self.chain_payloads: ChainPayloads = chain_payloads
+        self._tool_calls = tool_calls or RecordedToolCalls()
         self._runs: dict[UUID, _Run] = {}
         self._origins: dict[int, _Origin] = {}
         self._left: set[UUID] = set()
@@ -343,11 +352,12 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
             members = _shallow_members(value)
             if _members_unchanged(members, origin.members):
                 return origin.ref
-            forms = self._member_wise(value, members, origin, span_id, field, pointer, depth)
-            member_refs = {key: form for key, form in forms if isinstance(form, PayloadRefValue)}
-            self._register(value, span_id, field, pointer, member_refs)
-            return dict(forms) if isinstance(value, (BaseModel, dict)) else [form for _, form in forms]
-        if depth < _MAX_DEPTH:
+            if not self._tool_calls.is_marked_call(value):
+                forms = self._member_wise(value, members, origin, span_id, field, pointer, depth)
+                member_refs = {key: form for key, form in forms if isinstance(form, PayloadRefValue)}
+                self._register(value, span_id, field, pointer, member_refs)
+                return dict(forms) if isinstance(value, (BaseModel, dict)) else [form for _, form in forms]
+        elif depth < _MAX_DEPTH and not self._tool_calls.is_marked_call(value):
             walked = self._walk(value, span_id, field, pointer, depth)
             if walked is not _NOT_WALKED:
                 return walked
@@ -355,7 +365,7 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
             isinstance(value, str) and len(value) > _INLINE_STR_MAX
         ):
             self._register(value, span_id, field, pointer)
-        return value
+        return self._tool_calls.within(value)
 
     def _walk(self, value: Any, span_id: str, field: Field, pointer: str, depth: int) -> Any:
         def child(member: Any, key: str) -> Any:
@@ -396,14 +406,18 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
                 out.append((key, self._manifest(member, span_id, field, place, depth + 1)))
         return out
 
+    def _built(self, build: Callable[[Any], Any], name: str, value: Any) -> Any:
+        """What ``build``, declared for the run ``name``, makes of ``value``; the error where it raises."""
+        try:
+            return build(value)
+        except Exception as exc:
+            logger.exception("chain payload build failed for run %s", name)
+            return exc
+
     def _chain_payload(self, run: _Run, value: Any, field: Field) -> tuple[bool, Any]:
         """Whether the chain run records ``value`` for ``field``, and the payload it records."""
         if run.build is not None:
-            try:
-                return True, run.build(value)
-            except Exception as exc:
-                logger.exception("chain payload build failed for run %s", run.name)
-                return True, exc
+            return True, self._built(run.build, run.name, value)
         if self.chain_payloads == "producer":
             return False, None
         with self._lock:
@@ -475,6 +489,24 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
 
     # --- model runs ---------------------------------------------------------------
 
+    def _sent_content(self, content: Any, parent_run_id: UUID | None) -> Any:
+        """The ``content`` a model run under ``parent_run_id`` is sent, as that run's declared build records it."""
+        parent = self._runs.get(parent_run_id) if parent_run_id is not None else None
+        if parent is None or parent.build is None:
+            return content
+        return self._built(parent.build, parent.name, content)
+
+    def _sent_message(self, message: BaseMessage, parent_run_id: UUID | None) -> dict[str, Any]:
+        content = self._sent_content(message.content, parent_run_id)
+        if content is not message.content:
+            blocks = content if isinstance(content, (str, list)) else [content]
+            message = message.model_copy(update={"content": blocks})
+        return self._recorded_message(message)
+
+    def _recorded_message(self, message: BaseMessage) -> dict[str, Any]:
+        parts = gen_ai_message(message)
+        return self._tool_calls.within(parts) if isinstance(message, AIMessage) else parts
+
     def _open_model(
         self,
         run_id: UUID,
@@ -509,13 +541,17 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
         parent_run_id: UUID | None = None,
         **kwargs: Any,
     ) -> None:
-        """Open the model run's span with its input messages in full."""
+        """Open the model run's span with its input messages, each marked argument wrapped."""
         self._guard_start(
             "on_chat_model_start",
             run_id,
             parent_run_id,
             lambda: self._open_model(
-                run_id, parent_run_id, serialized, [gen_ai_message(m) for batch in messages for m in batch], kwargs
+                run_id,
+                parent_run_id,
+                serialized,
+                [self._sent_message(m, parent_run_id) for batch in messages for m in batch],
+                kwargs,
             ),
         )
 
@@ -529,7 +565,8 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Open the completion run's span with each prompt as one user message."""
-        messages = [{"role": "user", "parts": [{"type": "text", "content": p}]} for p in prompts]
+        sent = [self._sent_content(prompt, parent_run_id) for prompt in prompts]
+        messages = [{"role": "user", "parts": [{"type": "text", "content": content}]} for content in sent]
         self._guard_start(
             "on_llm_start",
             run_id,
@@ -540,7 +577,7 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
     def on_llm_end(
         self, response: LLMResult, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
-        """Record the generated messages in full, the usage and the generated message's full record."""
+        """Record the generated messages and the generated message's record, marked arguments wrapped, and the usage."""
 
         def body() -> None:
             run = self._runs.get(run_id)
@@ -552,7 +589,7 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
             for generation in generations:
                 info = generation.generation_info or {}
                 if isinstance(generation, ChatGeneration):
-                    entry = gen_ai_message(generation.message)
+                    entry = self._recorded_message(generation.message)
                     finish = info.get("finish_reason") or generation.message.response_metadata.get("finish_reason")
                 else:
                     entry = {"role": "assistant", "parts": [{"type": "text", "content": generation.text}]}
@@ -563,7 +600,9 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
                 output=output,
                 model=_response_model(response, message),
                 usage=model_call_usage(response),
-                metadata={GENERATION_MESSAGE_METADATA_KEY: message} if message is not None else None,
+                metadata=(
+                    {GENERATION_MESSAGE_METADATA_KEY: self._tool_calls.within(message)} if message is not None else None
+                ),
             )
             if message is not None and self.chain_payloads == "references":
                 with self._lock:
@@ -601,13 +640,14 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
         inputs: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
-        """Open the tool run's span with its arguments in full."""
+        """Open the tool run's span with its arguments, each one the tool's schema marks a secret wrapped."""
 
         def body() -> None:
             value = inputs if inputs is not None else input_str
-            run = self._open(
-                run_id, parent_run_id, name=_run_name(serialized, kwargs, "tool"), kind=SpanKind.TOOL, input_=value
-            )
+            name = _run_name(serialized, kwargs, "tool")
+            # A run may carry a name of its own; the tool's stands in ``serialized``.
+            recorded = self._tool_calls.arguments((serialized or {}).get("name", name), value)
+            run = self._open(run_id, parent_run_id, name=name, kind=SpanKind.TOOL, input_=recorded)
             if inputs is not None and self.chain_payloads == "references":
                 self._register_unless_scalar(inputs, run.span.id, "input")
 

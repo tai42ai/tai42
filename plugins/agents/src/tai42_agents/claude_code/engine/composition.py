@@ -148,7 +148,10 @@ class Engine:
             platform_waits=platform_waits,
         )
         self._permissions = PermissionCallback(
-            work_of=self._tasks.work_of, turn_in_flight=self._drive.turn_in_flight, send_ask=self._asks.ask
+            work_of=self._tasks.work_of,
+            turn_in_flight=self._drive.turn_in_flight,
+            send_ask=self._asks.ask,
+            platform_tool_of=self._bridge.platform_tool,
         )
         self._subprocess = ClaudeCodeSubprocess(
             connect=self._connect,

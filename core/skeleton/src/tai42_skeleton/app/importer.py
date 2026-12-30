@@ -60,6 +60,9 @@ def _discover_all_modules(root_pkg_name: str) -> set[str]:
     while stack:
         paths, prefix = stack.pop()
         for module_info in pkgutil.iter_modules(paths):
+            # A package's command: importing it runs the program.
+            if module_info.name == "__main__":
+                continue
             full_name = f"{prefix}.{module_info.name}"
             names.add(full_name)
             if module_info.ispkg:
@@ -79,6 +82,19 @@ def _left_out_of(root_pkg_name: str, modules_left_out: Collection[str]) -> list[
     return [module for module in modules_left_out if not _within(root_pkg_name, (module,))]
 
 
+def is_package_module(
+    name: str,
+    root_pkg_name: str,
+    extra_modules: Collection[str] = (),
+    *,
+    modules_left_out: Collection[str] = (),
+) -> bool:
+    """Whether :func:`drop_package_modules` of the same package, extras and left-out modules drops ``name``."""
+    return (name in extra_modules or _within(name, (root_pkg_name,))) and not _within(
+        name, _left_out_of(root_pkg_name, modules_left_out)
+    )
+
+
 def drop_package_modules(
     root_pkg_name: str,
     extra_modules: Iterable[str] = (),
@@ -89,11 +105,9 @@ def drop_package_modules(
 
     Each of ``modules_left_out`` that does not hold ``root_pkg_name``, with its submodules, stays cached.
     """
-    left_out = _left_out_of(root_pkg_name, modules_left_out)
     extras = set(extra_modules)
-    cached = [name for name in sys.modules if _within(name, (root_pkg_name,)) or name in extras]
-    for name in cached:
-        if not _within(name, left_out):
+    for name in list(sys.modules):
+        if is_package_module(name, root_pkg_name, extras, modules_left_out=modules_left_out):
             sys.modules.pop(name, None)
 
 

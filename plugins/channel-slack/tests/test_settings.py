@@ -15,8 +15,7 @@ from tai42_channel_slack.settings import (
 
 from .conftest import (
     TEST_ALLOWED_RECIPIENT,
-    TEST_BOT_TOKEN,
-    TEST_BOT_USER_ID,
+    TEST_CONNECTION_ID,
     TEST_DEFAULT_RECIPIENT,
     TEST_SIGNING_SECRET,
 )
@@ -24,29 +23,25 @@ from .conftest import (
 
 def test_env_round_trip(slack_env):
     settings = SlackSettings()
-    assert settings.bot_token is not None
-    assert settings.bot_token.get_secret_value() == TEST_BOT_TOKEN
     assert settings.signing_secret is not None
     assert settings.signing_secret.get_secret_value() == TEST_SIGNING_SECRET
     assert settings.allowed_recipients == [TEST_ALLOWED_RECIPIENT]
     assert settings.default_recipient == TEST_DEFAULT_RECIPIENT
-    assert settings.bot_user_id == TEST_BOT_USER_ID
+    assert settings.default_connection == TEST_CONNECTION_ID
 
 
 def test_secrets_never_surface_in_repr_or_dump(slack_env):
     settings = SlackSettings()
     for exposed in (repr(settings), str(settings.model_dump())):
-        assert TEST_BOT_TOKEN not in exposed
         assert TEST_SIGNING_SECRET not in exposed
 
 
 def test_no_env_constructs_cleanly_all_unset(no_slack_env):
-    # A library import never demands configuration: every credential/recipient
-    # field defaults unset.
+    # A library import never demands configuration: every field
+    # that needs a value defaults unset.
     settings = SlackSettings()
-    assert settings.bot_token is None
     assert settings.signing_secret is None
-    assert settings.bot_user_id is None
+    assert settings.default_connection is None
     assert settings.allowed_recipients == []
     assert settings.default_recipient is None
 

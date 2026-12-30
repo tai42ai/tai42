@@ -16,8 +16,7 @@ from typing import Any, cast
 
 import jsonschema
 import pytest
-from pyaml_env import parse_config
-from tai42_kit.utils.data import dump_manifest
+from tai42_kit.utils.data import dump_manifest, parse_manifest_expanded
 from tai42_kit.utils.data.json_schema_util import JsonSchemaValidationError
 
 from tai42_skeleton.app import epoch as epoch_module
@@ -27,7 +26,9 @@ from tai42_skeleton.app.bus import OpOutcome
 from tai42_skeleton.config.errors import ManifestSchemaError
 from tai42_skeleton.config.secret_seal import ResolvedSecretError
 from tai42_skeleton.config.service.serving_side import ServingSideChecks
+from tai42_skeleton.manifest.refusals import InvalidManifestError
 from tai42_skeleton.operations._broadcast import apply_response
+from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 from tai42_skeleton.tools.binding.surface import bump_tool_surface_generation
 
@@ -115,7 +116,7 @@ async def test_apply_change_refuses_an_unknown_nested_key_naming_it(monkeypatch:
     def misspell(document: dict[str, Any]) -> None:
         document["mcp"] = [{"title": "srv", "config": {"url": "http://x", "header": {"X-Key": "v"}}}]
 
-    with pytest.raises(ManifestSchemaError, match=r"^mcp\.0\.config: Extra inputs are not permitted$"):
+    with pytest.raises(ManifestSchemaError, match=r"^unknown field mcp\.0\.config\.header$"):
         await service.apply_change(misspell)
 
     assert store.persisted == []
@@ -128,7 +129,7 @@ async def test_apply_replace_refuses_an_unknown_nested_key_naming_the_section(mo
     store = FakeConfigStore(manifest={"mcp": []})
     service, admin, bus = _service(store)
 
-    with pytest.raises(ManifestSchemaError, match=r"^api_tools: Extra inputs are not permitted$"):
+    with pytest.raises(ManifestSchemaError, match=r"^unknown field api_tools\.expose_destrutive$"):
         await service.apply_replace({"api_tools": {"expose_destrutive": False}})
 
     assert store.persisted == []
@@ -143,7 +144,7 @@ async def test_apply_replace_refuses_a_curation_naming_no_face_before_anything_p
     store = FakeConfigStore(manifest={"mcp": []})
     service, admin, bus = _service(store)
 
-    with pytest.raises(ValueError, match=r"^api_tools\.include names no operation face: \['ghost'\]"):
+    with pytest.raises(ValueError, match=r"^api_tools\.include\.0: no operation face has this name"):
         await service.apply_replace({"api_tools": {"include": ["ghost"]}})
 
     assert store.manifest == {"mcp": []}
@@ -175,12 +176,28 @@ async def test_apply_replace_names_a_missing_field_never_its_resolved_value(monk
     assert admin.calls == 0
 
 
+async def test_a_value_its_yaml_tag_does_not_take_is_refused_without_the_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    enable_bus(monkeypatch)
+    monkeypatch.setenv("TOKEN", _TOKEN)
+    store = FakeConfigStore(manifest={"mcp": []})
+    service, admin, _bus = _service(store)
+    config = {"url": "http://x", "timeout": "!ENV tag:yaml.org,2002:int ${TOKEN}"}
+
+    with pytest.raises(InvalidManifestError) as exc:
+        await service.apply_replace({"mcp": [{"title": "srv", "config": config}]})
+
+    assert str(exc.value) == "the manifest holds a value its YAML tag does not take (ValueError)"
+    assert exc.value.__suppress_context__
+    assert store.persisted == []
+    assert admin.calls == 0
+
+
 async def test_apply_replace_names_a_tools_row_with_an_unknown_key(monkeypatch: pytest.MonkeyPatch) -> None:
     enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     service, _admin, _bus = _service(store)
 
-    with pytest.raises(ManifestSchemaError, match=r"^tools\.0: Extra inputs are not permitted$") as exc:
+    with pytest.raises(ManifestSchemaError, match=r"^unknown field tools\.0\.modul$") as exc:
         await service.apply_replace({"tools": [{"title": "t", "module": "pkg.tools", "modul": "pkg.tools.typo"}]})
 
     _assert_value_free(exc, "pkg.tools.typo")
@@ -238,6 +255,164 @@ async def test_apply_replace_happy_path(monkeypatch: pytest.MonkeyPatch) -> None
     assert result.document == document
 
 
+async def test_apply_replace_names_an_unknown_top_level_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    enable_bus(monkeypatch)
+    store = FakeConfigStore(manifest={"mcp": []})
+    service, _admin, _bus = _service(store)
+
+    with pytest.raises(ManifestSchemaError, match=r"^unknown field connectorz$"):
+        await service.apply_replace({"connectorz": []})
+
+    assert store.persisted == []
+
+
+_BROKEN_SECTIONS: list[Any] = [
+    [{"title": "srv", "config": {"adress": "http://x"}}],
+    [{"config": {"url": "http://x"}}, "srv"],
+    {"srv": {"url": "http://x"}},
+]
+
+
+@pytest.mark.parametrize("broken", _BROKEN_SECTIONS)
+async def test_a_valid_document_replaces_a_broken_stored_one(monkeypatch: pytest.MonkeyPatch, broken: Any) -> None:
+    enable_bus(monkeypatch)
+    store = FakeConfigStore(manifest={"mcp": broken})
+    service, admin, _bus = _service(store)
+    document = {"mcp": [{"title": "srv", "config": {"url": "http://x"}}]}
+
+    await service.apply_replace(copy.deepcopy(document))
+
+    assert store.manifest == document
+    assert admin.calls == 1
+
+
+async def test_replacing_a_broken_stored_document_names_the_posted_ones_faults_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    enable_bus(monkeypatch)
+    store = FakeConfigStore(manifest={"mcp": [{"title": "srv", "config": {"adress": "http://x"}}]})
+    service, _admin, _bus = _service(store)
+
+    with pytest.raises(ManifestSchemaError, match=r"^unknown field connectorz$"):
+        await service.apply_replace({"mcp": [{"title": "srv", "config": {"url": "http://x"}}], "connectorz": []})
+
+
+async def test_a_mutation_repairs_a_broken_stored_section(monkeypatch: pytest.MonkeyPatch) -> None:
+    enable_bus(monkeypatch)
+    store = FakeConfigStore(manifest={"mcp": [{"title": "srv", "config": {"adress": "http://x"}}]})
+    service, _admin, _bus = _service(store)
+    repaired = [{"title": "srv", "config": {"url": "http://x"}}]
+
+    await service.apply_change(lambda document: document.update(mcp=copy.deepcopy(repaired)))
+
+    assert store.manifest == {"mcp": repaired}
+
+
+# ---------------------------------------------------------------------------
+# Titles — names of the one list of tools' and connectors' names
+# ---------------------------------------------------------------------------
+
+
+def _titled(*titles: str) -> dict[str, Any]:
+    return {"mcp": [{"title": title, "config": {"url": "http://x"}} for title in titles]}
+
+
+async def _write_titles(service: Any, door: str, *titles: str) -> None:
+    document = _titled(*titles)
+    if door == "replace":
+        await service.apply_replace(document)
+    elif door == "change":
+        await service.apply_change(lambda stored: stored.update(document))
+    else:
+
+        async def prepare(_stored: dict[str, str]) -> tuple[dict[str, str], Any]:
+            return {"SOME_KEY": "v"}, lambda stored: stored.update(document)
+
+        await service.apply_env_and_change(prepare)
+
+
+@pytest.mark.parametrize("door", ["replace", "change", "env"])
+async def test_an_added_title_another_holds_is_refused_as_it_is_served(
+    monkeypatch: pytest.MonkeyPatch, door: str
+) -> None:
+    enable_bus(monkeypatch)
+    store = FakeConfigStore(manifest=_titled("srv"))
+    service, admin, _bus = _service(
+        store, live_surface_checks=FakeLiveSurfaceChecks(holders={"my_search": "preset my_search"})
+    )
+
+    with pytest.raises(ConflictError) as caught:
+        await _write_titles(service, door, "srv", "My-Search")
+
+    assert str(caught.value) == "my_search is taken by preset my_search"
+    assert store.persisted == []
+    assert store.env_writes == []
+    assert admin.calls == 0
+
+
+@pytest.mark.parametrize("door", ["replace", "change", "env"])
+async def test_a_title_the_document_holds_twice_is_refused(monkeypatch: pytest.MonkeyPatch, door: str) -> None:
+    enable_bus(monkeypatch)
+    store = FakeConfigStore(manifest=_titled("srv"))
+    service, _admin, _bus = _service(store)
+
+    with pytest.raises(ConflictError) as caught:
+        await _write_titles(service, door, "My-Search", "my_search")
+
+    assert str(caught.value) == "my_search is taken by the manifest entry My-Search"
+    assert store.persisted == []
+    assert store.env_writes == []
+
+
+@pytest.mark.parametrize(("title", "served"), [("acme-", "acme_"), ("a--b", "a__b"), ("a-_b", "a__b")])
+@pytest.mark.parametrize("door", ["replace", "change", "env"])
+async def test_a_title_that_breaks_the_split_of_a_served_name_is_refused(
+    monkeypatch: pytest.MonkeyPatch, door: str, title: str, served: str
+) -> None:
+    enable_bus(monkeypatch)
+    store = FakeConfigStore(manifest=_titled("srv"))
+    service, _admin, _bus = _service(store)
+
+    with pytest.raises(ValueError, match=f"^manifest entry {title} is served as {served}: ") as caught:
+        await _write_titles(service, door, title)
+
+    assert str(caught.value).endswith(f"manifest entry name {served} must not hold __ or end in _")
+    assert store.persisted == []
+    assert store.env_writes == []
+
+
+@pytest.mark.parametrize("door", ["replace", "change", "env"])
+async def test_a_title_the_stored_document_holds_is_not_asked(monkeypatch: pytest.MonkeyPatch, door: str) -> None:
+    enable_bus(monkeypatch)
+    store = FakeConfigStore(manifest=_titled("srv"))
+    service, _admin, _bus = _service(store, live_surface_checks=FakeLiveSurfaceChecks(holders={"srv": "the platform"}))
+
+    await _write_titles(service, door, "srv", "other")
+
+    assert [entry["title"] for entry in store.manifest["mcp"]] == ["srv", "other"]
+
+
+@pytest.mark.parametrize(("sub_service", "refused"), [("mail", False), (None, True)])
+async def test_a_connector_holds_its_name_against_every_entry_but_its_own_server_s(
+    monkeypatch: pytest.MonkeyPatch, sub_service: str | None, refused: bool
+) -> None:
+    enable_bus(monkeypatch)
+    store = FakeConfigStore(manifest={"mcp": []})
+    service, _admin, _bus = _service(
+        store, live_surface_checks=FakeLiveSurfaceChecks(holders={"acme": "connector acme"})
+    )
+    document = _titled("acme")
+    document["mcp"][0]["managed"] = {"connector_id": "acme", "sub_service": sub_service}
+
+    if refused:
+        with pytest.raises(ConflictError, match=r"^acme is taken by connector acme$"):
+            await service.apply_replace(document)
+    else:
+        await service.apply_replace(document)
+
+    assert len(store.persisted) == (0 if refused else 1)
+
+
 async def test_apply_replace_validates_before_persist(monkeypatch: pytest.MonkeyPatch) -> None:
     enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
@@ -268,7 +443,7 @@ def _resolved(document: dict[str, Any]) -> dict[str, Any]:
     """The RESOLVED view a client reads through ``GET /api/manifest`` — ``!ENV``
     markers materialized against the current env, exactly as the live manifest
     exposes them."""
-    return cast("dict[str, Any]", parse_config(data=dump_manifest(cast("Any", document))) or {})
+    return parse_manifest_expanded(dump_manifest(cast("Any", document)))
 
 
 def _marker_manifest() -> dict[str, Any]:
@@ -321,6 +496,60 @@ async def test_apply_replace_resolved_round_trip_restores_env_marker(monkeypatch
     assert _TOKEN not in str(store.persisted)
 
 
+def _behind_the_store(monkeypatch: pytest.MonkeyPatch) -> FakeConfigStore:
+    """A store whose secret was changed while this process still runs on the value before."""
+    enable_bus(monkeypatch)
+    monkeypatch.setenv("TOK", "token-before-the-change")
+    return FakeConfigStore(
+        manifest={"mcp": [{"title": "srv", "config": {"command": "serve", "env": {"TOKEN": "!ENV ${TOK}"}}}]},
+        env={"TOK": _TOKEN},
+    )
+
+
+async def test_a_worker_behind_on_a_changed_secret_puts_the_marker_back_for_its_new_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _behind_the_store(monkeypatch)
+    stored = copy.deepcopy(store.manifest)
+    service, _admin, _bus = _service(store)
+
+    await service.apply_replace({"mcp": [{"title": "srv", "config": {"command": "serve", "env": {"TOKEN": _TOKEN}}}]})
+
+    assert store.manifest == stored
+
+
+async def test_a_worker_behind_on_a_changed_secret_never_writes_its_new_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _behind_the_store(monkeypatch)
+    service, _admin, _bus = _service(store)
+
+    def leak(document: dict[str, Any]) -> None:
+        document["mcp"][0]["config"]["env"]["COPY"] = _TOKEN
+
+    with pytest.raises(ResolvedSecretError, match="TOK") as caught:
+        await service.apply_change(leak)
+
+    assert _TOKEN not in str(caught.value)
+    assert store.persisted == []
+
+
+@pytest.mark.parametrize("door", ["apply_change", "apply_replace"])
+async def test_a_manifest_is_judged_by_the_stored_settings_and_not_the_worker_s(
+    monkeypatch: pytest.MonkeyPatch, door: str
+) -> None:
+    disable_bus(monkeypatch)
+    monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)
+    monkeypatch.delenv("TAI_HOOKS_REDIS_URL", raising=False)
+    store = FakeConfigStore(manifest={}, env={"TAI_DEFAULT_REDIS_URL": "redis://localhost:6379/0"})
+    service, _admin, _bus = _service(store)
+
+    if door == "apply_change":
+        await service.apply_change(lambda document: document.update(backend_module="myapp.backend"))
+    else:
+        await service.apply_replace({"backend_module": "myapp.backend"})
+
+    assert store.manifest == {"backend_module": "myapp.backend"}
+
+
 async def test_apply_replace_stranded_resolved_secret_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     # A replacement carrying a resolved secret whose entry has NO marker origin (its
     # identity was renamed away) is a stranded plaintext secret — refused loudly.
@@ -337,7 +566,10 @@ async def test_apply_replace_stranded_resolved_secret_is_refused(monkeypatch: py
 
     # ValueError-mappable to a 400 by the operations layer, and it names the offending path.
     assert isinstance(exc.value, ValueError)
-    assert "mcp[0]" in str(exc.value)
+    assert str(exc.value) == (
+        "mcp[0].config.headers.Authorization would store in plain text the value of TOKEN; "
+        "write the variable there as an !ENV marker"
+    )
     # Refused before any persist.
     assert store.persisted == []
     assert admin.calls == 0
@@ -496,7 +728,7 @@ class _ListingAdmin(FakeReloadAdmin):
     """A reload admin whose server listing first runs ``during``, as a change landing mid-listing does."""
 
     def __init__(self, during: Any) -> None:
-        super().__init__(served={"m": ["m_a", "m_b"]})
+        super().__init__(served={"m": ["m__a", "m__b"]})
         self._during = during
 
     async def served_mcp_names(self, config: Any) -> list[str]:
@@ -533,13 +765,13 @@ async def test_an_env_change_during_the_listing_refuses_the_marker_it_leaves_dan
     monkeypatch: pytest.MonkeyPatch, door: str
 ) -> None:
     enable_bus(monkeypatch)
-    monkeypatch.setenv("PICK_RACE", "m_b")
+    monkeypatch.setenv("PICK_RACE", "m__b")
     admin = _ListingAdmin(lambda: monkeypatch.delenv("PICK_RACE"))
     store = FakeConfigStore(manifest=copy.deepcopy(_CHECK_DOCUMENT))
     service, _admin, bus = _service(store, admin=admin)
 
     with pytest.raises(ValueError, match=r"markers dangling .*PICK_RACE"):
-        await _write(service, store, door, _pick(["m_a", "!ENV ${PICK_RACE}"]))
+        await _write(service, store, door, _pick(["m__a", "!ENV ${PICK_RACE}"]))
 
     assert admin.listed == ["m"]
     assert store.persisted == []
@@ -564,7 +796,7 @@ async def test_a_bus_removed_during_the_listing_refuses_the_backend_it_leaves(
         document["backend_module"] = "myapp.backend"
 
     with pytest.raises(BackendNeedsBusError):
-        await _write(service, store, door, _pick(["m_a"], then=add_backend))
+        await _write(service, store, door, _pick(["m__a"], then=add_backend))
 
     assert admin.listed == ["m"]
     assert store.persisted == []
@@ -593,7 +825,7 @@ async def test_a_serving_generation_swapped_during_the_listing_rechecks_the_comb
     attach = _attach("tools", 0, "echo", [[{"name": "labelled", "config": {"label": "y"}}]])
 
     with pytest.raises(ValueError, match=r"^tools\[a\]\.extensions\[echo\]\[0\]: .* cannot bind: refused$"):
-        await _write(service, store, door, _pick(["m_a"], then=attach))
+        await _write(service, store, door, _pick(["m__a"], then=attach))
 
     assert checks == [False, True]
     assert store.persisted == []
@@ -604,13 +836,13 @@ async def test_the_check_receives_every_combo_once_with_settings_resolved(monkey
     enable_bus(monkeypatch)
     monkeypatch.setenv("EXT_LABEL", "resolved-label")
     store = FakeConfigStore(manifest=copy.deepcopy(_CHECK_DOCUMENT))
-    checks = FakeLiveSurfaceChecks()
+    checks = FakeLiveSurfaceChecks(faces=frozenset({"op"}))
     service, _admin, _bus = _service(store, live_surface_checks=checks)
     marked = {"name": "labelled", "config": {"label": "!ENV ${EXT_LABEL}"}}
 
     def attach_everywhere(document: dict[str, Any]) -> None:
         document["tools"][0]["extensions"] = {"echo": [[marked], ["cache"]]}
-        document["mcp"][0]["extensions"] = {"fetch": [["cache", marked]]}
+        document["mcp"][0]["extensions"] = {"m__fetch": [["cache", marked]]}
         document["api_tools"] = {"extensions": {"op": [[marked]]}}
 
     await service.apply_change(attach_everywhere)
@@ -619,7 +851,7 @@ async def test_the_check_receives_every_combo_once_with_settings_resolved(monkey
     assert checks.calls == [
         ("echo", [resolved], None),
         ("echo", ["cache"], None),
-        ("fetch", ["cache", resolved], None),
+        ("m__fetch", ["cache", resolved], None),
         ("op", [resolved], None),
     ]
     assert store.manifest["tools"][0]["extensions"]["echo"][0][0]["config"]["label"] == "!ENV ${EXT_LABEL}"
@@ -629,7 +861,7 @@ async def test_the_check_receives_every_combo_once_with_settings_resolved(monkey
 async def test_each_check_receives_the_base_served_under_the_combos_tool_name(
     monkeypatch: pytest.MonkeyPatch, door: str
 ) -> None:
-    # ``echo`` is served, ``fetch`` is not: its combo is checked with no base.
+    # ``echo`` is served, ``m__fetch`` is not: its combo is checked with no base.
     enable_bus(monkeypatch)
     served = object()
     store = FakeConfigStore(manifest=copy.deepcopy(_CHECK_DOCUMENT))
@@ -639,11 +871,11 @@ async def test_each_check_receives_the_base_served_under_the_combos_tool_name(
 
     def attach(document: dict[str, Any]) -> None:
         document["tools"][0]["extensions"] = {"echo": [[labelled]]}
-        document["mcp"][0]["extensions"] = {"fetch": [["cache"]]}
+        document["mcp"][0]["extensions"] = {"m__fetch": [["cache"]]}
 
     await _write(service, store, door, attach)
 
-    assert checks.calls == [("echo", [labelled], served), ("fetch", ["cache"], None)]
+    assert checks.calls == [("echo", [labelled], served), ("m__fetch", ["cache"], None)]
 
 
 @pytest.mark.parametrize("door", _DOORS)
@@ -664,7 +896,7 @@ async def test_a_tool_surface_change_during_the_listing_retakes_the_bases_and_va
     labelled = {"name": "labelled", "config": {"label": "y"}}
     attach = _attach("tools", 0, "echo", [[labelled]])
 
-    await _write(service, store, door, _pick(["m_a"], then=attach))
+    await _write(service, store, door, _pick(["m__a"], then=attach))
 
     assert checks.calls == [("echo", [labelled], before), ("echo", [labelled], after)]
     assert store.manifest["tools"][0]["extensions"] == {"echo": [[labelled]]}

@@ -18,7 +18,8 @@ from tai42_contract.conversations import ConversationRoute, door_channel
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.conversations import records as _records
-from tai42_skeleton.conversations.models import AskReply, ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.pair_code_mask import masked_value
 from tai42_skeleton.conversations.persons import thread_door
 from tai42_skeleton.conversations.record_keys import _member
 from tai42_skeleton.conversations.record_scripts import (
@@ -32,6 +33,8 @@ from tai42_skeleton.conversations.record_send_scripts import (
 )
 from tai42_skeleton.conversations.record_store_base import decode_landing
 from tai42_skeleton.conversations.record_write import RecordWriteMixin, decode_receipts
+from tai42_skeleton.conversations.route_settings import named_route_settings, route_settings
+from tai42_skeleton.conversations.send_models import AskReply
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
 
 logger = logging.getLogger(__name__)
@@ -101,6 +104,22 @@ def _unique(ids: list[str]) -> list[str]:
     return list(dict.fromkeys(ids))
 
 
+async def _masks_reply(record: ConversationRecord) -> bool:
+    """Whether a pairing code in a reply to ``record``'s ask is masked: its route's target has multichannel on.
+
+    A route deleted since names no target, and the record's own statement of it holds.
+    """
+    # Deferred: both read this module.
+    from tai42_skeleton.conversations.cache import get_conversations_manager
+    from tai42_skeleton.conversations.turn.routing import _multichannel_context
+
+    route = await get_conversations_manager().get_route(record.route_name)
+    if route is None:
+        return record.multichannel
+    address = record.client_address
+    return await _multichannel_context(route, address=address, accountable=address) is not None
+
+
 class RecordSendMixin(RecordWriteMixin):
     """The send record's writes over the shared record layout."""
 
@@ -136,7 +155,7 @@ class RecordSendMixin(RecordWriteMixin):
         ask_ttl = ""
         if record.ask is not None:
             keys.append(self.settings.keyspace.ask_send_key(record.ask.interaction_id))
-            ask_ttl = str(self.settings.answer_retention_ttl_seconds * 1000)
+            ask_ttl = str(route_settings(route, self.settings).answer_retention_ttl_seconds * 1000)
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
             written = int(
                 await eval_script(
@@ -182,6 +201,7 @@ class RecordSendMixin(RecordWriteMixin):
         if channel is None or our_identity is None:
             raise ValueError(f"send record {record.message_id} completes without a channel and our_identity")
         _check_route(record, route)
+        retention = route_settings(route, self.settings).answer_retention_ttl_seconds
         now = time.time()
         keys, person = self._send_keys(record, DeliveryStatus.PROVISIONAL, sending_route=route.route_name)
         ids = _unique([pid for sent in record.sends for pid in sent.provider_message_ids])
@@ -202,10 +222,10 @@ class RecordSendMixin(RecordWriteMixin):
                     record.attempts,
                     now,
                     record.message_id,
-                    self._index_score(DeliveryStatus.PROVISIONAL, now),
-                    self._index_score(DeliveryStatus.DELIVERED, now),
+                    self._index_score(DeliveryStatus.PROVISIONAL, now, retention),
+                    self._index_score(DeliveryStatus.DELIVERED, now, retention),
                     now + self.settings.delivery_grace_seconds,
-                    self.settings.answer_retention_ttl_seconds * 1000,
+                    retention * 1000,
                     record.thread_id,
                     record.created_at,
                     record.route_name,
@@ -229,6 +249,7 @@ class RecordSendMixin(RecordWriteMixin):
         """
         if status not in (DeliveryStatus.FAILED, DeliveryStatus.OUTCOME_UNKNOWN):
             raise ValueError(f"a send record ends failed or outcome_unknown, got {status.value!r}")
+        retention = (await named_route_settings(record.route_name, self.settings)).answer_retention_ttl_seconds
         now = time.time()
         ended = record.model_copy(update={"delivery_status": status, "error": error, "updated_at": now})
         answered = record.model_copy(update={"delivery_status": DeliveryStatus.DELIVERED, "updated_at": now})
@@ -245,8 +266,8 @@ class RecordSendMixin(RecordWriteMixin):
                     status.value,
                     now,
                     record.message_id,
-                    self._index_score(status, now),
-                    self.settings.answer_retention_ttl_seconds * 1000,
+                    self._index_score(status, now, retention),
+                    retention * 1000,
                     record.thread_id,
                     record.created_at,
                     record.route_name,
@@ -322,13 +343,16 @@ class RecordSendMixin(RecordWriteMixin):
 
         Answers ``("recorded", message_id)``, ``("gone", message_id)`` when the ask key names a row
         that no longer exists (its thread was forgotten), or ``("unknown", None)`` when no send
-        record names the ask. A sensitive ask's reply is recorded without its body. A reply moves a
+        record names the ask. A sensitive ask's reply is recorded without its body, and a pairing code
+        in any other is recorded masked where :func:`_masks_reply` holds. A reply moves a
         ``provisional``, ``failed`` or ``outcome_unknown`` record to ``delivered`` (it proves the
         question arrived), clearing a failed end's error.
         """
         message_id, record = await self.ask_send_record(interaction_id)
         if message_id is None:
             return "unknown", None
+        if reply.answer is not None and record is not None and await _masks_reply(record):
+            reply = reply.model_copy(update={"answer": masked_value(reply.answer)})
         for _attempt in range(_ASK_REPLY_ATTEMPTS):
             if record is None:
                 return "gone", message_id
@@ -358,6 +382,7 @@ class RecordSendMixin(RecordWriteMixin):
             content = ""
         else:
             raise RuntimeError(f"send record {record.message_id} is in {status.value!r}, a state a send never takes")
+        retention = (await named_route_settings(record.route_name, self.settings)).answer_retention_ttl_seconds
         now = time.time()
         keys = self._record_keys(record.message_id, DeliveryStatus.DELIVERED)
         ref = ""
@@ -380,8 +405,8 @@ class RecordSendMixin(RecordWriteMixin):
                     reply.model_dump_json(),
                     record.message_id,
                     now,
-                    self.settings.answer_retention_ttl_seconds * 1000,
-                    self._index_score(DeliveryStatus.DELIVERED, now),
+                    retention * 1000,
+                    self._index_score(DeliveryStatus.DELIVERED, now, retention),
                     status.value,
                     content,
                     ref,

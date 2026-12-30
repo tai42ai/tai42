@@ -105,7 +105,7 @@ def test_correlation_store_is_not_an_extension_of_channel():
     from tai42_contract.channels import Channel, ChannelDelivery, ChannelNotification, Correlation, CorrelationStore
 
     class _Channel:
-        def resolve_address(self, recipient: str | None, sender_identity: str | None) -> Any:
+        async def resolve_address(self, recipient: str | None, sender_identity: str | None) -> Any:
             return _address()
 
         async def deliver(self, delivery: ChannelDelivery) -> Any:

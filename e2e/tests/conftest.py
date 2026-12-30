@@ -11,26 +11,40 @@ Redis logical DB, so tests in one module never see another's state."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import os
 import secrets
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
+from weakref import WeakKeyDictionary
 
 import pytest
 from psycopg import sql
 
 from tai42_e2e import Infra, StackResources
 from tai42_e2e.booting import boot_seeded_stack, boot_stack, connector_keys
-from tai42_e2e.channel_stubs import FakeSlack, FakeTelegram, FakeTwilio, FakeWhatsApp
-from tai42_e2e.connections import connect_shared
+from tai42_e2e.channel_stubs import SLACK_TEAM, FakeSlack, FakeTelegram, FakeTwilio, FakeWhatsApp
+from tai42_e2e.connections import (
+    connect_channel_accounts,
+    connect_shared,
+    name_default_connections,
+)
+from tai42_e2e.keys import signed_in_member
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests import (
+    BRIDGE_TWILIO_FROM,
+    BRIDGE_TWILIO_FROM_B,
+    BRIDGE_WHATSAPP_PHONE_ID,
+    BRIDGE_WHATSAPP_PHONE_ID_B,
+    BRIDGE_WHATSAPP_PHONE_ID_C,
     OWNERSHIP_MEMBERS,
     POSTGRES_MCP_PROBE_ROW_NAME,
     POSTGRES_MCP_PROBE_SCHEMA,
     POSTGRES_MCP_PROBE_TABLE,
     STRIPE_CONNECTOR,
+    TELEGRAM_BOT_ID,
     build_access_controlled_doors_stack,
     build_accounts_fresh_stack,
     build_accounts_stack,
@@ -44,6 +58,7 @@ from tai42_e2e.manifests import (
     build_caller_cap_stack,
     build_caller_stack,
     build_caller_sweep_stack,
+    build_channel_accounts_stack,
     build_channel_stack,
     build_claude_agent_stack,
     build_claude_docker_stack,
@@ -64,7 +79,6 @@ from tai42_e2e.manifests import (
     build_monitoring_stack,
     build_off_stack,
     build_owned_keys_stack,
-    build_ownership_idle_stack,
     build_ownership_no_accounts_stack,
     build_ownership_stack,
     build_postgres_mcp_stack,
@@ -92,16 +106,19 @@ from tai42_e2e.manifests import (
     build_web_media_expiry_stack,
     build_web_media_no_store_stack,
     build_web_media_stack,
+    build_whatsapp_bare_stack,
     build_working_signal_capped_stack,
     build_working_signal_stack,
     stripe_connection_fields,
 )
 from tai42_e2e.manifests.monitoring import compose_monitoring_resources
+from tai42_e2e.manifests.sessions import SESSIONS_CLOCK_IDLE_SECONDS
 from tai42_e2e.oauth_idp import OAuthIdp
 from tai42_e2e.principals import ensure_members_principals
 from tai42_e2e.pytest_plugin import gated_collect_ignore
 from tai42_e2e.recording_proxy import RecordingConnectProxy, TargetServer
 from tai42_e2e.refusing_proxy import RefusingProxy
+from tai42_e2e.sandbox_profiles import set_default_idle_seconds
 from tai42_e2e.seeding import (
     seed_admin_bypass_authz,
     seed_bootstrap_key,
@@ -368,6 +385,20 @@ def sessions_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, oauth
     )
 
 
+def _boot_sleepy(
+    boot: Callable[..., Iterator[TaiStack]],
+    infra: Infra,
+    root: Path,
+    builder: Callable[[StackResources, Variants], StackConfig],
+    **options: Any,
+) -> Iterator[TaiStack]:
+    """The stack ``boot`` gives, its sessions under the default sandbox profile asleep after
+    ``SESSIONS_CLOCK_IDLE_SECONDS`` idle."""
+    with contextlib.contextmanager(boot)(infra, root, builder, **options) as stack:
+        asyncio.run(set_default_idle_seconds(stack.api(), SESSIONS_CLOCK_IDLE_SECONDS))
+        yield stack
+
+
 def _boot_ownership(
     infra: Infra,
     root: Path,
@@ -401,7 +432,7 @@ def ownership_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, oaut
 def ownership_idle_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
     """The ownership stack whose idle sessions sleep within seconds: a session's wake comes after an administrator's
     act on its sources."""
-    yield from _boot_ownership(infra, tmp_path_factory.mktemp("ownership-idle"), build_ownership_idle_stack)
+    yield from _boot_sleepy(_boot_ownership, infra, tmp_path_factory.mktemp("ownership-idle"), build_ownership_stack)
 
 
 @pytest.fixture(scope="module")
@@ -452,14 +483,16 @@ def session_routes_stack(
 @pytest.fixture(scope="module")
 def sessions_clock_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
     """The sessions stack whose sessions sleep and expire within seconds, its walk every second."""
-    yield from _boot(infra, tmp_path_factory.mktemp("sessions-clock"), build_sessions_clock_stack, seed_auth=True)
+    yield from _boot_sleepy(
+        _boot, infra, tmp_path_factory.mktemp("sessions-clock"), build_sessions_clock_stack, seed_auth=True
+    )
 
 
 @pytest.fixture(scope="module")
 def sessions_retention_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
     """The clock stack whose ended sessions are removed within seconds of their end."""
-    yield from _boot(
-        infra, tmp_path_factory.mktemp("sessions-retention"), build_sessions_retention_stack, seed_auth=True
+    yield from _boot_sleepy(
+        _boot, infra, tmp_path_factory.mktemp("sessions-retention"), build_sessions_retention_stack, seed_auth=True
     )
 
 
@@ -509,13 +542,57 @@ def channel_stack(
     """REPLICAS, no backend worker, all four channel plugins loaded (telegram, slack,
     twilio, web) — the channel cross-worker loop / allowlist / notify / config-error
     home. Points each vendor plugin's outbound API base URL at that medium's in-process
-    stub; web has no vendor, so its own public routes are the medium."""
+    stub; web has no vendor, so its own public routes are the medium. After boot each vendor
+    plugin's account is connected and named its default, so a send names no sender."""
     resource_kwargs = {
         "telegram_api_base_url": fake_telegram.api_base_url,
         "slack_api_base_url": fake_slack.api_base_url,
         "twilio_api_base_url": fake_twilio.api_base_url,
+        **connector_keys(),
     }
-    yield from _boot(infra, tmp_path_factory.mktemp("channel"), build_channel_stack, resource_kwargs=resource_kwargs)
+    booted = contextlib.contextmanager(_boot)(
+        infra, tmp_path_factory.mktemp("channel"), build_channel_stack, resource_kwargs=resource_kwargs
+    )
+    with booted as stack:
+        # A target's accounts are its own.
+        if infra.target is None:
+            asyncio.run(_connect_the_default_accounts(stack))
+        yield stack
+
+
+async def _connect_the_default_accounts(stack: TaiStack) -> None:
+    api = stack.api(port=stack.port_a)
+    defaults = await connect_channel_accounts(api, {"telegram": (None,), "slack": (None,), "twilio": (None,)})
+    await name_default_connections(api, defaults)
+
+
+@pytest.fixture(scope="module")
+def channel_accounts_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    """REPLICAS, no backend worker, access control on with people signing in, over the two fixture
+    channels whose accounts are connections and the tool item using one of them — the home of a
+    channel's accounts: connected, shared, routed, probed and refused. Seeded with a root key."""
+    yield from _boot(
+        infra,
+        tmp_path_factory.mktemp("channel-accounts"),
+        build_channel_accounts_stack,
+        resource_kwargs=connector_keys(),
+        seed_auth=True,
+    )
+
+
+#: The accounts connected on every bridge profile, and those the media-bridge profiles add.
+_BRIDGE_ACCOUNTS: dict[str, tuple[str, ...]] = {
+    "twilio": (BRIDGE_TWILIO_FROM, BRIDGE_TWILIO_FROM_B),
+    "whatsapp": (BRIDGE_WHATSAPP_PHONE_ID, BRIDGE_WHATSAPP_PHONE_ID_B, BRIDGE_WHATSAPP_PHONE_ID_C),
+}
+_MEDIA_BRIDGE_ACCOUNTS: dict[str, tuple[str, ...]] = {
+    **_BRIDGE_ACCOUNTS,
+    "telegram": (TELEGRAM_BOT_ID,),
+    "slack": (SLACK_TEAM,),
+}
+
+#: Per bridge profile's stack, the connection its boot made of each channel's first account.
+_FIRST_CONNECTIONS: WeakKeyDictionary[TaiStack, dict[str, str]] = WeakKeyDictionary()
 
 
 def _bridge_profile(
@@ -527,10 +604,11 @@ def _bridge_profile(
     name: str,
 ) -> Iterator[tuple[TaiStack, str]]:
     """Boot one bridge profile ``builder`` renders, its twilio + whatsapp outbound on their stubs, seeded with
-    the bridge's keys and route table; yields ``(stack, root_token)``."""
+    the bridge's keys and route table, and its accounts the root's connections; yields ``(stack, root_token)``."""
     resource_kwargs = {
         "twilio_api_base_url": fake_twilio.api_base_url,
         "whatsapp_api_base_url": fake_whatsapp.api_base_url,
+        **connector_keys(),
     }
     with boot_seeded_stack(
         infra,
@@ -538,8 +616,10 @@ def _bridge_profile(
         builder,
         functools.partial(seed_bridge_authz, infra),
         resource_kwargs=resource_kwargs,
-    ) as booted:
-        yield booted
+    ) as (stack, root_token):
+        api = stack.api(port=stack.port_a)
+        _FIRST_CONNECTIONS[stack] = asyncio.run(connect_channel_accounts(api, _BRIDGE_ACCOUNTS))
+        yield stack, root_token
 
 
 def _media_bridge_profile(
@@ -557,6 +637,7 @@ def _media_bridge_profile(
         "slack_api_base_url": fake_slack.api_base_url,
         "twilio_api_base_url": fake_twilio.api_base_url,
         "whatsapp_api_base_url": fake_whatsapp.api_base_url,
+        **connector_keys(),
     }
     with boot_seeded_stack(
         infra,
@@ -564,8 +645,10 @@ def _media_bridge_profile(
         builder,
         functools.partial(seed_bridge_authz, infra),
         resource_kwargs=resource_kwargs,
-    ) as booted:
-        yield booted
+    ) as (stack, root_token):
+        api = stack.api(port=stack.port_a)
+        _FIRST_CONNECTIONS[stack] = asyncio.run(connect_channel_accounts(api, _MEDIA_BRIDGE_ACCOUNTS))
+        yield stack, root_token
 
 
 @pytest.fixture(scope="module")
@@ -585,6 +668,35 @@ def bridge_stack(
     pins the unauthenticated channel webhook routes + the readiness probes public and maps
     every other path to the ``e2e-all`` scope the root satisfies and tests mint against."""
     yield from _bridge_profile(infra, tmp_path_factory, fake_twilio, fake_whatsapp, build_bridge_stack, "bridge")
+
+
+@pytest.fixture(scope="module")
+def whatsapp_bare_stack(
+    infra: Infra,
+    tmp_path_factory: pytest.TempPathFactory,
+    fake_twilio: FakeTwilio,
+    fake_whatsapp: FakeWhatsApp,
+) -> Iterator[tuple[TaiStack, str]]:
+    """The bridge profile with no WhatsApp forms key, a recipient list typed with marks and a quick probe."""
+    yield from _bridge_profile(
+        infra, tmp_path_factory, fake_twilio, fake_whatsapp, build_whatsapp_bare_stack, "whatsapp-bare"
+    )
+
+
+@pytest.fixture(scope="module")
+def whatsapp_bare_default_accounts(whatsapp_bare_stack: tuple[TaiStack, str]) -> None:
+    """Each vendor channel of ``whatsapp_bare_stack`` sends from its first account where a send names no sender."""
+    _name_the_first_accounts_default(whatsapp_bare_stack[0])
+
+
+def _name_the_first_accounts_default(stack: TaiStack) -> None:
+    asyncio.run(name_default_connections(stack.api(port=stack.port_a), _FIRST_CONNECTIONS[stack]))
+
+
+@pytest.fixture(scope="module")
+def bridge_default_accounts(bridge_stack: tuple[TaiStack, str]) -> None:
+    """Each vendor channel of ``bridge_stack`` sends from its first account where a send names no sender."""
+    _name_the_first_accounts_default(bridge_stack[0])
 
 
 @pytest.fixture(scope="module")
@@ -639,6 +751,12 @@ def media_bridge_stack(
     ``bridge_stack``."""
     vendors = (fake_telegram, fake_slack, fake_twilio, fake_whatsapp)
     yield from _media_bridge_profile(infra, tmp_path_factory, vendors, build_media_bridge_stack, "media-bridge")
+
+
+@pytest.fixture(scope="module")
+def media_bridge_default_accounts(media_bridge_stack: tuple[TaiStack, str]) -> None:
+    """Each vendor channel of ``media_bridge_stack`` sends from its first account where a send names no sender."""
+    _name_the_first_accounts_default(media_bridge_stack[0])
 
 
 @pytest.fixture(scope="module")
@@ -713,6 +831,12 @@ def web_media_no_store_stack(
     )
 
 
+async def _share_the_stripe_connection(stack: TaiStack) -> None:
+    root = stack.api(port=stack.port_a)
+    _, sharer = await signed_in_member(stack, root, "{}-stripe".format, role="admin")
+    await connect_shared(sharer, STRIPE_CONNECTOR, "secret_key", stripe_connection_fields())
+
+
 @pytest.fixture(scope="module")
 def stripe_stack(
     infra: Infra,
@@ -728,8 +852,8 @@ def stripe_stack(
     tools' ``STRIPE_API_BASE`` points at, and the stack's connector keys. Seeded BEFORE
     boot with a root ``*`` key and a route table; the webhook ingress, the callback
     route and the readiness probes are public by their own ``authed=False`` declaration
-    and need no row, exactly as ``bridge_stack``. After boot the root makes the
-    ``stripe`` connection and shares it with the deployment, so every principal a case
+    and need no row, exactly as ``bridge_stack``. After boot an administrator signed in makes
+    the ``stripe`` connection and shares it with the deployment, so every principal a case
     acts as — the root, a hook's ``runs_as`` key — is handed its key."""
     resource_kwargs = {
         "stripe_webhook_secret": secrets.token_hex(16),
@@ -744,7 +868,7 @@ def stripe_stack(
         functools.partial(seed_stripe_authz, infra),
         resource_kwargs=resource_kwargs,
     ) as (stack, root_token):
-        asyncio.run(connect_shared(stack.api(port=stack.port_a), STRIPE_CONNECTOR, stripe_connection_fields()))
+        asyncio.run(_share_the_stripe_connection(stack))
         yield stack, root_token
 
 
@@ -830,7 +954,7 @@ def oauth_mcp_profile_server() -> Iterator[OAuthMcpServer]:
 def discovered_connectors_stack(
     infra: Infra, tmp_path_factory: pytest.TempPathFactory, oauth_mcp_profile_server: OAuthMcpServer
 ) -> Iterator[TaiStack]:
-    """REPLICAS with access control ON, for MCP servers installed from their address (the provider door)."""
+    """REPLICAS with access control ON and people signing in: connectors over the OAuth MCP fixture."""
     resource_kwargs = {
         "oauth_mcp_base_url": oauth_mcp_profile_server.base_url,
         **connector_keys(),

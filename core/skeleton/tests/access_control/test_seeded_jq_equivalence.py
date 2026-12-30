@@ -16,9 +16,10 @@ import pytest
 from tai42_kit.utils.data import run_jq_first
 
 from tai42_skeleton.access_control.path_canon import canonicalize_path, under_prefix
-from tai42_skeleton.access_control.role_gate import role_reach, served_methods
+from tai42_skeleton.access_control.role_gate import role_reach
 from tai42_skeleton.access_control.role_surface import EDITOR_JQ, VIEWER_JQ
 from tai42_skeleton.app.route_registry import RouteMetadata, load_all_routes
+from tai42_skeleton.app.route_registry.serving_order import served_methods
 from tai42_skeleton.routers.paths import AUTH_API_PREFIX
 
 _TEMPLATE_SEGMENT = re.compile(r"\{([^}:]+)(:path)?\}")
@@ -43,6 +44,7 @@ async def _admits(jq: str, path: str, method: str, *, self_service: bool) -> boo
     ("path", "outside"),
     [("/api/auth", False), ("/api/auth/x", False), ("/api/auth0/x", True), ("/api/authors", True), ("/api/x", True)],
 )
+@pytest.mark.usefixtures("empty_jq_library")
 async def test_the_ceiling_text_and_the_role_gate_fence_the_same_addresses(path: str, outside: bool) -> None:
     for jq in (EDITOR_JQ, VIEWER_JQ):
         assert await _admits(jq, path, "GET", self_service=False) is outside
@@ -50,6 +52,7 @@ async def test_the_ceiling_text_and_the_role_gate_fence_the_same_addresses(path:
     assert (role_reach(meta) == "level") is outside
 
 
+@pytest.mark.usefixtures("empty_jq_library")
 async def test_the_ceilings_admit_exactly_the_control_plane_routes_a_role_keeps() -> None:
     routes = _control_plane_routes()
     reaches = {(role_reach(meta), meta.self_service) for meta in routes}
@@ -57,7 +60,7 @@ async def test_the_ceilings_admit_exactly_the_control_plane_routes_a_role_keeps(
     mismatches = [
         (method, meta.path)
         for meta in routes
-        for method in sorted(served_methods(meta))
+        for method in sorted(served_methods(meta.methods))
         for jq in (EDITOR_JQ, VIEWER_JQ)
         if await _admits(jq, _probe(canonicalize_path(meta.path)), method, self_service=meta.self_service)
         is not meta.self_service

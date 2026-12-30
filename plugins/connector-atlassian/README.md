@@ -7,8 +7,9 @@ Confluence, and Compass over Atlassian's hosted Rovo MCP endpoint.
 
 This is a **descriptor-only** plugin: it ships no Python package. `tai-plugin.yml`
 declares one `mcp-server` item, `atlassian`, that ships the connector `atlassian` and serves its
-sub-services; installing the listing records the connector and mounts one managed entry per
-sub-service, each served with the acting user's own connection. Nothing is pip-installed.
+sub-service. Installing the listing records the connector, and the server mounts the
+sub-service from it, served with the acting user's own connection. Nothing is pip-installed
+and no `mcp` entry is written.
 
 ## The TAI ecosystem
 
@@ -31,10 +32,10 @@ one such provider (Atlassian); a sibling backs the same contract for Google
 | category | `dev-tools` |
 | authorize | `https://auth.atlassian.com/authorize` |
 | token | `https://auth.atlassian.com/oauth/token` |
-| sub-services | `jira`, `confluence`, `compass` (all on `https://mcp.atlassian.com/v1/mcp/authv2`) |
+| sub-service | `atlassian` (Jira, Confluence and Compass, on `https://mcp.atlassian.com/v1/mcp/authv2`) |
 
-The operator provisions an Atlassian OAuth 2.0 (3LO) app and sets it as the connector's
-vendor app in the marketplace once the item is installed.
+The operator provisions an Atlassian OAuth 2.0 (3LO) app and, once the item is installed, an
+administrator sets it as the connector's vendor app with `tai connectors vendor-app set atlassian`.
 
 ## Install
 
@@ -43,7 +44,7 @@ tai marketplace install tai42/connector-atlassian
 ```
 
 See `docs/index.mdx` for the full setup, the vendor app,
-and the per-service granular-scope table.
+and the granular scopes of each product.
 
 ## License
 

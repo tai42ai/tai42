@@ -24,6 +24,7 @@ from tai42_kit.llm.middleware import history_middlewares
 from tai42_kit.llm.middleware.leading_user import _CONVERSATION_START_MARKER, LeadingUserMiddleware
 from tai42_kit.llm.middleware.rolling_cache_mark import RollingCacheMarkMiddleware
 from tai42_kit.llm.models import (
+    CACHE_MARK_KEYS,
     cache_mark_key,
     native_representability_reason_for_provider,
     requires_leading_user_turn,
@@ -64,7 +65,9 @@ def test_requires_leading_user_turn_per_provider(provider: str) -> None:
 
 @pytest.mark.parametrize("provider", _PROVIDERS)
 def test_cache_mark_key_per_provider(provider: str) -> None:
-    assert cache_mark_key(provider) == _CACHE_MARK_KEY[provider]
+    key = cache_mark_key(provider)
+    assert key == _CACHE_MARK_KEY[provider]
+    assert key is None or key in CACHE_MARK_KEYS
 
 
 def test_unknown_provider_raises() -> None:
@@ -86,26 +89,17 @@ def test_system_prompt_cache_mark_uses_the_providers_key() -> None:
 @pytest.mark.parametrize("provider", _PROVIDERS)
 def test_history_middlewares_follow_the_predicates(provider: str) -> None:
     stack = history_middlewares(provider)
-    leading = [m for m in stack if isinstance(m, LeadingUserMiddleware)]
-    rolling = [m for m in stack if isinstance(m, RollingCacheMarkMiddleware)]
-    assert len(leading) == (1 if _LEADING_USER[provider] else 0)
-    key = _CACHE_MARK_KEY[provider]
-    assert [m.mark_key for m in rolling] == ([key] if key else [])
-    assert len(stack) == len(leading) + len(rolling)
+    leading = [LeadingUserMiddleware] if _LEADING_USER[provider] else []
+    assert [type(m) for m in stack] == [*leading, RollingCacheMarkMiddleware]
 
 
-@pytest.mark.parametrize(("leading", "key"), [(True, "k1"), (True, None), (False, "k2"), (False, None)])
-def test_history_middlewares_for_each_answer_of_each_predicate(
-    monkeypatch: pytest.MonkeyPatch, leading: bool, key: str | None
-) -> None:
+@pytest.mark.parametrize("leading", [True, False])
+def test_history_middlewares_for_each_answer_of_the_predicate(monkeypatch: pytest.MonkeyPatch, leading: bool) -> None:
     import tai42_kit.llm.middleware as middleware_pkg
 
     monkeypatch.setattr(middleware_pkg, "requires_leading_user_turn", lambda provider: leading)
-    monkeypatch.setattr(middleware_pkg, "cache_mark_key", lambda provider: key)
     stack = history_middlewares("anthropic")
-    assert [type(m) for m in stack] == (
-        ([LeadingUserMiddleware] if leading else []) + ([RollingCacheMarkMiddleware] if key else [])
-    )
+    assert [type(m) for m in stack] == [*([LeadingUserMiddleware] if leading else []), RollingCacheMarkMiddleware]
 
 
 class _RecordingChatModel(BaseChatModel):

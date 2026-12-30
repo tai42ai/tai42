@@ -30,6 +30,8 @@ from tai42_skeleton.authz.token_free import (
 from tai42_skeleton.authz.token_free.budget import _MAX_NESTING_DEPTH, _MAX_TOKENS, _Budget
 from tai42_skeleton.authz.token_free.lexer import _lex
 
+pytestmark = pytest.mark.usefixtures("empty_jq_library")
+
 # Conditions a fire CAN evaluate: every context field but ``identity``, plus the exact
 # owner reference — the one identity claim readable from the key's policy.
 _EVALUABLE = [

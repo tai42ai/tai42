@@ -48,6 +48,7 @@ from tai42_skeleton.tools.attribution import run_attribution
 
 from .._fakes.recording_monitoring import monitoring_app
 from .._fakes.run_index_store import RecordingRunIndexStore, install_run_index_store
+from .._fakes.undeclared_tool import declares_no_turn_timeout
 from .._refused_characters import refused_characters
 
 _PARENT = "b" * 16
@@ -184,6 +185,27 @@ async def test_an_error_text_the_row_refuses_is_recorded_with_those_characters_r
     assert (store.terminals[0]["outcome"], store.terminals[0]["error"]) == ("error", held)
 
 
+@refused_characters
+async def test_a_failed_call_s_result_is_recorded_as_an_error_with_its_text(wire, text, held):
+    store = wire(store=RecordingRunIndexStore())
+    async with _record("wx", 1, arguments={}) as run:
+        run.observe({"isError": True}, error=text)
+    assert (store.terminals[0]["outcome"], store.terminals[0]["error"]) == ("error", held)
+
+
+async def test_a_cancellation_after_a_failed_call_s_result_records_aborted_with_no_error(wire):
+    store = wire(store=RecordingRunIndexStore())
+
+    async def body() -> None:
+        async with _record("wx", 1, arguments={}) as run:
+            run.observe({"isError": True}, error="upstream down")
+            raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await body()
+    assert (store.terminals[0]["outcome"], store.terminals[0]["error"]) == ("aborted", None)
+
+
 async def test_cancellation_records_aborted_and_propagates(wire):
     # Cancelled is NOT failed: a ``CancelledError`` escaping the body records the
     # distinct terminal ``aborted`` — and the cancellation still propagates untouched.
@@ -308,7 +330,7 @@ async def test_a_run_its_turn_budget_cut_records_the_error_its_caller_gets(wire,
     monkeypatch.setattr(turn_budget_module, "turn_settings", lambda: TurnSettings(timeout_seconds=0.01))
     store = wire(store=RecordingRunIndexStore())
     with pytest.raises(TurnTimeoutError) as caught:
-        async with turn_budget_module.turn_budget(), _record("wx", 1, arguments={}):
+        async with turn_budget_module.turn_budget("wx", declares_no_turn_timeout), _record("wx", 1, arguments={}):
             await body()
     assert str(caught.value) == text
     assert (store.terminals[0]["outcome"], store.terminals[0]["error"]) == ("error", text)
@@ -318,7 +340,7 @@ async def test_a_run_cancelled_before_its_turn_budget_is_spent_records_aborted(w
     monkeypatch.setattr(turn_budget_module, "turn_settings", lambda: TurnSettings(timeout_seconds=3600))
     store = wire(store=RecordingRunIndexStore())
     with pytest.raises(asyncio.CancelledError):
-        async with turn_budget_module.turn_budget(), _record("wx", 1, arguments={}):
+        async with turn_budget_module.turn_budget("wx", declares_no_turn_timeout), _record("wx", 1, arguments={}):
             raise asyncio.CancelledError()
     assert store.terminals[0]["outcome"] == "aborted"
 

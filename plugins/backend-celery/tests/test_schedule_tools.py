@@ -32,7 +32,12 @@ def tools(stub_app: Any) -> SimpleNamespace:
 def sent(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """The keywords of each ``tool_execution`` job sent."""
     jobs: list[dict[str, Any]] = []
-    monkeypatch.setattr(tool_execution, "apply_async", lambda **options: jobs.append(options))
+
+    def apply_async(**options: Any) -> SimpleNamespace:
+        jobs.append(options)
+        return SimpleNamespace(id=f"task-{len(jobs)}")
+
+    monkeypatch.setattr(tool_execution, "apply_async", apply_async)
     return jobs
 
 
@@ -720,12 +725,13 @@ def test_pause_schedule_takes_only_the_name(stub_app):
     assert list(inspect.signature(_tool(stub_app, "backend_pause_schedule")).parameters) == ["name"]
 
 
-async def test_run_schedule_now_replies_status_and_name(stub_app, sent):
+async def test_run_schedule_now_replies_status_and_name(stub_app, sent, plain_tool):
     stub_app.clients.client = FakeRedis(
         hashes={_key("job"): {"definition": _reply_definition("job"), "ownership": SCHEDULE_OWNERSHIP_JSON}}
     )
     assert await _tool(stub_app, "backend_run_schedule_now")("job") == {"status": "queued", "name": "job"}
-    assert sent == [{"args": [], "kwargs": {SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "echo", "x": 1}}]
+    kwargs = {SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: plain_tool, "x": 1}
+    assert sent == [{"args": [], "kwargs": kwargs, "kwargsrepr": str(kwargs)}]
 
 
 async def test_update_without_a_change_replies_the_one_skipped_text(stub_app):

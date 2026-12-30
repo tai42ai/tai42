@@ -23,7 +23,7 @@ from tai42_skeleton.operations.holders import (
     rename_holders,
 )
 from tai42_skeleton.operations.ownership_acts import USE_ERRORS
-from tai42_skeleton.operations.presets.conflicted import refuse_conflicted
+from tai42_skeleton.operations.presets.conflicted import renamed_unbound
 from tai42_skeleton.operations.presets.models import PresetRefereesQuery
 from tai42_skeleton.operations.presets.ownership import reached_preset
 from tai42_skeleton.operations.presets.reach import presets_read_in_reach, reached_bodies
@@ -198,7 +198,8 @@ async def preset_referees(name: str, action: Literal["rename", "delete"]) -> dic
     """Every live holder a rename or delete of this preset would be refused on — the gate's own gather.
 
     ``action`` picks the gather: ``rename`` answers what the rename door blocks on — a 409 for
-    a conflicted record, which the rename refuses first — over the preset and every extension
+    a conflicted record, which the rename refuses first, but no holder for one whose name was
+    taken, which it serves asking none — over the preset and every extension
     branch tool bound off it; ``delete`` what the delete door blocks on, over the tool names the
     delete removes. A read of the preset: 404 for a name out of the caller's reach; a referee
     raising propagates loudly, exactly as at the gate.
@@ -207,9 +208,11 @@ async def preset_referees(name: str, action: Literal["rename", "delete"]) -> dic
         raise ValidationRejectedError(f"action is 'rename' or 'delete', got {action!r}")
     await require_preset(name, OwnershipAct.READ)
     if action == "rename":
-        refuse_conflicted(name)
-        config = await JudgedConfig.live("preset_referees")
-        holders = await rename_holders(name, instance.app.tools.branches_of(name), config)
+        if renamed_unbound(name):
+            holders = []
+        else:
+            config = await JudgedConfig.live("preset_referees")
+            holders = await rename_holders(name, instance.app.tools.branches_of(name), config)
     else:
         holders = await delete_holders(await removed_by_delete(name), await JudgedConfig.live("preset_referees"))
     return await holders_preview(action, holders)

@@ -20,6 +20,8 @@ from tai42_skeleton.storage import ownership as ownership_module
 from tai42_skeleton.storage.provider_records import ProviderStoredFileOwnership
 from tai42_skeleton.storage.registry import StorageRegistry
 
+from .app_storage import install_app_storage
+
 
 def local_storage(monkeypatch: pytest.MonkeyPatch, root: Path) -> Storage:
     """A local-filesystem provider rooted at ``root``."""
@@ -33,10 +35,8 @@ def local_storage(monkeypatch: pytest.MonkeyPatch, root: Path) -> Storage:
 
 def install_local_storage(monkeypatch: pytest.MonkeyPatch, root: Path) -> Storage:
     """Make a local-filesystem provider rooted at ``root`` the process app's storage provider."""
-    from tai42_skeleton.app import instance
-
     provider = local_storage(monkeypatch, root)
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
+    install_app_storage(monkeypatch, provider)
     return provider
 
 

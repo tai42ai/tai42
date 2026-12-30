@@ -11,13 +11,13 @@ from .remote_harness import data_response, error_response, run_cli
 
 _LISTING = {
     "channels": [
-        {"name": "slack", "identity_hint": "The bot's Slack user id."},
-        {"name": "web", "identity_hint": None},
+        {"name": "chat-line", "connector_id": "acme", "identity_hint": None},
+        {"name": "web", "connector_id": None, "identity_hint": "The name of the page."},
     ]
 }
 
 
-def test_channels_list_tabulates_name_and_identity_hint(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_channels_list_tabulates_name_connector_and_identity_hint(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
         assert request.url.path == "/api/channels"
@@ -27,8 +27,9 @@ def test_channels_list_tabulates_name_and_identity_hint(monkeypatch: pytest.Monk
     result = run_cli(monkeypatch, handler, ["channels", "list"])
     assert result.exit_code == 0, result.output
     header = result.output.splitlines()[0]
-    assert header.split() == ["name", "identity_hint"]
-    assert "The bot's Slack user id." in result.output
+    assert header.split() == ["name", "connector_id", "identity_hint"]
+    assert "acme" in result.output
+    assert "The name of the page." in result.output
     assert "web" in result.output
 
 

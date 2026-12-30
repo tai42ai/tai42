@@ -134,3 +134,77 @@ async def test_a_blob_held_directly_is_refused_and_reaches_nothing(
 
     assert _BLOB in installed.store.items
     assert _LOOSE not in installed.store.items
+
+
+def _hold_a_text_with_a_language_version(installed: InstalledPrograms, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hook ``h`` names ``texts/greet``, whose Hebrew version alone includes ``texts/he-foot``."""
+    installed.store.items.update(
+        {
+            "texts/greet": b"hello",
+            "texts/greet@he": b'{% include "texts/he-foot" %}',
+            "texts/he-foot": b"foot",
+        }
+    )
+    _hold_directly(monkeypatch, "texts/greet")
+
+
+async def test_a_text_only_a_language_version_of_a_held_text_includes_is_held_by_that_text_s_holders(
+    installed: InstalledPrograms, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hold_a_text_with_a_language_version(installed, monkeypatch)
+
+    with pytest.raises(ConflictError, match="hook 'h' names 'texts/greet' at condition") as caught:
+        await templates_ops.delete_template("texts/he-foot")
+
+    assert "file texts/he-foot cannot be deleted — held by:" in str(caught.value)
+    assert "texts/he-foot" in installed.store.items
+
+
+async def test_a_language_version_of_a_held_text_is_deleted_and_holds_nothing_after(
+    installed: InstalledPrograms, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hold_a_text_with_a_language_version(installed, monkeypatch)
+
+    await templates_ops.delete_template("texts/greet@he")
+    await templates_ops.delete_template("texts/he-foot")
+
+    assert "texts/greet@he" not in installed.store.items
+    assert "texts/he-foot" not in installed.store.items
+
+
+@pytest.mark.parametrize("paths", [["texts/he-foot", "texts/greet@he"], ["texts/greet@he", "texts/he-foot"]])
+async def test_a_language_version_deleted_with_the_text_it_includes_does_not_hold_it(
+    installed: InstalledPrograms, monkeypatch: pytest.MonkeyPatch, paths: list[str]
+) -> None:
+    _hold_a_text_with_a_language_version(installed, monkeypatch)
+
+    await instance.app.storage.resource_manager.refuse_held_objects(paths)
+
+
+@pytest.mark.parametrize(
+    "stored_id",
+    [
+        pytest.param("texts/greet@he/part", id="no-language"),
+        pytest.param("texts/greet@HE", id="a-language-spelled-as-no-render-asks"),
+        pytest.param("texts/greet@pt-br", id="a-region-spelled-as-no-render-asks"),
+    ],
+)
+async def test_a_text_no_render_of_a_held_text_reads_in_its_place_holds_nothing(
+    installed: InstalledPrograms, monkeypatch: pytest.MonkeyPatch, stored_id: str
+) -> None:
+    _hold_a_text_with_a_language_version(installed, monkeypatch)
+    installed.store.items[stored_id] = f'{{% include "{_LOOSE}" %}}'.encode()
+
+    await templates_ops.delete_template(_LOOSE)
+
+    assert _LOOSE not in installed.store.items
+
+
+async def test_the_app_s_own_manager_refuses_a_text_only_a_language_version_includes(
+    installed: InstalledPrograms, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hold_a_text_with_a_language_version(installed, monkeypatch)
+    monkeypatch.setattr(instance.app, "_resource_manager_cache", None)
+
+    with pytest.raises(ConflictError, match="hook 'h' names 'texts/greet' at condition"):
+        await templates_ops.delete_template("texts/he-foot")

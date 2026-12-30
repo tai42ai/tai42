@@ -1,123 +1,101 @@
 """Begin or re-begin a connection of exactly one of its connector's ways.
 
-An ``oauth`` way starts the authorize flow; a ``form`` way validates its fields and stores the
-connection at once. A reconnect re-runs the connection's own way, or re-makes the connection under
-another of the connector's ways, keeping its id, owner and visibility.
+An ``oauth`` way starts the authorize flow and an ``external`` way the flow of its page; a ``form``
+or ``none`` way stores the connection at once. A reconnect re-runs the connection's own way, or
+re-makes the connection under another of the connector's ways, keeping its id, owner and visibility.
 """
 
 from __future__ import annotations
 
-import uuid
-from datetime import UTC, datetime
+from collections.abc import Mapping
 
 from pydantic import SecretStr
-from tai42_contract.connectors.installed import InstalledConnector
-from tai42_contract.connectors.models import ConnectionRecord
+from tai42_contract.connectors.models import ConnectionFacts, ConnectionRecord
 from tai42_contract.connectors.providers import ConnectorWay
-from tai42_contract.connectors.service import StartConnectResult
+from tai42_contract.connectors.service import FlowOperation, StartConnectResult
+from tai42_contract.connectors.steps import Account
+from tai42_contract.connectors.store import ConnectionSlot, slot_of
 
-from tai42_skeleton.connectors.oauth import state
+from tai42_skeleton.connectors.connection_steps import connection_steps
+from tai42_skeleton.connectors.providers.registry import ConnectorEntry, usable_connector
 from tai42_skeleton.connectors.service import connection_service as _svc
 
-from .disconnect import revoke_held_grant_returning_vendor_revocation
-from .flow import _start_flow
+from .flow import Flow, start_external_flow, start_oauth_flow
 from .listing import list_the_acts_entries
-from .persist import _persist, private_slot_conflict, slot_of
-from .validation import (
-    _validate_return_url,
-    _validate_sub_services,
-    installed_connector,
-    resolve_way,
-    validate_fields,
+from .making import Credential, asked_of_step, make_record, remake
+from .persist import (
+    beside_the_private_one_text,
+    persist_claiming_its_slot,
+    refuse_a_held_slot,
+    second_connection_text,
 )
+from .validation import _validate_return_url, _validate_sub_services, resolve_way, validate_fields
 
 
-async def _refuse_a_second_private(entry: InstalledConnector, owner: str) -> None:
-    """Refuse a ``one`` connector's second private connection of ``owner`` before any flow starts.
+async def refuse_a_regrant_beside_the_private_one(entry: ConnectorEntry, facts: ConnectionFacts) -> None:
+    """Refuse a new credential — a reconnect, a consent toggle — on a record whose slot another connection holds.
 
-    Refused while a private connection of theirs that a read serves stands, whichever record holds
-    the slot; a lapsed one alone refuses nothing (the connect's write purges it). The read is the
-    connector's live rows of ``owner`` from the store's slot columns, nothing decrypted. The store's
-    slot index is the durable arbiter at the write; this answers the person before a sign-in they
-    could not complete.
+    A record written beside its owner's private one holds no slot; the write that completes its
+    reconnect or consent claims it, and is refused while another holds it.
     """
-    if entry.cardinality != "one":
-        return
-    rows = await _svc.token_store().usable_connections(entry.connector.id, owner)
-    if any(row.visibility == "private" for row in rows):
-        raise private_slot_conflict(entry.connector.id)
-
-
-async def _refuse_a_regrant_beside_the_private_one(record: ConnectionRecord) -> None:
-    """Refuse a new grant — a reconnect, a consent toggle — on a record whose slot its owner's other live record holds.
-
-    A replaced record written beside its owner's private one holds no slot; the write that completes
-    its reconnect or consent toggle claims it, and meets the private ``409`` while a live record
-    holds it. A lapsed holder is free: that write purges it. This answers before any flow starts;
-    the store's slot index is the durable arbiter at the write.
-    """
-    slot = slot_of(record)
-    if not slot.single:
-        return
-    holder = await _svc.token_store().slot_holder(slot)
-    if holder is not None and holder.connection_id != record.connection_id and not holder.lapsed:
-        raise private_slot_conflict(record.connector_id)
+    if entry.cardinality == "one":
+        await refuse_a_held_slot(
+            slot_of(facts),
+            beside_the_private_one_text(entry.descriptor.noun.one, entry.display_name),
+            claimant=facts.connection_id,
+        )
 
 
 async def start_connect(
     *,
     owner: str,
     connector_id: str,
-    way: str | None,
+    way: str,
     fields: dict[str, str],
     return_url: str | None,
     origin: str,
     ask: str | None = None,
 ) -> StartConnectResult | ConnectionRecord:
-    """Begin a connect of ``owner``'s connection under exactly one of the connector's ways.
+    """Begin a connect of ``owner``'s connection under the way ``way`` of a connector they may use.
 
-    An ``oauth`` way persists its flow state, ``ask`` among it for its completion to answer, and
-    returns the authorize URL; a ``form`` way
-    validates its fields whole, stores the connection, lists its entries with it
-    (:func:`list_the_acts_entries`) and returns the record. Every sub-service
-    of the connector is enabled. The Origin is validated only on the ``oauth`` branch, inside
-    ``_start_flow`` before it signs the redirect state — a form way has no redirect flow.
+    The way's fields are validated whole and every sub-service of the connector is enabled. A
+    ``form`` or ``none`` way stores the connection, lists its entries with it
+    (:func:`list_the_acts_entries`) and returns the record; an ``oauth`` or ``external`` way
+    persists its flow state, ``ask`` among it for its completion to answer, and returns the URL the
+    person opens. The Origin is validated only there, before the flow's state is signed: the other
+    ways have no redirect.
     """
-    entry = installed_connector(connector_id)
-    descriptor = entry.connector
+    entry = await usable_connector(connector_id, owner)
+    descriptor = entry.descriptor
     chosen = resolve_way(descriptor, way)
-    validate_fields(chosen, fields)
+    values = _secret(validate_fields(chosen, fields))
     landing = _validate_return_url(return_url)
     enabled = sorted(descriptor.sub_services)
     _validate_sub_services(descriptor, enabled)
-    await _refuse_a_second_private(entry, owner)
+    refusal = second_connection_text(descriptor.noun.one, entry.display_name)
+    if entry.cardinality == "one":
+        await refuse_a_held_slot(ConnectionSlot(connector_id=descriptor.id, owner=owner, visibility="private"), refusal)
 
-    if chosen.credential.kind == "form":
-        record = ConnectionRecord(
-            owner=owner,
-            connection_id=str(uuid.uuid4()),
-            connector_id=descriptor.id,
-            way=chosen.id,
-            kind="form",
-            enabled_sub_services=enabled,
-            config_values={key: SecretStr(value) for key, value in fields.items()},
-            created_at=datetime.now(UTC),
-        )
-        await _persist(record, create_only=True)
-        await list_the_acts_entries(record, entry.item)
+    if chosen.credential.kind in ("form", "none"):
+        credential = await _credential_of_fields(entry, chosen, values)
+        record = await make_record(entry, credential, owner=owner, enabled_sub_services=enabled)
+        await persist_claiming_its_slot(record, refusal)
+        await list_the_acts_entries(record, entry)
         return record
 
-    return await _start_flow(
-        descriptor=descriptor,
+    flow = Flow(
+        entry=entry,
         way=chosen,
         owner=owner,
-        enabled_sub_services=enabled,
+        turned_on=enabled,
         return_url=landing,
         origin=origin,
-        operation=state.FlowOperation.CONNECT,
-        reconnect_connection_id=None,
+        operation=FlowOperation.CONNECT,
         ask=ask,
     )
+    if chosen.credential.kind == "external":
+        return await start_external_flow(flow, values)
+    return await start_oauth_flow(flow)
 
 
 async def start_reconnect(
@@ -131,66 +109,60 @@ async def start_reconnect(
 ) -> StartConnectResult | ConnectionRecord:
     """Re-run the connection's recorded way, or re-make it under the way ``way`` names.
 
-    A ``form`` way's values are replaced at once and its entries listed with it (the record is the
-    answer); an ``oauth`` way's
-    grant is re-run through the authorize flow, which
+    A ``form`` or ``none`` way re-makes the connection at once
+    (:func:`~tai42_skeleton.connectors.service.connection_service.making.remake`) and lists its
+    entries with it; an ``oauth`` or ``external`` way starts a flow, carrying ``ask``, which
     :func:`~tai42_skeleton.connectors.service.connection_service.complete.complete_connect`
-    finishes on the same record. A grant the record holds under the ``oauth`` way it leaves is
-    revoked at the vendor before the record is rewritten, its answer the record's
-    ``vendor_revocation``; the re-make goes on whatever the answer. The record's id, owner and
-    visibility are kept, and its write claims its connector's slot. An ``oauth`` way carries ``ask``
-    to its completion.
+    finishes on the same record. An ``external`` way given no field runs on the record's own values.
     """
     record = await _svc.load_record(connection_id)
-    entry = installed_connector(record.connector_id)
-    descriptor = entry.connector
-    chosen = resolve_way(descriptor, way if way is not None else record.way)
-    validate_fields(chosen, fields)
+    entry = await usable_connector(record.connector_id, record.owner)
+    descriptor = entry.descriptor
+    chosen = resolve_way(descriptor, record.way if way is None else way)
+    values = _secret(validate_fields(chosen, fields or _kept_values(record, chosen)))
     landing = _validate_return_url(return_url)
     _validate_sub_services(descriptor, record.enabled_sub_services)
-    await _refuse_a_regrant_beside_the_private_one(record)
+    await refuse_a_regrant_beside_the_private_one(entry, record)
 
-    if chosen.credential.kind == "form":
-        remade = await _remake_under_form(connection_id, chosen, fields)
-        await list_the_acts_entries(remade, entry.item)
+    if chosen.credential.kind in ("form", "none"):
+        remade = await remake(entry, connection_id, await _credential_of_fields(entry, chosen, values))
+        await list_the_acts_entries(remade, entry)
         return remade
 
-    return await _start_flow(
-        descriptor=descriptor,
+    flow = Flow(
+        entry=entry,
         way=chosen,
         owner=record.owner,
-        enabled_sub_services=record.enabled_sub_services,
+        turned_on=[],
         return_url=landing,
         origin=origin,
-        operation=state.FlowOperation.RECONNECT,
-        reconnect_connection_id=connection_id,
-        record=record if record.kind == "oauth" else None,
+        operation=FlowOperation.RECONNECT,
+        record=record,
         ask=ask,
     )
+    if chosen.credential.kind == "external":
+        return await start_external_flow(flow, values)
+    return await start_oauth_flow(flow)
 
 
-async def _remake_under_form(connection_id: str, way: ConnectorWay, fields: dict[str, str]) -> ConnectionRecord:
-    """Replace the record's values with ``way``'s, under the connection lock; a left grant is revoked first."""
-    async with _svc.connection_lock(connection_id):
-        record, started_blob = await _svc.load_record_with_blob(connection_id)
-        vendor_revocation = await revoke_held_grant_returning_vendor_revocation(record)
-        remade = record.rewritten(
-            {
-                "way": way.id,
-                "kind": "form",
-                "config_values": {key: SecretStr(value) for key, value in fields.items()},
-                "account_identity": None,
-                "access_token": None,
-                "refresh_token": None,
-                "access_token_expires_at": None,
-                "granted_scopes": [],
-                "grant": None,
-                "scopes_wanted": [],
-                "state": "connected",
-                "state_text": None,
-                "vendor_revocation": vendor_revocation,
-            }
-        )
-        await _persist(remade, expected_blob=started_blob, slot=slot_of(remade))
-        await _svc.clear_refresh_cooldown(connection_id)
-    return remade
+def _secret(values: Mapping[str, str]) -> dict[str, SecretStr]:
+    return {key: SecretStr(value) for key, value in values.items()}
+
+
+def _kept_values(record: ConnectionRecord, way: ConnectorWay) -> dict[str, str]:
+    """The values ``record`` holds of the fields of its own ``external`` way ``way``; none of another way's."""
+    if way.credential.kind != "external" or record.way != way.id:
+        return {}
+    held = record.config_values
+    return {field.key: held[field.key].get_secret_value() for field in way.credential.fields if field.key in held}
+
+
+async def _credential_of_fields(
+    entry: ConnectorEntry, way: ConnectorWay, values: Mapping[str, SecretStr]
+) -> Credential:
+    """The credential of a ``form`` or ``none`` way, once the connector's ``verify`` step accepts a form's values."""
+    verify = connection_steps(entry.descriptor.id).verify
+    account = None
+    if way.credential.kind == "form" and verify is not None:
+        account = await asked_of_step(entry.display_name, verify(way.id, values))
+    return Credential(way=way.id, kind=way.credential.kind, account=account or Account(), config_values=values)

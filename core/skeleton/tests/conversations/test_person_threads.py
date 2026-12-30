@@ -6,8 +6,7 @@ leg), over the api-leg and the channel-leg records alike. A person thread names 
 so the route's readers alone read it: the supplied ``route_name`` is read through the one
 check, and the aggregate spans the person's routes the caller reaches; a record of a route the
 caller owns is served whole, any other as the caller projection. The supplied ``route_name``
-must be one of the person's routes; a target mismatch or a route the person never wrote under
-answers the one uniform not-found."""
+must be one the thread is listed on; any other answers the one uniform not-found."""
 
 from __future__ import annotations
 
@@ -280,6 +279,58 @@ async def test_aggregated_read_skips_a_missing_or_corrupt_row_keeping_the_total(
     assert unreadable == 2
 
 
+async def _seed_two_legs(fake, count: int, *, matching: set[int]) -> None:
+    """``count`` records of the person, oldest first, on its two legs in turn; ``matching`` hold ``widget``."""
+    fake.seed_route("line-a")
+    fake.seed_route("line-b")
+    legs = _addr(door="channel:twilio", address="+2000", routes=["line-a", "line-b"], our_identity="+15550009999")
+    _seed_person(fake, _person([legs]))
+    for index in range(count):
+        record = _person_record(
+            f"m{index}", ("line-a", "line-b")[index % 2], door="channel:twilio", created_at=10.0 + index
+        )
+        text = "widget" if index in matching else "other"
+        await create_record(_store(), record.model_copy(update={"inbound_text": text}))
+
+
+@pytest.mark.parametrize(
+    ("newest_first", "found", "examined"),
+    [(False, [[], [], ["m4"]], [2, 2, 1]), (True, [["m4"], [], []], [2, 2, 1])],
+)
+async def test_an_aggregated_search_reaches_every_candidate_a_budget_at_a_time(
+    fake, monkeypatch, newest_first, found, examined
+):
+    monkeypatch.setattr(records_module, "_FILTER_RECORD_SCAN", 2)
+    monkeypatch.setattr(records_module, "_FILTER_SCAN_WINDOW", 1)
+    await _seed_two_legs(fake, 5, matching={4})
+
+    pages, after = [], None
+    while not pages or after is not None:
+        page, _ = await _store().list_person_thread_records(
+            ["line-a", "line-b"], _THREAD, limit=10, after=after, newest_first=newest_first, q="widget"
+        )
+        pages.append(page)
+        after = page.next
+
+    assert [[r.message_id for r in page.records] for page in pages] == found
+    assert [page.examined for page in pages] == examined
+    assert [page.truncated for page in pages] == [True, True, False]
+
+
+async def test_an_aggregated_search_page_that_fills_stops_there(fake):
+    await _seed_two_legs(fake, 4, matching={0, 1, 3})
+
+    first, _ = await _store().list_person_thread_records(["line-a", "line-b"], _THREAD, limit=2, q="widget")
+    second, _ = await _store().list_person_thread_records(
+        ["line-a", "line-b"], _THREAD, limit=2, after=first.next, q="widget"
+    )
+
+    assert [r.message_id for r in first.records] == ["m0", "m1"]
+    assert (first.examined, first.total, first.truncated) == (2, 2, False)
+    assert [r.message_id for r in second.records] == ["m3"]
+    assert (second.examined, second.next) == (2, None)
+
+
 # -- the transcript door: authz + both directions ----------------------------
 
 
@@ -438,22 +489,62 @@ async def test_person_transcript_q_search_reports_truncated_on_budget(fake, monk
 
 
 @pytest.mark.usefixtures(the_route_owner_reading.__name__)
-async def test_a_target_mismatch_is_404(fake, monkeypatch):
-    # The route resolves to a DIFFERENT target than the person is scoped to.
-    other_target = ApiConversationRoute(
-        owner="svc",
-        route_name="chat-api",
-        door="api:conversations-messages",
-        target_kind="agent",
-        target_name="other-agent",
-        runs_as="svc",
-        callback_url="https://cb.example/x",
-        runs_as_fingerprint="fp",
-    )
-    _seed_person(fake, _person([_addr(door="api:conversations-messages", address="alice/u7", routes=["chat-api"])]))
-    serve_read_routes(monkeypatch, other_target)
-    with pytest.raises(NotFoundError, match="thread not found"):
-        await ops.get_conversation_thread("chat-api", _THREAD)
+async def test_a_listed_thread_opens_on_a_route_given_another_target_since(fake, monkeypatch):
+    await _seed_both_legs(fake)
+    retargeted = _api_route("chat-api").model_copy(update={"target_name": "other-agent"})
+    serve_read_routes(monkeypatch, retargeted, _channel_route("line-b"))
+    read = await ops.get_conversation_thread("chat-api", _THREAD)
+    assert [item["message_id"] for item in read["items"]] == ["api-1", "chan-1"]
+
+
+def _headed(read: dict) -> list[tuple[str, list[str]]]:
+    return [(address["address"], address["routes"]) for address in read["person_addresses"]]
+
+
+async def test_a_listed_thread_opens_after_an_unlink_took_its_route_off_the_person(fake, monkeypatch):
+    await _seed_both_legs(fake)
+    serve_read_routes(monkeypatch, _shared_with_alice(_api_route("chat-api")), _channel_route("line-b"))
+    kept = _addr(door="channel:twilio", address="+2000", routes=["line-b"], our_identity="+15550009999")
+    _seed_person(fake, _person([kept]))
+
+    with reading_as(monkeypatch, "svc"):
+        read = await ops.get_conversation_thread("chat-api", _THREAD)
+    assert [item["message_id"] for item in read["items"]] == ["api-1", "chan-1"]
+    assert _headed(read) == [("+2000", ["line-b"])]
+
+    # A reader of the left route alone reads its leg, and no address the person holds elsewhere.
+    with reading_as(monkeypatch, "alice"):
+        read = await ops.get_conversation_thread("chat-api", _THREAD)
+    assert [item["message_id"] for item in read["items"]] == ["api-1"]
+    assert _headed(read) == []
+
+
+@pytest.mark.usefixtures(the_route_owner_reading.__name__)
+async def test_a_listed_thread_opens_after_a_link_absorbed_its_person(fake, monkeypatch):
+    await _seed_both_legs(fake)
+    serve_read_routes(monkeypatch, _api_route("chat-api"), _channel_route("line-b"))
+    survivor = _person([_addr(door="channel:twilio", address="+3000", routes=["line-b"], our_identity="+15550009999")])
+    _seed_person(fake, survivor.model_copy(update={"person_id": "P0"}))
+    fake._strings.pop(ConversationsSettings().keyspace.person_key(_PERSON_ID))
+    fake.seed_absorbed(_PERSON_ID, "P0")
+
+    read = await ops.get_conversation_thread("chat-api", _THREAD)
+
+    # The thread's own stored messages, headed by who the person is now.
+    assert [item["message_id"] for item in read["items"]] == ["api-1", "chan-1"]
+    assert read["person_id"] == "P0"
+    assert _headed(read) == [("+3000", ["line-b"])]
+
+
+async def test_a_person_thread_is_headed_by_the_addresses_on_the_routes_the_caller_reads(fake, monkeypatch):
+    await _seed_both_legs(fake)
+    serve_read_routes(monkeypatch, _shared_with_alice(_api_route("chat-api")), _channel_route("line-b"))
+    with reading_as(monkeypatch, "svc"):
+        read = await ops.get_conversation_thread("chat-api", _THREAD)
+    assert _headed(read) == [("alice/u7", ["chat-api"]), ("+2000", ["line-b"])]
+    with reading_as(monkeypatch, "alice"):
+        read = await ops.get_conversation_thread("chat-api", _THREAD)
+    assert _headed(read) == [("alice/u7", ["chat-api"])]
 
 
 @pytest.mark.usefixtures(the_route_owner_reading.__name__)

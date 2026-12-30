@@ -82,12 +82,12 @@ def _resolve_local_ref(root: dict[str, Any], ref: str) -> tuple[Any, str] | None
     return node, doc_path
 
 
-def _referenced_place(root: dict[str, Any], ref: str) -> Any:
+def referenced_place(root: dict[str, Any], ref: str) -> Any:
     """The schema of ``root`` a ``$ref`` names, or ``None`` when it names none.
 
     The place its pointer leads to; failing that, a definition of its last segment's name kept
     anywhere in ``root`` (a definition nested in a part is commonly referred to as if it stood
-    at the root).
+    at the root); failing that, ``root`` itself where that segment is its title.
     """
     resolved = _resolve_local_ref(root, ref)
     if resolved is not None and isinstance(resolved[0], (dict, bool)):
@@ -98,7 +98,7 @@ def _referenced_place(root: dict[str, Any], ref: str) -> Any:
             definitions = node.get(keyword)
             if isinstance(definitions, dict) and name in definitions:
                 return definitions[name]
-    return None
+    return root if name == root.get("title") else None
 
 
 def _followed(root: dict[str, Any], schema: Any) -> Any:
@@ -108,5 +108,5 @@ def _followed(root: dict[str, Any], schema: Any) -> Any:
         if schema["$ref"] in seen:
             return None
         seen.add(schema["$ref"])
-        schema = _referenced_place(root, schema["$ref"])
+        schema = referenced_place(root, schema["$ref"])
     return schema

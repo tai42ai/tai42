@@ -18,7 +18,7 @@ from tai42_contract.interactions import reset_resume_continuation_tool, set_resu
 
 from tai42_skeleton.access_control import user as user_module
 from tai42_skeleton.access_control.settings import AccessControlSettings
-from tai42_skeleton.app.server import TaiMCP
+from tai42_skeleton.app.connectors_facet import ConnectorsFacet
 from tai42_skeleton.authz.check import check
 from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
@@ -67,7 +67,7 @@ async def test_resolve_shared_connection_refuses_with_no_identity() -> None:
     # lookup when none is bound, so an identity-less door never receives the deployment's credential.
     assert get_execution_identity() is None
     with pytest.raises(ConnectionRefusedByResolverError, match="no execution identity bound"):
-        await TaiMCP._resolve_shared_connection(cast(TaiMCP, object()), "acme_connection", "conn-1")
+        await ConnectorsFacet().resolve_shared_connection("acme_connection", "conn-1")
 
 
 def test_async_continuation_refuses_with_no_identity() -> None:

@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from tai42_contract.conversations import (
     ApiConversationRoute,
@@ -31,7 +32,10 @@ ASSISTANT_TARGET = PairingTarget(target_kind="tool", target_name="assistant")
 TOOL_TARGET = PairingTarget(target_kind="tool", target_name="pinger")
 
 
-def pairing_channel_route(route_name: str = "line-a", channel: str = "twilio", our_identity: str = "+15550001111"):
+def pairing_channel_route(
+    route_name: str = "line-a", channel: str = "twilio", our_identity: str = "+15550001111", **own: Any
+) -> ChannelConversationRoute:
+    """The ``assistant`` target's channel route; ``own`` holds its own values over the installation's settings."""
     return ChannelConversationRoute(
         owner="svc",
         route_name=route_name,
@@ -41,6 +45,7 @@ def pairing_channel_route(route_name: str = "line-a", channel: str = "twilio", o
         runs_as="svc",
         our_identity=our_identity,
         runs_as_fingerprint="fp-1",
+        **own,
     )
 
 
@@ -119,10 +124,12 @@ def seed_linked_person(
 
 
 async def answer_of(message_id: str) -> str:
+    """The answer the recipient of ``message_id``'s record is sent."""
     record = await _store().get_record(message_id)
     assert record is not None
-    assert record.answer is not None
-    return record.answer
+    answer, _ = record.delivered_answer()
+    assert answer is not None
+    return answer
 
 
 async def mint_via_link(monkeypatch, fake, route, *, address="+15550002222", provider="PID-L") -> str:

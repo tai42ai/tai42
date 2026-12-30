@@ -1,14 +1,14 @@
 """A role's and a principal's policy name a stored file only once its maker shares it with ``*``.
 
 Over ``access_controlled_doors_stack`` (access control on), the administrator acting through the
-seeded root key: a principal's policy edit naming a maker's file that is private, then shared with
-named principals, is refused ``400`` with the one text each time, and admitted once the maker
-shares the file with ``*``, the file still the maker's. A role's rollback to a version naming the
-maker's file, private and then shared with named principals, is refused the same way each time
-and re-points nothing, and is admitted once the maker shares it with ``*`` again. A restore's role
-and principal rows naming the maker's private file are each rejected with the text; a restore
-carrying the ``*``-shared file's own row with them restores whole, the file before the rows that
-name it.
+seeded root key and the maker signed in, as sharing with ``*`` asks: a principal's policy edit
+naming a maker's file that is private, then shared with named principals, is refused ``400`` with
+the one text each time, and admitted once the maker shares it with ``*``, the file still the
+maker's. A role's rollback to a version naming the maker's file, private and then shared with named
+principals, is refused the same way each time and re-points nothing, and is admitted once the maker
+shares it with ``*`` again. A restore's role and principal rows naming the maker's private file are
+each rejected with the text; a restore carrying the ``*``-shared file's own row with them restores
+whole, the file before the rows that name it.
 
 While a principal's policy names the maker's ``*``-shared file, the configuration holds it: the
 maker's edit, unshare and share with named principals in ``*``'s place are each refused ``409``
@@ -30,12 +30,12 @@ from typing import Any
 import pytest
 
 from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.seeding import SeededKey
+from tai42_e2e.keys import signed_in_member
 from tai42_e2e.stack import TaiStack
 
 from ._ownership_support import FILES, as_key, seed_principal, slug
 
-pytestmark = pytest.mark.needs("kind:identity", "kind:storage", "setting:seeded-access-control")
+pytestmark = pytest.mark.needs("kind:identity", "kind:accounts", "kind:storage", "setting:seeded-access-control")
 
 _SECTIONS = ["storage", "versioned_documents", "access_control"]
 
@@ -57,8 +57,7 @@ async def test_a_principal_s_policy_naming_a_file_not_shared_with_everyone_is_re
 ) -> None:
     stack = access_controlled_doors_stack
     root = stack.api()
-    maker = seed_principal(stack, uniq)
-    maker_api = as_key(stack, maker)
+    maker, maker_api = await signed_in_member(stack, root, uniq)
     resource_id = _condition_file(uniq)
     await _upload_condition(maker_api, resource_id)
     governed = seed_principal(stack, uniq)
@@ -73,21 +72,21 @@ async def test_a_principal_s_policy_naming_a_file_not_shared_with_everyone_is_re
     edited = await root.put(edit, json={"condition": {"id": resource_id}})
     assert edited["updated"] is True, edited
     assert (await as_key(stack, governed).request_raw("GET", "/api/tools")).status_code == 200
-    assert (await FILES.listed(maker_api))[resource_id]["owner"] == maker.owner_id
+    assert (await FILES.listed(maker_api))[resource_id]["owner"] == maker
 
 
 def _role_condition(roles: list[dict[str, Any]], name: str) -> Any:
     return next(role for role in roles if role["name"] == name)["condition"]
 
 
-def _principal_row(export: dict[str, Any], maker: SeededKey, principal_id: str, resource_id: str) -> dict[str, Any]:
+def _principal_row(export: dict[str, Any], maker: str, principal_id: str, resource_id: str) -> dict[str, Any]:
     """A new principal's row, the maker's own account row renamed, its policy naming ``resource_id``."""
-    (made,) = [row for row in export["sections"]["access_control"]["principals"] if row["user_id"] == maker.owner_id]
+    (made,) = [row for row in export["sections"]["access_control"]["principals"] if row["user_id"] == maker]
     return {**made, "user_id": principal_id, "policy": {**made["policy"], "condition": {"id": resource_id}}}
 
 
 def _restore_document(
-    export: dict[str, Any], resource_id: str, role: str, maker: SeededKey, principal_id: str
+    export: dict[str, Any], resource_id: str, role: str, maker: str, principal_id: str
 ) -> dict[str, Any]:
     """The export's rows the case restores: the file, the role with its active body naming it, a new principal."""
     sections = copy.deepcopy(export["sections"])
@@ -123,8 +122,7 @@ async def test_a_restore_s_rows_naming_a_file_not_shared_with_everyone_are_rejec
 ) -> None:
     stack = access_controlled_doors_stack
     root = stack.api()
-    maker = seed_principal(stack, uniq)
-    maker_api = as_key(stack, maker)
+    maker, maker_api = await signed_in_member(stack, root, uniq)
     resource_id = _condition_file(uniq)
     await _upload_condition(maker_api, resource_id)
     role = slug(uniq, "everyone-shared-role")
@@ -152,7 +150,7 @@ async def test_a_restore_s_rows_naming_a_file_not_shared_with_everyone_are_rejec
     assert _role_condition(await root.get("/api/auth/roles"), role) == {"id": resource_id}
     assert principal_id in {row["user_id"] for row in await root.get("/api/auth/principals")}
     row = (await FILES.listed(maker_api))[resource_id]
-    assert (row["owner"], row["shared_with"]) == (maker.owner_id, "*"), row
+    assert (row["owner"], row["shared_with"]) == (maker, "*"), row
 
 
 async def _active_version(root: ApiClient, role: str) -> int:
@@ -167,8 +165,7 @@ async def test_a_role_s_rollback_to_a_version_naming_a_file_not_shared_with_ever
 ) -> None:
     stack = access_controlled_doors_stack
     root = stack.api()
-    maker = seed_principal(stack, uniq)
-    maker_api = as_key(stack, maker)
+    maker, maker_api = await signed_in_member(stack, root, uniq)
     resource_id = _condition_file(uniq)
     await _upload_condition(maker_api, resource_id)
     await FILES.share(maker_api, resource_id, "*")
@@ -201,7 +198,7 @@ async def test_a_role_s_rollback_to_a_version_naming_a_file_not_shared_with_ever
     rolled_back = await root.post(rollback, json={"version": naming})
     assert rolled_back["condition"] == {"id": resource_id}, rolled_back
     assert await _active_version(root, role) == naming
-    assert (await FILES.listed(maker_api))[resource_id]["owner"] == maker.owner_id
+    assert (await FILES.listed(maker_api))[resource_id]["owner"] == maker
 
 
 def _holds(head: str, holder_lines: list[str], tail: str) -> str:
@@ -274,8 +271,7 @@ async def test_a_policy_naming_a_file_shared_with_everyone_holds_its_maker_s_edi
 ) -> None:
     stack = access_controlled_doors_stack
     root = stack.api()
-    maker = seed_principal(stack, uniq)
-    maker_api = as_key(stack, maker)
+    _, maker_api = await signed_in_member(stack, root, uniq)
     resource_id = _condition_file(uniq)
     await _everyone_shared_file(maker_api, resource_id)
     governed = seed_principal(stack, uniq)
@@ -310,8 +306,7 @@ async def test_a_restore_s_row_of_a_held_file_is_written_whole_at_everyone_and_r
 ) -> None:
     stack = access_controlled_doors_stack
     root = stack.api()
-    maker = seed_principal(stack, uniq)
-    maker_api = as_key(stack, maker)
+    _, maker_api = await signed_in_member(stack, root, uniq)
     resource_id = _condition_file(uniq)
     await _everyone_shared_file(maker_api, resource_id)
     governed = seed_principal(stack, uniq)
@@ -346,8 +341,7 @@ async def test_a_restore_carrying_a_policy_naming_a_file_and_its_row_private_wri
 ) -> None:
     stack = access_controlled_doors_stack
     root = stack.api()
-    maker = seed_principal(stack, uniq)
-    maker_api = as_key(stack, maker)
+    maker, maker_api = await signed_in_member(stack, root, uniq)
     resource_id = _condition_file(uniq)
     await _everyone_shared_file(maker_api, resource_id)
     principal_id = slug(uniq, "holding-principal")
@@ -378,8 +372,7 @@ async def test_a_restore_whose_policy_row_is_refused_lowers_a_file_nothing_live_
 ) -> None:
     stack = access_controlled_doors_stack
     root = stack.api()
-    maker = seed_principal(stack, uniq)
-    maker_api = as_key(stack, maker)
+    maker, maker_api = await signed_in_member(stack, root, uniq)
     directory = slug(uniq, "everyone-shared")
     free_id, held_id, private_id = (f"{directory}/{name}.jq" for name in ("free", "held", "private"))
     await _everyone_shared_file(maker_api, free_id)

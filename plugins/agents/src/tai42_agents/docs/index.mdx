@@ -59,6 +59,8 @@ A template of kind `claude_code` says, in the platform's own fields:
   opened by a person whose environment reach is `custom`, the image one of the deployment's
   `TAI_SANDBOX_IMAGES`.
 - **`keep_running`**: whether the engine stays up between turns.
+- **`retention_seconds`**: how long an ended session stays before it is removed. Unset,
+  `TAI_SESSIONS_RETENTION_SECONDS`.
 
 A build writes these files and removes the ones the previous version wrote and this one does not. A
 plugin's file that begins with `#!` is written as an executable. Whatever else a person put in the
@@ -75,6 +77,7 @@ default, or Claude Code's own.
 | `thinking` | `{type: adaptive}`, `{type: enabled, budget_tokens}` or `{type: disabled}`. The first two take a `display`: `summarized` streams the thinking's text as Claude Code thinks, `omitted` (the newer models' default) returns none of it. |
 | `max_turns` | The most model turns one reply may take, at most `TAI_AGENTS_CLAUDE_MAX_TURNS`. A larger value is refused. |
 | `max_budget_usd` | The most one run of Claude Code may cost, at most `TAI_AGENTS_CLAUDE_MAX_BUDGET_USD`. A larger value is refused. What it counts: [The cost limit](#the-cost-limit). |
+| `turn_timeout_seconds` | The longest Claude Code runs in one turn before it is stopped. Unset, `TAI_AGENTS_CLAUDE_TURN_TIMEOUT_SECONDS`; a template may set less or more. |
 | `permission_mode` | `default`, `acceptEdits` or `plan`; `default` when left out. `bypassPermissions`, `dontAsk` and `auto` are refused: under them a question or a plan approval would not reach a person. |
 | `engine_tools` | Which of Claude Code's own tools exist: a list of names, or `{type: preset, preset: claude_code}`. Unset or an empty list, all of them. To take tools away, name them in `engine_disallowed_tools`. |
 | `engine_disallowed_tools` | Claude Code tools the session never has. |
@@ -175,8 +178,8 @@ start the work, but has written no plan."
 
 **Permission prompts.** A tool call Claude Code's rules neither allow nor deny, by the mode and the
 settings, asks the person to `allow` or `deny` it. The question shows the tool, its input, and the
-reason and the blocked path where Claude Code gives them. A denial reads "the person denied
-`<tool>`".
+reason and the blocked path where Claude Code gives them. An argument that a platform tool's schema
+marks a secret shows as `[secret]`. A denial reads "the person denied `<tool>`".
 
 **Write confinement.** Claude Code's file tools write under `/workspace` and nowhere else, in every
 mode, unless the settings add folders: the platform sets
@@ -198,8 +201,9 @@ Claude Code may begin a turn by itself between a person's, for example when back
 The engine opens it through the platform as a turn of the session, with its origin. Where the
 platform refuses it, what Claude Code writes in that turn is dropped. A refusal because a turn still
 runs, or because the session's own identity cannot be bound, leaves nothing in the session's log. One
-that comes after the turn waited for its place is written as `engine_turn_refused`, and a credential
-that does not resolve as `credential_unresolved`.
+that comes after the turn waited for its place is written as `engine_turn_refused`, a credential that
+does not resolve as `credential_unresolved`, and a deleted agent, or a deleted tool the agent names,
+as `held_name_gone`.
 
 ### Model call replay
 
@@ -217,7 +221,7 @@ with `engine_start_failed`, whose text says to run the server with `MODEL_REPLAY
 | `TAI_AGENTS_CLAUDE_MODEL` | unset | The model a template that names none runs. Unset, Claude Code's own default. |
 | `TAI_AGENTS_CLAUDE_MAX_TURNS` | `100` | The most model turns one reply may take: the default of a template that says none, and the bound on one that does. |
 | `TAI_AGENTS_CLAUDE_MAX_BUDGET_USD` | unset | The most one run of Claude Code may cost, in USD: the default of a template that says none, and the bound on one that does. Unset, no bound. What it counts: [The cost limit](#the-cost-limit). |
-| `TAI_AGENTS_CLAUDE_TURN_TIMEOUT_SECONDS` | `3600` | The longest a turn's engine runs. |
+| `TAI_AGENTS_CLAUDE_TURN_TIMEOUT_SECONDS` | `3600` | The longest a turn's engine runs, for a template that says none. |
 | `TAI_AGENTS_CLAUDE_EXEC_TIMEOUT_SECONDS` | `60` | The deadline of each one-shot command the kind runs in a session. |
 | `TAI_AGENTS_CLAUDE_LOCK_WAIT_INTERVAL_SECONDS` | `0.2` | How often an engine process that finds the home's engine lock taken tries again. |
 | `TAI_AGENTS_CLAUDE_FRAME_MAX_BYTES` | `262144` | The largest frame of the engine protocol. A larger value travels as a workspace file. |

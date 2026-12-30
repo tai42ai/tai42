@@ -15,7 +15,7 @@ from tai42_kit.db import component_store_configured, component_store_settings
 
 from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
 from tai42_skeleton.operations.errors import NotSupportedError
-from tai42_skeleton.operations.limits.defaults import EnvironmentReach, NetworkReach
+from tai42_skeleton.operations.limits.defaults import LIFETIME_SECONDS_MAX, EnvironmentReach, NetworkReach
 
 #: The largest value a limit's column holds (a ``BIGINT``).
 LIMIT_VALUE_MAX: Final = 2**63 - 1
@@ -28,19 +28,26 @@ class PersonLimitsOverride(BaseModel):
 
     max_open_sessions: int | None = Field(default=None, gt=0, le=LIMIT_VALUE_MAX)
     max_agents: int | None = Field(default=None, gt=0, le=LIMIT_VALUE_MAX)
-    max_lifetime_seconds: int | None = Field(default=None, gt=0, le=LIMIT_VALUE_MAX)
-    idle_shutdown_seconds: int | None = Field(default=None, gt=0, le=LIMIT_VALUE_MAX)
+    max_lifetime_seconds: int | None = Field(default=None, gt=0, le=LIFETIME_SECONDS_MAX)
     network_reach: NetworkReach | None = None
     environment_reach: EnvironmentReach | None = None
-    disk_class: str | None = Field(default=None, min_length=1)
+    share_with_everyone: bool | None = None
 
 
 #: The override's fields, in the order the statements below name the table's columns.
 OVERRIDE_FIELDS: Final = tuple(PersonLimitsOverride.model_fields)
 
-_SELECT_ROW: Final = (
-    "SELECT max_open_sessions, max_agents, max_lifetime_seconds, idle_shutdown_seconds, network_reach, "
-    "environment_reach, disk_class FROM person_limits WHERE person = %s"
+_COLUMNS: Final = (
+    "max_open_sessions, max_agents, max_lifetime_seconds, network_reach, environment_reach, share_with_everyone"
+)
+
+_SELECT_ROW: Final = f"SELECT {_COLUMNS} FROM person_limits WHERE person = %s"  # noqa: S608 constant column list, not user input
+
+# The update locks a standing row and changes nothing of it; a row removed while the statement waits
+# for it is inserted again, so the statement always answers a row its transaction holds.
+_CLAIM_ROW: Final = (
+    "INSERT INTO person_limits (person) VALUES (%s) "  # noqa: S608 constant column list, not user input
+    f"ON CONFLICT (person) DO UPDATE SET person = EXCLUDED.person RETURNING {_COLUMNS}"
 )
 
 _DELETE_ROW: Final = "DELETE FROM person_limits WHERE person = %s"
@@ -100,8 +107,7 @@ class _PostgresHeldPersonLimits:
             return
         await self._cur.execute(
             "UPDATE person_limits SET max_open_sessions = %s, max_agents = %s, max_lifetime_seconds = %s, "
-            "idle_shutdown_seconds = %s, network_reach = %s, environment_reach = %s, disk_class = %s "
-            "WHERE person = %s",
+            "network_reach = %s, environment_reach = %s, share_with_everyone = %s WHERE person = %s",
             (*(values[field] for field in OVERRIDE_FIELDS), self._person),
         )
 
@@ -132,10 +138,7 @@ class PostgresPersonLimits:
             conn.transaction(),
             conn.cursor() as cur,
         ):
-            await cur.execute(
-                "INSERT INTO person_limits (person) VALUES (%s) ON CONFLICT (person) DO NOTHING", (person,)
-            )
-            await cur.execute(_SELECT_ROW + " FOR UPDATE", (person,))
+            await cur.execute(_CLAIM_ROW, (person,))
             yield _PostgresHeldPersonLimits(cur, person, _override_of(await cur.fetchone()))
 
     async def remove(self, person: str, *, conn: AsyncConnection[TupleRow] | None = None) -> None:

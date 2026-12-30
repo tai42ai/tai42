@@ -24,7 +24,7 @@ from tai42_kit.access_control.registry import get_identity_provider_factory_stag
 from tai42_kit.accounts.registry import iter_accounts_provider_factories_staged
 
 from tai42_skeleton.access_control.advertised import validate_declared_authorization_servers
-from tai42_skeleton.access_control.path_canon import MalformedPathError, canonicalize_path, under_prefix
+from tai42_skeleton.access_control.path_canon import MalformedPathError, canonicalize_path, routed_path, under_prefix
 from tai42_skeleton.access_control.settings import access_control_settings
 
 if TYPE_CHECKING:
@@ -336,7 +336,6 @@ def _classify_spa_shell_routes(
 
     See :func:`check_spa_shell_public` for the rule each bucket encodes.
     """
-    from tai42_skeleton.access_control.path_canon import canonicalize_path
     from tai42_skeleton.app.route_registry import route_registry
 
     audit = _SpaShellAudit()
@@ -376,7 +375,7 @@ def _classify_spa_shell_routes(
             # tier now protects such a route at runtime, but the boot still refuses it so the
             # shell fallback's concrete-only derivation is never the sole protection
             # (belt-and-braces).
-            if "GET" in meta.methods and (templated or canonicalize_path(registered) not in derived):
+            if "GET" in meta.methods and (templated or routed_path(registered) not in derived):
                 audit.invisible_authed.append(registered)
         else:
             # authed=False and not acknowledged: public by declaration with no conscious
@@ -439,20 +438,21 @@ async def check_fenced_routes_resolvable() -> None:
     The admin-only fence is enforced ONLY where ``resolve_route_meta`` returns the route:
     a genuinely-unregistered path resolves to ``None`` and the per-tag gate correctly
     does not act on it, but a REGISTERED fenced/secret route that fails to resolve would
-    be a SILENT fail-open — the fence would never fire. This check closes that by
-    construction: every ``fenced``/``secret`` route must resolve via
-    ``resolve_route_meta(path, method)`` to ITSELF for each of its methods, or the run
-    refuses to proceed. Wired as both a startup and a reload handler, so a reload that
-    mounts a fenced route resolving elsewhere (or nowhere) fails the reload op loudly
-    rather than serving that route past its fence until a restart. Runs after the routers
-    register so the whole surface is audited.
+    be a SILENT fail-open — the fence would never fire. This check closes that by construction: a sample path of
+    every ``fenced``/``secret`` route must resolve via ``resolve_route_meta(path, method)`` to that route for each
+    of its methods, or the run refuses to proceed; a route no sample path can be made for counts as unresolvable.
+    Wired as both a startup and a reload handler, so a reload that mounts a fenced route resolving elsewhere (or
+    nowhere) fails the reload op loudly rather than serving that route past its fence until a restart. Runs after
+    the routers register so the whole surface is audited.
 
     The audit judges the generation being built — the routes the build commits — through the
     resolver's own index over it, before the commit, so a failed audit discards the build; the
     served resolver follows the commit through the registry version.
     """
+    from tai42_skeleton.access_control.projection_pattern_sampling import _sample_path_for_pattern
     from tai42_skeleton.access_control.role_gate import RouteIndex
     from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.app.route_registry.serving_order import path_pattern
 
     routes = route_registry.pending_routes()
     index = RouteIndex(routes, route_registry)
@@ -460,8 +460,11 @@ async def check_fenced_routes_resolvable() -> None:
     for meta in routes:
         if meta.action not in ("fenced", "secret"):
             continue
+        sample = _sample_path_for_pattern(path_pattern(meta.path).pattern, routed_path)
         unresolvable.extend(
-            f"{method} {meta.path}" for method in meta.methods if index.resolve_handler(meta.path, method) is not meta
+            f"{method} {meta.path}"
+            for method in meta.methods
+            if sample is None or index.resolve_handler(sample, method) is not meta
         )
 
     if unresolvable:

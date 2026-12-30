@@ -84,7 +84,10 @@ class SandboxSettings(RedisConnectionSettingsBase):
     exec_output_max_bytes: int = Field(
         default=1048576,
         gt=0,
-        description="The most output one exec may produce; past it the exec ends and its result is marked truncated.",
+        description=(
+            "The most output one exec may produce; past it the exec ends and its result is marked truncated. "
+            "An interactive exec started with no deadline is under no bound."
+        ),
     )
     put_file_max_bytes: int = Field(
         default=268435456,

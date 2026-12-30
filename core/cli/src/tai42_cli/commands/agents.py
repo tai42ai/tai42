@@ -34,9 +34,9 @@ _Body = Annotated[
     typer.Option(
         "--body",
         help="The template document as a JSON object: name, kind, instructions, and optionally environment, skills, "
-        "kind_folders, tools, network, keep_running and kind_settings. Every files member of skills and "
-        "kind_folders, and the version and source of a skills entry that names an item, are left out of what is "
-        "sent: the platform resolves them.",
+        "kind_folders, tools, sandbox_profile, keep_running, retention_seconds and kind_settings. Every files member "
+        "of skills and kind_folders, and the version and source of a skills entry that names an item, are left out "
+        "of what is sent: the platform resolves them.",
     ),
 ]
 _BodyFile = Annotated[
@@ -122,11 +122,12 @@ def get_version(
 @app.command("create")
 @covers(("POST", "/api/agents"))
 def create_agent(ctx: typer.Context, body: _Body = None, body_file: _BodyFile = None) -> None:
-    """Create an agent from a template document.
+    r"""Create an agent from a template document.
 
     Exactly one of ``--body`` or ``--body-file`` is required.
 
-    Example: ``tai agents create --body '{"name":"assistant","kind":"my-kind","instructions":"Be brief."}'``
+    Example: ``tai agents create \
+    --body '{"name":"assistant","kind":"my-kind","instructions":"Be brief."}'``
     """
     ctx_obj = app_context(ctx)
     document = _template_document(body, body_file)
@@ -248,9 +249,10 @@ def set_version_tags(
         list[str] | None, typer.Option("--tag", help="A tag to set; repeat for more. None given clears the tags.")
     ] = None,
 ) -> None:
-    """Set the tags of one version of an agent.
+    r"""Set the tags of one version of an agent.
 
-    Example: ``tai agents set-version-tags assistant 2 --tag stable --tag reviewed``
+    Example: ``tai agents set-version-tags assistant 2 --tag stable \
+    --tag reviewed``
     """
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:

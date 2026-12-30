@@ -8,14 +8,15 @@ from pydantic import BaseModel, RootModel
 class SubMcpListingEntry(BaseModel):
     """One registered sub-MCP app: its durable ``tools`` + ``transport`` and its served mount.
 
-    ``mount_url`` is the URL the app is served at (its route-table key) and ``access_pattern``
-    the dynamic route pattern that maps every sub-path of the mount to that key, so a client
-    maps the mount without rebuilding either.
+    ``mount_url`` is the URL the app is served at (its route-table key), ``endpoint_url`` the URL an
+    MCP client connects to on the app's transport, and ``access_pattern`` the dynamic route pattern
+    that maps every sub-path of the mount to that key, so a client rebuilds none of them.
     """
 
     tools: list[str]
     transport: str
     mount_url: str
+    endpoint_url: str
     access_pattern: str
 
 

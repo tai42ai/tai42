@@ -1,7 +1,7 @@
 """Resolve a dispatched tool name to the operation it runs and the arguments it runs with.
 
 A projected operation can be reached under a DIFFERENT name: an extension branch
-(``_extend_tools``) or a preset baked over it (``PresetManager._specs[name]
+(``_extend_tools``) or a preset baked over it (``PresetManager.get_spec(name)
 .base_tool``), possibly layered. The tool-edge authorization keys on operation
 metadata AND on the call's arguments — the concrete resource path a dispatch targets
 is synthesized from them — so it must chase both derivative maps, recursively, back
@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from tai42_contract.errors import UnavailableError
 
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE
+from tai42_skeleton.core.settled_name import settle_name
 from tai42_skeleton.operations.registry import operation_registry
 
 if TYPE_CHECKING:
@@ -97,10 +98,8 @@ def resolve_dispatch(
     answer there, and reading either as one would leave a projected operation
     unauthorized or key the decision on a route the dispatch is not taking.
 
-    Chases the preset map (``PresetManager``) and the extension-branch map
-    (``ToolRegistry._extend_tools`` via ``base_of``) alternately until the name stops
-    moving, then returns the operation metadata if the settled base is a projected
-    operation's face. A resolution cycle terminates on the visited set.
+    Settles the name through the presets and extension branches over it (:func:`settle_name`), then
+    returns the operation metadata if the settled base is a projected operation's face.
 
     A preset's ``fixed_kwargs`` are constants a caller can neither supply nor override, so
     they are applied OVER the arguments handed in and the decision keys on what the
@@ -108,30 +107,14 @@ def resolve_dispatch(
     extension branch bakes nothing.
     """
     reg = registry if registry is not None else operation_registry
-    current = name
+    settled = settle_name(name, presets=preset_manager, branches=tool_registry)
     arguments = dict(call_arguments)
-    seen: set[str] = set()
-    while current not in seen:
-        seen.add(current)
-        # A preset links through PresetManager, not _extend_tools — consult it
-        # first so a preset baked over an op (or over a branch) is followed.
-        if preset_manager is not None and preset_manager.is_registered(current):
-            spec = preset_manager.get_spec(current)
-            arguments.update(spec.fixed_kwargs)
-            current = spec.base_tool
-            continue
-        # An extension branch links through _extend_tools; base_of returns the
-        # origin base (or the name itself for a base — the loop then settles).
-        if tool_registry is not None:
-            base = tool_registry.base_of(current)
-            if base != current:
-                current = base
-                continue
-        break
+    for preset in settled.presets:
+        arguments.update(preset.fixed_kwargs)
 
-    operation = reg.projected_face(current)
+    operation = reg.projected_face(settled.name)
     if operation is not None:
-        _assert_record_usable(name, current, reg)
+        _assert_record_usable(name, settled.name, reg)
         return ResolvedDispatch(operation, arguments)
-    _assert_capability_decidable(name, current, reg)
+    _assert_capability_decidable(name, settled.name, reg)
     return None

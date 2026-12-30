@@ -2,8 +2,8 @@ r"""Renaming the calls of named jq defs inside a jq program, token by token.
 
 The program is tokenized and spelled again from its tokens, so only a real call is renamed: an identifier followed by
 ``(``. A name spelled in a string literal's text is left alone; one called inside a
-string's ``\(...)`` interpolation is renamed. Comments are dropped and the tokens are joined by single spaces, which
-jq reads as the same program.
+string's ``\(...)`` interpolation is renamed. Comments are dropped, and every other token keeps the line it was
+typed on, and its column where no renamed call stands before it on that line: jq reads the same program.
 """
 
 from __future__ import annotations
@@ -21,4 +21,5 @@ def rename_calls(program: str, renames: Mapping[str, str]) -> str:
     Raises :class:`~tai42_kit.utils.data.jq_reads.errors.UnboundedProgramError` when ``program`` cannot be
     tokenized.
     """
-    return spell(tokenize(program), renames)
+    tokens = tokenize(program)
+    return tokens[0].gap + spell(tokens, renames)

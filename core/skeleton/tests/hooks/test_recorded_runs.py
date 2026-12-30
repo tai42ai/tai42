@@ -89,7 +89,17 @@ class _Interactions:
         return await visit_handed_over(self.visit, fire)
 
     async def visit(
-        self, *, target_name, cancel, resume, start, extras, state_binding=None, receives_outcome=True, on_act=None
+        self,
+        *,
+        target_name,
+        cancel,
+        resume,
+        start,
+        extras,
+        state_binding=None,
+        binding_owner=None,
+        receives_outcome=True,
+        on_act=None,
     ):
         from tai42_contract.interactions import VisitAct, VisitOutcome
 

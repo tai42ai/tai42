@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable
+    from collections.abc import Awaitable, Callable, Iterable, Sequence
     from contextlib import AbstractAsyncContextManager
 
     from tai42_contract.ownership import (
@@ -13,6 +13,7 @@ if TYPE_CHECKING:
         OwnedKindRegistration,
         OwnedRecord,
         OwnershipAct,
+        PrincipalId,
         UpsertDecision,
     )
 
@@ -39,10 +40,30 @@ class AppOwnership(Protocol):
         """
         ...
 
+    async def check_share_with(self, share_with: Sequence[PrincipalId] | Literal["*"] | None) -> None:
+        """Assert the acting principal may share a record with ``share_with``, before the write that shares it.
+
+        ``*`` is a member's to give, never a key's:
+        :class:`~tai42_contract.ownership.KeySharesWithEveryoneError` for a key,
+        :class:`~tai42_contract.ownership.MemberSharesWithEveryoneError` for a member it is turned
+        off for. Of named principals each must exist
+        (:class:`~tai42_contract.ownership.UnknownShareeError` naming the first that does not).
+        ``None``, an unshare, asks nothing.
+        """
+        ...
+
     async def in_reach[K, R: OwnedRecord](self, keyed: Iterable[tuple[K, R]]) -> list[tuple[K, R]]:
         """The ``(key, record)`` pairs among ``keyed`` whose record the principal reads in a list, in their order.
 
         Its own, and the enabled ones shared with it while its role reads the feature of their kind.
+        """
+        ...
+
+    def record_held(self, kind: OwnedKind, name: str) -> AbstractAsyncContextManager[None]:
+        """Hold ``kind``'s record ``name`` under its lock for the ``async with`` body.
+
+        The body reads the record, decides on it and writes it; no other writer of it writes
+        meanwhile. Nothing is checked. With access control off nothing is locked.
         """
         ...
 

@@ -1,7 +1,8 @@
 """The sessions a session-kind route delivers to, faked at the hand-over, and a participant's message accepted.
 
 The fakes record each open of a record key's session and each input delivered, with its ``reply_to`` and the door the
-delivery ran under; each answers or raises as the test lines them up.
+delivery ran under; each answers or raises as the test lines them up. Every target stands, but where the test says why
+it does not.
 """
 
 from __future__ import annotations
@@ -27,12 +28,23 @@ SENDER = "+15550002222"
 class FakeSessions:
     """The sessions the turn reaches: each claim opens ``opened[i]``, each delivery answers or raises in turn."""
 
-    def __init__(self, *, opened: list[Any] | None = None, delivered: list[Any] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        opened: list[Any] | None = None,
+        delivered: list[Any] | None = None,
+        target_gone: Exception | None = None,
+    ) -> None:
         self.claims: list[tuple[str, RecordKeyClaim]] = []
         self.inputs: list[tuple[str, SessionInput, dict[str, Any] | None, str | None]] = []
         self.held: dict[str, str] = {}
+        self._target_gone = target_gone
         self._opened = opened or ["s-1"]
         self._delivered = delivered or [{"input_id": "in-1", "turn": None}]
+
+    async def assert_target_stands(self, target: object) -> None:
+        if self._target_gone is not None:
+            raise self._target_gone
 
     async def record_key_session_opened(self, agent: str, claim: RecordKeyClaim) -> str:
         self.claims.append((agent, claim))
@@ -70,7 +82,17 @@ class FakeSessions:
         return None
 
 
+def every_target_stands(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Have the hand-over find a record under every session and agent a fire names."""
+
+    async def stands(target: object) -> None:
+        return None
+
+    monkeypatch.setattr(hand_over_module, "_assert_target_stands", stands)
+
+
 def serve_sessions(monkeypatch: pytest.MonkeyPatch, sessions: FakeSessions) -> FakeSessions:
+    monkeypatch.setattr(hand_over_module, "_assert_target_stands", sessions.assert_target_stands)
     monkeypatch.setattr(hand_over_module, "record_key_session_opened", sessions.record_key_session_opened)
     monkeypatch.setattr(hand_over_module, "caller", lambda: "alice")
     monkeypatch.setattr(hand_over_module, "serving_session", sessions.serving_session)

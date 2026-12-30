@@ -68,11 +68,9 @@ def test_cross_owner_collision_raises() -> None:
         _record(registry, "/api/e2e-epsilon/{anything}", ["GET"], _PLUGIN_B, public=True, authed=False)
 
 
-def test_same_owner_exact_re_record_replaces_without_raising() -> None:
+def test_same_owner_exact_re_record_is_no_collision() -> None:
     registry = RouteRegistry()
     _record(registry, "/api/acme/one/ping", ["GET"], _PLUGIN_A, public=True, authed=False)
-    # A reload re-imports the same module and re-records the SAME (path, methods) —
-    # a replace, never a collision.
     _record(registry, "/api/acme/one/ping", ["GET"], _PLUGIN_A, public=True, authed=False)
     assert registry.match("/api/acme/one/ping", "GET") is not None
 
@@ -142,7 +140,12 @@ def test_mounted_routes_are_outside_the_shape_index() -> None:
     # A mounted surface serves behind its own credential gate and is not a handler, so it
     # is never indexed — ``match`` answers nothing for it.
     registry.record_mounted(
-        path="/mcp/{path:path}", methods=["GET", "POST"], name="m", summary="mount", door=TEST_ROUTES_DOOR.name
+        path="/mcp/{path:path}",
+        methods=["GET", "POST"],
+        name="m",
+        summary="mount",
+        door=TEST_ROUTES_DOOR.name,
+        ahead_of_handlers=True,
     )
     assert registry.match("/mcp/x", "GET") is None
 
@@ -177,6 +180,7 @@ def test_bare_rest_converter_fallback_is_not_indexed() -> None:
     # The SPA history-fallback catch-all is a bare rest-converter: it claims no path of its
     # own, so it owns no shape and is left to the gate's fallback tier.
     _record(registry, "/{spa_path:path}", ["GET"], CORE_OWNER, public=True, authed=False)
+    registry.mark_control_plane_excluded("/{spa_path:path}")
     assert registry.match("/agents", "GET") is None
     # A plugin GET records beside it with no cross-owner collision — the fallback overlaps
     # every GET path but, being unindexed, is never a collision partner.
@@ -211,13 +215,15 @@ def test_api_shape_index_lists_non_api_core_entries_with_no_marketplace_collisio
     assert find_collisions(candidate, owned, exclude_ref=None) == {}
 
 
-def test_match_prefers_the_more_specific_core_shape() -> None:
-    registry = RouteRegistry()
-    _record(registry, "/api/plugins/{name}/studio/{path:path}", ["GET"], CORE_OWNER, authed=True)
-    _record(registry, "/api/plugins/mine/studio/pinned", ["GET"], CORE_OWNER, authed=True)
-    meta = registry.match("/api/plugins/mine/studio/pinned", "GET")
-    assert meta is not None
-    assert meta.path == "/api/plugins/mine/studio/pinned"
+def test_match_names_the_first_registered_of_two_overlapping_shapes_and_a_re_record_keeps_its_place() -> None:
+    wide, pinned = "/api/plugins/{name}/studio/{path:path}", "/api/plugins/mine/studio/pinned"
+    for first, second in ((wide, pinned), (pinned, wide)):
+        registry = RouteRegistry()
+        for path in (first, second, first):
+            _record(registry, path, ["GET"], CORE_OWNER, authed=True)
+        meta = registry.match(pinned, "GET")
+        assert meta is not None
+        assert meta.path == first
 
 
 def test_shape_staging_commits_and_aborts() -> None:

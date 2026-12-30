@@ -172,7 +172,6 @@ def store_off(monkeypatch: pytest.MonkeyPatch) -> None:
         ("manual_issuer", ("remote",)),
         ("manual", ("remote",)),
         ("delete_manual", ("remote",)),
-        ("has_rows", ("remote",)),
         ("sources", (["remote"],)),
         ("put_manual", ("remote", ISSUER, "c", "s", "client_secret_post")),
         ("mark_dead", (str(uuid.uuid4()),)),

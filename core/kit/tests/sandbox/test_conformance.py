@@ -83,6 +83,7 @@ class _NoEnvironmentSandbox(FakeSandbox):
     """A provider that keeps persistent sessions and prepares no environment."""
 
     _prepare_environment = VerbLackingSandbox._prepare_environment
+    _environment_stands = VerbLackingSandbox._environment_stands
     _remove_environment = VerbLackingSandbox._remove_environment
 
     @property
@@ -94,7 +95,7 @@ async def test_a_provider_that_takes_no_cap_and_prepares_no_environment_is_certi
     sandbox = _NoEnvironmentSandbox()
     config = fake_config(sandbox, reject_specs=[session_spec(workspace_key="capped", cpu=1.0)])
     without = _left_out("environment", "the provider prepares no environment")
-    assert len(without) == 4
+    assert len(without) == 5
     assert await run_sandbox_conformance(sandbox, config) == [*without, *_NETWORK_OFF]
 
 

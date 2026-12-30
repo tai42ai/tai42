@@ -1,6 +1,8 @@
 """The typed errors of the tool-binding engine."""
 
-from tai42_contract.errors import ErrorKind
+from typing import ClassVar
+
+from tai42_contract.errors import ErrorKind, OperationError
 
 
 class UnknownToolError(Exception):
@@ -27,6 +29,22 @@ class UnknownToolError(Exception):
     def __init__(self, tool_name: str) -> None:
         """Record the missing ``tool_name`` so a caller can tell WHICH tool was not found."""
         super().__init__(f"No such tool: {tool_name}.")
+        self.tool_name = tool_name
+
+
+class UnreachedToolError(UnknownToolError, OperationError):
+    """The dispatch gate's refusal of a tool the dispatch may not name, whatever the cause.
+
+    Its words are the one answer ``unknown tool: <name>``, or ``words`` for a name a record holds
+    that names something deleted.
+    """
+
+    status: ClassVar[int] = 404
+    __tai_error_kind__: ClassVar[ErrorKind] = ErrorKind.NOT_FOUND
+
+    def __init__(self, tool_name: str, words: str | None = None) -> None:
+        """Refuse the dispatch of ``tool_name``, in ``words`` where they say more than the one answer."""
+        OperationError.__init__(self, words or f"unknown tool: {tool_name}")
         self.tool_name = tool_name
 
 

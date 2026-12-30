@@ -9,7 +9,8 @@ deadline): the MCP URL is typed by a user and every further URL is named by a re
 
 The two documents are cached in process for :data:`CACHE_TTL_SECONDS` (the protected-resource document
 per MCP URL, the server metadata per issuer); the choice of server and every check run on each call,
-so a caller bound to one issuer never sees another caller's choice. Only a call that succeeds stores
+so a caller bound to one issuer never sees another caller's choice. A cached document that does not
+list the caller's issuer is read again before the caller is refused. Only a call that succeeds stores
 what it fetched.
 """
 
@@ -19,11 +20,12 @@ import json
 import logging
 import re
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from mcp.types import LATEST_PROTOCOL_VERSION
+from mcp.types import LATEST_PROTOCOL_VERSION, InitializeResult, JSONRPCResponse
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr, ValidationError, field_validator
 from tai42_contract.errors import ErrorKind
 from tai42_contract.urls import is_loopback_host
@@ -53,13 +55,18 @@ DiscoveryStep = Literal[
 
 
 class OAuthDiscoveryError(OAuthError):
-    """Discovery failed at ``step``; nothing carrying a secret or a token was sent."""
+    """Discovery failed at ``step``, for the cause ``detail`` says; nothing carrying a secret or a token was sent.
+
+    ``issuer-mismatch`` is the MCP server not listing the issuer the caller is bound to, read from the
+    server for this call.
+    """
 
     __tai_error_kind__ = ErrorKind.UPSTREAM_ERROR
 
     def __init__(self, message: str, *, step: DiscoveryStep) -> None:
         """Build the error for the discovery ``step`` that failed."""
         super().__init__(f"OAuth discovery failed at {step}: {message}")
+        self.detail = message
         self.step: DiscoveryStep = step
 
 
@@ -172,7 +179,6 @@ class _ProtectedResourceDocument(BaseModel):
     resource: StrictStr
     authorization_servers: list[StrictStr]
     scopes_supported: list[StrictStr] | None = None
-    resource_name: StrictStr | None = None
 
     @field_validator("resource")
     @classmethod
@@ -203,9 +209,30 @@ class _AuthorizationServerMetadata(BaseModel):
 
 
 @dataclass(frozen=True)
-class _ResourceEntry:
+class ProtectedResource:
+    """An MCP server's protected-resource document, and the scopes its 401 challenge named."""
+
     document: _ProtectedResourceDocument
     challenge_scopes: tuple[str, ...] | None
+
+    @property
+    def authorization_servers(self) -> tuple[str, ...]:
+        """Every authorization server the document lists, in its order."""
+        return tuple(self.document.authorization_servers)
+
+    def listed_server(self, issuer: str) -> str | None:
+        """The listed authorization server that is ``issuer``, ``None`` where none is."""
+        return next((server for server in self.authorization_servers if same_issuer(server, issuer)), None)
+
+
+@dataclass(frozen=True)
+class ServerProbe:
+    """What one probe of an MCP server without a credential answered."""
+
+    # The name the server gave itself (``None``: it refused the probe, or gave none).
+    name: str | None
+    # ``None``: the server publishes no protected-resource document.
+    resource: ProtectedResource | None
 
 
 @dataclass(frozen=True)
@@ -221,7 +248,6 @@ class DiscoveredAuthorization:
     registration_endpoint: str | None
     revocation_endpoint: str | None
     resource: str
-    resource_name: str | None
     # The scopes the server's 401 challenge named (``None``: it named none).
     challenge_scopes: tuple[str, ...] | None
     # The protected-resource document's ``scopes_supported`` (empty when it lists none).
@@ -236,7 +262,7 @@ class DiscoveredAuthorization:
 
 # -- cache -------------------------------------------------------------------------------------
 
-_resource_cache: dict[str, tuple[float, _ResourceEntry]] = {}
+_resource_cache: dict[str, tuple[float, ProtectedResource]] = {}
 _metadata_cache: dict[str, tuple[float, _AuthorizationServerMetadata]] = {}
 
 
@@ -296,7 +322,31 @@ async def _close_probe_session(mcp_url: str, session_id: str) -> None:
         logger.debug("connectors: closing the discovery probe's session at %s failed", mcp_url, exc_info=True)
 
 
-async def _challenge(mcp_url: str) -> BearerChallenge | None:
+def _answered_messages(response: GuardedResponse) -> Iterator[str]:
+    """The JSON-RPC messages of a streamable-HTTP answer: its one JSON body, or the data of each of its events."""
+    text = response.body.decode("utf-8", errors="replace")
+    if not response.headers.get("content-type", "").lower().startswith("text/event-stream"):
+        yield text
+        return
+    for event in text.replace("\r\n", "\n").replace("\r", "\n").split("\n\n"):
+        data = [line.removeprefix("data:") for line in event.split("\n") if line.startswith("data:")]
+        if data:
+            yield "\n".join(data)
+
+
+def _answered_name(response: GuardedResponse) -> str | None:
+    """The server's name in its answer to ``initialize``, ``None`` where the answer holds none."""
+    for message in _answered_messages(response):
+        try:
+            answer = JSONRPCResponse.model_validate_json(message)
+            return InitializeResult.model_validate(answer.result).serverInfo.name or None
+        except ValidationError:
+            continue
+    return None
+
+
+async def _initialize(mcp_url: str) -> tuple[BearerChallenge | None, str | None]:
+    """Send one ``initialize`` without a credential: the challenge it is refused with, or the server's name."""
     body = {
         "jsonrpc": "2.0",
         "id": 1,
@@ -314,11 +364,13 @@ async def _challenge(mcp_url: str) -> BearerChallenge | None:
     except GuardedRequestError as exc:
         raise OAuthDiscoveryError(str(exc), step="challenge") from exc
     if response.status == 401:
-        return parse_www_authenticate(response.headers.get("www-authenticate"))
+        return parse_www_authenticate(response.headers.get("www-authenticate")), None
+    if not 200 <= response.status < 300:
+        return None, None
     session_id = response.headers.get("mcp-session-id")
-    if 200 <= response.status < 300 and session_id:
+    if session_id:
         await _close_probe_session(mcp_url, session_id)
-    return None
+    return None, _answered_name(response)
 
 
 def _strip_one_slash(path: str) -> str:
@@ -336,8 +388,29 @@ def _resource_matches(published: str, mcp_url: str) -> bool:
     return doc_path == "" or mcp_path == doc_path or mcp_path.startswith(doc_path + "/")
 
 
-async def _fetch_resource(mcp_url: str) -> _ResourceEntry:
-    challenge = await _challenge(mcp_url)
+async def probe_server(mcp_url: str) -> ServerProbe:
+    """Ask the server at ``mcp_url`` once without a credential for its name and the sign-in it publishes, if any.
+
+    No authorization server is asked. A failure raises :class:`OAuthDiscoveryError` naming its step.
+    """
+    challenge, name = await _initialize(mcp_url)
+    try:
+        resource = await _read_resource(mcp_url, challenge)
+    except OAuthDiscoveryError as exc:
+        if exc.step != "resource-metadata":
+            raise
+        logger.info("connectors: a probed server publishes no sign-in: %s", exc.detail)
+        resource = None
+    return ServerProbe(name=name, resource=resource)
+
+
+async def fetch_resource(mcp_url: str) -> ProtectedResource:
+    """Read the protected-resource document of ``mcp_url`` from the server, no authorization server asked."""
+    challenge, _name = await _initialize(mcp_url)
+    return await _read_resource(mcp_url, challenge)
+
+
+async def _read_resource(mcp_url: str, challenge: BearerChallenge | None) -> ProtectedResource:
     split = urlsplit(mcp_url)
     origin = f"{split.scheme}://{split.netloc}"
     candidates: list[str] = []
@@ -367,7 +440,7 @@ async def _fetch_resource(mcp_url: str) -> _ResourceEntry:
             mismatch = True
             outcomes.append(f"{url}: resource {document.resource!r} is not {mcp_url!r} or a parent of it")
             continue
-        return _ResourceEntry(document=document, challenge_scopes=challenge.scope if challenge else None)
+        return ProtectedResource(document=document, challenge_scopes=challenge.scope if challenge else None)
     if mismatch:
         raise OAuthDiscoveryError("; ".join(outcomes), step="resource-mismatch")
     raise OAuthDiscoveryError(
@@ -402,7 +475,7 @@ def _check_metadata(issuer: str, metadata: _AuthorizationServerMetadata) -> None
     if not same_issuer(metadata.issuer, issuer):
         raise OAuthDiscoveryError(
             f"metadata issuer {metadata.issuer!r} is not the issuer {issuer!r} it was fetched for",
-            step="issuer-mismatch",
+            step="authorization-server-metadata",
         )
     if not metadata.authorization_endpoint or not metadata.token_endpoint:
         raise OAuthDiscoveryError(
@@ -447,39 +520,42 @@ async def _fetch_metadata(issuer: str) -> _AuthorizationServerMetadata:
     )
 
 
-def _choose_issuer(servers: list[str], bound_issuer: str | None, mcp_url: str) -> str:
-    if bound_issuer is None:
-        return servers[0]
-    for server in servers:
-        if same_issuer(server, bound_issuer):
-            return server
-    raise OAuthDiscoveryError(
-        f"{mcp_url!r} does not list the authorization server {bound_issuer!r} (it lists {servers})",
-        step="issuer-mismatch",
-    )
+def _choose_issuer(resource: ProtectedResource, bound_issuer: str | None) -> str | None:
+    """The first listed server for an unbound caller, else the listed one that is ``bound_issuer``, if any."""
+    return resource.authorization_servers[0] if bound_issuer is None else resource.listed_server(bound_issuer)
 
 
-async def discover(mcp_url: str, *, fresh: bool = False, bound_issuer: str | None = None) -> DiscoveredAuthorization:
+async def discover(
+    mcp_url: str, *, fresh: bool = False, bound_issuer: str | None = None, resource: ProtectedResource | None = None
+) -> DiscoveredAuthorization:
     """Discover the authorization server of ``mcp_url``.
 
     ``bound_issuer``: the issuer the caller is bound to (a descriptor's pin, a grant's or a login's
     issuer); the listed server that equals it is used and, when none does, the call raises
     ``OAuthDiscoveryError(step="issuer-mismatch")``. Unbound, the first listed server. ``fresh``
-    refetches both documents. Every failure raises :class:`OAuthDiscoveryError` naming its step.
+    refetches both documents; ``resource`` is the one the caller has just read (:func:`fetch_resource`),
+    then not read again. Every failure raises :class:`OAuthDiscoveryError` naming its step.
     """
     now = _monotonic()
-    resource_entry = None if fresh else _cached(_resource_cache, mcp_url, now)
-    fetched_resource = resource_entry is None
-    if resource_entry is None:
-        resource_entry = await _fetch_resource(mcp_url)
-    document = resource_entry.document
-    issuer = _choose_issuer(document.authorization_servers, bound_issuer, mcp_url)
+    cached = None if fresh or resource is not None else _cached(_resource_cache, mcp_url, now)
+    entry = resource or cached or await fetch_resource(mcp_url)
+    issuer = _choose_issuer(entry, bound_issuer)
+    if issuer is None and entry is cached:
+        entry = await fetch_resource(mcp_url)
+        issuer = _choose_issuer(entry, bound_issuer)
+    document = entry.document
+    if issuer is None:
+        raise OAuthDiscoveryError(
+            f"{mcp_url!r} does not list the authorization server {bound_issuer!r} "
+            f"(it lists {document.authorization_servers})",
+            step="issuer-mismatch",
+        )
     metadata = None if fresh else _cached(_metadata_cache, issuer, now)
     fetched_metadata = metadata is None
     if metadata is None:
         metadata = await _fetch_metadata(issuer)
-    if fetched_resource:
-        _resource_cache[mcp_url] = (now + CACHE_TTL_SECONDS, resource_entry)
+    if entry is not cached:
+        _resource_cache[mcp_url] = (now + CACHE_TTL_SECONDS, entry)
     if fetched_metadata:
         _metadata_cache[issuer] = (now + CACHE_TTL_SECONDS, metadata)
     authorization_endpoint = metadata.authorization_endpoint
@@ -494,12 +570,11 @@ async def discover(mcp_url: str, *, fresh: bool = False, bound_issuer: str | Non
         registration_endpoint=metadata.registration_endpoint,
         revocation_endpoint=metadata.revocation_endpoint,
         resource=document.resource,
-        resource_name=document.resource_name,
-        challenge_scopes=resource_entry.challenge_scopes,
+        challenge_scopes=entry.challenge_scopes,
         scopes_supported=tuple(document.scopes_supported or ()),
         offline_access_supported="offline_access" in (metadata.scopes_supported or []),
         token_endpoint_auth_methods_supported=tuple(auth_methods) if auth_methods is not None else None,
         client_id_document_supported=metadata.client_id_metadata_document_supported,
         iss_parameter_supported=metadata.authorization_response_iss_parameter_supported,
-        authorization_servers=tuple(document.authorization_servers),
+        authorization_servers=entry.authorization_servers,
     )

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import traceback
 from collections.abc import AsyncIterator
 from typing import Any
 from urllib.parse import urlparse
@@ -317,6 +318,35 @@ def test_out_of_range_proxy_port_error_masks_the_whole_userinfo(monkeypatch: pyt
         asyncio.run(_validate_proxies({"proxy": "http://u:p@ss@h.example:99999/x"}))
     assert "http://***@h.example:99999/x" in str(excinfo.value)
     assert "p@ss" not in str(excinfo.value)
+
+
+@pytest.mark.parametrize("password", ["se#cret", "se/cret", "se?cret"])
+def test_proxy_port_error_shows_no_part_of_an_unescaped_password(
+    monkeypatch: pytest.MonkeyPatch, password: str
+) -> None:
+    """A password whose ``#``, ``/`` or ``?`` is not escaped is masked whole, and the parser's own text,
+    which quotes its start, is not shown."""
+    from tai42_toolbox._internal.tools.http_client import _validate_proxies
+
+    _enable(monkeypatch)
+    with pytest.raises(UrlGuardError) as excinfo:
+        asyncio.run(_validate_proxies({"proxy": f"http://user:{password}@h.example:8080"}))
+    assert str(excinfo.value).endswith("out-of-range port: 'http://***@h.example:8080'")
+    assert "'se'" not in "".join(traceback.format_exception(excinfo.value))
+
+
+@pytest.mark.parametrize("sign", ["#", "/", "?"])
+@pytest.mark.parametrize("port", [":8080", ""])
+def test_a_hostless_proxy_error_shows_no_password_that_starts_unescaped(
+    monkeypatch: pytest.MonkeyPatch, sign: str, port: str
+) -> None:
+    """A password that starts with an unescaped ``#``, ``/`` or ``?`` is masked whole in the no-host refusal."""
+    from tai42_toolbox._internal.tools.http_client import _validate_proxies
+
+    _enable(monkeypatch)
+    with pytest.raises(UrlGuardError) as excinfo:
+        asyncio.run(_validate_proxies({"proxy": f"http://:{sign}cret@h.example{port}"}))
+    assert str(excinfo.value).endswith(f"no host to check: 'http://***@h.example{port}'")
 
 
 def test_resolve_pin_entry_brackets_ipv6() -> None:

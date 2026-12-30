@@ -127,7 +127,7 @@ test.describe('', { tag: needs('second-stack') }, () => {
     // the owner form carries Email, the login radio (password default), and a password field.
     await expect(form.getByLabel('Email')).toBeVisible();
     await expect(form.getByRole('radio', { name: 'Set a password now' })).toBeChecked();
-    await expect(form.getByRole('radio', { name: 'Send me an invite link' })).toBeVisible();
+    await expect(form.getByRole('radio', { name: 'Create an invite link to copy' })).toBeVisible();
     await form.getByLabel('Display name').fill(OWNER_NAME);
     await form.getByLabel('Email').fill(OWNER_EMAIL);
     await form.getByLabel('Password', { exact: true }).fill(OWNER_PASSWORD);

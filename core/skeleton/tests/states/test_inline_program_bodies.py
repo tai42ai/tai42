@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from tai42_contract.ownership import RecordOutOfReachError
 from tai42_kit.compute import compute_pool
 from tai42_kit.utils.data import jq_util
 from tai42_kit.utils.data.jq_worker import compile_job
@@ -72,7 +73,8 @@ async def test_a_template_whose_inline_program_body_renders_to_bad_jq_is_not_sav
     with pytest.raises(ValidationRejectedError, match="template 'i'"):
         await state_templates_ops.put_state_template("i", _INLINE_BODY_TEMPLATES[site])
 
-    assert await installed.service.get_template("i") is None
+    with pytest.raises(RecordOutOfReachError):
+        await installed.service.get_template("i")
 
 
 _RENDERED_BODIES = {

@@ -27,7 +27,8 @@ route outside the ``/api/*`` spec surface, e.g. ``/health`` or ``/ready``)
 records trivial defaults, since its behavioral metadata is never emitted.
 
 ``error_statuses`` are the statuses a route answers with the plain
-``{"error": ...}`` envelope. Three other ``503`` answers are not among them, each
+``{"error": ...}`` envelope; ``error_models`` names those it answers with a model of
+its own. Three other ``503`` answers are not among them, each
 declared by a flag: the reload gate's constant-message reloading envelope with a
 ``Retry-After`` header (``reload_gated``), a leaving worker's refusal carrying its
 ``leaving`` reason (``answers_leaving``, which a route holding the writer's exit

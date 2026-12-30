@@ -42,6 +42,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.restoreAllMocks();
 });
 
 describe('typing indicator', () => {
@@ -290,7 +291,7 @@ describe('new conversation', () => {
       refuse(new ChatApiError('Your chat session ended.', 401, 'session_missing'));
     });
 
-    expect(screen.queryByText(/This conversation has ended/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Your chat session ended/)).not.toBeInTheDocument();
     expect(screen.getByLabelText('Message')).toBeEnabled();
     expect(screen.getByRole('button', { name: 'New conversation' })).toBeEnabled();
   });
@@ -322,7 +323,7 @@ describe('new conversation', () => {
       refuse(new ChatApiError('Your chat session ended.', 401, 'session_missing'));
     });
 
-    expect(screen.queryByText(/This conversation has ended/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Your chat session ended/)).not.toBeInTheDocument();
     expect(screen.getByLabelText('Message')).toBeEnabled();
     expect(screen.getByRole('button', { name: 'New conversation' })).toBeEnabled();
   });
@@ -330,13 +331,13 @@ describe('new conversation', () => {
   it('opens the fresh conversation at the tail, however the old one was left', async () => {
     const user = userEvent.setup();
     stream.state = streamState({ items: [agentSaid('m1', 'one'), agentSaid('m2', 'two')] });
+    // jsdom measures nothing, so the heights are declared outright, before the page opens
+    // at its tail: the visitor then scrolls up, which detaches the follow and reveals the
+    // jump.
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(1000);
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(100);
     const { rerender } = render(app());
-
-    // jsdom measures nothing, so the region's geometry is declared outright: the
-    // visitor has scrolled up, which detaches the follow and reveals the jump.
     const region = screen.getByTestId('transcript');
-    Object.defineProperty(region, 'scrollHeight', { value: 1000, configurable: true });
-    Object.defineProperty(region, 'clientHeight', { value: 100, configurable: true });
     region.scrollTop = 0;
     fireEvent.scroll(region);
     expect(screen.getByTestId('jump-to-latest')).toBeInTheDocument();

@@ -1,4 +1,4 @@
-"""A session ask's withdrawn mark: written where no state of the ask is held, it refuses the ask's persist.
+"""A session ask's withdrawn mark: standing where no state of the ask is held, it refuses the ask's persist.
 
 The mark and the persist each read under WATCH what the other writes, so whichever lands between the other's read and
 its write aborts that write, and every order ends with the ask withdrawn or never persisted.
@@ -159,10 +159,9 @@ async def test_a_persist_landing_between_the_close_s_read_and_its_mark_is_withdr
 
     assert await withdraw_session_ask("a1", "stopped", expiry_at=expiry) is True
 
-    assert await wired.fake.exists(wired.store.withdrawn_key("a1")) == 0
-    state = await wired.store.get_state(wired.fake, "a1")
-    assert state is not None
-    assert (state.status, state.withdrawn_cause) == ("withdrawn", "stopped")
+    assert await wired.store.withdrawn_mark(wired.fake, "a1") == "stopped"
+    assert await wired.store.get_state(wired.fake, "a1") is None
+    assert await wired.fake.xrange(wired.store.group_key(request.group_id)) == []
 
 
 async def test_a_mark_landing_between_the_persist_s_read_and_its_write_refuses_the_persist(fake_redis):

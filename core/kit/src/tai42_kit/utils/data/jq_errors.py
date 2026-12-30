@@ -5,6 +5,9 @@ Each program error is the author's input failing, never the platform's transport
 program is the pool's own error and never one of these. A program heavier than
 ``JQ_COMPILED_CACHE_BYTES`` raises :class:`JqCacheBoundError`: the program is over a configured deployment
 limit, as with the budget.
+
+A message says what failed and where and quotes no line of the program: who runs a program may not be who may
+read it.
 """
 
 from tai42_contract.errors import ErrorKind
@@ -28,6 +31,23 @@ class JqLibraryError(JqCompileError):
     """A jq library is refused: a file or a def of it, named in the message."""
 
 
+class JqLibraryFileError(JqLibraryError):
+    """One file of a jq library is refused.
+
+    ``file`` is its id and ``reason`` what the message says after naming it.
+    """
+
+    def __init__(self, file: str, reason: str) -> None:
+        """Refuse ``file`` for ``reason``, which opens with its own punctuation or space."""
+        super().__init__(file, reason)
+        self.file = file
+        self.reason = reason
+
+    def __str__(self) -> str:
+        """The refusal, naming the file by its id."""
+        return f"jq library file {self.file!r}{self.reason}"
+
+
 class LibraryNeeded(Exception):  # noqa: N818 - a worker's answer, not a failure
     """A compute worker's answer to a job named with a jq library it does not hold."""
 
@@ -45,10 +65,7 @@ class JqEvaluationError(JqProgramError):
 
 
 class JqBudgetExceededError(JqProgramError):
-    """The program ran past ``JQ_TIMEOUT_SECONDS`` and its worker was killed.
-
-    The message names the budget and the program.
-    """
+    """The program ran past ``JQ_TIMEOUT_SECONDS`` and its worker was killed; the message names the budget."""
 
 
 class JqNoOutputError(JqProgramError):
@@ -77,6 +94,7 @@ __all__ = [
     "JqCompileError",
     "JqEvaluationError",
     "JqLibraryError",
+    "JqLibraryFileError",
     "JqNoOutputError",
     "JqProgramError",
     "LibraryNeeded",

@@ -161,7 +161,8 @@ class _RecordWriteStore(_StoreBase):
         """Replace ``subject``'s whole document with ``data`` and record the write.
 
         ONE txn under the declaration ``FOR SHARE`` lock, which reads the ``version`` and the
-        declared ``subject_kinds``. The subject resolves through the alias table first; the person
+        declared ``subject_kinds``, then the version's entry from ``catalog``, before anything of the
+        subject. The subject resolves through the alias table; the person
         gates of the subject and its canonical are taken shared and ``validate_subject_in_txn``
         refuses the subject (with its canonical) under those locks, so the write is admitted by the
         declaration it lands under and ordered against the erase of the person it writes. ``data``
@@ -174,11 +175,11 @@ class _RecordWriteStore(_StoreBase):
         """
         async with self._write_cursor(conn) as cur:
             version, subject_kinds = await self._lock_declaration(cur, state, "SHARE")
+            entry = await catalog.write_entry(cur, state, version)
             canonical = await self._resolve_admitted(
                 cur, state, subject, subject_kinds, validate_subject_in_txn, check_outbox=check_outbox and conn is None
             )
             kind, key = canonical.kind, canonical.key
-            entry = await catalog.write_entry(cur, state, version)
             if validate:
                 validate_document(entry.validator, data)
             await cur.execute(
@@ -269,10 +270,7 @@ class _RecordWriteStore(_StoreBase):
         survivor before ``conn`` ends.
         """
         async with conn.cursor(row_factory=dict_row) as cur:
-            await cur.execute(
-                "SELECT name FROM state_declarations WHERE name = ANY(%s) ORDER BY name FOR SHARE",
-                (sorted({state for state, _subject in names}),),
-            )
+            await self._share_declarations(cur, {state for state, _subject in names})
             merged = await self._survivors_of(cur, names)
         return {name: merged.get(name, name[1]) for name in names}
 
@@ -297,12 +295,12 @@ class _RecordWriteStore(_StoreBase):
 
         Order (pinned): the declaration row ``FOR SHARE`` — the schema-change serialization pin, reading the
         ``version`` and the declared ``subject_kinds``; a program resolved at another version raises
-        :class:`DeclarationMovedError`; the subject resolve through the alias table; the
-        person gates, shared, of the subject and its canonical; ``validate_subject_in_txn`` refuses the
-        subject (with its canonical) under those locks; the version's entry (validator,
-        composed regime + traced paths) from ``catalog`` (a miss reads the effective schema and the
-        attachments on this transaction); refuse a ``composing`` shape violation of given ops BEFORE any
-        write; the ATOMIC UPSERT-LOCK on the record row; the op-ledger ``INSERT ... ON CONFLICT DO NOTHING``
+        :class:`DeclarationMovedError`; the version's entry (validator, composed regime + traced paths)
+        from ``catalog`` (a miss reads the effective schema and the attachments on this transaction); the
+        subject resolve through the alias table; the person gates, shared, of the subject and its
+        canonical; ``validate_subject_in_txn`` refuses the subject (with its canonical) under those locks;
+        refuse a ``composing`` shape violation of given ops BEFORE any write; the ATOMIC UPSERT-LOCK on the
+        record row; the op-ledger ``INSERT ... ON CONFLICT DO NOTHING``
         under the canonical when ``op_id`` is set (replay ⇒ return without touching the record or running a
         program); a program's ops, derived from the LOCKED document and refused as given ones are; the
         COMPARE-AND-SET GUARD filter; the ``_trace`` stamp under a traced attach; the SHARED pure ops apply;
@@ -316,6 +314,7 @@ class _RecordWriteStore(_StoreBase):
             version, subject_kinds = await self._lock_declaration(cur, state, "SHARE")
             if isinstance(ops, DerivedOps) and ops.version != version:
                 raise DeclarationMovedError
+            entry = await catalog.write_entry(cur, state, version)
 
             # Refuse the subject inside this transaction, under the declaration lock and the
             # person-subject gates: the one locked read of the declaration serves the subject
@@ -327,7 +326,6 @@ class _RecordWriteStore(_StoreBase):
             kind, key = canonical.kind, canonical.key
             where = (state, subject.target_kind, subject.target_name, kind, key)
 
-            entry = await catalog.write_entry(cur, state, version)
             regime_paths, traced_paths = entry.regime_paths, entry.traced_paths
 
             if not isinstance(ops, DerivedOps):
@@ -685,11 +683,11 @@ class _RecordWriteStore(_StoreBase):
             conn.cursor(row_factory=dict_row) as cur,
         ):
             version, subject_kinds = await self._lock_declaration(cur, state, "UPDATE")
+            entry = await catalog.write_entry(cur, state, version)
             canonical_into = await self._resolve_admitted(
                 cur, state, into, subject_kinds, validate_subjects_in_txn, check_outbox=False, also_gated=[subject]
             )
             target_kind, target_key = canonical_into.kind, canonical_into.key
-            entry = await catalog.write_entry(cur, state, version)
 
             tk, tn = subject.target_kind, subject.target_name
             await cur.execute(

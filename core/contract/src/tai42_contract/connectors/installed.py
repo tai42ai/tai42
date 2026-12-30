@@ -2,24 +2,37 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from typing import Any
 
-from tai42_contract.connectors.providers import ConnectorCardinality, ConnectorDescriptor, connector_ways_refusal
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    ValidationInfo,
+    ValidatorFunctionWrapHandler,
+    field_validator,
+    model_validator,
+)
+
+from tai42_contract.connectors.providers import (
+    ConnectorCardinality,
+    ConnectorDescriptor,
+    item_connector_refusal,
+    read_item_connector,
+)
 from tai42_contract.urls import check_web_url
 
 
 class InstalledConnector(BaseModel):
-    """One installed item's connector: the item's name, its display, its cardinality and the connector block.
+    """One installed item's connector: the item's name, its plugin's, its display and the connector block.
 
-    ``cardinality`` is the one the item's kind gives (``tai42_contract.plugins.connector_cardinality``),
-    written by the install; ``display_name``, ``description`` and ``icon_url`` are the item's words
+    ``display_name``, ``description`` and ``icon_url`` are the item's words
     in the directory of installed services.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     item: str
-    cardinality: ConnectorCardinality
+    plugin: str
     display_name: str
     description: str = ""
     icon_url: str | None = None
@@ -30,9 +43,21 @@ class InstalledConnector(BaseModel):
     def _check_icon_url(cls, value: str | None) -> str | None:
         return None if value is None else check_web_url(value, field="icon_url", schemes=("https",))
 
+    @field_validator("connector", mode="wrap")
+    @classmethod
+    def _name_the_item(
+        cls, value: Any, handler: ValidatorFunctionWrapHandler, info: ValidationInfo
+    ) -> ConnectorDescriptor:
+        return read_item_connector(info.data.get("item"), value, handler)
+
+    @property
+    def cardinality(self) -> ConnectorCardinality:
+        """How many connections of the connector a principal may hold."""
+        return self.connector.cardinality
+
     @model_validator(mode="after")
-    def _check_ways(self) -> InstalledConnector:
-        refusal = connector_ways_refusal(self.item, self.connector)
+    def _check_connector(self) -> InstalledConnector:
+        refusal = item_connector_refusal(self.item, self.connector)
         if refusal is not None:
             raise ValueError(refusal)
         return self

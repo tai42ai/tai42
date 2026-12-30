@@ -11,8 +11,8 @@ operation retried from inside another one on the same connection runs once, unde
 outer operation's budget. A connect callback runs an action whose error must reach the
 operation's caller as it is, never retried, with :func:`run_unretried`.
 
-The async connections also open their socket from an empty context, never from the
-caller whose command opened them (:class:`EmptyContextConnectionPool`).
+Every kit connection also opens its socket from an empty context, never from the caller
+whose command opened it.
 
 Both kit pools refuse a caller they have no connection for with redis-py's
 ``MaxConnectionsError``, a ``ConnectionError`` that no lost connection raises.
@@ -428,15 +428,26 @@ class _SyncConnectsUnderTheRetry(SyncAbstractConnection):
             raise error
 
 
-class _SyncTcpConnection(_SyncConnectsUnderTheRetry, SyncConnection):
+class _SyncConnectsFromAnEmptyContext(SyncAbstractConnection):
+    """A sync connection whose socket opens in an empty context: the sync twin of :class:`_ConnectsFromAnEmptyContext`.
+
+    Neither the way a caller opens its own connections nor anything else of its context reaches the
+    connection, which the pool hands to every later caller.
+    """
+
+    def _connect(self) -> Any:
+        return contextvars.Context().run(super()._connect)
+
+
+class _SyncTcpConnection(_SyncConnectsUnderTheRetry, _SyncConnectsFromAnEmptyContext, SyncConnection):
     pass
 
 
-class _SyncSslConnection(_SyncConnectsUnderTheRetry, SyncSSLConnection):
+class _SyncSslConnection(_SyncConnectsUnderTheRetry, _SyncConnectsFromAnEmptyContext, SyncSSLConnection):
     pass
 
 
-class _SyncUnixConnection(_SyncConnectsUnderTheRetry, SyncUnixDomainSocketConnection):
+class _SyncUnixConnection(_SyncConnectsUnderTheRetry, _SyncConnectsFromAnEmptyContext, SyncUnixDomainSocketConnection):
     pass
 
 
@@ -457,18 +468,23 @@ _KIT_SYNC_CONNECTIONS_LOCK = threading.Lock()
 
 
 def kit_sync_connection_class(base: type[SyncAbstractConnection]) -> type[SyncAbstractConnection]:
-    """The sync connection class over ``base`` whose whole connect is one attempt of its retry.
+    """The sync connection class over ``base`` that connects as every kit sync connection does.
 
-    A subclass of ``base`` (and so of every class ``base`` derives from), the same class
-    for the same ``base`` while it is in use. A ``base`` that already connects under its
-    retry is returned as it is, so a class is never wrapped twice.
+    A subclass of ``base`` (and so of every class ``base`` derives from) whose whole connect is
+    one attempt of its retry and whose socket opens from an empty context, the same class for
+    the same ``base`` while it is in use. A ``base`` that already connects under its retry is
+    returned as it is, so a class is never wrapped twice.
     """
     if issubclass(base, _SyncConnectsUnderTheRetry):
         return base
     with _KIT_SYNC_CONNECTIONS_LOCK:
         kit_class = _KIT_SYNC_CONNECTIONS.get(base)
         if kit_class is None:
-            kit_class = type(base.__name__, (_SyncConnectsUnderTheRetry, base), {"__module__": __name__})
+            kit_class = type(
+                base.__name__,
+                (_SyncConnectsUnderTheRetry, _SyncConnectsFromAnEmptyContext, base),
+                {"__module__": __name__},
+            )
             _KIT_SYNC_CONNECTIONS[base] = kit_class
         return kit_class
 
@@ -478,8 +494,9 @@ class KitSyncConnectionPool(SyncConnectionPool):
 
     ``ConnectionPool.from_url`` resolves the URL's scheme to its connection class (or
     takes a ``connection_class`` kwarg) before building the pool, so every scheme's
-    connection connects under its retry, handshake included. A caller that finds
-    ``max_connections`` in use is refused at once with ``MaxConnectionsError``.
+    connection connects under its retry, handshake included, and opens its socket from an
+    empty context. A caller that finds ``max_connections`` in use is refused at once with
+    ``MaxConnectionsError``.
     """
 
     def __init__(

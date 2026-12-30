@@ -13,18 +13,13 @@ surface converges at the deployment's next start (:data:`Convergence`).
 
 from __future__ import annotations
 
-import dataclasses
-import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from tai42_skeleton.app.boot_rules import translate_config_invariants
 from tai42_skeleton.config.errors import ManifestSchemaError
-from tai42_skeleton.config.service import ApplyResult, ConfigService, PersistedChange, joined_span_release_errors
+from tai42_skeleton.config.service import ApplyResult, ConfigService, PersistedChange
 from tai42_skeleton.marketplace.errors import ManifestComposeError, ManifestRefusedError
-from tai42_skeleton.operations._broadcast import FleetBroadcastError
-
-logger = logging.getLogger(__name__)
 
 
 def composed_manifest_invalid(detail: str) -> ManifestComposeError:
@@ -81,45 +76,3 @@ async def converge_at_next_start(svc: ConfigService, persisted: PersistedChange)
 
     The deployment loads the persisted manifest at its next start, as the command that ran it states.
     """
-
-
-async def remount_reload(svc: ConfigService, prior: ApplyResult) -> ApplyResult:
-    """Re-reload AFTER the attribution row is persisted so the mount map re-reads the store.
-
-    (Re)mounts route-carrying items at their PERSISTED base — the remap — in THIS process, with no reboot.
-
-    The forward provides reload runs BEFORE the attribution row exists (the record is
-    the last committing step, so the unwind can reverse the provides patch when a record
-    fails), so the mount map (:meth:`AppLifecycle._installed_route_mounts`, which reads
-    ``MarketplaceInstallStore.list_installed()``) sees no persisted ``route_mounts`` and
-    mounts every route at its DECLARED base. This second reload — issued once the row is
-    in place — rebuilds the serving surface with the persisted mounts live, so an
-    operator remap serves immediately instead of only after the next reboot. It
-    persists the stored manifest unchanged, read under the write exclusion
-    (:meth:`~tai42_skeleton.config.service.ConfigService.reapply_manifest`), purely to drive
-    the reload; no manifest content changes, and a write another door landed meanwhile stands.
-
-    Best-effort by design: the install/update is already committed and internally
-    consistent (package + manifest + row all agree), so a failed remount leaves the routes
-    serving at their declared base until the next reboot re-reads the store, and MUST NOT
-    unwind a good install. The failure is logged; the forward reload's ``prior`` result
-    stands in for the receipt. The remount is the same change continued: it hands the
-    pipeline ``prior``, whose failed span release its result carries beside its own, and its
-    reload is recorded in the operation's deferred scope like the forward one, so the
-    operation's one recycle decision reads the latest report. Returns the remount's result on
-    success, else ``prior`` — carrying, beside its own, the remount's failed span release when
-    the remount's write landed and its propagation raised :class:`FleetBroadcastError`.
-    """
-    try:
-        return await svc.reapply_manifest(continues=prior)
-    except Exception as exc:
-        logger.warning(
-            "marketplace: post-record remount reload failed; persisted route mounts will take effect "
-            "on the next reboot",
-            exc_info=True,
-        )
-        if isinstance(exc, FleetBroadcastError) and exc.span_release_error is not None:
-            return dataclasses.replace(
-                prior, span_release_error=joined_span_release_errors(prior.span_release_error, exc.span_release_error)
-            )
-        return prior

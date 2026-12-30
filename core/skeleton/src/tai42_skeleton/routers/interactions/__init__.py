@@ -52,7 +52,7 @@ door callables are re-exported here (the public path ``tai42_skeleton.routers.in
 is unchanged). ``client_ctx``, ``interactions_settings`` and ``_KEEPALIVE_SECONDS`` are
 homed here so a test's patch at this package alias is the single point every door that opens
 the interactions store itself reads through at call time; the media door reads through its
-shared reader instead.
+shared reader and the two callback POST doors through the claim instead.
 """
 
 from __future__ import annotations
@@ -63,9 +63,8 @@ from tai42_skeleton.interactions.settings import interactions_settings, interact
 
 from .answer import answer, cancel, react
 
-# The callback internals a callback-door test drives directly through the package alias.
+# The callback internal a callback-door test reads directly through the package alias.
 from .callback import _POST_ONLY_EMPTY_BODY_DENY as _POST_ONLY_EMPTY_BODY_DENY
-from .callback import _record_callback_answer as _record_callback_answer
 from .callback import callback
 from .callback_react import callback_react
 from .listing import list_interactions, list_pending_interactions

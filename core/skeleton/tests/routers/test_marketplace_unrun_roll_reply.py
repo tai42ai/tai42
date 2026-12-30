@@ -130,14 +130,15 @@ async def test_an_http_update_whose_session_dropped_after_commit_says_the_change
 
 
 @pytest.mark.usefixtures(keys.__name__, world.__name__)
-async def test_a_failed_http_install_whose_session_dropped_before_its_roll_says_both(
+async def test_a_failed_http_uninstall_whose_session_dropped_before_its_roll_says_both(
     dropped_session: World,
 ) -> None:
-    dropped_session.store.record_error = RuntimeError("attribution write failed")
-    # The sibling still runs on a value the undo does not put back, so the failed install owes a roll.
+    dropped_session.store.preload(relay_spec(), version="1.0.0")
+    dropped_session.store.delete_error = RuntimeError("row delete failed")
+    # The sibling runs on a value other than the stored one, so the failed uninstall owes a roll.
     dropped_session.bindings.bound["serve-b"] = "EARLIER"
 
-    response = await _post("/api/marketplace/install", {"ref": relay_spec().ref, "env": {RECYCLE_KEY: "NEW"}})
+    response = await _post("/api/marketplace/uninstall", {"ref": relay_spec().ref})
 
     assert response.status_code == 500
     assert response.json() == {"error": f"{_UNRUN}\nthe operation failed before its roll ran: RuntimeError"}

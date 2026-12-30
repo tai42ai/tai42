@@ -9,6 +9,9 @@ from __future__ import annotations
 
 from typing import Any
 
+# The statuses of a server refusing the credential it was sent, or the want of one.
+CREDENTIAL_REFUSED_STATUSES = frozenset({401, 403})
+
 
 def exception_chain(exc: BaseException) -> list[BaseException]:
     """The exception and every ``__cause__`` / ``__context__`` behind it, cycle-guarded.

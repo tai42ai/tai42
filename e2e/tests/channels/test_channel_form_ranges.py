@@ -9,9 +9,9 @@ Each end of a range of two ``date`` fields may pair with a ``format: time`` fiel
   door refuses a same-day earlier end time on the END's time field with the platform's sentence
   and resolves a later one with four plain strings; a range of two ``date-time`` ends is ordered
   by instant at the door;
-* slack's modal draws each ``timepicker`` right after its date's ``datepicker``, and a
-  ``view_submission`` with an earlier same-day end time is answered ``response_action: "errors"``
-  pinned under the END time's block alone (the caller's ``wording.answer.rejected`` wrapping it).
+* slack's modal draws each ``timepicker`` right after its date's ``datepicker``, and a Submit with
+  an earlier same-day end time is answered with the fields again, the refusal under the END time
+  alone (the caller's ``wording.answer.rejected`` wrapping it).
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ import json
 from collections.abc import Callable
 from typing import Any
 
-import httpx
 import pytest
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
@@ -31,7 +30,8 @@ from tai42_e2e.pending_asks import is_pending
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.stack import TaiStack
 
-from ._support import post_callback, post_inbound
+from ._slack_support import SLACK_NEEDS, SlackModal
+from ._support import opened_page, post_callback
 
 pytestmark = [
     pytest.mark.backendless,
@@ -64,23 +64,11 @@ _INSTANT_RANGE = {
     "required": ["start", "end"],
 }
 
-_SLACK_FORM_OPEN_ACTION = "tai42_form_open"
-_SLACK_FORM_SUBMIT_CALLBACK = "tai42_form_submit"
-_SLACK_FIELD_ACTION = "tai42_form_field"
-_SLACK_INTERACTIVE = "/api/channels/slack/interactive"
-
 _TELEGRAM_NEEDS = (
     "kind:channels:telegram",
     "topology:replicas",
     "helper:channel-fake:telegram",
     "setting:CHANNEL_TELEGRAM_DEFAULT_RECIPIENT",
-    "setting:TAI_PUBLIC_BASE_URL",
-)
-_SLACK_NEEDS = (
-    "kind:channels:slack",
-    "topology:replicas",
-    "helper:channel-fake:slack",
-    "setting:CHANNEL_SLACK_SIGNING_SECRET",
     "setting:TAI_PUBLIC_BASE_URL",
 )
 
@@ -95,8 +83,7 @@ async def _callback_page(fake_telegram: FakeTelegram, question: str) -> tuple[st
     """The callback URL behind the form question's web_app button, and the page it serves."""
     record = await wait_one_send(fake_telegram, question)
     callback_url = record["reply_markup"]["inline_keyboard"][0][0]["web_app"]["url"]
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        page = await client.get(callback_url)
+    page = await opened_page(callback_url)
     assert page.status_code == 200, page.text
     return callback_url, page.text
 
@@ -198,52 +185,10 @@ async def test_answer_door_orders_two_date_time_ends_by_instant(
         await cancel_and_wait(task)
 
 
-async def _open_slack_modal(stack: TaiStack, fake_slack: FakeSlack, question: str, trigger: str) -> tuple[dict, str]:
-    """Open the form modal from the slack message's button; return the view and the signing secret."""
-    signing_secret = stack.config.env["CHANNEL_SLACK_SIGNING_SECRET"]
-    post = await wait_one_send(fake_slack, question)
-    interaction_id = next(
-        element["value"]
-        for block in post["blocks"] or []
-        for element in block.get("elements", [])
-        if element.get("action_id") == _SLACK_FORM_OPEN_ACTION
-    )
-    opened = await post_inbound(
-        stack,
-        _SLACK_INTERACTIVE,
-        fake_slack.build_interactive(
-            signing_secret=signing_secret,
-            payload={
-                "type": "block_actions",
-                "trigger_id": trigger,
-                "actions": [{"action_id": _SLACK_FORM_OPEN_ACTION, "value": interaction_id}],
-            },
-        ),
-    )
-    assert opened.status_code == 200, opened.text
-    return fake_slack.views[-1], signing_secret
+_EARLY_END = {"start": "2026-03-01", "start_time": "10:00", "end": "2026-03-01", "end_time": "09:00"}
 
 
-def _slack_submission(view: dict, values: dict[str, str]) -> dict:
-    """A view_submission carrying the picked dates and times."""
-    state: dict[str, Any] = {}
-    for name, value in values.items():
-        if name.endswith("_time"):
-            state[name] = {_SLACK_FIELD_ACTION: {"type": "timepicker", "selected_time": value}}
-        else:
-            state[name] = {_SLACK_FIELD_ACTION: {"type": "datepicker", "selected_date": value}}
-    return {
-        "type": "view_submission",
-        "view": {
-            "callback_id": _SLACK_FORM_SUBMIT_CALLBACK,
-            "id": view.get("id"),
-            "private_metadata": view["private_metadata"],
-            "state": {"values": state},
-        },
-    }
-
-
-@pytest.mark.needs(*_SLACK_NEEDS)
+@pytest.mark.needs(*SLACK_NEEDS)
 async def test_slack_modal_draws_each_timepicker_after_its_date_and_pins_the_time_order(
     channel_stack: TaiStack, fake_slack: FakeSlack, uniq: Callable[[str], str]
 ) -> None:
@@ -251,41 +196,28 @@ async def test_slack_modal_draws_each_timepicker_after_its_date_and_pins_the_tim
     question = uniq("slack_timed_range_q")
     task = _ask_task(stack, {"question": question, "channel": "slack", "answer_format": "form", "schema": _TIMED_RANGE})
     try:
-        view, secret = await _open_slack_modal(stack, fake_slack, question, uniq("slack_timed_trigger"))
-        inputs = [(block["block_id"], block["element"]["type"]) for block in view["blocks"] if block["type"] == "input"]
-        assert inputs == [
-            ("start", "datepicker"),
-            ("start_time", "timepicker"),
-            ("end", "datepicker"),
-            ("end_time", "timepicker"),
-        ]
+        modal = await SlackModal.open(stack, fake_slack, await wait_one_send(fake_slack, question))
+        assert modal.fields == ["start/0", "start_time/0", "end/0", "end_time/0"]
+        assert [modal.element(name)["type"] for name in _EARLY_END] == ["datepicker", "timepicker"] * 2
 
-        early = {"start": "2026-03-01", "end": "2026-03-01", "start_time": "10:00", "end_time": "09:00"}
-        refused = await post_inbound(
-            stack,
-            _SLACK_INTERACTIVE,
-            fake_slack.build_interactive(signing_secret=secret, payload=_slack_submission(view, early)),
-        )
-        assert refused.status_code == 200, refused.text
-        body = refused.json()
-        assert body["response_action"] == "errors", body
-        assert body["errors"] == {"end_time": _TIME_ORDER}, body
+        for name, value in _EARLY_END.items():
+            modal.enter(name, value)
+        await modal.submit()
+        assert modal.under("end_time") == f":warning: {_TIME_ORDER}"
+        assert [modal.under(name) for name in ("start", "start_time", "end")] == [None, None, None]
 
-        later = {**early, "end_time": "10:30"}
-        accepted = await post_inbound(
-            stack,
-            _SLACK_INTERACTIVE,
-            fake_slack.build_interactive(signing_secret=secret, payload=_slack_submission(view, later)),
-        )
-        assert accepted.status_code == 200, accepted.text
+        # The fields drawn again keep what was picked, so the end time alone is picked anew.
+        modal.enter("end_time", "10:30")
+        await modal.submit()
+        assert modal.closed
         resolved = await asyncio.wait_for(task, timeout=15.0)
     finally:
         await cancel_and_wait(task)
-    assert resolved == later
+    assert resolved == {**_EARLY_END, "end_time": "10:30"}
     assert not await is_pending(stack, stack.port_b, None, question)
 
 
-@pytest.mark.needs(*_SLACK_NEEDS)
+@pytest.mark.needs(*SLACK_NEEDS)
 async def test_slack_time_order_refusal_reads_the_caller_rejected_wrapper(
     channel_stack: TaiStack, fake_slack: FakeSlack, uniq: Callable[[str], str]
 ) -> None:
@@ -302,15 +234,11 @@ async def test_slack_time_order_refusal_reads_the_caller_rejected_wrapper(
         },
     )
     try:
-        view, secret = await _open_slack_modal(stack, fake_slack, question, uniq("slack_words_trigger"))
-        early = {"start": "2026-03-01", "end": "2026-03-01", "start_time": "10:00", "end_time": "09:00"}
-        refused = await post_inbound(
-            stack,
-            _SLACK_INTERACTIVE,
-            fake_slack.build_interactive(signing_secret=secret, payload=_slack_submission(view, early)),
-        )
-        assert refused.status_code == 200, refused.text
-        # The door's time sentence, wrapped by the caller's rejected words, under the END time alone.
-        assert refused.json()["errors"] == {"end_time": f"Rejected: {_TIME_ORDER}"}, refused.json()
+        modal = await SlackModal.open(stack, fake_slack, await wait_one_send(fake_slack, question))
+        for name, value in _EARLY_END.items():
+            modal.enter(name, value)
+        await modal.submit()
+        # The door's time sentence, wrapped by the caller's rejected words, under the END time.
+        assert modal.under("end_time") == f":warning: Rejected: {_TIME_ORDER}"
     finally:
         await cancel_and_wait(task)

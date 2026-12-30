@@ -27,7 +27,6 @@ from ._ownership_support import (
     FIRING_INTERVAL_SECONDS,
     SCHEDULES,
     fires_beyond,
-    holds_paused,
     schedule_states,
     slug,
 )
@@ -95,7 +94,7 @@ async def test_a_paused_schedule_does_not_fire_until_resumed(doors_stack: TaiSta
     name = slug(uniq, "paused")
     await _create_firing(doors_stack, name)
     try:
-        if holds_paused(doors_stack):
+        if doors_stack.infra.variants.backend.holds_paused_schedules:
             await _assert_pause_cycle(doors_stack, name)
         else:
             await _assert_pause_refused(doors_stack, name)
@@ -115,7 +114,7 @@ async def test_a_restore_of_a_paused_record_writes_paused(doors_stack: TaiStack,
     result = await api.post("/api/backup/import", json={"document": document, "sections": ["schedules"]})
     report = result["sections"]["schedules"]
 
-    if holds_paused(doors_stack):
+    if doors_stack.infra.variants.backend.holds_paused_schedules:
         assert (report["created"], report["errors"]) == (1, []), report
         assert schedule_states(await _row(doors_stack, imported)) == (True, True)
     else:

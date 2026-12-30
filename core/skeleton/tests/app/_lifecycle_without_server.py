@@ -16,7 +16,5 @@ class LifecycleWithoutServer(TaiMCPLifecycleMixin):
         super().__init__(*args, **kwargs)
         self.preset_manager = cast("Any", SimpleNamespace(reconcile_bases=AsyncMock()))
 
-    def _mcp_tools(  # pragma: no cover - the mixin requires it; no tool is bound without a server
-        self, config: Any, tools: Any, preset_names: frozenset[str]
-    ) -> None:
+    def _mcp_tools(self, config: Any, tools: Any) -> None:  # pragma: no cover - required; unused without a server
         raise AssertionError("no tool is bound without a server")

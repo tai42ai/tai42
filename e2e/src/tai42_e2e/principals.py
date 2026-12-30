@@ -6,6 +6,8 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any
 
+from tai42_contract.accounts import OwnedChoice
+
 from tai42_e2e.httpapi import ApiClient
 
 #: The principals door's collection; one principal is ``<path>/<user_id>``.
@@ -75,9 +77,12 @@ async def enable_principal(api: ApiClient, principal: str, *, expect: int = 200)
     return await api.put(f"{PRINCIPALS_PATH}/{principal}", json={"disabled": False}, expect=expect)
 
 
-async def remove_principal(api: ApiClient, principal: str, *, expect: int = 200) -> Any:
-    """``api``'s caller removes ``principal``."""
-    return await api.delete(f"{PRINCIPALS_PATH}/{principal}", expect=expect)
+async def remove_principal(
+    api: ApiClient, principal: str, *, owned: OwnedChoice | None = None, expect: int = 200
+) -> Any:
+    """``api``'s caller removes ``principal``, ``owned`` the choice over what it owns; ``None`` names none."""
+    body = None if owned is None else {"owned": owned}
+    return await api.delete(f"{PRINCIPALS_PATH}/{principal}", json=body, expect=expect)
 
 
 __all__ = [

@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, type APIRequestContext, type APIResponse, type Locator, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 
-import { apiHeaders, mintKey, resolveWebVisitorId, uniq, WEB_SESSION_COOKIE } from './helpers';
+import { apiHeaders, mintKey, resolveWebVisitorId, uniq, webSessionCookie } from './helpers';
 import { FETCH_STREAMS_TAG } from './engine-tags';
 import { test } from './test';
 
@@ -98,7 +98,7 @@ test.describe('', { tag: [...needs('kind:channels:web', 'kind:interactions', 'st
     const answer = { date: 'a', count: 3, contact, code, colour: 'green', start, end, notes };
 
     // Open the standalone chat page: the skeleton serves the widget bundle and the page door
-    // mints + registers this visitor's session (the `tai_web_session` cookie).
+    // mints + registers this visitor's session (the chat's own session cookie).
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.emulateMedia({ colorScheme: 'light' });
     await page.goto(`/api/channels/web/chat/${identity}`);
@@ -106,7 +106,7 @@ test.describe('', { tag: [...needs('kind:channels:web', 'kind:interactions', 'st
     // The visitor's session cookie carries a secret token only; resolve the server-side
     // visitor id it is registered against — the address a web ask names its recipient by.
     const cookies = await page.context().cookies();
-    const token = cookies.find((c) => c.name === WEB_SESSION_COOKIE)?.value;
+    const token = cookies.find((c) => c.name === webSessionCookie(identity))?.value;
     expect(token, 'the chat page minted no web-session cookie').toBeTruthy();
     const visitorId = await resolveWebVisitorId(token as string);
 
@@ -218,7 +218,7 @@ test.describe('', { tag: [...needs('kind:channels:web', 'kind:interactions', 'st
     await page.goto(`/api/channels/web/chat/${identity}`);
 
     const cookies = await page.context().cookies();
-    const token = cookies.find((c) => c.name === WEB_SESSION_COOKIE)?.value;
+    const token = cookies.find((c) => c.name === webSessionCookie(identity))?.value;
     expect(token, 'the chat page minted no web-session cookie').toBeTruthy();
     const visitorId = await resolveWebVisitorId(token as string);
 
@@ -285,7 +285,7 @@ test.describe('', { tag: [...needs('kind:channels:web', 'kind:interactions', 'st
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.goto(`/api/channels/web/chat/${identity}`);
       const cookies = await page.context().cookies();
-      const token = cookies.find((c) => c.name === WEB_SESSION_COOKIE)?.value;
+      const token = cookies.find((c) => c.name === webSessionCookie(identity))?.value;
       expect(token, 'the chat page minted no web-session cookie').toBeTruthy();
       const visitorId = await resolveWebVisitorId(token as string);
       return { identity, visitorId };
@@ -784,7 +784,7 @@ test.describe('', { tag: [...needs('kind:channels:web', 'kind:interactions', 'st
     await page.emulateMedia({ colorScheme: 'light' });
     await page.goto(`/api/channels/web/chat/${identity}`);
     const cookies = await page.context().cookies();
-    const token = cookies.find((c) => c.name === WEB_SESSION_COOKIE)?.value;
+    const token = cookies.find((c) => c.name === webSessionCookie(identity))?.value;
     expect(token, 'the chat page minted no web-session cookie').toBeTruthy();
     const visitorId = await resolveWebVisitorId(token as string);
 
@@ -877,7 +877,7 @@ test.describe('', { tag: [...needs('kind:channels:web', 'kind:interactions', 'st
 
     await page.goto(`/api/channels/web/chat/${identity}`);
     const cookies = await page.context().cookies();
-    const token = cookies.find((c) => c.name === WEB_SESSION_COOKIE)?.value;
+    const token = cookies.find((c) => c.name === webSessionCookie(identity))?.value;
     expect(token, 'the chat page minted no web-session cookie').toBeTruthy();
     const visitorId = await resolveWebVisitorId(token as string);
 

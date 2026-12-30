@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection
 from typing import Any, ClassVar
 
 from pydantic import ValidationError
@@ -25,10 +26,11 @@ from tai42_channel_whatsapp.channel.forms import deliver_form, send_form_notific
 from tai42_channel_whatsapp.channel.interactive import INTERACTIVE_BODY_MAX_CHARS, choice_of, guard_choice_label
 from tai42_channel_whatsapp.channel.media import send_media_prelude
 from tai42_channel_whatsapp.channel.notifications import send_notification
-from tai42_channel_whatsapp.channel.recipients import NO_DEFAULT_RECIPIENT, require_recipient, send_fenced_template
-from tai42_channel_whatsapp.channel.send_order import await_previous_delivery
+from tai42_channel_whatsapp.channel.recipients import canonical_wa_id, require_recipient, send_fenced_template
+from tai42_channel_whatsapp.channel.send_order import MESSAGE_MAX_CHARS, await_previous_delivery, send_pieces
 from tai42_channel_whatsapp.channel.template_params import parse_template_parameters
-from tai42_channel_whatsapp.client import SentMessage, mark_read_typing, send_message, send_outcome
+from tai42_channel_whatsapp.client import SentMessage, mark_read_typing, send_outcome
+from tai42_channel_whatsapp.connection import CONNECTOR_ID, sending_identity, sending_number
 from tai42_channel_whatsapp.correlation import (
     release_pending,
     release_pending_for,
@@ -38,7 +40,7 @@ from tai42_channel_whatsapp.correlation import reply_window as pair_reply_window
 from tai42_channel_whatsapp.endpoint_form_sidecar import drop_endpoint_form
 from tai42_channel_whatsapp.flows import build_form_flow
 from tai42_channel_whatsapp.flows_date_time import with_split_date_times
-from tai42_channel_whatsapp.settings import require_delivery_setting, whatsapp_settings
+from tai42_channel_whatsapp.settings import whatsapp_settings
 
 logger = logging.getLogger(__name__)
 
@@ -68,15 +70,15 @@ class WhatsAppChannel:
     # refresh loop re-asserts it under this lifetime until the answer is sent.
     # https://developers.facebook.com/docs/whatsapp/cloud-api/guides/mark-messages-as-read#typing-indicators
     working_signal_expiry_seconds: ClassVar[float] = 25.0
-    # Meta caps a text message body at 4096 characters; the conversation-delivery machine splits a
-    # long answer against this (an operator may override it per deployment).
-    max_message_chars: ClassVar[int] = 4096
+    # The conversation-delivery machine splits a long answer against this (an operator may override
+    # it per deployment).
+    max_message_chars: ClassVar[int] = MESSAGE_MAX_CHARS
     # A Cloud API accept is not placement: Meta keeps no order across a series of sends and reports
     # each message's delivery on the status webhook, which records it through record_delivery_status.
     # https://developers.facebook.com/docs/whatsapp/cloud-api/guides/send-messages
     confirms_delivery_by_receipt: ClassVar[bool] = True
-    # The address a conversation route on this channel names as its ``our_identity``.
-    identity_hint: ClassVar[str] = "The number's phone_number_id from the Meta dashboard, not the display number."
+    # A conversation route on this channel names a connection of this connector.
+    connector_id: ClassVar[str] = CONNECTOR_ID
 
     def validate_template(self, template: ChannelTemplate) -> None:
         """Enforce this channel's template-parameter schema, before any send.
@@ -92,7 +94,7 @@ class WhatsAppChannel:
         except (ValidationError, ValueError) as exc:
             raise ValueError(f"invalid WhatsApp template parameters: {exc}") from exc
 
-    def validate_form_schema(self, schema: dict[str, Any], question: str) -> None:
+    def validate_form_schema(self, schema: dict[str, Any], question: str, option_fields: Collection[str]) -> None:
         """Enforce this channel's form-schema limits at ask-time, before any state is written.
 
         The reserved ``flow_token`` property (Meta's own correlation
@@ -103,71 +105,69 @@ class WhatsAppChannel:
         that actually sends is the one that refuses; a delivery-time
         ``ChannelInputError`` becomes the ask-time ``ValueError``. The Flow body is
         ``interactive.body.text``, capped by Meta at ``INTERACTIVE_BODY_MAX_CHARS``,
-        so an over-long ``question`` is refused here too.
+        so an over-long ``question`` is refused here too. ``option_fields`` are the fields whose
+        choice list comes with the send: the Flow is built with them, as the send builds it.
         """
         if len(question) > INTERACTIVE_BODY_MAX_CHARS:
             raise ValueError(f"form question exceeds {INTERACTIVE_BODY_MAX_CHARS} characters")
         try:
-            build_form_flow(schema)
+            build_form_flow(schema, option_fields=set(option_fields))
         except ChannelInputError as exc:
             raise ValueError(str(exc)) from exc
 
-    def resolve_address(self, recipient: str | None, sender_identity: str | None) -> ChannelAddress:
-        """The ``phone_number_id`` and ``wa_id`` a send would use, known before sending.
+    async def resolve_address(self, recipient: str | None, sender_identity: str | None) -> ChannelAddress:
+        """The ``phone_number_id`` a send goes out from and the address its recipient is kept under.
 
-        The identity is ``sender_identity`` when set, else the configured
-        ``CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID`` (missing → :class:`ChannelDeliveryError`).
-        The address is ``recipient`` as given: this channel has no default recipient, so none
-        raises :class:`ChannelAddressError`. A completed send reports the ``wa_id`` Meta
-        resolved it to, which may differ in form from ``recipient``. The template recipient
-        fence reads the contact store, so it runs at send time, never here.
+        The number is ``sender_identity``'s connection, else the default connection
+        (``CHANNEL_WHATSAPP_DEFAULT_CONNECTION``; unset → :class:`ChannelDeliveryError`); a refused
+        or missing connection raises :class:`ChannelAddressError`, and so does no ``recipient``, as
+        this channel has no default one. The address is ``recipient`` as :func:`canonical_wa_id`
+        spells it; a completed send reports the one Meta echoes, which may still differ. The
+        template recipient fence reads the contact store, so it runs at send time, never here.
         """
-        if sender_identity is not None:
-            target = require_recipient(recipient, "a bridge reply requires a recipient wa_id; none was provided")
-            return ChannelAddress(our_identity=sender_identity, address=target)
-        phone_number_id = require_delivery_setting(
-            whatsapp_settings().default_phone_number_id, "CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID"
-        )
-        target = require_recipient(recipient, NO_DEFAULT_RECIPIENT)
-        return ChannelAddress(our_identity=phone_number_id, address=target)
+        address = canonical_wa_id(require_recipient(recipient))
+        number = await sending_number(sender_identity)
+        return ChannelAddress(our_identity=number.phone_number_id, address=address)
 
     async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:
-        """Resolve the destination ``wa_id``, then push the question to it.
+        """Push the question to its recipient, from the number its sender names.
 
-        The question is a freeform send, so the recipient is required but not
-        allowlist-fenced (Meta's 24-hour window is the fence). An ask already past
-        its deadline is refused loudly for every format before any reservation or
+        The recipient is sent to as given and kept under its one address
+        (:func:`canonical_wa_id`), the one a reply names its sender by. The question
+        is a freeform send, so the recipient is required but not allowlist-fenced
+        (Meta's 24-hour window is the fence). An ask already past its deadline is
+        refused loudly for every format before any reservation or
         send. Any accompanying display ``media`` is sent FIRST — each ``image`` as
         its own image message and any ``link`` items as a text line-block, the same
         per-item send ``notify`` uses — so the question (carrying any tappable
         widget) stays the last, actionable message, sent once the medium reports the
-        media delivered; a media failure raises before any reservation. A select ask
-        renders in its native shape (buttons/list/numbered text); the reservation
+        media delivered; a media failure raises before any reservation. A question's options
+        render in their native shape (buttons/list/numbered text); the reservation
         carries the ask's options and interaction id so an interactive tap resolves
         back to the exact option text. Returns the :class:`SendOutcome` of every
         message sent, the media first.
         """
-        settings = whatsapp_settings()
-        address = self.resolve_address(delivery.recipient, delivery.sender_identity)
-        phone_number_id, target = address.our_identity, address.address
+        to = require_recipient(delivery.recipient)
+        address = canonical_wa_id(to)
+        number = await sending_number(delivery.sender_identity)
 
         # Display media rides ahead of the question — sent before any reservation, so
         # a media failure raises with nothing reserved.
         sent: list[SentMessage] = []
         if delivery.media:
-            sent = await send_media_prelude(phone_number_id, target, list(delivery.media))
+            sent = await send_media_prelude(number, to, list(delivery.media))
             await await_previous_delivery(sent)
 
         if delivery.answer_format in CALLBACK_LINK_FORMATS:
             # Tier-1: answered via the callback link, so no correlation is stored.
-            sent.append(await send_message(phone_number_id=phone_number_id, to=target, body=render_link(delivery)))
-            return send_outcome(phone_number_id, sent)
+            sent.extend(await send_pieces(number, to, render_link(delivery)))
+            return send_outcome(number, sent)
 
         if delivery.answer_format == "form":
-            sent.append(await deliver_form(settings, phone_number_id, target, with_split_date_times(delivery)))
-            return send_outcome(phone_number_id, sent)
+            sent.append(await deliver_form(number, address, to, with_split_date_times(delivery)))
+            return send_outcome(number, sent)
 
-        # A select ask's list-opening button carries the caller's ``wording.choice.label``; refuse
+        # The list-opening button carries the caller's ``wording.choice.label``; refuse
         # an over-cap label loudly BEFORE the reservation and any send, regardless of the shape the
         # options end up rendering as (buttons / list / numbered text).
         choice = choice_of(delivery)
@@ -178,8 +178,8 @@ class WhatsAppChannel:
         # carries the ask's digression policy and per-send wording so the shared answer ladder
         # honours them and draws the caller's refusal sentence off the stored record.
         await reserve_pending(
-            phone_number_id=phone_number_id,
-            wa_id=target,
+            phone_number_id=number.phone_number_id,
+            wa_id=address,
             callback_url=delivery.callback_url,
             timeout_at=delivery.timeout_at,
             options=delivery.options,
@@ -188,30 +188,32 @@ class WhatsAppChannel:
             wording=delivery.wording,
         )
         try:
-            sent.extend(await send_question(phone_number_id, target, delivery))
+            sent.extend(await send_question(number, to, delivery))
         except Exception:
             # Send failed — free the pair instead of holding it until its TTL.
-            await release_pending(phone_number_id=phone_number_id, wa_id=target)
+            await release_pending(phone_number_id=number.phone_number_id, wa_id=address)
             raise
-        return send_outcome(phone_number_id, sent)
+        return send_outcome(number, sent)
 
     async def settle(self, settlement: ChannelSettlement) -> None:
         """Release what this channel kept for a delivered question that ended, whatever its end.
 
         The pair's pending reservation is dropped only while it is still held for
         ``settlement.interaction_id`` (a newer ask's hold on the same pair stays), and an
-        endpoint-driven form's data-endpoint sidecar is deleted. The pair is resolved exactly as ``deliver``
-        resolved it, by ``resolve_address`` over the settlement's recipient and sender identity; a
-        settlement with no recipient holds nothing, since ``deliver`` refuses a missing recipient
-        before any reservation. Idempotent, and a no-op when nothing is held (a link-answered
-        format never reserved). The medium shows no settled state: the question already in the
-        chat is left as it is. A store fault raises a retryable :class:`ChannelDeliveryError`.
+        endpoint-driven form's data-endpoint sidecar is deleted. The pair is the one ``deliver``
+        reserved: the number the question went out from, read whether or not its connection is still
+        served, and the recipient's one address. A settlement with no recipient holds nothing, since
+        ``deliver`` refuses a missing recipient before any reservation. Idempotent, and a no-op
+        when nothing is held (a link-answered format never reserved). The medium shows no settled
+        state: the question already in the chat is left as it is. A store fault raises a retryable
+        :class:`ChannelDeliveryError`.
         """
         if settlement.recipient is None:
             return
-        address = self.resolve_address(settlement.recipient, settlement.sender_identity)
+        phone_number_id = await sending_identity(settlement.sender_identity)
+        address = canonical_wa_id(settlement.recipient)
         try:
-            released = await release_pending_for(address.our_identity, address.address, settlement.interaction_id)
+            released = await release_pending_for(phone_number_id, address, settlement.interaction_id)
             await drop_endpoint_form(settlement.interaction_id)
         except RedisError as exc:
             raise ChannelDeliveryError(
@@ -232,8 +234,8 @@ class WhatsAppChannel:
 
         No reply is expected, so nothing touches the correlation store. Exactly one
         send attempt per part (a plain return means Meta ACCEPTED it, not that a
-        human saw it). ``sender_identity`` set → send FROM that ``phone_number_id``;
-        unset → the configured ``CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID``. When
+        human saw it). ``sender_identity`` set → send FROM that ``phone_number_id``'s
+        connection; unset → from the default connection. When
         ``template`` is set the send is the out-of-window template (recipient
         allowlist-or-known-contact); when ``schema`` is set the send is an ask-less
         FORM — any media as the prelude, then a WhatsApp Flow whose body is the
@@ -244,34 +246,29 @@ class WhatsAppChannel:
         any media parts (freeform recipient unfenced). The recipient is always
         required.
         """
-        settings = whatsapp_settings()
-        address = self.resolve_address(notification.recipient, notification.sender_identity)
-        phone_number_id, target = address.our_identity, address.address
+        to = require_recipient(notification.recipient)
+        number = await sending_number(notification.sender_identity)
 
         if notification.template is not None:
-            sent = await send_fenced_template(settings, phone_number_id, target, notification.template)
+            sent = await send_fenced_template(
+                whatsapp_settings(), number, canonical_wa_id(to), to, notification.template
+            )
         elif notification.schema is not None:
-            sent = await send_form_notification(settings, phone_number_id, target, with_split_date_times(notification))
+            sent = await send_form_notification(number, to, with_split_date_times(notification))
         else:
-            sent = await send_notification(phone_number_id, target, notification)
-        return send_outcome(phone_number_id, sent)
+            sent = await send_notification(number, to, notification)
+        return send_outcome(number, sent)
 
     async def reply_window(self, *, recipient: str, sender_identity: str | None = None) -> ReplyWindow:
-        """Meta's 24-hour customer service window for ``recipient`` (a ``wa_id``) on one number.
+        """Meta's 24-hour customer service window for ``recipient`` on one number.
 
-        The number is ``sender_identity`` (a ``phone_number_id``), else the configured
-        ``CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID``; with neither the pair is unaddressable and
-        :class:`ChannelDeliveryError` is raised, as ``notify`` raises. ``open`` carries the close
-        time (the participant's latest message + 24 hours); ``closed`` means no participant message
-        in the last 24 hours. Meta's 131047 rejection of a send outside the window stays final.
+        The number is resolved exactly as ``notify`` resolves it, a refusal raised as ``notify``
+        raises it. ``open`` carries the close time (the participant's latest message + 24 hours);
+        ``closed`` means no participant message in the last 24 hours. Meta's 131047 rejection of a
+        send outside the window stays final.
         """
-        if sender_identity is not None:
-            phone_number_id = sender_identity
-        else:
-            phone_number_id = require_delivery_setting(
-                whatsapp_settings().default_phone_number_id, "CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID"
-            )
-        return await pair_reply_window(phone_number_id, recipient)
+        number = await sending_number(sender_identity)
+        return await pair_reply_window(number.phone_number_id, canonical_wa_id(recipient))
 
     async def signal_working(
         self,
@@ -289,8 +286,8 @@ class WhatsAppChannel:
         the participant's newest WhatsApp message as the platform recorded it, whatever
         resumed the run. With none (the participant wrote nothing within the retention,
         as on a conversation the operator started) there is no message to attach typing
-        to, so the call returns quietly. Otherwise it resolves the sending ``phone_number_id`` exactly
-        as ``notify`` does (``sender_identity`` else the configured default) and
+        to, so the call returns quietly. Otherwise it resolves the sending number exactly
+        as ``notify`` does (``sender_identity``'s connection, else the default one) and
         re-sends the combined read+typing body (re-marking read is idempotent). A send
         failure raises ``ChannelDeliveryError`` for the caller's refresh loop to log
         and count.
@@ -299,10 +296,4 @@ class WhatsAppChannel:
             return
         if medium_message_id is None:
             return
-        if sender_identity is not None:
-            phone_number_id = sender_identity
-        else:
-            phone_number_id = require_delivery_setting(
-                whatsapp_settings().default_phone_number_id, "CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID"
-            )
-        await mark_read_typing(phone_number_id, medium_message_id)
+        await mark_read_typing(await sending_number(sender_identity), medium_message_id)

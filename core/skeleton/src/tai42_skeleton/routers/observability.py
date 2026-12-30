@@ -8,8 +8,9 @@ serves it only to a caller who reads, whole, the runs-index row naming it, and a
 listed from the runs index (``/api/runs``), never from the monitoring backend.
 
 All six routes are AUTHED. A trace embeds the full input/output of every tool
-and model call in a run — arguments, results, prompts, completions — so these
-reads are data-bearing and must sit behind the Studio credential, never public.
+and model call in a run — arguments (one its tool's schema marks a secret as
+``[secret]``), results, prompts, completions — so these reads are data-bearing and
+must sit behind the Studio credential, never public.
 
 The five enveloped reads (capabilities, metrics, single-trace detail and outline, one span's
 resolved value) are thin adapters over operations in

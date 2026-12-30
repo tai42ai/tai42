@@ -43,12 +43,13 @@ def list_team_things(
         typer.Option("--after", metavar="KIND NAME", help="The previous page's next: its kind key and name."),
     ] = None,
 ) -> None:
-    """List one page of the team things you may act on as an administrator (admin only).
+    r"""List one page of the team things you may act on as an administrator (admin only).
 
     Another principal's private or disabled records and your own disabled ones, in kind then
     name order; each row names the record, its kind, its owner and whether it is enabled.
 
-    Example: ``tai ownership team-things --owner usr-abc123 --after presets weekly``
+    Example: ``tai ownership team-things --owner usr-abc123 \
+    --after presets weekly``
     """
     params: dict[str, Any] = compact({"owner": owner or None, "kind": kind})
     if after is not None:

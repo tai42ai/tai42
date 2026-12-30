@@ -2,19 +2,30 @@
 
 import asyncio
 import inspect
-from typing import Any
+from typing import Annotated, Any
 
 import pytest
+from fastmcp import Context
+from fastmcp.dependencies import Depends
+from fastmcp.exceptions import ValidationError
+from fastmcp.tools import Tool
+from mcp.types import CallToolResult, TextContent
+from pydantic import Field
+from tai42_contract.access_control import reset_acting_principal, set_acting_principal
 from tai42_contract.extensions import ExtensionKind
+from tai42_contract.ownership import RecordFrame
+from tai42_contract.presets import PRESET_KIND
 from tai42_contract.template import TemplatedText
+from tai42_contract.tools import ComposedToolRef
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.data import JqBudgetExceededError
+from tai42_kit.utils.data.jq_library_testing import OwnerViews, provider_bound
 
 import tai42_toolbox.extensions.chain as chain_module
 from tai42_toolbox._internal.extensions.chain_executor import execute_chain
 from tai42_toolbox.extensions.chain import chain
 
-from .conftest import FakeTools
+from .conftest import FakeTools, capture_extensions
 
 
 def _tool(user_id: int) -> dict:
@@ -37,6 +48,14 @@ def _measure_then_sink(received: dict[str, Any]) -> Any:
 
 def test_registers_as_transformer_named_chain(capture_registration):
     assert capture_registration(chain_module) == [("chain", ExtensionKind.TRANSFORMER, False)]
+
+
+def test_a_refused_argument_is_told_under_the_tools_name():
+    branch = chain(_tool, "some-tool", "desc")
+    with pytest.raises(ValidationError, match=r"call\[some_tool\]"):
+        asyncio.run(
+            Tool.from_function(branch).run({"user_id": "x", "jq_expression": {"content": "."}, "next_tool_name": "t"})
+        )
 
 
 def test_composed_variants_listed_schema_annotates_the_jq_param():
@@ -116,6 +135,113 @@ def test_composed_signature_is_concrete():
     assert not all(p.kind in var_kinds for p in params)
     # The wrapped tool's params plus the two chain controls.
     assert {p.name for p in params} == {"user_id", "jq_expression", "next_tool_name"}
+
+
+async def _search(
+    ctx: Context,
+    query: Annotated[str, Field(alias="search-text")],
+    factor: int = Depends(lambda: 2),
+    language: str = None,  # pyright: ignore[reportArgumentType]  # noqa: RUF013
+) -> str:
+    return query
+
+
+def _record_runs(bind_fake_app) -> list[tuple[str, dict[str, Any]]]:
+    runs: list[tuple[str, dict[str, Any]]] = []
+
+    async def run_tool(key: str, arguments: dict[str, Any]) -> Any:
+        runs.append((key, arguments))
+        return {}
+
+    bind_fake_app(FakeTools(run_tool=run_tool))
+    return runs
+
+
+_CONTROLS = {"jq_expression": {"content": "{}"}, "next_tool_name": "next"}
+
+
+def test_a_variant_presents_no_argument_the_server_injects():
+    properties = Tool.from_function(chain(_search, "search", "desc")).parameters["properties"]
+
+    assert set(properties) == {"search-text", "language", "jq_expression", "next_tool_name"}
+
+
+@pytest.mark.parametrize("given", [{"search-text": "a"}, {"search-text": "a", "language": "en"}])
+def test_the_first_tool_is_handed_the_arguments_the_caller_gave_and_no_other(bind_fake_app, given):
+    runs = _record_runs(bind_fake_app)
+    tool = Tool.from_function(chain(_search, "search", "desc"))
+
+    asyncio.run(tool.run(given | _CONTROLS))
+
+    assert runs == [("search", given), ("next", {})]
+
+
+def test_the_undeclared_arguments_of_an_open_tool_are_handed_on(bind_fake_app):
+    async def tool(user_id: int, **extra: object) -> dict:
+        return {"user_id": user_id}
+
+    runs = _record_runs(bind_fake_app)
+
+    asyncio.run(
+        chain(tool, "tool", "desc")(user_id=1, k="v", jq_expression=TemplatedText(content="{}"), next_tool_name="next")
+    )
+
+    assert runs == [("tool", {"user_id": 1, "k": "v"}), ("next", {})]
+
+
+def test_the_description_says_what_a_failure_and_a_pause_answer():
+    description = chain(_tool, "tool", "desc").__doc__
+
+    assert (
+        "If the original tool fails, this call ends with that failure and the second tool is not called." in description
+    )
+    assert (
+        "If the original tool pauses, this call answers with that pause; once it is answered, "
+        "the second tool is not called."
+    ) in description
+
+
+def test_a_first_tools_error_result_ends_the_chain_as_the_error_result_it_is(bind_fake_app):
+    calls: list[str] = []
+    failed = CallToolResult(content=[TextContent(type="text", text="no such page")], isError=True)
+
+    async def run_tool(key: str, arguments: dict[str, Any]) -> Any:
+        calls.append(key)
+        return failed.model_dump(mode="json", by_alias=True)
+
+    bind_fake_app(FakeTools(run_tool=run_tool))
+
+    result = asyncio.run(
+        execute_chain(
+            tool_name="read_page",
+            tool_arguments={},
+            jq_expression=TemplatedText(content="{title: .title}"),
+            next_tool_name="sink",
+        )
+    )
+
+    assert result == failed
+    assert calls == ["read_page"]
+
+
+def test_a_second_tools_error_result_is_answered_as_the_error_result_it_is(bind_fake_app):
+    failed = CallToolResult(content=[TextContent(type="text", text="no such page")], isError=True)
+
+    async def run_tool(key: str, arguments: dict[str, Any]) -> Any:
+        return {"title": "a"} if key == "read_page" else failed.model_dump(mode="json", by_alias=True)
+
+    bind_fake_app(FakeTools(run_tool=run_tool))
+
+    result = asyncio.run(
+        execute_chain(
+            tool_name="read_page",
+            tool_arguments={},
+            jq_expression=TemplatedText(content="{title: .title}"),
+            next_tool_name="sink",
+        )
+    )
+
+    assert result == failed
 
 
 def test_chains_first_tool_through_jq_into_second(bind_fake_app):
@@ -318,3 +444,38 @@ def test_a_caller_ask_in_a_step_surfaces_to_caller_at_the_chains_door(bind_fake_
     # The SAME sentinel surfaces, its caller-ask marking intact for the chain's caller to visit.
     assert result is caller_ask
     assert result.caller_interaction_ids == ["i-ask"]
+
+
+def test_a_chained_call_names_the_first_tool_with_its_arguments_and_the_next():
+    reads = capture_extensions(chain_module).tool_refs["chain"]
+    assert reads is not None
+    first = ComposedToolRef(name="measure", site="the first call", tool_kwargs={"unit": "m"})
+    given = {"unit": "m", "jq_expression": {"content": "."}, "next_tool_name": "sink"}
+    assert reads("measure", given) == [first, ComposedToolRef(name="sink", site="next_tool_name")]
+    assert reads("measure", {"unit": "m", "next_tool_name": None}) == [first]
+    assert reads("measure", {"unit": "m"}) == [first]
+
+
+@pytest.mark.parametrize("value", [["hidden"], ""])
+def test_a_next_tool_that_is_no_name_is_refused_without_its_value(value: Any):
+    reads = capture_extensions(chain_module).tool_refs["chain"]
+    assert reads is not None
+    with pytest.raises(ValueError, match=r"^next_tool_name must be the name of a tool$"):
+        reads("measure", {"next_tool_name": value})
+
+
+@pytest.mark.parametrize(
+    ("given", "whose"), [("{whose: whose}", "alice's"), ("{whose: (whose)}", "bob's")], ids=["fixed", "the-caller-s"]
+)
+def test_the_expression_composes_in_the_view_of_whose_text_it_is(bind_fake_app, given: str, whose: str):
+    received: dict[str, Any] = {}
+    app = bind_fake_app(FakeTools(run_tool=_measure_then_sink(received)))
+    app.presets.put("measured", owner="alice", fixed_kwargs={"jq_expression": {"content": "{whose: whose}"}})
+    app.interactions.record_frames = (RecordFrame(kind=PRESET_KIND.key, name="measured"),)
+    token = set_acting_principal("bob")
+    try:
+        with provider_bound(OwnerViews(alice='def whose: "alice\'s";', bob='def whose: "bob\'s";')):
+            asyncio.run(execute_chain("measure", {}, TemplatedText(content=given), "sink"))
+    finally:
+        reset_acting_principal(token)
+    assert received == {"whose": whose}

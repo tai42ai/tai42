@@ -57,6 +57,7 @@ from tai42_skeleton.interactions.store import ContinuationDue
 from tai42_skeleton.runs.chokepoint import get_resume_lineage, get_resume_origin, resume_lineage, resume_origin
 from tai42_skeleton.tools.stage_frames import stage_frame
 
+from .._fakes.preset_ownership import deployment_presets
 from .._interactions_store import configure_interactions_store
 from ._continuation_support import (
     await_continuation_tasks,
@@ -170,7 +171,11 @@ class _ProbeDriver:
 @pytest.fixture
 def probe(monkeypatch: pytest.MonkeyPatch) -> _ProbeDriver:
     driver = _ProbeDriver()
-    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=driver, interactions=app.interactions))
+    monkeypatch.setattr(
+        tai42_app,
+        "_impl",
+        SimpleNamespace(tools=driver, interactions=app.interactions, presets=deployment_presets("p")),
+    )
     return driver
 
 

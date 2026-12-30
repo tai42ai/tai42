@@ -58,6 +58,18 @@ class PresetVersionNotFoundError(PresetError):
         super().__init__(name, f"preset {name!r} has no{detail} version")
 
 
+class PresetActiveVersionMovedError(PresetError):
+    """The ``version`` a write was checked against is no longer preset ``name``'s active one."""
+
+    # Another write moved the active version after the caller's check.
+    __tai_error_kind__ = ErrorKind.CONFLICT
+
+    def __init__(self, name: str, version: int):
+        """Record the preset ``name`` and the checked ``version``."""
+        self.version = version
+        super().__init__(name, f"version {version} of preset {name!r} is no longer the active one")
+
+
 class PresetNameConflictError(PresetError):
     """The preset ``name`` collides with an existing base tool.
 

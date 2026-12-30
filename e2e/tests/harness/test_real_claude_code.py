@@ -4,6 +4,7 @@ session runs on, and the check of the engine's release."""
 from __future__ import annotations
 
 import importlib.metadata
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -69,13 +70,12 @@ def test_this_environment_holds_the_release_the_kind_is_written_against() -> Non
 
 def test_an_error_on_the_log_is_no_pinned_engine() -> None:
     refused = {"event": "error", "data": {"code": "engine_version_mismatch", "message": "not the pin"}}
-    with pytest.raises(AssertionError) as raised:
+    with pytest.raises(AssertionError, match=re.escape(f"the session logged {[refused['data']]}")):
         real_claude_code.assert_the_pinned_engine_answered([refused])
-    assert str(raised.value) == f"the session logged {[refused['data']]}"
 
 
 def test_another_release_in_this_environment_is_no_pinned_engine(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.0.1")
-    with pytest.raises(AssertionError) as raised:
+    message = "this environment holds claude-agent-sdk 0.0.1, not the kind's pin 0.2.187"
+    with pytest.raises(AssertionError, match=re.escape(message)):
         real_claude_code.assert_the_pinned_engine_answered([])
-    assert str(raised.value) == "this environment holds claude-agent-sdk 0.0.1, not the kind's pin 0.2.187"

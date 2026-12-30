@@ -1,4 +1,4 @@
-"""The pending question a visitor's answer or reaction may go to: their own, and one this plugin forwards.
+"""The pending question a visitor's answer or reaction may go to: their own, and one answered in this chat.
 
 Both question doors read it before they act, and refuse every question the visitor may not act on with one
 not-found, uniform in text and code — a foreign question, an unknown one, one completed at its own page, one
@@ -26,20 +26,18 @@ def question_gone() -> JSONResponse:
 
 
 @dataclass(frozen=True)
-class ForwardableQuestion:
-    """A pending question the visitor owns, and the callback door its answer or reaction is forwarded to."""
+class AnswerableQuestion:
+    """A pending question the visitor owns, and the callback URL its answer or reaction is claimed by."""
 
     record: QuestionRecord
     callback_url: str
 
 
-async def peek_forwardable_question(
-    registration: SessionRegistration, interaction_id: str
-) -> ForwardableQuestion | None:
+async def peek_answerable_question(registration: SessionRegistration, interaction_id: str) -> AnswerableQuestion | None:
     """The pending question ``interaction_id`` READ for this visitor, never claimed; ``None`` where they may not act.
 
     A record is the visitor's only when BOTH its web route identity and its address are theirs, so a foreign
-    question is never revealed as existing; a record with no forward target was completed at its own page.
+    question is never revealed as existing; a record with no callback URL is completed at its own page.
     """
     pending = await peek_question(interaction_id)
     if (
@@ -49,4 +47,4 @@ async def peek_forwardable_question(
         or pending.address != registration.visitor_id
     ):
         return None
-    return ForwardableQuestion(record=pending, callback_url=pending.callback_url)
+    return AnswerableQuestion(record=pending, callback_url=pending.callback_url)

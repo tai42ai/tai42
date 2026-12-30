@@ -293,15 +293,13 @@ def test_validate_input_schema_over_supported_base_is_valid(versioning_pg):
     asyncio.run(run())
 
 
-def test_validate_version_mode_input_schema_over_unsupported_base_is_invalid(versioning_pg):
+def test_validate_version_input_schema_over_unsupported_base_is_invalid(versioning_pg):
     async def run():
         async with instance.app.app_context(_manifest()):
             _declare_support()
-            # VERSION mode (a preset already exists): setting an input_schema on an
-            # unsupported base is invalid, mirroring the save-version door.
             assert (await _create("vm", "weather")).status_code == 200
-            resp = await router.validate_preset(
-                json_request("POST", "/api/presets/validate", body={"name": "vm", "input_schema": _IN_SCHEMA})
+            resp = await router.validate_version(
+                json_request("POST", "/api/presets/vm/versions/validate", body={"input_schema": _IN_SCHEMA}, name="vm")
             )
             assert resp.status_code == 200, response_error(resp)
             verdict = response_data(resp)
@@ -343,8 +341,8 @@ def test_fixed_kwargs_input_schema_channel_unaffected(versioning_pg):
 
 def test_save_version_absent_input_schema_over_unsupported_base_ok(versioning_pg):
     # A save that does not mention input_schema over an unsupported base is fine (carry-forward
-    # of ``None`` never trips the authoring gate) — proves the presence flag, not ``None``,
-    # drives the sentinel.
+    # of ``None`` never trips the authoring gate) — an absent field is not
+    # ``None``.
     async def run():
         async with instance.app.app_context(_manifest()):
             _declare_support()

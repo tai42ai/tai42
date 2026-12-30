@@ -22,11 +22,6 @@ class WebSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="CHANNEL_WEB_")
 
-    http_timeout_seconds: float = Field(
-        default=30.0,
-        gt=0,
-        description="Longest one forward of a visitor's answer to the platform may take, in seconds.",
-    )
     transcript_max_entries: int = Field(
         default=1000,
         gt=0,
@@ -58,9 +53,9 @@ class WebSettings(TaiBaseSettings):
     session_cookie_secure: bool = Field(
         default=True,
         description=(
-            "Whether the visitor session cookie is marked Secure (named __Host-tai_web_session at /). Set false only "
-            "where the page is served over plain http; there a Secure cookie is never stored and each request starts a "
-            "new session."
+            "Whether the visitor session cookies, one per chat, are marked Secure (named "
+            "__Host-tai_web_session.<chat id> at /). Set false only where the page is served over plain http; there a "
+            "Secure cookie is never stored and each request starts a new session."
         ),
     )
     session_ttl_seconds: int = Field(
@@ -82,9 +77,7 @@ class WebSettings(TaiBaseSettings):
     max_answer_retries: int = Field(
         default=5,
         gt=0,
-        description=(
-            "Times a visitor may answer one question again after forwarding their answer was refused, failed or lost."
-        ),
+        description="Times a visitor may answer one question again after their answer was refused, failed or lost.",
     )
     max_body_bytes: int = Field(
         default=65536,
@@ -115,10 +108,13 @@ class WebSettings(TaiBaseSettings):
     entry_attempts_per_window: int = Field(
         default=10,
         gt=0,
-        description="Entry-code tries one client may make on a gated chat per window; more are refused.",
+        description=(
+            "Wrong entry codes one client may present on a gated chat per window; at the cap every code is refused "
+            "until the window passes."
+        ),
     )
     entry_throttle_window_seconds: int = Field(
-        default=300, gt=0, description="Length in seconds of the window entry-code tries are counted in."
+        default=300, gt=0, description="Length in seconds of the window wrong entry codes are counted in."
     )
     max_attachments_per_message: int = Field(
         default=10,

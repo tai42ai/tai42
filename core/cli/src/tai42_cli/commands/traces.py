@@ -62,9 +62,10 @@ def span_value(
         str | None, typer.Option("--pointer", help="RFC 6901 JSON pointer into the field (e.g. /messages/0).")
     ] = None,
 ) -> None:
-    """Read one span field's value with every record reference resolved.
+    r"""Read one span field's value with every record reference resolved.
 
-    Example: ``tai traces value trace_abc span_1 --field output --pointer /outputs/n``
+    Example: ``tai traces value trace_abc span_1 --field output \
+    --pointer /outputs/n``
     """
     ctx_obj = app_context(ctx)
     params = compact({"field": field, "pointer": pointer})

@@ -276,11 +276,17 @@ def seed_studio_routes(resources: StackResources) -> None:
     )
 
 
+#: The owner of the browser-e2e studio stack's root key.
+STUDIO_OWNER_ID = "studio-owner"
+
+
 def seed_studio_auth(infra: Infra, resources: StackResources, *, api_key: str) -> str:
     """Seed the browser-e2e studio stack's auth: a ``*``-scope root key pinned to
     ``api_key`` (the value Playwright pastes at ``/login``), and the tier-two
     route→resource table (:func:`seed_studio_routes`). Returns the raw root token."""
-    raw = seed_owner_and_key(infra, resources, owner_id="studio-owner", key_id="studio-root", scopes=["*"], raw=api_key)
+    raw = seed_owner_and_key(
+        infra, resources, owner_id=STUDIO_OWNER_ID, key_id="studio-root", scopes=["*"], raw=api_key
+    )
     seed_studio_routes(resources)
     return raw
 
@@ -320,8 +326,7 @@ def seed_bridge_authz(infra: Infra, resources: StackResources) -> str:
     The channel inbound/status routes carry their OWN signature auth (Twilio HMAC, Meta
     X-Hub-Signature-256), so they must resolve to ``public`` or the access-control guard
     would 403 them before the plugin's signature check runs. The authed channel doors under
-    that public family (the web entry-gate management doors, the WhatsApp Flow encryption
-    door) are re-pinned to ``e2e-all``. Every other path maps to the
+    that public family (the web entry-gate management doors) are re-pinned to ``e2e-all``. Every other path maps to the
     ``e2e-all`` scope the root satisfies and the tests mint keys against; ``/metrics`` (an
     authed route the operator opens) is pinned public, and the readiness probes are public by
     their own declaration so boot's readiness wait is not itself denied. Returns the raw root
@@ -340,9 +345,6 @@ def seed_bridge_authz(infra: Infra, resources: StackResources) -> str:
             # across tiers, so the path resolving to BOTH ids stays protected — an unauthed
             # caller is refused, the operator (root) is admitted.
             ("/bridge-web-gates", "e2e-all", r"^/api/channels/web/gates(?:/.*)?$"),
-            # The WhatsApp Flow encryption provisioning door is authed and admin-only: pinned to
-            # e2e-all for the same reason, so an unauthed caller is refused before the fence.
-            ("/bridge-whatsapp-flow-encryption", "e2e-all", r"^/api/channels/whatsapp/flow-encryption$"),
             # The readiness probes, the interactions callback and the served-media routes need
             # no row: all register ``authed=False``, so the verifier's declared-public tier
             # publics them straight from the route registration, above the route table.

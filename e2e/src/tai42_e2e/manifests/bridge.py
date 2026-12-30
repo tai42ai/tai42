@@ -13,17 +13,22 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from tai42_e2e.manifests.agent_templates import agent_kind_row
 from tai42_e2e.manifests.channels import (
+    _CALLBACK_DOOR_ENV,
+    CHANNELS_PROBE_INTERVAL_SECONDS,
     _require_stub,
     _slack_channel_env,
     _telegram_channel_env,
+    _twilio_channel_env,
     _web_channel_env,
 )
+from tai42_e2e.manifests.connectors import _connector_rows, connector_keys_env, packaged_installed_connector
 from tai42_e2e.manifests.feature_env import (
     STUB_CHANNEL_MODULE,
     _base_env,
     _memory_checkpoint_env,
     _switch,
 )
+from tai42_e2e.manifests.neutral_accounts import with_accounts_sign_in
 from tai42_e2e.manifests.sessions import SANDBOX_FAKE_MODULE
 from tai42_e2e.manifests.tool_entries import (
     _CORE_ROUTERS,
@@ -38,11 +43,8 @@ from tai42_e2e_kinds.names import FAKE_KIND_MODULE
 if TYPE_CHECKING:
     from tai42_e2e.variants import Variants
 
-# Twilio deployment numbers (a channel route's ``our_identity`` = the number we are texted
+# Twilio deployment numbers (a connection's account = the number we are texted
 # at). A and B are two numbers under the one fake account — the multi-identity leg.
-BRIDGE_TWILIO_ACCOUNT_SID = "ACe2ebridge000000000000000000000000"
-
-
 BRIDGE_TWILIO_FROM = "+15550100001"
 
 
@@ -57,10 +59,7 @@ BRIDGE_TWILIO_CLIENT = "+15559001111"
 BRIDGE_TWILIO_CLIENT_B = "+15559002222"
 
 
-# WhatsApp phone_number_ids (a channel route's ``our_identity``).
-BRIDGE_WHATSAPP_PHONE_ID = "111000111000111"
-
-
+# Two more WhatsApp phone_number_ids beside the default account's.
 BRIDGE_WHATSAPP_PHONE_ID_B = "222000222000222"
 
 
@@ -72,10 +71,11 @@ BRIDGE_WHATSAPP_PHONE_ID_C = "333000333000333"
 BRIDGE_WHATSAPP_CLIENT = "15559003333"
 
 
-# The WhatsApp Business Account id owning Flows — the form-delivery path creates a
-# form ask's Flow under it (only the mock leg needs a fixed value; a real leg reads
-# the operator's own WABA from env).
-BRIDGE_WHATSAPP_WABA_ID = "waba000111000111"
+# A person the bare WhatsApp profile's recipient list admits, and the list's entry for them as an operator types it.
+BRIDGE_WHATSAPP_LISTED_CLIENT = "16505550147"
+
+
+BRIDGE_WHATSAPP_LISTED_ENTRY = "+1 (650) 555-0147"
 
 
 # Cost-cap bounds: max concurrent turns per worker; max turns per client_address per hour.
@@ -153,64 +153,30 @@ _WORKING_SIGNAL_MAX_MESSAGE_CHARS = {
 }
 
 
-def _bridge_twilio_env(res: StackResources, *, real: bool) -> dict[str, str]:
-    if real:
-        # HARNESS-MAP: TEST_TO -> default + sole allowlisted recipient; no API_BASE_URL
-        # (plugin default = real api.twilio.com).
-        to = os.environ["CHANNEL_TWILIO_TEST_TO"]
-        return {
-            "CHANNEL_TWILIO_ACCOUNT_SID": os.environ["CHANNEL_TWILIO_ACCOUNT_SID"],
-            "CHANNEL_TWILIO_AUTH_TOKEN": os.environ["CHANNEL_TWILIO_AUTH_TOKEN"],
-            "CHANNEL_TWILIO_FROM": os.environ["CHANNEL_TWILIO_FROM"],
-            "CHANNEL_TWILIO_REDIS_URL": res.redis_url,
-            "CHANNEL_TWILIO_DEFAULT_RECIPIENT": to,
-            "CHANNEL_TWILIO_ALLOWED_RECIPIENTS": to,
-        }
-    return {
-        "CHANNEL_TWILIO_ACCOUNT_SID": BRIDGE_TWILIO_ACCOUNT_SID,
-        "CHANNEL_TWILIO_AUTH_TOKEN": secrets.token_hex(16),
-        "CHANNEL_TWILIO_FROM": BRIDGE_TWILIO_FROM,
-        "CHANNEL_TWILIO_API_BASE_URL": _require_stub(res.twilio_api_base_url, "twilio"),
-        "CHANNEL_TWILIO_REDIS_URL": res.redis_url,
-        "CHANNEL_TWILIO_DEFAULT_RECIPIENT": BRIDGE_TWILIO_CLIENT,
-        "CHANNEL_TWILIO_ALLOWED_RECIPIENTS": ",".join([BRIDGE_TWILIO_CLIENT, BRIDGE_TWILIO_CLIENT_B]),
-    }
-
-
-# The Flow data-endpoint URL a mock stack configures on its endpoint-driven Flows. The WhatsApp stub
-# records it on the Flow create and never calls it (the legs drive the SUT's endpoint themselves),
-# so it names a reserved ``.test`` host.
-BRIDGE_WHATSAPP_FLOW_ENDPOINT_URI = "https://flow-endpoint.e2e.test/api/channels/whatsapp/flow-data"
-
-
 def _bridge_whatsapp_env(res: StackResources, *, real: bool) -> dict[str, str]:
     if real:
-        # HARNESS-MAP: DEFAULT_PHONE_NUMBER_ID is our_identity, TEST_TO the allowlisted
-        # wa_id; the VERIFY_TOKEN is operator-set (shared with Meta's dashboard
-        # subscription). No API_BASE_URL (plugin default = real graph.facebook.com).
+        # HARNESS-MAP: TEST_TO is the allowlisted wa_id; the VERIFY_TOKEN is operator-set
+        # (shared with Meta's dashboard subscription). No API_BASE_URL (plugin default =
+        # real graph.facebook.com).
         return {
-            "CHANNEL_WHATSAPP_ACCESS_TOKEN": os.environ["CHANNEL_WHATSAPP_ACCESS_TOKEN"],
             "CHANNEL_WHATSAPP_APP_SECRET": os.environ["CHANNEL_WHATSAPP_APP_SECRET"],
             "CHANNEL_WHATSAPP_VERIFY_TOKEN": os.environ["CHANNEL_WHATSAPP_VERIFY_TOKEN"],
             "CHANNEL_WHATSAPP_REDIS_URL": res.redis_url,
-            "CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID": os.environ["CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID"],
             "CHANNEL_WHATSAPP_ALLOWED_RECIPIENTS": os.environ["CHANNEL_WHATSAPP_TEST_TO"],
         }
     return {
-        "CHANNEL_WHATSAPP_ACCESS_TOKEN": "e2e-whatsapp-access-token",
         "CHANNEL_WHATSAPP_APP_SECRET": secrets.token_hex(16),
         "CHANNEL_WHATSAPP_VERIFY_TOKEN": secrets.token_hex(16),
+        # The connector offers its sign-up way only where the app and its sign-up configuration are named.
+        "CHANNEL_WHATSAPP_APP_ID": "900000000000001",
+        "CHANNEL_WHATSAPP_SIGNUP_CONFIG_ID": "900000000000002",
         "CHANNEL_WHATSAPP_API_BASE_URL": _require_stub(res.whatsapp_api_base_url, "whatsapp"),
         "CHANNEL_WHATSAPP_REDIS_URL": res.redis_url,
-        "CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID": BRIDGE_WHATSAPP_PHONE_ID,
-        # The WABA a form ask's WhatsApp Flow is created under (form-delivery path only).
-        "CHANNEL_WHATSAPP_WABA_ID": BRIDGE_WHATSAPP_WABA_ID,
         "CHANNEL_WHATSAPP_ALLOWED_RECIPIENTS": BRIDGE_WHATSAPP_CLIENT,
         # The business key pair, fresh per stack, an endpoint-driven form (a reacting or
-        # shape-checked one) publishes and is served with: the provisioning door derives and
-        # registers its public half, and the legs encrypt their data-endpoint requests to it.
+        # shape-checked one) publishes and is served with: a number's connect registers its
+        # public half, and the legs encrypt their data-endpoint requests to it.
         "CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY": _fresh_flow_private_key(),
-        "CHANNEL_WHATSAPP_FLOW_ENDPOINT_URI": BRIDGE_WHATSAPP_FLOW_ENDPOINT_URI,
     }
 
 
@@ -225,17 +191,21 @@ def _fresh_flow_private_key() -> str:
 
 
 def _bridge_channel_env(res: StackResources) -> dict[str, str]:
-    """The twilio + whatsapp + web ``CHANNEL_*`` env for the bridge profile: per-plugin
-    credential, a random per-stack inbound secret, the API base URL pointed at that medium's
-    recording stub, the correlation store on this stack's Redis DB, and the ask
-    recipient policy (a default twilio recipient; an allowlisted whatsapp wa_id).
+    """The twilio + whatsapp + web ``CHANNEL_*`` env for the bridge profile: whatsapp's random
+    per-stack inbound secret, the API base URL pointed at that medium's recording stub, the
+    correlation store on this stack's Redis DB, and the ask recipient policy (a default twilio
+    recipient; an allowlisted whatsapp wa_id). No account stands in it: each is connected after boot.
 
     twilio / whatsapp are independently mock-or-real (``TAI_E2E_REAL``): a real medium
-    drops its stub base URL (plugin default = live vendor) and reads its credential +
-    test recipient from the operator template. All-mock (default) is byte-for-byte
-    today's env. web has no vendor at all, so it is always real."""
+    drops its stub base URL (plugin default = live vendor) and reads its test recipient from
+    the operator template. web has no vendor at all, so it is always real."""
     switch = _switch()
-    env = _bridge_twilio_env(res, real=switch.is_real("twilio"))
+    env = _twilio_channel_env(
+        res,
+        real=switch.is_real("twilio"),
+        default_recipient=BRIDGE_TWILIO_CLIENT,
+        allowed_recipients=(BRIDGE_TWILIO_CLIENT, BRIDGE_TWILIO_CLIENT_B),
+    )
     env.update(_bridge_whatsapp_env(res, real=switch.is_real("whatsapp")))
     env.update(_web_channel_env(res))
     return env
@@ -248,13 +218,15 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
     checkpoint provider (conversation continuity lives in the serve worker that ran the
     turn, so a spec pins its inbound fires to one replica), the twilio + whatsapp + web
     channel plugins (twilio/whatsapp outbound pointed at their in-process stubs; web has no
-    vendor — its public chat page, message route and SSE stream ARE the medium). Access control is ON so
+    vendor — its public chat page, message route and SSE stream ARE the medium), and the twilio and
+    whatsapp connectors with the routers their accounts are connected through. Access control is ON so
     the API door resolves a caller principal and the turn runs AS a route's bound execution
     key; the ``bridge_stack`` fixture seeds the root key + the public-channel-route
     table before boot. The backup router is mounted so a suite on this stack can read what the
     platform stored through a backup export: the ``versioned_documents`` section a preset save
     leaves (exported and restored), and the ``storage`` section the media ingest writes. The principals
-    door is mounted so a suite on this stack makes an owner other than the root's. The agents and
+    door is mounted so a suite on this stack makes an owner other than the root's, and the accounts
+    provider is installed so a person signs in. The agents and
     sessions families are mounted with the fake kind over the fake sandbox provider, so a route whose
     ``agent`` target names a template of the fake kind opens a session per address, whose turn answers
     its input's text back; the media door is mounted so an api door message names the uploads its
@@ -267,8 +239,16 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
             "tai42_channel_whatsapp.register",
             "tai42_channel_web.register",
         ],
+        "connectors": _connector_rows(
+            [
+                packaged_installed_connector("tai42_channel_twilio"),
+                packaged_installed_connector("tai42_channel_whatsapp"),
+            ]
+        ),
         "routers_modules": [
             *_CORE_ROUTERS,
+            "tai42_skeleton.routers.connections",
+            "tai42_skeleton.routers.connectors",
             "tai42_skeleton.routers.conversations",
             "tai42_skeleton.routers.channels",
             "tai42_skeleton.routers.checkpoints",
@@ -294,6 +274,8 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
             {"title": "builtin-pairing", "module": "tai42_skeleton.tools.builtin.get_pairing_code"},
             # A run states its conversation's language.
             {"title": "builtin-language", "module": "tai42_skeleton.tools.builtin.conversation_language"},
+            # A run shows or stops its conversation's working-on-it indicator.
+            {"title": "builtin-working-signal", "module": "tai42_skeleton.tools.builtin.working_signal"},
             # The in-process conversation door tools (send_conversation_message / _event): a run
             # posts to a route or an existing thread under the deployment's own identity.
             {"title": "builtin-doors", "module": "tai42_skeleton.tools.builtin.doors"},
@@ -309,6 +291,7 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
     env["CONVERSATIONS_REDIS_URL"] = res.redis_url
     env["CONVERSATIONS_PREFIX"] = f"{res.bus_namespace}:conversations"
     env.update(_memory_checkpoint_env())
+    env.update(connector_keys_env(res))
     env.update(_bridge_channel_env(res))
     # Small delivery ceiling + backoff so an undeliverable answer reaches terminal ``failed`` fast.
     env["CONVERSATIONS_DELIVERY_MAX_ATTEMPTS"] = "2"
@@ -320,15 +303,12 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
     # Sync-door acquire bound pinned low so a cross-worker contended door refuses fast.
     env["CONVERSATIONS_SYNC_DOOR_WAIT_SECONDS"] = str(BRIDGE_SYNC_DOOR_WAIT_SECONDS)
     env["STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS"] = str(BRIDGE_STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS)
-    # Loopback callbacks share one 127.0.0.1 bucket; pin the limiter windows high so test
-    # volume never trips it.
-    env["TAI_RATE_LIMIT_FAMILIES__INTERACTIONS_CALLBACK__LIMIT"] = "100000"
-    env["TAI_RATE_LIMIT_FAMILIES__INTERACTIONS_CALLBACK__BURST"] = "100000"
+    env.update(_CALLBACK_DOOR_ENV)
     switch = _switch()
     # A real inbound channel (twilio/whatsapp) mints the ask callback into its
     # outbound over the public origin instead of replica-B loopback; empty on all-mock.
     bridge_public_keys = ["TAI_PUBLIC_BASE_URL"] if any(switch.is_real(s) for s in ("twilio", "whatsapp")) else []
-    return StackConfig(
+    config = StackConfig(
         name="bridge",
         topology=Topology.REPLICAS,
         manifest=manifest,
@@ -339,7 +319,24 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
         replica_b_origin_env_keys=["TAI_PUBLIC_BASE_URL"],
         public_base_url_env_keys=bridge_public_keys,
         public_base_url=switch.public_base_url,
+        # A sign-up way's flow signs the deployment origin and validates it against this list fail-closed.
+        origin_allowlist_env_keys=["CONNECTORS_REDIRECT_URI_ALLOWLIST"],
     )
+    return with_accounts_sign_in(config)
+
+
+def build_whatsapp_bare_stack(res: StackResources, variants: Variants) -> StackConfig:
+    """The bridge profile as a deployment that set no forms key runs it: a number connects without one, and a form
+    that needs the data endpoint cannot be drawn. Its recipient list holds an entry typed with marks, and each
+    account's credential is probed every ``CHANNELS_PROBE_INTERVAL_SECONDS``."""
+    base = build_bridge_stack(res, variants)
+    env = {
+        **base.env,
+        "CHANNEL_WHATSAPP_ALLOWED_RECIPIENTS": BRIDGE_WHATSAPP_LISTED_ENTRY,
+        "CHANNELS_PROBE_INTERVAL_SECONDS": str(CHANNELS_PROBE_INTERVAL_SECONDS),
+    }
+    del env["CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY"]
+    return dataclasses.replace(base, name="whatsapp-bare", env=env)
 
 
 def build_route_park_stack(res: StackResources, variants: Variants) -> StackConfig:
@@ -396,16 +393,29 @@ def build_route_park_stack(res: StackResources, variants: Variants) -> StackConf
     )
 
 
+# The Twilio number tools, each a module of its own.
+_NUMBER_TOOLS = ("list_twilio_numbers", "get_twilio_number_webhook", "set_twilio_number_webhook")
+
+# The WhatsApp template tools and the one that subscribes the app, each a module of its own.
+_WHATSAPP_TOOLS = (
+    "register_whatsapp_template",
+    "list_whatsapp_templates",
+    "delete_whatsapp_template",
+    "subscribe_whatsapp_app",
+)
+
+
 def build_media_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
     """The bridge profile carrying ALL FOUR vendor channels — telegram + slack alongside
     twilio + whatsapp (and web) — for the inbound-media bridge and unsupported-inbound suites.
 
     Identical to :func:`build_bridge_stack` (backend + metrics + the redis conversations backend +
     the hooks manager an unsupported event is observed through) with the telegram + slack channel
-    plugins added, so one stack bridges a media inbound to a turn AND replies + emits the platform
-    rejection event on every channel. Telegram's ``setWebhook`` builds its inbound-door URL from
-    ``TAI_PUBLIC_BASE_URL``, which the base stack already fills with replica B's origin; the shared
-    ``^/api/channels/.*$`` public route already covers the telegram + slack inbound doors."""
+    plugins and their connectors added, the Twilio number tools and the WhatsApp template tools, so one stack
+    bridges a media inbound to a turn AND replies + emits the platform rejection event on every channel. A connected
+    bot's ``setWebhook`` builds its inbound-door URL from ``TAI_PUBLIC_BASE_URL``, which the base stack already
+    fills with replica B's origin; the shared ``^/api/channels/.*$`` public route already covers the
+    telegram + slack inbound doors."""
     base = build_bridge_stack(res, variants)
     switch = _switch()
     manifest = {
@@ -414,6 +424,26 @@ def build_media_bridge_stack(res: StackResources, variants: Variants) -> StackCo
             *base.manifest["channel_modules"],
             "tai42_channel_telegram.register",
             "tai42_channel_slack.register",
+        ],
+        "connectors": [
+            *base.manifest["connectors"],
+            *_connector_rows(
+                [
+                    packaged_installed_connector("tai42_channel_telegram"),
+                    packaged_installed_connector("tai42_channel_slack"),
+                ]
+            ),
+        ],
+        "tools": [
+            *base.manifest["tools"],
+            *(
+                {"title": name, "module": f"tai42_tools_twilio.tools.{name}", "connector": "twilio"}
+                for name in _NUMBER_TOOLS
+            ),
+            *(
+                {"title": name, "module": f"tai42_tools_whatsapp.tools.{name}", "connector": "whatsapp"}
+                for name in _WHATSAPP_TOOLS
+            ),
         ],
     }
     # The blob provider the ingest chokepoint writes through is already live on the base stack (its

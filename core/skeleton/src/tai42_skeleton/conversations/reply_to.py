@@ -44,11 +44,15 @@ class _Mark(Enum):
     NO_TEXT = "no_text"
 
 
-def _sent_text(record: ConversationRecord, part: int) -> str:
-    """The text of answer part ``part`` the record sent: its ``answer`` when it has one part."""
-    if record.answer_parts:
-        return record.answer_parts[part].message
-    return record.answer or ""
+def _sent_text(record: ConversationRecord, index: int) -> str:
+    """The text the record's send ``index`` carried: its characters of its answer part, past the part's earlier sends.
+
+    A record with no parts sent its ``answer``.
+    """
+    sent = record.sends[index]
+    text = record.answer_parts[sent.part].message if record.answer_parts else record.answer or ""
+    start = sum(earlier.chars for earlier in record.sends[:index] if earlier.part == sent.part)
+    return text[start : start + sent.chars]
 
 
 def _ask_reply_text(answer: object) -> str:
@@ -70,7 +74,9 @@ def _paired(record: ConversationRecord, medium_message_id: str) -> list[str | _M
         else:
             paired.append(_ask_reply_text(reply.answer))
     paired.extend(
-        _sent_text(record, sent.part) for sent in record.sends if medium_message_id in sent.provider_message_ids
+        _sent_text(record, index)
+        for index, sent in enumerate(record.sends)
+        if medium_message_id in sent.provider_message_ids
     )
     return [_Mark.NO_TEXT if isinstance(text, str) and not text.strip() else text for text in paired]
 

@@ -25,22 +25,34 @@ from tai42_kit.utils.data.json_schema_util import schema_validator
 from tai42_skeleton.states.store.trace import _abs_regime_paths, _traced_paths
 
 if TYPE_CHECKING:
+    from tai42_contract.states.ownership import StateOwnership, StateTemplateOwnership
     from tai42_kit.states.templates import StateTemplate
 
     from tai42_skeleton.states.store import PostgresStatesStore
 
 
 @dataclass(frozen=True, slots=True)
+class StoredTemplate:
+    """A template row at one ``version``: its ``body``, its rendered ``programs`` by name, its ownership."""
+
+    version: int
+    body: dict[str, Any]
+    programs: dict[str, str]
+    ownership: StateTemplateOwnership
+
+
+@dataclass(frozen=True, slots=True)
 class AttachmentRow:
-    """One attachment on a state as the snapshot holds it, with the attached template's version, body and programs."""
+    """One attachment on a state as the snapshot holds it, with the attached template as it is stored.
+
+    ``attached`` is ``None`` where no template stands under the name.
+    """
 
     template: str
     path: tuple[str, ...]
     parameters: dict[str, Any]
     declarations: dict[str, Any]
-    template_version: int
-    body: dict[str, Any]
-    programs: dict[str, str]
+    attached: StoredTemplate | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +67,7 @@ class StateEntry:
     """
 
     version: int
+    ownership: StateOwnership
     effective_schema: dict[str, Any]
     validator: Draft202012Validator
     regime_paths: list[tuple[list[Any], str, str]]
@@ -66,16 +79,13 @@ class StateEntry:
 
 @dataclass(frozen=True, slots=True)
 class TemplateEntry:
-    """A template row at one ``version``: its stored ``body``, its rendered ``programs`` by name, the template.
+    """A stored template and the validated template of its inline fragment.
 
-    ``template`` is the validated template of an inline fragment.
     A template whose fragment is stored by id carries ``template=None``: it is resolved through the
     resource manager on use, so it follows the stored resource.
     """
 
-    version: int
-    body: dict[str, Any]
-    programs: dict[str, str]
+    stored: StoredTemplate
     template: StateTemplate | None
 
 
@@ -86,26 +96,37 @@ def _attachment_rows(rows: list[dict[str, Any]]) -> tuple[AttachmentRow, ...]:
             path=tuple(row["path"] or []),
             parameters=dict(row["parameters"] or {}),
             declarations=dict(row["declarations"] or {}),
-            template_version=int(row["template_version"]),
-            body=row["body"] or {},
-            programs=row["programs"],
+            attached=None
+            if row["template_version"] is None
+            else StoredTemplate(
+                version=int(row["template_version"]),
+                body=row["body"],
+                programs=row["programs"],
+                ownership=row["template_ownership"],
+            ),
         )
         for row in rows
     )
 
 
 def build_state_entry(
-    version: int, effective_schema: dict[str, Any], attachment_rows: list[dict[str, Any]], row: dict[str, Any] | None
+    version: int,
+    ownership: StateOwnership,
+    effective_schema: dict[str, Any],
+    attachment_rows: list[dict[str, Any]],
+    row: dict[str, Any] | None,
 ) -> StateEntry:
-    """Build a :class:`StateEntry` from a declaration's effective schema and its attachments JOIN rows."""
+    """Build a :class:`StateEntry` from a declaration's ownership, effective schema and attachments JOIN rows."""
     attachments = _attachment_rows(attachment_rows)
     served = tuple(
         StateRegimeRule(path=[*a.path, *rule["path"]], regime=rule["regime"])
         for a in attachments
-        for rule in a.body.get("regimes") or []
+        if a.attached is not None
+        for rule in a.attached.body.get("regimes") or []
     )
     return StateEntry(
         version=version,
+        ownership=ownership,
         effective_schema=effective_schema,
         validator=schema_validator(effective_schema),
         regime_paths=_abs_regime_paths(attachment_rows),
@@ -161,15 +182,15 @@ class CatalogSnapshot:
     async def write_entry(self, cur: Any, state: str, version: int) -> StateEntry:
         """The entry a write path validates and applies with, on the write's own transaction.
 
-        ``version`` is the one the write read under its declaration lock. A miss reads the effective
-        schema and the attachments on ``cur`` (the same transaction, so consistent with the lock)
-        and inserts the entry.
+        ``version`` is the one the write read under its declaration lock. A miss reads the ownership, the
+        effective schema and the attachments on ``cur`` (the same transaction, so consistent with the
+        lock) and inserts the entry.
         """
         cached = self.state_at(state, version)
         if cached is not None:
             return cached
-        effective_schema, attachment_rows = await self._store.read_state_entry_rows(cur, state)
-        return self.insert_state(state, build_state_entry(version, effective_schema, attachment_rows, None))
+        ownership, effective_schema, attachment_rows = await self._store.read_state_entry_rows(cur, state)
+        return self.insert_state(state, build_state_entry(version, ownership, effective_schema, attachment_rows, None))
 
     async def catalog_entry(self, state: str) -> StateEntry | None:
         """The entry with the full declaration row, after one ``SELECT version`` probe; ``None`` when undeclared."""
@@ -194,14 +215,16 @@ class CatalogSnapshot:
             # A write path built this version's artifacts already: keep them (the same validator
             # object serves every write at one version) and add the row.
             return self.insert_state(state, dataclasses.replace(existing, row=row))
-        return self.insert_state(state, build_state_entry(read_version, row["effective_schema"], attachment_rows, row))
+        return self.insert_state(
+            state, build_state_entry(read_version, row["ownership"], row["effective_schema"], attachment_rows, row)
+        )
 
     # -- templates ---------------------------------------------------------------
     def template_at(self, name: str, version: int) -> TemplateEntry | None:
         """The template entry for ``name`` at exactly ``version``, or ``None``."""
         with self._lock:
             entry = self._templates.get(name)
-        return entry if entry is not None and entry.version == version else None
+        return entry if entry is not None and entry.stored.version == version else None
 
     def insert_template(self, name: str, entry: TemplateEntry) -> TemplateEntry:
         """Store ``entry`` unless a higher version is already held; return ``entry``.
@@ -211,7 +234,7 @@ class CatalogSnapshot:
         """
         with self._lock:
             current = self._templates.get(name)
-            if current is None or current.version <= entry.version:
+            if current is None or current.stored.version <= entry.stored.version:
                 self._templates[name] = entry
         return entry
 

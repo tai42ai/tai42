@@ -27,10 +27,10 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 from tai42_contract.monitoring import MonitoringLevel, Span, SpanKind
+from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.monitoring import get_monitoring
 from tai42_skeleton.monitoring.span_metadata import error_span_metadata
-from tai42_skeleton.runs.recorded_values import error_text
 
 # ``messaging.*`` follow the OpenTelemetry messaging semantic-convention names, so the
 # spans read uniformly across channels on the backend.

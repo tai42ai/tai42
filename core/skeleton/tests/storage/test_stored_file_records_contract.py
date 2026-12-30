@@ -110,6 +110,18 @@ async def test_a_read_under_a_prefix_answers_the_records_whose_key_starts_with_i
     assert read == [(key, record) for key, record in await store.read_all() if key in wanted]
 
 
+async def test_the_ids_starting_with_one_of_several_texts_are_answered_once_each_in_order(records: Records) -> None:
+    store, token = records
+    wanted = [f"{token}/a@b", f"{token}/a@b@he", f"{token}/d/c_@fr"]
+    for key in [*wanted, f"{token}/a", f"{token}/ab", f"{token}/d/cx@fr"]:
+        await _claimed(store, key, StoredFileOwnership(owner="alice"))
+
+    starts = [f"{token}/d/c_@", f"{token}/a@", f"{token}/a@b@", f"{token}/none@"]
+
+    assert await store.ids_starting_with(starts) == wanted
+    assert await store.ids_starting_with([f"{token}/none@"]) == []
+
+
 async def test_a_stored_file_s_record_is_claimed_once_and_a_second_claim_writes_nothing(records: Records) -> None:
     store, token = records
     key = f"{token}/a.txt"

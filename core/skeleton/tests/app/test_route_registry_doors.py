@@ -105,13 +105,22 @@ def test_a_route_matching_its_door_is_registered_under_it() -> None:
 
 
 def _mount(registry: RouteRegistry, door: str) -> None:
-    registry.record_mounted(path="/door-probe/mcp", methods=["GET", "POST"], name="probe-mount", door=door, summary="s")
+    registry.record_mounted(
+        path="/door-probe/mcp",
+        methods=["GET", "POST"],
+        name="probe-mount",
+        door=door,
+        summary="s",
+        ahead_of_handlers=True,
+    )
 
 
 def test_a_mount_with_no_door_fails_at_registration() -> None:
     registry = RouteRegistry()
     with pytest.raises(TypeError, match="door"):
-        registry.record_mounted(path="/door-probe/mcp", methods=["GET"], name="probe-mount", summary="s")  # pyright: ignore[reportCallIssue]
+        registry.record_mounted(  # pyright: ignore[reportCallIssue]
+            path="/door-probe/mcp", methods=["GET"], name="probe-mount", summary="s", ahead_of_handlers=True
+        )
 
 
 def test_a_mount_naming_an_undeclared_door_is_refused() -> None:

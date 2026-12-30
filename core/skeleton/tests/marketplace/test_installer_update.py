@@ -10,7 +10,7 @@ import pytest
 from tai42_contract.plugins import PluginSpec
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.marketplace import installer_update as installer_update_module
+from tai42_skeleton.marketplace import candidate as candidate_module
 from tai42_skeleton.marketplace.errors import (
     InstallStateError,
     InstallUnwindError,
@@ -23,7 +23,7 @@ from tai42_skeleton.marketplace.errors import (
     PluginDependencyConflictError,
     RegistryResponseError,
 )
-from tai42_skeleton.marketplace.resolve import ADDRESS_SOURCE
+from tai42_skeleton.marketplace.manifest_patch import apply_provides
 from tai42_skeleton.marketplace.skill_files import installed_skill_item_folder
 from tai42_skeleton.marketplace.store import InstallRecord
 from tai42_skeleton.operations import ConflictError, NotSupportedError
@@ -37,7 +37,7 @@ from ._installer_fakes import (
     GH_ARTIFACT,
     GH_ARTIFACT_OLD,
     Harness,
-    another_door_writes_during_the_row_record,
+    another_door_writes_and_the_reload_fails,
     assert_no_pip,
     fake_verified_fetch,
     layer_inputs,
@@ -53,7 +53,7 @@ from ._skill_files_world import (
     skill_world,
     version_folder,
 )
-from ._specs import make_resolved, make_spec, mcp_server_item, skill_item, tool_item
+from ._specs import connector_item, make_resolved, make_spec, mcp_server_item, skill_item, tool_item
 
 # -- update ------------------------------------------------------------------
 
@@ -182,7 +182,66 @@ async def test_update_same_version_is_state_error(monkeypatch: pytest.MonkeyPatc
     h.store.preload(spec, version="1.0.0")
     h.registry.resolved = make_resolved(spec, version="1.0.0")
     with pytest.raises(InstallStateError, match=r"already at 1\.0\.0"):
+        await h.installer().update("tai42/toolbox", "1.0.0")
+
+
+@pytest.mark.parametrize("step", ["update", "preview"])
+async def test_an_update_naming_no_version_never_moves_to_an_older_one(
+    monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    # The registry's own pick is the last published version, here a fix of an older line.
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
+    h = Harness()
+    h.store.preload(make_spec(version="2.0.0"), version="2.0.0")
+    h.registry.versions_map = {"tai42/toolbox": [_published_row("1.5.1"), _published_row("2.0.0")]}
+    h.registry.resolved = make_resolved(make_spec(version="1.5.1"), version="1.5.1")
+
+    with pytest.raises(InstallStateError) as refused:
+        await getattr(h.installer(), step)("tai42/toolbox")
+
+    assert str(refused.value) == (
+        "tai42/toolbox has no newer version to update to: 2.0.0 is the latest compatible version"
+    )
+    assert h.registry.resolve_calls == []
+    assert h.store.rows["tai42/toolbox"].version == "2.0.0"
+
+
+async def test_an_update_naming_no_version_moves_to_the_newest_compatible_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
+    h = Harness()
+    h.store.preload(make_spec(version="2.0.0"), version="2.0.0")
+    h.registry.versions_map = {
+        "tai42/toolbox": [
+            _published_row("1.5.1"),
+            _published_row("9.0.0", contract_range=">=9,<10"),
+            _published_row("2.1.0"),
+            _published_row("2.0.0"),
+        ]
+    }
+    h.registry.resolved = make_resolved(make_spec(version="2.1.0"), version="2.1.0")
+
+    await h.installer().update("tai42/toolbox")
+
+    assert h.registry.resolve_calls == [("tai42", "toolbox", "2.1.0")]
+    assert h.store.rows["tai42/toolbox"].version == "2.1.0"
+
+
+async def test_a_failed_update_puts_the_row_back_as_it_was_before_its_manifest_reversal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
+    h = Harness()
+    h.store.preload(make_spec(version="1.0.0"), version="1.0.0")
+    before = h.store.rows["tai42/toolbox"]
+    h.registry.resolved = make_resolved(make_spec(version="2.0.0"), version="2.0.0")
+    h.svc.fail_reload_on = {0}
+
+    with pytest.raises(FleetBroadcastError, match="reload failed"):
         await h.installer().update("tai42/toolbox")
+
+    assert h.store.rows["tai42/toolbox"] == before
+    order = [e for e in h.events if e in ("store:record", "store:restore", "cm:write")]
+    assert order == ["store:record", "cm:write", "store:restore", "cm:write"]
 
 
 async def test_update_unknown_ref_is_not_installed() -> None:
@@ -198,25 +257,6 @@ async def test_update_bad_ref_raises_malformed_ref_error() -> None:
     h = Harness()
     with pytest.raises(MalformedRefError, match="namespace/name"):
         await h.installer().update("noslash")
-
-
-def _preload_address_install(h: Harness) -> None:
-    h.store.rows["srv"] = InstallRecord(
-        ref="srv", version="0", source=ADDRESS_SOURCE, spec={}, installed_at=datetime.now(UTC)
-    )
-
-
-@pytest.mark.parametrize("step", ["update", "preview", "install"])
-async def test_an_address_install_is_refused_as_having_no_registry_listing(step: str) -> None:
-    h = Harness()
-    _preload_address_install(h)
-
-    with pytest.raises(InstallStateError) as exc:
-        await getattr(h.installer(), step)("srv")
-
-    assert str(exc.value) == "srv was installed from an address and has no registry listing"
-    assert exc.value.not_installed is False
-    assert h.registry.resolve_calls == []
 
 
 @pytest.mark.parametrize("step", ["update", "preview", "install"])
@@ -239,7 +279,7 @@ async def test_update_pipless_fails_after_resolve_for_packaged_spec(monkeypatch:
     def _no_pip() -> None:
         raise PipUnavailableError("no pip")
 
-    monkeypatch.setattr(installer_update_module, "ensure_pip_available", _no_pip)
+    monkeypatch.setattr(candidate_module, "ensure_pip_available", _no_pip)
     old = make_spec(version="1.0.0")
     new = make_spec(version="2.0.0")
     h = Harness()
@@ -339,6 +379,33 @@ async def test_update_genuine_collision_refuses_before_pip(monkeypatch: pytest.M
     with pytest.raises(ManifestCollisionError, match=r"pkg\.foreign"):
         await h.installer().update("tai42/toolbox")
     assert_no_pip(h)
+
+
+async def test_an_update_asks_the_names_it_adds_and_not_those_its_installed_version_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
+    old = make_spec(package=None, version="1.0.0", contract=None, provides=[connector_item("acme")])
+    new = make_spec(
+        package=None, version="2.0.0", contract=None, provides=[connector_item("acme"), connector_item("other")]
+    )
+    h = Harness()
+    apply_provides(h.cm._manifest, old)
+    h.holders["acme"] = "connector acme"
+    h.store.preload(old, version="1.0.0")
+    h.registry.resolved = make_resolved(new, version="2.0.0", contract_range=None)
+
+    await h.installer().update("tai42/toolbox")
+
+    assert [entry["connector"]["id"] for entry in h.svc.writes[-1]["connectors"]] == ["acme", "other"]
+    assert h.names_asked == [["other"], ["other"]]
+
+    h.store.preload(old, version="1.0.0")
+    h.holders["other"] = "the platform"
+    h.cm._manifest.clear()
+    apply_provides(h.cm._manifest, old)
+    with pytest.raises(ManifestCollisionError, match=r"^other is taken by the platform$"):
+        await h.installer().update("tai42/toolbox")
 
 
 async def test_a_refused_update_preview_leaves_the_stores_shared_document_untouched(
@@ -451,27 +518,6 @@ async def test_upgrade_all_asks_the_registry_for_the_version_as_it_was_published
     assert (entry["outcome"], entry["detail"]) == ("upgraded", "2024.01.01 -> 2024.02.01")
 
 
-async def test_upgrade_all_reports_an_address_install_up_to_date_asking_no_registry(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # An install from an address has no registry listing to upgrade from; the batch goes on past it.
-    monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
-    h = Harness()
-    _preload_address_install(h)
-    current = make_spec(name="current", package="pkg-current", provides=tool_provides("pkg.current"))
-    h.store.preload(current, version="1.0.0")
-    h.registry.versions_map = {"tai42/current": [_published_row("1.0.0")]}
-
-    report = (await h.installer().upgrade_all()).results
-
-    assert [(entry["ref"], entry["outcome"]) for entry in report] == [
-        ("srv", "up-to-date"),
-        ("tai42/current", "up-to-date"),
-    ]
-    assert report[0]["detail"] == "srv was installed from an address and has no registry listing"
-    assert h.events.count("registry:versions") == 1
-
-
 async def test_upgrade_all_holds_one_lock_across_the_batch(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
     a = make_spec(name="a", package="pkg-a")
@@ -542,26 +588,24 @@ async def test_upgrade_all_row_carries_its_write_s_span_release_error(monkeypatc
     assert by_ref["tai42/current"]["span_release_error"] is None
 
 
-def _failed_upgrade_harness(monkeypatch: pytest.MonkeyPatch) -> Harness:
-    # One installed ref with a newer compatible version whose row record fails after the
-    # forward manifest write landed, so the update unwinds by reversing the provides swap.
+def _upgrade_harness(monkeypatch: pytest.MonkeyPatch) -> Harness:
+    # One installed ref with a newer compatible version.
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
     up = make_spec(name="up", package="pkg-up", provides=tool_provides("pkg.up"))
     h = Harness()
     h.store.preload(up, version="1.0.0")
     h.registry.versions_map = {"tai42/up": [_published_row("1.2.0"), _published_row("1.0.0")]}
     h.registry.resolved = make_resolved(make_spec(name="up", package="pkg-up"), version="1.2.0")
-    h.store.record_error = RuntimeError("store record failed")
     return h
 
 
 async def test_an_update_unwind_keeps_a_manifest_edit_another_door_landed(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The forward write swapped the old spec's tool for the new one; while the row write is in
-    # flight another door adds its own tool, then the row write fails and the update unwinds.
-    h = _failed_upgrade_harness(monkeypatch)
+    # The forward write swapped the old spec's tool for the new one; another door adds its own
+    # tool before the forward reload fails, and the update unwinds.
+    h = _upgrade_harness(monkeypatch)
     h.cm._manifest = {"tools": [{"title": "pkg.up", "module": "pkg.up"}]}
     kept = {"title": "kept", "module": "kept_mod"}
-    another_door_writes_during_the_row_record(h, kept)
+    another_door_writes_and_the_reload_fails(h, kept)
 
     report = (await h.installer().upgrade_all()).results
 
@@ -575,7 +619,7 @@ def _released_with(error: str) -> Any:
     return lambda result: dataclasses.replace(result, span_release_error=error)
 
 
-def _propagation_fails(error: str, release_error: str) -> Any:
+def _propagation_fails(error: str, release_error: str | None) -> Any:
     def _raise(result: Any) -> Any:
         raise FleetBroadcastError("reload_config", result.fleet, RuntimeError(error), span_release_error=release_error)
 
@@ -595,40 +639,13 @@ def _on_each_landed_change(monkeypatch: pytest.MonkeyPatch, h: Harness, *outcome
     monkeypatch.setattr(h.svc, "converge", _converge)
 
 
-def _lands(result: Any) -> Any:
-    return result
-
-
-async def test_upgrade_all_failed_row_joins_forward_and_restore_release_errors(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # The forward write and the unwind's reversal write both landed and both failed their span
-    # release: the failed row names both, in write order.
-    h = _failed_upgrade_harness(monkeypatch)
-    _on_each_landed_change(
-        monkeypatch,
-        h,
-        _released_with("OSError: forward release failed"),
-        _released_with("OSError: restore release failed"),
-    )
-
-    report = (await h.installer().upgrade_all()).results
-
-    assert len(h.svc.writes) == 2
-    assert report == [
-        {
-            "ref": "tai42/up",
-            "outcome": "failed",
-            "detail": "store record failed",
-            "span_release_error": "OSError: forward release failed; OSError: restore release failed",
-        }
-    ]
-
-
 async def test_upgrade_all_failed_row_carries_the_restore_release_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The forward write released; only the unwind's reversal write failed its span release.
-    h = _failed_upgrade_harness(monkeypatch)
-    _on_each_landed_change(monkeypatch, h, _lands, _released_with("OSError: restore release failed"))
+    # The forward write released, then its propagation failed; only the unwind's reversal write
+    # failed its span release.
+    h = _upgrade_harness(monkeypatch)
+    _on_each_landed_change(
+        monkeypatch, h, _propagation_fails("reload failed", None), _released_with("OSError: restore release failed")
+    )
 
     report = (await h.installer().upgrade_all()).results
 
@@ -642,8 +659,7 @@ async def test_upgrade_all_failed_row_carries_a_forward_fleet_broadcast_error_s_
 ) -> None:
     # The forward write landed, failed its span release, then its propagation raised
     # FleetBroadcastError; the unwind's reversal write landed and failed its release too.
-    h = _failed_upgrade_harness(monkeypatch)
-    h.store.record_error = None
+    h = _upgrade_harness(monkeypatch)
     _on_each_landed_change(
         monkeypatch,
         h,
@@ -654,8 +670,14 @@ async def test_upgrade_all_failed_row_carries_a_forward_fleet_broadcast_error_s_
     report = (await h.installer().upgrade_all()).results
 
     assert len(h.svc.writes) == 2
-    assert report[0]["outcome"] == "failed"
-    assert report[0]["span_release_error"] == "OSError: forward release failed; OSError: restore release failed"
+    assert report == [
+        {
+            "ref": "tai42/up",
+            "outcome": "failed",
+            "detail": "reload_config: change persisted but fleet propagation failed — reload failed",
+            "span_release_error": "OSError: forward release failed; OSError: restore release failed",
+        }
+    ]
 
 
 async def test_upgrade_all_failed_unwind_row_carries_both_writes_release_errors(
@@ -663,8 +685,7 @@ async def test_upgrade_all_failed_unwind_row_carries_both_writes_release_errors(
 ) -> None:
     # The forward write's propagation raised FleetBroadcastError, and so did the unwind's reversal
     # write: both landed with a failed span release, and the escalated failure's row names both.
-    h = _failed_upgrade_harness(monkeypatch)
-    h.store.record_error = None
+    h = _upgrade_harness(monkeypatch)
     _on_each_landed_change(
         monkeypatch,
         h,
@@ -678,6 +699,28 @@ async def test_upgrade_all_failed_unwind_row_carries_both_writes_release_errors(
     assert report[0]["outcome"] == "failed"
     assert "the unwind then also failed" in report[0]["detail"]
     assert report[0]["span_release_error"] == "OSError: forward; OSError: restore"
+
+
+async def test_upgrade_all_tells_why_a_plugin_s_package_install_failed(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    h = _upgrade_harness(monkeypatch)
+    output = "collecting sources\n" + "building\n" * 1000 + "error: command 'gcc' failed: No such file\n"
+
+    async def failing(args: list[str], /, *, env: Any = None) -> str:
+        raise PipFailedError(args, 1, output)
+
+    h.pip = cast(Any, failing)
+
+    (row,) = (await h.installer().upgrade_all()).results
+
+    assert row["outcome"] == "failed"
+    assert "exited with code 1" in row["detail"]
+    assert row["detail"].endswith("error: command 'gcc' failed: No such file")
+    assert "... (truncated) " in row["detail"]
+    assert "collecting sources" not in row["detail"]
+    # The log keeps the output whole.
+    assert output in caplog.text
 
 
 # -- update: a skill item's folders -------------------------------------------

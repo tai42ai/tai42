@@ -88,7 +88,7 @@ async def _task_result() -> Any:
 
 
 _WAITS: dict[str, Callable[[], Any]] = {
-    "sample_tool_sync_task": _sync_task,
+    "the sync_task branch of 'sample_tool'": _sync_task,
     "backend_task_result": _task_result,
 }
 

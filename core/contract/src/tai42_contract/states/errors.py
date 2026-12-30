@@ -182,7 +182,8 @@ class AttachConflictError(StatesError):
     Two attachment fragments landed at overlapping paths, or an attachment
     landed where the base schema already carries the property. The message names
     the colliding path. Also raised for an attach whose program would share its jq
-    library function's name with another attachment's; the message names both.
+    library function's name with another attachment's; the message names both where
+    every state that makes it is the caller's, else only counts those of others.
     """
 
     __tai_error_kind__ = ErrorKind.CONFLICT

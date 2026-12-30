@@ -9,15 +9,22 @@ plain string that pydantic validation would otherwise reject. A leaf under a per
 
 from __future__ import annotations
 
-from typing import Annotated
+import functools
+from collections.abc import Callable
+from typing import Annotated, Any
 
+import pytest
 from tai42_contract.secrets import SecretValue
 from tai42_kit.utils.data import SecretArgument
 
 from tai42_skeleton.tools.binding.secret_arguments import reveal_for_validation, secret_accepting_keys
 
+from ..._fakes.secret_shapes import LEAF_SHAPES, nested, nested_schema
+
 # -- reveal a secret value under every TYPED string leaf --------------------------------
 
+_TEXT = {"type": "string"}
+_OPTIONAL_TEXT = {"anyOf": [_TEXT, {"type": "null"}]}
 _STR_PARAM = {"properties": {"token": {"type": "string"}}}
 _OPTIONAL_STR_PARAM = {"properties": {"token": {"anyOf": [{"type": "string"}, {"type": "null"}]}}}
 _PERMISSIVE_PARAM = {"properties": {"token": {}}}
@@ -368,6 +375,60 @@ def test_reveal_deeply_nested_object_union_is_bounded_not_exponential() -> None:
     assert revealed["node"]["child"]["token"] == "s3cr3t"
 
 
+@pytest.mark.parametrize(("schema_of", "values_of"), LEAF_SHAPES)
+def test_reveal_opens_a_text_leaf_in_every_shape_that_states_it_and_keeps_an_open_one_wrapped(
+    schema_of: Callable[[dict[str, Any]], dict[str, Any]], values_of: Callable[[Any], dict[str, Any]]
+) -> None:
+    secret = SecretValue("s3cr3t")
+
+    assert reveal_for_validation(values_of(secret), schema_of({"type": "string"})) == values_of("s3cr3t")
+    assert _the_leaf(reveal_for_validation(values_of(secret), schema_of({}))) is secret
+
+
+def _the_leaf(value: Any) -> Any:
+    while isinstance(value, (dict, list)):
+        (value,) = value.values() if isinstance(value, dict) else value
+    return value
+
+
+def test_reveal_opens_a_leaf_one_of_two_choices_types_in_every_option() -> None:
+    schema = {"properties": {"token": {"allOf": [_OPTIONAL_TEXT, {"anyOf": [{"minLength": 1}, {"pattern": "^s"}]}]}}}
+    assert reveal_for_validation({"token": SecretValue("s3cr3t")}, schema) == {"token": "s3cr3t"}
+
+
+def test_reveal_of_choices_nested_in_all_of_is_bounded_not_exponential() -> None:
+    import time
+
+    either = {"anyOf": [{"$ref": "#/$defs/A"}, {"$ref": "#/$defs/B"}]}
+    node_schema = {
+        "type": "object",
+        "properties": {"child": {"allOf": [either, {"oneOf": [either, {"$ref": "#/$defs/B"}]}]}, "token": _TEXT},
+    }
+    schema = {"properties": {"node": either}, "$defs": {"A": node_schema, "B": {**node_schema, "title": "B"}}}
+    value: dict[str, Any] = {"token": SecretValue("s3cr3t")}
+    for _ in range(40):
+        value = {"child": value}
+
+    start = time.process_time()
+    revealed = reveal_for_validation({"node": value}, schema)
+    assert time.process_time() - start < 1.0
+    assert _the_leaf(revealed) == "s3cr3t"
+
+
+def test_reveal_reads_each_step_of_a_deep_value_once() -> None:
+    def asked(depth: int) -> int:
+        schema, keys = nested_schema(_TEXT)
+        assert reveal_for_validation(nested(SecretValue("s3cr3t"), depth), schema) == nested("s3cr3t", depth)
+        return keys.asked
+
+    assert asked(120) - asked(80) == asked(80) - asked(40)
+
+
+def test_reveal_opens_the_secrets_of_a_value_four_hundred_keys_deep() -> None:
+    schema, _ = nested_schema(_TEXT)
+    assert reveal_for_validation(nested(SecretValue("s3cr3t"), 400), schema) == nested("s3cr3t", 400)
+
+
 def test_reveal_passes_non_secret_and_unknown_params_through() -> None:
     revealed = reveal_for_validation({"token": "plain", "extra": 7}, _STR_PARAM)
     assert revealed == {"token": "plain", "extra": 7}
@@ -408,3 +469,9 @@ def test_secret_accepting_keys_reads_the_marks_of_declared_and_extra_parameters(
 
     assert secret_accepting_keys(marked, ["token", "plain", "k"]) == {"token", "k"}
     assert secret_accepting_keys(closed, ["token", "plain", "k"]) == {"token"}
+
+
+def test_the_marked_parameters_of_a_partial_are_its_functions() -> None:
+    def fn(token: Annotated[str, SecretArgument], plain: str, count: int) -> None: ...
+
+    assert secret_accepting_keys(functools.partial(fn, count=1), ["token", "plain"]) == {"token"}

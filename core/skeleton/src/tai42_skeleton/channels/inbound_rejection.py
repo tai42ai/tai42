@@ -74,6 +74,7 @@ async def notify_inbound_rejected(
     channel = tai42_app.channels.get(channel_id)
     default_notice = REJECTION_NOTICES[reason]
     inbound_locale = normalize_optional_locale(locale)
+    route_name: str | None = None
     if not conversations_cache.get_conversations_manager().durable:
         logger.warning(
             "inbound: no conversation routing store is configured; sending the built-in %r rejection notice "
@@ -97,12 +98,14 @@ async def notify_inbound_rejected(
             notice = default_notice
         else:
             locales = await _rejected_inbound_locales(route, canonical_address(recipient), inbound_locale)
+            route_name = route.route_name
             notice = reply_text(route, f"rejected_{reason.value}", default_notice, locales)
     try:
         await send_participant_notice(
             channel,
             channel_id,
             ChannelNotification(message=notice, recipient=recipient, sender_identity=sender_identity),
+            route_name=route_name,
         )
     except Exception:
         logger.warning(

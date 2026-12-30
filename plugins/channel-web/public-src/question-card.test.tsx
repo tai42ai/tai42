@@ -130,6 +130,7 @@ describe('QuestionCard', () => {
   it('renders no media block for a question that carries none', () => {
     const { container } = render(
       <QuestionCard
+        identity="site-alpha"
         question={question('text')}
         settled={null}
         onAnswer={vi.fn().mockResolvedValue(undefined)}
@@ -264,6 +265,7 @@ describe('QuestionCard', () => {
     const onAnswer = vi.fn().mockRejectedValue(new Error('That question was already answered.'));
     render(
       <QuestionCard
+        identity="site-alpha"
         question={question('confirm')}
         settled={null}
         onAnswer={onAnswer}
@@ -342,6 +344,7 @@ describe("QuestionCard draws the send's status wording", () => {
       );
     render(
       <QuestionCard
+        identity="site-alpha"
         question={question('confirm', {
           wording: {
             form: null,
@@ -379,6 +382,7 @@ describe("QuestionCard draws the send's status wording", () => {
       );
     render(
       <QuestionCard
+        identity="site-alpha"
         question={question('confirm', {
           wording: {
             form: null,
@@ -435,6 +439,7 @@ describe("QuestionCard draws the send's status wording", () => {
       .mockRejectedValue(new ChatApiError('built-in line', 400, 'answer_retries_spent', null));
     render(
       <QuestionCard
+        identity="site-alpha"
         question={refusalQuestion('No good: {reason}', 'That question is closed now.')}
         settled={null}
         onAnswer={onAnswer}
@@ -455,6 +460,7 @@ describe("QuestionCard draws the send's status wording", () => {
       .mockRejectedValue(new ChatApiError('built-in line', 400, 'answer_refused', null));
     render(
       <QuestionCard
+        identity="site-alpha"
         question={refusalQuestion('No good.{reason}', null)}
         settled={null}
         onAnswer={onAnswer}
@@ -476,6 +482,7 @@ describe("QuestionCard draws the send's status wording", () => {
       .mockRejectedValue(new ChatApiError('Closed now.', 400, 'answer_retries_spent', null));
     render(
       <QuestionCard
+        identity="site-alpha"
         question={refusalQuestion('No good: {reason}', null)}
         settled={null}
         onAnswer={onAnswer}
@@ -496,6 +503,7 @@ describe("QuestionCard draws the send's status wording", () => {
       .mockRejectedValue(new ChatApiError("That answer couldn't be sent.", 400, null, null));
     render(
       <QuestionCard
+        identity="site-alpha"
         question={refusalQuestion('No good: {reason}', 'Closed: {reason}')}
         settled={null}
         onAnswer={onAnswer}

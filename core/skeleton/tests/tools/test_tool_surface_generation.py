@@ -112,17 +112,17 @@ def test_an_mcp_reload_rebinding_a_server_moves_the_generation() -> None:
     mixin._manifest = Manifest.model_validate({"mcp": [_cfg("svc").model_dump()]})
     mixin._probe_mcp = AsyncMock(return_value=[])
 
-    @mixin._fast_mcp.tool(name="svc_t")
-    def svc_t() -> str:
+    @mixin._fast_mcp.tool(name="svc__t")
+    def svc__t() -> str:
         return "t"
 
-    mixin._mcp_bound_tools["svc"] = {"svc_t"}
+    mixin._mcp_bound_tools["svc"] = {"svc__t"}
 
     async def names() -> list[str]:
         return [tool.name for tool in await mixin._fast_mcp.list_tools(run_middleware=False)]
 
     cache = _ListingCache(names, tool_surface_generation)
-    assert asyncio.run(cache.listing()) == ["svc_t"]
+    assert asyncio.run(cache.listing()) == ["svc__t"]
 
     assert asyncio.run(mixin._reload_mcp("svc"))["status"] == "ok"
 
@@ -248,8 +248,11 @@ def test_a_new_server_starts_with_no_bound_names() -> None:
 
 _SKELETON_SRC = Path(__file__).resolve().parents[2] / "src" / "tai42_skeleton"
 _SURFACE_MODULE = _SKELETON_SRC / "tools" / "binding" / "surface.py"
-# A sub-MCP mount is its own server, not the listed surface.
-_OTHER_SERVERS = {_SKELETON_SRC / "app" / "sub_mcp_app.py"}
+# Each builds a server of its own, not the listed surface.
+_OTHER_SERVERS = {
+    _SKELETON_SRC / "app" / "sub_mcp_app.py",
+    _SKELETON_SRC / "code_tools" / "runner" / "tai42_code_tool.py",
+}
 # Receivers whose ``enable``/``disable`` names no listed component: the monitoring writer's
 # ``disable()`` suspends record writing for a block, and ``faulthandler.enable()`` arms the
 # serve processes' fatal-signal traceback dump.

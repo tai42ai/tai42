@@ -177,7 +177,6 @@ async def test_a_rename_whose_cascade_and_undo_raise(error: Exception) -> None:
     with pytest.raises(OperationFailedError) as failed:
         await rename._unwind_rename(
             cast(Any, SimpleNamespace(remove=_raising(error))),
-            None,
             "old",
             "new",
             [],

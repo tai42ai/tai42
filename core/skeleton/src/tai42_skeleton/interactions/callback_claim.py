@@ -1,0 +1,245 @@
+"""The claim of an answer to a ticketed question: the one path an answer over a channel or a callback link is recorded.
+
+The ticket is the authorization. Single use is the claim's own: it is won once, and an answer that finds the
+question ended is told how it ended.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime
+from typing import Any
+
+from tai42_contract.channels import AnswerClaim, AnswerClaimOutcome
+from tai42_contract.conversations import door_channel
+from tai42_contract.interactions import (
+    AnswerFormat,
+    AnswerMismatchError,
+    FormReactionClosedError,
+    FormReactionHandlerError,
+    InteractionResponse,
+    InteractionState,
+)
+from tai42_kit.clients import client_ctx
+from tai42_kit.clients.impl.redis import RedisClient
+
+from tai42_skeleton.conversations.cache import get_conversations_manager
+from tai42_skeleton.conversations.reply_to import resolve_ask_reply_to
+from tai42_skeleton.conversations.route_settings import named_route_settings
+from tai42_skeleton.conversations.send_models import AskReply
+from tai42_skeleton.conversations.settings import conversations_settings
+from tai42_skeleton.interactions.answer_check import FormFieldRefusedError, check_answer, read_reply_text
+from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED, is_caller_ask
+from tai42_skeleton.interactions.continuation_dispatch import EXTERNAL_CALLBACK_ANSWERED_BY, continuation_due_timing
+from tai42_skeleton.interactions.expiry import expired_refusal
+from tai42_skeleton.interactions.form_shape_words import row_labels
+from tai42_skeleton.interactions.question_format import stored_question
+from tai42_skeleton.interactions.reaction import SubmittedCheckRejectedError, enforce_submitted_check
+from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
+from tai42_skeleton.interactions.store import InteractionStore, ttl
+from tai42_skeleton.interactions.withdrawal import withdrawn_mark_refusal
+from tai42_skeleton.operations.errors import BadRequestError
+from tai42_skeleton.operations.interactions import _claim_storable_answer, _let_the_run_go_on
+
+__all__ = ["claim_typed_answer", "resolve_claim", "ticket_of"]
+
+logger = logging.getLogger(__name__)
+
+
+def ticket_of(callback_url: str) -> str:
+    """The ticket a minted callback URL ends with."""
+    return callback_url.rsplit("/", 1)[-1]
+
+
+async def resolve_claim(ticket: str) -> tuple[str, InteractionState | None] | None:
+    """The interaction ``ticket`` names and its state, ``None`` for a state gone; ``None`` for a ticket of nothing.
+
+    With no store configured no question can exist, so every ticket is one of nothing.
+    """
+    if not interactions_store_configured():
+        return None
+    settings = interactions_settings()
+    store = InteractionStore(settings.key_prefix)
+    async with client_ctx(RedisClient, settings.redis) as r:
+        interaction_id = await store.resolve_ticket(r, ticket)
+        if interaction_id is None:
+            return None
+        return interaction_id, await store.get_state(r, interaction_id)
+
+
+async def claim_typed_answer(
+    interaction_id: str,
+    state: InteractionState | None,
+    answer: Any,
+    *,
+    ticket: str,
+    params: dict[str, str] | None,
+    medium_message_id: str | None,
+    reply_to_medium_message_id: str | None,
+) -> AnswerClaim:
+    """Check ``answer`` against the question ``state`` holds, then claim it atomically and record it.
+
+    ``ticket`` and ``state`` are :func:`resolve_claim`'s. A ``free`` ask's reply text is read by the reply
+    reader; the answer recorded is the one the stored format's check returns. ``params``, the channel's opaque
+    enrichment, and the two medium ids (the reply's own and that of the message it quoted) ride the stored
+    :class:`InteractionResponse`.
+    """
+    settings = interactions_settings()
+    store = InteractionStore(settings.key_prefix)
+    async with client_ctx(RedisClient, settings.redis) as r:
+        if state is None:
+            return await _ended(r, store, interaction_id, None)
+        if is_caller_ask(state):
+            return AnswerClaim(AnswerClaimOutcome.CALLER_ASK, reason=CALLER_ASK_RESOLUTION_REFUSED)
+        if state.status != "pending":
+            return await _ended(r, store, interaction_id, state)
+
+        request = state.request
+        question = stored_question(request)
+        try:
+            if question.answer_format is AnswerFormat.FREE:
+                answer = read_reply_text(question, answer)
+            answer = check_answer(question, answer)
+        except AnswerMismatchError as exc:
+            payload = question.format_payload or {}
+            rows = row_labels(exc.place, payload.get("wording")) if isinstance(exc, FormFieldRefusedError) else []
+            reason = f"{', '.join(rows)}: {exc}" if rows else str(exc)
+            return AnswerClaim(AnswerClaimOutcome.REFUSED, reason=reason, field=exc.field)
+
+        # Run here whatever the sender ran first: a sender's own check never stands in for it.
+        try:
+            await enforce_submitted_check(interaction_id, request.answer_format, request.format_payload, answer)
+        except SubmittedCheckRejectedError as exc:
+            return AnswerClaim(AnswerClaimOutcome.REFUSED, reason=exc.reason, errors=exc.errors)
+        except FormReactionClosedError as exc:
+            now = await store.get_state(r, interaction_id)
+            if now is not None and now.status == "pending":
+                return AnswerClaim(AnswerClaimOutcome.CLOSED, reason=exc.reason)
+            return await _ended(r, store, interaction_id, now)
+        except FormReactionHandlerError as exc:
+            return AnswerClaim(AnswerClaimOutcome.HANDLER_FAILED, reason=exc.reason)
+
+        response = InteractionResponse(
+            interaction_id=interaction_id,
+            answer=answer,
+            answered_by=EXTERNAL_CALLBACK_ANSWERED_BY,
+            answered_at=datetime.now(UTC),
+            params=params or None,
+            medium_message_id=medium_message_id,
+            reply_to_medium_message_id=reply_to_medium_message_id,
+        )
+        return await _record(r, store, ticket, state, response)
+
+
+async def _record(
+    r: Any, store: InteractionStore, ticket: str, state: InteractionState, response: InteractionResponse
+) -> AnswerClaim:
+    """Claim ``response`` for its question and, where this call won, record the reply and let the run go on.
+
+    The reply's medium id is written as the conversation's newest inbound before the claim, so the run the
+    claim wakes reads it.
+    """
+    interaction_id = response.interaction_id
+    settings = interactions_settings()
+    if response.medium_message_id is not None:
+        await _record_newest_inbound(interaction_id, response.medium_message_id)
+    due_horizon, due_first_attempt_at_ms = (
+        continuation_due_timing(settings) if state.request.mode == "async" else (None, None)
+    )
+    try:
+        claimed = await _claim_storable_answer(
+            store,
+            r,
+            response,
+            state.group_id,
+            ttl.reply_ttl(state.request, settings.blocking_grace_seconds),
+            ticket=ticket,
+            ticket_ttl=settings.idle_ttl_seconds,
+            continuation_horizon=due_horizon,
+            continuation_first_attempt_at_ms=due_first_attempt_at_ms,
+        )
+    except BadRequestError as exc:
+        return AnswerClaim(AnswerClaimOutcome.REFUSED, reason=exc.message)
+    if not claimed:
+        return await _ended(r, store, interaction_id, await store.get_state(r, interaction_id))
+    await _record_ask_reply(response)
+    await _let_the_run_go_on(store, r, state.request, response)
+    return AnswerClaim(AnswerClaimOutcome.ANSWERED)
+
+
+async def _ended(r: Any, store: InteractionStore, interaction_id: str, state: InteractionState | None) -> AnswerClaim:
+    """How a question no longer pending ended; one no state is held of is withdrawn while its mark stands, else gone."""
+    if state is None:
+        withdrawn = await withdrawn_mark_refusal(r, store, interaction_id)
+        if withdrawn is not None:
+            return AnswerClaim(AnswerClaimOutcome.WITHDRAWN, reason=withdrawn)
+        return AnswerClaim(AnswerClaimOutcome.GONE)
+    if expired_refusal(interaction_id, state) is not None:
+        return AnswerClaim(AnswerClaimOutcome.GONE)
+    return AnswerClaim(AnswerClaimOutcome.ALREADY_ANSWERED)
+
+
+async def _record_newest_inbound(interaction_id: str, medium_message_id: str) -> None:
+    """Write a reply's medium id as its conversation's newest inbound, before its answer is claimed.
+
+    The conversation is the one the ask's send record was sent on. Without a conversations store,
+    or with no send record for the ask, there is no conversation to key it by and nothing is
+    written; the won claim's :func:`_record_ask_reply` logs that outcome. A store fault raises:
+    nothing is claimed yet, so the answer is refused rather than waking a run on a fact never written.
+    """
+    if conversations_settings().in_memory:
+        return
+    records = get_conversations_manager().records
+    _, record = await records.ask_send_record(interaction_id)
+    if record is None:
+        return
+    channel = door_channel(record.door)
+    if channel is None or record.our_identity is None:
+        raise ValueError(f"send record {record.message_id} of ask {interaction_id} carries no channel and our_identity")
+    settings = await named_route_settings(record.route_name, records.settings)
+    await records.record_newest_inbound(
+        channel,
+        record.our_identity,
+        record.client_address,
+        medium_message_id,
+        retention_ttl_seconds=settings.answer_retention_ttl_seconds,
+    )
+
+
+async def _record_ask_reply(response: InteractionResponse) -> None:
+    """Write a claimed channel reply onto the send record that carried its ask.
+
+    The message the reply quoted, when it quoted one, is resolved from the ask's thread and written
+    beside the answer as ``reply_to``. Nothing is looked up without a conversations store. An ask
+    sent outside any conversation has no send record (DEBUG); a record removed with its forgotten
+    thread is a WARNING. A store fault, reading the quote included, is logged at ERROR and not
+    raised: the claim is already won and the answer goes on to its waiter and continuation, which a
+    raise here would not undo.
+    """
+    if conversations_settings().in_memory:
+        return
+    interaction_id = response.interaction_id
+    try:
+        reply_to = (
+            None
+            if response.reply_to_medium_message_id is None
+            else await resolve_ask_reply_to(interaction_id, response.reply_to_medium_message_id)
+        )
+        reply = AskReply(
+            answer=response.answer,
+            medium_message_id=response.medium_message_id,
+            reply_to=reply_to,
+            answered_at=datetime.now(UTC),
+        )
+        outcome, message_id = await get_conversations_manager().records.record_ask_reply(interaction_id, reply)
+    except Exception:
+        logger.exception("ask reply for interaction %s not recorded: the conversations store failed", interaction_id)
+        return
+    if outcome == "unknown":
+        logger.debug("ask reply for interaction %s: no send record carries its ask", interaction_id)
+    elif outcome == "gone":
+        logger.warning(
+            "ask reply for interaction %s not recorded: its send record %s is gone (its thread was forgotten)",
+            interaction_id,
+            message_id,
+        )

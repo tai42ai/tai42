@@ -10,7 +10,9 @@ directions), and the hard-delete scoping that spares a soft-deleted ghost.
 from __future__ import annotations
 
 import pytest
+from tai42_contract.versioning import ActiveVersion
 from tai42_contract.versioning.errors import (
+    DocumentActiveVersionMovedError,
     DocumentExistsError,
     DocumentNotFoundError,
     DocumentVersionNotFoundError,
@@ -155,9 +157,41 @@ async def test_save_version_locks_active_row_for_update(versioning_pg, store):
     # emitted SQL carries the lock.)
     await store.create("preset", "lock", {"n": 1})
     await store.save_version("preset", "lock", {"n": 2})
-    id_selects = [sql for sql in versioning_pg.executed if sql.startswith("SELECT id FROM versioned_documents")]
+    id_selects = [
+        sql for sql in versioning_pg.executed if sql.startswith("SELECT id, active_version FROM versioned_documents")
+    ]
     assert id_selects
     assert all(sql.endswith("AND is_active FOR UPDATE") for sql in id_selects)
+
+
+async def test_save_version_held_to_the_checked_version_saves_while_it_is_the_active_one(versioning_pg, store):
+    await store.create("preset", "held", {"n": 1})
+    await store.save_version("preset", "held", {"n": 2})
+    await store.rollback("preset", "held", 1)
+    checked = await store.get_active_version_and_body("preset", "held")
+    assert (await store.save_version("preset", "held", {"n": 3}, checked=checked)).version == 3
+
+
+async def test_save_version_held_to_a_version_no_longer_active_writes_nothing(versioning_pg, store):
+    await store.create("preset", "held", {"n": 1})
+    checked = await store.get_active_version_and_body("preset", "held")
+    await store.save_version("preset", "held", {"n": 2})
+    with pytest.raises(DocumentActiveVersionMovedError) as exc:
+        await store.save_version("preset", "held", {"n": 3}, checked=checked)
+    assert (exc.value.kind, exc.value.name, exc.value.version) == ("preset", "held", 1)
+    assert await store.get_active_body("preset", "held") == {"n": 2}
+    assert [v.version for v in await store.list_versions("preset", "held")] == [1, 2]
+
+
+async def test_save_version_held_to_another_record_s_version_writes_nothing(versioning_pg, store):
+    # A record made again under the name starts at the same version number, and is not the one checked.
+    await store.create("preset", "held", {"n": 1})
+    checked = await store.get_active_version_and_body("preset", "held")
+    await store.delete("preset", "held")
+    await store.create("preset", "held", {"m": 1})
+    with pytest.raises(DocumentActiveVersionMovedError):
+        await store.save_version("preset", "held", {"n": 2}, checked=checked)
+    assert [v.body for v in await store.list_versions("preset", "held")] == [{"m": 1}]
 
 
 async def test_rollback_locks_active_row_for_update(versioning_pg, store):
@@ -169,10 +203,47 @@ async def test_rollback_locks_active_row_for_update(versioning_pg, store):
     id_selects = [
         sql
         for sql in versioning_pg.executed
-        if sql.startswith("SELECT id, created_at, ownership FROM versioned_documents")
+        if sql.startswith("SELECT id, active_version, created_at, ownership FROM versioned_documents")
     ]
     assert id_selects
     assert all(sql.endswith("AND is_active FOR UPDATE") for sql in id_selects)
+
+
+async def test_rollback_held_to_a_version_no_longer_active_writes_nothing(versioning_pg, store):
+    await store.create("preset", "held", {"n": 1})
+    await store.save_version("preset", "held", {"n": 2})
+    checked = await store.get_active_version_and_body("preset", "held")
+    await store.save_version("preset", "held", {"n": 3})
+    with pytest.raises(DocumentActiveVersionMovedError) as exc:
+        await store.rollback("preset", "held", 1, checked=checked)
+    assert (exc.value.kind, exc.value.name, exc.value.version) == ("preset", "held", 2)
+    assert await store.get_active_body("preset", "held") == {"n": 3}
+
+
+async def test_rollback_held_to_the_active_version_re_points(versioning_pg, store):
+    await store.create("preset", "held", {"n": 1})
+    await store.save_version("preset", "held", {"n": 2})
+    checked = await store.get_active_version_and_body("preset", "held")
+    assert (await store.rollback("preset", "held", 1, checked=checked)).active_version == 1
+
+
+async def test_rename_held_to_a_version_no_longer_active_writes_nothing(versioning_pg, store):
+    await store.create("preset", "held", {"n": 1})
+    checked = await store.get_active_version_and_body("preset", "held")
+    await store.save_version("preset", "held", {"n": 2})
+    with pytest.raises(DocumentActiveVersionMovedError) as exc:
+        await store.rename("preset", "held", "moved", checked=checked)
+    assert (exc.value.kind, exc.value.name, exc.value.version) == ("preset", "held", 1)
+    assert await store.get_active_body("preset", "held") == {"n": 2}
+    with pytest.raises(DocumentNotFoundError):
+        await store.get_active_body("preset", "moved")
+
+
+async def test_rename_held_to_the_active_version_moves(versioning_pg, store):
+    await store.create("preset", "held", {"n": 1})
+    checked = await store.get_active_version_and_body("preset", "held")
+    renamed = await store.rename("preset", "held", "moved", checked=checked)
+    assert (renamed.name, renamed.active_version) == ("moved", checked.version)
 
 
 async def test_get_active_body_for_update_uses_two_statement_non_join_lock(versioning_pg, store):
@@ -315,17 +386,43 @@ async def test_list_active_version_and_body_batched_read(versioning_pg, store):
     versioning_pg.executed.clear()
 
     bodies = await store.list_active_version_and_body("preset")
-    assert bodies == {"alpha": (2, {"n": 2}), "beta": (1, {"m": 1})}
+    ids = {doc["name"]: doc["id"] for doc in versioning_pg.documents}
+    assert bodies == {
+        "alpha": ActiveVersion(record_id=ids["alpha"], version=2, body={"n": 2}),
+        "beta": ActiveVersion(record_id=ids["beta"], version=1, body={"m": 1}),
+    }
 
     # One batched JOIN read, never a per-row get_active_body.
     batched = [
         s
         for s in versioning_pg.executed
-        if s.startswith("SELECT d.name, d.active_version, v.body FROM versioned_documents d")
+        if s.startswith("SELECT d.name, d.id, d.active_version, v.body FROM versioned_documents d")
     ]
     per_row = [s for s in versioning_pg.executed if s.startswith("SELECT v.body FROM versioned_documents d")]
     assert len(batched) == 1
     assert per_row == []
+
+
+async def test_get_active_version_and_body_reads_the_record_with_its_version_in_one_statement(versioning_pg, store):
+    record = await store.create("preset", "alpha", {"n": 1})
+    await store.save_version("preset", "alpha", {"n": 2})
+    versioning_pg.executed.clear()
+    active = await store.get_active_version_and_body("preset", "alpha")
+    assert active == ActiveVersion(record_id=record.id, version=2, body={"n": 2})
+    assert len(versioning_pg.executed) == 1
+    with pytest.raises(DocumentNotFoundError):
+        await store.get_active_version_and_body("preset", "absent")
+
+
+async def test_every_record_read_and_write_answers_the_record_s_identity(versioning_pg, store):
+    created = await store.create("preset", "a", {"n": 1})
+    assert created.id == versioning_pg.documents[0]["id"]
+    assert (await store.get("preset", "a")).id == created.id
+    assert [record.id for record in await store.list("preset")] == [created.id]
+    await store.save_version("preset", "a", {"n": 2})
+    assert (await store.rollback("preset", "a", 1)).id == created.id
+    assert (await store.rename("preset", "a", "b")).id == created.id
+    assert (await store.create("preset", "a", {"n": 1})).id != created.id
 
 
 async def test_list_every_version_body_reads_every_version_in_one_statement(versioning_pg, store):
@@ -367,6 +464,22 @@ async def test_soft_delete_keeps_history(versioning_pg, store):
         await store.get("preset", "sd")
     # History rows survive (audit).
     assert len(versioning_pg.versions) == 2
+
+
+async def test_a_deleted_version_s_body_is_the_newest_deleted_document_s_that_has_it(versioning_pg, store):
+    for bodies in ([{"n": "a1"}, {"n": "a2"}], [{"n": "b1"}]):
+        await store.create("preset", "gone", bodies[0])
+        for body in bodies[1:]:
+            await store.save_version("preset", "gone", body)
+        await store.soft_delete("preset", "gone")
+    await store.create("preset", "gone", {"n": "active"})
+    await store.save_version("preset", "gone", {"n": "active"})
+    await store.save_version("preset", "gone", {"n": "active"})
+
+    assert await store.get_deleted_version_body("preset", "gone", 1) == {"n": "b1"}
+    assert await store.get_deleted_version_body("preset", "gone", 2) == {"n": "a2"}
+    with pytest.raises(DocumentVersionNotFoundError):
+        await store.get_deleted_version_body("preset", "gone", 3)
 
 
 async def test_hard_delete_scoping(versioning_pg, store):
@@ -525,6 +638,28 @@ async def test_create_old_name_succeeds_after_rename(versioning_pg, store):
     assert rec.active_version == 1
     assert await store.get_active_body("preset", "old") == {"n": 2}
     assert await store.get_active_body("preset", "new") == {"n": 1}
+
+
+async def test_rename_joins_the_caller_s_transaction(versioning_pg, store):
+    await store.create("preset", "old", {"n": 1})
+    async with store.transaction() as tx:
+        await store.rename("preset", "old", "new", tx=tx)
+        await store.create("preset", "old", {"n": 2}, tx=tx)
+    assert await store.get_active_body("preset", "new") == {"n": 1}
+    assert await store.get_active_body("preset", "old") == {"n": 2}
+
+
+async def _rename_before_a_failure(store):
+    async with store.transaction() as tx:
+        await store.rename("preset", "old", "new", tx=tx)
+        raise RuntimeError("later write failed")
+
+
+async def test_rename_rolls_back_with_the_caller_s_transaction(versioning_pg, store):
+    await store.create("preset", "old", {"n": 1})
+    with pytest.raises(RuntimeError, match="later write failed"):
+        await _rename_before_a_failure(store)
+    assert [record.name for record in await store.list("preset")] == ["old"]
 
 
 _OWNERSHIP = {"owner": "alice", "visibility": "private", "shared_with": None, "enabled": True}

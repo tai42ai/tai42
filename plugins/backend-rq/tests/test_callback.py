@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from contextlib import AbstractAsyncContextManager
+from types import SimpleNamespace
 from typing import Any
 
 import fakeredis
 import pytest
 from fastmcp import Context
+from tai42_contract.interactions import SuspendedInteraction
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
 from tai42_kit.backend import CallbackSchema, callback_execution, prepare_backend_kwargs
 from tai42_kit.clients.testing import client_ctx_yielding
@@ -155,6 +157,12 @@ def test_bare_condition_syntax_error_propagates():
         asyncio.run(callback_execution(1, callback, settings=rq_settings()))
 
 
+async def test_callback_execution_over_a_paused_run_runs_nothing(app):
+    paused = SuspendedInteraction(interaction_id="i-1", interaction_ids=["i-1"])
+    assert await callback_execution(paused, CallbackSchema(tool="next"), settings=rq_settings()) is None
+    assert app.tools.run_calls == []
+
+
 async def test_a_callback_finds_its_first_job_at_the_address_the_worker_was_given(app, monkeypatch):
     monkeypatch.setenv("RQ_REDIS_URL", "redis://configured:6390/2")
     reset_all_settings()
@@ -167,6 +175,7 @@ async def test_a_callback_finds_its_first_job_at_the_address_the_worker_was_give
         return client_ctx_yielding(servers[url])(client_cls)
 
     monkeypatch.setattr(tasks, "client_ctx", lease)
+    monkeypatch.setattr(tasks, "get_current_job", lambda: SimpleNamespace(worker_result_ttl=500))
     monkeypatch.setattr(worker_module, "_build_worker", lambda *args: (FakeRqWorker(), FakeRedisConn()))
     await worker_module.RqWorkerRuntime.from_args(["--redis-url", "redis://given:6391/3"]).build()
     first = finished_job(servers["redis://given:6391/3"], {"n": 3})

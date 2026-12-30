@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 import pytest
-from tai42_contract.sandbox import ExecResult, SandboxExecHandle
+from tai42_contract.sandbox import ExecResult, SandboxExecHandle, SandboxStreamChunk, SandboxStreamExit
 
 from tai42_kit.process_testing import process_has_ended
 from tai42_kit.sandbox import (
@@ -44,7 +44,7 @@ from tai42_kit.sandbox.conformance_group_stop import (
     check_kill_kills_what_the_command_left_in_its_group,
     check_one_shot_deadline_kills_what_the_command_left_in_its_group,
 )
-from tai42_kit.sandbox.conformance_harness import with_permissive_policy
+from tai42_kit.sandbox.conformance_harness import overridden_settings, with_permissive_policy
 from tai42_kit.sandbox.conformance_output_holder import (
     check_output_held_after_exit_read_to_end,
     check_output_holder_at_deadline_times_out,
@@ -52,7 +52,8 @@ from tai42_kit.sandbox.conformance_output_holder import (
 )
 from tai42_kit.time_testing import poll_until
 
-from .fakes import FAKE_CONFORMANCE_CONFIG, FakeSandbox, FakeSandboxSession
+from ..stream_drain import drain  # noqa: TID252 shared across the suite's packages
+from .fakes import FAKE_CONFORMANCE_CONFIG, FakeSandbox, FakeSandboxSession, session_spec
 from .host_exec_session import HostExecSession
 
 _HOST_RUN_CONFIG = dataclasses.replace(FAKE_CONFORMANCE_CONFIG, image="host:run")
@@ -106,7 +107,7 @@ class _SlowStartHostRunSession(_HostRunSession):
             max_output_bytes=max_output_bytes,
         )
 
-    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float) -> SandboxExecHandle:
+    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float | None) -> SandboxExecHandle:
         return await super()._exec_start(_started_late(argv), cwd=cwd, timeout_seconds=timeout_seconds)
 
 
@@ -120,7 +121,7 @@ class _LimitedPipeHostRunSession(_HostRunSession):
     The command waits for a line on its stdin before it starts, so its pipe is sized before it writes.
     """
 
-    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float) -> SandboxExecHandle:
+    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float | None) -> SandboxExecHandle:
         gated = ["sh", "-c", 'read -r _; exec "$@"', "sh", *argv]
         handle = await super()._exec_start(gated, cwd=cwd, timeout_seconds=timeout_seconds)
         process = self.processes[-1]
@@ -307,3 +308,17 @@ async def test_a_host_whose_pipes_hold_one_page_passes_the_large_output_checks(
 
 async def test_a_host_exec_passes_the_exec_and_env_check(sandbox: _HostRunSandbox) -> None:
     await check_exec_and_env(sandbox, _HOST_RUN_CONFIG)
+
+
+async def test_a_host_exec_with_no_deadline_answers_its_input_past_the_output_bound_and_ends_with_it(
+    sandbox: _HostRunSandbox,
+) -> None:
+    session = await sandbox.create_session(session_spec(workspace_key="no-deadline"))
+    with overridden_settings(sandbox, exec_output_max_bytes=4):
+        handle = await session.exec_start(["cat"], timeout_seconds=None)
+        for line in (b"the first line\n", b"the second line\n"):
+            await handle.write_stdin(line)
+            assert await anext(handle.output) == SandboxStreamChunk(stream="stdout", data=line)
+        await handle.close_stdin()
+        assert await drain(handle.output) == [SandboxStreamExit(exit_code=0)]
+    await session.destroy()

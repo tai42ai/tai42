@@ -17,6 +17,7 @@ from tai42_channel_whatsapp.client import (
     send_message,
     send_video,
 )
+from tai42_channel_whatsapp.connection import SendingNumber
 
 
 def _link_line(item: MediaItem) -> str:
@@ -39,25 +40,23 @@ def message_with_links(message: str, links: list[MediaItem]) -> str:
     return "\n".join([message, *link_lines])
 
 
-async def send_one_file(phone_number_id: str, target: str, item: MediaItem) -> SentMessage:
+async def send_one_file(number: SendingNumber, target: str, item: MediaItem) -> SentMessage:
     """Send one file-media item (image/document/video/audio) as its own native message and return it.
 
     A ``link`` never reaches here (it renders as a body line).
     """
     if item.kind is MediaKind.IMAGE:
-        return await send_image(phone_number_id=phone_number_id, to=target, link=item.url, caption=item.caption)
+        return await send_image(number, target, link=item.url, caption=item.caption)
     if item.kind is MediaKind.DOCUMENT:
-        return await send_document(
-            phone_number_id=phone_number_id, to=target, link=item.url, caption=item.caption, filename=item.filename
-        )
+        return await send_document(number, target, link=item.url, caption=item.caption, filename=item.filename)
     if item.kind is MediaKind.VIDEO:
-        return await send_video(phone_number_id=phone_number_id, to=target, link=item.url, caption=item.caption)
+        return await send_video(number, target, link=item.url, caption=item.caption)
     # AUDIO: the Cloud API audio object carries no caption/filename (dropped at the channel).
-    return await send_audio(phone_number_id=phone_number_id, to=target, link=item.url)
+    return await send_audio(number, target, link=item.url)
 
 
 async def send_file_media(
-    phone_number_id: str, target: str, files: list[MediaItem], sent: list[SentMessage]
+    number: SendingNumber, target: str, files: list[MediaItem], sent: list[SentMessage]
 ) -> list[SentMessage]:
     """Send each file-media item (image/document/video/audio) as its own native message.
 
@@ -71,7 +70,7 @@ async def send_file_media(
     for item in files:
         try:
             await await_previous_delivery(sent)
-            sent.append(await send_one_file(phone_number_id, target, item))
+            sent.append(await send_one_file(number, target, item))
         except ChannelDeliveryError as exc:
             raise ChannelDeliveryError(
                 f"WhatsApp multi-part send failed after delivering {[message.wamid for message in sent]}: {exc}"
@@ -79,7 +78,7 @@ async def send_file_media(
     return sent
 
 
-async def send_media_prelude(phone_number_id: str, target: str, media: list[MediaItem]) -> list[SentMessage]:
+async def send_media_prelude(number: SendingNumber, target: str, media: list[MediaItem]) -> list[SentMessage]:
     """Send a delivered question's accompanying display media as its own messages, BEFORE the question.
 
     Any ``link`` items go out as one text line-block, then each file item
@@ -95,9 +94,5 @@ async def send_media_prelude(phone_number_id: str, target: str, media: list[Medi
     links = [item for item in media if item.kind == MediaKind.LINK]
     sent: list[SentMessage] = []
     if links:
-        sent.append(
-            await send_message(
-                phone_number_id=phone_number_id, to=target, body="\n".join(_link_line(item) for item in links)
-            )
-        )
-    return await send_file_media(phone_number_id, target, files, sent)
+        sent.append(await send_message(number, target, body="\n".join(_link_line(item) for item in links)))
+    return await send_file_media(number, target, files, sent)

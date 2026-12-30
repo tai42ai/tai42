@@ -17,13 +17,14 @@ from tai42_contract.channels import (
     OptionSection,
     ReplyOption,
 )
-from tai42_contract.interactions.models import MediaItem, MediaKind
+from tai42_contract.interactions.models import LocationElement, MediaItem, MediaKind
 
 from tai42_channel_whatsapp.channel.interactive import (
     CTA_URL_LABEL_MAX_CHARS,
     FOOTER_MAX_CHARS,
     INTERACTIVE_BODY_MAX_CHARS,
     LIST_BUTTON_LABEL,
+    LIST_MAX_ROWS,
     LIST_ROW_DESCRIPTION_MAX_CHARS,
     LIST_ROW_TITLE_MAX_CHARS,
     NUMBERED_FALLBACK_FOOTER,
@@ -46,6 +47,7 @@ from tai42_channel_whatsapp.client import (
 from tai42_channel_whatsapp.client import (
     header_object as _build_header_object,
 )
+from tai42_channel_whatsapp.connection import SendingNumber
 
 
 def _mint_wire_ids(authored: list[str | None], noun: str) -> list[str]:
@@ -127,13 +129,14 @@ def _api_sections(sections: list[OptionSection], wire_ids: list[str]) -> list[di
 def _sections_renderable(body: str, sections: list[OptionSection]) -> bool:
     """Whether a sectioned list fits every WhatsApp wire cap.
 
-    An interactive body within ``INTERACTIVE_BODY_MAX_CHARS``, each section title within
+    At most ``LIST_MAX_ROWS`` rows across every section, an interactive body within
+    ``INTERACTIVE_BODY_MAX_CHARS``, each section title within
     ``SECTION_TITLE_MAX_CHARS``, each row title within ``LIST_ROW_TITLE_MAX_CHARS`` and
     each row description within ``LIST_ROW_DESCRIPTION_MAX_CHARS``. A single over-cap
     field forces the whole message a tier down to numbered text (never a truncated/over-cap
     value on the wire).
     """
-    if len(body) > INTERACTIVE_BODY_MAX_CHARS:
+    if len(body) > INTERACTIVE_BODY_MAX_CHARS or sum(len(section.rows) for section in sections) > LIST_MAX_ROWS:
         return False
     for section in sections:
         if len(section.title) > SECTION_TITLE_MAX_CHARS:
@@ -219,30 +222,27 @@ def _folded_body(notification: ChannelNotification, links_media: list[MediaItem]
 
 
 def _interactive_header(header: MediaItem | None) -> dict[str, Any] | None:
-    """The Cloud-API header object when a media header can ride the interactive header slot.
+    """The Cloud-API header object of a media header the buttons and ``cta_url`` shapes can carry.
 
-    Rides for image/video/document, else ``None`` (absent header, or an audio header that
-    must be sent as its own message).
+    ``None`` for no header, and for an audio one, which has no header form. A list takes no media
+    header at all.
     """
     if header is not None and header.kind is not MediaKind.AUDIO:
         return _build_header_object(header)
     return None
 
 
-async def _leading_header(
-    phone_number_id: str, target: str, header: MediaItem | None, header_obj: dict[str, Any] | None
-) -> list[SentMessage]:
-    """Send the header as its own leading message when it is present but not on the interactive header slot.
-
-    Applies to an audio header, or a text-fallback message; else nothing.
-    """
-    if header is not None and header_obj is None:
-        return [await send_one_file(phone_number_id, target, header)]
-    return []
+async def _leading_header(number: SendingNumber, target: str, header: MediaItem | None) -> list[SentMessage]:
+    """Send ``header``, when there is one, as its own message and hold until it is reported delivered."""
+    if header is None:
+        return []
+    sent = [await send_one_file(number, target, header)]
+    await await_previous_delivery(sent)
+    return sent
 
 
 async def _render_section_list(
-    phone_number_id: str,
+    number: SendingNumber,
     target: str,
     sections: list[OptionSection],
     body: str,
@@ -253,47 +253,40 @@ async def _render_section_list(
 ) -> list[SentMessage]:
     """Render a sectioned notification as an interactive LIST, or the numbered-text fallback.
 
-    The fallback is used when a section/row title, a row description, or the body exceeds
-    its wire cap. Author-error id collisions are refused up front by
-    :func:`_mint_wire_ids`, whichever tier is chosen.
+    The fallback is used when the rows are more than a list holds, or a section/row title, a row
+    description, or the body exceeds its wire cap. Either way a media header goes out ahead as its
+    own message. Author-error id collisions are refused up front by :func:`_mint_wire_ids`,
+    whichever tier is chosen.
     """
     section_ids = _mint_wire_ids([row.id for section in sections for row in section.rows], "notification")
+    prelude = await _leading_header(number, target, header)
     if not _sections_renderable(body, sections):
-        prelude: list[SentMessage] = []
-        if header is not None:
-            prelude.append(await send_one_file(phone_number_id, target, header))
         text_body = _numbered_sections_body(body, sections, footer, reply_hint)
-        await await_previous_delivery(prelude)
-        return [*prelude, await send_message(phone_number_id=phone_number_id, to=target, body=text_body)]
-    header_obj = _interactive_header(header)
-    prelude = await _leading_header(phone_number_id, target, header, header_obj)
-    await await_previous_delivery(prelude)
+        return [*prelude, await send_message(number, target, body=text_body)]
     return [
         *prelude,
         await send_interactive_list(
-            phone_number_id=phone_number_id,
-            to=target,
+            number,
+            target,
             body=body,
             button_text=choice_label or LIST_BUTTON_LABEL,
             sections=_api_sections(sections, section_ids),
-            header=header_obj,
             footer=footer,
         ),
     ]
 
 
 async def _render_lone_cta_url(
-    phone_number_id: str, target: str, link: LinkOption, body: str, header: MediaItem | None, footer: str | None
+    number: SendingNumber, target: str, link: LinkOption, body: str, header: MediaItem | None, footer: str | None
 ) -> list[SentMessage]:
     """Render a lone link option as a ``cta_url`` interactive (one URL button)."""
     header_obj = _interactive_header(header)
-    prelude = await _leading_header(phone_number_id, target, header, header_obj)
-    await await_previous_delivery(prelude)
+    prelude = await _leading_header(number, target, header if header_obj is None else None)
     return [
         *prelude,
         await send_interactive_cta_url(
-            phone_number_id=phone_number_id,
-            to=target,
+            number,
+            target,
             body=body,
             display_text=link.label,
             url=link.url,
@@ -304,19 +297,16 @@ async def _render_lone_cta_url(
 
 
 async def _render_link_only(
-    phone_number_id: str, target: str, body_with_links: str, header: MediaItem | None, footer: str | None
+    number: SendingNumber, target: str, body_with_links: str, header: MediaItem | None, footer: str | None
 ) -> list[SentMessage]:
     """Render an only-link notification (a lone over-cap link, or ≥2 links) as a plain text body.
 
     The body is ``label: url`` lines with the footer appended and any media header sent
     ahead.
     """
-    prelude: list[SentMessage] = []
-    if header is not None:
-        prelude.append(await send_one_file(phone_number_id, target, header))
+    prelude = await _leading_header(number, target, header)
     text_body = _append_lines(body_with_links, [footer] if footer else [])
-    await await_previous_delivery(prelude)
-    return [*prelude, await send_message(phone_number_id=phone_number_id, to=target, body=text_body)]
+    return [*prelude, await send_message(number, target, body=text_body)]
 
 
 def _reply_rows(reply_ids: list[str], replies: list[ReplyOption]) -> list[dict[str, str]]:
@@ -334,7 +324,7 @@ def _reply_rows(reply_ids: list[str], replies: list[ReplyOption]) -> list[dict[s
 
 
 async def _render_reply_kind(
-    phone_number_id: str,
+    number: SendingNumber,
     target: str,
     kind: str,
     replies: list[ReplyOption],
@@ -353,8 +343,8 @@ async def _render_reply_kind(
     """
     if kind == "buttons":
         return await send_interactive_buttons(
-            phone_number_id=phone_number_id,
-            to=target,
+            number,
+            target,
             body=body,
             buttons=_reply_wire_ids(replies, reply_ids),
             header=header_obj,
@@ -362,21 +352,20 @@ async def _render_reply_kind(
         )
     if kind == "list":
         return await send_interactive_list(
-            phone_number_id=phone_number_id,
-            to=target,
+            number,
+            target,
             body=body,
             button_text=choice_label or LIST_BUTTON_LABEL,
             sections=[{"rows": _reply_rows(reply_ids, replies)}],
-            header=header_obj,
             footer=footer,
         )
     entries = [f"{reply.text} — {reply.description}" if reply.description else reply.text for reply in replies]
     text_body = _append_lines(numbered_body(body, entries, reply_hint), [footer] if footer else [])
-    return await send_message(phone_number_id=phone_number_id, to=target, body=text_body)
+    return await send_message(number, target, body=text_body)
 
 
 async def _render_reply_options(
-    phone_number_id: str,
+    number: SendingNumber,
     target: str,
     replies: list[ReplyOption],
     body: str,
@@ -388,9 +377,9 @@ async def _render_reply_options(
     """Render reply options as buttons or a list.
 
     Buttons render no description, so any described row prefers the list, and an over-cap
-    row title/description/body degrades the whole message to numbered text. A media header
-    rides the interactive header unless the message degrades to text (or the header is
-    audio), in which case it is sent ahead. ``choice_label`` labels the list-opening button on
+    row title/description/body degrades the whole message to numbered text. An image, video or
+    document header rides the buttons; an audio header, and any header of a list or of numbered
+    text, is sent ahead. ``choice_label`` labels the list-opening button on
     the list shape (the buttons and numbered-text shapes draw no opener); ``reply_hint`` draws the
     type-an-option line on the numbered-text shape.
     """
@@ -400,17 +389,16 @@ async def _render_reply_options(
     kind = interactive_choice_kind(body, titles, allow_buttons=allow_buttons, descriptions=descriptions)
     # Mint the reply ids up front (validates unique authored ids loudly even on the text tier).
     reply_ids = _mint_wire_ids([reply.id for reply in replies], "notification")
-    header_obj = _interactive_header(header) if kind != "fallback" else None
-    prelude = await _leading_header(phone_number_id, target, header, header_obj)
-    await await_previous_delivery(prelude)
+    header_obj = _interactive_header(header) if kind == "buttons" else None
+    prelude = await _leading_header(number, target, header if header_obj is None else None)
     message = await _render_reply_kind(
-        phone_number_id, target, kind, replies, reply_ids, body, header_obj, footer, choice_label, reply_hint
+        number, target, kind, replies, reply_ids, body, header_obj, footer, choice_label, reply_hint
     )
     return [*prelude, message]
 
 
 async def _render_options(
-    phone_number_id: str,
+    number: SendingNumber,
     target: str,
     options: list[ReplyOption | LinkOption],
     body: str,
@@ -428,30 +416,31 @@ async def _render_options(
     replies = [option for option in options if isinstance(option, ReplyOption)]
     link_options = [option for option in options if isinstance(option, LinkOption)]
     if not replies and len(link_options) == 1 and _cta_url_renderable(body, link_options[0]):
-        return await _render_lone_cta_url(phone_number_id, target, link_options[0], body, header, footer)
+        return await _render_lone_cta_url(number, target, link_options[0], body, header, footer)
     body_with_links = _append_lines(body, [_link_option_line(option) for option in link_options])
     if not replies:
-        return await _render_link_only(phone_number_id, target, body_with_links, header, footer)
+        return await _render_link_only(number, target, body_with_links, header, footer)
     return await _render_reply_options(
-        phone_number_id, target, replies, body_with_links, header, footer, choice_label, reply_hint
+        number, target, replies, body_with_links, header, footer, choice_label, reply_hint
     )
 
 
 async def _send_interactive_notification(
-    phone_number_id: str, target: str, notification: ChannelNotification, links_media: list[MediaItem]
+    number: SendingNumber, target: str, notification: ChannelNotification, links_media: list[MediaItem]
 ) -> list[SentMessage]:
     """Render an interactive notification (``options`` or ``sections``) to its native WhatsApp shape.
 
-    Returns every :class:`SentMessage` in send order (any audio header, or a header on a text
-    fallback, rides ahead of the interactive so the actionable message stays at the
-    foot; the interactive is sent once the medium reports that header delivered).
+    Returns every :class:`SentMessage` in send order (a header the message cannot carry goes out
+    ahead of it so the actionable message stays at the foot; the interactive is sent once the
+    medium reports that header delivered).
     ``links_media`` are the ``link`` MEDIA items appended to the body as text lines.
 
     Wire mapping (Cloud API):
 
     * ``sections`` → an interactive LIST (multi-section, per-row descriptions), OR the
-      numbered-text fallback when a section title / row title / row description / body exceeds
-      its wire cap (the whole message degrades a tier; the authored titles ride as text lines).
+      numbered-text fallback when the rows are over ten in all or a section title / row title /
+      row description / body exceeds its wire cap (the whole message degrades a tier; the authored
+      titles ride as text lines).
     * flat ``options`` with reply entries → reply BUTTONS (≤3, unique short titles) or a LIST
       (more rows / longer titles / any row description), with any LINK options appended to the
       body as ``label: url`` lines (WhatsApp reply widgets carry no URL button); an over-cap
@@ -470,8 +459,8 @@ async def _send_interactive_notification(
     :func:`_mint_wire_ids` (loud ``ChannelInputError``, before any send), regardless of the
     tier the message ends up rendering as.
 
-    A media ``header`` (image/video/document) rides the interactive header; an ``audio``
-    header or a text-fallback header is sent as its own message first. ``footer`` rides the
+    A media ``header`` (image/video/document) rides the buttons and the ``cta_url``; an ``audio``
+    header, and any header of a list or of a text fallback, is sent as its own message first. ``footer`` rides the
     interactive footer, or is appended as a body line on the text-only fallback.
     """
     # The list-opening button's label rides the caller's ``wording.choice.label`` and the
@@ -485,14 +474,34 @@ async def _send_interactive_notification(
     header = notification.header
     if notification.sections is not None:
         return await _render_section_list(
-            phone_number_id, target, notification.sections, body, header, footer, choice_label, reply_hint
+            number, target, notification.sections, body, header, footer, choice_label, reply_hint
         )
     return await _render_options(
-        phone_number_id, target, notification.options or [], body, header, footer, choice_label, reply_hint
+        number, target, notification.options or [], body, header, footer, choice_label, reply_hint
     )
 
 
-async def send_notification(phone_number_id: str, target: str, notification: ChannelNotification) -> list[SentMessage]:
+async def send_location_part(
+    number: SendingNumber, target: str, location: LocationElement, sent: list[SentMessage]
+) -> None:
+    """Send ``location`` as its own pin message and append it to ``sent``.
+
+    It is sent once the medium reports the last message of ``sent`` delivered.
+    """
+    await await_previous_delivery(sent)
+    sent.append(
+        await send_location(
+            number,
+            target,
+            latitude=location.latitude,
+            longitude=location.longitude,
+            name=location.name,
+            address=location.address,
+        )
+    )
+
+
+async def send_notification(number: SendingNumber, target: str, notification: ChannelNotification) -> list[SentMessage]:
     """Send a freeform notification and return every :class:`SentMessage` in send order.
 
     In order: the message body / interactive choice surface (carrying the text and any
@@ -513,24 +522,13 @@ async def send_notification(phone_number_id: str, target: str, notification: Cha
     if notification.options is not None or notification.sections is not None:
         # An interactive surface requires a non-blank message (contract), so the body is
         # always non-blank here.
-        sent = await _send_interactive_notification(phone_number_id, target, notification, link_media)
+        sent = await _send_interactive_notification(number, target, notification, link_media)
     else:
         body = message_with_links(notification.message, link_media)
         if body:
-            sent = [await send_message(phone_number_id=phone_number_id, to=target, body=body)]
+            sent = [await send_message(number, target, body=body)]
         # else: a media-/location-only send — no body message, just the parts below.
 
     if notification.location is not None:
-        location = notification.location
-        await await_previous_delivery(sent)
-        sent.append(
-            await send_location(
-                phone_number_id=phone_number_id,
-                to=target,
-                latitude=location.latitude,
-                longitude=location.longitude,
-                name=location.name,
-                address=location.address,
-            )
-        )
-    return await send_file_media(phone_number_id, target, file_media, sent)
+        await send_location_part(number, target, notification.location, sent)
+    return await send_file_media(number, target, file_media, sent)

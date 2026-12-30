@@ -167,13 +167,14 @@ async def _validate_proxies(params: dict[str, Any]) -> list[str]:
             default_port = 443
         else:
             default_port = 80
-        # Read the port before resolving so a malformed one fails fast with a domain-specific error.
+        # Read the port before resolving so a malformed one fails fast with a domain-specific error
+        # alone: the parser's own text may quote a part of the password.
         try:
             explicit_port = parsed.port
-        except ValueError as exc:
+        except ValueError:
             raise url_guard.UrlGuardError(
                 f"SSRF guard: proxy URL has an out-of-range port: {redact_url_userinfo(proxy_url)!r}"
-            ) from exc
+            ) from None
         proxy_port = explicit_port or default_port
         proxy_name = _lookup_name(proxy_host)
         validated_ip = await url_guard.resolve_and_validate(proxy_name)

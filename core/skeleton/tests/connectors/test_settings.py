@@ -8,6 +8,7 @@ from datetime import timedelta
 import pytest
 from pydantic import SecretStr, ValidationError
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.settings.registry import registered_settings
 
 from tai42_skeleton.connectors.settings import (
     ConnectorAdapterSettings,
@@ -203,6 +204,11 @@ def test_max_session_ttl_iso8601(monkeypatch):
     monkeypatch.setenv("CONNECTORS_MAX_SESSION_TTL", "PT2H")
     reset_all_settings()
     assert ConnectorEngineConfig().max_session_ttl == timedelta(hours=2)
+
+
+def test_the_session_life_is_marked_as_one_a_connector_may_set():
+    fields = [field for group in registered_settings() if group.env_prefix == "CONNECTORS_" for field in group.fields]
+    assert [field.name for field in fields if field.own_of == "connector"] == ["max_session_ttl"]
 
 
 def test_max_session_ttl_rejects_non_positive(monkeypatch):

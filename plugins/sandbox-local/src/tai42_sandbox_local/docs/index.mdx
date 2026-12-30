@@ -82,7 +82,8 @@ What the namespaces give a session:
 - **Its own directories.** The provider's root is hidden: a session sees its own
   disks at `/workspace` and at its home path, and its prepared environment, never
   another session's directories or the provider's records. `/tmp` is the session's
-  own, in memory, and gone with it.
+  own, in memory, and gone with it; so is `/.tai42`, where the provider keeps its own files
+  for the session, so a command may empty `/tmp`.
 
 What they do not:
 
@@ -141,7 +142,8 @@ configuration (such as `~/.config/pip/pip.conf` and `~/.npmrc`), its package ind
 proxy and certificates among it; the packages land in the environment's directory
 whatever its `user`, `prefix`, `target` or `bin-links` say, while a `root` or `python`
 it sets moves these installs as it moves every other that user makes. An install that fails fails the prepare with its stderr, and leaves nothing
-behind. A session on the environment sees the directory read-only at the same path,
+behind. An environment whose directory was removed since is prepared again when the next
+session needs it. A session on the environment sees the directory read-only at the same path,
 its commands first on the session's `PATH`.
 
 ### Cross-worker teardown

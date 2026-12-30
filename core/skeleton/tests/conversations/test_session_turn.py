@@ -18,9 +18,11 @@ from typing import Any
 import pytest
 from tai42_contract.errors import UnavailableError
 from tai42_contract.interactions import MediaItem, MediaKind
+from tai42_contract.ownership import HeldNameGoneError
 from tai42_contract.sessions import SessionInput
 from tests._fakes.reply_texts import reply_texts_in
 
+from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.turn import redrive as redrive_module
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
@@ -34,7 +36,7 @@ from tai42_skeleton.operations.sessions.session_map import RecordKeyClaim
 from tai42_skeleton.sessions.input_content import InputContentRefusedError
 
 from .conftest import FakeChannel, FakeManager, _channel_route, _settle, _store, _wire, denying_bind
-from .session_delivery import SENDER, FakeSessions, accept_message, serve_sessions
+from .session_delivery import SENDER, FakeSessions, accept_message, every_target_stands, serve_sessions
 
 pytestmark = pytest.mark.usefixtures("conversations_env")
 
@@ -71,6 +73,25 @@ async def test_an_agent_route_s_message_goes_to_its_address_s_session_as_an_inpu
     assert (record.target_action, record.target_kind, record.target_name) == ("none", "session", "s-1")
     assert (record.reply_pending, record.unseen_pending) == (True, None)
     assert channel.sends == []
+
+
+async def test_the_route_s_own_working_sign_ends_before_the_session_is_handed_the_message(monkeypatch):
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="agent")), FakeChannel())
+    sessions = serve_sessions(monkeypatch, FakeSessions())
+    acts: list[str] = []
+    deliver = sessions.deliver_input
+
+    async def delivering(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        acts.append("delivered")
+        return await deliver(*args, **kwargs)
+
+    monkeypatch.setattr(hand_over_module, "deliver_input", delivering)
+    monkeypatch.setattr(working_signal, "start_turn", lambda record, route: acts.append(f"started {record.message_id}"))
+    monkeypatch.setattr(working_signal, "stop", lambda run_id: acts.append(f"stopped {run_id}"))
+
+    message_id = await accept_message()
+
+    assert acts[:3] == [f"started {message_id}", f"stopped {message_id}", "delivered"]
 
 
 async def test_a_session_route_s_messages_go_to_the_session_it_names(monkeypatch):
@@ -161,6 +182,21 @@ async def test_a_first_message_whose_open_is_refused_answers_unavailable(monkeyp
     assert [sent.message for sent in channel.sends] == ["Closed for now."]
 
 
+async def test_a_message_at_a_route_whose_agent_was_deleted_answers_unavailable_and_records_the_words(monkeypatch):
+    channel = FakeChannel()
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="agent")), channel)
+    gone = HeldNameGoneError("agent echo does not exist (deleted)")
+    sessions = serve_sessions(monkeypatch, FakeSessions(target_gone=gone))
+
+    message_id = await accept_message()
+
+    assert (sessions.claims, sessions.inputs) == ([], [])
+    record = await _store().get_record(message_id)
+    assert record is not None
+    assert (record.answer_status, record.error) == ("error", f"input refused: {gone}")
+    assert [sent.message for sent in channel.sends] == [_UNAVAILABLE]
+
+
 async def test_an_agent_route_s_session_ended_meanwhile_is_passed_over_once(monkeypatch):
     _wire(monkeypatch, FakeManager(_channel_route(target_kind="agent")), FakeChannel())
     ended = ConflictError("session s-1 is closed")
@@ -240,6 +276,7 @@ def _committed_then(monkeypatch: pytest.MonkeyPatch, failure: BaseException) -> 
     monkeypatch.setattr(input_seam, "claimed_input_media", claimed)
     monkeypatch.setattr(input_seam, "_write_input", written)
     monkeypatch.setattr(input_seam, "hold_and_serve", hold_tried)
+    every_target_stands(monkeypatch)
     monkeypatch.setattr(hand_over_module, "find_input", unheld)
     monkeypatch.setattr(session_turn_module, "until_input_ended", turn_ended)
     return held
@@ -296,22 +333,29 @@ async def _stranded_after_its_input_s_write(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 class _RouteStoreDownError(ConnectionError):
-    """The route store's failure on the re-drive's lookup."""
+    """The route store's failure on the lookup of the route whose retention keeps the ended record."""
 
 
-@pytest.mark.parametrize("lookup", ["present", "gone", "failing"])
+@pytest.mark.parametrize("lookup", ["present", "gone", "failed-once"])
 async def test_a_record_stranded_after_its_input_s_write_is_re_driven_as_the_session_s_turn_whatever_its_route(
-    monkeypatch, caplog, lookup
+    monkeypatch, lookup
 ):
     manager, channel, message_id = await _stranded_after_its_input_s_write(monkeypatch)
     if lookup == "gone":
         await manager.delete_route("line")
-    if lookup == "failing":
+    if lookup == "failed-once":
 
         async def get_route(route_name: str) -> None:
             raise _RouteStoreDownError("the route store went away")
 
-        monkeypatch.setattr(manager, "get_route", get_route)
+        with monkeypatch.context() as down:
+            down.setattr(manager, "get_route", get_route)
+            with pytest.raises(_RouteStoreDownError):
+                await redrive_module._resolve_stranded_intake(message_id)
+        # The record stays at intake, for the next re-drive.
+        stranded = await _store().get_record(message_id)
+        assert stranded is not None
+        assert stranded.delivery_status is DeliveryStatus.ACCEPTED
 
     await redrive_module._resolve_stranded_intake(message_id)
     await _settle()
@@ -323,5 +367,3 @@ async def test_a_record_stranded_after_its_input_s_write_is_re_driven_as_the_ses
     assert (record.target_action, record.target_kind, record.target_name) == ("none", "session", "s-9")
     assert record.reply_pending is True
     assert channel.sends == []
-    failures = [entry.exc_info[1] for entry in caplog.records if entry.exc_info]
-    assert not any(isinstance(failure, _RouteStoreDownError) for failure in failures)

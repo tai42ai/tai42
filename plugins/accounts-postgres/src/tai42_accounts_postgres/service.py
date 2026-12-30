@@ -86,6 +86,14 @@ def normalize_email(email: str) -> str:
     return email.strip().lower()
 
 
+def new_account_email(email: str) -> str:
+    """The stored form of a new account's ``email``; one that is blank raises ``ValueError``."""
+    stored = normalize_email(email)
+    if not stored:
+        raise ValueError("email is blank")
+    return stored
+
+
 def password_too_short(password: str) -> str | None:
     """The refusal message when ``password`` is under :data:`PASSWORD_MIN_LENGTH`, else ``None``."""
     if len(password) < PASSWORD_MIN_LENGTH:

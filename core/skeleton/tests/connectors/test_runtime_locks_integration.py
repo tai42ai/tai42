@@ -25,7 +25,7 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 import tai42_skeleton.connectors.runtime.refresh as refresh_mod
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
-from tai42_skeleton.connectors.oauth import crypto, discovery
+from tai42_skeleton.connectors.oauth import discovery
 from tai42_skeleton.connectors.runtime import refresh_owner
 from tai42_skeleton.connectors.runtime.locks import _acquire, _lock_key, _release, connection_lock
 from tai42_skeleton.connectors.settings import connector_store_settings
@@ -34,6 +34,7 @@ from tai42_skeleton.connectors.store import client_store
 from .._env_gated_tiers import require_real_pg, require_real_redis
 from .client_store_fake import FakeClientStore
 from .conftest import install, make_discovered_descriptor
+from .credential_path import SealedStore
 from .oauth_fakes import FakeOAuthServer, Reply
 
 pytestmark = pytest.mark.integration
@@ -108,21 +109,6 @@ async def test_a_holder_cancelled_by_an_anyio_scope_gives_the_key_back(real_redi
 # -- the full refresh through the real lock ---------------------------------------------------
 
 
-class _Store:
-    def __init__(self, record: ConnectionRecord) -> None:
-        self.blob = crypto.encrypt(record.to_storage_json().encode(), aad=record.connection_id)
-        self.cid = record.connection_id
-
-    def record(self) -> ConnectionRecord:
-        return ConnectionRecord.model_validate_json(crypto.decrypt(self.blob, aad=self.cid))
-
-    async def put(self, connection_id, blob, *, create_only=False, expected_blob=None, session_expires_at=None):
-        if expected_blob is not None and expected_blob != self.blob:
-            return False
-        self.blob = blob
-        return True
-
-
 @pytest.mark.parametrize("cancel", ["wait_for", "anyio"])
 async def test_a_cancelled_refresh_through_the_real_lock_finishes_and_gives_the_key_back(
     real_redis: list[str],
@@ -155,10 +141,11 @@ async def test_a_cancelled_refresh_through_the_real_lock_finishes_and_gives_the_
         Reply(delay=0.6, body={"access_token": "at-new", "refresh_token": "rt-rotated", "expires_in": 3600}),
     )
     now = datetime.now(UTC)
-    store = _Store(
+    store = SealedStore(
         ConnectionRecord(
             connection_id=cid,
             connector_id="remote",
+            connector_display_name="Remote",
             kind="oauth",
             way="signin",
             owner=DEPLOYMENT_PRINCIPAL,
@@ -169,14 +156,16 @@ async def test_a_cancelled_refresh_through_the_real_lock_finishes_and_gives_the_
             access_token_expires_at=now - timedelta(seconds=5),
             state="connected",
             grant=ConnectionGrant(issuer=f"{fake.base}/a", client_id="remote-app"),
+            single=True,
             created_at=now,
+            credential_written_at=now,
         )
     )
 
-    async def _load(connection_id):
-        return store.record(), store.blob
+    async def _load(connection_id, *, durable=False):
+        return store.record(), store.connection()
 
-    monkeypatch.setattr(refresh_mod, "load_record_with_blob", _load)
+    monkeypatch.setattr(refresh_mod, "load_as_stored", _load)
     monkeypatch.setattr(refresh_mod, "token_store", lambda: store)
     install(make_discovered_descriptor(mcp_url=mcp))
     await discovery.discover(mcp, bound_issuer=f"{fake.base}/a")

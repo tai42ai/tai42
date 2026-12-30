@@ -20,11 +20,11 @@ class StubAddressing:
     the send names none; a completed send reports the same pair through :meth:`_outcome`.
     """
 
-    def resolve_address(self, recipient: str | None, sender_identity: str | None) -> ChannelAddress:
+    async def resolve_address(self, recipient: str | None, sender_identity: str | None) -> ChannelAddress:
         return ChannelAddress(
             our_identity=sender_identity or STUB_DEFAULT_IDENTITY, address=recipient or STUB_DEFAULT_RECIPIENT
         )
 
-    def _outcome(self, send: ChannelNotification | ChannelDelivery, message_ids: list[str]) -> SendOutcome:
-        address = self.resolve_address(send.recipient, send.sender_identity)
+    async def _outcome(self, send: ChannelNotification | ChannelDelivery, message_ids: list[str]) -> SendOutcome:
+        address = await self.resolve_address(send.recipient, send.sender_identity)
         return SendOutcome(our_identity=address.our_identity, address=address.address, message_ids=message_ids)

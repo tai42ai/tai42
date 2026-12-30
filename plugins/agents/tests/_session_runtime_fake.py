@@ -70,11 +70,15 @@ class ExecCall:
     cwd: str | None
     env: dict[str, str]
     stdin: bytes | None
-    timeout_seconds: float
+    timeout_seconds: float | None
 
 
 def _exec_call(
-    argv: Sequence[str], cwd: str | None, env: dict[str, SecretStr] | None, stdin: bytes | None, timeout_seconds: float
+    argv: Sequence[str],
+    cwd: str | None,
+    env: dict[str, SecretStr] | None,
+    stdin: bytes | None,
+    timeout_seconds: float | None,
 ) -> ExecCall:
     unwrapped = {name: value.get_secret_value() for name, value in (env or {}).items()}
     return ExecCall(argv=list(argv), cwd=cwd, env=unwrapped, stdin=stdin, timeout_seconds=timeout_seconds)
@@ -198,7 +202,7 @@ class FakeSessionSandbox(SessionSandbox):
         *,
         cwd: str | None = None,
         env: dict[str, SecretStr] | None = None,
-        timeout_seconds: float,
+        timeout_seconds: float | None,
     ) -> FakeExecHandle:
         if self.start_error is not None:
             raise self.start_error
@@ -540,8 +544,12 @@ def session_record(**changes: Any) -> SessionRecord:
         "kind": "claude_code",
         "state": "idle",
         "keep_running": False,
+        "sandbox_profile": "default",
         "network": "egress",
+        "cpu": None,
+        "memory_mb": None,
         "disk_class": None,
+        "idle_seconds": 300,
         "sandbox_session_id": "sandbox-1",
         "opened_at": NOW,
         "last_turn_at": None,
@@ -552,7 +560,6 @@ def session_record(**changes: Any) -> SessionRecord:
         "expiry_cause": "lifetime",
         "kind_state_until": None,
         "removal_at": None,
-        "idle_shutdown_seconds": 300,
         "open_work": {},
         "holder": "worker-1",
         "lease_until": NOW,

@@ -68,6 +68,8 @@ class Controls:
     anonymous_listing: bool = False
     # Publish the resource as the server's origin rather than the MCP endpoint.
     resource_as_origin: bool = False
+    # The sign-in services the resource document lists in place of the server's own issuer.
+    authorization_servers: list[str] | None = None
     # Publish an issuer with a path (``<base>/tenant``).
     issuer_with_path: bool = False
     # A token endpoint the metadata names instead of the fixture's own (a private address).
@@ -273,10 +275,11 @@ class OAuthMcpServer:
     # -- metadata --------------------------------------------------------------------------------
 
     async def _protected_resource(self, request: Request) -> Response:
+        listed = self._controls.authorization_servers
         return JSONResponse(
             {
                 "resource": self.resource,
-                "authorization_servers": [self.issuer],
+                "authorization_servers": [self.issuer] if listed is None else listed,
                 "scopes_supported": [DEFAULT_SCOPE],
                 "resource_name": "E2E OAuth MCP",
             }

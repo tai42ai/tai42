@@ -85,6 +85,22 @@ async def test_a_flagged_start_is_replayed_alone(backend, world, hook_runs, cloc
     assert call.state_context == _CONTEXT
     assert call.invocation is not None
     assert call.invocation.state_binding == _BINDING
+    assert handed.binding_owner == call.invocation.binding_owner == "k-hook"
+
+
+async def test_a_replayed_start_s_binding_is_its_hook_s_owner_s_as_the_hook_stands_at_the_replay(
+    backend, world, hook_runs, clock, monkeypatch
+) -> None:
+    manager = hook_runs.use(backend.manager())
+    await manager.register(hook("a", owner="alice"))
+    world.tools.flagged = {"probe"}
+    await acted_then_died(manager, monkeypatch, [(VisitAct("start", (), "before"), _START)])
+    await manager._store_hook(hook("a", owner="carol"))
+
+    await reclaim(manager, hook_runs, clock)
+
+    [handed] = world.interactions.tool_hand_overs
+    assert (handed.state_binding, handed.binding_owner) == (_BINDING, "carol")
 
 
 async def test_an_unflagged_start_fails_and_a_retry_replays_it(

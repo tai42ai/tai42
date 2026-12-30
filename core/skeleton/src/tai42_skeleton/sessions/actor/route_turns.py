@@ -10,10 +10,10 @@ input act admits one, claiming no media: a media either adds is one the platform
 that record's. A start program that builds no input drops the input with no turn. A shaping that fails is the turn's:
 its ``turn.started`` is written and the turn ends failed before the kind runs. The route hands the turn the message
 and the lines as the last act before the kind runs. At the turn's end the input's binding applies its updates over the
-turn's value where it ended clean, whichever holder ends it, and what they held for the reply's outcome is settled on
-the turn's replies. A turn whose kind is not known to have run on the input — a lost holder's turn ended ``worker
-lost``, one stopped before its kind ran, or one whose handing failed — has its handing taken back: the message and the
-lines stay owed.
+turn's value where it ended clean, whichever holder ends it, and the route is told of the end, what they held for the
+reply's outcome settled on the turn's replies. A turn whose kind is not known to have run on the input — a lost
+holder's turn ended ``worker lost``, one stopped before its kind ran, or one whose handing failed — has its handing
+taken back: the message and the lines stay owed.
 """
 
 from __future__ import annotations
@@ -139,15 +139,16 @@ def _turn_value(finals: list[LoggedEvent]) -> JsonValue:
 
 
 async def end_turn_binding(held: HeldSession, turn: RunningTurn, *, clean: bool) -> None:
-    """Apply the turn's binding's updates over its value where it ended ``clean``, then settle what they held.
+    """Apply the turn's binding's updates over its value where it ended ``clean``, then end the route's side of it.
 
     The updates' jq reads the account the turn acts as in ``$current_user``, as the injections' did at its start. A
     turn that answers no route drops an ``on: outcome`` update unapplied. A failed update raises
-    :class:`~tai42_skeleton.sessions.input_binding.InputBindingError`; what was held is settled whether the apply went
-    through or raised.
+    :class:`~tai42_skeleton.sessions.input_binding.InputBindingError`; the route's side ends whether the apply went
+    through or raised, what was held settled there. A turn under no binding ends the route's side alone.
     """
     bound = turn.bound
     if bound is None or turn.input_id is None:
+        await _settle(held, turn)
         return
     finals = await turn_finals(held.session_id, turn.number)
     try:
@@ -160,7 +161,7 @@ async def end_turn_binding(held: HeldSession, turn: RunningTurn, *, clean: bool)
                     answers_reply=_answered_message(turn) is not None,
                 )
     finally:
-        await _settle_held(turn, bound, reply_ids_of(held.session_id, finals))
+        await _settle(held, turn, finals)
 
 
 def _answered_message(turn: RunningTurn) -> str | None:
@@ -169,11 +170,17 @@ def _answered_message(turn: RunningTurn) -> str | None:
     return None if address is None else address.message_id
 
 
-async def _settle_held(turn: RunningTurn, bound: BoundInput, reply_ids: list[str]) -> None:
-    """Settle, on ``reply_ids``, what the turn held for its reply's outcome; a turn that answers no route held none."""
+async def _settle(held: HeldSession, turn: RunningTurn, finals: list[LoggedEvent] | None = None) -> None:
+    """End the route's side of the turn on its replies, its ``finals`` read here where not given.
+
+    A turn that answers no route has none.
+    """
     message_id = _answered_message(turn)
-    if bound.holds_outcome_updates and message_id is not None:
-        await route_turn_hooks().settle(message_id, reply_ids)
+    if message_id is None:
+        return
+    if finals is None:
+        finals = await turn_finals(held.session_id, turn.number)
+    await route_turn_hooks().settle(message_id, reply_ids_of(held.session_id, finals))
 
 
 async def take_back_route_turn(turn: RunningTurn) -> None:
@@ -184,12 +191,8 @@ async def take_back_route_turn(turn: RunningTurn) -> None:
 
 
 async def settle_lost_route_turn(held: HeldSession, turn: RunningTurn) -> None:
-    """Settle, on the turn's replies, what the binding of an input turn whose holder was lost held."""
-    bound = turn.bound
-    if bound is None:
-        return
-    finals = await turn_finals(held.session_id, turn.number)
-    await _settle_held(turn, bound, reply_ids_of(held.session_id, finals))
+    """End the route's side of an input turn whose holder was lost, what it held settled on its replies."""
+    await _settle(held, turn)
 
 
 __all__ = [

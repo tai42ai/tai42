@@ -10,12 +10,15 @@ from typing import Annotated, Any
 
 import typer
 
+from tai42_cli.client import ApiClient
 from tai42_cli.commands._common import (
     app_context,
+    ask,
     covers,
     echo_stderr,
     emit_records,
     emit_result,
+    load_kwargs_arg,
     merge_assignments,
     parse_assignment_arg,
     read_file_or_stdin,
@@ -30,7 +33,7 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 
-_WAY_HELP = "The way to connect, where the service offers several: a way id from tai connections connectors."
+_WAY_HELP = "The way to connect: the id of one of the connector's ways, as tai connectors get lists them."
 _RECONNECT_WAY_HELP = "Another way of the service to re-make the connection under; omitted, the way it was made."
 _FIELD_HELP = "A field of the way as KEY=VALUE (repeatable)."
 _FIELD_FILE_HELP = (
@@ -38,6 +41,10 @@ _FIELD_FILE_HELP = (
     "putting a secret on the command line (repeatable)."
 )
 _RETURN_URL_HELP = "Where to return after the sign-in completes (omitted: the deployment's connections page)."
+_YES_HELP = "Do not ask where the connector's server runs in a sandbox; needed where stdin carries a value."
+_SETTINGS_HELP = "The settings as a JSON object, in the shape tai connectors get shows as connection_settings_schema."
+_SETTINGS_FILE_HELP = "The settings as a JSON object read from a file, or from stdin when the path is '-'."
+_SET_HELP = "One setting as KEY=VALUE, the value read as JSON where it is JSON (repeatable)."
 _FOR_ASK_HELP = "Complete a sign-in a session asked for: the question's id, as tai session attach prints it."
 
 
@@ -74,35 +81,39 @@ def _way_body(
     return body
 
 
-def _emit_flow(ctx_obj: AppContext, data: Any) -> None:
-    """Print a connect flow's answer: a sign-in's authorize URL alone, or the connection's record.
+def _told_connector(client: ApiClient, connector: str, *, yes: bool) -> dict[str, Any]:
+    """The view of ``connector``, an id or a name.
 
-    A connection made with the ask it was to complete left unanswered exits 1.
+    What its server's running means for the person who connects, where it says so, is printed on
+    stderr first and asked about unless ``yes``.
+    """
+    view = client.get(f"/api/connectors/{seg(connector)}")
+    lines = view.get("lines")
+    if lines is not None and lines["connect"] is not None:
+        echo_stderr(lines["connect"])
+        if not yes:
+            ask(f"Connect {view['display_name']}?")
+    return view
+
+
+def _emit_flow(ctx_obj: AppContext, data: Any) -> None:
+    """Print a connect flow's answer: the URL to open alone, or the connection's record.
+
+    A connection whose ask is left unanswered exits 1.
     """
     authorize_url = data.get("authorize_url")
     emit_result(ctx_obj, data if authorize_url is None or ctx_obj.json_output else authorize_url)
     if data.get("ask_held") is not None:
         unanswered = f"Connected. Your session's question is still open: {data['ask_held']}."
+    elif data.get("ask_confirm") is not None:
+        confirm = f"tai connections confirm-ask {data['connection_id']} {data['ask']}"
+        unanswered = f"{data['ask_confirm']}\nrun {confirm} to answer yes"
     elif data.get("ask_closed") is not None:
         unanswered = f"Connected. The question this answered is no longer open: {data['ask_closed']}."
     else:
         return
     echo_stderr(unanswered)
     raise typer.Exit(code=1)
-
-
-@app.command("connectors")
-@covers(("GET", "/api/connections/connectors"))
-def connectors(ctx: typer.Context) -> None:
-    """List the services that carry a connector.
-
-    Example: ``tai connections connectors``
-    """
-    ctx_obj = app_context(ctx)
-    with ctx_obj.client() as client:
-        data = client.get("/api/connections/connectors")
-    # The route answers two lists (connectors + categories); this renders the connectors list.
-    emit_records(ctx_obj, data, ["id", "cardinality", "ways"], items_key="connectors")
 
 
 @app.command("list")
@@ -130,6 +141,7 @@ def list_connections(ctx: typer.Context) -> None:
             "visibility",
             "owner",
             "vendor_revocation",
+            "unavailable",
         ],
         items_key="items",
     )
@@ -157,28 +169,33 @@ def get_connection(ctx: typer.Context, connection_id: Annotated[str, typer.Argum
 
 
 @app.command("connect")
-@covers(("POST", "/api/connections/start"))
+@covers(("POST", "/api/connections/start"), ("GET", "/api/connectors/{connector_id}"))
 def connect(
     ctx: typer.Context,
-    connector: Annotated[str, typer.Argument(help="Connector id.")],
-    way: Annotated[str | None, typer.Option("--way", help=_WAY_HELP)] = None,
+    connector: Annotated[str, typer.Argument(help="The connector's id or name.")],
+    way: Annotated[str, typer.Option("--way", help=_WAY_HELP)],
     field: Annotated[list[str] | None, typer.Option("--field", help=_FIELD_HELP)] = None,
     field_file: Annotated[list[str] | None, typer.Option("--field-file", help=_FIELD_FILE_HELP)] = None,
     return_url: Annotated[str | None, typer.Option("--return-url", help=_RETURN_URL_HELP)] = None,
     for_ask: Annotated[str | None, typer.Option("--for-ask", help=_FOR_ASK_HELP)] = None,
+    yes: Annotated[bool, typer.Option("--yes", help=_YES_HELP)] = False,
 ) -> None:
-    """Connect a service: sign in to it, or give its form fields.
+    r"""Connect a service: sign in to it, or give its form fields.
 
-    A sign-in prints the URL to open in a browser, alone; a form prints the connection it made.
-    With ``--for-ask`` a sign-in answers the session's question when it completes in the browser,
-    a form at once. Where the form's connection is made and the question stays unanswered, the
+    Where the connector's server runs in a sandbox, what that means is printed first, and it asks.
+
+    A way that ends in the browser prints the URL to open, alone; any other prints the connection
+    it made. With ``--for-ask`` the first answers the session's question when it completes in the
+    browser, the other at once. Where the connection is made and the question stays unanswered, the
     reason goes to stderr and the command exits 1.
 
-    Example: ``tai connections connect acme --way token --field-file api_key=key.txt --for-ask <ask id>``
+    Example: ``tai connections connect acme --way token \
+    --field-file api_key=key.txt --for-ask <ask id>``
     """
     ctx_obj = app_context(ctx)
-    body = {"connector_id": connector, **_way_body(way, field, field_file, return_url, for_ask)}
+    body = _way_body(way, field, field_file, return_url, for_ask)
     with ctx_obj.client() as client:
+        body["connector_id"] = _told_connector(client, connector, yes=yes)["id"]
         data = client.post("/api/connections/start", json=body)
     _emit_flow(ctx_obj, data)
 
@@ -197,7 +214,11 @@ def disconnect(ctx: typer.Context, connection_id: Annotated[str, typer.Argument(
 
 
 @app.command("reconnect")
-@covers(("POST", "/api/connections/{connection_id}/reconnect"))
+@covers(
+    ("POST", "/api/connections/{connection_id}/reconnect"),
+    ("GET", "/api/connections"),
+    ("GET", "/api/connectors/{connector_id}"),
+)
 def reconnect(
     ctx: typer.Context,
     connection_id: Annotated[str, typer.Argument(help="Connection id.")],
@@ -206,18 +227,56 @@ def reconnect(
     field_file: Annotated[list[str] | None, typer.Option("--field-file", help=_FIELD_FILE_HELP)] = None,
     return_url: Annotated[str | None, typer.Option("--return-url", help=_RETURN_URL_HELP)] = None,
     for_ask: Annotated[str | None, typer.Option("--for-ask", help=_FOR_ASK_HELP)] = None,
+    yes: Annotated[bool, typer.Option("--yes", help=_YES_HELP)] = False,
 ) -> None:
     """Reconnect a connection whose sign-in expired or was revoked, or re-make it another way.
 
-    It prints and exits as ``tai connections connect`` does, ``--for-ask`` included.
+    It prints, asks and exits as ``tai connections connect`` does, ``--for-ask`` included.
 
     Example: ``tai connections reconnect <id> --for-ask <ask id>``
     """
     ctx_obj = app_context(ctx)
     body = _way_body(way, field, field_file, return_url, for_ask)
     with ctx_obj.client() as client:
+        # The list, since the read of one connection waits for its servers to answer. An id it does not hold is
+        # the reconnect's to refuse.
+        for connection in client.get("/api/connections")["items"]:
+            if connection["connection_id"] == connection_id:
+                _told_connector(client, connection["connector_id"], yes=yes)
         data = client.post(f"/api/connections/{seg(connection_id)}/reconnect", json=body)
     _emit_flow(ctx_obj, data)
+
+
+@app.command("confirm-ask")
+@covers(("POST", "/api/connections/{connection_id}/confirm-ask"))
+def confirm_ask(
+    ctx: typer.Context,
+    connection_id: Annotated[str, typer.Argument(help="Connection id.")],
+    ask: Annotated[str, typer.Argument(help="The question's id.")],
+) -> None:
+    """Say yes to a session's question over a connection already made.
+
+    It prints and exits as ``tai connections connect`` does.
+
+    Example: ``tai connections confirm-ask <id> <ask id>``
+    """
+    ctx_obj = app_context(ctx)
+    with ctx_obj.client() as client:
+        data = client.post(f"/api/connections/{seg(connection_id)}/confirm-ask", json={"ask": ask})
+    _emit_flow(ctx_obj, data)
+
+
+@app.command("list-tools")
+@covers(("POST", "/api/connections/{connection_id}/list-tools"))
+def list_tools(ctx: typer.Context, connection_id: Annotated[str, typer.Argument(help="Connection id.")]) -> None:
+    """List a connection's tools again, as its servers offer them now.
+
+    Example: ``tai connections list-tools <id>``
+    """
+    ctx_obj = app_context(ctx)
+    with ctx_obj.client() as client:
+        data = client.post(f"/api/connections/{seg(connection_id)}/list-tools")
+    emit_result(ctx_obj, data)
 
 
 @app.command("sub-services")
@@ -247,20 +306,32 @@ def sub_services(
     emit_result(ctx_obj, data)
 
 
-@app.command("share")
-@covers(("POST", "/api/connections/{connection_id}/share"))
-def share(ctx: typer.Context, connection_id: Annotated[str, typer.Argument(help="Connection id.")]) -> None:
-    """Make a connection the deployment's shared one.
+@app.command("settings")
+@covers(("PUT", "/api/connections/{connection_id}/settings"))
+def settings(
+    ctx: typer.Context,
+    connection_id: Annotated[str, typer.Argument(help="Connection id.")],
+    settings_json: Annotated[str | None, typer.Option("--settings", help=_SETTINGS_HELP)] = None,
+    settings_file: Annotated[str | None, typer.Option("--settings-file", help=_SETTINGS_FILE_HELP)] = None,
+    pairs: Annotated[list[str] | None, typer.Option("--set", help=_SET_HELP)] = None,
+) -> None:
+    """Set a connection's own settings; one not given uses the installation's value.
 
-    An administrator's act, on a connection of their own. For a connector of one connection,
-    where the deployment shares another, yours replaces it: that one's grant is revoked and it
-    goes back to its owner, revoked. Sharing the shared one again changes nothing.
+    What is given replaces all the connection held; with nothing given it has no setting of its own.
 
-    Example: ``tai connections share <id>``
+    Example: ``tai connections settings <id> --set max_items=5``
     """
     ctx_obj = app_context(ctx)
+    own = load_kwargs_arg(
+        settings_json,
+        settings_file,
+        pairs,
+        param_hint="--settings",
+        file_param_hint="--settings-file",
+        kw_param_hint="--set",
+    )
     with ctx_obj.client() as client:
-        data = client.post(f"/api/connections/{seg(connection_id)}/share", json={"with": "*"})
+        data = client.put(f"/api/connections/{seg(connection_id)}/settings", json={"settings": own})
     emit_result(ctx_obj, data)
 
 
@@ -285,8 +356,8 @@ def reencrypt_tokens(ctx: typer.Context) -> None:
     """Re-encrypt every stored token under the current key.
 
     Run after rotating CONNECTORS_KEK (old key moved to CONNECTORS_KEK_PREVIOUS) to converge every
-    connection blob and every stored OAuth client blob onto the new key so the previous key can be
-    retired.
+    connection blob, every stored OAuth client blob and every secret variable onto the new key so the
+    previous key can be retired.
 
     Example: ``tai connections reencrypt-tokens``
     """

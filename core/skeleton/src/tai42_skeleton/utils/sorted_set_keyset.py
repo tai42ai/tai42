@@ -7,7 +7,7 @@ in either direction, and a read after a position never moves when a member is ad
 from __future__ import annotations
 
 import math
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -48,13 +48,6 @@ class SortedSetPosition:
         if not math.isfinite(value) or not member:
             raise ValueError(f"no sorted-set position: score {score!r}, member {member!r}")
         return cls(score=value, member=member)
-
-
-def past_position(after: SortedSetPosition | None, *, descending: bool) -> Callable[[SortedSetPosition], bool] | None:
-    """The test a position past ``after`` passes in the given order; ``None`` on a first page, which has no cursor."""
-    if after is None:
-        return None
-    return lambda position: position.follows(after, descending=descending)
 
 
 def _text(member: str | bytes) -> str:
@@ -112,3 +105,24 @@ async def walk_members(
         if len(read) < window:
             return
         after = read[-1]
+
+
+async def walk_merged(
+    r: Any, keys: Sequence[str], *, descending: bool, window: int, after: SortedSetPosition | None = None
+) -> AsyncIterator[SortedSetPosition]:
+    """Every member of ``keys`` past ``after``, merged into one ``(score, member)`` order.
+
+    Each key is read by :func:`walk_members`, ``window`` members at a time.
+    """
+    walks = [walk_members(r, key, descending=descending, window=window, after=after) for key in keys]
+    heads = [(head, walk) for walk in walks if (head := await anext(walk, None)) is not None]
+    first = max if descending else min
+    while heads:
+        at = first(range(len(heads)), key=lambda index: (heads[index][0].score, heads[index][0].member))
+        position, walk = heads[at]
+        yield position
+        following = await anext(walk, None)
+        if following is None:
+            del heads[at]
+        else:
+            heads[at] = (following, walk)

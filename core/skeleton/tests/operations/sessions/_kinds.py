@@ -146,7 +146,7 @@ SIGNIN_CONNECTOR: dict[str, Any] = {
             "label": "Key",
             "credential": {
                 "kind": "form",
-                "fields": [{"key": "token", "label": "Token", "target": "header", "secret": True}],
+                "fields": [{"key": "token", "label": "Token", "target": "env", "secret": True}],
             },
         }
     ],

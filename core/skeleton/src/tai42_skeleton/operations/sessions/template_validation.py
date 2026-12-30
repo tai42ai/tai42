@@ -4,8 +4,8 @@ A rollback shares the environment's refusal with them.
 
 The kind is one registry fact (a plugin not installed and a kind no manifest row names read the
 same); a ``tools`` entry is a tool name or a pattern ending in ``*``, a literal name must name a
-tool and a pattern may match nothing; a template's ``network`` is refused here only above the
-deployment ceiling; an environment naming an image the kind takes none of is refused, then one
+tool in the saver's own reach and a pattern may match nothing; a ``sandbox_profile`` is one the
+template's owner may use; an environment naming an image the kind takes none of is refused, then one
 naming an image or a package beyond the acting person's environment reach, and an image outside the
 deployment's images; a stored folder's name is one path segment, one per template member; a stored
 folder carries none of the members a save resolves, a skill names exactly one of its ``source`` or
@@ -18,26 +18,35 @@ from __future__ import annotations
 
 from pydantic import ValidationError
 from tai42_contract.access_control import acting_principal
-from tai42_contract.sessions import AgentTemplateBody, TemplateEnvironment, is_tool_pattern, tools_entry_refusal
+from tai42_contract.sessions import (
+    AGENT_TEMPLATE_KIND,
+    AgentTemplateBody,
+    TemplateEnvironment,
+    is_tool_pattern,
+    tools_entry_refusal,
+)
 from tai42_contract.storage import is_name_segment
 from tai42_kit.model_refusals import refusals_text
 
-from tai42_skeleton.app import instance
 from tai42_skeleton.operations.errors import BadRequestError, OperationFailedError
 from tai42_skeleton.operations.limits import NO_PRINCIPAL_ACTS, effective_limits
+from tai42_skeleton.operations.reference_check import tools_a_write_may_name
 from tai42_skeleton.operations.sessions.template_folder_pins import pinned_template
+from tai42_skeleton.ownership.standing import creating_owner
+from tai42_skeleton.sandbox_profiles.pointer import refuse_sandbox_profile
 from tai42_skeleton.sessions.environment_reach import environment_refusal, environment_sets_anything
 from tai42_skeleton.sessions.kind_registry import InstalledKind, installed_kind
-from tai42_skeleton.sessions.network_tier import ceiling_refusal
 from tai42_skeleton.sessions.template_folders import TemplateFolder, template_folders
+from tai42_skeleton.sessions.template_reach import named_tools
 
 
 async def _refuse_tools(tools: list[str]) -> None:
+    storable = await tools_a_write_may_name(named_tools(tools))
     for entry in tools:
         refusal = tools_entry_refusal(entry)
         if refusal is not None:
             raise BadRequestError(refusal, extra={"field": "tools"})
-        if not is_tool_pattern(entry) and not await instance.app.tools.has_tool(entry):
+        if not is_tool_pattern(entry) and entry not in storable:
             raise BadRequestError(f"unknown tool {entry}", extra={"field": "tools"})
 
 
@@ -108,21 +117,26 @@ async def refuse_environment_beyond_acting_reach(kind: str, environment: Templat
         raise BadRequestError(refusal, extra={"field": "environment"})
 
 
-async def checked_template(body: AgentTemplateBody) -> AgentTemplateBody:
+async def checked_template(body: AgentTemplateBody, *, owner: str | None = None) -> AgentTemplateBody:
     """``body`` as a save stores it, its stored folders resolved and pinned, once every refusal above passes.
+
+    ``owner`` is the owner of the template the save adds a version to; without one the save is a
+    create, the template the acting principal's.
 
     Raises :class:`BadRequestError` with the first refusal, in the order named above, each naming
     the body member it is about as ``field``; an environment set with no principal acting raises
-    :class:`OperationFailedError`.
+    :class:`OperationFailedError`, and a create's ``sandbox_profile`` there
+    :class:`~tai42_contract.ownership.OwnerUnboundError`.
     """
     installed = installed_kind(body.kind)
     if installed is None:
         raise BadRequestError(f"kind {body.kind} is not registered", extra={"field": "kind"})
     if isinstance(body.tools, list):
         await _refuse_tools(body.tools)
-    refusal = None if body.network is None else ceiling_refusal(body.network)
-    if refusal is not None:
-        raise BadRequestError(refusal, extra={"field": "network"})
+    if body.sandbox_profile is not None:
+        await refuse_sandbox_profile(
+            body.sandbox_profile, creating_owner(AGENT_TEMPLATE_KIND) if owner is None else owner
+        )
     await refuse_environment_beyond_acting_reach(body.kind, body.environment)
     _refuse_folder_names(body)
     _refuse_folder_members(body)

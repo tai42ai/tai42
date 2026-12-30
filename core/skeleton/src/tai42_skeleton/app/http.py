@@ -73,6 +73,7 @@ def record_sub_mcp_mount(prefix: str) -> None:
         name="sub_mcp_mount",
         door=SUB_MCP_DOOR.name,
         summary="Sub-MCP app mount",
+        ahead_of_handlers=False,
     )
 
 

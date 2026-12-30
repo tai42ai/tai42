@@ -1,5 +1,5 @@
 """The shared route matcher table the app-level middlewares build on: the projection-driven
-compile + specificity ordering (:func:`build_route_matchers`), the per-request lookup
+compile in serving order (:func:`build_route_matchers`), the per-request lookup
 (:class:`RouteMatcherTable`) over the committed generation, and its control-plane exclusion."""
 
 from __future__ import annotations
@@ -7,6 +7,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any, cast
 
+import pytest
 from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.route_registry import RouteMetadata, build_route_matchers
@@ -39,15 +40,14 @@ def _meta(path: str, methods: list[str], *, max_body_bytes: int | None = None) -
     )
 
 
-def test_build_skips_routes_the_projection_rejects():
-    # A projection returning None drops the route; only the two declaring a bound survive.
+def test_build_keeps_every_route_in_its_place():
     routes = [
         _meta("/a", ["POST"], max_body_bytes=10),
-        _meta("/b", ["POST"]),  # declares none -> skipped
+        _meta("/b", ["POST"]),
         _meta("/c", ["POST"], max_body_bytes=20),
     ]
     table = build_route_matchers(routes, lambda meta: meta.max_body_bytes)
-    assert [matcher.payload for matcher in table] == [10, 20]  # /b absent
+    assert [(matcher.template, matcher.payload) for matcher in table] == [("/a", 10), ("/b", None), ("/c", 20)]
 
 
 def _capped(*routes: RouteMetadata) -> RouteMatcherTable[int]:
@@ -60,25 +60,24 @@ def _bound_on(table: RouteMatcherTable[int], path: str, method: str = "POST") ->
     return None if matched is None else matched.payload
 
 
-def test_a_skipped_narrower_route_keeps_its_requests_from_the_wider_route():
-    table = _capped(
-        _meta("/items/{id}/import", ["POST"]),
-        _meta("/items/{id}/{attachment}", ["POST"], max_body_bytes=10),
-    )
-    assert _bound_on(table, "/items/7/import") is None
-    assert _bound_on(table, "/items/7/photo") == 10
+@pytest.mark.parametrize("name", ["att", "attachment"])
+def test_the_first_of_two_routes_that_match_answers_whatever_a_parameter_is_called(name: str):
+    import_route = _meta("/items/{id}/import", ["POST"], max_body_bytes=100)
+    wide = _meta(f"/items/{{id}}/{{{name}}}", ["POST"], max_body_bytes=10)
+    assert _bound_on(_capped(import_route, wide), "/items/7/import") == 100
+    assert _bound_on(_capped(import_route, wide), "/items/7/photo") == 10
+    assert _bound_on(_capped(wide, import_route), "/items/7/import") == 10
 
 
-def test_a_narrower_accepted_route_answers_beside_a_skipped_wider_one():
-    table = _capped(
-        _meta("/items/{id}/import", ["POST"], max_body_bytes=10),
-        _meta("/items/{id}/{attachment}", ["POST"]),
-    )
-    assert _bound_on(table, "/items/7/import") == 10
-    assert _bound_on(table, "/items/7/photo") is None
+def test_a_route_the_projection_says_nothing_of_keeps_its_requests_from_a_later_one():
+    unbounded = _meta("/items/{id}/import", ["POST"])
+    wide = _meta("/items/{id}/{attachment}", ["POST"], max_body_bytes=10)
+    assert _bound_on(_capped(unbounded, wide), "/items/7/import") is None
+    assert _bound_on(_capped(unbounded, wide), "/items/7/photo") == 10
+    assert _bound_on(_capped(wide, unbounded), "/items/7/import") == 10
 
 
-def test_a_skipped_route_of_another_method_takes_nothing_from_the_wider_route():
+def test_a_route_of_another_method_takes_nothing_from_a_later_one():
     table = _capped(
         _meta("/items/{id}/import", ["GET"]),
         _meta("/items/{id}/{attachment}", ["POST"], max_body_bytes=10),
@@ -86,32 +85,15 @@ def test_a_skipped_route_of_another_method_takes_nothing_from_the_wider_route():
     assert _bound_on(table, "/items/7/import") == 10
 
 
-def test_a_skipped_route_that_is_not_strictly_narrower_takes_nothing():
-    # The same paths under other names, and two routes that each match paths the other does not.
-    same = _capped(_meta("/items/{key}", ["POST"]), _meta("/items/{id}", ["POST"], max_body_bytes=10))
-    assert _bound_on(same, "/items/7") == 10
-    crossing = _capped(_meta("/{a}/import", ["POST"]), _meta("/items/{b}", ["POST"], max_body_bytes=10))
-    assert _bound_on(crossing, "/items/import") == 10
-
-
-def test_the_narrower_of_two_parameter_types_is_told_apart():
+def test_a_typed_parameter_covers_its_own_values_alone():
     table = _capped(_meta("/items/{id:int}", ["POST"]), _meta("/items/{rest:path}", ["POST"], max_body_bytes=10))
     assert _bound_on(table, "/items/7") is None
     assert _bound_on(table, "/items/a/b") == 10
-    wider = _capped(_meta("/items/{rest:path}", ["POST"]), _meta("/items/{id:int}", ["POST"], max_body_bytes=10))
-    assert _bound_on(wider, "/items/7") == 10
 
 
-def test_build_orders_most_specific_first_and_folds_head_into_get():
-    routes = [
-        _meta("/{spa_path:path}", ["GET"]),  # catch-all, shortest static prefix
-        _meta("/api/uploads", ["GET"]),  # longest static prefix
-        _meta("/api/{name}", ["GET"]),  # mid
-    ]
-    table = build_route_matchers(routes, lambda meta: meta.path)
-    assert [matcher.payload for matcher in table] == ["/api/uploads", "/api/{name}", "/{spa_path:path}"]
-    # HEAD is answerable from a GET route, so the matcher carries it too.
-    assert "HEAD" in table[0].methods
+def test_a_get_route_answers_head_too():
+    (matcher,) = build_route_matchers([_meta("/api/uploads", ["GET"])], lambda meta: meta.path)
+    assert matcher.methods == {"GET", "HEAD"}
 
 
 class _Registry:
@@ -121,7 +103,7 @@ class _Registry:
         self.routes = routes
         self.version = 1
 
-    def live_routes(self) -> list[RouteMetadata]:
+    def serving_routes(self) -> list[RouteMetadata]:
         return self.routes
 
     def holds_out(self, path: str, *, control_plane_excluded: bool) -> bool:
@@ -139,9 +121,8 @@ def _table(registry: _Registry) -> RouteMatcherTable[str]:
     return RouteMatcherTable(lambda meta: meta.path, cast(Any, registry))
 
 
-def test_matcher_for_matches_the_most_specific_and_respects_method():
-    table = _table(_Registry([_meta("/{spa_path:path}", ["GET"]), _meta("/api/uploads", ["POST"])]))
-    # POST /api/uploads matches the concrete route, not the catch-all (which is GET-only anyway).
+def test_matcher_for_respects_the_method():
+    table = _table(_Registry([_meta("/api/uploads", ["POST"]), _meta("/{spa_path:path}", ["GET"])]))
     post = table.matcher_for(_scope("POST", "/api/uploads"))
     assert post is not None
     assert post.payload == "/api/uploads"

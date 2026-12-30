@@ -26,19 +26,12 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, post_inbound
 from tai42_e2e.keys import create_service_owner, mint_key_for
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT, BRIDGE_TWILIO_FROM
 from tai42_e2e.waiting import wait_for_async
 
-from ._bridge_support import (
-    TWILIO_INBOUND_PATH,
-    TWILIO_STATUS_PATH,
-    BridgeHarness,
-    answer_record,
-    post_inbound,
-    transcript_path,
-    wait_channel_send_count,
-)
+from ._bridge_support import TWILIO_STATUS_PATH, BridgeHarness, answer_record, transcript_path, wait_channel_send_count
 
 # FakeTwilio is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL. The reproduction leans
 # on the twilio stub's mid-send barrier: without a controllable hold on the send the sub-millisecond

@@ -22,21 +22,13 @@ from urllib.parse import quote
 
 import pytest
 
+from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, post_inbound
+from tai42_e2e.echo_routes import ECHO_START, ECHO_TOOL
 from tai42_e2e.keys import create_service_owner, mint_key_for
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT, BRIDGE_TWILIO_FROM
 from tai42_e2e.recorded_sends import wait_one_send
 
-from ._bridge_support import (
-    ECHO_START,
-    ECHO_TOOL,
-    LINKED_TEXT,
-    TWILIO_INBOUND_PATH,
-    BridgeHarness,
-    extract_pair_code,
-    post_inbound,
-    transcript_path,
-    wait_send_to,
-)
+from ._bridge_support import LINKED_TEXT, BridgeHarness, extract_pair_code, transcript_path, wait_send_to
 
 pytestmark = [
     pytest.mark.needs(

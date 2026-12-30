@@ -12,12 +12,13 @@ from urllib.parse import urlparse
 
 from tai42_contract.app import tai42_app
 from tai42_contract.connectors import call_connection
+from tai42_contract.secrets import SecretText
 
 from tai42_tools_github._internal.tools.github_client import create_webhook
 
 
 @tai42_app.tools.tool(tags={"github", "provisioning"})
-async def create_github_webhook(repo: str, url: str, events: list[str], secret: str) -> dict[str, Any]:
+async def create_github_webhook(repo: str, url: str, events: list[str], secret: SecretText) -> dict[str, Any]:
     """Create a repository webhook and return its id, url, events and active flag.
 
     GitHub does not mint the signing secret: the caller supplies ``secret``, GitHub stores it, and

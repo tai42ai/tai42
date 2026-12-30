@@ -27,10 +27,11 @@ stack share as they share the ledger:
 
 A host process mounts nothing, so the home is a directory of the host, which the kit gives every
 exec as its ``HOME``. A host process is uncapped and unconfined, so the capabilities offer no cap
-and no isolation. A disk class is offered and kept in the compute's record, never acted on: a host directory is
-one kind of disk. Each tier is offered as a rule list, never enforced: the record of every session's
-compute holds the list the kit's reach in force gives its tier, rewritten at every apply of a new
-reach, and a probe run in the session walks it; its process stays on the host network.
+and no isolation but the one a setting claims (``sandbox_isolation``). A disk class is offered and
+kept in the compute's record, never acted on: a host directory is one kind of disk. Each tier is
+offered as a rule list, never enforced: the record of every session's compute holds the list the
+kit's reach in force gives its tier, rewritten at every apply of a new reach, and a probe run in the
+session walks it; its process stays on the host network.
 
 An image's name may order a prepare, a create or a session's sleep to be refused or to fail, a
 create to be held until the test releases it, or a session's read of one file to be held open, for a
@@ -147,6 +148,7 @@ from tai42_e2e_fixtures.sandbox_environments import (
     prepared_image,
     remove_prepared,
 )
+from tai42_e2e_fixtures.sandbox_isolation import with_claimed_isolation
 from tai42_e2e_fixtures.sandbox_network import RULES_FIELD, rules_field, session_rules
 from tai42_e2e_fixtures.sandbox_processes import ComputeProcesses
 from tai42_e2e_fixtures.sandbox_proxy import CommandProxy, command_proxy_from_env
@@ -286,8 +288,8 @@ class FakeSandboxSession(ManagedSandboxSession):
         finally:
             self._held.drop(process)
 
-    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float) -> SandboxExecHandle:
-        deadline = ExecDeadline.from_now(timeout_seconds)
+    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float | None) -> SandboxExecHandle:
+        deadline = None if timeout_seconds is None else ExecDeadline.from_now(timeout_seconds)
         process = await self._spawn(argv, cwd=cwd, stdin=True)
         handle = HostExecHandle(process, deadline=deadline)
         self._held.hold_handle(handle)
@@ -345,6 +347,7 @@ class FakeSandbox(ManagedSandbox):
         # Read once at construction (recycle re-imports this module and rebuilds the provider on
         # a settings flip).
         self._command_proxy = command_proxy_from_env()
+        self._offered = with_claimed_isolation(_CAPABILITIES)
         # This worker's processes in each compute, by compute directory, until the compute ends here.
         self._processes: dict[Path, ComputeProcesses] = {}
 
@@ -368,7 +371,7 @@ class FakeSandbox(ManagedSandbox):
 
     async def capabilities(self) -> ProviderCapabilities:
         """The three tiers as rule lists, the allow-list, a session's env, and an environment as a directory."""
-        return _CAPABILITIES
+        return self._offered
 
     # -- the layout -------------------------------------------------------------------------
 
@@ -523,7 +526,7 @@ class FakeSandbox(ManagedSandbox):
             computes = [
                 (compute, compute.record.markers)
                 for compute in standing
-                if isinstance(compute.record.markers, ComputeMarkers)
+                if compute.removal_failure is None and isinstance(compute.record.markers, ComputeMarkers)
             ]
             internal_cidrs = self.sandbox_settings().internal_cidrs
             for compute, markers in computes:
@@ -610,14 +613,18 @@ class FakeSandbox(ManagedSandbox):
     # -- the listing ------------------------------------------------------------------------
 
     async def _list_objects(self) -> list[ProviderObject]:
-        """The computes that stand, as the kit's records read, and every environment's directory.
+        """The computes the kit's records list and every environment's directory.
 
-        The processes of a compute that is gone are ended.
+        The processes of a compute that is gone, or dead and not removed, are ended.
         """
         # Read first: a compute that comes up during the listing is not one that is gone.
         held = list(self._processes)
         computes = await list_compute_objects(compute_parent(self._root), end_holder=self._end_held_compute)
-        standing = {compute_directory_of(obj.provider_ref) for obj in computes if isinstance(obj, ListedCompute)}
+        standing = {
+            compute_directory_of(obj.provider_ref)
+            for obj in computes
+            if isinstance(obj, ListedCompute) and obj.removal_failure is None
+        }
         for directory in held:
             if directory not in standing:
                 await self._end_processes(directory)
@@ -648,6 +655,9 @@ class FakeSandbox(ManagedSandbox):
     ) -> ReadyEnvironment:
         check_prepare(definition.image)
         return make_prepared(self._root, definition, cache_key)
+
+    async def _environment_stands(self, cache_key: str, environment: ReadyEnvironment) -> bool:
+        return cache_key in prepared_cache_keys(self._root)
 
     async def _remove_environment(self, cache_key: str) -> None:
         remove_prepared(self._root, cache_key)

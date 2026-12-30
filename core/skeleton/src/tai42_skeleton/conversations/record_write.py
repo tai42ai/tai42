@@ -33,17 +33,24 @@ from tai42_skeleton.conversations.record_scripts import (
     _F_FIRST_ANNOUNCED,
     _F_RECEIPTS,
     _F_SENDS,
+    _F_SESSION_TURN_ENDED,
     _F_STATUS,
     _F_TURN_HANDED,
     _F_UPDATED,
     _INDEXED_STATUSES,
     _MERGE_RECORD_LUA,
     _NO_EXPIRY_SCORE,
+    _SESSION_TURN_ENDED_LUA,
     _SUPERSEDE_RECORD_LUA,
     _TURN_HANDED_LUA,
     _TURN_TAKEN_BACK_LUA,
 )
 from tai42_skeleton.conversations.record_store_base import RecordStoreBase, decode_landing
+from tai42_skeleton.conversations.route_settings import (
+    named_route_settings,
+    route_settings,
+    thread_retention_ttl_seconds,
+)
 from tai42_skeleton.conversations.thread_ids import person_id_of
 from tai42_skeleton.conversations.turn_handing import TurnHanding
 from tai42_skeleton.utils.finite_json import finite_model_json
@@ -105,10 +112,10 @@ class RecordWriteMixin(RecordStoreBase):
                 keys.append(self.settings.keyspace.route_key(thread.route_name))
         return keys
 
-    def _index_score(self, status: DeliveryStatus, now: float) -> str:
+    def _index_score(self, status: DeliveryStatus, now: float, retention_ttl_seconds: int) -> str:
         """The index member's score for ``status`` at ``now``.
 
-        A terminal row's member scores its row expiry (swept with the row it names); a
+        A terminal row's member scores its row expiry, ``retention_ttl_seconds`` on (swept with the row it names); a
         ``provisional`` one its grace deadline (the periodic sweep reads only the due ones); every
         other live one ``+inf``.
         """
@@ -116,7 +123,7 @@ class RecordWriteMixin(RecordStoreBase):
             return str(now + self.settings.delivery_grace_seconds)
         if status not in TERMINAL_STATUSES:
             return _NO_EXPIRY_SCORE
-        return str(now + self.settings.answer_retention_ttl_seconds)
+        return str(now + retention_ttl_seconds)
 
     # -- answer record (keyspace 2) ------------------------------------------
 
@@ -168,7 +175,7 @@ class RecordWriteMixin(RecordStoreBase):
 
         The ``message_id`` is a fresh uuid4, or a caller's stable idempotency id its caller
         dedupes on before calling. A non-terminal record carries NO expiry until it
-        reaches a terminal state; one created already terminal gets the retention TTL.
+        reaches a terminal state; one created already terminal gets the retention TTL of ``route``.
 
         An ``accepted`` record REQUIRES ``intake_token`` and is created already holding that
         worker's intake lease; any other state requires none.
@@ -176,8 +183,9 @@ class RecordWriteMixin(RecordStoreBase):
         ``claim_key`` (a channel or event dedupe key) claims the inbound pair in the same atomic
         step, under ``inbound_dedupe_ttl_seconds``: when another message already owns the pair
         NOTHING is written and that owner's id is returned. ``refresh_mode`` extends the thread's
-        mode override and its stated language to the retention window in the same step (an absent
-        one stays absent). Otherwise the record's own ``message_id`` is returned.
+        mode override and its stated language to the thread's own retention
+        (:func:`~tai42_skeleton.conversations.route_settings.thread_retention_ttl_seconds`) in the same step (an
+        absent one stays absent). Otherwise the record's own ``message_id`` is returned.
 
         The thread indexes are written only while the record's route still routes: a door
         resolves its route a round trip before this write, and a delete completing in that
@@ -207,9 +215,11 @@ class RecordWriteMixin(RecordStoreBase):
                 "an accepted record is created holding an intake lease and any other state without one; got "
                 f"{record.delivery_status.value!r} with intake_token={intake_token!r}"
             )
+        retention = route_settings(route, self.settings).answer_retention_ttl_seconds
+        thread_retention = await thread_retention_ttl_seconds(record.thread_id, self.settings) if refresh_mode else ""
         now = time.time()
         terminal = record.delivery_status in TERMINAL_STATUSES
-        ttl_ms = self.settings.answer_retention_ttl_seconds * 1000 if terminal else ""
+        ttl_ms = retention * 1000 if terminal else ""
         lease_until = now + self.settings.intake_claim_lease_seconds
         keys = self._record_keys(record.message_id, record.delivery_status, record, route_row=True)
         if claim_key is not None:
@@ -236,14 +246,14 @@ class RecordWriteMixin(RecordStoreBase):
                     ttl_ms,
                     f"{intake_token}:{lease_until}" if intake_token is not None else "",
                     record.message_id,
-                    self._index_score(record.delivery_status, now),
+                    self._index_score(record.delivery_status, now, retention),
                     record.thread_id,
                     record.created_at,
                     self.settings.inbound_dedupe_ttl_seconds if claim_key is not None else "",
-                    self.settings.answer_retention_ttl_seconds if refresh_mode else "",
+                    thread_retention,
                     "1" if person_keys else "",
                     record.route_name,
-                    self.settings.answer_retention_ttl_seconds * 1000 if inbound_keys else "",
+                    retention * 1000 if inbound_keys else "",
                     thread_door(route, record.thread_id) or "",
                     self.settings.keyspace.writer_prefixes(),
                     record.inbound_message_id or "",
@@ -286,7 +296,7 @@ class RecordWriteMixin(RecordStoreBase):
                     self._content_blob(record),
                     record.updated_at,
                     record.message_id,
-                    self._index_score(DeliveryStatus.PENDING_DELIVERY, record.updated_at),
+                    _NO_EXPIRY_SCORE,
                     record.thread_id,
                 )
             )
@@ -317,6 +327,7 @@ class RecordWriteMixin(RecordStoreBase):
         """
         if record.delivery_status is not DeliveryStatus.SILENT:
             raise ValueError(f"complete_silent writes a silent record, got {record.delivery_status.value!r}")
+        retention = (await named_route_settings(record.route_name, self.settings)).answer_retention_ttl_seconds
         # One fresh ``now`` feeds both the index member's expiry score and the ``updated_at``
         # field, so the member's score tracks the row's own TTL clock — the sibling terminal
         # writes' idiom.
@@ -331,9 +342,9 @@ class RecordWriteMixin(RecordStoreBase):
                     *keys,
                     self._content_blob(record),
                     now,
-                    self.settings.answer_retention_ttl_seconds * 1000,
+                    retention * 1000,
                     record.message_id,
-                    self._index_score(DeliveryStatus.SILENT, now),
+                    self._index_score(DeliveryStatus.SILENT, now, retention),
                     record.thread_id,
                 )
             )
@@ -352,6 +363,7 @@ class RecordWriteMixin(RecordStoreBase):
             raise ValueError(
                 f"{target.value} write expects a {target.value} record, got {record.delivery_status.value!r}"
             )
+        retention = (await named_route_settings(record.route_name, self.settings)).answer_retention_ttl_seconds
         # One fresh ``now`` feeds both the index member's expiry score and ``updated_at``, so the
         # member's score tracks the row's own TTL clock — the sibling terminal writes' idiom.
         now = time.time()
@@ -365,9 +377,9 @@ class RecordWriteMixin(RecordStoreBase):
                     *keys,
                     self._content_blob(record),
                     now,
-                    self.settings.answer_retention_ttl_seconds * 1000,
+                    retention * 1000,
                     record.message_id,
-                    self._index_score(target, now),
+                    self._index_score(target, now, retention),
                     record.thread_id,
                 )
             )
@@ -439,6 +451,15 @@ class RecordWriteMixin(RecordStoreBase):
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
             return int(await eval_script(r, _TURN_TAKEN_BACK_LUA, 1, key)) == 1
 
+    async def end_session_turn(self, message_id: str) -> bool:
+        """Record that the session's turn on ``message_id``'s message is over; ``False`` where the record is gone.
+
+        The record's ``reply_pending`` reads ``False`` from then on, whatever later writes of the record carry.
+        """
+        key = self.settings.keyspace.record_key(message_id)
+        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+            return int(await eval_script(r, _SESSION_TURN_ENDED_LUA, 1, key)) == 1
+
     async def delete_record(self, record: ConversationRecord) -> bool:
         """Delete a record and its index membership outright, returning whether one was removed.
 
@@ -483,6 +504,8 @@ class RecordWriteMixin(RecordStoreBase):
             data["target_kind"], data["target_name"] = handing.target
             data["unseen_pending"] = handing.unseen_pending
             data["memory_appended"] = handing.memory_appended
+        if _F_SESSION_TURN_ENDED in hashed:
+            data["reply_pending"] = False
 
         data[_F_RECEIPTS] = decode_receipts(hashed)
         first_announced = hashed.get(_F_FIRST_ANNOUNCED)

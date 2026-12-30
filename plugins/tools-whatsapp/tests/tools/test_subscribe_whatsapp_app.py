@@ -9,6 +9,7 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from pydantic import TypeAdapter
 
 from tai42_tools_whatsapp.tools.subscribe_whatsapp_app import subscribe_whatsapp_app
 
@@ -46,7 +47,10 @@ def test_override_pair_sends_both_fields(whatsapp_env: Callable[..., None], stub
     ("callback_uri", "verify_token"),
     [("https://acme.example/hook", None), (None, "vt-1")],
 )
-def test_exactly_one_param_raises(callback_uri: str | None, verify_token: str | None) -> None:
+def test_exactly_one_param_raises(
+    whatsapp_env: Callable[..., None], callback_uri: str | None, verify_token: str | None
+) -> None:
+    whatsapp_env()
     with pytest.raises(ValueError, match="together or both omitted"):
         asyncio.run(subscribe_whatsapp_app(callback_uri=callback_uri, verify_token=verify_token))
 
@@ -80,3 +84,14 @@ def test_non_2xx_propagates(whatsapp_env: Callable[..., None], stub_server: Any)
 def test_registration(load_registrations: Callable[[str], Any]) -> None:
     app = load_registrations("tai42_tools_whatsapp.tools.subscribe_whatsapp_app")
     assert set(app.tools.registered) == {"subscribe_whatsapp_app"}
+
+
+def test_the_schema_marks_the_verify_token_alone() -> None:
+    tool: Any = subscribe_whatsapp_app
+    properties = TypeAdapter(tool).json_schema()["properties"]
+
+    assert properties["verify_token"]["anyOf"] == [
+        {"format": "password", "type": "string", "writeOnly": True},
+        {"type": "null"},
+    ]
+    assert properties["callback_uri"]["anyOf"] == [{"type": "string"}, {"type": "null"}]

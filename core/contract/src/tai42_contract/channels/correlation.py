@@ -16,21 +16,21 @@ class Correlation(BaseModel):
     When ``ask`` is delivered on a medium whose reply arrives as a fresh
     inbound message (not a tap on a signed link), the channel stores this record
     against a channel-computed correlation key and, when the participant's next reply
-    lands on that key, forwards it to ``callback_url`` (the delivery's, which for
-    a format answered by reply is the public answer sink). ``interaction_id``
+    lands on that key, claims it for the question ``callback_url`` names (the
+    delivery's). ``interaction_id``
     identifies the parked ask (carried into operator alerts, never re-derived);
     ``ttl_deadline`` is the tz-aware instant past which the pending ask is stale
     and the key may be reclaimed. One pending ask per address: a channel
     reserves the key before delivering and drops it once the reply is
-    forwarded, the question is answered elsewhere or withdrawn, or it expires.
+    claimed, the question is answered elsewhere or withdrawn, or it expires.
     """
 
     model_config = ConfigDict(frozen=True)
 
-    callback_url: str  # the delivery's public /api/interactions/callback/{ticket} answer sink
+    callback_url: str  # the delivery's; its ticket names the question the reply answers
     interaction_id: str  # the parked ask this record awaits a reply for
     ttl_deadline: datetime  # tz-aware; past it the pending ask is stale and the key reclaimable
-    # The parked ask's digression policy the shared answer ladder reads at a 400 rejection:
+    # The parked ask's digression policy the shared answer ladder reads at a refused reply:
     # ``retry`` (keep + notify, today's behavior) or ``bridge`` (keep + bridge the reply as a
     # fresh turn, no notice). A channel copies it from the ``ChannelDelivery`` it delivered;
     # a channel that does not set it keeps the safe default.
@@ -59,8 +59,8 @@ class CorrelationStore(Protocol):
     A channel that delivers ``ask`` questions whose replies arrive as fresh
     inbound messages keeps a :class:`Correlation` per waiting address so the
     participant's next reply resolves the right parked ask. This port is the minimal
-    set/get/release surface over that store; the LADDER that interprets a
-    forwarded answer's outcome (forward, retry-in-place, bridge) lives in core and
+    set/get/release surface over that store; the LADDER that acts on
+    how the reply's claim ended (release, retry-in-place, bridge) lives in core and
     reads this port — it is not the store's concern.
 
     ``key`` is an OPAQUE channel-computed correlation key: it absorbs the divergent
@@ -96,7 +96,7 @@ class CorrelationStore(Protocol):
     async def release_correlation(self, key: str) -> None:
         """Drop any reservation held under ``key``, idempotently.
 
-        A no-op when the key is already free (expired, forwarded, or never held),
+        A no-op when the key is already free (expired, claimed, or never held),
         so releasing twice — or racing an expiry — is never an error.
         """
         ...

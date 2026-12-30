@@ -33,6 +33,7 @@ from typing import Any
 from pydantic import BaseModel
 from tai42_contract.app.responses import ProfileApplyResponse
 from tai42_contract.errors import UnavailableError
+from tai42_contract.secrets import SecretText
 from tai42_contract.settings_profiles import PREVIOUS_PROFILE_NAME, RESERVED_PROFILE_PREFIX, SettingsProfileBody
 from tai42_contract.settings_profiles.errors import (
     SettingsProfileExistsError,
@@ -141,7 +142,9 @@ async def get_profile(name: str) -> dict[str, Any]:
     request_model=SettingsProfileBody,
     response_model=ProfileWriteResult,
 )
-async def put_profile(name: str, description: str, env: dict[str, str], secret_keys: list[str]) -> dict[str, Any]:
+async def put_profile(
+    name: str, description: str, env: dict[str, SecretText], secret_keys: list[str]
+) -> dict[str, Any]:
     """Create the profile, or append a new version when it exists (whole-body replace).
 
     Returns ``{ok: true, version}`` — NEVER the stored body, so a secret never re-emits on the write path.
@@ -404,8 +407,9 @@ async def apply_profile(name: str) -> Any:
     ``!ENV``, a bus-reaching key no recycle can carry) aborts upfront with a loud 400 naming the key, or
     the group where it refuses its settings as a whole, before anything is snapshotted, built, or
     persisted. ``@previous`` is applied without that check of values: it puts back an env that stood
-    before. A bad value of the few settings the server reads to check a write at all, the worker
-    bus's among them, still refuses it. ``awaiting_respawn`` names the workers (name + keys) still awaiting a respawn
+    before, key material the stored env no longer holds included. A bad value of the few settings the
+    server reads to check a write at all, the worker bus's among them, still refuses it.
+    ``awaiting_respawn`` names the workers (name + keys) still awaiting a respawn
     after the roll — when it converged, only the workers whose reload failed at their epoch
     build: the stored config did not build on them and a restart may fail the same way, so the
     roll leaves them running and lists them. ``span_release_error`` is ``null`` when the write
@@ -443,7 +447,7 @@ async def apply_profile(name: str) -> Any:
             outcome = await ConfigService.from_app().apply_replace_env(
                 _profile_env(body),
                 save_previous=_save_previous_version,
-                judge_setting_values=name != PREVIOUS_PROFILE_NAME,
+                puts_back_what_stood=name == PREVIOUS_PROFILE_NAME,
             )
         except ValueError as exc:
             raise BadRequestError(str(exc)) from exc

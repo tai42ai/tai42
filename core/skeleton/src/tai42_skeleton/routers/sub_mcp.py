@@ -7,7 +7,8 @@ Three AUTHED doors over the DURABLE sub-MCP registration store, which the live
   ``{slug: {"tools": [...], "transport": "..."}}``, read from the store so the list
   is coherent across workers (not just this worker's in-process cache).
 * ``POST /api/sub-mcp`` — register (or reload) a sub-MCP app exposing ``tools``
-  under ``slug`` on an optional ``transport`` (``http`` default). ``slug`` +
+  under ``slug`` on an optional ``transport`` (left out: a registered app keeps the
+  one it has, a new one takes ``http``). ``slug`` +
   ``tools`` are required; a malformed slug, an unknown tool, or a bad transport is
   rejected before registration (400, or 404 for an unknown tool). The write goes
   through the store-first service, so the registration is durable before the
@@ -64,8 +65,7 @@ async def _extract_registration(request: Request) -> dict:
         raise BadRequestError("body must contain a non-empty string 'slug'") from None
     if not isinstance(tools, list) or not all(isinstance(t, str) for t in tools):
         raise BadRequestError("body must contain a list of tool-name strings 'tools'") from None
-    transport = body.get("transport", "http")
-    return {"slug": slug, "tools": tools, "transport": transport}
+    return {"slug": slug, "tools": tools, "transport": body.get("transport")}
 
 
 list_sub_mcp = register_operation_route(

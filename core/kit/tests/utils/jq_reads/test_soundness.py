@@ -4,11 +4,15 @@ patterns."""
 
 import random
 
+import pytest
+
 from tai42_kit.utils.data.jq_reads import handed_variables, narrowed, parse
 from tai42_kit.utils.data.jq_util import compile_check, run_jq_first
 
 from ._generated_programs import random_prelude, random_program
 from ._on_the_cut import VARIABLE_NAMES, keeps_a_source_bounded, same_on_the_cut, same_on_the_field_cut
+
+pytestmark = pytest.mark.usefixtures("empty_jq_library")
 
 
 async def test_soundness_over_generated_programs() -> None:

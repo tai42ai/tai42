@@ -23,12 +23,14 @@ from tai42_skeleton.channels.notify import notify_user
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import delivery_channel as delivery_channel_module
 from tai42_skeleton.conversations import sends as sends_module
-from tai42_skeleton.conversations.models import AskReply, AskSend, ConversationRecord, DeliveryStatus, SentMessage
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.send_models import AskReply, AskSend, SentMessage
 from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import NotFoundError
 
 from .conftest import (
+    RETENTION,
     FakeChannel,
     GatedChannel,
     LuaEnv,
@@ -109,7 +111,12 @@ async def _sent_record(
 
 async def _bridge_reply(lua_env: LuaEnv, message_id: str, ids: list[str], **update) -> None:
     await create_record(lua_env.store, _record(message_id, **update))
-    assert await lua_env.store.index_outbound("twilio", _IDENTITY, _ADDRESS, ids, message_id) == 1
+    assert (
+        await lua_env.store.index_outbound(
+            "twilio", _IDENTITY, _ADDRESS, ids, message_id, retention_ttl_seconds=RETENTION
+        )
+        == 1
+    )
 
 
 def _ask(interaction_id: str) -> AskSend:
@@ -294,7 +301,12 @@ async def test_the_chunk_index_on_a_removed_row_writes_nothing(lua_env):
     await create_record(lua_env.store, _record("reply-1"))
     assert await lua_env.store.drop_thread("line", _THREAD) == 1
 
-    assert await lua_env.store.index_outbound("twilio", _IDENTITY, _ADDRESS, ["r-1"], "reply-1") == -1
+    assert (
+        await lua_env.store.index_outbound(
+            "twilio", _IDENTITY, _ADDRESS, ["r-1"], "reply-1", retention_ttl_seconds=RETENTION
+        )
+        == -1
+    )
     assert await keys_naming(lua_env, "reply-1") == set()
     assert await lua_env.redis.exists(lua_env.store.settings.keyspace.record_key("reply-1")) == 0
 
@@ -312,7 +324,7 @@ async def test_a_reply_whose_thread_is_forgotten_mid_send_indexes_nothing_and_wa
     assert record is not None
 
     with caplog.at_level(logging.WARNING):
-        await delivery_channel_module._deliver_channel(lua_env.store, record, "t-1")
+        await delivery_channel_module._deliver_channel(lua_env.store, record, "t-1", lua_env.store.settings)
 
     assert await keys_naming(lua_env, "reply-1") == set()
     assert await lua_env.redis.exists(lua_env.store.settings.keyspace.record_key("reply-1")) == 0

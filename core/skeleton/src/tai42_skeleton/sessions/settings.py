@@ -43,7 +43,10 @@ class SessionsSettings(TaiBaseSettings):
     )
     reap_interval_seconds: int = Field(default=60, gt=0, description="The interval of the sessions' walk.")
     retention_seconds: int = Field(
-        default=2592000, gt=0, description="How long an ended session stays before it is removed, in seconds."
+        default=2592000,
+        gt=0,
+        description="How long an ended session stays before it is removed, in seconds.",
+        json_schema_extra={"own_of": "agent template"},
     )
     event_result_max_bytes: int = Field(
         default=1048576, gt=0, description="The bound of a background.finished event's result, in bytes."

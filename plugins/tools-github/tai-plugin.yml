@@ -44,7 +44,7 @@ provides:
             fields:
               - key: token
                 label: GitHub token
-                target: header
+                target: env
                 secret: true
   - kind: tool
     name: list_github_webhooks

@@ -2,13 +2,13 @@
 
 Every manifest / env mutation crosses one pipeline so no writer can forget a step:
 
-    [write exclusion: read → mutate → VALIDATE → held-unpick check → re-VALIDATE when
-     its inputs moved → SEAL → persist] → local reload → broadcast → recycle settle
+    [write exclusion: read → mutate → VALIDATE → held-unpick check → unbound-extension
+     check → re-VALIDATE when its inputs moved → SEAL → persist] → local reload → broadcast → recycle settle
 
 A settings-profile apply (:meth:`ConfigService.apply_replace_env`) crosses its variant:
 
-    [write exclusion: VALIDATE → held-unpick check → re-VALIDATE when its inputs moved
-     → ``@previous`` snapshot → (reload gate + fork gate: re-VALIDATE when its inputs
+    [write exclusion: VALIDATE → held-unpick check → unbound-extension check → re-VALIDATE
+     when its inputs moved → ``@previous`` snapshot → (reload gate + fork gate: re-VALIDATE when its inputs
      moved → build) → persist] → broadcast → recycle settle
 
 Every write entry holds the write exclusion from its first store read through its persist,
@@ -37,12 +37,11 @@ Validation resolves ``!ENV`` markers against the env the store converges every w
 removed from the store is gone for every worker at its next reload.
 
 :class:`ConfigService` exposes the write entrypoints :meth:`apply_change` (a
-read-modify-write through the config manager's transaction), :meth:`reapply_manifest`
-(the stored manifest persisted unchanged, to drive a reload), :meth:`apply_replace`
+read-modify-write through the config manager's transaction), :meth:`apply_replace`
 (a whole-document replace), :meth:`apply_env_change` (an env merge),
 :meth:`apply_derived_env_change` (an env merge derived from the stored env),
 :meth:`apply_env_and_change` (an env write and a manifest mutation as one unit) and
-:meth:`apply_replace_env` (a settings-profile apply). The first six return a structured
+:meth:`apply_replace_env` (a settings-profile apply). The first five return a structured
 :class:`ApplyResult` carrying the persisted document (where applicable), the local reload
 result, and the awaited per-worker fleet report.
 
@@ -57,12 +56,10 @@ The SEAL step (:meth:`ConfigService.apply_change` /
 resolved secret bakes to disk: because the only read surface for the manifest's
 ``mcp`` section is the RESOLVED view, a natural round-trip (read the resolved view,
 edit, post it back) hands the pipeline resolved secret values. Before the document
-persists, :func:`~tai42_skeleton.config.secret_seal.seal_resolved_secrets` retags any
-leaf that still equals a currently-resolved secret back to its ``!ENV`` marker, and
-refuses (a :class:`~tai42_skeleton.config.secret_seal.ResolvedSecretError`, a
-``ValueError`` the operations layer maps to a 400) any stranded resolved secret with
-no marker origin — so a resolved round-trip preserves the operator's markers and a
-plaintext secret never reaches the store.
+persists, :func:`~tai42_skeleton.config.secret_seal.seal_resolved_secrets` puts back the
+marker of every value nobody changed, and refuses (a
+:class:`~tai42_skeleton.config.secret_seal.ResolvedSecretError`, a ``ValueError`` the
+operations layer maps to a 400) a changed value that holds a secret in plain text.
 
 The broadcast tail is the whole fleet, always: ``publish(ReloadConfig(op="reload_config"),
 targets=None, local=<local reload result>)`` — a persisted change reaches every
@@ -85,7 +82,8 @@ reload's report decides which workers need a restart and the recycle rolls over 
 fleet soft-restart door (:meth:`ConfigService.reload_fleet`) settles through the same
 decision.
 
-The settings-profile apply is kept by :mod:`~tai42_skeleton.config.service.profile_apply`.
+The settings-profile apply is kept by :mod:`~tai42_skeleton.config.service.profile_apply`, the write of a
+mounted server's settings by :mod:`~tai42_skeleton.config.service.mounted_settings`.
 """
 
 from __future__ import annotations
@@ -95,6 +93,9 @@ import logging
 import os
 from typing import TYPE_CHECKING, Any, cast
 
+from pydantic import ValidationError
+from tai42_contract.manifest import TaiMCPConfig
+from tai42_kit.model_refusals import refusals_text
 from tai42_kit.process_lock import ProcessLock
 
 from tai42_skeleton.app.recycle import RecycleReport, orchestrate_recycle
@@ -103,12 +104,16 @@ from tai42_skeleton.config.deployment_env import DeploymentOwnership, resolve_de
 from tai42_skeleton.config.errors import OrphanEnvWriteError
 from tai42_skeleton.config.service.broadcast import _BroadcastMixin
 from tai42_skeleton.config.service.exclusion import WriteSpan, write_exclusion
+from tai42_skeleton.config.service.mounted_settings import _MountedSettingsMixin
 from tai42_skeleton.config.service.profile_apply import _ProfileApplyMixin
 from tai42_skeleton.config.service.resolution import _environ, _ResolutionMixin
 from tai42_skeleton.config.service.results import ApplyResult, PersistedChange
 from tai42_skeleton.config.service.selection_holders import refuse_held_unpicks
+from tai42_skeleton.config.service.titles import refuse_taken_titles, served_titles
 from tai42_skeleton.config.service.validation import _ValidationMixin, validated_manifest
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.manifest.extended_tools import refuse_extensions_of_unbound_tools
+from tai42_skeleton.operations.errors import operator_message
 from tai42_skeleton.settings.env_secret_marks import SECRET_MARKS_ENV_VAR, format_secret_marks
 
 if TYPE_CHECKING:
@@ -120,10 +125,6 @@ if TYPE_CHECKING:
     from tai42_skeleton.config.service.validation import _ManifestValidationInputs
 
 logger = logging.getLogger(__name__)
-
-
-def _unchanged(_document: dict[str, Any]) -> None:
-    """The mutator of a write that persists the stored manifest as it is."""
 
 
 # Process-wide config-write lock: the queue of this process's writers. ``from_app`` builds a
@@ -150,7 +151,7 @@ _config_write_lock = ProcessLock()
 os.register_at_fork(after_in_child=_config_write_lock.reset_after_fork)
 
 
-class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _BroadcastMixin):
+class ConfigService(_ProfileApplyMixin, _MountedSettingsMixin, _ValidationMixin, _ResolutionMixin, _BroadcastMixin):
     """The one pipeline every manifest / env mutation crosses.
 
     Constructed per call site from the running app via :meth:`from_app`, or directly
@@ -274,7 +275,7 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         Under the write exclusion, runs ``mutator`` on a copy of the PRESERVED manifest and
         VALIDATEs the resolved projection of the result before the held-unpick check lists any
         MCP server, then runs it again inside the config-manager transaction (validating the
-        result anew when the stored manifest, the process env, the bus setting, the live
+        result anew when the stored manifest, the process env, the live
         serving generation or its tool surface changed meanwhile, against the served tools
         taken by the last await before the transaction) and persists.
 
@@ -316,7 +317,8 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         """
         # An invalid mutation is refused before the held-unpick check lists any MCP server.
         validated = await self._validate_manifest_noting_inputs(candidate, ownership)
-        await self._refuse_held_unpicks(preserved, candidate, ownership)
+        await self._refuse_taken_titles(preserved, candidate, self.effective_env({}, ownership))
+        await self._refuse_left_out_tools(preserved, candidate, ownership)
         # The inputs a re-validation inside the transaction reads: the candidate's when nothing
         # moved, else a fresh snapshot taken by the last await before the transaction.
         inputs = validated if validated.unchanged() else await self._manifest_validation_inputs()
@@ -328,32 +330,14 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
             current = copy.deepcopy(document)
             mutator(document)
             # ``candidate`` was validated; the result is validated again when it differs (the
-            # manifest changed since ``candidate`` was built) or when the env, the bus setting,
-            # the live serving generation or its tool surface changed during the listing.
+            # manifest changed since ``candidate`` was built) or when the env, the live serving
+            # generation or its tool surface changed during the listing.
             if document != candidate or not validated.unchanged():
                 self._validate_manifest(document, ownership, inputs)
-            self._seal_secrets(document, current)
+                self._refuse_unbound_extensions(document, self.effective_env({}, ownership))
+            self._seal_secrets(document, current, self.effective_env({}, ownership))
 
         return self._config_manager.mutate_manifest(guarded)
-
-    async def reapply_manifest(self, *, continues: ApplyResult | None = None) -> ApplyResult:
-        """Persist the stored manifest unchanged, then reload locally and broadcast to the fleet.
-
-        The manifest is read under the write exclusion, so every write that landed before it
-        stands; it crosses the same validate, held-unpick, seal and persist steps as
-        :meth:`apply_change`.
-
-        ``continues`` makes the reload the continuation of an earlier run of the same change,
-        whose failed span release the result keeps beside its own. Its recycle is settled from
-        its own reload report, as every run's is.
-        """
-        async with self._write_exclusion() as span:
-            ownership = await self.deployment_ownership("reapply_manifest")
-            preserved = self._read_preserved_manifest()
-            persisted = await self._apply_change_locked(_unchanged, preserved, copy.deepcopy(preserved), ownership)
-        return await self._reload_and_broadcast(
-            document=persisted, continues=continues, span_release_error=span.release_error
-        )
 
     async def apply_replace(self, document: dict[str, Any]) -> ApplyResult:
         """Replace the whole manifest, then reload locally and broadcast to the fleet.
@@ -365,21 +349,60 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         The caller supplies the PRESERVED-view document (``!ENV`` markers, never
         resolved values) — the seam persists it verbatim. The document is SEALED
         against the CURRENT persisted manifest before it persists, so a replacement
-        carrying a resolved secret (a resolved round-trip) is retagged or refused —
-        see :meth:`_seal_secrets`.
+        carrying a resolved secret (a resolved round-trip) gets its marker back or is refused —
+        see :meth:`_seal_secrets`. The current manifest is not validated: a valid document
+        replaces one that is broken, whose faults are logged (:meth:`_read_replaced_manifest`).
         """
         async with self._write_exclusion() as span:
             ownership = await self.deployment_ownership("apply_replace")
-            preserved = self._read_preserved_manifest()
+            preserved = self._read_replaced_manifest(self.effective_env({}, ownership))
             validated = await self._validate_manifest_noting_inputs(document, ownership)
-            await self._refuse_held_unpicks(preserved, document, ownership)
-            # Validated again, against a fresh snapshot of its inputs, when the env, the bus
-            # setting, the live serving generation or its tool surface changed during the listing.
+            await self._refuse_taken_titles(preserved, document, self.effective_env({}, ownership))
+            await self._refuse_left_out_tools(preserved, document, ownership)
+            # Validated again, against a fresh snapshot of its inputs, when the env, the live
+            # serving generation or its tool surface changed during the listing.
             if not validated.unchanged():
                 self._validate_manifest(document, ownership, await self._manifest_validation_inputs())
-            self._seal_secrets(document, preserved)
+            self._seal_secrets(document, preserved, self.effective_env({}, ownership))
             persisted = self._config_manager.replace_manifest(document)
         return await self._reload_and_broadcast(document=persisted, span_release_error=span.release_error)
+
+    async def _refuse_taken_titles(
+        self, before: Mapping[str, Any], after: Mapping[str, Any], env: Mapping[str, str]
+    ) -> None:
+        """Refuse a write that adds an ``mcp`` title a tool, a stored preset or a connector is served under.
+
+        Both documents' ``!ENV`` markers resolve against ``env``, the env the write leaves. A write
+        whose titles all stand in the stored document adds none and is not projected.
+        """
+        if served_titles(after.get("mcp")) <= served_titles(before.get("mcp")):
+            return
+        with _environ(env, stored_env_file=self._stored_env_file()):
+            kept = served_titles(self._resolve(before).get("mcp"))
+        entries = self._typed_projection(after, env).mcp
+        await refuse_taken_titles(kept, entries, self._live_surface_checks.name_holder)
+
+    async def _refuse_left_out_tools(
+        self,
+        before: Mapping[str, Any],
+        after: Mapping[str, Any],
+        ownership: DeploymentOwnership,
+        *,
+        env: Mapping[str, str] | None = None,
+    ) -> None:
+        """Refuse a write that leaves out a tool: one something still uses, then one its own extensions name.
+
+        :meth:`_refuse_held_unpicks` runs first, so a tool the write stops picking is refused with its
+        holders; :meth:`_refuse_unbound_extensions` then judges ``after`` whole, changed or not.
+        """
+        await self._refuse_held_unpicks(before, after, ownership, env=env)
+        self._refuse_unbound_extensions(after, self.effective_env({}, ownership) if env is None else env)
+
+    def _refuse_unbound_extensions(self, document: Mapping[str, Any], env: Mapping[str, str]) -> None:
+        """Raise ``ValueError`` when ``document``, resolved against ``env``, extends a tool it shows nothing binds."""
+        refuse_extensions_of_unbound_tools(
+            self._typed_projection(document, env), self._live_surface_checks.curated_operation
+        )
 
     async def _refuse_held_unpicks(
         self,
@@ -391,8 +414,10 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
     ) -> None:
         """Refuse a write whose MCP selection change would stop picking a tool something still uses.
 
-        Both documents are projected to the typed manifest; ``after`` resolves its ``!ENV`` markers
-        against ``env`` when given (the post-change env of a write that changes the env). The holders
+        ``before`` resolves its ``!ENV`` markers against the deployment's settings judged by the
+        caller's ``ownership``, ``after`` against ``env`` when given (the post-change env of a write that
+        changes the env), else against the same. ``after`` is projected to the typed manifest; of
+        ``before``, which may be broken, the ``mcp`` entries that read are taken. The holders
         are judged in the write's candidate: ``after`` and the settings of ``env``, or, for a write
         that keeps the env, the deployment's settings judged by the caller's ``ownership``. Raises
         the 409, 503 or 502 of :func:`refuse_held_unpicks` before anything persists. A write that keeps
@@ -400,18 +425,32 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         """
         if env is None and before.get("mcp") == after.get("mcp"):
             return
-        before_manifest = self._typed_projection(before)
-        if env is None:
-            after_manifest = self._typed_projection(after)
-        else:
-            with _environ(dict(env), stored_env_file=self._stored_env_file()):
-                after_manifest = self._typed_projection(after)
-        settings_env = env if env is not None else self.effective_env({}, ownership)
-        await refuse_held_unpicks(before_manifest, after_manifest, self._admin.served_mcp_names, settings_env)
+        current = self.effective_env({}, ownership)
+        settings_env = env if env is not None else current
+        stored = self._readable_entries(before, current)
+        after_manifest = self._typed_projection(after, settings_env)
+        await refuse_held_unpicks(stored, after_manifest, self._admin.served_mcp_names, settings_env)
 
-    def _typed_projection(self, document: Mapping[str, Any]) -> Manifest:
-        """The resolved ``Manifest`` of a PRESERVED document, schema-checked, its combos not dry-run."""
-        return validated_manifest(self._resolve(document))
+    def _typed_projection(self, document: Mapping[str, Any], env: Mapping[str, str]) -> Manifest:
+        """The ``Manifest`` of a PRESERVED document resolved against ``env``, its combos not dry-run."""
+        with _environ(env, stored_env_file=self._stored_env_file()):
+            return validated_manifest(self._resolve(document), document)
+
+    def _readable_entries(self, document: Mapping[str, Any], env: Mapping[str, str]) -> list[TaiMCPConfig]:
+        """The ``mcp`` entries of the stored ``document`` that read; one broken by hand picks no tool and is logged."""
+        with _environ(env, stored_env_file=self._stored_env_file()):
+            section = self._resolve(document).get("mcp")
+        entries: list[TaiMCPConfig] = []
+        for index, entry in enumerate(section if isinstance(section, list) else []):
+            try:
+                entries.append(TaiMCPConfig.model_validate(entry))
+            except ValidationError as exc:
+                logger.warning(
+                    "the stored manifest's mcp.%d does not read, so it picks no tool: %s",
+                    index,
+                    refusals_text(TaiMCPConfig, exc, given=document["mcp"][index], markers=True),
+                )
+        return entries
 
     async def apply_env_change(self, changes: dict[str, str], secret_keys: list[str] | None = None) -> ApplyResult:
         """Apply env changes, validating the effective config before anything is written.
@@ -466,7 +505,7 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         validate(validated.process)
         document = self._read_preserved_manifest()
         after = self.effective_env(changes, ownership)
-        await self._refuse_held_unpicks(document, document, ownership, env=after)
+        await self._refuse_left_out_tools(document, document, ownership, env=after)
         await self._hold_named_stored_files(span, after, ownership)
         # Validated again when the process env, the stored env or manifest, or the live serving
         # generation or its tool surface changed while the held-unpick and stored-file checks awaited.
@@ -508,12 +547,10 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         3. Persist the manifest with the PURE ``mutator`` — it only edits the passed
            document, so an external store's optimistic-concurrency REPLAY (re-read + re-run on a
            409) is side-effect-free and never double-writes the env, which is not
-           inside the replayed span. Partial-failure contract: a manifest-persist
-           failure (retries exhausted) performs **NO rollback** — the env write STANDS
-           (inert, re-runnable orphan) — and raises :class:`OrphanEnvWriteError` naming
-           the orphan env key(s) and the manifest pointer. Rolling the env back would
-           risk leaving a still-referenced marker resolving silently to ``"N/A"``;
-           re-running the op completes the manifest write against the standing env.
+           inside the replayed span. A manifest that is not written takes no setting back —
+           that would risk leaving a still-referenced marker resolving silently to
+           ``"N/A"`` — and raises :class:`OrphanEnvWriteError` with the cause, the settings
+           that stay and, unless the change itself was refused, that it may be run again.
         4. RELEASE the write exclusion, THEN locally reload and broadcast to the whole
            fleet. The reload acquires ``reload_gate``; the write exclusion is released
            first so the two never nest (no deadlock) — the read→write span is entirely
@@ -558,8 +595,7 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         """
         # STEP 0 — read the stored env ONCE under the exclusion; the caller derives the
         # changes + mutator from it (the key generation and the secret-marks append are
-        # both read-then-write against this snapshot). It is also the snapshot the
-        # orphan-key report diffs against on a manifest failure.
+        # both read-then-write against this snapshot).
         stored = self._read_stored_env()
         changes, mutator = await prepare(stored)
 
@@ -580,7 +616,8 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         validated = await self._env_validation_inputs()
         validate(validated.process)
         after = self.effective_env(changes, ownership)
-        await self._refuse_held_unpicks(preserved, candidate, ownership, env=after)
+        await self._refuse_taken_titles(preserved, candidate, after)
+        await self._refuse_left_out_tools(preserved, candidate, ownership, env=after)
         await self._hold_named_stored_files(span, after, ownership)
         # The candidate is validated again before the env write when the process env, the stored
         # env, or the live serving generation or its tool surface changed while the held-unpick
@@ -599,37 +636,33 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         # ``apply_change`` — a mutator can never bake a resolved secret to disk), and it edits
         # only the passed document, so an external store's optimistic-concurrency REPLAY (re-read + re-run
         # on a 409) is side-effect-free and never double-writes the env, which is outside the
-        # replayed span. A persist failure performs NO rollback — the env write STANDS as
-        # an inert, re-runnable orphan — and raises loudly naming the orphan key(s) + pointer.
+        # replayed span.
+        refused = False
+
         def guarded(document: dict[str, Any]) -> None:
+            nonlocal refused
+            refused = True
             current = copy.deepcopy(document)
             mutator(document)
             # Parity with ``apply_change.guarded``: re-validate the mutated document
             # inside the transaction so an external store's optimistic-concurrency REPLAY against a
-            # concurrently-changed manifest never persists an unvalidated result. ONE
-            # validator for every caller — the env-aware ``_validate_env_and_manifest``
-            # (``_validate_manifest`` would wrongly reject the just-written store key its
-            # os.environ marker resolution cannot see). It binds the combos over the served
-            # tools taken by the last await before the transaction.
+            # concurrently-changed manifest never persists an unvalidated result. ONE validator for
+            # every caller — the env-aware ``_validate_env_and_manifest`` (``_validate_manifest``
+            # would judge it without the values this write supplies). It binds the combos over the
+            # served tools taken by the last await before the transaction.
             self._validate_env_and_manifest(
                 changes, document, ownership, inputs, judge_setting_values=judge_setting_values
             )
-            self._seal_secrets(document, current)
+            self._refuse_unbound_extensions(document, after)
+            self._seal_secrets(document, current, after)
+            refused = False
 
         try:
             persisted = self._config_manager.mutate_manifest(guarded)
         except Exception as exc:
-            # The orphans are the keys whose written value differs from the pre-write
-            # snapshot; on an idempotent re-send (nothing actually changed) fall back to
-            # the full written key set so the report is NEVER blank.
-            orphans = sorted(key for key, value in changes.items() if stored.get(key) != value)
-            named = orphans or sorted(changes)
-            label = ", ".join(named) if named else "the just-written env keys"
-            pointer = f" (intended manifest pointer {manifest_pointer!r})" if manifest_pointer else ""
+            place = f" at {manifest_pointer}" if manifest_pointer else ""
+            cause = operator_message(exc) or type(exc).__name__
             raise OrphanEnvWriteError(
-                "Combined env+manifest op: the env write LANDED but the manifest persist FAILED "
-                "(retries exhausted). NO rollback performed — the env write STANDS (inert, "
-                f"re-runnable). Orphan env key(s) now referencing no persisted manifest marker: "
-                f"{label}{pointer}. Re-run the op to complete the manifest write."
+                f"The manifest was not written{place}: {cause}", settings=sorted(changes), rerun=not refused
             ) from exc
         return persisted

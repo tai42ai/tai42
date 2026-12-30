@@ -1,5 +1,5 @@
-"""The session's pure rules: the ended predicate, the idle definition, whether a turn runs or waits, a kind's
-declarations."""
+"""The session's pure rules: the ended predicate, the idle definition, whether a turn runs or waits, whether the
+engine stays up between turns, a kind's declarations."""
 
 from __future__ import annotations
 
@@ -9,10 +9,14 @@ from typing import Any
 import pytest
 from tai42_contract.sessions import SessionRecord
 
+from tai42_skeleton.sessions.actor.engine import engine_down_between_turns, engine_wanted_between_turns
+from tai42_skeleton.sessions.actor.held import Hold
 from tai42_skeleton.sessions.ended import deadline_passed_unwritten, ended_detail, has_ended, state_read
 from tai42_skeleton.sessions.idle import idle_by_record, last_activity
 from tai42_skeleton.sessions.kind_reads import KindDeclarationError, read_engine_hosts, read_state_lifetime
 from tai42_skeleton.sessions.turn_runs import turn_runs_or_waits
+
+from .conftest import held_session
 
 _NOW = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
 _ID = "0b9e4c7e-0000-4000-8000-000000000001"
@@ -32,8 +36,12 @@ def _record(**over: Any) -> SessionRecord:
         "kind": "neutral",
         "state": "idle",
         "keep_running": False,
+        "sandbox_profile": "default",
         "network": "none",
+        "cpu": None,
+        "memory_mb": None,
         "disk_class": None,
+        "idle_seconds": 1800,
         "sandbox_session_id": None,
         "opened_at": _NOW - timedelta(hours=2),
         "last_turn_at": None,
@@ -44,7 +52,6 @@ def _record(**over: Any) -> SessionRecord:
         "expiry_cause": "lifetime",
         "kind_state_until": None,
         "removal_at": None,
-        "idle_shutdown_seconds": 1800,
         "open_work": {},
         "holder": None,
         "lease_until": None,
@@ -124,6 +131,27 @@ class _Kind:
 )
 def test_a_turn_runs_or_waits_while_the_record_reads_running_or_waiting(state: str, runs_or_waits: bool) -> None:
     assert turn_runs_or_waits(_record(state=state)) is runs_or_waits
+
+
+@pytest.mark.parametrize(
+    ("state", "keep_running", "open_work", "held_up"),
+    [
+        ("idle", True, {}, True),
+        ("idle", False, {}, False),
+        ("idle", False, {"w-1": 1}, True),
+        ("failed", True, {}, False),
+        ("failed", False, {}, False),
+        ("failed", True, {"w-1": 1}, True),
+    ],
+)
+def test_keep_running_holds_the_engine_up_between_turns_only_where_the_session_has_not_failed(
+    state: str, keep_running: bool, open_work: dict[str, int], held_up: bool
+) -> None:
+    record = _record(
+        state=state, keep_running=keep_running, open_work=open_work, expires_at=datetime.now(UTC) + timedelta(days=1)
+    )
+    held = held_session(Hold("t-1"), record=record)
+    assert (engine_wanted_between_turns(held), engine_down_between_turns(held)) == (held_up, not held_up)
 
 
 def test_a_kind_declares_its_engine_hosts_as_a_list_of_strings() -> None:

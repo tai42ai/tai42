@@ -12,7 +12,6 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 
-from pydantic import ValidationError
 from starlette.datastructures import FormData, UploadFile
 from starlette.exceptions import HTTPException
 from starlette.formparsers import MultiPartException
@@ -27,19 +26,16 @@ from tai42_contract.interactions import (
     MediaTooLargeError,
     MediaTypeNotAllowedError,
 )
-from tai42_kit.interactions import media_ingest_cap_settings
+from tai42_kit.interactions import media_ingest_settings
 
 from tai42_channel_web.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
-from tai42_channel_web.routes.dtos import IdentityBody, UploadAcceptedResponse
-from tai42_channel_web.routes.envelope import _body_refusal, _error, _ok
+from tai42_channel_web.routes.dtos import UploadAcceptedResponse
+from tai42_channel_web.routes.envelope import _error, _ok
 from tai42_channel_web.routes.limits import UPLOAD_RATE_LIMIT_BUDGET, UPLOAD_RATE_LIMIT_FAMILY
 from tai42_channel_web.routes.session_access import (
     _CROSS_ORIGIN,
     _CROSS_ORIGIN_CODE,
-    _SESSION_MISSING,
-    _SESSION_MISSING_CODE,
-    _serves,
-    _session,
+    _named_session,
     _store_off,
 )
 from tai42_channel_web.session import is_cross_origin
@@ -59,7 +55,7 @@ _UPLOAD_MULTIPART_OVERHEAD_BYTES = 16 * 1024
 # ``max_part_size`` so a field part is never rejected under it. The seam enforces the
 # DERIVED kind's own cap on the file bytes mid-stream — the route bound only admits up
 # to the worst case.
-_UPLOAD_MAX_BODY_BYTES = media_ingest_cap_settings().max_cap + _UPLOAD_MULTIPART_OVERHEAD_BYTES
+_UPLOAD_MAX_BODY_BYTES = media_ingest_settings().max_cap + _UPLOAD_MULTIPART_OVERHEAD_BYTES
 
 # Bytes read per ``UploadFile.read`` chunk streamed into the seam — the file is never
 # read whole into memory.
@@ -152,8 +148,8 @@ async def web_uploads(request: Request) -> Response:
     """Ingest one uploaded file as PENDING media and return its served-media reference.
 
     Same session model as the message door: a cross-origin POST is 403, an unconfigured
-    store 501, a missing session 401, and a body ``identity`` the session was not minted
-    on 401. The multipart body carries one file part and the ``identity`` field; a
+    store 501, and a missing session on the chat the body's ``identity`` names 401, once
+    the body is read. The multipart body carries one file part and the ``identity`` field; a
     part-parse failure or a request with no file part is 400 ``invalid_upload``. The
     file streams through the ingest seam PENDING (``message_id=None``); on success the
     door returns ``{media_id, kind, mime, size, filename, url}`` via ``_ok``, and each
@@ -164,21 +160,14 @@ async def web_uploads(request: Request) -> Response:
     off = _store_off()
     if off is not None:
         return off
-    settings = web_settings()
-    registration = await _session(request, settings)
-    if registration is None:
-        return _error(_SESSION_MISSING, 401, _SESSION_MISSING_CODE)
     try:
         form = await request.form(max_part_size=_UPLOAD_MAX_BODY_BYTES, max_files=1, max_fields=8)
     except (MultiPartException, HTTPException):
         return _error(_INVALID_UPLOAD, 400, _INVALID_UPLOAD_CODE)
     try:
-        try:
-            identity = IdentityBody.model_validate({"identity": form.get("identity")}).identity
-        except ValidationError as exc:
-            return _error(_body_refusal(IdentityBody, exc), 422)
-        if not _serves(registration, identity):
-            return _error(_SESSION_MISSING, 401, _SESSION_MISSING_CODE)
+        registration = await _named_session(request, web_settings(), {"identity": form.get("identity")})
+        if isinstance(registration, Response):
+            return registration
         upload = _single_upload(form)
         if upload is None:
             return _error(_INVALID_UPLOAD, 400, _INVALID_UPLOAD_CODE)

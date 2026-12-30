@@ -21,6 +21,7 @@ from tai42_skeleton.sessions.actor.held import Hold
 from tai42_skeleton.sessions.actor.holder import Holder
 from tai42_skeleton.sessions.actor.turns import hold_input_turn, launch_turn
 from tai42_skeleton.sessions.inputs import InputRecord
+from tai42_skeleton.sessions.turn_rows import TurnStart
 
 from .conftest import held_session
 
@@ -73,8 +74,8 @@ class _TakeUp:
         async def taken_command(session_id: str, input_id: str) -> int:
             return 11
 
-        async def account(session_id: str, number: int) -> str:
-            return "usr-alice"
+        async def start(session_id: str, number: int) -> TurnStart:
+            return TurnStart("usr-alice", datetime.now(UTC))
 
         async def nothing_to_resend(*args: Any) -> None:
             return None
@@ -105,7 +106,7 @@ class _TakeUp:
 
         monkeypatch.setattr(turns, "input_of_turn", input_of_turn)
         monkeypatch.setattr(turns, "_taken_command_of", taken_command)
-        monkeypatch.setattr(turns, "turn_account", account)
+        monkeypatch.setattr(turns, "turn_start", start)
         monkeypatch.setattr(turns, "resend_resumed_finals", nothing_to_resend)
         monkeypatch.setattr(inbox, "load_served_media", load_served_media)
         monkeypatch.setattr(turns, "logged_usage", no_logged_usage)

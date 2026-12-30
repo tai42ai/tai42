@@ -16,12 +16,14 @@ referees' own live-reference behavior is pinned directly in
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.conversations import cache as conversations_cache
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations import presets as preset_ops
@@ -203,6 +205,26 @@ def test_referee_that_raises_fails_rename_loudly(versioning_pg) -> None:
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("admin_caller")
+def test_a_conversation_config_of_the_preset_blocks_the_rename(versioning_pg, monkeypatch) -> None:
+    async def configs() -> tuple[dict[tuple[str, str], Any], int]:
+        return {("tool", "alerts"): object()}, 0
+
+    manager = SimpleNamespace(durable=True, target_configs=SimpleNamespace(list=configs))
+
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _create("alerts")
+            monkeypatch.setattr(conversations_cache, "get_conversations_manager", lambda: manager)
+            preview = await preset_ops.preset_referees(name="alerts", action="rename")
+            assert [holder["summary"] for holder in preview["holders"]] == ["conversation config of tool 'alerts'"]
+            with pytest.raises(ConflictError, match="conversation config of tool 'alerts'"):
+                await preset_ops.rename_preset(name="alerts", new_name="alerts2")
+            assert instance.app.preset_manager.is_registered("alerts")
+
+    asyncio.run(run())
+
+
 # -- preview door returns the union ------------------------------------------
 
 
@@ -273,7 +295,7 @@ def test_a_referee_answering_anything_but_holders_fails_the_rename_naming_it(ver
 
             with pytest.raises(TypeError, match=r"_strings answered \{'alerts': \['a plain line'\]\}"):
                 await preset_ops.rename_preset(name="alerts", new_name="alerts2")
-            with pytest.raises(TypeError, match="a referee answers a dict from asked tool names"):
+            with pytest.raises(TypeError, match="a referee answers a dict from asked names"):
                 await preset_ops.preset_referees(name="alerts", action="rename")
             assert instance.app.preset_manager.is_registered("alerts")
             assert not instance.app.preset_manager.is_registered("alerts2")
@@ -301,7 +323,7 @@ def test_a_referee_answering_a_name_it_was_not_asked_fails_the_rename_naming_it(
 
             with pytest.raises(TypeError, match=rf"{referee.__name__} answered \{{{answered}: "):
                 await preset_ops.rename_preset(name="alerts", new_name="alerts2")
-            with pytest.raises(TypeError, match=r"for \['alerts'\]; a referee answers a dict from asked tool names"):
+            with pytest.raises(TypeError, match=r"for \['alerts'\]; a referee answers a dict from asked names"):
                 await preset_ops.preset_referees(name="alerts", action="rename")
             assert instance.app.preset_manager.is_registered("alerts")
 

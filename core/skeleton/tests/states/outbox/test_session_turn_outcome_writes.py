@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.channels import ChannelDeliveryError
-from tai42_contract.states import StateAttach, StateBinding, StateInjection, StateUpdate
+from tai42_contract.states import SettledUpdate, StateInjection, StateUpdate
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.conversations import cache
@@ -129,8 +129,7 @@ async def _ended(line: _Line, opened: OpenedRouteTurn, value: str, reply_ids: li
     try:
         await bound.apply_updates(fake_app(line.bed.svc), value, input_id=line.input_id, answers_reply=True)  # type: ignore[arg-type]
     finally:
-        if bound.holds_outcome_updates:
-            await RouteTurns().settle("m1", reply_ids)
+        await RouteTurns().settle("m1", reply_ids)
 
 
 async def _reply(reply_id: str, message_id: str = "m1") -> str:
@@ -309,9 +308,12 @@ async def test_an_update_held_on_outcome_applies_once_with_the_first_status_wher
 async def test_an_update_with_no_op_id_applied_again_changes_nothing(line: _Line) -> None:
     opened = await _handed_turn()
     assert opened.binding is not None
-    update = StateUpdate(template_jq="mark", adapter=TemplatedText(content='{label: "answered", status: "now"}'))
+    update = SettledUpdate(
+        update=StateUpdate(template_jq="mark", adapter=TemplatedText(content='{label: "answered", status: "now"}')),
+        owner="alice",
+    )
     binding = InputBinding(
-        state_binding=StateBinding(states=[StateAttach(state=line.bed.state, updates=[update])]),
+        attaches=[attach.model_copy(update={"updates": [update]}) for attach in opened.binding.attaches],
         state_context=opened.binding.state_context,
     )
     bound = BoundInput(binding, opened.input)

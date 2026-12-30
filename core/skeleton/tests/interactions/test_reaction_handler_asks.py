@@ -38,7 +38,7 @@ from ._recorded_states_platform import (
 )
 
 pytestmark = [
-    pytest.mark.usefixtures("preset_use_admitted", "door_context"),
+    pytest.mark.usefixtures("preset_use_admitted", "every_preset_has_an_owner", "door_context"),
     pytest.mark.usefixtures(clean_server.__name__),
 ]
 

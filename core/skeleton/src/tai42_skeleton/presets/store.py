@@ -9,15 +9,13 @@ is the generic store. Its jobs are:
 * **body reshaping** — the empty OUTER extensions list ``[]`` is a valid
   value (no extensions on create, an explicit clear on a version save);
 * **carry-forward on a version save** — a version body is always the FULL
-  :class:`PresetBody`, so ``base_tool`` is ALWAYS carried forward from the active
-  version; ``description`` carries forward on ``None`` and is set by an explicit
-  string; and each of ``fixed_kwargs``, ``extensions`` is carried forward
-  wherever its argument was not provided (``None``); an explicitly provided value —
-  including a clearing ``[]`` — wins. The new body never DROPS a field;
+  :class:`PresetBody`, each field left out filled from the active version
+  (:class:`~tai42_skeleton.presets.version_draft.VersionDraft`), and the save is held to the
+  version it was filled from;
 * **error mapping** — the generic store's errors become the preset error types
   (:class:`PresetNotFoundError` / :class:`PresetExistsError` /
-  :class:`PresetVersionNotFoundError`), plus :class:`PresetNameConflictError` when
-  the create name collides with an existing base tool.
+  :class:`PresetVersionNotFoundError` / :class:`PresetActiveVersionMovedError`), plus
+  :class:`PresetNameConflictError` when the create name collides with an existing base tool.
 
 The name-collision check is an injected async predicate (``name_conflicts``):
 the store has no view of the tool registry, so the register/reload engine wires
@@ -34,6 +32,7 @@ from typing import Any
 from tai42_contract.manifest import ExtensionElement
 from tai42_contract.presets import CARRY_FORWARD, CarryForward, PresetBody, PresetOwnership, PresetSpec, PresetStore
 from tai42_contract.presets.errors import (
+    PresetActiveVersionMovedError,
     PresetExistsError,
     PresetNameConflictError,
     PresetNotFoundError,
@@ -41,22 +40,29 @@ from tai42_contract.presets.errors import (
 )
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
-from tai42_contract.versioning import VersionedStore
-from tai42_contract.versioning.errors import DocumentExistsError, DocumentNotFoundError, DocumentVersionNotFoundError
-from tai42_contract.versioning.models import DocumentRecord, DocumentVersion
+from tai42_contract.versioning import VersionedStore, VersionedStoreTransaction
+from tai42_contract.versioning.errors import (
+    DocumentActiveVersionMovedError,
+    DocumentExistsError,
+    DocumentNotFoundError,
+    DocumentVersionNotFoundError,
+)
+from tai42_contract.versioning.models import ActiveVersion, DocumentRecord, DocumentVersion
 
 from tai42_skeleton.presets.candidate_scope import candidate_body_override
+from tai42_skeleton.presets.version_draft import VersionDraft
 
 _KIND = "preset"
-
-# The carry-forward sentinel is ``None`` (the argument default): omitted/``None``
-# carries the active value forward; an explicit value the caller passed — including
-# a clearing ``[]`` / ``{}`` — is a deliberate value, never "not provided".
 
 
 def stored_preset_body(raw: Any) -> PresetBody:
     """A stored preset body, parsed by its model."""
     return PresetBody.model_validate(raw)
+
+
+def stored_active_version(raw: ActiveVersion[dict[str, Any]]) -> ActiveVersion[PresetBody]:
+    """A stored preset's active version, its body parsed by its model."""
+    return ActiveVersion(record_id=raw.record_id, version=raw.version, body=stored_preset_body(raw.body))
 
 
 def stored_preset_ownership(record: DocumentRecord) -> PresetOwnership:
@@ -94,6 +100,7 @@ class PresetStoreView(PresetStore):
         state_binding: StateBinding | None = None,
         tags: list[str] | None = None,
         ownership: PresetOwnership,
+        tx: VersionedStoreTransaction | None = None,
     ) -> DocumentRecord:
         """Create a preset from ``spec`` and its extension combos, owned as ``ownership`` says.
 
@@ -117,7 +124,7 @@ class PresetStoreView(PresetStore):
         # door's untagged create.
         try:
             return await self._store.create(
-                _KIND, spec.name, body.model_dump(), tags=tags, ownership=ownership.model_dump(mode="json")
+                _KIND, spec.name, body.model_dump(), tags=tags, ownership=ownership.model_dump(mode="json"), tx=tx
             )
         except DocumentExistsError as exc:
             raise PresetExistsError(spec.name) from exc
@@ -135,36 +142,37 @@ class PresetStoreView(PresetStore):
         output_map: TemplatedText | str | CarryForward | None = CARRY_FORWARD,
         state_binding: StateBinding | CarryForward | None = CARRY_FORWARD,
         tags: list[str] | None = None,
+        checked: ActiveVersion[PresetBody] | None = None,
+        tx: VersionedStoreTransaction | None = None,
     ) -> DocumentVersion:
-        """Save a new preset version, carrying unset fields forward from the active version."""
-        active = await self._active_body(name)
-        new_extensions = active.extensions if extensions is None else extensions
-        new_output_schema = active.output_schema if isinstance(output_schema, CarryForward) else output_schema
-        new_input_schema = active.input_schema if isinstance(input_schema, CarryForward) else input_schema
-        new_input_map = active.input_map if isinstance(input_map, CarryForward) else input_map
-        new_output_map = active.output_map if isinstance(output_map, CarryForward) else output_map
-        new_state_binding = active.state_binding if isinstance(state_binding, CarryForward) else state_binding
-        # ``description`` is editable per version: None carries the active value
-        # forward, an explicit string sets it.
-        new_description = active.description if description is None else description
-        new_body = PresetBody(
-            base_tool=active.base_tool,
-            description=new_description,
-            fixed_kwargs=active.fixed_kwargs if fixed_kwargs is None else fixed_kwargs,
-            extensions=[list(combo) for combo in new_extensions],
-            output_schema=new_output_schema,
-            input_schema=new_input_schema,
-            input_map=new_input_map,
-            output_map=new_output_map,
-            state_binding=new_state_binding,
+        """Save a new preset version, its unset fields filled from ``checked``, else from the active version.
+
+        Raises :class:`PresetActiveVersionMovedError`, writing nothing, where the version filled from is
+        no longer the active one.
+        """
+        filled_from = await self._active_version(name) if checked is None else checked
+        draft = VersionDraft(
+            fixed_kwargs=fixed_kwargs,
+            extensions=None if extensions is None else [list(combo) for combo in extensions],
+            description=description,
+            output_schema=output_schema,
+            input_schema=input_schema,
+            input_map=input_map,
+            output_map=output_map,
+            state_binding=state_binding,
         )
+        new_body = PresetBody.model_validate(draft.fields_over(filled_from.body))
         # ``tags`` labels the new version in the SAME save commit — a caller that must
         # tag it (the seed applier) leaves no untagged window; ``None`` is the door's
         # untagged save (the generic store maps it to no labels).
         try:
-            return await self._store.save_version(_KIND, name, new_body.model_dump(), tags=tags)
+            return await self._store.save_version(
+                _KIND, name, new_body.model_dump(), tags=tags, checked=filled_from, tx=tx
+            )
         except DocumentNotFoundError as exc:
             raise PresetNotFoundError(name) from exc
+        except DocumentActiveVersionMovedError as exc:
+            raise PresetActiveVersionMovedError(name, exc.version) from exc
 
     async def list_presets(self) -> list[DocumentRecord]:
         """Every preset's active record."""
@@ -223,22 +231,46 @@ class PresetStoreView(PresetStore):
             return override
         return await self._active_body(name)
 
-    async def rollback(self, name: str, version: int) -> DocumentRecord:
-        """Re-point preset ``name``'s active version to the existing ``version``; no copy is made."""
+    async def rollback(
+        self,
+        name: str,
+        version: int,
+        *,
+        checked: ActiveVersion[PresetBody] | None = None,
+        tx: VersionedStoreTransaction | None = None,
+    ) -> DocumentRecord:
+        """Re-point preset ``name``'s active version to the existing ``version``; no copy is made.
+
+        Raises :class:`PresetActiveVersionMovedError`, writing nothing, where ``checked`` is given and is no
+        longer the active version.
+        """
         try:
-            return await self._store.rollback(_KIND, name, version)
+            return await self._store.rollback(_KIND, name, version, checked=checked, tx=tx)
         except DocumentVersionNotFoundError as exc:
             raise PresetVersionNotFoundError(name, version) from exc
+        except DocumentActiveVersionMovedError as exc:
+            raise PresetActiveVersionMovedError(name, exc.version) from exc
 
-    async def soft_delete(self, name: str) -> None:
+    async def soft_delete(self, name: str, *, tx: VersionedStoreTransaction | None = None) -> None:
         """Soft-delete preset ``name``; raises :class:`PresetNotFoundError` when unknown."""
         try:
-            await self._store.soft_delete(_KIND, name)
+            await self._store.soft_delete(_KIND, name, tx=tx)
         except DocumentNotFoundError as exc:
             raise PresetNotFoundError(name) from exc
 
-    async def rename_preset(self, name: str, new_name: str) -> DocumentRecord:
-        """Re-key preset ``name`` to ``new_name``; raises on a name collision or a missing preset."""
+    async def rename_preset(
+        self,
+        name: str,
+        new_name: str,
+        *,
+        tx: VersionedStoreTransaction | None = None,
+        checked: ActiveVersion[PresetBody] | None = None,
+    ) -> DocumentRecord:
+        """Re-key preset ``name`` to ``new_name``; raises on a name collision or a missing preset.
+
+        Raises :class:`PresetActiveVersionMovedError`, writing nothing, where ``checked`` is given and is no
+        longer the active version.
+        """
         # A rename must never silently shadow a live tool — the same rule create
         # enforces before any store write — so the injected predicate gates the NEW
         # name first. The body is untouched (rename moves a key), so there is no body
@@ -246,11 +278,22 @@ class PresetStoreView(PresetStore):
         if self._name_conflicts is not None and await self._name_conflicts(new_name):
             raise PresetNameConflictError(new_name)
         try:
-            return await self._store.rename(_KIND, name, new_name)
+            return await self._store.rename(_KIND, name, new_name, tx=tx, checked=checked)
         except DocumentNotFoundError as exc:
             raise PresetNotFoundError(name) from exc
         except DocumentExistsError as exc:
             raise PresetExistsError(new_name) from exc
+        except DocumentActiveVersionMovedError as exc:
+            raise PresetActiveVersionMovedError(name, exc.version) from exc
+
+    async def _active_version(self, name: str) -> ActiveVersion[PresetBody]:
+        record = await self.get_preset(name)
+        try:
+            row = await self._store.get_version(_KIND, name, record.active_version)
+        except DocumentVersionNotFoundError as exc:
+            # Versions are never removed alone: the record itself went between the two reads.
+            raise PresetNotFoundError(name) from exc
+        return ActiveVersion(record_id=record.id, version=row.version, body=stored_preset_body(row.body))
 
     async def _active_body(self, name: str) -> PresetBody:
         try:

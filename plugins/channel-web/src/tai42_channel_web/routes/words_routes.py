@@ -3,7 +3,7 @@
 Like the entry-gate doors they require the platform api key (declared ``public: false``) and
 declare an explicit ``read``/``write`` action-class. A ``PUT`` carries the whole words object and
 replaces what is stored; a body outside :class:`~tai42_channel_web.words.WebWords` answers 422 with
-the model's message. Importing this module also arms the words backup section.
+the model's message. Importing this module also arms the backup sections.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from starlette.responses import Response
 from tai42_contract.app import tai42_app
 from tai42_kit.doors import register_door
 
-# Arms the words backup-section on_startup hook. Homed in a manifest-loaded routes module the
+# Arms the backup sections' on_startup hook. Homed in a manifest-loaded routes module the
 # host imports only post-bind, never in the package ``__init__``: a pre-bind package import must
 # never touch the bound handle.
 from tai42_channel_web import backup as _backup  # noqa: F401
@@ -104,3 +104,7 @@ async def web_words_clear(request: Request) -> Response:
     if not await clear_words(identity):
         return _error(_NO_WORDS, 404)
     return _ok({"status": "cleared"})
+
+
+# A chat's name may hold a ``/``: it travels as ``%2F`` in its one segment.
+tai42_app.http.use_raw_path_key(f"{tai42_app.http.mount_base()}/words")

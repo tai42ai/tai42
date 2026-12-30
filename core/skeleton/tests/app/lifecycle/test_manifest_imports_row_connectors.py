@@ -44,7 +44,7 @@ def test_the_preflight_refuses_a_row_of_the_plugins_tool_without_its_connector()
     with pytest.raises(CorePluginBootError) as excinfo:
         asyncio.run(prepare_manifest_imports(_manifest({"title": "Chainprobe", "module": probe.TOOLS_MODULE})))
 
-    assert str(excinfo.value) == probe.missing_connector_refusal("Chainprobe")
+    assert str(excinfo.value) == probe.MISSING_CONNECTOR_REFUSAL
     assert probe.TOOLS_MODULE not in sys.modules
     assert probe.TOP_LEVEL not in sys.modules
 

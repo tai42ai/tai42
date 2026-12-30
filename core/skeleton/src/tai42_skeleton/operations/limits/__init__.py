@@ -1,5 +1,6 @@
-"""The per-person settings: the four limits, the two reaches and the disk class, their resolution and administration.
+"""The per-person settings, their resolution and administration.
 
+They are the three limits, the two reaches and whether a person shares with everyone.
 Each setting has a deployment default for everyone (``defaults``) and a per-person override an
 administrator writes (``store``). The subject is the person (``person``): the accounts
 provider's member that owns the principal, a ``human`` principal no provider claims as a person

@@ -26,6 +26,7 @@ from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.tools.turn_budget import _PARKED_QUESTION_ATTR, turn_budget
 
 from .._deployment_settings import set_public_base_url
+from .._fakes.undeclared_tool import declares_no_turn_timeout
 from .._interactions_store import await_add_event, configure_interactions_store
 
 
@@ -283,7 +284,7 @@ async def test_turn_budget_expiry_names_the_parked_ask_question(monkeypatch, fak
     reset_all_settings()
     try:
         with pytest.raises(TurnTimeoutError) as excinfo:
-            async with turn_budget():
+            async with turn_budget("asking", declares_no_turn_timeout):
                 await ask("what is the status?", timeout=5)
     finally:
         reset_all_settings()

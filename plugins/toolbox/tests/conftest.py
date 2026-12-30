@@ -30,6 +30,7 @@ class _NullExtensions:
         pauses: bool = False,
         declares_output_schema: bool = False,
         config_schema: dict[str, Any] | None = None,
+        tool_refs: Callable[..., Any] | None = None,
     ) -> Any:
         if callable(f):
             return f
@@ -40,9 +41,17 @@ class _NullExtensions:
         return decorate
 
 
+class _NullInteractions:
+    """The interactions facet where no identity is bound."""
+
+    def current_fire_identity(self) -> tuple[str, str] | None:
+        return None
+
+
 class _NullApp:
     tools = RecordingTools()
     extensions = _NullExtensions()
+    interactions = _NullInteractions()
 
 
 _null_app = _NullApp()
@@ -69,6 +78,7 @@ class CheckingTools(RecordingTools):
 
 class _CheckingApp:
     extensions = _NullExtensions()
+    interactions = _NullInteractions()
 
     def __init__(self) -> None:
         self.tools = CheckingTools()

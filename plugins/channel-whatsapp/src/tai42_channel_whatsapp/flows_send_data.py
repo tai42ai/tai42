@@ -10,6 +10,7 @@ option list on a non-choice property, is refused loudly before any network work.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -26,8 +27,8 @@ from tai42_channel_whatsapp.flows_choices import (
 from tai42_channel_whatsapp.flows_components import (
     compared_as_held,
     component_names,
-    number_compared_fields,
     number_keypads,
+    number_read_fields,
 )
 from tai42_channel_whatsapp.flows_dates import (
     date_bound_values,
@@ -162,19 +163,25 @@ def build_flow_data(
         )
     )
     data.update(floor_carriers(properties, names, option_fields, range_merges, list(properties), values))
-    number_compared = number_compared_fields(
-        fields_by_screen, properties, number_keypads(properties, option_fields), endpoint=endpoint
-    )
-    compared = compared_values((name for name in properties if name not in merged_ends), properties, names)
-    data.update(
-        {
-            key: compared_as_held(named.value, properties[named.controller], named.field in number_compared)
-            for key, named in compared.items()
-        }
-    )
+    drawn = [name for name in properties if name not in merged_ends]
+    number_read = number_read_fields(fields_by_screen[0], number_keypads(properties, option_fields), endpoint=endpoint)
+    data.update(compared_data(drawn, properties, names, number_read))
     data.update(review_choice_values(resolved_pages, properties, names, endpoint=endpoint, option_fields=option_fields))
     data.update(slot_start_data(resolved_pages, slot_datanames(resolved_pages)))
     return data
+
+
+def compared_data(
+    fields: Iterable[str], properties: dict[str, Any], names: dict[str, str], number_read: frozenset[str]
+) -> dict[str, Any]:
+    """The values the conditions of ``fields`` compare with, as a screen's ``data`` holds them.
+
+    ``number_read`` are the screen's :func:`~tai42_channel_whatsapp.flows_components.number_read_fields`.
+    """
+    return {
+        key: compared_as_held(named.value, properties[named.controller], named.controller in number_read)
+        for key, named in compared_values(fields, properties, names).items()
+    }
 
 
 def _shape_carriers(

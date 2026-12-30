@@ -3,7 +3,7 @@
 Over ``ownership_stack`` (access control on, the sign-in kind's connector signed in through the stub sign-in
 service), an administrator disables a principal and enables it again; its private connection is ``revoked``:
 
-- the resolver refuses it with the state rule's text, ``your connection for <id> is revoked: reconnect it``;
+- the resolver refuses it with the state rule's text, ``your connection for <name> is revoked: reconnect it``;
 - the record keeps ``vendor_revocation`` — ``revoked`` where the sign-in service took the revoke, ``failed`` where it
   refused it;
 - a session turn of the sign-in kind is refused ``credential_unresolved`` naming it, the fall-back setting set and
@@ -28,6 +28,8 @@ from tai42_e2e.signin_fallback import fallback_credential
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.names import SIGNIN_CONNECTOR, SIGNIN_FALLBACK_SETTING, SIGNIN_KIND
 
+from ._custom_support import resolver_refusal
+
 pytestmark = pytest.mark.needs(
     "kind:connectors",
     "kind:identity",
@@ -38,7 +40,7 @@ pytestmark = pytest.mark.needs(
     "setting:CONNECTORS_REDIRECT_URI_ALLOWLIST=stack-origins",
 )
 
-_REVOKED = f"your connection for {SIGNIN_CONNECTOR} is revoked: reconnect it"
+_REVOKED = f"your connection for {SIGNIN_KIND} is revoked: reconnect it"
 
 
 def _owner(stack: TaiStack, uniq: Callable[[str], str]) -> tuple[str, str, ApiClient]:
@@ -65,10 +67,7 @@ async def test_a_revoked_connection_is_refused_by_the_resolver_with_its_text(
     await _ended_and_enabled(stack, owner)
 
     assert (await api.get(f"/api/connections/{connection}"))["state"] == "revoked"
-    async with stack.mcp(auth=token) as mcp:
-        result = await mcp.call_tool("e2e_resolve_connection", {"connector_id": SIGNIN_CONNECTOR}, raise_on_error=False)
-    text = "".join(getattr(part, "text", "") for part in result.content)
-    assert result.is_error, text
+    text = await resolver_refusal(stack, token, SIGNIN_CONNECTOR)
     assert _REVOKED in text, text
 
 
@@ -79,7 +78,7 @@ async def test_a_revoked_connection_keeps_its_vendor_revocation(
     stack = ownership_stack
     root = stack.api()
     owner, _token, api = _owner(stack, uniq)
-    await set_vendor_app(root, SIGNIN_KIND, SIGNIN_CONNECTOR)
+    await set_vendor_app(root, SIGNIN_CONNECTOR)
     try:
         connection = await connect_oauth(api, api, SIGNIN_CONNECTOR, way="signin")
         oauth_idp.set_refuse_revocation(refuse)
@@ -91,7 +90,7 @@ async def test_a_revoked_connection_keeps_its_vendor_revocation(
         record = await api.get(f"/api/connections/{connection}")
         assert (record["state"], record["vendor_revocation"]) == ("revoked", kept), record
     finally:
-        await root.delete(vendor_app_path(SIGNIN_KIND, SIGNIN_CONNECTOR))
+        await root.delete(vendor_app_path(SIGNIN_CONNECTOR))
 
 
 @pytest.mark.needs("process:restart", "mutable")

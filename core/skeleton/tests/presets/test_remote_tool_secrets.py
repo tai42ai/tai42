@@ -21,6 +21,7 @@ from tai42_kit.monitoring import encode_payload
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.monitoring import init_monitoring, reset_monitoring
+from tai42_skeleton.operations.presets.read import _redacted_fixed_kwargs
 from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
 from .._fakes.mcp_surface import clean_server
@@ -131,6 +132,17 @@ def test_a_baked_reference_through_a_branch_goes_out_plain_and_is_recorded_maske
     assert client.sent == [{"token": _RESOLVED}]
     assert meteorjson.loads(encode_payload(_remote_call_input(backend))) == {"token": "[secret]"}
     assert all(_RESOLVED not in encode_payload(span["input"]) for span in backend.writer.spans)
+
+
+def test_a_baked_text_a_remote_tool_marks_beside_a_choice_is_read_masked(versioning_pg: FakeVersioningPg) -> None:
+    marked = {"anyOf": [{"type": "string"}, {"type": "null"}], "format": "password"}
+    input_schema = {"type": "object", "properties": {"token": marked, "q": {"type": "string"}}}
+
+    async def go() -> dict[str, Any]:
+        async with served(input_schema, WireClient(tool_result())) as base:
+            return await _redacted_fixed_kwargs("baked", base, {"token": _RESOLVED, "q": "x"})
+
+    assert asyncio.run(go()) == {"token": "[secret]", "q": "x"}
 
 
 def test_a_preset_over_an_open_remote_tool_is_closed(

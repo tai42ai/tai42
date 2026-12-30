@@ -25,17 +25,17 @@ from tai42_skeleton.operations.model_call.pause.takedown import (
     end_left,
     end_step,
     finish_minted_thread,
+    live_entry,
     write_member_ends,
 )
-from tai42_skeleton.operations.model_call.thread_store import keep_thread_until, retention_bound
+from tai42_skeleton.operations.model_call.thread_store import end_retention, keep_thread_until, retention_bound
 
 
 async def _entry_of(barrier: Barrier) -> dict[str, Any]:
     """An entry of the step of ``barrier``, which its lease holds."""
-    member = next(iter(barrier.expected))
-    entry = await pause_index().read_entry(member)
+    entry = await live_entry(barrier)
     if entry is None:
-        raise PauseEntryNotFoundError(member)
+        raise PauseEntryNotFoundError(next(iter(barrier.expected)))
     return entry
 
 
@@ -59,9 +59,10 @@ class ModelCallDriver:
     async def give_up_step(self, lease: DriveLease, barrier: Barrier, failure: ParkGiveUpFailure) -> Any:
         """End the step with ``failure``: its thread written with its message; return the run's failed end, settled."""
         entry = await _entry_of(barrier)
-        left = await write_member_ends(lease.thread_id, barrier, failure.message)
+        retention = end_retention(entry)
+        left = await write_member_ends(lease.thread_id, barrier, failure.message, retention)
         end = await settled_end(entry, barrier, RunFailed(outcome=dict(failure.outcome)))
-        await finish_minted_thread(entry)
+        await finish_minted_thread(entry, retention)
         await end_left((), DrivePause(), left)
         return end
 

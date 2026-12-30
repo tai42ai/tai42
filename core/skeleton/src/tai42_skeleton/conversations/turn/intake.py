@@ -168,6 +168,7 @@ async def accept(
             text=text,
             provider_message_id=provider_message_id,
             medium_message_id=medium_message_id,
+            multichannel=multichannel is not None,
             form=checked_form,
             form_tag=checked_form_tag,
             attachments=checked_attachments,
@@ -186,6 +187,7 @@ async def accept(
             text=text,
             provider_message_id=provider_message_id,
             medium_message_id=medium_message_id,
+            multichannel=multichannel is not None,
             form=checked_form,
             form_tag=checked_form_tag,
             attachments=checked_attachments,
@@ -262,6 +264,7 @@ async def _accept_for_turn(
         inbound_location=location,
         inbound_reply_to=inbound_reply_to,
         inbound_locale=locale,
+        multichannel=multichannel is not None,
         delivery_status=DeliveryStatus.ACCEPTED,
     )
     try:
@@ -317,6 +320,7 @@ async def _shed_with_reply(
     text: str,
     provider_message_id: str,
     medium_message_id: str | None,
+    multichannel: bool,
     form: dict[str, Any] | None = None,
     form_tag: str | None = None,
     attachments: list[MediaItem] | None = None,
@@ -347,6 +351,7 @@ async def _shed_with_reply(
         inbound_location=location,
         inbound_reply_to=inbound_reply_to,
         inbound_locale=locale,
+        multichannel=multichannel,
         delivery_status=DeliveryStatus.ACCEPTED,
     )
     try:
@@ -397,6 +402,7 @@ async def _shed_silently(
     text: str,
     provider_message_id: str,
     medium_message_id: str | None,
+    multichannel: bool,
     form: dict[str, Any] | None = None,
     form_tag: str | None = None,
     attachments: list[MediaItem] | None = None,
@@ -424,6 +430,7 @@ async def _shed_silently(
         inbound_location=location,
         inbound_reply_to=inbound_reply_to,
         inbound_locale=locale,
+        multichannel=multichannel,
         delivery_status=DeliveryStatus.SHED,
         error=f"address {client_address!r} was over its rate cap after a prior slow-down reply",
     )

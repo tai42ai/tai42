@@ -3,7 +3,7 @@
 Every mutation of the main server's tool surface goes through :func:`add_surface_tool` /
 :func:`remove_surface_tool`, which bump a process-wide generation AFTER the mutation, so a
 cache filled from the old surface is stored under the old generation. The same two functions
-keep each server's bound names, so a second add of a bound name is refused with the contract's
+keep each server's bound names and who holds each, so a second add of a bound name is refused with the contract's
 typed :class:`~tai42_contract.tools.ToolAlreadyRegisteredError` before the server is touched. Process-wide, not per
 server: the server is rebuilt per serving epoch, and a per-server counter would restart.
 :class:`SurfaceToolIndex` is the serving core's name lookup keyed on it.
@@ -12,7 +12,7 @@ server: the server is rebuilt per serving epoch, and a per-server counter would 
 from __future__ import annotations
 
 import threading
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 from weakref import WeakKeyDictionary
 
 from tai42_contract.tools import ToolAlreadyRegisteredError
@@ -23,8 +23,11 @@ if TYPE_CHECKING:
 
 _generation = 0
 _lock = threading.Lock()
-# The names bound on each server's listed surface; a new server starts with none.
-_bound_names: WeakKeyDictionary[FastMCP, set[str]] = WeakKeyDictionary()
+# The names bound on each server's listed surface, each with its holder; a new server starts with none.
+_bound_names: WeakKeyDictionary[FastMCP, dict[str, str]] = WeakKeyDictionary()
+
+#: The holder of a bound name no preset and no manifest entry holds.
+PLATFORM_HOLDER: Final = "the platform"
 
 
 def tool_surface_generation() -> int:
@@ -40,18 +43,18 @@ def bump_tool_surface_generation() -> int:
         return _generation
 
 
-def add_surface_tool(fast_mcp: FastMCP, tool: Tool) -> Tool:
-    """Add ``tool`` to ``fast_mcp``'s listed surface, then bump the generation.
+def add_surface_tool(fast_mcp: FastMCP, tool: Tool, *, holder: str = PLATFORM_HOLDER) -> Tool:
+    """Add ``tool`` to ``fast_mcp``'s listed surface, its name held by ``holder``, then bump the generation.
 
     Raises :class:`~tai42_contract.tools.ToolAlreadyRegisteredError` when a tool of that name is
     already bound on ``fast_mcp``.
     """
     with _lock:
-        bound = _bound_names.setdefault(fast_mcp, set())
+        bound = _bound_names.setdefault(fast_mcp, {})
         if tool.name in bound:
             raise ToolAlreadyRegisteredError(tool.name)
         added = fast_mcp.add_tool(tool)
-        bound.add(tool.name)
+        bound[tool.name] = holder
     bump_tool_surface_generation()
     return added
 
@@ -61,9 +64,14 @@ def remove_surface_tool(fast_mcp: FastMCP, name: str) -> None:
     try:
         with _lock:
             fast_mcp.local_provider.remove_tool(name)
-            _bound_names.get(fast_mcp, set()).discard(name)
+            _bound_names.get(fast_mcp, {}).pop(name, None)
     finally:
         bump_tool_surface_generation()
+
+
+def surface_name_holder(fast_mcp: FastMCP, name: str) -> str | None:
+    """Who holds ``name`` on ``fast_mcp``'s listed surface, ``None`` where nothing is bound under it."""
+    return _bound_names.get(fast_mcp, {}).get(name)
 
 
 class SurfaceToolIndex:

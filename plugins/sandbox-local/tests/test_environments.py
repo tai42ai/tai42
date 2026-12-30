@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shutil
 from ipaddress import ip_network
 from pathlib import Path
 
@@ -383,6 +384,19 @@ async def test_the_removal_ends_every_preparation_of_the_key_and_its_tree_and_ke
     assert other.is_dir()
     assert _environment(local_root, K2).is_dir()
     await sandbox._remove_environment(K1)
+
+
+async def test_an_environment_whose_directory_was_removed_is_prepared_again(
+    sandbox: LocalSandbox, local_root: Path
+) -> None:
+    definition = _definition(pip=["alpha"])
+    ref = await sandbox.prepare_environment(definition)
+    environment = _environment(local_root, ref.cache_key)
+    shutil.rmtree(environment)
+
+    assert await sandbox.prepare_environment(definition) == ref
+
+    assert (environment / "venv" / "bin" / "alpha").is_file()
 
 
 async def test_the_removal_of_a_tree_holding_a_directory_its_owner_cannot_write_removes_it(

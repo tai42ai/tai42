@@ -76,9 +76,12 @@ class _ResolvedOutcome:
     produced — one for a single-message answer, several for an ordered multi-message one (a tool
     route emitting an array of strings and/or part objects). ``answer`` is the part MESSAGE texts
     joined with a blank line — the whole-text form every plain-text reader consumes.
+    ``reply_pending`` is ``True`` where the parts are a greeting alone and the turn's reply is still
+    a later record's.
     """
 
     parts: list[AnswerPart]
+    reply_pending: bool = False
 
     @property
     def answer(self) -> str:

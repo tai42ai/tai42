@@ -18,12 +18,15 @@ from tai42_contract.interactions.models import FormReactions, FormWording
 
 from tai42_channel_whatsapp.channel.flow_publishing import resolve_flow_id
 from tai42_channel_whatsapp.channel.media import send_media_prelude
+from tai42_channel_whatsapp.channel.notifications import send_location_part
 from tai42_channel_whatsapp.channel.send_order import await_previous_delivery
 from tai42_channel_whatsapp.client import (
     SentMessage,
     send_flow,
 )
+from tai42_channel_whatsapp.connection import SendingNumber
 from tai42_channel_whatsapp.correlation import release_pending, reserve_pending
+from tai42_channel_whatsapp.deployment import door_address
 from tai42_channel_whatsapp.endpoint_form_sidecar import EndpointForm, cache_endpoint_form, drop_endpoint_form
 from tai42_channel_whatsapp.flow_form_sidecar import cache_flow_form
 from tai42_channel_whatsapp.flow_pictures import embed_page_pictures
@@ -43,12 +46,7 @@ from tai42_channel_whatsapp.flows_readback import named_option_fields
 from tai42_channel_whatsapp.flows_resolve import pages_without_picture_content, pages_without_slot_content
 from tai42_channel_whatsapp.flows_send_data import build_flow_data
 from tai42_channel_whatsapp.flows_shapes import ERROR_MESSAGE_MAX_CHARS
-from tai42_channel_whatsapp.settings import (
-    WhatsAppSettings,
-    require_delivery_secret,
-    require_delivery_setting,
-    whatsapp_settings,
-)
+from tai42_channel_whatsapp.settings import require_delivery_secret, whatsapp_settings
 
 # The flow-token namespace for an ASK-LESS form notification: prefix + schema hash
 # + a random suffix. Inbound routing branches on this prefix BEFORE any pending-ask
@@ -271,19 +269,18 @@ def _reactions_dict(reactions: FormReactions | None) -> dict[str, Any] | None:
     }
 
 
-def _require_reaction_settings(settings: WhatsAppSettings) -> str:
-    """The data-endpoint URI an endpoint-driven form publishes against; raise loudly when key material is missing.
+def _require_data_endpoint() -> str:
+    """The data-endpoint URI an endpoint-driven form publishes against; raise loudly when it cannot be served.
 
     An endpoint-driven form (one that reacts, carries a shape no Meta control checks natively, or
     draws a field per case) CANNOT publish or be served without the business private key (to
-    decrypt the endpoint's requests) and the public endpoint URI (configured on the Flow so Meta
-    routes data-exchange back here). Either unset is refused loudly — never a silent fall back to a
-    static flow that would let a broken shape leave the form or leave a per-case answer unread. The
-    public key must also be registered for the sending number (operator step; see
-    :mod:`tai42_channel_whatsapp.provisioning_route`).
+    decrypt the endpoint's requests) and the deployment's public address (the endpoint URI on the
+    Flow is derived from it, so Meta routes data-exchange back here). Either unset is refused loudly —
+    never a silent fall back to a static flow that would let a broken shape leave the form or leave a
+    per-case answer unread.
     """
-    require_delivery_secret(settings.flow_private_key, "CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY")
-    return require_delivery_setting(settings.flow_endpoint_uri, "CHANNEL_WHATSAPP_FLOW_ENDPOINT_URI")
+    require_delivery_secret(whatsapp_settings().flow_private_key, "CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY")
+    return door_address("/flow-data")
 
 
 def _form_values_and_options(
@@ -312,7 +309,7 @@ def _form_values_and_options(
 
 
 async def send_form_ask_flow(
-    phone_number_id: str,
+    number: SendingNumber,
     to: str,
     body_text: str,
     flow_token: str,
@@ -327,7 +324,7 @@ async def send_form_ask_flow(
     field_invalid: dict[str, str] | None = None,
     boolean_words: dict[str, tuple[str, str]] | None = None,
 ) -> SentMessage:
-    """Build, resolve and send a form ask's Flow; return its :class:`SentMessage`.
+    """Build, resolve and send a form ask's Flow from ``number``; return its :class:`SentMessage`.
 
     The ONE sender for a form ask's Flow: the first send and every door-rejection
     re-send call it with the same inputs the pending record holds, so the re-send
@@ -336,7 +333,7 @@ async def send_form_ask_flow(
     and navigates to the entry screen with the same prefill and option lists the first
     send carried. An endpoint-driven form (``reactions`` declared, a shape no Meta control checks
     natively, or a field drawn per case — :func:`~tai42_channel_whatsapp.flows.form_needs_endpoint`)
-    publishes the Flow against the configured data endpoint; the endpoint-driven flow and the
+    publishes the Flow against the channel's data endpoint; the endpoint-driven flow and the
     endpoint URI fold into the Flow identity, so its published Flow is distinct from a static one and from one bound
     to another endpoint. ``field_invalid`` is the caller's per-field ``invalid`` sentence (the
     helper text a native pattern field without a second line shows); ``boolean_words`` the caller's
@@ -363,13 +360,11 @@ async def send_form_ask_flow(
         named_options=named_option_fields(schema.get("properties") or {}, options),
     )
     flow_data = build_flow_data(schema, values, options, pages, reactions=reactions)
-    settings = whatsapp_settings()
-    waba_id = require_delivery_setting(settings.waba_id, "CHANNEL_WHATSAPP_WABA_ID")
     endpoint = form_needs_endpoint(schema, pages, set(options), reactions)
-    endpoint_uri = _require_reaction_settings(settings) if endpoint else None
-    flow_id = await resolve_flow_id(waba_id, schema_hash, flow_json, endpoint_uri)
+    endpoint_uri = _require_data_endpoint() if endpoint else None
+    flow_id = await resolve_flow_id(number, schema_hash, flow_json, endpoint_uri)
     return await send_flow(
-        phone_number_id=phone_number_id,
+        number,
         to=to,
         body_text=body_text,
         flow_id=flow_id,
@@ -380,15 +375,15 @@ async def send_form_ask_flow(
     )
 
 
-async def deliver_form(
-    settings: WhatsAppSettings, phone_number_id: str, target: str, delivery: ChannelDelivery
-) -> SentMessage:
+async def deliver_form(number: SendingNumber, address: str, to: str, delivery: ChannelDelivery) -> SentMessage:
     """Deliver a form ask as a WhatsApp Flow (Tier-2: reserve BEFORE send); return the Flow message.
+
+    The question is kept under ``address``, the person's canonical address, and the Flow goes to
+    ``to``, the recipient as the caller gave it.
 
     The Flow (one screen per page) is built and validated BEFORE any work with WhatsApp and
     before any picture is fetched or read — an unsupported schema, an unmappable per-send option,
-    or an unknown page field raises here, before the pictures, the ``CHANNEL_WHATSAPP_WABA_ID``
-    gate, the reservation, or a send. The reservation
+    or an unknown page field raises here, before the pictures, the reservation, or a send. The reservation
     carries the answer schema (so an inbound
     Flow response is coerced to its types), the question text (so a door-rejected answer
     is re-asked), the per-send pages/values/options (so a re-send reproduces the same
@@ -401,8 +396,8 @@ async def deliver_form(
     per-send option lists ride the send's ``flow_action_payload.data`` (a dynamic
     data-source), never a new Flow. An ENDPOINT-DRIVEN form (one carrying ``reactions`` triggers
     or a shape no Meta control checks natively) publishes the Flow endpoint-driven and refuses
-    loudly, before any reservation, when the data-endpoint key material is missing
-    (:func:`_require_reaction_settings`); its :class:`~tai42_channel_whatsapp.endpoint_form_sidecar.EndpointForm`
+    loudly, before any reservation, when the data endpoint cannot be served
+    (:func:`_require_data_endpoint`); its :class:`~tai42_channel_whatsapp.endpoint_form_sidecar.EndpointForm`
     (schema, pages, reactions, option fields, the caller's ``invalid`` and ``required`` sentences and
     its ``error_line`` / ``update_failed`` lines) is cached under the ``interaction_id`` so the data
     endpoint can check its steps. A caller ``invalid`` or ``required`` sentence over its control's
@@ -465,15 +460,14 @@ async def deliver_form(
     endpoint = form_needs_endpoint(delivery.schema, pages, set(options), reactions)
     flow_data = build_flow_data(delivery.schema, values, options, pages, reactions=reactions)
     require_screen_data_fits(pages, flow_data, endpoint=endpoint)
-    require_delivery_setting(settings.waba_id, "CHANNEL_WHATSAPP_WABA_ID")
-    # An endpoint-driven form cannot publish or be served without its data-endpoint key material —
+    # An endpoint-driven form cannot publish or be served without its data endpoint —
     # refuse loudly up front (never a silent fall back to a static flow).
     if endpoint:
-        _require_reaction_settings(settings)
+        _require_data_endpoint()
 
     await reserve_pending(
-        phone_number_id=phone_number_id,
-        wa_id=target,
+        phone_number_id=number.phone_number_id,
+        wa_id=address,
         callback_url=delivery.callback_url,
         timeout_at=delivery.timeout_at,
         interaction_id=delivery.interaction_id,
@@ -502,8 +496,8 @@ async def deliver_form(
             )
             await cache_endpoint_form(delivery.interaction_id, endpoint_form, delivery.timeout_at)
         sent = await send_form_ask_flow(
-            phone_number_id=phone_number_id,
-            to=target,
+            number,
+            to=to,
             body_text=delivery.question,
             flow_token=delivery.interaction_id,
             schema=delivery.schema,
@@ -522,7 +516,7 @@ async def deliver_form(
         # until its TTL, and drops the sidecar (the id is this ask's own, so no other ask's entry
         # is touched; a missing one is a no-op); the original error then propagates.
         try:
-            await release_pending(phone_number_id=phone_number_id, wa_id=target)
+            await release_pending(phone_number_id=number.phone_number_id, wa_id=address)
         finally:
             if endpoint:
                 await drop_endpoint_form(delivery.interaction_id)
@@ -531,14 +525,14 @@ async def deliver_form(
 
 
 async def send_form_notification(
-    settings: WhatsAppSettings, phone_number_id: str, target: str, notification: ChannelNotification
+    number: SendingNumber, to: str, notification: ChannelNotification
 ) -> list[SentMessage]:
     """Send an ask-less form notification, returning every :class:`SentMessage` in send order.
 
     Any display media rides as the standard prelude (the ``link`` items as one
-    text line-block, each ``image`` as its own message), then the Flow message
-    LAST — the actionable prompt stays at the foot of the chat, sent once the medium
-    reports the media delivered. The Flow is
+    text line-block, each ``image`` as its own message), then any ``location`` as its
+    pin, then the Flow message LAST — the actionable prompt stays at the foot of the
+    chat; each is sent once the medium reports the one before it delivered. The Flow is
     resolved exactly like a form ask's (one published Flow per answer
     schema, found on the WABA by name, else created, and cached under the WABA id),
     and the answer schema itself (with its
@@ -555,7 +549,7 @@ async def send_form_notification(
     step; the caller's ``invalid`` and ``required`` sentences ride the send data as ``__invalid`` /
     ``__required`` carriers and its ``error_line`` / ``update_failed`` lines as the form-line
     carriers (the sidecar is per schema hash, never per send). It refuses loudly, before any send,
-    when the data-endpoint key material is missing, and a caller ``invalid`` or ``required``
+    when the data endpoint cannot be served, and a caller ``invalid`` or ``required``
     sentence over its control's ``error-message`` cap is refused before any send too. The Flow is
     built from the pages as given first, so a form this channel cannot render is refused before
     any picture is fetched; then an image block's ``http(s)`` link is fetched, and its stored-media
@@ -619,11 +613,12 @@ async def send_form_notification(
         form_lines=_form_lines(form),
     )
     require_screen_data_fits(pages, flow_data, endpoint=endpoint)
-    waba_id = require_delivery_setting(settings.waba_id, "CHANNEL_WHATSAPP_WABA_ID")
-    endpoint_uri = _require_reaction_settings(settings) if endpoint else None
+    endpoint_uri = _require_data_endpoint() if endpoint else None
 
-    sent = await send_media_prelude(phone_number_id, target, list(notification.media or []))
-    flow_id = await resolve_flow_id(waba_id, schema_hash, flow_json, endpoint_uri)
+    sent = await send_media_prelude(number, to, list(notification.media or []))
+    if notification.location is not None:
+        await send_location_part(number, to, notification.location, sent)
+    flow_id = await resolve_flow_id(number, schema_hash, flow_json, endpoint_uri)
     # Written beside every flow-id use — the reply side cannot repopulate it. The
     # payload-label reverse map rides with the schema so the reply decodes to schema keys; the
     # pages, option fields and declared date bounds let the data endpoint check an endpoint-driven
@@ -632,7 +627,6 @@ async def send_form_notification(
     # send under one hash writes one value; the pages are stored without pictures too, which the
     # data endpoint never reads.
     await cache_flow_form(
-        waba_id,
         schema_hash,
         schema_without_date_bound_values(notification.schema),
         _reverse_payload_labels(notification.schema),
@@ -648,8 +642,8 @@ async def send_form_notification(
     await await_previous_delivery(sent)
     sent.append(
         await send_flow(
-            phone_number_id=phone_number_id,
-            to=target,
+            number,
+            to=to,
             body_text=notification.message,
             flow_id=flow_id,
             flow_token=flow_token,

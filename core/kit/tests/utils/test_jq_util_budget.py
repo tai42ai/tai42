@@ -11,6 +11,8 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 from tai42_kit.utils.data.jq_errors import JqBudgetExceededError
 from tai42_kit.utils.data.jq_util import run_jq_bounded, run_jq_first
 
+pytestmark = pytest.mark.usefixtures("empty_jq_library")
+
 _NEVER_ENDS = "last(range(1e18))"
 
 # The budget also counts a cold worker's import of the job, so only a program that never ends runs under it.

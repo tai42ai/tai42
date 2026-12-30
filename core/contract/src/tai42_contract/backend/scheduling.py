@@ -79,7 +79,7 @@ class CrontabCadence(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _expression(cls, data: Any) -> Any:
-        """Split an ``expression`` (5 fields, or 6 with a leading seconds field) into the fields.
+        """Split an ``expression``, the five fields in crontab order, into the fields.
 
         Applies only to a mapping carrying ``expression`` and none of the field keys; a mapping
         carrying both keeps ``expression`` as an unknown key, which the model refuses.
@@ -94,10 +94,10 @@ class CrontabCadence(BaseModel):
         if not isinstance(expression, str):
             raise ValueError("a crontab expression is a string")  # noqa: TRY004 pydantic reports ValueError
         parts = expression.split()
-        if len(parts) == 6:
-            parts = parts[1:]
         if len(parts) != 5:
-            raise ValueError(f"a crontab expression has 5 fields (6 with seconds); got {len(parts)}")
+            raise ValueError(
+                f"a crontab expression has 5 fields, got {len(parts)}; a pace in seconds is an interval cadence"
+            )
         return {**rest, **dict(zip(CRONTAB_FIELDS, parts, strict=True))}
 
     @property
@@ -279,7 +279,8 @@ class ScheduleCreate(ParkableDoorMixin):
     fire re-establishes: the create door stamps it onto the job, and the fire keys its state writes and
     parks on it (it never reaches the base tool). ``state_binding`` is the OPTIONAL door-layer binding
     the fire applies around the started tool alone (never the base tool's). ``schedule_name`` names a
-    recurring schedule; without it the door derives one from the target, its arguments and the cadence.
+    recurring schedule; without it the door derives one from the target, its arguments or input, the
+    subject, the binding, the expressions and the cadence.
     """
 
     model_config = ConfigDict(extra="forbid")

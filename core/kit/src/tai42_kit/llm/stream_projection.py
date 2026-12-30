@@ -7,7 +7,7 @@ It reads the library's ``astream(..., stream_mode=["updates", "messages"])`` ite
 * ``tool.call {call_id, name, arguments}`` for each tool call of the ``model`` node's answer, and
   ``tool.result {call_id, name, ok, result | error}`` for each tool message the ``tools`` node writes;
 * ``message.final {text, structured?}`` once the stream ends, from the last model answer and the
-  structured response, unless the run stopped on an interrupt.
+  structured response, unless the run stopped on an interrupt or ended on its tools' results.
 
 Each event carries the id of the message it was read from. The structured-output tools the rail
 binds are no tool's call, so neither their calls nor their tool messages are an event. A write of
@@ -84,13 +84,14 @@ def _node_writes(chunk: Any) -> tuple[list[tuple[str, dict[str, Any]]], bool]:
 
 
 class _Projection:
-    """What a projection keeps over the stream: the last model answer and the structured response."""
+    """What a projection keeps over the stream: the last model answer, the structured response, how it ended."""
 
     def __init__(self, structured_tool_names: Collection[str]) -> None:
         self.structured_tool_names = frozenset(structured_tool_names)
         self.last_answer: AIMessage | None = None
         self.structured: Any = None
         self.interrupted = False
+        self.ended_on_tools = False
 
     def write_events(self, node: str, write: dict[str, Any]) -> Iterator[LoopEvent]:
         messages = write.get("messages") or []
@@ -102,10 +103,12 @@ class _Projection:
             answer = next((message for message in reversed(messages) if isinstance(message, AIMessage)), None)
             if answer is not None:
                 self.last_answer = answer
+                self.ended_on_tools = False
                 yield from self._call_events(answer)
         elif node == TOOLS_NODE:
             for message in messages:
                 if isinstance(message, ToolMessage):
+                    self.ended_on_tools = True
                     yield _result_event(message)
 
     def _call_events(self, answer: AIMessage) -> Iterator[LoopEvent]:
@@ -117,6 +120,9 @@ class _Projection:
 
     def final_events(self) -> Iterator[LoopEvent]:
         if self.interrupted or self.last_answer is None:
+            return
+        # A structured answer may share its step with a tool, whose result then comes after it.
+        if self.ended_on_tools and self.structured is None:
             return
         data: dict[str, Any] = {"text": self.last_answer.text}
         if self.structured is not None:

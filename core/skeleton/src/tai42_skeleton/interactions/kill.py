@@ -172,7 +172,9 @@ async def _kill_frame(due: KillDue) -> AsyncIterator[Exception | None]:
         refusal: Exception | None = None
         if due.identity is not None:
             try:
-                await frame.enter_async_context(continuation_frame(due.identity, due.fingerprint, due.state_context))
+                await frame.enter_async_context(
+                    continuation_frame(due.identity, due.fingerprint, due.state_context, ())
+                )
             except Exception as exc:
                 refusal = exc
         with resume_origin(due.interaction_id):

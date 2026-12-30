@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from tai42_contract.connectors.errors import ConnectorOutOfReachError
 from tai42_contract.connectors.providers import SubServiceDescriptor
 from tai42_kit.time_testing import park_until, wait_reached
 
@@ -105,8 +106,8 @@ async def test_patch_interleaved_writers_loser_raises_instead_of_clobbering(harn
     loads = {"count": 0}
     unpaused_load = cs_mod.load_record_with_blob
 
-    async def gated_load(cid):
-        result = await unpaused_load(cid)
+    async def gated_load(cid, **kwargs):
+        result = await unpaused_load(cid, **kwargs)
         loads["count"] += 1
         if loads["count"] == 1:
             # First writer pauses between its load and its persist so the
@@ -166,14 +167,12 @@ async def test_patch_off_list_origin_persists_nothing(harness):
     assert events["state_put"] == []
 
 
-async def test_patch_connector_uninstalled_raises_value_error(harness, monkeypatch):
-    """A PATCH whose connector's item was uninstalled surfaces a typed ValueError
-    the router maps to a 4xx, not a raw KeyError 500."""
+async def test_patch_of_a_connector_no_longer_installed_is_out_of_reach(harness):
     _, records, _, _, _, _ = harness
     records[CID] = make_oauth_record(connection_id=CID, enabled_sub_services=["mail"])
 
     registry.reset_registry()
-    with pytest.raises(ValueError, match="connector acme is not installed"):
+    with pytest.raises(ConnectorOutOfReachError, match="connector acme is not yours or does not exist"):
         await patch_sub_services(
             connection_id=CID,
             desired=["mail", "cal"],

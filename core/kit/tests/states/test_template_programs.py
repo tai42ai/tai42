@@ -20,8 +20,11 @@ from tai42_kit.states.templates.programs import (
     template_jq_refusal,
 )
 from tai42_kit.utils.data.jq_errors import JqProgramError
+from tai42_kit.utils.data.jq_library import build_library, pinned
 
 from ._template_documents import program_template_doc, template_doc
+
+pytestmark = pytest.mark.usefixtures("empty_jq_library")
 
 
 async def _inline_content(text: TemplatedText) -> str:
@@ -154,6 +157,7 @@ async def test_reconcile_non_compiling_jq_is_refused() -> None:
 
 
 _REFUSED_BODY = {"content": "this is (not jq"}
+_LIBRARY_BODY = {"content": "private"}
 _STORED_BODY = {"id": "programs/body"}
 _EMPTY_LIST = {"content": "[]"}
 
@@ -201,6 +205,32 @@ async def test_a_body_reading_no_stored_text_is_refused_where_it_does_not_compil
     template = validate_template(program_template_doc(**section))
     with pytest.raises(TemplateValidationError, match=refusal):
         await compile_programs_reading_no_stored_text(template, _inline_content)
+
+
+@pytest.mark.parametrize("compiled", [compile_programs, compile_programs_reading_no_stored_text])
+@pytest.mark.parametrize(
+    ("section", "refusal"),
+    [
+        ({"declarations": {"schema": {"type": "object"}, "check": _LIBRARY_BODY}}, "declarations check"),
+        ({"template_jq": {"calling": {"purpose": "input", "jq": _LIBRARY_BODY}}}, "template_jq 'calling'"),
+        ({"reconcile": {"orphans": _LIBRARY_BODY, "close": _EMPTY_LIST}}, "reconcile orphans"),
+    ],
+    ids=["check", "template_jq", "reconcile"],
+)
+async def test_every_body_compiles_in_the_view_its_caller_binds(compiled: Any, section: dict, refusal: str) -> None:
+    library = build_library(
+        {"private.jq": "def private: true;"},
+        owners={"private.jq": "alice"},
+        readers={"private.jq": frozenset({"alice"})},
+    )
+    template = validate_template(program_template_doc(**section))
+    with pinned(library.view_of("alice")):
+        await compiled(template, _inline_content)
+    with (
+        pinned(library.view_of("bob")),
+        pytest.raises(TemplateValidationError, match=f"{refusal} is refused: private/0 is not defined"),
+    ):
+        await compiled(template, _inline_content)
 
 
 async def test_reconcile_programs_compile_with_the_variables_they_run_with() -> None:

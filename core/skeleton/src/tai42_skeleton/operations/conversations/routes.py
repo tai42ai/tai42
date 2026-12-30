@@ -1,18 +1,23 @@
 """Conversation-route CRUD doors and their body validators.
 
 Create/upsert (target- and channel-exist + pass-role bind at the door, then the route write service),
-read/list (secret withheld), delete (with thread-index reclamation), and the single
-answer-record read.
+read/list (secret withheld, the named connection read for the route's owner), delete (with
+thread-index reclamation), and the single answer-record read.
 """
 
 from __future__ import annotations
 
+import asyncio
 import sys
+from collections.abc import Sequence
+from functools import partial
 from typing import Any
 
+from tai42_contract.connectors.models import CONNECTION_KIND
 from tai42_contract.conversations import (
     ROUTE_KIND,
     ROUTE_NAME_RE,
+    ChannelConversationRouteCreate,
     ConversationRoute,
     ConversationRouteBody,
     ConversationRouteCreateBody,
@@ -23,13 +28,29 @@ from tai42_contract.conversations import (
     door_channel,
 )
 from tai42_contract.interactions import DoorCancelExpr, DoorExtrasExpr, DoorResumeExpr
-from tai42_contract.ownership import OwnedKindRegistration, OwnershipAct, RecordOutOfReachError
-from tai42_kit.ownership import whole_store_registration
+from tai42_contract.ownership import (
+    LockRecords,
+    OwnedKindRegistration,
+    OwnershipAct,
+    RecordOutOfReachError,
+    RemovedRecords,
+)
+from tai42_kit.ownership import records_to_remove, whole_store_registration
 
 from tai42_skeleton.conversations.managers.base_conversations_manager import DoorFlipRefusedError
+from tai42_skeleton.conversations.route_connection import RouteConnectionRefusedError, read_route_connection
+from tai42_skeleton.conversations.route_connection_referee import routes_naming_connections, tell_connection_gone
 from tai42_skeleton.conversations.route_ownership import RouteOwnership
-from tai42_skeleton.conversations.route_writes import RouteBindRefusedError, write_route
-from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
+from tai42_skeleton.conversations.route_writes import (
+    RouteAccountTakenError,
+    RouteBindRefusedError,
+    RouteWriteRefusedError,
+    routed_identity,
+    write_route,
+)
+from tai42_skeleton.conversations.thread_ids import person_id_of
+from tai42_skeleton.conversations.turn.completion_delivery import asked_on_route
+from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, operation
 from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.definition_door import definition_door
 from tai42_skeleton.operations.errors import NotSupportedError, ValidationRejectedError
@@ -50,7 +71,7 @@ from tai42_skeleton.operations.response_models.conversations import (
     ConversationRouteViewBody,
     RouteRemoveResult,
 )
-from tai42_skeleton.ownership import check_act, owners_write, records_in_reach
+from tai42_skeleton.ownership import acting_owns, check_act, owners_write, records_in_reach
 
 from .backend import _require_backend
 from .record_reach import assert_record_reader, record_view
@@ -65,11 +86,30 @@ from .target_reference import assert_session_target_owned, conversation_target_r
 _pkg = sys.modules["tai42_skeleton.operations.conversations"]
 
 
-def _public_route_view(route: ConversationRoute) -> dict[str, Any]:
-    """A stored row for a read response, its ``callback_secret`` stripped."""
+async def _public_route_view(route: ConversationRoute) -> dict[str, Any]:
+    """A stored row for a read response: its ``callback_secret`` stripped, the connection it names read."""
     data = route.model_dump(mode="json")
     data.pop("callback_secret", None)
+    data["connection"] = await _connection_view(route)
     return data
+
+
+async def _connection_view(route: ConversationRoute) -> dict[str, Any] | None:
+    """The connection ``route`` names; why its owner cannot use it is read for a caller who owns the route alone."""
+    if route.connection_id is None:
+        return None
+    view: dict[str, Any] = {"connection_id": route.connection_id, "account_identity": route.our_identity}
+    if acting_owns(route):
+        view["refusal"] = await _connection_refusal(route.connection_id, route.owner)
+    return view
+
+
+async def _connection_refusal(connection_id: str, owner: str) -> str | None:
+    try:
+        await read_route_connection(connection_id, owner)
+    except RouteConnectionRefusedError as refusal:
+        return refusal.text
+    return None
 
 
 def _validate_route_name(route_name: str) -> None:
@@ -104,12 +144,13 @@ async def list_conversation_routes() -> dict[str, Any]:
     """Every stored conversation route in the caller's reach, each with its ``callback_secret`` withheld.
 
     Returns ``{"items", "total", "unreadable"}``, where ``unreadable`` counts the indexed routes
-    whose row was gone or unparseable.
+    whose row was gone or unparseable. A route that names a connection carries it in ``connection``,
+    with, on a route the caller owns, the reason its owner cannot use it now.
     """
     manager = _require_backend()
     routes, unreadable = await manager.list_routes()
     reached = await records_in_reach(routes.items())
-    items = [_public_route_view(route) for _, route in reached]
+    items = list(await asyncio.gather(*(_public_route_view(route) for _, route in reached)))
     return {"items": items, "total": len(items), "unreadable": unreadable}
 
 
@@ -126,7 +167,7 @@ async def get_conversation_route(route_name: str) -> dict[str, Any]:
     name that is not a valid slug is a 400.
     """
     _validate_route_name(route_name)
-    return _public_route_view(await _route_in_reach(route_name))
+    return await _public_route_view(await _route_in_reach(route_name))
 
 
 @operation(
@@ -205,8 +246,33 @@ def route_registration() -> OwnedKindRegistration:
             raise RuntimeError(f"{unreadable} stored conversation route(s) could not be read")
         return list(routes.items())
 
+    async def remove_with_owner(owner: str, names: Sequence[str]) -> list[str]:
+        manager = _require_backend()
+        leaving = records_to_remove(owner, names, await read_all())
+        for name in leaving:
+            # One whose row is gone may still own its thread indexes, which nothing but its name finds.
+            await _remove_route(name, manager)
+        return list(leaving)
+
+    async def rewrite(_name: str, as_read: ConversationRoute, route: ConversationRoute) -> None:
+        # The secret that signs the route's callbacks is the former owner's.
+        moved = route.owner != as_read.owner
+        await _rewrite_route(route.model_copy(update={"callback_secret": None}) if moved else route)
+
+    async def told(removed: RemovedRecords, _lock: LockRecords) -> None:
+        # No route is written, so none is locked.
+        if removed.kind.key != CONNECTION_KIND.key:
+            return
+        for connection_id, route in routes_naming_connections(dict(await read_all()), removed.names):
+            await tell_connection_gone(route, connection_id)
+
     return whole_store_registration(
-        ROUTE_KIND, read_all=read_all, rewrite=lambda _name, _as_read, route: _rewrite_route(route)
+        ROUTE_KIND,
+        read_all=read_all,
+        rewrite=rewrite,
+        remove_with_owner=remove_with_owner,
+        told=told,
+        share_route="/api/conversations/{route_name}/share",
     )
 
 
@@ -215,7 +281,14 @@ def route_registration() -> OwnedKindRegistration:
     tags=["conversations"],
     destructive=True,
     authority_changing=True,
-    errors=[BadRequestError, NotFoundError, NotSupportedError, ValidationRejectedError, *OWNER_ACT_ERRORS],
+    errors=[
+        BadRequestError,
+        ConflictError,
+        NotFoundError,
+        NotSupportedError,
+        ValidationRejectedError,
+        *OWNER_ACT_ERRORS,
+    ],
     request_model=ConversationRouteCreateBody,
     response_model=ConversationRouteCreateResult,
 )
@@ -231,9 +304,16 @@ async def create_conversation_route(
     extras_expr: DoorExtrasExpr = None,
     reply_expr: RouteReplyExpr = None,
     initial_mode: str = "agent",
+    connection_id: str | None = None,
     our_identity: str | None = None,
     callback_url: str | None = None,
     turns_per_hour_override: int | None = None,
+    answer_retention_ttl_seconds: int | None = None,
+    sync_wait_max_seconds: int | None = None,
+    working_signal_max_seconds: float | None = None,
+    max_outbound_chunks: int | None = None,
+    pair_code_ttl_seconds: int | None = None,
+    owed_greeting_ttl_seconds: int | None = None,
     reply_texts: ReplyTexts | None = None,
     locale: str | None = None,
     overlap: OverlapPolicy | None = None,
@@ -259,15 +339,21 @@ async def create_conversation_route(
     that cannot be rendered — is refused at create, not at first message; an ``agent`` or
     ``session`` target carries ``start_expr`` and ``reply_expr`` alone (a ``cancel_expr``,
     ``resume_expr`` or ``extras_expr`` set on one is refused by the body's rule, 400). A
-    channel row's ``our_identity`` is stored canonicalized and must not already be routed
-    on that channel. An edit that would change the door KIND (api ↔ channel) of a route already
-    HOLDING threads is refused: the two kinds key their threads differently, so the held threads
-    cannot be re-keyed under the new door.
+    route on a channel with a connector names one of that connector's connections in
+    ``connection_id`` — the route owner's own or a shared one — and its ``our_identity`` is
+    written from it; on any other channel the body gives ``our_identity``. The identity is stored
+    canonicalized, and one another route of that channel holds is a 409. An edit that would change
+    the door KIND (api ↔ channel) of a route already HOLDING threads is refused: the two
+    kinds key their threads differently, so the held threads cannot be re-keyed under the new door.
     An ``api`` row that declares a ``callback_url`` has its ``callback_secret`` minted by the
     write and returned ONCE; a poll-only api row (no callback) mints none and reads its answers
     back from the poll door. A positive
     ``turns_per_hour_override`` runs this route's per-address buckets at that rate instead
     of the global ``per_address_turns_per_hour`` cap; ``None`` runs them at the global rate.
+    ``answer_retention_ttl_seconds``, ``sync_wait_max_seconds``, ``working_signal_max_seconds``,
+    ``max_outbound_chunks``, ``pair_code_ttl_seconds`` and ``owed_greeting_ttl_seconds`` are the
+    route's own values over the installation's settings of the same names, ``None`` running the
+    route at the installation's value.
     A ``reply_texts`` catalogue carries the route's own words for the platform's fixed
     participant replies (a failed turn, the line a session-kind route's refused or dropped message
     gets — ``unavailable`` —, the slow-down line, the pairing replies, the inbound refusal notices),
@@ -297,9 +383,16 @@ async def create_conversation_route(
         "reply_expr": reply_expr,
         "initial_mode": initial_mode,
         "runs_as": runs_as,
+        "connection_id": connection_id,
         "our_identity": our_identity,
         "callback_url": callback_url,
         "turns_per_hour_override": turns_per_hour_override,
+        "answer_retention_ttl_seconds": answer_retention_ttl_seconds,
+        "sync_wait_max_seconds": sync_wait_max_seconds,
+        "working_signal_max_seconds": working_signal_max_seconds,
+        "max_outbound_chunks": max_outbound_chunks,
+        "pair_code_ttl_seconds": pair_code_ttl_seconds,
+        "owed_greeting_ttl_seconds": owed_greeting_ttl_seconds,
         "reply_texts": reply_texts,
         "locale": locale,
         "overlap": overlap,
@@ -327,9 +420,13 @@ async def create_conversation_route(
             caller, ROUTE_KIND.noun.one, create.runs_as, owner=ownership["owner"]
         )
         await assert_session_target_owned(create.target_kind, create.target_name, ownership["owner"])
-        route = ConversationRouteBody.model_validate(
-            {**create.model_dump(), **ownership, "runs_as_fingerprint": runs_as_fingerprint}
-        ).root
+        fields = {**create.model_dump(), **ownership, "runs_as_fingerprint": runs_as_fingerprint}
+        if isinstance(create, ChannelConversationRouteCreate):
+            try:
+                fields["our_identity"] = await routed_identity(create, owner=ownership["owner"])
+            except RouteWriteRefusedError as exc:
+                raise BadRequestError(str(exc), extra=exc.extra) from exc
+        route = ConversationRouteBody.model_validate(fields).root
         # The write service runs the route's save rules (bind check, expressions, identity claim), mints
         # the callback secret and stores the row; each refusal keeps its own status here.
         with definition_door("conversation route"):
@@ -337,13 +434,17 @@ async def create_conversation_route(
                 result = await write_route(route, manager=manager)
             except RouteBindRefusedError as exc:
                 raise ValidationRejectedError("\n".join(exc.lines)) from exc
+            except RouteWriteRefusedError as exc:
+                raise BadRequestError(f"invalid conversation route: {exc}", extra=exc.extra) from exc
+            except RouteAccountTakenError as exc:
+                raise ConflictError(str(exc), extra=exc.extra) from exc
             except DoorFlipRefusedError as refused:
                 raise _door_flip_refusal(refused) from refused
     created, route, callback_secret = result.created, result.route, result.callback_secret
     return {
         "created": created,
         "route_name": route.route_name,
-        "route": _public_route_view(route),
+        "route": await _public_route_view(route),
         "callback_secret": callback_secret,
     }
 
@@ -361,9 +462,11 @@ async def get_conversation_message(route_name: str, message_id: str) -> dict[str
     is (its owner, and its sharees while it is enabled), and on an api-door route by the
     principal the record's address names, a linked person's records included. The route's
     owner reads the whole record; every other reader the caller-safe projection, which
-    withholds the internal detail of the route key's run. Anyone else, the route unknown or not,
-    meets the one check's 404 whatever the id, and a sharee reading a disabled route its 409; to
-    a reader, a missing record or one on another route is a 404.
+    withholds the internal detail of the route key's run. A pairing code the record masks is read
+    as it was sent by the principal the record's address names, masked by every other reader.
+    Anyone else, the route unknown or not, meets the one check's 404 whatever the id, and a
+    sharee reading a disabled route its 409; to a reader, a missing record or one on another
+    route is a 404.
     """
     _validate_route_name(route_name)
     route = await _route_named(route_name)
@@ -372,7 +475,7 @@ async def get_conversation_message(route_name: str, message_id: str) -> dict[str
     await assert_record_reader(route, record.client_address if record is not None else None)
     if record is None:
         raise NotFoundError(f"conversation record not found: {message_id!r}")
-    return record_view(record, route)
+    return record_view(record, route, delivers=True)
 
 
 @operation(
@@ -412,10 +515,22 @@ async def delete_conversation_route(route_name: str) -> dict[str, Any]:
 
 
 async def _delete_route(route_name: str, manager: Any) -> dict[str, Any]:
-    """Cancel the route's parks, remove its row and reclaim its thread indexes; a name owing nothing is a 404."""
+    """The route's removal as its door answers it; a name that neither routes nor owes reclamation is a 404."""
+    removed = await _remove_route(route_name, manager)
+    if removed is None:
+        raise NotFoundError(f"conversation route not found: {route_name!r}")
+    return {"removed": removed, "route_name": route_name}
+
+
+async def _remove_route(route_name: str, manager: Any) -> bool | None:
+    """Cancel the route's parks, remove its row and reclaim its thread indexes; whether its row was there to remove.
+
+    ``None`` for a name that neither routes nor owes reclamation.
+    """
     store = manager.records
-    # Cancel every async ``ask`` parked on each of the route's threads FIRST, while the routing row
-    # still stands. Each cancel kills the park's whole run and delivers the run's single door terminal,
+    # Cancel the async ``ask`` parks of the route's threads FIRST, while the routing row still stands: every
+    # park of a route-keyed thread, and of a linked person's thread, which other routes share, those asked on
+    # this route. Each cancel kills the park's whole run and delivers the run's single door terminal,
     # and that delivery resolves the park's thread back to its route+address — which only exists while
     # the row is present. Removing the row first would leave the kill's terminal delivery unable to
     # resolve the now-gone route (a ``CompletionDeliveryError``), failing the delete and stranding the
@@ -425,14 +540,15 @@ async def _delete_route(route_name: str, manager: Any) -> dict[str, Any]:
     from tai42_skeleton.interactions.helper import cancel_parks_for_thread
 
     for thread_id in await store.route_thread_ids(route_name):
-        await cancel_parks_for_thread(thread_id, reason="route_deleted")
+        addressed = None if person_id_of(thread_id) is None else partial(asked_on_route, route_name)
+        await cancel_parks_for_thread(thread_id, addressed=addressed, reason="route_deleted")
     removed = await manager.delete_route(route_name)
     if not removed and await store.count_route_threads(route_name) == 0:
-        raise NotFoundError(f"conversation route not found: {route_name!r}")
+        return None
     # Drop the thread indexes only after the routing row, never before: no further message can open a
     # thread on a name that no longer routes. A turn already IN FLIGHT still completes behind this,
     # which is why the create writes the thread indexes only while the row stands and the completion
     # write re-stamps the route index only while the thread's own index still holds members — either
     # one unguarded would re-create a pair nothing walks and no TTL expires.
     await store.drop_route_threads(route_name)
-    return {"removed": removed, "route_name": route_name}
+    return removed

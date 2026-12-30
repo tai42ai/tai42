@@ -94,13 +94,39 @@ def test_api_route_callback_is_optional_https_when_set_and_forbids_channel_field
     assert _errors(caught) == [("none_required", ("api", "our_identity"))]
 
 
-def test_channel_route_requires_identity_forbids_callback():
+def test_a_channel_route_body_names_a_connection_or_an_identity():
+    by_connection = _create(_route_kwargs(our_identity=None, connection_id="c-1"))
+    assert (by_connection.our_identity, by_connection.model_dump()["connection_id"]) == (None, "c-1")
+    by_identity = _create(_route_kwargs())
+    assert (by_identity.our_identity, by_identity.model_dump()["connection_id"]) == ("+15550001111", None)
+    # an api row names no connection
     with pytest.raises(ValidationError) as caught:
-        _create(_route_kwargs(our_identity=None))
+        _create(_api_kwargs(connection_id="c-1"))
+    assert _errors(caught) == [("none_required", ("api", "connection_id"))]
+
+
+def test_both_doors_hold_the_same_fields_in_one_order():
+    assert list(ApiConversationRouteCreate.model_fields) == list(ChannelConversationRouteCreate.model_fields)
+
+
+def test_a_stored_channel_row_always_holds_its_identity():
+    owned = {**_route_kwargs(connection_id="c-1"), "owner": "alice", "runs_as_fingerprint": "fp"}
+    stored = ConversationRouteBody.model_validate(owned).root
+    assert isinstance(stored, ChannelConversationRoute)
+    assert (stored.connection_id, stored.our_identity) == ("c-1", "+15550001111")
+    with pytest.raises(ValidationError) as caught:
+        ConversationRouteBody.model_validate({**owned, "our_identity": None})
     assert _errors(caught) == [("string_type", ("channel", "our_identity"))]
+
+
+@pytest.mark.parametrize("field", ["our_identity", "connection_id"])
+def test_a_channel_route_refuses_a_blank_name_of_its_account(field: str):
     with pytest.raises(ValidationError) as caught:
-        _create(_route_kwargs(our_identity=" \t"))
-    assert _errors(caught) == [("string_pattern_mismatch", ("channel", "our_identity"))]
+        _create(_route_kwargs(**{field: " \t"}))
+    assert _errors(caught) == [("string_pattern_mismatch", ("channel", field))]
+
+
+def test_a_channel_route_forbids_a_callback():
     with pytest.raises(ValidationError) as caught:
         _create(_route_kwargs(callback_url="https://host.example/hook"))
     assert _errors(caught) == [("none_required", ("channel", "callback_url"))]
@@ -307,6 +333,32 @@ def test_turns_per_hour_override_defaults_to_none_and_must_be_positive():
             _create(_route_kwargs(turns_per_hour_override=bad))
 
 
+_OWN_SETTINGS = (
+    "answer_retention_ttl_seconds",
+    "sync_wait_max_seconds",
+    "working_signal_max_seconds",
+    "max_outbound_chunks",
+    "pair_code_ttl_seconds",
+    "owed_greeting_ttl_seconds",
+)
+
+
+@pytest.mark.parametrize("door", [{}, {"door": "api:conversations-messages", "our_identity": None}])
+@pytest.mark.parametrize("name", _OWN_SETTINGS)
+def test_a_route_may_set_its_own_value_of_each_setting_on_either_door(name: str, door: dict[str, Any]):
+    assert getattr(_create(_route_kwargs(**door)), name) is None
+    assert getattr(_create(_route_kwargs(**door, **{name: 7})), name) == 7
+    with pytest.raises(ValidationError):
+        _create(_route_kwargs(**door, **{name: -1}))
+
+
+def test_only_the_working_signal_takes_zero():
+    assert _create(_route_kwargs(working_signal_max_seconds=0)).working_signal_max_seconds == 0
+    for name in set(_OWN_SETTINGS) - {"working_signal_max_seconds"}:
+        with pytest.raises(ValidationError):
+            _create(_route_kwargs(**{name: 0}))
+
+
 _REPLY_MEMBERS = (
     "error",
     "unavailable",
@@ -315,6 +367,7 @@ _REPLY_MEMBERS = (
     "pairing_unlinked",
     "pairing_not_linked",
     "pairing_code_invalid",
+    "pairing_code_own_conversation",
     "pairing_code",
     "pairing_link_unavailable",
     "pairing_unlink_unavailable",
@@ -515,7 +568,9 @@ def test_stored_route_adds_the_ownership_fields_and_the_two_server_derived_field
 _STORED_API_ROW = (
     '{"cancel_expr":null,"resume_expr":null,"start_expr":null,"extras_expr":null,"route_name":"relay-api",'
     '"door":"api:conversations-messages","target_kind":"tool","target_name":"echo","reply_expr":null,'
-    '"initial_mode":"agent","runs_as":"svc","our_identity":null,"callback_url":"https://host.example/hook",'
+    '"initial_mode":"agent","runs_as":"svc","connection_id":null,"our_identity":null,"callback_url":"https://host.example/hook",'
+    '"answer_retention_ttl_seconds":86400,"sync_wait_max_seconds":30,"working_signal_max_seconds":0.0,'
+    '"max_outbound_chunks":3,"pair_code_ttl_seconds":600,"owed_greeting_ttl_seconds":3600,'
     '"turns_per_hour_override":5,"reply_texts":null,"locale":"fr","overlap":{"running":"continue",'
     '"deliver":"one","settle_seconds":0},"callback_secret":"s3cret",'
     '"owner":"alice","visibility":"private","enabled":true,"shared_with":null,'
@@ -526,9 +581,12 @@ _STORED_CHANNEL_ROW = (
     '{"cancel_expr":null,"resume_expr":null,"start_expr":{"content":".message"},"extras_expr":null,'
     '"route_name":"relay-sms","door":"channel:twilio","target_kind":"tool","target_name":"echo",'
     '"reply_expr":null,"initial_mode":"agent","runs_as":"svc",'
-    '"our_identity":"+15550001111","callback_url":null,"turns_per_hour_override":null,'
+    '"connection_id":null,"our_identity":"+15550001111","callback_url":null,"turns_per_hour_override":null,'
+    '"answer_retention_ttl_seconds":null,"sync_wait_max_seconds":null,"working_signal_max_seconds":null,'
+    '"max_outbound_chunks":null,"pair_code_ttl_seconds":null,"owed_greeting_ttl_seconds":null,'
     '"reply_texts":{"error":{"en":"sorry"},"unavailable":null,"slow_down":null,"pairing_linked":null,"pairing_unlinked":null,'
-    '"pairing_not_linked":null,"pairing_code_invalid":null,"pairing_code":null,'
+    '"pairing_not_linked":null,"pairing_code_invalid":null,'
+    '"pairing_code_own_conversation":null,"pairing_code":null,'
     '"pairing_link_unavailable":null,"pairing_unlink_unavailable":null,'
     '"rejected_unsupported_type":null,"rejected_too_large":null,"rejected_could_not_receive":null,'
     '"rejected_unreadable":null,"rejected_choice_unavailable":null},'
@@ -587,10 +645,13 @@ def test_each_variant_publishes_its_door_rules():
     assert api["properties"]["our_identity"]["type"] == "null"
     assert api["properties"]["callback_url"]["anyOf"][0] == {"pattern": HTTPS_CALLBACK_PATTERN, "type": "string"}
     assert channel["properties"]["callback_url"]["type"] == "null"
-    assert channel["properties"]["our_identity"]["pattern"] == "\\S"
-    assert {"door", "our_identity"} <= set(channel["required"])
+    for account in ("connection_id", "our_identity"):
+        assert channel["properties"][account]["anyOf"][0] == {"pattern": "\\S", "type": "string"}
+    assert "door" in channel["required"]
+    assert not {"connection_id", "our_identity"} & set(channel["required"])
     assert "door" in api["required"]
-    assert not {"our_identity", "callback_url"} & set(api["required"])
+    assert api["properties"]["connection_id"]["type"] == "null"
+    assert not {"connection_id", "our_identity", "callback_url"} & set(api["required"])
 
 
 def test_the_stored_document_is_a_union_of_the_two_door_kinds():

@@ -100,7 +100,7 @@ async def test_list_returns_rows(monkeypatch):
             "email": "a@b",
             "disabled": False,
             "created_at": future(0),
-            "pending_invite": True,
+            "has_password": False,
         }
     ]
     pg = ScriptedPg(fetches=[rows])

@@ -28,9 +28,17 @@ from tai42_kit.utils.render import SchemaBodyError, TextBodyError, resolve_schem
 
 from tai42_skeleton.presets.manager import branch_input_schema_error, preset_name_refusal
 from tai42_skeleton.presets.maps import PresetMapError, resolve_preset_maps
+from tai42_skeleton.presets.owner_view import texts_owner
+from tai42_skeleton.presets.quarantine import displaced_key_name
 from tai42_skeleton.presets.store import stored_preset_body, stored_preset_ownership
 from tai42_skeleton.storage.references import assert_templates_recorded
-from tai42_skeleton.versioning.restore_checks import RestoreChecker, register_restore_check
+from tai42_skeleton.template.stored_uses import TextHolder, held_by
+from tai42_skeleton.versioning.restore_checks import (
+    BodyReader,
+    RestoreChecker,
+    register_body_reader,
+    register_restore_check,
+)
 
 if TYPE_CHECKING:
     from tai42_skeleton.tools.binding_save import BindingSave
@@ -57,10 +65,25 @@ async def output_schema_body_error(output_schema: TemplatedText | dict[str, Any]
     resolves it); a schema that fails the draft-2020-12 meta-schema; a non-object schema (it
     describes an MCP result's structured content, which is an object).
     """
-    if output_schema is None:
+    return await _object_schema_error("output_schema", output_schema, rendered_as="output_schema")
+
+
+async def input_schema_body_error(name: str, input_schema: TemplatedText | dict[str, Any] | None) -> str | None:
+    """The first violation of the preset ``name``'s ``input_schema``, or ``None`` when unset or valid.
+
+    The rules of :func:`output_schema_body_error`, for the object a caller sends: the schema renders
+    to a JSON object, passes the draft-2020-12 meta-schema and has an object root.
+    """
+    return await _object_schema_error("input_schema", input_schema, rendered_as=f"preset {name!r} input_schema")
+
+
+async def _object_schema_error(
+    field: str, schema: TemplatedText | dict[str, Any] | None, *, rendered_as: str
+) -> str | None:
+    if schema is None:
         return None
     try:
-        resolved = await resolve_schema_body("output_schema", output_schema)
+        resolved = await resolve_schema_body(rendered_as, schema)
     except SchemaBodyError as exc:
         return str(exc)
     if resolved is None:
@@ -68,9 +91,9 @@ async def output_schema_body_error(output_schema: TemplatedText | dict[str, Any]
     try:
         check_json_schema(resolved)
     except InvalidJsonSchemaError as exc:
-        return f"output_schema is not a valid JSON Schema: {exc}"
+        return f"{field} is not a valid JSON Schema: {exc}"
     if resolved.get("type") != "object":
-        return 'output_schema must be an object schema ("type": "object")'
+        return f'{field} must be an object schema ("type": "object")'
     return None
 
 
@@ -80,14 +103,18 @@ async def preset_maps_body_error(
     output_map: TemplatedText | str | None,
     *,
     has_input_schema: bool,
+    owner: TextHolder | None = None,
 ) -> str | None:
     """The first violation of the preset ``name``'s two maps, or ``None`` when both are unset or valid.
 
     The rules of :func:`~tai42_skeleton.presets.maps.resolve_preset_maps`: each map renders to a
-    non-empty jq program that compiles, and an input map needs an input schema.
+    non-empty jq program that compiles, and an input map needs an input schema. The maps are the
+    principal's ``owner`` answers; with none, the preset's (:func:`~tai42_skeleton.presets.owner_view.texts_owner`).
     """
     try:
-        await resolve_preset_maps(name, input_map, output_map, has_input_schema=has_input_schema)
+        await resolve_preset_maps(
+            name, input_map, output_map, has_input_schema=has_input_schema, owner=owner or texts_owner(name)
+        )
     except (PresetMapError, TextBodyError) as exc:
         return str(exc)
     return None
@@ -97,7 +124,7 @@ async def check_preset_body(body: PresetBody, *, name: str, description_given: b
     """Run the preset document's save rules over ``body`` stored under ``name``, as the writer, writing nothing.
 
     In order: the non-empty description, the name law, the output-schema body rules, the
-    input-schema resolution, the map rules, whether the extensions can present the input schema,
+    input-schema body rules, the map rules, whether the extensions can present the input schema,
     then the state binding when the body carries one, validated as its save would admit it. Each
     body a field names by stored file is rendered, the writer's use of it. The document rules raise
     :class:`PresetDefinitionError`; the binding's own errors propagate as the binding validation
@@ -111,7 +138,9 @@ async def check_preset_body(body: PresetBody, *, name: str, description_given: b
         from tai42_skeleton.tools import binding_save
         from tai42_skeleton.tools.programs_attach_guard import preset_holder
 
-        await binding_save.validate_binding(instance.app, body.state_binding, holder=preset_holder(name))
+        await binding_save.validate_binding(
+            instance.app, body.state_binding, holder=preset_holder(name), owner=await texts_owner(name)()
+        )
 
 
 @asynccontextmanager
@@ -130,18 +159,21 @@ async def preset_body_save(body: PresetBody, *, name: str) -> AsyncIterator[None
     from tai42_skeleton.tools import binding_save
     from tai42_skeleton.tools.programs_attach_guard import preset_holder
 
-    async with binding_save.saved_binding(instance.app, body.state_binding, holder=preset_holder(name)):
+    async with binding_save.saved_binding(
+        instance.app, body.state_binding, holder=preset_holder(name), owner=await texts_owner(name)()
+    ):
         yield
 
 
-async def check_restored_preset_body(save: BindingSave, body: PresetBody, *, name: str) -> None:
+async def check_restored_preset_body(save: BindingSave, body: PresetBody, *, name: str, owner: str) -> None:
     """The restore's rules over ``body``: as :func:`check_preset_body`, rendering no stored file.
 
     A restore is no principal's use of a stored file: each one a schema or a map names must be a
     stored file the records hold, and a field that loads one, by id or by a literal or computed
-    name, has its body rules run at its use; the other fields are checked as the door checks them.
+    name, has its body rules run at its use; the other fields are checked as the door checks them, the
+    maps and the binding in the view of ``owner``, the archived record's.
     The binding is admitted into the import's region ``save`` as a restore's, which asks the
-    records only.
+    records only. A displaced record's key is a name here as any other.
     """
     refs = [
         TemplateRef(id=resource_id, site=site)
@@ -154,11 +186,17 @@ async def check_restored_preset_body(save: BindingSave, body: PresetBody, *, nam
         for resource_id in _stored_ids(value)
     ]
     await assert_templates_recorded(refs, PresetDefinitionError)
-    await _check_document(body, name=name, rendered=lambda value: not _loads_stored_text(value), description_given=True)
+    await _check_document(
+        body,
+        name=name,
+        rendered=lambda value: not _loads_stored_text(value),
+        description_given=True,
+        restored_owner=owner,
+    )
     if isinstance(body.state_binding, StateBinding):
         from tai42_skeleton.tools.programs_attach_guard import preset_holder
 
-        await save.admit_restored(body.state_binding, holder=preset_holder(name))
+        await save.admit_restored(body.state_binding, holder=preset_holder(name), owner=owner)
 
 
 def _stored_ids(value: Any) -> list[str]:
@@ -170,33 +208,46 @@ def _loads_stored_text(value: Any) -> bool:
 
 
 async def _check_document(
-    body: PresetBody, *, name: str, rendered: Callable[[Any], bool], description_given: bool
+    body: PresetBody,
+    *,
+    name: str,
+    rendered: Callable[[Any], bool],
+    description_given: bool,
+    restored_owner: str | None = None,
 ) -> None:
-    """The document rules in order; a field ``rendered`` refuses is left to its use."""
+    """The document rules in order; a field ``rendered`` refuses is left to its use.
+
+    ``restored_owner`` is the archived owner of a restored record, whose maps are its own. A displaced key is
+    then admitted as a name: a stored record may stand under one, no door writes one.
+    """
     if description_given:
         require_preset_description(body.description)
-    name_refusal = preset_name_refusal(name)
+    name_refusal = (
+        None if restored_owner is not None and displaced_key_name(name) is not None else preset_name_refusal(name)
+    )
     if name_refusal is not None:
         raise PresetDefinitionError(name_refusal)
-    await _check_field_bodies(body, name=name, rendered=rendered)
+    await _check_field_bodies(body, name=name, rendered=rendered, restored_owner=restored_owner)
 
 
-async def _check_field_bodies(body: PresetBody, *, name: str, rendered: Callable[[Any], bool]) -> None:
+async def _check_field_bodies(
+    body: PresetBody, *, name: str, rendered: Callable[[Any], bool], restored_owner: str | None
+) -> None:
     """The schema and map rules over the fields' bodies; a field ``rendered`` refuses is left to its use."""
     if rendered(body.output_schema):
         schema_error = await output_schema_body_error(body.output_schema)
         if schema_error is not None:
             raise PresetDefinitionError(schema_error)
     if rendered(body.input_schema):
-        try:
-            await resolve_schema_body(f"preset {name!r} input_schema", body.input_schema)
-        except SchemaBodyError as exc:
-            raise PresetDefinitionError(str(exc)) from exc
+        schema_error = await input_schema_body_error(name, body.input_schema)
+        if schema_error is not None:
+            raise PresetDefinitionError(schema_error)
     maps_error = await preset_maps_body_error(
         name,
         body.input_map if rendered(body.input_map) else None,
         body.output_map if rendered(body.output_map) else None,
         has_input_schema=body.input_schema is not None,
+        owner=None if restored_owner is None else held_by(restored_owner),
     )
     if maps_error is not None:
         raise PresetDefinitionError(maps_error)
@@ -209,18 +260,15 @@ async def _check_field_bodies(body: PresetBody, *, name: str, rendered: Callable
 async def _check_restored(save: BindingSave, record: DocumentRecord, body: dict[str, Any]) -> None:
     """One preset document's restore check: its ownership record, then :func:`check_restored_preset_body`.
 
-    A body or an ownership record the model refuses raises ``ValueError`` naming each refusal,
-    quoting no value.
+    An ownership record the model refuses raises ``ValueError`` naming each refusal, quoting no
+    value. The restore has read ``body`` before it asks.
     """
+    preset = stored_preset_body(body)
     try:
-        preset = stored_preset_body(body)
-    except ValidationError as exc:
-        raise ValueError(refusals_text(PresetBody, exc)) from exc
-    try:
-        stored_preset_ownership(record)
+        ownership = stored_preset_ownership(record)
     except ValidationError as exc:
         raise ValueError(refusals_text(PresetOwnership, exc)) from exc
-    await check_restored_preset_body(save, preset, name=record.name)
+    await check_restored_preset_body(save, preset, name=record.name, owner=ownership.owner)
 
 
 @asynccontextmanager
@@ -237,6 +285,7 @@ async def _open_restore_check() -> AsyncIterator[RestoreChecker]:
         yield check
 
 
+register_body_reader(_PRESET_KIND, BodyReader(PresetBody, stored_preset_body))
 register_restore_check(_PRESET_KIND, _open_restore_check)
 
 
@@ -244,6 +293,7 @@ __all__ = [
     "PresetDefinitionError",
     "check_preset_body",
     "check_restored_preset_body",
+    "input_schema_body_error",
     "output_schema_body_error",
     "preset_body_save",
     "preset_maps_body_error",

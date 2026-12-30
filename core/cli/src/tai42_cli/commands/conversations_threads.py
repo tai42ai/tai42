@@ -63,7 +63,7 @@ def get_transcript(
         typer.Option("--q", help="Keep only records whose inbound text or answer contains this substring."),
     ] = None,
 ) -> None:
-    """Read one thread's transcript.
+    r"""Read one thread's transcript.
 
     Read by the route's owner and those it is shared with, and on an api-door route by the
     principal the thread's id names. The route's owner gets whole records; every other reader
@@ -78,7 +78,8 @@ def get_transcript(
     The thread id rides the query string, so an api-door id — which carries a
     percent-encoded principal — reaches the door spelled exactly as the listing showed it.
 
-    Example: ``tai conversations transcript chat-line bridge:chat-line:+15550001111``
+    Example: ``tai conversations transcript chat-line \
+    bridge:chat-line:+15550001111``
     """
     ctx_obj = app_context(ctx)
     params: dict = {"thread_id": thread_id, "page_size": page_size, "order": order}
@@ -103,19 +104,21 @@ def send_message(
         typer.Option("--address", help="Send target on a linked person's thread (one of the person's addresses)."),
     ] = None,
 ) -> None:
-    """Send a message BY HAND into one thread, delivered as the route identity — no turn runs.
+    r"""Send a message BY HAND into one thread, delivered as the route identity — no turn runs.
 
     Allowed in either mode and it never flips the mode. A route-keyed id must carry the
     route's ``bridge:<route_name>:`` prefix (else 400); a person thread not on the named route
-    is a 404. ``--address`` picks the send target on a linked person's aggregated thread and
-    must be one of the person's addresses; without it the target is the thread's newest
-    record, and an empty person thread with no ``--address`` is a 400. A tool target reads the
-    message at its next turn, in that turn's ``turn.unseen``.
+    is a 404. The message lands in the conversation the thread stands for now. ``--address``
+    picks the send target in a linked person's conversation and must be one of the person's
+    addresses; without it the target is where the person last wrote from, and a conversation
+    that does not show it is a 400. A tool target reads the message at its next turn, in that
+    turn's ``turn.unseen``.
 
     The thread id rides the body, so an api-door id — which carries a percent-encoded
     principal — reaches the door spelled exactly as the listing showed it.
 
-    Example: ``tai conversations send chat-line bridge:chat-line:+15550001111 --text 'On it.'``
+    Example: ``tai conversations send chat-line bridge:chat-line:+15550001111 \
+    --text 'On it.'``
     """
     ctx_obj = app_context(ctx)
     body: dict = {"thread_id": thread_id, "text": text}
@@ -133,11 +136,12 @@ def get_mode(
     route_name: Annotated[str, typer.Argument(help="Route name (slug).")],
     thread_id: Annotated[str, typer.Argument(help="Thread id (e.g. bridge:chat-line:+15550001111).")],
 ) -> None:
-    """Show a thread's control mode and where it comes from.
+    r"""Show a thread's control mode and where it comes from.
 
     The mode is a per-thread override when one is set, otherwise the route's default.
 
-    Example: ``tai conversations mode-get chat-line bridge:chat-line:+15550001111``
+    Example: ``tai conversations mode-get chat-line \
+    bridge:chat-line:+15550001111``
     """
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
@@ -153,13 +157,14 @@ def set_mode(
     thread_id: Annotated[str, typer.Argument(help="Thread id (e.g. bridge:chat-line:+15550001111).")],
     mode: Annotated[str, typer.Argument(help="Control mode: 'agent' or 'manual'.")],
 ) -> None:
-    """Set a thread's control mode override.
+    r"""Set a thread's control mode override.
 
     ``agent`` runs the target turn on the next inbound message; ``manual`` suppresses it so an
     operator answers by hand, while platform control turns (pairing, greeting) still run. The
     same write grant that forgets threads sets a thread's mode.
 
-    Example: ``tai conversations mode-set chat-line bridge:chat-line:+15550001111 manual``
+    Example: ``tai conversations mode-set chat-line \
+    bridge:chat-line:+15550001111 manual``
     """
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
@@ -182,10 +187,11 @@ def delete_thread(
 ) -> None:
     """Delete one thread of a route.
 
-    An agent's thread is closed with its session: the workspace is removed, the history stays, and a
-    running turn or open background work refuses the close unless --force. Where the route names an
-    existing session, the thread is forgotten and the session stays open. A tool's thread is
-    forgotten; any other memory of the conversation may stay.
+    The conversation's messages are deleted for good. An agent's thread is closed with its session:
+    the session's workspace is removed, its own history stays, and a running turn or open background
+    work refuses the close unless --force. Where the route names an existing session, the thread is
+    forgotten and the session stays open. A tool's thread is forgotten; any other memory of the
+    conversation may stay.
 
     Example: ``tai conversations delete-thread chat-line <thread id> --force``
     """

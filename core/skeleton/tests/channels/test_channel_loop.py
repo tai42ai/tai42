@@ -1,12 +1,12 @@
 """The fake-channel end-to-end loop, offline: ``ask(channel=...)``
-delivers through a registered channel, the recorded ``callback_url`` receives
-the human's reply as ``{"answer": <value>}`` through the public callback route
-(which validates it against the stored format), and the blocked caller returns
-the typed value — deliver -> inbound bridge -> callback claim -> resume, proven
+delivers through a registered channel, the human's answer is POSTed as
+``{"answer": <value>}`` to the recorded ``callback_url`` (whose route validates it
+against the stored format), and the blocked caller returns the typed value —
+deliver -> answer at the callback route -> claim -> resume, proven
 with no network and no external stack.
 
 Handlers are driven directly (the router-test pattern); Redis is the shared
-in-memory fake, wired at both the router's and the helper's ``client_ctx``
+in-memory fake, wired at the router's, the claim's and the helper's ``client_ctx``
 seams so the blocked ``ask`` caller and the callback door share one store.
 """
 
@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import re
+from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -35,6 +36,7 @@ from tai42_skeleton.interactions import (
     InteractionStore,
     InteractionTimeoutError,
     ask,
+    callback_claim,
     continuation_due,
     continuation_frame,
 )
@@ -63,8 +65,8 @@ def _interactions_store_configured(monkeypatch):
 
 
 class FakeChannel(DeliverOnlyChannel):
-    """Records every delivery; the test then plays the plugin's part by POSTing
-    the human's typed answer to the recorded ``callback_url``."""
+    """Records every delivery; the test then plays the human by POSTing
+    a typed answer to the recorded ``callback_url``."""
 
     def __init__(self) -> None:
         self.deliveries: list[ChannelDelivery] = []
@@ -95,8 +97,9 @@ class FormChannel(FakeChannel):
 def wired(monkeypatch, fake_redis, fake_client_ctx):
     set_public_base_url(monkeypatch, "https://cb.example")
     settings = InteractionsSettings()
-    monkeypatch.setattr(router, "client_ctx", fake_client_ctx)
-    monkeypatch.setattr(router, "interactions_settings", lambda: settings)
+    for module in (router, callback_claim):
+        monkeypatch.setattr(module, "client_ctx", fake_client_ctx)
+        monkeypatch.setattr(module, "interactions_settings", lambda: settings)
     monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(helper_module, "interactions_settings", lambda: settings)
     # The detached continuation fire clears its durable due-record through the
@@ -168,7 +171,7 @@ async def test_fake_channel_text_loop(wired, fake_channel):
     assert state.request.channel == "fake"
     assert pending_frame(state.request)["channel"] == "fake"
 
-    # 4. play the plugin: forward the human's reply as {"answer": <value>}
+    # 4. play the human: POST the answer as {"answer": <value>}
     resp = await router.callback(
         make_request("POST", path_params={"ticket": _ticket(delivery)}, body=b'{"answer": "please"}')
     )
@@ -219,11 +222,11 @@ async def test_data_media_forwarded_absolute_on_channel_delivery(wired, fake_cha
     assert delivery.media[1].url == "https://cdn.example/x.png"
     assert delivery.media[2].url == "https://docs.example/p"
 
-    # The persisted record carries the SAME stored list (absolute on the channel path).
+    # The persisted record keeps the platform's own served reference of the SAME stored item.
     state = await wired.store.get_state(wired.fake, iid)
     assert state is not None
     assert state.request.media is not None
-    assert state.request.media[0].url == delivery.media[0].url
+    assert "https://cb.example" + state.request.media[0].url == delivery.media[0].url
 
     # Close the loop so the blocked caller unwinds.
     resp = await router.callback(
@@ -405,8 +408,7 @@ async def test_channel_forbids_link_external(wired, fake_channel):
 
 
 async def test_channel_forbids_verifier(wired, fake_channel):
-    # A channel's forward is unsigned — a bound verifier would 401 every reply.
-    with pytest.raises(ValueError, match="verifier is forbidden when a channel is set"):
+    with pytest.raises(ValueError, match=r"verifier is forbidden .* \(a channel's reply carries no signature\)"):
         await ask(
             "q", answer_format="external", channel="fake", verifier=TopicVerifierBinding(verifier="github"), timeout=5
         )
@@ -562,7 +564,7 @@ class HookFormChannel(NoHookFormChannel):
     """The same medium WITH the ask-time ``validate_form_schema`` hook: it refuses ``reserved``
     (``ValueError``) exactly as the delivery path would."""
 
-    def validate_form_schema(self, schema: dict[str, Any], question: str) -> None:
+    def validate_form_schema(self, schema: dict[str, Any], question: str, option_fields: Collection[str]) -> None:
         if "reserved" in (schema.get("properties") or {}):
             raise ValueError("form property 'reserved': reserved on this channel")
 

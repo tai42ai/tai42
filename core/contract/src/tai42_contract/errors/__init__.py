@@ -170,8 +170,8 @@ register_error_kind(NotImplementedError, ErrorKind.UNAVAILABLE)
 class ClientDisconnectedError(Exception):
     """Raised when a client disconnects unexpectedly and is removed from the cache.
 
-    This is not a permanent failure — retrying the operation will cause a fresh
-    client to be created automatically.
+    This is not a permanent failure — the next use creates a fresh client. The request it
+    was lost on may have been run, unless :class:`ClientRequestNotRunError` says otherwise.
     """
 
     # A dropped pooled client is a transient reach-the-dependency failure of a platform transport.
@@ -179,10 +179,21 @@ class ClientDisconnectedError(Exception):
     __tai_transport_error__ = True
 
 
-class ClientConnectError(ClientDisconnectedError):
+class ClientRequestNotRunError(ClientDisconnectedError):
+    """Raised when a client is lost before the server ran the request it was lost on.
+
+    The connection was gone before the request went out, or the server refused the request
+    because its session is gone; sending it again repeats nothing. A plain
+    :class:`ClientDisconnectedError` makes no such promise: its request may have been run.
+    """
+
+    __tai_error_kind__ = ErrorKind.UNAVAILABLE
+
+
+class ClientConnectError(ClientRequestNotRunError):
     """Raised when a pooled client could not be (re)built — connect/init failed.
 
-    A subclass so unavailable-client handling catches both.
+    A subclass so unavailable-client handling catches both; no request of the caller went out.
     """
 
     # A failed (re)connect is likewise a transient dependency-unavailable failure.
@@ -260,6 +271,7 @@ __all__ = [
     "ERROR_TRANSPORT_ATTR",
     "ClientConnectError",
     "ClientDisconnectedError",
+    "ClientRequestNotRunError",
     "CompletionOwedError",
     "ErrorKind",
     "OperationError",

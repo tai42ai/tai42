@@ -13,6 +13,7 @@ Probes never mock — the effect is the SUT's own store transition."""
 from __future__ import annotations
 
 import os
+from typing import Any
 
 from tai42_contract.app import tai42_app
 from tai42_contract.template import TemplatedText
@@ -108,9 +109,16 @@ async def e2e_channel_inbound_answer(
 
 
 @tai42_app.tools.tool(tags={"e2e"})
-async def e2e_sensitive_ask(question: str, channel: str, recipient: str | None = None) -> object:
+async def e2e_sensitive_ask(
+    question: str,
+    channel: str | None = None,
+    recipient: str | None = None,
+    answer_format: str = "text",
+    schema: dict[str, Any] | None = None,
+) -> object:
     """Ask ``question`` over ``channel`` (to ``recipient``, else the channel's default) as a
-    SENSITIVE question and return the answer.
+    SENSITIVE question and return the answer. A session names no ``channel``: its ask goes where
+    its turn came from.
 
     The ``ask`` tool carries no ``sensitive`` argument, so a test cannot raise a sensitive
     question through it; this probe calls the same ``tai42_app.interactions.ask`` helper with
@@ -118,7 +126,14 @@ async def e2e_sensitive_ask(question: str, channel: str, recipient: str | None =
     platform keeps of a sensitive reply. It returns the answer, never the whole answer object: a
     sensitive answer object refuses to encode."""
     return answered(
-        await tai42_app.interactions.ask(question, channel=channel, recipient=recipient, sensitive=True)
+        await tai42_app.interactions.ask(
+            question,
+            answer_format=answer_format,
+            schema=schema,
+            channel=channel,
+            recipient=recipient,
+            sensitive=True,
+        )
     ).answer
 
 

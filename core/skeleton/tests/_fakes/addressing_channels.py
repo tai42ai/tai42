@@ -16,13 +16,16 @@ class AddressingChannel:
     default_identity = "+15550001111"
     default_recipient = "+15550002222"
 
-    def resolve_address(self, recipient: str | None, sender_identity: str | None) -> ChannelAddress:
+    async def resolve_address(self, recipient: str | None, sender_identity: str | None) -> ChannelAddress:
+        return self._address(recipient, sender_identity)
+
+    def _address(self, recipient: str | None, sender_identity: str | None) -> ChannelAddress:
         return ChannelAddress(
             our_identity=sender_identity or self.default_identity, address=recipient or self.default_recipient
         )
 
     def outcome(self, send: ChannelNotification | ChannelDelivery, message_ids: list[str]) -> SendOutcome:
-        address = self.resolve_address(send.recipient, send.sender_identity)
+        address = self._address(send.recipient, send.sender_identity)
         return SendOutcome(our_identity=address.our_identity, address=address.address, message_ids=message_ids)
 
 

@@ -9,13 +9,14 @@ from typing import Any
 
 import fastmcp
 from fastmcp.exceptions import ToolError, ValidationError
-from tai42_contract.errors import OperationError
+from tai42_contract.errors import ERROR_KIND_ATTR, ErrorKind, OperationError
 from tai42_contract.interactions import CallerAskNoLanding
 from tai42_contract.presets import PresetOutputStage
 from tai42_contract.tools import UndeclaredPauseError
 from tai42_kit.presets import PresetOutputError
+from tai42_kit.utils.error_text import error_text
 
-from tai42_skeleton.runs.recorded_values import error_text
+from tai42_skeleton.operations.errors import REFUSAL_ANSWERS_BY_KIND
 from tai42_skeleton.tools.output_stages import apply_output_stages
 from tai42_skeleton.tools.run_value import ToolResultEncodingError
 
@@ -27,6 +28,7 @@ __all__ = [
     "refusals_as_tool_errors",
     "staged_value",
     "tool_failure_words",
+    "typed_answer",
 ]
 
 
@@ -50,6 +52,24 @@ def refusals_as_tool_errors() -> Iterator[None]:
         yield
     except OperationError as exc:
         raise ToolError(exc.message) from exc
+
+
+def typed_answer(exc: BaseException) -> OperationError | None:
+    """The typed error a door answers a run's failure ``exc`` with, its status and body; ``None`` where it is untyped.
+
+    It is ``exc`` itself, the operation's refusal a tool error was raised from (:func:`refusals_as_tool_errors`),
+    or the answer of the kind a tool error or its cause declares, in the tool error's words. A cause of a builtin
+    class declares none: a tool's own failure raised as a tool error stays untyped.
+    """
+    if isinstance(exc, OperationError):
+        return exc
+    if not isinstance(exc, ToolError):
+        return None
+    if isinstance(exc.__cause__, OperationError):
+        return exc.__cause__
+    declared = getattr(exc, ERROR_KIND_ATTR, None) or getattr(exc.__cause__, ERROR_KIND_ATTR, ErrorKind.UNKNOWN)
+    answer = REFUSAL_ANSWERS_BY_KIND.get(declared)
+    return None if answer is None else answer(str(exc))
 
 
 async def staged_value(stage: PresetOutputStage, value: Any) -> Any:

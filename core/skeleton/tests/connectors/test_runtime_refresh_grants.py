@@ -16,12 +16,12 @@ import anyio
 import pytest
 from pydantic import SecretStr
 from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord
-from tai42_contract.connectors.providers import ConnectorDescriptor, OAuthEndpoints, OAuthSignIn
+from tai42_contract.connectors.providers import ConfigFieldSpec, ConnectorDescriptor, OAuthEndpoints, OAuthSignIn
 from tai42_kit.time_testing import park_until
 
 import tai42_skeleton.connectors.runtime.refresh as refresh_mod
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
-from tai42_skeleton.connectors.oauth import crypto, discovery
+from tai42_skeleton.connectors.oauth import discovery
 from tai42_skeleton.connectors.runtime.refresh import (
     ConnectorErroredError,
     ConnectorRefreshFailingError,
@@ -30,8 +30,8 @@ from tai42_skeleton.connectors.runtime.refresh import (
 from tai42_skeleton.connectors.store import client_store
 
 from .client_store_fake import FakeClientStore
-from .conftest import CID, install, make_discovered_descriptor, oauth_way
-from .credential_path import job_loop
+from .conftest import CID, form_way, install, make_discovered_descriptor, oauth_way
+from .credential_path import SealedStore, job_loop
 from .oauth_fakes import FakeOAuthServer, Reply
 
 APP = "app-1"
@@ -44,35 +44,20 @@ _CALLER_BUDGET_S = 0.2
 pytestmark = pytest.mark.usefixtures("allow_loopback", "fresh_discovery_cache", "fresh_refresh_owner")
 
 
-class _Store:
-    """The durable compare-and-set over the sealed blob, modelling the database and the cache writes."""
+class _Store(SealedStore):
+    """The sealed store, each write taking ``write_delay`` before it commits and again before it ends."""
 
     def __init__(self, record: ConnectionRecord, *, write_delay: float = 0.0) -> None:
-        self.blob = self.seal(record)
+        super().__init__(record)
         self.write_delay = write_delay
-        self.database: list[bytes] = []
-        self.cache: list[bytes] = []
-        self.puts: list[tuple[bytes, bytes | None]] = []
+        self.ended = 0
 
-    @staticmethod
-    def seal(record: ConnectionRecord) -> bytes:
-        return crypto.encrypt(record.to_storage_json().encode(), aad=record.connection_id)
-
-    def record(self) -> ConnectionRecord:
-        return ConnectionRecord.model_validate_json(crypto.decrypt(self.blob, aad=CID))
-
-    async def put(self, connection_id, blob, *, create_only=False, expected_blob=None, session_expires_at=None):
-        self.puts.append((blob, expected_blob))
-        if expected_blob is not None and expected_blob != self.blob:
-            return False
-        if self.write_delay:
-            await asyncio.sleep(self.write_delay)
-        self.database.append(blob)
-        self.blob = blob
-        if self.write_delay:
-            await asyncio.sleep(self.write_delay)
-        self.cache.append(blob)
-        return True
+    async def put(self, connection, *, create_only=False, expected_blob=None):
+        await asyncio.sleep(self.write_delay)
+        committed = await super().put(connection, create_only=create_only, expected_blob=expected_blob)
+        await asyncio.sleep(self.write_delay)
+        self.ended += 1
+        return committed
 
 
 class _Wiring:
@@ -92,9 +77,9 @@ class _Wiring:
 def wiring(monkeypatch: pytest.MonkeyPatch, client_store_fake: FakeClientStore) -> _Wiring:
     w = _Wiring(monkeypatch)
 
-    async def _load(connection_id):
+    async def _load(connection_id, *, durable=False):
         assert w.store is not None
-        return w.store.record(), w.store.blob
+        return w.store.record(), w.store.connection()
 
     @asynccontextmanager
     async def _lock(connection_id):
@@ -111,18 +96,13 @@ def wiring(monkeypatch: pytest.MonkeyPatch, client_store_fake: FakeClientStore) 
     async def _clear(cid):
         w.cooldown.discard(cid)
 
-    async def _claim(cid, seconds):
-        return True
-
-    monkeypatch.setattr(refresh_mod, "load_record_with_blob", _load)
+    monkeypatch.setattr(refresh_mod, "load_as_stored", _load)
     monkeypatch.setattr(refresh_mod, "connection_lock", _lock)
     monkeypatch.setattr(refresh_mod, "token_store", lambda: w.store)
     monkeypatch.setattr(refresh_mod, "refresh_cooldown_active", _active)
     monkeypatch.setattr(refresh_mod, "open_refresh_cooldown", _open)
     monkeypatch.setattr(refresh_mod, "clear_refresh_cooldown", _clear)
-    monkeypatch.setattr(refresh_mod, "claim_keep_alive", _claim)
     monkeypatch.setattr(refresh_mod, "TRANSIENT_BACKOFF_BASE_SECONDS", 0.0)
-    refresh_mod.reset_keep_alive_stamps()
     return w
 
 
@@ -137,6 +117,7 @@ def _record(
     return ConnectionRecord(
         connection_id=CID,
         connector_id=provider_id,
+        connector_display_name="Remote",
         kind="oauth",
         way="signin",
         owner=DEPLOYMENT_PRINCIPAL,
@@ -148,7 +129,9 @@ def _record(
         access_token_expires_at=None if expires_in is None else now + timedelta(seconds=expires_in),
         state="connected",
         grant=grant,
+        single=True,
         created_at=now,
+        credential_written_at=now,
     )
 
 
@@ -187,9 +170,10 @@ def _rotating(fake: FakeOAuthServer, path: str = "/a/token", *, delay: float = 0
 
 
 def _assert_errored(record: ConnectionRecord, cause: str) -> None:
-    """The record is ``error``, its error text the refusal's cause."""
+    """The record is ``error``, its text naming the refusal's cause."""
     assert record.state == "error"
     assert record.state_text is not None
+    assert record.state_text.startswith("the sign-in could not be renewed: ")
     assert cause in record.state_text
 
 
@@ -227,7 +211,7 @@ async def test_expired_with_no_refresh_token_writes_error(wiring: _Wiring, fake:
     )
     with pytest.raises(ConnectorErroredError):
         await serve_record(CID)
-    _assert_errored(store.record(), "the grant has no refresh token")
+    _assert_errored(store.record(), "the credential has no refresh token")
     assert _token_requests(fake) == []
 
 
@@ -342,6 +326,19 @@ async def test_a_stored_client_grant_under_a_descriptor_declared_again_writes_er
     assert fake.received == []
 
 
+async def test_an_expired_grant_of_a_connector_that_dropped_its_sign_in_writes_error(
+    wiring: _Wiring, fake: FakeOAuthServer
+):
+    form_only = _declared_at(fake).model_copy(
+        update={"ways": [form_way([ConfigFieldSpec(key="k", label="Key", target="header")])]}
+    )
+    store = wiring.use(_record(grant=ConnectionGrant(issuer=f"{fake.base}/d", client_id=APP)), form_only)
+    with pytest.raises(ConnectorErroredError):
+        await serve_record(CID)
+    _assert_errored(store.record(), "connector remote has no oauth way")
+    assert fake.received == []
+
+
 async def test_a_refused_dynamic_client_is_marked_dead_and_writes_error(
     wiring: _Wiring, fake: FakeOAuthServer, client_store_fake: FakeClientStore
 ):
@@ -359,7 +356,7 @@ async def test_a_refused_dynamic_client_is_marked_dead_and_writes_error(
     fake.route("POST", "/a/token", Reply(status=401, body={"error": "invalid_client"}))
     with pytest.raises(ConnectorErroredError):
         await serve_record(CID)
-    _assert_errored(store.record(), "refresh failed with invalid_client")
+    _assert_errored(store.record(), "error='invalid_client'")
     assert client_store_fake.row(row.client_row_id).dead
     # The cached documents were dropped: the next resolution discovers afresh.
     await discovery.discover(mcp)
@@ -565,6 +562,5 @@ async def test_a_slow_write_back_completes_before_the_section_ends(wiring: _Wiri
     await _warm(fake)
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(serve_record(CID), _CALLER_BUDGET_S)
-    assert len(store.database) == 1
-    assert len(store.cache) == 1
+    assert (store.writes, store.ended) == (1, 1)
     _assert_rotated(store)

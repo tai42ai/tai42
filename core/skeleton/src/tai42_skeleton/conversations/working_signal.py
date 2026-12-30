@@ -10,19 +10,25 @@ One loop runs per run id, in one detached task:
 * a resumed run's loop lives while a drive holds it (:func:`hold`); it asserts nothing until no
   question the run sent stands, whoever it went to: a drive states it through :func:`resumed`, or
   the close of the last question standing leaves none;
-* the reply's send ends either loop with :func:`stop`.
+* a message a session took is the session's turn's to signal: the route's turn ends its own loop as it
+  hands the message over, and the session's turn starts one where it runs (:func:`start_turn`), pauses
+  it while an ask of the turn stands and ends it with :func:`stop` as it ends;
+* a run shows the indicator by hand with :func:`show`, on its live loop or on one made for that stretch
+  alone, and takes it off with :func:`hide`, its loop living on to know the questions that stand;
+* the reply's send ends any loop with :func:`stop`.
 
 The loop pauses while a question the run waits on stands, whoever answers it and however it was
 delivered (:func:`question_sent`, cleared by :func:`question_answered`, :func:`question_withdrawn`
 or :func:`resumed`), and never ends for it. The indicator refers to the conversation's newest
 inbound message, read from the conversation store at each frame.
-One stretch of showing the indicator runs at most the conversations ceiling; at the ceiling the
-indicator is cleared and the loop waits, dormant, for the next stretch. Every public call is a
-synchronous enqueue the loop task applies in arrival order once it knows its user, and never
-raises to its caller: the indicator is a cosmetic, so a fault is logged and the run is
-unaffected. The loop ends on its own when its record leaves the in-flight delivery states (read
-before a stretch's first assert and at every refresh; a cross-process send), when a read it
-needs fails (the newest inbound's read among them), and after three asserts in a row fail. Every
+One stretch of showing the indicator runs at most the ceiling of the route the user is answered
+on (0 shows nothing); at the ceiling the indicator is cleared and the loop waits, dormant, for the
+next stretch. Every public call is a synchronous enqueue the loop task applies in arrival order once
+it knows its user. The indicator is a cosmetic, so a fault is logged and the run is unaffected, but one
+in :func:`show`, which answers what it did, is raised. The loop ends on its own when its record leaves
+the in-flight delivery states and no session owes its reply (read before a stretch's first assert and
+at every refresh; a cross-process send, a session's turn that ended), when a read it needs fails (the
+newest inbound's read among them), and after three asserts in a row fail. Every
 channel's indicator lapses on its own within its advertised lifetime, so a clear that never lands
 leaves it shown no longer than that.
 """
@@ -40,7 +46,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from tai42_contract.conversations import door_channel
+from tai42_contract.conversations import ConversationRoute, door_channel
 from tai42_contract.interactions import get_park_completion
 from tai42_contract.tools import get_run_delivery_id
 
@@ -48,6 +54,7 @@ from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.address import canonical_address
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.route_settings import route_settings
 from tai42_skeleton.conversations.settings import conversations_settings
 from tai42_skeleton.interactions.run_completion import run_completion_id
 
@@ -88,7 +95,19 @@ class _QuestionClosed:
     interaction_id: str
 
 
-_Event = _Release | _Resumed | _QuestionSent | _QuestionClosed
+@dataclass(frozen=True)
+class _Show:
+    """The run asked for a stretch of ``seconds``, from now or from the close of its last standing question."""
+
+    seconds: float
+
+
+@dataclass(frozen=True)
+class _Hide:
+    """The run took the indicator off: from now on only a :class:`_Show` opens a stretch."""
+
+
+_Event = _Release | _Resumed | _QuestionSent | _QuestionClosed | _Show | _Hide
 
 
 class _LoopEndError(Exception):
@@ -100,7 +119,7 @@ def _now() -> float:
     return time.monotonic()
 
 
-def _signal_channel(channel_name: str, run_id: str) -> tuple[Any, float] | None:
+def signal_channel(channel_name: str, run_id: str) -> tuple[Any, float] | None:
     """The channel object and its indicator lifetime, or ``None`` when nothing should signal.
 
     ``None`` when the channel is not registered or advertises no vendor indicator; a non-positive
@@ -131,16 +150,23 @@ def _signal_channel(channel_name: str, run_id: str) -> tuple[Any, float] | None:
 class _RunSignal:
     """One run's loop: who holds it, the user it signals, the questions the run has standing."""
 
-    def __init__(self, run_id: str, *, route_name: str, client_address: str, holds: int) -> None:
+    def __init__(
+        self, run_id: str, *, route_name: str, client_address: str, holds: int, for_one_stretch: bool = False
+    ) -> None:
         self.run_id = run_id
         self.route_name = route_name
         self.client_address = client_address
         self.holds = holds
+        # Made by ``show``: with no holder it ends with its stretch, since nothing else would end it.
+        self.for_one_stretch = for_one_stretch
         self.target: _Target | None = None
         # The run's standing questions, whoever each went to.
         self.standing: set[str] = set()
         # ``None`` while dormant or paused; else the end of the running stretch.
         self.stretch_deadline: float | None = None
+        # The length asked for the next stretch to open; ``None`` for the ceiling.
+        self._asked_seconds: float | None = None
+        self._hidden = False
         self.active_sent = False
         self.events: deque[_Event] = deque()
         self.wake = asyncio.Event()
@@ -178,16 +204,16 @@ class _RunSignal:
 
     # -- the task ----------------------------------------------------------------------------
 
-    def open_turn(self, record: ConversationRecord, channel: Any, expiry: float) -> None:
+    def open_turn(self, record: ConversationRecord, route: ConversationRoute, channel: Any, expiry: float) -> None:
         """Know the turn's user at once and open its first stretch as its target starts running."""
         channel_name = door_channel(record.door)
         assert channel_name is not None  # noqa: S101 (start_turn starts no loop without a channel)
         self.target = (channel_name, record.our_identity, record.client_address)
-        self._configure(channel, expiry)
+        self._configure(route, channel, expiry)
         self._open_stretch()
 
-    def _configure(self, channel: Any, expiry: float) -> None:
-        settings = conversations_settings()
+    def _configure(self, route: ConversationRoute, channel: Any, expiry: float) -> None:
+        settings = route_settings(route, conversations_settings())
         self._channel = channel
         self._interval = max(expiry - settings.working_signal_refresh_margin_seconds, expiry / 2)
         self._ceiling = settings.working_signal_max_seconds
@@ -217,12 +243,12 @@ class _RunSignal:
         channel_name = door_channel(delivery.route.door)
         if channel_name is None:
             return False
-        found = _signal_channel(channel_name, self.run_id)
+        found = signal_channel(channel_name, self.run_id)
         if found is None:
             return False
         self.target = (channel_name, identity, address)
-        self._configure(*found)
-        return True
+        self._configure(delivery.route, *found)
+        return self._ceiling > 0
 
     async def _run(self) -> None:
         try:
@@ -248,6 +274,8 @@ class _RunSignal:
                 await self._check_record()
                 await self._assert()
                 self._advance_grid()
+            if self._is_spent():
+                return
             kind, at = self._next_wake()
             timed_out = await self._wait(at - _now())
             await self._drain()
@@ -307,12 +335,17 @@ class _RunSignal:
                 # The run now waits on whoever answers the question, so nothing is shown meanwhile.
                 self.standing.add(event.interaction_id)
                 await self._pause()
-            else:
-                if event.interaction_id not in self.standing:
-                    continue
-                self.standing.discard(event.interaction_id)
-                if not self.standing and self.stretch_deadline is None:
+            elif isinstance(event, _Show):
+                self._asked_seconds = event.seconds
+                if not self.standing:
                     self._open_stretch()
+            elif isinstance(event, _Hide):
+                self._hidden = True
+                self._asked_seconds = None
+                await self._pause()
+            elif event.interaction_id in self.standing:
+                self.standing.discard(event.interaction_id)
+                self._reopen()
 
     async def _apply_resumed(self, event: _Resumed) -> None:
         self.standing.discard(event.interaction_id)
@@ -320,12 +353,19 @@ class _RunSignal:
         if self.standing:
             await self._pause()
             return
-        if self.stretch_deadline is None:
+        self._reopen()
+
+    def _reopen(self) -> None:
+        """Open a stretch once no question stands, unless one runs or the run hid the indicator and asked for none."""
+        if self.standing or self.stretch_deadline is not None:
+            return
+        if not self._hidden or self._asked_seconds is not None:
             self._open_stretch()
 
     def _open_stretch(self) -> None:
         now = _now()
-        self.stretch_deadline = now + self._ceiling
+        self.stretch_deadline = now + (self._ceiling if self._asked_seconds is None else self._asked_seconds)
+        self._asked_seconds = None
         self._anchor = now
         self._slot = 0
         self._next_tick = now
@@ -340,9 +380,22 @@ class _RunSignal:
         self.stretch_deadline = None
         await self._clear()
 
+    def _is_spent(self) -> bool:
+        """Whether the loop was made for one stretch that is over: nothing holds it, runs in it or waits to."""
+        return (
+            self.for_one_stretch
+            and self.holds <= 0
+            and self.stretch_deadline is None
+            and self._asked_seconds is None
+            and not self.events
+        )
+
     # -- the record backstop and the vendor calls ---------------------------------------------
 
     async def _check_record(self) -> None:
+        """End the loop once its record left flight, unless a session still owes the reply to its message."""
+        from tai42_skeleton.conversations.turn.session_turn import delivered_input
+
         try:
             record = await cache.get_conversations_manager().records.get_record(self.run_id)
         except Exception:
@@ -352,7 +405,9 @@ class _RunSignal:
                 exc_info=True,
             )
             raise _LoopEndError from None
-        if record is not None and record.delivery_status not in _IN_FLIGHT_STATUSES:
+        if record is None or record.delivery_status in _IN_FLIGHT_STATUSES:
+            return
+        if delivered_input(record) is None:
             raise _LoopEndError
 
     async def _frame(self, *, active: bool) -> None:
@@ -436,21 +491,21 @@ class _RunSignal:
 _SIGNALS: dict[str, _RunSignal] = {}
 
 
-def start_turn(record: ConversationRecord) -> None:
-    """Start the loop for ``record``'s turn, unless nothing should signal.
+def start_turn(record: ConversationRecord, route: ConversationRoute) -> None:
+    """Start the loop for ``record``'s turn on ``route``, unless nothing should signal.
 
-    Starts nothing when the loop is disabled (the ceiling is 0), the record has no channel (the api
-    door), the channel is not registered or advertises no vendor indicator, or the advertised
+    Starts nothing when the loop is disabled (the route's ceiling is 0), the record has no channel
+    (the api door), the channel is not registered or advertises no vendor indicator, or the advertised
     lifetime is non-positive. A second start for a ``message_id`` already looping stops the earlier
     loop and replaces it.
     """
     try:
-        if conversations_settings().working_signal_max_seconds <= 0:
+        if route_settings(route, conversations_settings()).working_signal_max_seconds <= 0:
             return
         channel_name = door_channel(record.door)
         if channel_name is None:
             return
-        found = _signal_channel(channel_name, record.message_id)
+        found = signal_channel(channel_name, record.message_id)
         if found is None:
             return
         if record.message_id in _SIGNALS:
@@ -462,7 +517,7 @@ def start_turn(record: ConversationRecord) -> None:
         signal = _RunSignal(
             record.message_id, route_name=record.route_name, client_address=record.client_address, holds=0
         )
-        signal.open_turn(record, *found)
+        signal.open_turn(record, route, *found)
         signal.spawn()
         _SIGNALS[record.message_id] = signal
     except Exception:
@@ -475,13 +530,12 @@ def start_turn(record: ConversationRecord) -> None:
 def hold(run_id: str, *, route_name: str, client_address: str) -> AbstractContextManager[None]:
     """Hold ``run_id``'s loop for the ``with`` body, creating it (paused, user unknown) or joining it.
 
-    The run answers the participant ``client_address`` on ``route_name``.
+    The run answers the participant ``client_address`` on ``route_name``; the loop ends unshown where the route it
+    is answered on has the indicator off.
     The loop ends at the last holder's release unless it was stopped first; a release is bound to
     the loop it joined, so a holder never ends a loop that replaced it.
     """
     try:
-        if conversations_settings().working_signal_max_seconds <= 0:
-            return nullcontext()
         signal = _SIGNALS.get(run_id)
         if signal is None:
             signal = _RunSignal(run_id, route_name=route_name, client_address=client_address, holds=1)
@@ -529,10 +583,10 @@ def question_answered(run_id: str | None, interaction_id: str) -> None:
 
 
 def question_withdrawn(run_id: str | None, interaction_id: str) -> None:
-    """The question ``interaction_id`` no longer stands: the ask that sent it raised.
+    """The question ``interaction_id`` no longer stands: the ask that sent it raised, or a session's ask ended.
 
     A refused delivery, a failed or timed-out wait, a failed read of the answer's quote and a
-    cancel all end it this way.
+    cancel all end it this way, and so does every end of a session's ask, its answer among them.
     """
     signal = None if run_id is None else _SIGNALS.get(run_id)
     if signal is not None:
@@ -550,16 +604,51 @@ def stop(run_id: str) -> None:
         signal.task.cancel()
 
 
+def show(run_id: str, seconds: float | None, *, route: ConversationRoute, client_address: str) -> float:
+    """Show the indicator of ``run_id`` from now for ``seconds``, at most ``route``'s ceiling; return the time given.
+
+    ``None`` asks for the ceiling. A live loop asserts at once and starts its stretch again with that time; while a
+    question of the run stands the stretch opens at the close of the last one. A run with no live loop gets one,
+    showing the participant ``client_address`` of ``route``, that ends with the stretch or at the run's next question.
+    """
+    ceiling = route_settings(route, conversations_settings()).working_signal_max_seconds
+    given = ceiling if seconds is None else min(seconds, ceiling)
+    signal = _SIGNALS.get(run_id)
+    if signal is None:
+        signal = _RunSignal(
+            run_id, route_name=route.route_name, client_address=client_address, holds=0, for_one_stretch=True
+        )
+        signal.spawn()
+        _SIGNALS[run_id] = signal
+    signal.post(_Show(given))
+    return given
+
+
+def hide(run_id: str) -> None:
+    """Take the indicator of ``run_id`` off for as long as its loop lives; only a later :func:`show` brings it back.
+
+    The loop lives on, to know the questions that stand; one :func:`show` made, with no holder, ends. A run
+    resumed after its loop ended gets a new one, which shows the indicator by itself. A ``run_id`` with no live
+    loop is a no-op.
+    """
+    signal = _SIGNALS.get(run_id)
+    if signal is not None:
+        signal.post(_Hide())
+
+
 def current_run_id() -> str | None:
     """The id of the reply the running work owes its user, or ``None`` when it owes none.
 
     A conversation turn binds the tool completion on the park completion, its context carrying the
     turn record's ``message_id``: the turn's reply is that record. Any
     other run with a delivery identity owes the reply its completion record carries, keyed by
-    :func:`run_completion_id`.
+    :func:`run_completion_id`. An act of a session owes none itself: the reply is its session's turn's.
     """
     from tai42_skeleton.conversations.turn.completion_delivery import DELIVER_TOOL_COMPLETION_NAME
+    from tai42_skeleton.interactions.session_ask import current_session_asker
 
+    if current_session_asker() is not None:
+        return None
     completion = get_park_completion()
     if completion.tool == DELIVER_TOOL_COMPLETION_NAME:
         message_id = (completion.context or {}).get("message_id")

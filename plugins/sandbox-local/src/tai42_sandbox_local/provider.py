@@ -389,6 +389,9 @@ class LocalSandbox(ManagedSandbox):
             raise
         await end_compute(ref)
 
+    async def _environment_stands(self, cache_key: str, environment: ReadyEnvironment) -> bool:
+        return os.path.lexists(HostEnvironments(self._root()).directory(cache_key))
+
     async def _remove_environment(self, cache_key: str) -> None:
         await HostEnvironments(self._root()).remove(cache_key)
 
@@ -401,7 +404,7 @@ class LocalSandbox(ManagedSandbox):
         root = self._root()
         host_computes = HostComputes(root)
         computes = await host_computes.sessions()
-        standing = {compute.directory for compute in computes}
+        standing = {compute.directory for compute in computes if compute.state is not ComputeState.DEAD}
         for directory in held:
             if directory not in standing:
                 await self._end_execs(directory)

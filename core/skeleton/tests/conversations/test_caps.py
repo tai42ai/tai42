@@ -21,6 +21,7 @@ from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.utils import redis_lease as redis_lease_module
 
 from .conftest import (
+    _api_route,
     fixed_settings,
     hold_thread_turn,
 )
@@ -599,11 +600,13 @@ def test_a_re_rate_never_refunds_a_drained_bucket(monkeypatch, small_settings):
     assert caps._buckets["vip"].tokens < 1
 
 
-def test_clamp_sync_wait_bounds_by_the_settings_max() -> None:
+@pytest.mark.parametrize(("own", "longest"), [(None, 30), (10, 10), (300, 300)])
+def test_clamp_sync_wait_bounds_by_the_route_s_own_max_else_the_installation_s(own: int | None, longest: int) -> None:
     caps = TurnCaps(lambda: ConversationsSettings(sync_wait_max_seconds=30))
-    assert caps.clamp_sync_wait(5) == 5
-    assert caps.clamp_sync_wait(30) == 30
-    assert caps.clamp_sync_wait(99999) == 30
+    route = _api_route(sync_wait_max_seconds=own)
+    assert caps.clamp_sync_wait(longest - 1, route) == longest - 1
+    assert caps.clamp_sync_wait(longest, route) == longest
+    assert caps.clamp_sync_wait(99999, route) == longest
 
 
 def test_effective_rate_is_the_route_override_else_the_global_rate() -> None:

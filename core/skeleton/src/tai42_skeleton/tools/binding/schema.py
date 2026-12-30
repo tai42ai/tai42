@@ -6,6 +6,7 @@ import keyword
 from collections.abc import Callable, Mapping
 from typing import Annotated, Any
 
+from fastmcp.server.dependencies import without_injected_parameters
 from fastmcp.tools.function_parsing import ParsedFunction
 from fastmcp.utilities.types import get_cached_typeadapter
 from pydantic import WithJsonSchema
@@ -35,17 +36,22 @@ _SIGNATURE_ROOT_KEYWORDS = frozenset(
 
 
 def _derive_input_schema(func: Callable[..., Any]) -> dict[str, Any]:
-    """JSON schema of ``func``'s PRESENTED signature.
+    """JSON schema of the arguments a caller gives of ``func``'s PRESENTED signature.
 
     Derived via ``get_cached_typeadapter`` (the adapter fastmcp builds tools on), which
-    follows ``__signature__`` / ``__wrapped__``. This is the RAW presented-signature schema
-    — deliberately WITHOUT fastmcp's exposure-time post-processing (injected
-    Context/``Depends`` stripping, title removal): the wrapper identity check compares the
-    full declared input contract. Never inspects the raw implementation body — extensions
+    follows ``__signature__`` / ``__wrapped__``. A parameter the server injects (a Context, a
+    ``Depends``) is left out as fastmcp leaves it out, so a type hint of one that does not
+    resolve is not read; titles stay. Never inspects the raw implementation body — extensions
     legitimately implement with ``*args/**kwargs`` behind a concrete makefun-presented
     signature, and reading the impl would wrongly reject them.
     """
-    return get_cached_typeadapter(func).json_schema()
+    return get_cached_typeadapter(without_injected_parameters(func)).json_schema()
+
+
+def _injected_parameters(func: Callable[..., Any]) -> frozenset[str]:
+    """The names of ``func``'s parameters the server injects, which no caller gives."""
+    given = inspect.signature(without_injected_parameters(func)).parameters
+    return frozenset(inspect.signature(func).parameters) - frozenset(given)
 
 
 def schema_signature(schema: Mapping[str, Any]) -> inspect.Signature:
@@ -118,7 +124,7 @@ def _parse_tool_function(func: Callable[..., Any]) -> ParsedFunction:
     refused loudly.
     """
     _refuse_var_positional(func)
-    return ParsedFunction.from_function(func, validate=False)
+    return ParsedFunction.from_function(presented_function(func), validate=False)
 
 
 def _refuse_var_positional(func: Callable[..., Any]) -> None:
@@ -141,15 +147,35 @@ def _derive_output_schema(func: Callable[..., Any]) -> dict[str, Any] | None:
     return _parse_tool_function(func).output_schema
 
 
-def _declares_own_output_schema(func: Callable[..., Any]) -> bool:
+def _declares_own_output_schema(func: Callable[..., Any], base_output_schema: dict[str, Any] | None) -> bool:
     """Whether ``func`` genuinely declares its OWN object output schema.
 
-    A real object return, not the auto-wrapped placeholder for a non-object/absent return. A
-    branch that declares its own KEEPS it; only a branch that declares none may inherit the
-    base tool's output schema.
+    A real object return other than ``base_output_schema``, the one its base's return declares,
+    and not the auto-wrapped placeholder for a non-object/absent return. A branch that declares
+    its own KEEPS it; only a branch that declares none may inherit the base tool's output schema.
     """
     schema = _derive_output_schema(func)
-    return schema is not None and not schema.get("x-fastmcp-wrap-result")
+    return schema is not None and not schema.get("x-fastmcp-wrap-result") and schema != base_output_schema
+
+
+def presented_function(func: Callable[..., Any]) -> Callable[..., Any]:
+    """``func``, or where it is an object made with ``functools.update_wrapper`` a function that calls it.
+
+    FastMCP reads an object's arguments from its ``__call__``; the function presents the signature
+    the object presents, that of the function it wraps.
+    """
+    if inspect.isroutine(func) or isinstance(func, functools.partial) or not hasattr(func, "__wrapped__"):
+        return func
+
+    @functools.wraps(func)
+    async def call_async(*args: Any, **kwargs: Any) -> Any:
+        return await func(*args, **kwargs)
+
+    @functools.wraps(func)
+    def call(*args: Any, **kwargs: Any) -> Any:
+        return func(*args, **kwargs)
+
+    return call_async if inspect.iscoroutinefunction(func.__call__) else call
 
 
 def _declaring_function(func: Callable[..., Any]) -> Callable[..., Any]:

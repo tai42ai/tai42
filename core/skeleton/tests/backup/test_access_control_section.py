@@ -20,15 +20,17 @@ from tai42_contract.app.responses import FanoutSummary
 
 from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version, setup_recovery
 from tai42_skeleton.access_control import backup as ac_backup
+from tai42_skeleton.access_control.policy_store import AcPolicyStore
 from tai42_skeleton.access_control.principals_mixin import PrincipalGuard
 from tai42_skeleton.access_control.settings import access_control_settings
-from tai42_skeleton.access_control.store import PostgresAccessControlStore
+from tai42_skeleton.access_control.store import PostgresAccessControlStore, RouteRow
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations import backup as backup_ops
 from tai42_skeleton.operations.backup import import_backup
 
 from .._deployment_settings import turn_default_database_on
 from .._fakes.memory_storage import InMemoryBytesStorage
+from .._fakes.memory_versioned_store import MemoryVersionedStore
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import (
     FailingHolds,
@@ -389,6 +391,71 @@ async def test_import_reports_a_mapping_of_a_route_public_by_its_declaration(
     assert pg.route("/api/x")["scope_id"] == "things"
 
 
+async def test_import_reports_a_pattern_that_does_not_compile_and_restores_the_rest(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider
+) -> None:
+    marker = access_control_settings().public_resource_id
+    payload = {
+        "scopes": {"/api/a/{x}": "things", "/api/b/{x}": marker, "/api/c/{x}": "things"},
+        "patterns": {"/api/a/{x}": "(", "/api/b/{x}": "[", "/api/c/{x}": r"/api/c/\d+"},
+    }
+    report = await ac_backup.import_access_control(payload, "skip")
+    assert report.errors == [
+        "route '/api/a/{x}': pattern '(' does not compile: missing ), unterminated subpattern at position 0",
+        "route '/api/b/{x}': pattern '[' does not compile: unterminated character set at position 0",
+    ]
+    assert (report.created, report.skipped) == (1, 2)
+    assert [(row["url"], row["pattern"]) for row in pg.routes] == [("/api/c/{x}", r"/api/c/\d+")]
+
+
+@pytest.fixture
+def policy_history(monkeypatch: pytest.MonkeyPatch) -> MemoryVersionedStore:
+    """The policies' version history the restore records into."""
+    history = MemoryVersionedStore()
+    monkeypatch.setattr(ac_backup, "ac_policy_store", lambda: AcPolicyStore(history))
+    return history
+
+
+async def test_a_restore_that_empties_scopes_strips_them_and_records_one_version_per_principal(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, policy_history: MemoryVersionedStore
+) -> None:
+    pg.add_route("/api/a", "gone-1")
+    pg.add_route("/api/b", "gone-2")
+    pg.add_policy("k1", scopes=["gone-1", "gone-2", "keep"])
+    pg.add_policy("k2", scopes=["gone-2"])
+    pg.add_policy("k3", scopes=["keep"])
+    marker = access_control_settings().public_resource_id
+    report = await ac_backup.import_access_control({"scopes": {"/api/a": "things", "/api/b": marker}}, "overwrite")
+    assert (report.errors, report.updated) == ([], 2)
+    assert {p["user_id"]: p["scopes"] for p in pg.policies} == {"k1": ["keep"], "k2": [], "k3": ["keep"]}
+    assert report.details["rewritten_keys"] == 2
+    assert {
+        name: [body["scopes"] for body, _tags in document["versions"].values()]
+        for (_kind, name), document in policy_history.docs.items()
+    } == {"k1": [["keep"]], "k2": [[]]}
+
+
+async def test_a_restore_that_moves_a_scope_s_address_strips_no_key(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, policy_history: MemoryVersionedStore
+) -> None:
+    pg.add_route("/api/old", "things")
+    pg.add_policy("k1", scopes=["things"])
+    # The address taken from the scope comes before the one given to it.
+    payload = {"scopes": {"/api/old": "other", "/api/new": "things"}}
+    report = await ac_backup.import_access_control(payload, "overwrite")
+    assert (report.errors, report.updated, report.created) == ([], 1, 1)
+    assert pg.policy("k1")["scopes"] == ["things"]
+    assert report.details["rewritten_keys"] == 0
+    assert policy_history.docs == {}
+
+
+async def test_a_restore_with_no_route_reports_no_key_rewritten(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider
+) -> None:
+    report = await ac_backup.import_access_control({"tokens": [_token("k1")]}, "skip")
+    assert report.details["rewritten_keys"] == 0
+
+
 async def test_import_existing_principal_is_a_clean_skip(pg: FakeAccessControlPg, provider: SpyApiKeyProvider) -> None:
     # owner-1 already exists (seeded): a restore never overwrites the identity.
     payload = {
@@ -550,8 +617,7 @@ class _Recorder:
 
 _RECORDED_STORE_METHODS = (
     "get_principal",
-    "add_url_to_scope",
-    "pin_route_public",
+    "place_routes",
 )
 
 
@@ -610,7 +676,7 @@ async def test_restore_store_calls_in_order_with_one_bump_at_the_end(recorder: _
     report = await ac_backup.import_access_control(payload, "skip")
     assert report.errors == []
     assert recorder.calls == [
-        ("add_url_to_scope", "things", "/api/things", None),
+        ("place_routes", [RouteRow("/api/things", "things", None)]),
         ("get_principal", "p-new"),
         ("restore_principal", "p-new", "service", "p-new", "owner-1", _ALLOW_ALL_POLICY, True),
         ("bump",),

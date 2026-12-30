@@ -44,6 +44,7 @@ from tai42_skeleton.sessions.route_turn import RouteTurnOpening
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.tools.door_run import outermost_run
 
+from .._fakes.settled_attaches import settled
 from ..tools._fake_states_facet import fake_app
 from .conftest import (
     FakeChannel,
@@ -488,7 +489,6 @@ async def test_an_opening_on_a_gone_route_or_record_raises(route, conversations_
 # -- the route's state binding ----------------------------------------------------------------------
 
 _LAST = StateUpdate(jq=TemplatedText(content='[{op: "set", path: ["last"], value: {out: ., said: $input.text}}]'))
-_HELD = StateUpdate(template_jq="mark", on="outcome")
 
 
 async def test_an_injection_writes_the_session_s_input(conversations_env, monkeypatch, target_kind):
@@ -501,9 +501,9 @@ async def test_an_injection_writes_the_session_s_input(conversations_env, monkey
 
     assert opened.input == ShapedInput(text="n1")
     assert opened.shaped == opened.input
-    assert opened.binding is not None
-    assert opened.binding.state_binding == binding
     ((_, subject),) = states.read_calls
+    assert opened.binding is not None
+    assert opened.binding.attaches == settled(binding, subject, owner="svc")
     assert (subject.kind, subject.key) == ("thread", THREAD)
 
 
@@ -791,22 +791,6 @@ async def test_a_turn_taken_up_applies_the_stored_binding_and_input_under_the_st
     assert ops == [{"op": "set", "path": ["last"], "value": {"out": {"status": "open"}, "said": "n1"}}]
     assert states.applied_under == [stored.state_context]
     assert (outermost_run(), current_state_context()) == (True, None)
-
-
-@pytest.mark.parametrize(
-    ("updates", "holds"),
-    [pytest.param([_LAST], False, id="no update held"), pytest.param([_LAST, _HELD], True, id="one held")],
-)
-async def test_an_input_bound_holds_an_update_for_its_reply_only_where_one_is_on_outcome(
-    conversations_env, monkeypatch, target_kind, updates, holds
-):
-    conversations_env.seed_route("line")
-    wire_session_route(monkeypatch, session_route(target_kind), binding=state_binding(updates=updates))
-    await seed(delivered_message("m1", THREAD_BASE_EPOCH))
-
-    bound = bound_input(await opened_route_turn(turn_opening("m1", "hi")))
-
-    assert bound.holds_outcome_updates is holds
 
 
 async def test_a_settle_reads_the_turn_s_replies(route, monkeypatch):

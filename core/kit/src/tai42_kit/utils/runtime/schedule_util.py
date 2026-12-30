@@ -30,10 +30,7 @@ _INTERVAL_KEYS = ("every", "run_every", "period", "relative")
 
 
 def parse_crontab_expr(expr: str) -> CrontabCadence:
-    """A standard 5-field cron expression (M H DOM MON DOW) as a :class:`CrontabCadence`.
-
-    A 6-field expression (with a leading seconds field) drops the seconds; any other count raises.
-    """
+    """A standard 5-field cron expression (M H DOM MON DOW) as a :class:`CrontabCadence`; any other count raises."""
     return CrontabCadence.model_validate({"expression": expr})
 
 

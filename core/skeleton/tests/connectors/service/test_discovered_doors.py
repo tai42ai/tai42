@@ -27,6 +27,7 @@ from tai42_skeleton.connectors.service.connection_service import (
     complete_connect,
     disconnect,
     start_connect,
+    start_reconnect,
 )
 from tai42_skeleton.connectors.store import client_store
 
@@ -68,7 +69,7 @@ def _connect_args(origin: str = ORIGIN) -> dict:
     return {
         "owner": DEPLOYMENT_PRINCIPAL,
         "connector_id": "remote",
-        "way": None,
+        "way": "signin",
         "fields": {},
         "return_url": "/x",
         "origin": origin,
@@ -116,6 +117,7 @@ def _record(*, grant: ConnectionGrant | None, refresh_token: str | None = "old-r
     return ConnectionRecord(
         connection_id=CID,
         connector_id=connector_id,
+        connector_display_name="Remote",
         kind="oauth",
         way="signin",
         owner=DEPLOYMENT_PRINCIPAL,
@@ -126,8 +128,10 @@ def _record(*, grant: ConnectionGrant | None, refresh_token: str | None = "old-r
         access_token=SecretStr("old-at"),
         refresh_token=SecretStr(refresh_token) if refresh_token else None,
         state="connected",
+        single=True,
         grant=grant,
         created_at=now,
+        credential_written_at=now,
     )
 
 
@@ -221,19 +225,12 @@ async def test_complete_exchanges_the_code_at_the_logins_server_with_its_resourc
     assert form["client_secret"] == SECRET
 
 
-async def test_complete_persists_the_grant_on_the_record(harness, fake: FakeOAuthServer, monkeypatch):
-    persisted: list[ConnectionRecord] = []
-
-    async def _capture(record, **kwargs):
-        persisted.append(record.model_copy())
-
-    import tai42_skeleton.connectors.service.connection_service.complete as complete_mod
-
-    monkeypatch.setattr(complete_mod, "_persist", _capture)
+async def test_complete_persists_the_grant_on_the_record(harness, fake: FakeOAuthServer):
+    _, records, _, _, _, _ = harness
     flow_id, issuer = await _started(harness, fake)
     fake.route("POST", "/a/token", Reply(body={"access_token": "new-at"}))
-    await complete_connect(flow_id=flow_id, code="c", iss=issuer)
-    (record,) = persisted
+    result = await complete_connect(flow_id=flow_id, code="c", iss=issuer)
+    record = records[result.connection_id]
     assert record.grant == ConnectionGrant(issuer=issuer, resource=f"{fake.base}/mcp", client_id=APP_ID)
     assert record.refresh_token is None
     assert record.access_token_expires_at is None
@@ -362,7 +359,7 @@ async def test_a_token_endpoint_the_guard_refuses_fails_the_exchange(harness, fa
 async def test_the_orphan_revoke_goes_to_the_logins_server_with_the_logins_client(
     harness, fake: FakeOAuthServer, monkeypatch
 ):
-    _, _, store, flows, _, _ = harness
+    _, records, _, flows, _, _ = harness
     mcp = _publish(fake, servers=("/b", "/a"))
     server_a = f"{fake.base}/a"
     install_in_place(make_discovered_descriptor(mcp_url=mcp))
@@ -372,14 +369,14 @@ async def test_the_orphan_revoke_goes_to_the_logins_server_with_the_logins_clien
         client_id="doc-1", client_secret=None, auth_method="none", source="document"
     )
 
-    async def _resolve_client(descriptor, resolved, *, redirect_uri=None, client_id=None):
+    async def _resolve_client(descriptor, resolved, *, redirect_uri=None, client_id=None, stored=None):
         assert client_id == "doc-1"
         return document_client
 
     monkeypatch.setattr(authorization, "resolve_client", _resolve_client)
     fake.route("POST", "/a/token", Reply(body={"access_token": "orphan-at"}))
     fake.route("POST", "/a/revoke", Reply(status=200))
-    store.slots[("remote", DEPLOYMENT_PRINCIPAL, "private")] = "someone-else"
+    records[CID] = _record(grant=None)
     with pytest.raises(ConnectionConflictError):
         await complete_connect(flow_id=flow.flow_id, code="c")
     (revoked,) = fake.requests_to("/a/revoke")
@@ -406,14 +403,6 @@ async def _reconnect(harness, fake: FakeOAuthServer, record_grant: ConnectionGra
         reconnect_connection_id=CID,
     )
     flows[flow.flow_id] = flow
-    persisted: list[ConnectionRecord] = []
-
-    async def _capture(record, **kwargs):
-        persisted.append(record.model_copy())
-
-    import tai42_skeleton.connectors.service.connection_service.complete as complete_mod
-
-    monkeypatch.setattr(complete_mod, "_persist", _capture)
 
     async def _no_cooldown(cid):
         return None
@@ -421,7 +410,7 @@ async def _reconnect(harness, fake: FakeOAuthServer, record_grant: ConnectionGra
     monkeypatch.setattr(cs_mod, "clear_refresh_cooldown", _no_cooldown)
     fake.route("POST", "/a/token", Reply(body={"access_token": "new-at"}))
     await complete_connect(flow_id=flow.flow_id, code="c", iss=issuer)
-    return persisted[0], issuer
+    return records[CID], issuer
 
 
 async def test_a_reconnect_with_the_same_grant_keeps_the_old_refresh_token(harness, fake: FakeOAuthServer, monkeypatch):
@@ -447,6 +436,28 @@ async def test_a_reconnect_under_another_grant_does_not_inherit(harness, fake: F
     assert record.grant.issuer == issuer
 
 
+async def test_a_reconnect_for_a_further_scope_signs_in_with_a_client_registered_for_it(
+    harness, fake: FakeOAuthServer, client_store_fake: FakeClientStore
+):
+    _, records, _, flows, _, _ = harness
+    issuer = f"{fake.base}/a"
+    mcp = _publish(fake, registration_endpoint=f"{fake.base}/register")
+    install_in_place(make_discovered_descriptor(mcp_url=mcp))
+    client_store_fake.add_row(
+        connector_id="remote", issuer=issuer, client_id="narrow", source="dynamic", redirect_uri=REDIRECT
+    )
+    records[CID] = _record(grant=ConnectionGrant(issuer=issuer, resource=mcp, client_id="narrow"))
+    fake.route("POST", "/register", Reply(status=201, body={"client_id": "wide", "client_secret": "s"}))
+    result = await start_reconnect(connection_id=CID, way=None, fields={}, return_url="/x", origin=ORIGIN)
+    assert isinstance(result, StartConnectResult)
+    (registration,) = fake.requests_to("/register", "POST")
+    asked = parse_qs(urlparse(result.authorize_url).query)
+    assert asked["client_id"] == ["wide"]
+    assert set(asked["scope"][0].split()) == {"files.read", "offline_access", "files.write"}
+    assert set(registration.json["scope"].split()) == set(asked["scope"][0].split())
+    assert flows[result.flow_id].client_id == "wide"
+
+
 # -- disconnect ----------------------------------------------------------------------
 
 
@@ -462,7 +473,7 @@ async def test_disconnect_of_a_record_with_no_refresh_token_revokes_the_access_t
     monkeypatch.setattr(oauth_client, "revoke", _revoke)
     result = await disconnect(connection_id=CID)
     assert revoked == ["old-at"]
-    assert result.upstream_revoke_outcome == "success"
+    assert result.vendor_revocation == "revoked"
     assert CID in store.deleted
 
 
@@ -471,7 +482,7 @@ async def test_disconnect_when_discovery_fails_removes_the_connection(harness, f
     install_in_place(make_discovered_descriptor(mcp_url=f"{fake.base}/mcp"))
     records[CID] = _record(grant=ConnectionGrant(issuer=f"{fake.base}/a", client_id=APP_ID))
     result = await disconnect(connection_id=CID)
-    assert result.upstream_revoke_outcome == "failed"
+    assert result.vendor_revocation == "failed"
     assert CID in store.deleted
 
 
@@ -480,7 +491,7 @@ async def test_disconnect_when_the_client_is_missing_removes_the_connection(harn
     install_in_place(make_discovered_descriptor(mcp_url=_publish(fake)))
     records[CID] = _record(grant=ConnectionGrant(issuer=f"{fake.base}/a", client_id="row-gone"))
     result = await disconnect(connection_id=CID)
-    assert result.upstream_revoke_outcome == "failed"
+    assert result.vendor_revocation == "failed"
     assert _token_and_revoke_requests(fake) == []
     assert CID in store.deleted
 
@@ -492,7 +503,7 @@ async def test_disconnect_when_the_server_no_longer_lists_the_grants_issuer_send
     install_in_place(make_discovered_descriptor(mcp_url=_publish(fake, servers=("/b",))))
     records[CID] = _record(grant=ConnectionGrant(issuer=f"{fake.base}/a"))
     result = await disconnect(connection_id=CID)
-    assert result.upstream_revoke_outcome == "failed"
+    assert result.vendor_revocation == "failed"
     assert _token_and_revoke_requests(fake) == []
     assert CID in store.deleted
 
@@ -505,7 +516,7 @@ async def test_disconnect_when_the_vendor_app_names_another_server_sends_nothing
     await _vendor_app(client_store_fake, f"{fake.base}/b")
     records[CID] = _record(grant=ConnectionGrant(issuer=f"{fake.base}/a", client_id=APP_ID))
     result = await disconnect(connection_id=CID)
-    assert result.upstream_revoke_outcome == "failed"
+    assert result.vendor_revocation == "failed"
     assert _token_and_revoke_requests(fake) == []
     _no_secret_sent(fake)
     assert CID in store.deleted
@@ -520,7 +531,7 @@ async def test_disconnect_revokes_at_the_grants_server_with_the_vendor_app(
     records[CID] = _record(grant=ConnectionGrant(issuer=f"{fake.base}/a", client_id=APP_ID))
     fake.route("POST", "/a/revoke", Reply(status=200))
     result = await disconnect(connection_id=CID)
-    assert result.upstream_revoke_outcome == "success"
+    assert result.vendor_revocation == "revoked"
     (revoked,) = fake.requests_to("/a/revoke")
     assert revoked.form == {"token": "old-rt", "client_id": APP_ID, "client_secret": SECRET}
     assert CID in store.deleted
@@ -535,7 +546,7 @@ async def test_disconnect_at_a_revocation_endpoint_the_guard_refuses(
     await _vendor_app(client_store_fake, f"{fake.base}/a")
     records[CID] = _record(grant=ConnectionGrant(issuer=f"{fake.base}/a", client_id=APP_ID))
     result = await disconnect(connection_id=CID)
-    assert result.upstream_revoke_outcome == "failed"
+    assert result.vendor_revocation == "failed"
     assert CID in store.deleted
 
 
@@ -552,5 +563,5 @@ async def test_disconnect_of_a_declared_record_needs_no_client(harness, monkeypa
 
     monkeypatch.setattr(oauth_client, "revoke", _revoke)
     result = await disconnect(connection_id=CID)
-    assert result.upstream_revoke_outcome == "success"
+    assert result.vendor_revocation == "revoked"
     assert seen == [None]

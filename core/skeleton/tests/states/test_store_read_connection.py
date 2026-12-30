@@ -1,6 +1,6 @@
-"""Every stand-alone states-store read runs on the kit's ``read_connection``; a write never does.
+"""Each states-store read named here runs alone on the kit's ``read_connection``; a template write does not.
 
-A counting wrapper replaces ``read_connection`` in each store module, so every case counts the
+A counting wrapper replaces ``read_connection`` in each store module that opens one, so every case counts the
 autocommit read connections one call opens. Driven against the in-memory fake Postgres.
 """
 
@@ -14,14 +14,13 @@ import pytest
 from tai42_contract.states.models import StateSubject
 
 from tai42_skeleton.states.store import PostgresStatesStore
-from tai42_skeleton.states.store import attachments as attachments_module
 from tai42_skeleton.states.store import connection as connection_module
 from tai42_skeleton.states.store import declarations as declarations_module
 from tai42_skeleton.states.store import queries as queries_module
 from tai42_skeleton.states.store import records as records_module
-from tai42_skeleton.states.store import templates as templates_module
 
 from .conftest import FakeStatesPg
+from .owned_rows import TEMPLATE_OWNERSHIP
 
 _SUBJECT = StateSubject(target_kind="agent", target_name="a", kind="thread", key="t1")
 
@@ -38,24 +37,27 @@ def opened(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
             seen.append(conn.autocommit)
             yield conn
 
-    for module in (attachments_module, connection_module, declarations_module, queries_module, records_module):
+    for module in (connection_module, declarations_module, queries_module, records_module):
         monkeypatch.setattr(module, "read_connection", counting)
-    monkeypatch.setattr(templates_module, "read_connection", counting)
     return seen
 
 
 _READS: dict[str, Callable[[PostgresStatesStore], Awaitable[Any]]] = {
     "get_declaration": lambda s: s.get_declaration("alerts"),
     "list_declarations": lambda s: s.list_declarations(),
+    "list_declaration_ownership": lambda s: s.list_declaration_ownership(),
     "count_records": lambda s: s.count_records("alerts"),
     "count_records_for_targets": lambda s: s.count_records_for_targets("agent", ["a"]),
     "field_stats": lambda s: s.field_stats("alerts"),
     "get_template": lambda s: s.get_template("tpl"),
     "list_templates": lambda s: s.list_templates(),
-    "attached_template_counts": lambda s: s.attached_template_counts(),
+    "list_template_ownership": lambda s: s.list_template_ownership(),
+    "attached_template_states": lambda s: s.attached_template_states(),
     "get_attachment": lambda s: s.get_attachment("alerts", "tpl"),
     "list_attachments_for_state": lambda s: s.list_attachments_for_state("alerts"),
+    "list_attachments_to_record": lambda s: s.list_attachments_to_record("rec"),
     "list_attachments_of_template": lambda s: s.list_attachments_of_template("tpl"),
+    "list_states_attaching": lambda s: s.list_states_attaching(["tpl"]),
     "list_all_attachments": lambda s: s.list_all_attachments(),
     "read_record_view": lambda s: s.read_record_view("alerts", _SUBJECT),
     "export_records": lambda s: s.export_records("alerts"),
@@ -94,7 +96,9 @@ async def test_a_read_joining_a_callers_transaction_opens_none(
 async def test_a_write_opens_no_read_connection(
     states_pg: FakeStatesPg, store: PostgresStatesStore, opened: list[bool]
 ) -> None:
-    await store.upsert_template("tpl", {"type": "object"}, None, programs={})
+    await store.upsert_template(
+        "tpl", {"type": "object"}, None, programs={}, jq_source=None, ownership=TEMPLATE_OWNERSHIP
+    )
 
     assert opened == []
 

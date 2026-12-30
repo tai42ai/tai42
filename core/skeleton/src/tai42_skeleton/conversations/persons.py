@@ -508,13 +508,13 @@ class ConversationPersonStore:
         """Merge two persons of the SAME target into one and return the survivor.
 
         The store picks the survivor (earlier ``created_at``; ties by lexically smaller ``person_id``),
-        unions the absorbed addresses, repoints the absorbed index entries, and deletes the
-        absorbed row — one atomic unit, so callers never decide the survivor. The same step adds the
-        absorbed person and every id it had absorbed to the survivor's absorbed SET and points each of
-        them at the survivor; the threads' writer stamps are left as they are. ``merge(P, P)`` (both
-        ids the same live person) is a no-op returning P. A cross-target merge raises
-        :class:`CrossTargetMergeError`; a person whose erase is running raises
-        :class:`PersonErasingError`, with nothing written.
+        unions the absorbed addresses, repoints the absorbed index entries, gives a survivor with no
+        stored locale the absorbed person's, and deletes the absorbed row — one atomic unit, so callers
+        never decide the survivor. The same step adds the absorbed person and every id it had absorbed
+        to the survivor's absorbed SET and points each of them at the survivor; the threads' writer
+        stamps are left as they are. ``merge(P, P)`` (both ids the same live person) is a no-op
+        returning P. A cross-target merge raises :class:`CrossTargetMergeError`; a person whose erase
+        is running raises :class:`PersonErasingError`, with nothing written.
         """
         settings = self.settings
         async with client_ctx(RedisClient, settings.redis) as r:

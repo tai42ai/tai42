@@ -15,11 +15,11 @@ from pathlib import Path
 import pytest
 from starlette.requests import Request
 from starlette.responses import Response
-from tai42_contract.ownership import RecordOutOfReachError
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.boot_rules import SERVE_WORKERS_VAR
 from tai42_skeleton.app.lifecycle import lifespan
+from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import NotSupportedError
 from tai42_skeleton.routers import storage as router
@@ -29,11 +29,13 @@ from tai42_skeleton.storage.ownership import (
     choose_stored_file_store,
     stored_file_ownership,
     stored_file_registration,
+    stored_ids_starting_with,
 )
 from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX, ProviderStoredFileOwnership
 from tai42_skeleton.template import ResourceManager
 from tai42_skeleton.template.errors import NoStorageProviderError
 
+from .._fakes.app_storage import install_app_storage
 from .._fakes.bus import FakeBus
 from .._fakes.local_storage import install_local_storage
 from .._fakes.memory_storage import InMemoryBytesStorage
@@ -147,6 +149,7 @@ async def test_more_than_one_worker_with_no_database_answers_the_501(
     assert await _chosen_at_boot(monkeypatch, None) is None
     with pytest.raises(NotSupportedError, match=f"^{_NOT_CONFIGURED}$"):
         stored_file_ownership()
+    assert await stored_ids_starting_with(["a@"]) == []
 
 
 def test_a_store_chosen_once_is_the_process_s_whatever_a_later_choice_reads(unchosen: Callable[[bool], None]) -> None:
@@ -198,7 +201,7 @@ async def test_a_boot_whose_records_are_not_in_the_provider_writes_nothing_to_th
     unchosen(database)
     _process(monkeypatch, workers)
     provider = _WritesRecorded()
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
+    install_app_storage(monkeypatch, provider)
 
     await boot_stopped_at(monkeypatch, "_spawn_sessions_reaper", Manifest())
 
@@ -209,7 +212,7 @@ async def test_a_boot_choosing_the_provider_for_the_records_with_no_provider_reg
     monkeypatch: pytest.MonkeyPatch, unchosen: Callable[[bool], None]
 ) -> None:
     _process(monkeypatch, "1")
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", None)
+    install_app_storage(monkeypatch, None)
 
     await boot_stopped_at(monkeypatch, "_spawn_sessions_reaper", Manifest())
 
@@ -267,7 +270,9 @@ def provider_installed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
             provider,
             on_evicted=instance.app._fire_template_evicted,
             held_templates=app_held_templates,
+            held_alone=agent_holders_of,
             stored_uses=EveryStoredIdUsable,
+            stored_ids_starting_with=stored_ids_starting_with,
         ),
     )
     monkeypatch.setattr(instance.app, "_bus", FakeBus())
@@ -329,5 +334,3 @@ async def test_with_no_storage_provider_the_stored_file_kind_holds_no_file_for_t
 
     assert await registration.list_by_owner("alice") == []
     assert await registration.records_named(["a.txt"]) == []
-    with pytest.raises(RecordOutOfReachError):
-        await registration.write_enabled("a.txt", False)

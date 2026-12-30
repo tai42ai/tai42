@@ -132,6 +132,36 @@ async def test_a_run_that_stops_on_an_interrupt_ends_with_no_final() -> None:
     assert events == [LoopEvent("tool.call", {"call_id": "c1", "name": "ask", "arguments": {}}, "ai-1")]
 
 
+async def test_a_run_that_ends_on_its_tools_results_ends_with_no_final() -> None:
+    asking = AIMessage("words beside it", tool_calls=[_call("show", {}, "c1")], id="ai-1")
+    result = ToolMessage("shown", tool_call_id="c1", name="show", id="tool-1")
+
+    events = await _events(
+        ("updates", {"model": {"messages": [asking]}}),
+        ("updates", {"tools": {"messages": [result]}}),
+        ("updates", {"StopAfterTools.before_model": {"jump_to": "end"}}),
+    )
+
+    assert events == [
+        LoopEvent("tool.call", {"call_id": "c1", "name": "show", "arguments": {}}, "ai-1"),
+        LoopEvent("tool.result", {"call_id": "c1", "name": "show", "ok": True, "result": "shown"}, "tool-1"),
+    ]
+
+
+async def test_a_structured_answer_given_beside_a_tool_is_the_final() -> None:
+    answering = AIMessage("", tool_calls=[_call("Answer", {"value": 7}, "c9"), _call("lookup", {}, "c1")], id="ai-1")
+    result = ToolMessage("found", tool_call_id="c1", name="lookup", id="tool-1")
+
+    events = await _events(
+        ("updates", {"model": {"messages": [answering], "structured_response": {"value": 7}}}),
+        ("updates", {"tools": {"messages": [result]}}),
+        structured_tool_names=("Answer",),
+    )
+
+    assert [event.name for event in events] == ["tool.call", "tool.result", "message.final"]
+    assert events[-1] == LoopEvent("message.final", {"text": "", "structured": {"value": 7}}, "ai-1")
+
+
 async def test_an_overwritten_messages_write_is_read_as_its_value() -> None:
     final = AIMessage("done", id="ai-1")
 

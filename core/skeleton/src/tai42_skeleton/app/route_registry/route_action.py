@@ -11,9 +11,6 @@ from typing import Literal
 from starlette.requests import Request
 from starlette.responses import Response
 
-from tai42_skeleton.app.route_shapes import Literal as ShapeLiteral
-from tai42_skeleton.app.route_shapes import Shape
-
 Handler = Callable[[Request], Awaitable[Response]]
 
 
@@ -117,12 +114,3 @@ def _resolve_route_action(action: RouteAction | None, methods: tuple[str, ...], 
                 f"derives {method_to_action(method)!r}; a grantable route's class must equal its method"
             )
     return action
-
-
-def _shape_specificity(shape: Shape) -> int:
-    """A shape's specificity for match tie-breaking: its count of LITERAL segments.
-
-    A fixed segment out-ranks any template, so ``/api/x/y`` beats ``/api/x/{z}`` when both match
-    a concrete path.
-    """
-    return sum(1 for segment in shape if isinstance(segment, ShapeLiteral))

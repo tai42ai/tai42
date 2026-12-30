@@ -1,7 +1,7 @@
 """The registry seeding pipeline: stage forged fixture artifacts on the package
 index and drive the marketplace's real admin-seed + ingest until each version
 publishes — the shared browse catalog plus the per-scenario listings (zeta compat,
-epsilon/theta routers, eta, xi, omicron and pi mcp-server, mu/nu plugin-layer resolution, iota/kappa
+epsilon/theta routers, eta, xi, omicron and pi mcp-server, mu/nu plugin-layer resolution, iota/kappa/tau/upsilon
 descriptors)."""
 
 from __future__ import annotations
@@ -52,8 +52,18 @@ from tai42_e2e.fixture_catalog import (
     RHO_REF,
     SIGMA_PACKAGE,
     SIGMA_REF,
+    TAU_REF,
+    TAU_REPOSITORY_URL,
+    TAU_TAG_V1,
+    TAU_TAG_V2,
+    TAU_VERSION_V1,
+    TAU_VERSION_V2,
     THETA_PACKAGE,
     THETA_REF,
+    UPSILON_REF,
+    UPSILON_REPOSITORY_URL,
+    UPSILON_TAG,
+    UPSILON_VERSION,
     XI_PACKAGE,
     XI_REF,
     XI_VERSION,
@@ -66,6 +76,8 @@ from tai42_e2e.fixture_catalog import (
     _resolve_fixtures_dir,
     render_iota_descriptor,
     render_kappa_descriptor,
+    render_tau_descriptor,
+    render_upsilon_descriptor,
 )
 from tai42_e2e.marketplace import MarketplaceService
 from tai42_e2e.pkgsource import BuiltWheel, FixturePackageIndex, build_fixture_wheel
@@ -486,3 +498,38 @@ async def seed_kappa_listing(mp: MarketplaceService, index: FixturePackageIndex,
         version=KAPPA_VERSION,
         docs=_descriptor_docs("kappa"),
     )
+
+
+async def seed_upsilon_listing(mp: MarketplaceService, index: FixturePackageIndex, python: str) -> None:
+    """Publish the upsilon descriptor-only item (using the connector kappa ships) through the real admin-seed +
+    ingest pipeline, its server launched with ``python``.
+
+    Kept OUT of :func:`seed_fixture_catalog` like the other descriptor fixtures."""
+    await _seed_descriptor_version(
+        mp,
+        index,
+        ref=UPSILON_REF,
+        repository_url=UPSILON_REPOSITORY_URL,
+        tag=UPSILON_TAG,
+        plugin_yml=render_upsilon_descriptor(python),
+        version=UPSILON_VERSION,
+        docs=_descriptor_docs("upsilon"),
+    )
+
+
+async def seed_tau_listing(mp: MarketplaceService, index: FixturePackageIndex, python: str) -> None:
+    """Publish both versions of the tau descriptor-only listing (a connector of several sub-services beside an
+    ``mcp`` entry) through the real admin-seed + ingest pipeline, its servers launched with ``python``.
+
+    Kept OUT of :func:`seed_fixture_catalog` like the other descriptor fixtures."""
+    for version, tag in ((TAU_VERSION_V1, TAU_TAG_V1), (TAU_VERSION_V2, TAU_TAG_V2)):
+        await _seed_descriptor_version(
+            mp,
+            index,
+            ref=TAU_REF,
+            repository_url=TAU_REPOSITORY_URL,
+            tag=tag,
+            plugin_yml=render_tau_descriptor(python, version),
+            version=version,
+            docs=_descriptor_docs("tau"),
+        )

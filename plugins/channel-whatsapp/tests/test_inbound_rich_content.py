@@ -24,9 +24,11 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.interactions.models import LocationElement, MediaItem, MediaKind
 from tai42_kit.clients.testing import queued_response
+from tai42_kit.interactions import MediaIngestOwn
 from tai42_kit.net import MediaFetchError, UrlGuardError
 
 import tai42_channel_whatsapp.inbound  # noqa: F401  (route registration side-effect)
+from tai42_channel_whatsapp.connection import SendingNumber
 from tai42_channel_whatsapp.media_download import fetch_media_metadata
 
 from .conftest import (
@@ -39,6 +41,7 @@ from .conftest import (
     FakeRedis,
     _params_envelope,
     _seed_pending,
+    make_connection,
     signed_request,
 )
 
@@ -173,6 +176,23 @@ async def test_inbound_image_with_caption_ingests_and_bridges_typed_attachment(
     assert ingest["origin"].participant_identity == WA_ID
     assert ingest["origin"].message_id == _WAMID
     assert _SEEN_KEY in fake_redis.store
+
+
+@pytest.mark.parametrize("media", [{}, {"max_image_bytes": 10, "image_mime_allowlist": ["image/png"]}])
+async def test_a_numbers_own_caps_and_types_are_handed_to_the_ingest(
+    handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx, monkeypatch: pytest.MonkeyPatch, media
+):
+    stub_app.connectors.hold(make_connection(settings={"media": media}))
+    fake_httpx.get_responses.append(_meta_response())
+    stub_app.media.ingest_result = _ingested()
+    _stub_stream(monkeypatch)
+
+    await handler(
+        signed_request(_params_envelope({"id": _WAMID, "from": WA_ID, "type": "image", "image": {"id": "media-abc"}}))
+    )
+
+    (ingest,) = stub_app.media.ingest_calls
+    assert ingest["own"] == MediaIngestOwn.model_validate(media)
 
 
 async def test_inbound_image_ingest_source_is_the_byte_stream(
@@ -485,7 +505,7 @@ async def test_inbound_media_transient_metadata_fault_raises_and_releases_the_cl
 
 
 async def test_fetch_media_metadata_transport_fault_carries_no_url_or_token_in_the_chain(
-    stub_app, fake_httpx: FakeHttpx
+    number: SendingNumber, fake_httpx: FakeHttpx
 ):
     # A transport fault on the metadata GET: httpx's raw exception carries the request URL and, on
     # its ``.request``, the ``Authorization: Bearer`` header. The re-wrapped MediaFetchError must
@@ -494,7 +514,7 @@ async def test_fetch_media_metadata_transport_fault_carries_no_url_or_token_in_t
     fake_httpx.get_responses.append(raw)
 
     with pytest.raises(MediaFetchError) as ei:
-        await fetch_media_metadata("media-x")
+        await fetch_media_metadata(number, "media-x")
 
     exc = ei.value
     assert exc.transient is True  # a transport fault is transient (a redelivery may succeed)

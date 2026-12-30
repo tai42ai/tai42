@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from starlette.types import Message, Receive, Scope, Send
-from tai42_kit.interactions import media_ingest_cap_settings
+from tai42_kit.interactions import media_ingest_settings
 from tai42_kit.sandbox.settings import sandbox_settings
 
 from tai42_skeleton.app.route_registry import load_all_routes
@@ -26,7 +26,7 @@ def test_the_files_put_is_bounded_by_the_put_file_bound() -> None:
 def test_the_media_door_admits_its_largest_media_read_bound_with_its_multipart_framing() -> None:
     bound = _declared_bound("/api/media", "POST")
     assert bound is not None
-    assert bound > media_ingest_cap_settings().max_cap
+    assert bound > media_ingest_settings().max_cap
 
 
 async def _refusal_past_the_bound(path: str, template: str, method: str) -> tuple[int, dict[str, str]]:
@@ -67,5 +67,5 @@ async def test_a_files_put_past_its_bound_is_refused_with_the_transfer_bound_s_t
 
 async def test_a_media_upload_past_its_bound_is_refused_with_the_media_read_bound_s_text() -> None:
     status, body = await _refusal_past_the_bound("/api/media", "/api/media", "POST")
-    cap = media_ingest_cap_settings().max_cap
+    cap = media_ingest_settings().max_cap
     assert (status, body) == (413, {"error": f"the file exceeds the media read bound ({cap} bytes)"})

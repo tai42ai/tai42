@@ -10,9 +10,11 @@ from unittest.mock import AsyncMock, MagicMock
 import mcp
 import pytest
 from tai42_kit.compute import ComputePoolUnavailableError, compute_pool, stop_compute_pool
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, wait_reached
 
 from tai42_skeleton.manifest import Manifest
 
+from ..._fakes.client_sessions import StalledSession
 from ...connectors import mcp_fakes
 from ._credential_app import AppHarness, bound
 from ._doubles import _Mixin
@@ -173,7 +175,7 @@ def test_the_lifespan_exit_leaves_no_state_of_the_generation_it_served(monkeypat
 
     async def run():
         async with instance.app.app_context(manifest):
-            assert instance.app._mcp_bound_tools == {"acme": {"acme_send"}}
+            assert instance.app._mcp_bound_tools == {"acme": {"acme__send"}}
             instance.app._failed_mcps["other"] = {"status": "unavailable", "category": "error", "message": "m"}
 
     asyncio.run(run())
@@ -218,6 +220,20 @@ def test_a_later_app_context_on_the_same_loop_leases_a_pooled_client_anew_and_it
         "closed second",
         "exited second",
     ]
+
+
+async def test_the_stop_ends_a_notice_whose_client_reads_nothing():
+    from tai42_skeleton.app import instance
+
+    stalled = StalledSession()
+    async with asyncio.timeout(WAIT_TIMEOUT_S), instance.app.app_context(Manifest.model_validate({})):
+        registry = instance.app._session_registry
+        registry.track(stalled)
+        await registry.emit_list_changed("tool")
+        await wait_reached(stalled.asked, "the notice to the client that reads nothing")
+
+    assert registry._sends == set()
+    assert stalled.told == 0
 
 
 def test_the_lifespan_binds_the_refresh_owner_to_its_serving_loop_and_closes_it_at_shutdown():
@@ -269,7 +285,7 @@ def test_a_boot_resolves_no_credential_and_leaves_a_protected_entry_unbound(monk
 
     async def run():
         async with instance.app.app_context(harness.manifest()):
-            for title in (path.entry.title, other.title):
+            for title in (harness.title, other):
                 assert not bound(title)
                 assert instance.app._failed_mcps[title]["category"] == "auth"
 
@@ -282,7 +298,6 @@ def test_an_entry_that_fails_the_server_check_is_not_resolved_at_boot(monkeypatc
     from tai42_skeleton.app import instance
 
     harness = AppHarness(monkeypatch, path)
-    harness.entries = []
     forged = harness.forged()
     path.connect(expires_in=-5)
     path.mcp.reset(mcp_fakes.bearer_only("at-new"))

@@ -83,10 +83,11 @@ async def test_inspect_tools_return_empty_mappings_when_no_reply(tools, fake_ins
 
 async def test_inspect_tools_pass_replies_through_to_the_named_worker(tools, fake_inspect):
     fake, destinations = fake_inspect
-    fake._payload = {"celery@a": [{"id": "t1"}]}
+    task = {"id": "t1", "kwargs": {}}
+    fake._payload = {"celery@a": [task]}
     for name in ("backend_active_tasks", "backend_registered_tasks", "backend_worker_stats", "backend_worker_queues"):
-        assert await getattr(tools, name)(worker_name="celery@a") == {"celery@a": [{"id": "t1"}]}
-    assert await tools.backend_reserved_tasks() == {"celery@a": [{"id": "t1"}]}
+        assert await getattr(tools, name)(worker_name="celery@a") == {"celery@a": [task]}
+    assert await tools.backend_reserved_tasks() == {"celery@a": [task]}
     assert destinations == [["celery@a"]] * 4 + [None]
 
 
@@ -110,13 +111,35 @@ async def test_the_workers_are_ordered_by_name_whatever_the_order_they_answer_in
 
 @pytest.mark.parametrize("name", ["backend_active_tasks", "backend_reserved_tasks"])
 async def test_a_worker_s_running_and_prefetched_tasks_are_ordered_by_id(tools, fake_inspect, name):
-    fake_inspect[0]._payload = {"celery@a": [{"id": "t2"}, {"id": "t3"}, {"id": "t1"}]}
-    assert await getattr(tools, name)() == {"celery@a": [{"id": "t1"}, {"id": "t2"}, {"id": "t3"}]}
+    first, second, third = ({"id": task_id, "kwargs": {}} for task_id in ("t1", "t2", "t3"))
+    fake_inspect[0]._payload = {"celery@a": [second, third, first]}
+    assert await getattr(tools, name)() == {"celery@a": [first, second, third]}
+
+
+@pytest.mark.parametrize("name", ["backend_active_tasks", "backend_reserved_tasks"])
+async def test_a_listed_task_shows_the_placeholder_for_its_secret_argument(tools, fake_inspect, secret_tool, name):
+    job = {"backend_tool_name": secret_tool, "n": "job", "value": "s3cr3t"}
+    callback = {"id": "t2", "args": ["done", {"tool": "follow_up"}], "kwargs": {}}
+    fake_inspect[0]._payload = {"celery@a": [callback, {"id": "t1", "args": [], "kwargs": job}]}
+
+    listed = await getattr(tools, name)()
+
+    assert listed == {"celery@a": [{"id": "t1", "args": [], "kwargs": {**job, "value": "[secret]"}}, callback]}
+
+
+@pytest.mark.parametrize("name", ["backend_active_tasks", "backend_reserved_tasks"])
+async def test_a_listed_task_of_a_tool_the_app_does_not_hold_shows_no_argument(tools, fake_inspect, name):
+    job = {"backend_tool_name": "elsewhere", "n": "job"}
+    fake_inspect[0]._payload = {"celery@a": [{"id": "t1", "args": [], "kwargs": job}]}
+
+    listed = await getattr(tools, name)()
+
+    assert listed == {"celery@a": [{"id": "t1", "args": [], "kwargs": {**job, "n": "[secret]"}}]}
 
 
 @pytest.mark.parametrize("name", ["backend_active_tasks", "backend_reserved_tasks"])
 async def test_a_worker_that_failed_to_list_its_tasks_replies_its_error(tools, fake_inspect, name):
-    replies = {"celery@a": {"error": "RuntimeError('no')"}, "celery@b": [{"id": "t1"}]}
+    replies = {"celery@a": {"error": "RuntimeError('no')"}, "celery@b": [{"id": "t1", "kwargs": {}}]}
     fake_inspect[0]._payload = replies
     assert await getattr(tools, name)() == replies
 

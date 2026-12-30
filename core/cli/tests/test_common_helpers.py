@@ -182,8 +182,8 @@ def test_load_text_arg_returns_the_inline_text_as_written() -> None:
 
 def test_load_text_arg_reads_a_file_as_written(tmp_path) -> None:
     source = tmp_path / "program.jq"
-    source.write_text("{x: .y}\n")
-    assert _common.load_text_arg(None, str(source), param_hint="--m", file_param_hint="--m-file") == "{x: .y}\n"
+    source.write_bytes(b"{x: .y}\r\n\n")
+    assert _common.load_text_arg(None, str(source), param_hint="--m", file_param_hint="--m-file") == "{x: .y}\r\n\n"
 
 
 def test_load_text_arg_reads_stdin_for_dash(monkeypatch: pytest.MonkeyPatch) -> None:

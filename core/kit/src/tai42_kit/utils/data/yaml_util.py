@@ -4,9 +4,10 @@ Manifests are hand-authored AND machine-edited, so writes must keep comments,
 key ordering, and formatting intact. The helpers here use a ruamel.yaml
 round-trip (``rt``) pipeline for exactly that, while keeping ``!ENV`` tags alive
 as ``"!ENV <value>"`` marker strings so a resolved value never bakes to disk. The run-time
-read, which resolves the tags, stands beside them.
+read, which resolves the markers, stands beside them.
 """
 
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
@@ -122,6 +123,10 @@ def _empty_document(text: str) -> CommentedMap:
     return _make_yaml().load("\n".join([*kept, "{}\n"]))
 
 
+class ManifestShapeError(TypeError):
+    """A manifest whose top-level document is not a mapping."""
+
+
 def load_manifest(text: str) -> CommentedMap:
     """Parse manifest YAML into a round-trip document.
 
@@ -136,13 +141,13 @@ def load_manifest(text: str) -> CommentedMap:
         comments of a text that holds nothing else.
 
     Raises:
-        TypeError: If the top-level document is not a mapping.
+        ManifestShapeError: If the top-level document is not a mapping.
     """
     data = _make_yaml().load(text)
     if data is None:
         return _empty_document(text)
     if not isinstance(data, CommentedMap):
-        raise TypeError(f"Manifest must be a mapping, got {type(data).__name__}.")
+        raise ManifestShapeError(f"Manifest must be a mapping, got {type(data).__name__}.")
     return data
 
 
@@ -155,7 +160,7 @@ class ManifestTagError(ValueError):
 
 
 def parse_manifest_expanded(text: str) -> Any:
-    """Parse manifest YAML with its ``!ENV`` tags expanded to their resolved values — the runtime view.
+    """Parse manifest YAML with its ``!ENV`` markers expanded to the process env's values — the runtime view.
 
     A text that holds no value, an empty file included, is an empty manifest. A document of another type
     than a mapping is returned as it is, for the caller to refuse.
@@ -165,11 +170,11 @@ def parse_manifest_expanded(text: str) -> Any:
         ManifestTagError: If a value is one its YAML tag does not take.
     """
     import yaml
-    from pyaml_env import parse_config
+
+    from tai42_kit.utils.data.env_marker_resolution import resolve_markers
 
     try:
-        # ``parse_config`` takes an empty text for a missing one and raises.
-        parsed = parse_config(data=text) if text else None
+        parsed = resolve_markers(text, os.environ)
     except yaml.YAMLError:
         raise
     except Exception as exc:

@@ -30,7 +30,7 @@ host-process compute record of :mod:`~tai42_kit.sandbox.host_compute_record`
 compute's record its session's facts (:mod:`~tai42_kit.sandbox.host_session_facts`). A provider whose
 compute is held by a holder process starts it with :func:`~tai42_kit.sandbox.holder_start.start_holder`. Every
 interactive exec handle is bounded by the one :class:`~tai42_kit.sandbox.exec_deadline.ExecDeadline`
-its exec fixes as it starts.
+its exec fixes as it starts, and by nothing where the exec is started with no deadline.
 Both one-shot runners below end the exec at the exec output bound as at its timeout, the output
 kept to the bound in a :class:`~tai42_kit.sandbox.exec_bounds.OneShotOutput`.
 A provider whose execs run inside a

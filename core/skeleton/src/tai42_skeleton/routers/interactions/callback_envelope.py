@@ -7,25 +7,17 @@ query string and the body bytes alike), and answer through :func:`callback_json`
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Awaitable, Callable
-from typing import Any
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
-from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.net.request_body import RequestBodyTooLargeError, read_bounded_body
 
 from tai42_skeleton.interactions.settings import InteractionsSettings
-from tai42_skeleton.interactions.store import InteractionStore
 
 from .pages import _BASE_HEADERS
 
 __all__ = ["callback_json", "callback_post", "callback_post_size_guard"]
-
-# The parent package's own object, captured at import time: a later ``from ... import`` reads the
-# parent attribute, stale mid-reload. The seam symbols are read through it at call time.
-_pkg = sys.modules["tai42_skeleton.routers.interactions"]
 
 
 def callback_json(payload: dict, status_code: int) -> JSONResponse:
@@ -48,19 +40,14 @@ async def callback_post_size_guard(request: Request, settings: InteractionsSetti
 
 
 async def callback_post(
-    request: Request,
-    settings: InteractionsSettings,
-    act: Callable[[Request, Any, InteractionStore, InteractionsSettings, bytes], Awaitable[Response]],
+    request: Request, settings: InteractionsSettings, act: Callable[[Request, bytes], Awaitable[Response]]
 ) -> Response:
-    """Answer a ticketed POST with ``act``, given the store's client and the body bytes the size guard read.
+    """Answer a ticketed POST with ``act``, given the body bytes the size guard read.
 
-    The size guard runs before the store is looked at and an unconfigured store is the doors' own
-    uniform 404, so this public route tells an outsider nothing of whether the store is configured.
+    The size guard runs before the ticket is looked at, so this public route tells an outsider
+    nothing of whether the store is configured.
     """
     raw = await callback_post_size_guard(request, settings)
     if isinstance(raw, Response):
         return raw
-    if not _pkg.interactions_store_configured():
-        return callback_json({"error": "not found"}, 404)
-    async with _pkg.client_ctx(RedisClient, settings.redis) as r:
-        return await act(request, r, InteractionStore(settings.key_prefix), settings, raw)
+    return await act(request, raw)

@@ -18,6 +18,7 @@ import pytest
 from tai42_contract.agent_kinds import UnseenLine
 from tai42_contract.doors import DoorDeclaration
 from tai42_contract.interactions import MediaKind
+from tai42_contract.ownership import HeldNameGoneError
 from tai42_contract.sessions import EMPTY_INPUT_REFUSAL, HandedInput, SessionInput
 from tai42_contract.states import StateAttach, StateBinding, StateContext, StateUpdate, SubjectCandidates
 from tai42_kit.utils.state_context import state_context
@@ -40,7 +41,9 @@ from tai42_skeleton.sessions.input_binding import BoundInput, InputBinding
 from tai42_skeleton.sessions.input_shaping import ShapedInput, ShapedLine
 from tai42_skeleton.sessions.inputs import read_input
 from tai42_skeleton.sessions.store import count_open_sessions_of_agent
+from tai42_skeleton.sessions.template_store import agent_template_store
 
+from .._fakes.settled_attaches import settled
 from .conftest import SessionWorld
 
 pytestmark = pytest.mark.integration
@@ -53,7 +56,7 @@ _FIRE = StateContext(door="beacon", candidates=None, thread=None)
 _SHAPED = ShapedInput(text="the beacon fired", unseen=[ShapedLine(role="user", content="before the fire")])
 
 _BINDING = InputBinding(
-    state_binding=StateBinding(states=[StateAttach(state="status", updates=[StateUpdate(template_jq="mark")])]),
+    attaches=settled(StateBinding(states=[StateAttach(state="status", updates=[StateUpdate(template_jq="mark")])])),
     state_context=StateContext(
         door="beacon", candidates=SubjectCandidates(target_kind="session", target_name="s-1"), thread=None
     ),
@@ -128,6 +131,30 @@ async def test_a_fire_handed_over_again_delivers_the_input_it_delivered(world: S
     assert again == HandedInput(session_id=session_id, input_id=input_id, turn=1)
     assert first.input_id == input_id
     assert len(await world.events_named(session_id, "input.received")) == 1
+
+
+@pytest.mark.parametrize("claim", [_beacon_claim("k-3"), None], ids=["the key's session", "one for the fire"])
+async def test_a_fire_at_an_agent_no_template_stands_under_reads_it_deleted(
+    world: SessionWorld, claim: RecordKeyClaim | None
+) -> None:
+    with pytest.raises(HeldNameGoneError, match=r"^agent helper does not exist \(deleted\)$"):
+        await _fired(AgentTarget("helper", claim), _fire_id())
+
+
+async def test_a_fire_at_an_agent_deleted_since_its_key_s_session_opened_reads_it_deleted(world: SessionWorld) -> None:
+    claim = _beacon_claim("k-4")
+    first = await _fired(AgentTarget(world.agent, claim), _fire_id())
+    await world.until_event(first.session_id, "turn.ended")
+    await agent_template_store().soft_delete(world.agent)
+
+    with pytest.raises(HeldNameGoneError, match=rf"^agent {world.agent} does not exist \(deleted\)$"):
+        await _fired(AgentTarget(world.agent, claim), _fire_id())
+
+
+async def test_a_fire_at_a_session_no_record_stands_under_reads_it_deleted(world: SessionWorld) -> None:
+    gone = str(uuid.uuid4())
+    with pytest.raises(HeldNameGoneError, match=rf"^session {gone} does not exist \(deleted\)$"):
+        await _fired(SessionTarget(gone), _fire_id())
 
 
 async def test_an_agent_target_whose_session_ended_after_its_look_up_is_looked_up_once_more(

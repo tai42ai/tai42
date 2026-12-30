@@ -13,7 +13,7 @@ from __future__ import annotations
 import datetime
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Final, TypeGuard
 
@@ -25,8 +25,9 @@ from tai42_contract.interactions.models.form_dates import (
     closed_period,
     days_from_today,
 )
+from tai42_contract.states.ops import json_equal
 
-from tai42_kit.interactions.form_fields import FormShapes, holds
+from tai42_kit.interactions.form_fields import FormShapes, fields_of, holds
 from tai42_kit.utils.data.number_text import number_text
 
 __all__ = [
@@ -45,6 +46,8 @@ __all__ = [
     "evaluate_visible_when",
     "field_names_of",
     "hidden_fields",
+    "hidden_in_group",
+    "is_conditional",
     "range_end_floors",
     "resolve_moving_dates",
 ]
@@ -205,13 +208,14 @@ def evaluate_visible_when(predicate: Mapping[str, Any], values: Mapping[str, Any
 
     ``equals`` is visible iff the controlling field equals the given value; ``in`` iff its
     value is one of the given list; ``notEmpty`` iff its value is present and not an empty
-    string / list / object. An absent controlling value reads as unset (``None``).
+    string / list / object. Values compare as JSON: a boolean equals only a boolean, never ``1``
+    or ``0``. An absent controlling value reads as unset (``None``).
     """
     controlling = values.get(predicate["field"])
     if "equals" in predicate:
-        return controlling == predicate["equals"]
+        return json_equal(controlling, predicate["equals"])
     if "in" in predicate:
-        return controlling in predicate["in"]
+        return any(json_equal(controlling, one) for one in predicate["in"])
     # notEmpty
     return controlling not in (None, "", [], {})
 
@@ -226,21 +230,46 @@ def _is_visible_when(predicate: Any) -> TypeGuard[Mapping[str, Any]]:
     )
 
 
-def hidden_fields(properties: Mapping[str, Any], values: Mapping[str, Any]) -> set[str]:
-    """The ``properties`` HIDDEN by their ``visibleWhen`` predicate for the submitted ``values``.
+def is_conditional(node: Mapping[str, Any]) -> bool:
+    """Whether a schema ``node`` states a ``visibleWhen``."""
+    return "visibleWhen" in node
 
-    A property with no predicate is always visible. The predicate is evaluated on the
-    submitted values once (no cascading re-evaluation): the documented meaning of a
-    conditional field. A nested predicate reads its own group's values; one that does not name a field
-    and exactly one test hides nothing.
+
+def hidden_fields(properties: Mapping[str, Any], values: Mapping[str, Any]) -> set[str]:
+    """The ``properties`` of one group HIDDEN for its ``values``.
+
+    A property is hidden when its ``visibleWhen`` predicate does not hold for the values as they
+    stand, or when the property the predicate names is itself hidden. One with no predicate, or with
+    a predicate that does not name a field and exactly one test, is always visible.
     """
+    return _hidden([properties], values)
+
+
+def hidden_in_group(nodes: Iterable[dict[str, Any]], values: Mapping[str, Any]) -> set[str]:
+    """The fields HIDDEN for the ``values`` of one group that the schema ``nodes`` describe together.
+
+    The nodes are judged as the one group they join (:func:`hidden_fields`); a field several of them
+    declare is hidden where any one's predicate hides it.
+    """
+    return _hidden(map(fields_of, nodes), values)
+
+
+def _hidden(declared: Iterable[Mapping[str, Any]], values: Mapping[str, Any]) -> set[str]:
+    # The fields hidden of the one group whose properties are ``declared`` in one or more parts.
     hidden: set[str] = set()
-    for name, prop in properties.items():
+    controlled: list[tuple[str, str]] = []
+    for name, prop in (field for properties in declared for field in properties.items()):
         if not isinstance(prop, Mapping):
             continue
         predicate = prop.get("visibleWhen")
-        if _is_visible_when(predicate) and not evaluate_visible_when(predicate, values):
+        if not _is_visible_when(predicate):
+            continue
+        if evaluate_visible_when(predicate, values):
+            controlled.append((str(name), predicate["field"]))
+        else:
             hidden.add(str(name))
+    while newly := {name for name, controller in controlled if controller in hidden and name not in hidden}:
+        hidden |= newly
     return hidden
 
 

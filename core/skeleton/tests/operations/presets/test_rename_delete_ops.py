@@ -7,20 +7,31 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from typing import Any
 
 import pytest
 from tai42_contract.presets import PresetBody
 from tai42_contract.presets.errors import PresetExistsError, PresetNameConflictError
 from tai42_contract.tools import ReferenceHolder
+from tai42_kit.time_testing import poll_until
 
+import tai42_skeleton.db.locks as db_locks
 from tai42_skeleton.app import instance
+from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.lock_keys import PRESET_LOCK_NAMESPACE
 from tai42_skeleton.operations import BadRequestError, ConflictError
 from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.operations.presets import fanout
+from tai42_skeleton.operations.presets import rename as rename_door
+from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 
+from ..._fakes.advisory_locks import FakeAdvisoryLocks
+from ..._fakes.caller_identity import bound_caller_identity
+from ..._fakes.live_principals import every_owner_live
+from ..._fakes.ownership_check import set_ownership_gate
 from ..._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS
-from .conftest import _create, _manifest
+from .conftest import _create, _manifest, after_the_check, preset_stored, take_after_the_check
 
 Event = tuple[str, ...]
 
@@ -60,15 +71,15 @@ def _record_rename_steps(
     re_point_error: str | None = None,
     unbind_error: str | None = None,
 ) -> None:
-    """Record every bind, unbind and store move the rename makes, in order, delegating to the real ones.
+    """Record every bind, unbind and document move the rename makes, in order, delegating to the real ones.
 
-    ``re_point_error`` makes the store move back from ``v2`` to ``greet`` raise it; ``unbind_error`` makes
+    ``re_point_error`` makes the move back from ``v2`` to ``greet`` raise it; ``unbind_error`` makes
     unbinding ``v2`` raise it.
     """
     mgr = instance.app.preset_manager
     real_reload, real_remove = mgr.reload, mgr.remove
-    store_cls = type(instance.app.presets.store)
-    real_store_rename = store_cls.rename_preset
+    store_cls = type(instance.app.versioning.store)
+    real_store_rename = store_cls.rename
 
     async def reload(name: str) -> None:
         events.append(("reload", name))
@@ -80,15 +91,15 @@ def _record_rename_steps(
             raise RuntimeError(unbind_error)
         await real_remove(name)
 
-    async def store_rename(self, old: str, new: str):
+    async def store_rename(self, kind: str, old: str, new: str, *, tx=None, checked=None):
         events.append(("store", old, new))
         if re_point_error is not None and (old, new) == ("v2", "greet"):
             raise RuntimeError(re_point_error)
-        return await real_store_rename(self, old, new)
+        return await real_store_rename(self, kind, old, new, tx=tx, checked=checked)
 
     monkeypatch.setattr(mgr, "reload", reload)
     monkeypatch.setattr(mgr, "remove", remove)
-    monkeypatch.setattr(store_cls, "rename_preset", store_rename)
+    monkeypatch.setattr(store_cls, "rename", store_rename)
 
 
 def _record_fanout(monkeypatch: pytest.MonkeyPatch, events: list[Event]) -> None:
@@ -130,11 +141,11 @@ def test_rename_store_exists_maps_409(versioning_pg, monkeypatch) -> None:
         async with instance.app.app_context(_manifest()):
             await _create("old", fixed_kwargs={"units": "v"})
 
-            async def boom(self, a, b):
+            async def boom(self, a, b, *, checked):
                 raise PresetExistsError(b)
 
             monkeypatch.setattr(type(instance.app.presets.store), "rename_preset", boom)
-            with pytest.raises(ConflictError, match="already exists"):
+            with pytest.raises(ConflictError, match=r"^new is taken by preset new$"):
                 await preset_ops.rename_preset(name="old", new_name="new")
 
     asyncio.run(run())
@@ -145,11 +156,11 @@ def test_rename_store_name_conflict_maps_409(versioning_pg, monkeypatch) -> None
         async with instance.app.app_context(_manifest()):
             await _create("old", fixed_kwargs={"units": "v"})
 
-            async def boom(self, a, b):
+            async def boom(self, a, b, *, checked):
                 raise PresetNameConflictError(b)
 
             monkeypatch.setattr(type(instance.app.presets.store), "rename_preset", boom)
-            with pytest.raises(ConflictError, match="collides with an existing tool"):
+            with pytest.raises(ConflictError, match=r"^new is taken by another tool$"):
                 await preset_ops.rename_preset(name="old", new_name="new")
 
     asyncio.run(run())
@@ -167,7 +178,7 @@ def test_rename_compensates_and_maps_exists_on_reload_failure(versioning_pg, mon
                 raise PresetExistsError(name)
 
             monkeypatch.setattr(instance.app.preset_manager, "reload", reload_boom)
-            with pytest.raises(ConflictError, match="already exists"):
+            with pytest.raises(ConflictError, match=r"^new is taken by preset new$"):
                 await preset_ops.rename_preset(name="old", new_name="new")
             # The store move was compensated: the preset stays live under its old name.
             assert (await instance.app.presets.store.get_preset("old")).name == "old"
@@ -189,7 +200,7 @@ def test_rename_compensates_and_maps_name_conflict_on_reload_failure(versioning_
                 raise PresetNameConflictError(name)
 
             monkeypatch.setattr(instance.app.preset_manager, "reload", reload_boom)
-            with pytest.raises(ConflictError, match="collides with an existing tool"):
+            with pytest.raises(ConflictError, match=r"^new is taken by another tool$"):
                 await preset_ops.rename_preset(name="old", new_name="new")
             assert cascaded == []
 
@@ -197,6 +208,33 @@ def test_rename_compensates_and_maps_name_conflict_on_reload_failure(versioning_
 
 
 # -- rename: the rename cascades and their undo --------------------------------
+
+
+def test_a_rename_undone_is_moved_back_in_the_ends_of_the_owner_who_ended_meanwhile(versioning_pg, monkeypatch) -> None:
+    moves: list[Event] = []
+    set_ownership_gate(monkeypatch, enable=True)
+    every_owner_live(monkeypatch)
+
+    async def move(_conn: Any, *moved: str) -> None:
+        moves.append(moved)
+
+    monkeypatch.setattr(rename_door, "move_name_in_open_ends_on", move)
+
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            with bound_caller_identity("alice"):
+                await _create("old", fixed_kwargs={"units": "v"})
+
+                async def reload_boom(name):
+                    raise RuntimeError("the bind failed")
+
+                monkeypatch.setattr(instance.app.preset_manager, "reload", reload_boom)
+                with pytest.raises(RuntimeError, match="the bind failed"):
+                    await preset_ops.rename_preset(name="old", new_name="new")
+            assert await preset_stored("old")
+
+    asyncio.run(run())
+    assert moves == [("alice", "presets", "new", "old")]
 
 
 def test_rename_calls_every_cascade_once_per_tool_pair_after_the_new_name_binds(versioning_pg, monkeypatch) -> None:
@@ -469,5 +507,156 @@ def test_delete_conflicted_hard_delete_failure_reraises(versioning_pg, monkeypat
             monkeypatch.setattr(type(instance.app.versioning.store), "delete", del_boom)
             with pytest.raises(RuntimeError, match="hard delete kaput"):
                 await preset_ops.delete_preset(name="weather")
+
+    asyncio.run(run())
+
+
+def test_a_rename_refuses_a_branch_name_the_body_makes_that_is_taken(versioning_pg) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _create("p", fixed_kwargs={"units": "v"}, extensions=[["exta"]])
+            await _create("q_exta", fixed_kwargs={"units": "v"})
+
+            with pytest.raises(ConflictError, match=r"^q_exta is taken by preset q_exta$"):
+                await preset_ops.rename_preset(name="p", new_name="q")
+            with pytest.raises(ConflictError, match=r"^p_exta is taken by preset p$"):
+                await preset_ops.rename_preset(name="p", new_name="p_exta")
+
+            assert instance.app.preset_manager.is_registered("p")
+
+    asyncio.run(run())
+
+
+def test_a_rename_whose_branch_name_was_taken_since_its_check_is_a_conflict(versioning_pg, monkeypatch) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _create("o", extensions=[["exta"]])
+            take_after_the_check(monkeypatch, rename_door, "p_exta")
+
+            with pytest.raises(ConflictError, match=r"^p_exta is taken by preset p_exta$"):
+                await preset_ops.rename_preset(name="o", new_name="p")
+
+            assert await preset_stored("o")
+            assert not await preset_stored("p")
+            assert instance.app.preset_manager.is_registered("o")
+            assert not instance.app.preset_manager.is_registered("p")
+
+    asyncio.run(run())
+
+
+async def _display_name(tool_name: str) -> str | None:
+    row = await instance.app.tool_meta.store.get_meta(tool_name)
+    return None if row is None else row.display_name
+
+
+def test_a_rename_whose_branch_name_another_worker_took_keeps_its_display_row(versioning_pg, monkeypatch) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _create("o", extensions=[["exta"]])
+            await instance.app.tool_meta.store.merge_meta("o_exta", patch={"display_name": "Mine branch"})
+            take_after_the_check(monkeypatch, rename_door, "p_exta", display_name="Taker", bound=False)
+
+            with pytest.raises(ConflictError, match=r"^p_exta is taken by preset p_exta$"):
+                await preset_ops.rename_preset(name="o", new_name="p")
+
+            assert await _display_name("p_exta") == "Taker"
+            assert await _display_name("o_exta") == "Mine branch"
+            assert await preset_stored("o")
+            assert not await preset_stored("p")
+            assert instance.app.preset_manager.is_registered("o")
+            assert not instance.app.preset_manager.is_registered("p")
+
+    asyncio.run(run())
+
+
+def test_a_rename_whose_body_another_worker_replaced_since_its_check_is_a_conflict(versioning_pg, monkeypatch) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _create("o")
+            store = instance.app.presets.store
+            after_the_check(monkeypatch, rename_door, lambda: store.save_version("o", extensions=[["exta"]]))
+
+            with pytest.raises(ConflictError, match=r"^version 1 of preset 'o' is no longer the active one$"):
+                await preset_ops.rename_preset(name="o", new_name="p")
+
+            assert (await store.get_preset("o")).active_version == 2
+            assert not await preset_stored("p")
+            assert instance.app.preset_manager.is_registered("o")
+            assert not instance.app.preset_manager.is_registered("p")
+            assert not await instance.app.tools.has_tool("p_exta")
+
+    asyncio.run(run())
+
+
+def test_a_rename_moves_the_branches_its_stored_body_composes(versioning_pg) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _create("o")
+            # Another worker's save, not reloaded here yet: this worker still binds ``o`` without its branch.
+            await instance.app.presets.store.save_version("o", extensions=[["exta"]])
+            await instance.app.tool_meta.store.merge_meta("o_exta", patch={"display_name": "Mine branch"})
+
+            await preset_ops.rename_preset(name="o", new_name="p")
+
+            tools = instance.app.tools
+            assert [await tools.has_tool(name) for name in ("p", "p_exta", "o", "o_exta")] == [True, True, False, False]
+            assert await _display_name("p_exta") == "Mine branch"
+            assert await _display_name("o_exta") is None
+            assert not await preset_stored("o")
+
+    asyncio.run(run())
+
+
+def test_a_rename_holds_the_names_it_leaves_until_its_rows_are_re_keyed(versioning_pg, monkeypatch) -> None:
+    locks = FakeAdvisoryLocks()
+    monkeypatch.setattr(db_locks, "pinned_connection", locks.pinned_connection)
+
+    async def create_elsewhere() -> None:
+        """Another worker's create of ``o_exta``: stored with its display row under its name's lock, bound nowhere."""
+        body = PresetBody(base_tool="weather", description="d", fixed_kwargs={}, extensions=[])
+        async with preset_ops.advisory_names_lock(SKELETON_COMPONENT, PRESET_LOCK_NAMESPACE, ["o_exta"]):
+            await instance.app.versioning.store.create(
+                "preset", "o_exta", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
+            await instance.app.tool_meta.store.merge_meta("o_exta", patch={"display_name": "Taker"})
+
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _create("o", extensions=[["exta"]])
+            await instance.app.tool_meta.store.merge_meta("o_exta", patch={"display_name": "Mine branch"})
+            mgr = instance.app.preset_manager
+            reload = mgr.reload
+            creates: list[asyncio.Task[None]] = []
+
+            async def reload_then_meet_the_create(name: str) -> None:
+                await reload(name)
+                creates.append(asyncio.create_task(create_elsewhere()))
+                await poll_until(lambda: locks.contended.is_set() or creates[0].done())
+
+            monkeypatch.setattr(mgr, "reload", reload_then_meet_the_create)
+            await preset_ops.rename_preset(name="o", new_name="p")
+            await creates[0]
+
+            assert await preset_stored("o_exta")
+            assert await _display_name("o_exta") == "Taker"
+            assert await _display_name("p_exta") == "Mine branch"
+
+    asyncio.run(run())
+
+
+def test_a_failed_overlay_write_leaves_the_preset_undeleted(versioning_pg, monkeypatch) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _create("p", fixed_kwargs={"units": "v"})
+
+            async def database_gone(self, tool_name: str, *, tx=None) -> None:
+                raise RuntimeError("the database is gone")
+
+            monkeypatch.setattr(PostgresToolMetaStore, "delete_meta", database_gone)
+            with pytest.raises(RuntimeError, match="the database is gone"):
+                await preset_ops.delete_preset(name="p")
+
+            assert await preset_stored("p")
+            assert instance.app.preset_manager.is_registered("p")
 
     asyncio.run(run())

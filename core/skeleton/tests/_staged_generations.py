@@ -8,8 +8,9 @@ imported once per worker, so nothing repopulates them and every later test on th
 sees empty registries.
 
 The participant set is read from the staging functions themselves: every module-level
-global of ``registry_staging`` that ``begin/commit/abort_staging_all`` reference. A global
-newly staged there is therefore snapshotted here with no edit to this file.
+global of ``registry_staging`` that ``begin/commit/abort_staging_all`` reference, a tuple of
+participants read member by member. A global newly staged there is therefore snapshotted here
+with no edit to this file.
 
 Each participant keeps its generations inside the kit's staged-registry primitives (every
 class defined in ``tai42_kit.registry.staged``), reached through the participant's own
@@ -27,6 +28,7 @@ from contextlib import contextmanager
 from types import FunctionType
 from typing import Any
 
+import pytest
 from tai42_kit.registry import staged as staged_primitives
 
 from tai42_skeleton.app import registry_staging
@@ -67,10 +69,11 @@ def staged_primitives_of(participant: Any) -> list[Any]:
 def staged_participants() -> dict[str, Any]:
     """Every ``registry_staging`` global the three staging phases reference, by name.
 
-    Raises ``TypeError`` for a referenced global that holds no attribute state to snapshot
-    (a function, or a container of participants), or that reaches no kit staged primitive
-    (its generations live somewhere this helper cannot find), so a restructured staging
-    module or registry fails the suite loudly instead of leaving a participant unrestored.
+    A referenced tuple stands for its members, each named by its place in it. Raises
+    ``TypeError`` for a participant that holds no attribute state to snapshot (a function, or
+    any other container), or that reaches no kit staged primitive (its generations live
+    somewhere this helper cannot find), so a restructured staging module or registry fails the
+    suite loudly instead of leaving a participant unrestored.
     """
     namespace = vars(registry_staging)
     participants: dict[str, Any] = {}
@@ -79,19 +82,36 @@ def staged_participants() -> dict[str, Any]:
             if name not in namespace:
                 continue  # an attribute name (``commit_staging``), not a module global
             value = namespace[name]
-            if isinstance(value, FunctionType) or not hasattr(value, "__dict__"):
-                raise TypeError(
-                    f"registry_staging.{name} ({type(value).__name__}) is referenced by a staging phase "
-                    "but holds no attribute state to snapshot; extend this helper to cover it"
-                )
-            if not isinstance(value, _STAGED_PRIMITIVE_TYPES) and not staged_primitives_of(value):
-                raise TypeError(
-                    f"registry_staging.{name} ({type(value).__name__}) is referenced by a staging phase "
-                    "but reaches no staged-registry primitive whose generations could be saved; "
-                    "extend this helper to cover it"
-                )
-            participants[name] = value
+            if isinstance(value, tuple):
+                participants |= {f"{name}[{place}]": member for place, member in enumerate(value)}
+            else:
+                participants[name] = value
+    for name, value in participants.items():
+        _refuse_unsaveable(name, value)
     return participants
+
+
+def _refuse_unsaveable(name: str, value: Any) -> None:
+    if isinstance(value, FunctionType) or not hasattr(value, "__dict__"):
+        raise TypeError(
+            f"registry_staging.{name} ({type(value).__name__}) is referenced by a staging phase "
+            "but holds no attribute state to snapshot; extend this helper to cover it"
+        )
+    if not isinstance(value, _STAGED_PRIMITIVE_TYPES) and not staged_primitives_of(value):
+        raise TypeError(
+            f"registry_staging.{name} ({type(value).__name__}) is referenced by a staging phase "
+            "but reaches no staged-registry primitive whose generations could be saved; "
+            "extend this helper to cover it"
+        )
+
+
+def stage_in_place_of_the_route_registry(monkeypatch: pytest.MonkeyPatch, stand_in: Any) -> None:
+    """Have the staging phases drive ``stand_in`` where they drive the route registry."""
+    staged = registry_staging._STAGED_GLOBALS
+    assert route_registry in staged
+    monkeypatch.setattr(
+        registry_staging, "_STAGED_GLOBALS", tuple(stand_in if each is route_registry else each for each in staged)
+    )
 
 
 def saved_objects() -> list[Any]:

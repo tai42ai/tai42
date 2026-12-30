@@ -22,6 +22,7 @@ from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.states.outbox import outcome as outcome_mod
 from tai42_skeleton.states.outbox.apply import apply_row, in_flight_tasks
 
+from ..._fakes.caller_identity import deployment_caller
 from ..conftest import REAL_POSTGRES_FIXTURES
 from .conftest import OutboxBed, execute, hold_on_outcome, new_turn
 
@@ -40,19 +41,20 @@ async def stamped(marks: OutboxBed) -> AsyncIterator[OutboxBed]:
     for a write held for the reply's outcome."""
     template = f"tp-{uuid.uuid4().hex[:12]}"
     program = {"purpose": "update", "writes": [["by"]], "jq": {"content": _STAMPS}}
-    await marks.svc.put_template(
-        StateTemplateDocument.model_validate(
-            {
-                "name": template,
-                "schema": {"type": "object", "properties": {"by": {"type": "array"}}},
-                "template_jq": {
-                    "stamp": {**program, "params": ["label"]},
-                    "stamp_outcome": {**program, "params": ["label", "status"]},
-                },
-            }
-        ),
-        replace=False,
-    )
+    with deployment_caller():
+        await marks.svc.put_template(
+            StateTemplateDocument.model_validate(
+                {
+                    "name": template,
+                    "schema": {"type": "object", "properties": {"by": {"type": "array"}}},
+                    "template_jq": {
+                        "stamp": {**program, "params": ["label"]},
+                        "stamp_outcome": {**program, "params": ["label", "status"]},
+                    },
+                }
+            ),
+            replace=False,
+        )
     await marks.svc.attach(marks.state, template, AttachBody(path=["s"]))
     yield marks
     await execute("DELETE FROM state_attachments WHERE state = %s", (marks.state,))

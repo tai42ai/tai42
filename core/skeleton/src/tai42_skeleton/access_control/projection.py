@@ -42,11 +42,13 @@ evaluated live at the gate.
 DENYING a candidate is not an error (it is exactly what the gate does) and simply omits
 that candidate.
 
-**Cache:** keyed on ``(user_id, policy_version, sorted(effective_scopes),
-claims_digest)`` — fuller than the policy cache's ``(user_id, version)`` because the
-projection also depends on the caller's effective scopes and identity claims, neither
-reconstructable from ``user_id`` alone. Every scope/route/policy mutation bumps the
-version, so a route-table edit invalidates projections with no new machinery.
+**Cache:** everything but the tools (:class:`_ProjectedSurface`), keyed on ``(user_id,
+policy_version, sorted(effective_scopes), claims_digest)`` — fuller than the policy cache's
+``(user_id, version)`` because the projection also depends on the caller's effective scopes
+and identity claims, neither reconstructable from ``user_id`` alone. Every
+scope/route/policy mutation bumps the version, so a route-table edit invalidates
+projections with no new machinery. The tools are never cached: a tool's registration and a
+preset's ownership change without moving the version.
 """
 
 from __future__ import annotations
@@ -56,6 +58,7 @@ import json
 import logging
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -67,10 +70,10 @@ from tai42_kit.utils.async_cache import AsyncCache
 
 from tai42_skeleton.access_control import management
 from tai42_skeleton.access_control.coverage import is_public_only, scopes_cover
-from tai42_skeleton.access_control.path_canon import canonicalize_path
+from tai42_skeleton.access_control.path_canon import canonicalize_path, routed_path
 from tai42_skeleton.access_control.policy import PolicyEnforcer, RenderedCondition, policy_enforcer, render_condition
 from tai42_skeleton.access_control.projection_pattern_sampling import _sample_path_for_pattern, pattern_open_prefix
-from tai42_skeleton.access_control.role_gate import declares_any_authenticated, resolve_route_meta, route_template_regex
+from tai42_skeleton.access_control.role_gate import declares_any_authenticated, resolve_route_meta
 from tai42_skeleton.access_control.role_grants import role_level_decision_for_route
 from tai42_skeleton.access_control.settings import AccessControlSettings, access_control_settings
 from tai42_skeleton.access_control.standing import JqPass, Standing, StandingDenied, jq_passes, resolve_standing
@@ -78,7 +81,9 @@ from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.app.route_registry import RouteMetadata, route_registry
+from tai42_skeleton.app.route_registry.serving_order import path_pattern
 from tai42_skeleton.app.sub_mcp_app import sub_mcp_access_pattern, sub_mcp_mount_url
+from tai42_skeleton.authz.condition_view import bound_conditions_view
 from tai42_skeleton.operations.errors import standing_changed_refusal
 from tai42_skeleton.routers.paths import RUN_TOOL_PATH, TOOL_RUNS_PATH
 from tai42_skeleton.sub_mcp.store import get_sub_mcp_store
@@ -285,7 +290,7 @@ async def _jq_admits(
     method: str,
     route: RouteMetadata | None,
 ) -> bool:
-    """Whether every condition pass (the key's, then the owner's for an owned key) admits the canonical probe.
+    """Whether every condition pass (the key's, then the owner's for an owned key) admits the probe path.
 
     The SAME passes the backend enforces, so a fenced route is denied here exactly as it is at
     the edge. A genuine policy DENY returns ``False``; a jq/render/store INFRASTRUCTURE fault (a
@@ -294,7 +299,7 @@ async def _jq_admits(
     """
     try:
         for jq_pass, rendered in passes:
-            await enforcer.enforce(jq_pass.context_for(method, path, route), rendered)
+            await enforcer.enforce(jq_pass.context_for(method, canonicalize_path(path), route), rendered)
     except AuthenticationError:
         return False
     return True
@@ -304,10 +309,25 @@ async def _jq_admits(
 
 
 _ProjectionKey = tuple[str, int, _FrozenScopes, _FrozenClaims]
-_projections: AsyncCache[_ProjectionKey, ProjectionResult] | None = None
 
 
-def _projection_cache(settings: AccessControlSettings) -> AsyncCache[_ProjectionKey, ProjectionResult]:
+@dataclass(frozen=True)
+class _ProjectedSurface:
+    """The cached part of a projection: all but the tools."""
+
+    owner_user_id: str | None
+    principal: PrincipalRef | None
+    admin: bool
+    routes: list[RouteEntry]
+    projected_pairs: set[tuple[str, str]]
+    route_patterns: list[PatternEntry]
+    sub_mcp: list[SubMcpEntry]
+
+
+_projections: AsyncCache[_ProjectionKey, _ProjectedSurface] | None = None
+
+
+def _projection_cache(settings: AccessControlSettings) -> AsyncCache[_ProjectionKey, _ProjectedSurface]:
     """The memoized projection cache, mirroring ``PolicyEnforcer``'s cache.
 
     Same ``cache_size`` / ``cache_ttl_seconds`` bound. Version participates in the key, so
@@ -336,7 +356,7 @@ def reset_projection_cache() -> None:
 
 
 async def build_projection(user_id: str, effective_scopes: list[str], claims: Mapping[str, Any]) -> ProjectionResult:
-    """The caller's capability projection (cached, version-keyed).
+    """The caller's capability projection: its surface cached and version-keyed, its tools read now.
 
     ``user_id``, ``effective_scopes``, and ``claims`` come from the request; the caller's
     policy — and, for an owned key, the owner's policy — are fetched INTERNALLY through
@@ -346,14 +366,28 @@ async def build_projection(user_id: str, effective_scopes: list[str], claims: Ma
     version = await policy_enforcer(settings).current_policy_version()
     wrapper = _FrozenClaims(dict(claims), _claims_digest(claims))
     scopes = _FrozenScopes(list(effective_scopes))
-    return await _projection_cache(settings).get_or_load(
-        (user_id, version, scopes, wrapper), lambda: _build_uncached(user_id, version, scopes, wrapper)
+    surface = await _projection_cache(settings).get_or_load(
+        (user_id, version, scopes, wrapper), lambda: _build_surface(user_id, version, scopes, wrapper)
+    )
+    return ProjectionResult(
+        user_id=user_id,
+        owner_user_id=surface.owner_user_id,
+        principal=surface.principal,
+        admin=surface.admin,
+        public_resource_id=settings.public_resource_id,
+        scopes=scopes.scopes,
+        routes=surface.routes,
+        route_patterns=surface.route_patterns,
+        sub_mcp=surface.sub_mcp,
+        tools=await _project_tools(surface.projected_pairs, surface.sub_mcp),
+        mintable=_mintable(),
+        access_control_enabled=True,
     )
 
 
-async def _build_uncached(
+async def _build_surface(
     user_id: str, version: int, scopes: _FrozenScopes, wrapper: _FrozenClaims
-) -> ProjectionResult:
+) -> _ProjectedSurface:
     settings = access_control_settings()
     # ORIGINAL-order scopes (the wrapper keys the cache on the sorted tuple, but jq must
     # evaluate the exact order the gate does — see ``_FrozenScopes``).
@@ -385,24 +419,19 @@ async def _build_uncached(
 
     admits = await _build_admits(enforcer, standing, effective_scopes, claims, live_ctx, user_id, version)
 
-    routes, projected_pairs = await _project_routes(verifier, settings, scope_set, version, admits)
-    route_patterns = await _project_route_patterns(verifier, settings, scope_set, version, admits)
-    sub_mcp = await _project_sub_mcp(verifier, settings, scope_set, version, admits)
-    tools = await _project_tools(projected_pairs, sub_mcp)
+    async with bound_conditions_view(standing):
+        routes, projected_pairs = await _project_routes(verifier, settings, scope_set, version, admits)
+        route_patterns = await _project_route_patterns(verifier, settings, scope_set, version, admits)
+        sub_mcp = await _project_sub_mcp(verifier, settings, scope_set, version, admits)
 
-    return ProjectionResult(
-        user_id=user_id,
+    return _ProjectedSurface(
         owner_user_id=owner_claim,
         principal=principal,
         admin=admin,
-        public_resource_id=settings.public_resource_id,
-        scopes=effective_scopes,
         routes=routes,
+        projected_pairs=projected_pairs,
         route_patterns=route_patterns,
         sub_mcp=sub_mcp,
-        tools=tools,
-        mintable=_mintable(),
-        access_control_enabled=True,
     )
 
 
@@ -441,7 +470,7 @@ async def _build_admits(
     """Build the ``admits(path, method)`` predicate the request gate runs, so ``projection ⊆ gate`` holds.
 
     The predicate is the jq passes ∧ per-tag LEVEL decision the request gate runs, over a
-    canonical probe path. Each pass's condition is rendered ONCE per build (it is invariant
+    routed probe path. Each pass's condition is rendered ONCE per build (it is invariant
     across every probe — only ``.request`` varies), then reused for every probe.
     """
     passes: list[tuple[JqPass, RenderedCondition]] = []
@@ -490,11 +519,14 @@ async def _project_routes(
     for meta in _registry_routes():
         # A templated path is probed on a representative concrete instance, never on its
         # brace literal; the entry keeps the template as its path.
-        sample = _sample_path_for_pattern(route_template_regex(meta.path).pattern) if "{" in meta.path else meta.path
-        if sample is None:
+        probe = (
+            _sample_path_for_pattern(path_pattern(meta.path).pattern, routed_path)
+            if "{" in meta.path
+            else routed_path(meta.path)
+        )
+        if probe is None:
             logger.info("access_control: projection excluding non-sampleable route template %r", meta.path)
             continue
-        probe = canonicalize_path(sample)
         allowed = [
             method
             for method in meta.methods
@@ -526,11 +558,10 @@ async def _project_route_patterns(
         scope_id = mappings.get(template_url)
         if scope_id is None:
             continue
-        sample = _sample_path_for_pattern(regex)
-        if sample is None:
+        representative = _sample_path_for_pattern(regex, canonicalize_path)
+        if representative is None:
             logger.info("access_control: projection excluding non-sampleable route pattern %r", regex)
             continue
-        representative = canonicalize_path(sample)
         if not await _path_reachable(verifier, settings, scope_set, version, representative, "GET"):
             continue
         if not await admits(representative, "GET"):

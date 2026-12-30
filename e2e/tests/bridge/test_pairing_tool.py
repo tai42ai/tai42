@@ -8,19 +8,22 @@ No agent, no ``ask``: the tool runs directly under the route's runs_as key and i
 return is delivered over the channel.
 
 The leg pins the whole contract: a route extracting ``.code`` delivers a well-formed pair
-code, a second route extracting ``.expires_at`` delivers an ISO-8601 future expiry, and the
-delivered code is GENUINE — redeeming it from another channel links the two conversations. The
-operator composes any invite wording around these two fields; the platform ships neither link
-nor phrasing.
+code and keeps it masked in its record, a second route extracting ``.expires_at`` delivers an
+ISO-8601 future expiry, and the delivered code is GENUINE — redeeming it from another channel links
+the two conversations. The operator composes any invite wording around these two fields; the platform
+ships neither link nor phrasing.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from datetime import UTC, datetime
 
 import pytest
+from tai42_skeleton.conversations.pair_code_mask import PAIR_CODE_MASK
 
+from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, WHATSAPP_INBOUND_PATH, post_inbound
 from tai42_e2e.manifests import (
     BRIDGE_TWILIO_CLIENT,
     BRIDGE_TWILIO_CLIENT_B,
@@ -30,15 +33,7 @@ from tai42_e2e.manifests import (
     BRIDGE_WHATSAPP_PHONE_ID,
 )
 
-from ._bridge_support import (
-    LINKED_TEXT,
-    PAIR_CODE_RE,
-    TWILIO_INBOUND_PATH,
-    WHATSAPP_INBOUND_PATH,
-    BridgeHarness,
-    post_inbound,
-    wait_send_to,
-)
+from ._bridge_support import LINKED_TEXT, PAIR_CODE_RE, BridgeHarness, transcript_path, wait_send_to
 
 pytestmark = [
     pytest.mark.needs(
@@ -85,7 +80,7 @@ async def test_get_pairing_code_tool_route_mints_a_live_code(bridge: BridgeHarne
     # multichannel ON — and the target here IS this tool, so it opts itself in.
     await bridge.set_target_config(target_kind="tool", target_name=_TOOL, multichannel=True)
 
-    await _tool_route(bridge, uniq, channel="twilio", our_identity=BRIDGE_TWILIO_FROM, reply_expr=".code")
+    code_route = await _tool_route(bridge, uniq, channel="twilio", our_identity=BRIDGE_TWILIO_FROM, reply_expr=".code")
     await _tool_route(bridge, uniq, channel="twilio", our_identity=BRIDGE_TWILIO_FROM_B, reply_expr=".expires_at")
     await _tool_route(bridge, uniq, channel="whatsapp", our_identity=BRIDGE_WHATSAPP_PHONE_ID, reply_expr=".code")
 
@@ -98,6 +93,10 @@ async def test_get_pairing_code_tool_route_mints_a_live_code(bridge: BridgeHarne
     (code_reply,) = await wait_send_to(bridge.fake_twilio, to=BRIDGE_TWILIO_CLIENT, needle="LINK-")
     code = code_reply["body"]
     assert PAIR_CODE_RE.fullmatch(code), f"the tool's .code reply is not a bare pair code: {code!r}"
+    thread = transcript_path(code_route, f"bridge:{code_route}:{BRIDGE_TWILIO_CLIENT}")
+    (item,) = (await bridge.api().get(thread))["items"]
+    assert item["answer"] == PAIR_CODE_MASK
+    assert code not in json.dumps(item)
 
     # The ``.expires_at`` route: the tool's other contract field, delivered as an ISO-8601 UTC
     # future expiry.

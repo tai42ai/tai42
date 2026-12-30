@@ -18,10 +18,6 @@ A shape no Flow control checks (``format: email``) stops the person inside the f
 fires the published Flow's own Footer or control action against the data endpoint, which
 refuses a bad value on the submit and on its own step only, runs a declared field reaction
 without judging shapes, and completes the form on good values.
-
-The Flow encryption provisioning door registers the public half of the stack's business key
-for the default or a named sending number, and refuses a caller with no key (401) or a
-non-admin key (403) before any Graph call.
 """
 
 from __future__ import annotations
@@ -41,8 +37,8 @@ from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from tai42_e2e import wait_absent_async
 from tai42_e2e.asks import ask_over
+from tai42_e2e.channel_doors import WHATSAPP_INBOUND_PATH, post_inbound
 from tai42_e2e.channel_stubs import TINY_PNG
-from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import (
     BRIDGE_TWILIO_CLIENT,
     BRIDGE_WHATSAPP_CLIENT,
@@ -58,10 +54,9 @@ from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.session_log import events_named
 
 from ._bridge_support import (
-    WHATSAPP_INBOUND_PATH,
+    WHATSAPP_FLOW_DATA_PATH,
     BridgeHarness,
     flow_components_of_type,
-    post_inbound,
     tool_text,
     wait_channel_send_count,
     whatsapp_flow_action_request,
@@ -73,6 +68,7 @@ from ._bridge_support import (
 pytestmark = [
     pytest.mark.needs("kind:identity"),
     pytest.mark.leg("mock", "whatsapp"),
+    pytest.mark.usefixtures("bridge_default_accounts"),
 ]
 
 
@@ -336,7 +332,7 @@ async def test_ask_round_trip_over_whatsapp(bridge: BridgeHarness, uniq: Callabl
     )
     try:
         await wait_one_send(bridge.fake_whatsapp, question)
-        # The signed reply on the same pair correlates and forwards to the callback door.
+        # The signed reply on the same pair correlates and answers the question.
         reply = bridge.whatsapp_inbound(
             phone_number_id=BRIDGE_WHATSAPP_PHONE_ID, wa_id=BRIDGE_WHATSAPP_CLIENT, text=ask_answer
         )
@@ -1473,12 +1469,12 @@ _EMAIL_SENTENCE = "Enter a valid email address"
 def _sent_flow(bridge: BridgeHarness, send: dict) -> tuple[dict, str, dict]:
     """The published Flow JSON a form send opens, its flow token and the entry screen's data.
 
-    Asserts the Flow published endpoint-driven against the configured data endpoint (a shape
+    Asserts the Flow published endpoint-driven against the deployment's own data endpoint (a shape
     the endpoint checks makes it so) and that the send navigates to the entry screen.
     """
     parameters = send["payload"]["interactive"]["action"]["parameters"]
     created = next(flow for flow in bridge.fake_whatsapp.flows if flow["id"] == parameters["flow_id"])
-    assert created["endpoint_uri"] == bridge.stack.config.env["CHANNEL_WHATSAPP_FLOW_ENDPOINT_URI"]
+    assert created["endpoint_uri"] == f"{bridge.stack.origin(bridge.stack.port_b)}{WHATSAPP_FLOW_DATA_PATH}"
     flow_json = json.loads(created["flow_json"])
     assert flow_json["data_api_version"] == "3.0"
     assert parameters["flow_action"] == "navigate"
@@ -2639,13 +2635,28 @@ async def test_freeform_notify_reaches_an_unlisted_recipient(bridge: BridgeHarne
 
 
 @pytest.mark.needs(
-    "kind:channels:whatsapp", "helper:whatsapp", "setting:router:notifications", "setting:tool:notify_user"
+    "kind:channels:whatsapp",
+    "helper:whatsapp",
+    "setting:router:notifications",
+    "setting:seeded-access-control",
+    "setting:tool:notify_user",
+    "topology:replicas",
 )
 async def test_template_to_cold_unlisted_recipient_is_refused(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     marker = uniq("l7-cold")
-    wa_id = _fresh_wa_id()  # never allowlisted, never seen inbound
+    wa_id = _fresh_wa_id()  # never allowlisted, never seen inbound on the number the template leaves from
+
+    # They wrote to another number, which took the message: they are that number's contact alone.
+    other_number, wamid = _fresh_phone_id(), f"wamid.{marker}"
+    await bridge.connection_id("whatsapp", other_number)
+    written = bridge.whatsapp_inbound(phone_number_id=other_number, wa_id=wa_id, text=uniq("l7-cold-in"), wamid=wamid)
+    taken = await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, written, port=bridge.stack.port_b)
+    assert taken.status_code == 200, taken.text
+    calls = [call.payload for call in bridge.fake_whatsapp.calls.named("messages")]
+    assert [call["phone_number_id"] for call in calls if call.get("message_id") == wamid] == [other_number]
+
     async with bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token) as mcp:
         result = await mcp.call_tool(
             "notify_user",
@@ -2659,6 +2670,7 @@ async def test_template_to_cold_unlisted_recipient_is_refused(
         )
     assert result.is_error
     assert "refused" in tool_text(result)
+    assert f"not a known contact of {BRIDGE_WHATSAPP_PHONE_ID}" in tool_text(result)
     assert bridge.fake_whatsapp.payloads_matching(marker) == []
 
 
@@ -2699,59 +2711,6 @@ async def test_template_to_known_contact_recipient_succeeds(bridge: BridgeHarnes
     assert len(sends) == 1
     assert sends[0]["type"] == "template"
     assert sends[0]["to"] == wa_id
-
-
-_FLOW_ENCRYPTION_PATH = "/api/channels/whatsapp/flow-encryption"
-
-
-@pytest.mark.needs("kind:channels:whatsapp", "setting:seeded-access-control")
-async def test_flow_encryption_registers_the_public_key_for_the_default_number(bridge: BridgeHarness) -> None:
-    data = await bridge.api().post(_FLOW_ENCRYPTION_PATH, json={})
-
-    assert data["phone_number_id"] == BRIDGE_WHATSAPP_PHONE_ID
-    assert "BEGIN PUBLIC KEY" in data["public_key"]
-    assert bridge.fake_whatsapp.public_keys == [
-        {
-            "token": "e2e-whatsapp-access-token",
-            "phone_number_id": BRIDGE_WHATSAPP_PHONE_ID,
-            "business_public_key": data["public_key"],
-        }
-    ]
-
-
-@pytest.mark.needs("kind:channels:whatsapp", "setting:seeded-access-control")
-async def test_flow_encryption_registers_for_a_named_number(bridge: BridgeHarness) -> None:
-    other = _fresh_phone_id()
-
-    data = await bridge.api().post(_FLOW_ENCRYPTION_PATH, json={"phone_number_id": other})
-
-    assert data["phone_number_id"] == other
-    assert [record["phone_number_id"] for record in bridge.fake_whatsapp.public_keys] == [other]
-    assert bridge.fake_whatsapp.public_keys[0]["business_public_key"] == data["public_key"]
-
-
-@pytest.mark.needs("kind:channels:whatsapp", "setting:seeded-access-control")
-async def test_flow_encryption_refuses_a_caller_without_a_key(bridge: BridgeHarness) -> None:
-    anon = ApiClient(bridge.stack.origin(bridge.stack.port_b))
-
-    refused = await anon.request_raw("POST", _FLOW_ENCRYPTION_PATH, json={})
-
-    assert refused.status_code == 401, refused.text
-    assert refused.json() == {"error": "Authentication required"}
-    assert bridge.fake_whatsapp.public_keys == []
-
-
-@pytest.mark.needs("kind:channels:whatsapp", "setting:seeded-access-control")
-async def test_flow_encryption_refuses_a_non_admin_key(bridge: BridgeHarness, uniq: Callable[[str], str]) -> None:
-    # The scoped key reaches every route through the path-scope table but is not an
-    # administrator, so the admin-only fence refuses it.
-    scoped = await bridge.mint_key(user_id=uniq("flow-enc-scoped"), scopes=["e2e-all"])
-
-    refused = await bridge.api(token=scoped).request_raw("POST", _FLOW_ENCRYPTION_PATH, json={})
-
-    assert refused.status_code == 403, refused.text
-    assert refused.json() == {"error": "Forbidden"}
-    assert bridge.fake_whatsapp.public_keys == []
 
 
 # --- withdrawing an open form: the pair is released, nothing is said, the next form goes out ---

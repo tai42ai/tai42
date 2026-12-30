@@ -127,7 +127,7 @@ def test_a_required_date_and_time_left_empty_is_refused_beside_one_read_in_the_q
 
 def _refuse(zone: str | None, *, schema: dict[str, Any] = _SCHEMA, **flags: bool) -> None:
     channel = cast("Channel", SimpleNamespace(supports_form_delivery=True, **flags))
-    refuse_unrenderable_channel_form("sms", channel, schema, "When?", reacting=False, time_zone=zone)
+    refuse_unrenderable_channel_form("sms", channel, schema, "When?", option_fields=(), reacting=False, time_zone=zone)
 
 
 def test_a_channel_that_reads_a_clock_time_needs_the_asks_zone() -> None:
@@ -161,7 +161,7 @@ def test_the_send_record_of_a_form_names_the_zone_it_was_asked_in() -> None:
         schema=_SCHEMA,
         time_zone="Europe/Paris",
     )
-    assert _sent_part("When?", frame).time_zone == "Europe/Paris"
+    assert _sent_part(frame).time_zone == "Europe/Paris"
 
 
 @pytest.mark.parametrize("zone", ["Europe/Paris", None])

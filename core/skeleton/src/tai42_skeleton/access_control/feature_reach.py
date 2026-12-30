@@ -44,20 +44,26 @@ async def readable_feature_tags(tags: Collection[str]) -> frozenset[str]:
         return asked
     if identity is None or identity.user_id is None:
         return frozenset()
-    standing, version = await _resolved_standing(identity.user_id, verified_claims=identity.claims)
+    try:
+        standing, version = await _resolved_standing(identity.user_id, verified_claims=identity.claims)
+    except StandingDenied as denied:
+        raise PermissionDeniedError(STANDING_REFUSALS[denied.reason]) from denied
     return await _granted_reads(standing, version, asked)
 
 
 async def principal_readable_feature_tags(principal: str, tags: Collection[str]) -> frozenset[str]:
     """The tags among ``tags`` the account ``principal`` may READ, as :func:`readable_feature_tags` reads a caller's.
 
-    Its standing is its stored policy's alone: an admin reads every tag, and a principal that cannot carry authority
-    raises ``PermissionDeniedError``.
+    Its standing is its stored policy's alone: an admin reads every tag, and a principal that cannot carry authority,
+    a disabled one among them, reads none.
     """
     asked = frozenset(tags)
     if not asked or not access_control_settings().enable:
         return asked
-    standing, version = await _resolved_standing(principal, verified_claims=None)
+    try:
+        standing, version = await _resolved_standing(principal, verified_claims=None)
+    except StandingDenied:
+        return frozenset()
     if standing.is_admin:
         return asked
     return await _granted_reads(standing, version, asked)
@@ -67,11 +73,7 @@ async def _resolved_standing(user_id: str, *, verified_claims: Mapping[str, Any]
     """``user_id``'s standing at the current policy version, and that version."""
     enforcer = policy_enforcer(access_control_settings())
     version = await enforcer.current_policy_version()
-    try:
-        standing = await resolve_standing(enforcer, user_id, version=version, verified_claims=verified_claims)
-    except StandingDenied as denied:
-        raise PermissionDeniedError(STANDING_REFUSALS[denied.reason]) from denied
-    return standing, version
+    return await resolve_standing(enforcer, user_id, version=version, verified_claims=verified_claims), version
 
 
 async def _granted_reads(standing: Standing, version: int, asked: frozenset[str]) -> frozenset[str]:

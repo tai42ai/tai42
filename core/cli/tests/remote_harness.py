@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from collections.abc import Callable, Iterable
 from typing import Any
 
 import httpx
+import pytest
 from click.testing import CliRunner, Result
 
 from tai42_cli import app as app_module
@@ -88,8 +90,8 @@ def serve_through(monkeypatch, handler: Handler) -> None:
     """Point every client the ``tai`` app opens at a fake server built from ``handler``."""
     transport = httpx.MockTransport(handler)
 
-    def _client(self: AppContext, *, anonymous: bool = False) -> ApiClient:
-        return ApiClient(self.server_url, None if anonymous else self.api_key, transport=transport)
+    def _client(self: AppContext, *, anonymous: bool = False, server: str | None = None) -> ApiClient:
+        return ApiClient(server or self.server_url, None if anonymous else self.api_key, transport=transport)
 
     monkeypatch.setattr(AppContext, "client", _client)
     monkeypatch.setenv("TAI_API_KEY", "test-key")
@@ -114,3 +116,33 @@ def run_cli(
     serve_through(monkeypatch, handler)
     full_args = (["--json"] if json_output else []) + args
     return CliRunner().invoke(app_module.app, full_args, input=stdin)
+
+
+def printed_examples(monkeypatch: pytest.MonkeyPatch, *command: str) -> list[list[str]]:
+    """The arguments a POSIX shell hands ``tai`` for each example of ``command``'s help, copied with all its lines and
+    the same off a terminal of every width."""
+    narrow, *wider = [_copied_examples(monkeypatch, command, columns) for columns in (80, 100, 200)]
+    for copied in wider:
+        assert copied == narrow
+    return [_shell_arguments(example) for example in narrow]
+
+
+def _copied_examples(monkeypatch: pytest.MonkeyPatch, command: Iterable[str], columns: int) -> list[str]:
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - --help exits before any call
+        raise AssertionError("--help must not reach the server")
+
+    monkeypatch.setenv("COLUMNS", str(columns))
+    result = run_cli(monkeypatch, handler, [*command, "--help"])
+    assert result.exit_code == 0, result.output
+    # The help pads each line to the terminal's width.
+    printed = "\n".join(line.strip() for line in strip_ansi(result.output).splitlines())
+    return re.findall(r"Example:\s+``(tai .+?)``", printed, re.DOTALL)
+
+
+def _shell_arguments(command: str) -> list[str]:
+    # A placeholder such as ``<id>`` is a value to fill in, which a shell reads as a redirection.
+    filled = re.sub(r"<[^<>]+>", "value", command)
+    script = f"set -e\ntai() {{ printf '%s\\0' \"$@\"; }}\n{filled}\n"
+    ran = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False)
+    assert ran.returncode == 0, f"{command}\n{ran.stderr}"
+    return ran.stdout.split("\0")[:-1]

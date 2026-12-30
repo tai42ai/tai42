@@ -1,7 +1,12 @@
-"""``owner_transfers``: one row per administrator's one-record transfer, and the hold its worker keeps on it."""
+"""``owner_transfers``: one row per administrator's one-record transfer, and the hold its worker keeps on it.
+
+A row is written before the record's owner is, and marked landed once the owner is written: one not
+marked may or may not have changed its record, which only the record shows.
+"""
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, cast
@@ -13,15 +18,32 @@ from tai42_skeleton.ownership.holds import LAPSED, LEASE_AHEAD, lease_seconds
 
 _COLUMNS: Final = (
     "id, kind, name, former_owner, former_owner_name, former_owner_kind, owner, owner_name, "
-    "transferred_by, transferred_by_name, transferred_at"
+    "transferred_by, transferred_by_name, transferred_at, landed_at"
 )
 
 _INSERT_SQL: Final = (
     f"INSERT INTO owner_transfers ({_COLUMNS}, holder, lease_until) "  # noqa: S608 -- constant fragment
     "VALUES (%(id)s, %(kind)s, %(name)s, %(former_owner)s, %(former_owner_name)s, %(former_owner_kind)s, "
-    "%(owner)s, %(owner_name)s, %(transferred_by)s, %(transferred_by_name)s, %(transferred_at)s, "
+    "%(owner)s, %(owner_name)s, %(transferred_by)s, %(transferred_by_name)s, %(transferred_at)s, %(landed_at)s, "
     f"%(holder)s, {LEASE_AHEAD})"
 )
+
+# ``told_at IS NULL`` holds of every row not landed; it is what the table's partial index covers;
+# ordered by former owner, so two settles lock the former owners' end rows in one order.
+_UNLANDED_SQL: Final = (
+    f"SELECT {_COLUMNS} FROM owner_transfers "  # noqa: S608 -- constant fragment
+    "WHERE told_at IS NULL AND landed_at IS NULL AND kind = %(kind)s AND name = ANY(%(names)s) "
+    "ORDER BY former_owner"
+)
+
+_READ_SQL: Final = f"SELECT {_COLUMNS} FROM owner_transfers WHERE id = %(id)s"  # noqa: S608 -- constant fragment
+
+# Neither is fenced by the row's holder: the mark is written under the record's lock by its transfer, or by a
+# write of the record that shows it landed, and lands twice without harm; the delete under the record's lock
+# alone, by the worker or the completer.
+_LANDED_SQL: Final = "UPDATE owner_transfers SET landed_at = now() WHERE id = %(id)s"
+
+_DELETE_SQL: Final = "DELETE FROM owner_transfers WHERE id = %(id)s"
 
 _TOLD_SQL: Final = "UPDATE owner_transfers SET told_at = now(), holder = NULL WHERE id = %(id)s AND holder = %(holder)s"
 
@@ -37,7 +59,10 @@ _TAKE_UNTOLD_SQL: Final = (
 
 @dataclass(frozen=True, slots=True)
 class TransferRow:
-    """One transfer as it landed: the three principals' names and the former owner's kind as they stood."""
+    """One transfer: the three principals' names and the former owner's kind as they stood at its write.
+
+    ``landed_at`` is ``None`` until the record's owner rewrite is known to have landed.
+    """
 
     id: str
     kind: str
@@ -50,6 +75,7 @@ class TransferRow:
     transferred_by: str
     transferred_by_name: str
     transferred_at: datetime
+    landed_at: datetime | None
 
 
 def _row(values: tuple[Any, ...]) -> TransferRow:
@@ -65,6 +91,7 @@ def _row(values: tuple[Any, ...]) -> TransferRow:
         transferred_by,
         transferred_by_name,
         transferred_at,
+        landed_at,
     ) = values
     return TransferRow(
         id=str(row_id),
@@ -78,14 +105,42 @@ def _row(values: tuple[Any, ...]) -> TransferRow:
         transferred_by=transferred_by,
         transferred_by_name=transferred_by_name,
         transferred_at=transferred_at,
+        landed_at=landed_at,
     )
 
 
-async def insert_transfer_on(conn: Any, row: TransferRow, holder: str) -> None:
-    """Write ``row`` on ``conn``'s transaction, held by ``holder`` one lease ahead."""
+async def insert_transfer(row: TransferRow, holder: str) -> None:
+    """Write ``row`` in its own transaction, committed on return, held by ``holder`` one lease ahead."""
     params = {field: getattr(row, field) for field in TransferRow.__dataclass_fields__}
+    async with skeleton_transaction() as conn:
+        await conn.execute(_INSERT_SQL, {**params, "holder": holder, "lease": lease_seconds()})
+
+
+async def unlanded_transfers_on(conn: Any, kind: str, names: Collection[str]) -> list[TransferRow]:
+    """The transfers of ``kind``'s records ``names`` not marked landed, read on ``conn``."""
     async with conn.cursor() as cursor:
-        await cursor.execute(_INSERT_SQL, {**params, "holder": holder, "lease": lease_seconds()})
+        await cursor.execute(_UNLANDED_SQL, {"kind": kind, "names": list(names)})
+        return [_row(values) for values in await cursor.fetchall()]
+
+
+async def read_transfer_on(conn: Any, row_id: str) -> TransferRow | None:
+    """The transfer ``row_id`` as it stands on ``conn``; ``None`` where its row was deleted."""
+    async with conn.cursor() as cursor:
+        await cursor.execute(_READ_SQL, {"id": row_id})
+        values = await cursor.fetchone()
+    return None if values is None else _row(values)
+
+
+async def mark_transfer_landed_on(conn: Any, row_id: str) -> None:
+    """Mark the transfer ``row_id``, whose record shows its rewrite, landed on ``conn``'s transaction."""
+    async with conn.cursor() as cursor:
+        await cursor.execute(_LANDED_SQL, {"id": row_id})
+
+
+async def delete_transfer_on(conn: Any, row_id: str) -> None:
+    """Delete the transfer ``row_id``, whose record it left as it was, on ``conn``, under its record's lock."""
+    async with conn.cursor() as cursor:
+        await cursor.execute(_DELETE_SQL, {"id": row_id})
 
 
 async def mark_transfer_told(row_id: str, holder: str) -> bool:
@@ -103,4 +158,13 @@ async def take_untold_transfer(holder: str, passed: list[str]) -> TransferRow | 
     return None if values is None else _row(values)
 
 
-__all__ = ["TransferRow", "insert_transfer_on", "mark_transfer_told", "take_untold_transfer"]
+__all__ = [
+    "TransferRow",
+    "delete_transfer_on",
+    "insert_transfer",
+    "mark_transfer_landed_on",
+    "mark_transfer_told",
+    "read_transfer_on",
+    "take_untold_transfer",
+    "unlanded_transfers_on",
+]

@@ -7,7 +7,6 @@ every other tool call its rules ask about.
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, Final
@@ -16,7 +15,7 @@ from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny, ToolPe
 
 from .asks import QUESTION_EXPIRED
 from .background_work import Binding
-from .protocol import AnswerFrame, AskFrame, AskRaisedFrame
+from .protocol import AnswerFrame, AskFrame, AskRaisedFrame, ToolPermission
 
 #: Sends the ``ask`` frame built for the ``seq`` it is given, and returns the frame that ends the ask: the
 #: platform's refusal to raise it, or its ``answer``.
@@ -35,14 +34,17 @@ class PermissionCallback:
         work_of: Callable[[str], Awaitable[Binding | None]],
         turn_in_flight: Callable[[], Awaitable[int]],
         send_ask: SendAsk,
+        platform_tool_of: Callable[[str], str | None],
     ) -> None:
         """Ask through ``send_ask``, for the agent ``work_of`` answers for, or for the turn in flight.
 
         ``work_of`` answers ``None`` for an agent whose newest run a refused turn started, whose ask is denied.
+        ``platform_tool_of`` answers the platform's name of the tool of an engine's name, ``None`` for another's.
         """
         self._work_of = work_of
         self._turn_in_flight = turn_in_flight
         self._send_ask = send_ask
+        self._platform_tool_of = platform_tool_of
 
     async def decide_tool_call(
         self, tool_name: str, tool_input: dict[str, Any], context: ToolPermissionContext
@@ -88,7 +90,14 @@ class PermissionCallback:
         self, tool_name: str, tool_input: dict[str, Any], context: ToolPermissionContext
     ) -> PermissionResultAllow | PermissionResultDeny:
         schema = _form({"decision": _choice(["allow", "deny"])}, ["decision"])
-        answer = await self._ask(prompt_question(tool_name, tool_input, context), schema, context)
+        permission = ToolPermission(
+            tool_name=tool_name,
+            platform_tool=self._platform_tool_of(tool_name),
+            tool_input=tool_input,
+            reason=context.decision_reason,
+            blocked_path=context.blocked_path,
+        )
+        answer = await self._ask(permission, schema, context)
         if isinstance(answer, PermissionResultDeny):
             return answer
         match answer["decision"]:
@@ -100,7 +109,7 @@ class PermissionCallback:
                 raise ValueError(f"not a decision on a tool call: {decision!r}")
 
     async def _ask(
-        self, question: str, schema: dict[str, Any], context: ToolPermissionContext
+        self, question: str | ToolPermission, schema: dict[str, Any], context: ToolPermissionContext
     ) -> dict[str, Any] | PermissionResultDeny:
         """The person's answer to the form, or the denial of an ask that ended with none."""
         if context.agent_id is None:
@@ -152,16 +161,6 @@ def plan_approval_question(tool_input: dict[str, Any]) -> str:
     """The text of the engine's plan, or that it has written none."""
     plan_file = tool_input.get("planFilePath")
     return _NO_PLAN_QUESTION if plan_file is None else Path(plan_file).read_text(encoding="utf-8")
-
-
-def prompt_question(tool_name: str, tool_input: dict[str, Any], context: ToolPermissionContext) -> str:
-    """The tool call, with why it is asked about and the path it was stopped at where the engine names them."""
-    lines = [tool_name, json.dumps(tool_input, indent=2, ensure_ascii=False)]
-    if context.decision_reason is not None:
-        lines.append(f"Reason: {context.decision_reason}")
-    if context.blocked_path is not None:
-        lines.append(f"Blocked path: {context.blocked_path}")
-    return "\n".join(lines)
 
 
 def _question_property(question: dict[str, Any]) -> dict[str, Any]:

@@ -18,9 +18,10 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.errors import ConflictError, NotFoundError
 from tai42_skeleton.operations.limits import effective_limits
-from tai42_skeleton.operations.sessions import close_session, fork_session, rewind_session
+from tai42_skeleton.operations.sessions import close_session, fork_session, open_session, rewind_session
 from tai42_skeleton.operations.sessions.session_open import insert_counted
 from tai42_skeleton.operations.sessions.session_views import caller
+from tai42_skeleton.sandbox_profiles.resolve import resolve_sandbox_profile
 from tai42_skeleton.sessions.actor import forking as forking_module
 from tai42_skeleton.sessions.actor import holder as holder_module
 from tai42_skeleton.sessions.actor.held import HeldSession, HoldEndedError
@@ -32,6 +33,7 @@ from tai42_skeleton.sessions.queue import Command
 from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.writes import SessionWrite
 
+from .._store_sql import execute_store_sql
 from .conftest import (
     DESTROY_FAILURE,
     LISTENER_LOST,
@@ -83,19 +85,28 @@ async def test_a_fork_opens_the_new_session_with_the_workspace_and_ends_in_one_w
     assert record.forked_from == ForkedFrom(session=source, turn=None)
 
 
-async def test_a_fork_carries_the_forker_s_disk_class_at_the_fork_not_its_source_s(
-    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    source = await world.opened_with_a_turn()
-    monkeypatch.setenv("TAI_SESSIONS_DISK_CLASS", "fast-block")
-    reset_all_settings()
-    world.sandbox.offers_disk_classes = True
+async def test_a_fork_leaves_a_deleted_tool_its_template_names_out_of_the_reach(world: SessionWorld) -> None:
+    view = await open_session(agent=await world.agent_naming("fork_probe_gone"))
+    source = str(view["id"])
+    await world.until_event(source, "session.opened")
+    forked = str((await fork_session(source))["id"])
+    await world.until_event(forked, "session.opened")
+    assert await world.kept_reach(forked) == []
+    assert await world.state(forked) == "idle"
+
+
+async def test_a_fork_carries_the_profile_s_values_at_the_fork_not_its_source_s(world: SessionWorld) -> None:
+    profile = await world.sandbox_profile(idle_seconds=90)
+    source = str((await open_session(agent=await world.agent_under(profile)))["id"])
+    await world.until_event(source, "session.opened")
+    await execute_store_sql("UPDATE sandbox_profiles SET idle_seconds = 120 WHERE name = %s", (profile,))
     forked = str((await fork_session(source))["id"])
     await world.until_event(forked, "session.opened")
     source_record, forked_record = await read_record(source), await read_record(forked)
     assert source_record is not None
     assert forked_record is not None
-    assert (source_record.disk_class, forked_record.disk_class) == (None, "fast-block")
+    assert (source_record.sandbox_profile, source_record.idle_seconds) == (profile, 90)
+    assert (forked_record.sandbox_profile, forked_record.idle_seconds) == (profile, 120)
 
 
 async def test_a_fork_names_a_turn_the_conversation_holds(world: SessionWorld) -> None:
@@ -157,6 +168,28 @@ async def test_a_keep_running_fork_whose_start_raises_fails_both_logs_under_star
     assert error.data == failed.data
 
 
+async def test_a_fork_of_a_failed_keep_running_session_starts_no_engine_of_its_source(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = await world.kept_running_then_failed()
+    build = world.kind.build
+
+    async def build_then_able_to_start(rt: Any, template: Any, previous: Any) -> None:
+        # The source is up by the fork's build; the fork's own engine starts after it.
+        await build(rt, template, previous)
+        world.kind.start_raises = None
+
+    monkeypatch.setattr(world.kind, "build", build_then_able_to_start)
+    starts = world.kind.calls.count("start")
+    forked = str((await fork_session(source))["id"])
+    (marked,) = await world.until_event(source, "session.forked")
+    assert marked.data == {"session": forked, "turn": None}
+    await world.until_event(forked, "session.opened")
+    assert world.kind.calls.count("start") == starts + 1
+    assert await world.state(source) == "failed"
+    assert (await world.event_names(source)).count("session.failed") == 1
+
+
 async def test_a_fork_whose_turn_a_rewind_ahead_dropped_is_refused_on_both_logs(world: SessionWorld) -> None:
     source = await world.opened_with_a_turn()
     await world.send(source, "again")
@@ -173,6 +206,7 @@ async def test_a_fork_whose_turn_a_rewind_ahead_dropped_is_refused_on_both_logs(
         limits=await effective_limits(caller()),
         template=template,
         keep_running=False,
+        profile=await resolve_sandbox_profile(None, owner=caller()),
         network="egress",
         state_lifetime=None,
         forked_from=ForkedFrom(session=source, turn=2),
@@ -194,6 +228,7 @@ async def _fork_written_behind_a_released_source(world: SessionWorld) -> tuple[s
         limits=await effective_limits(caller()),
         template=await template_at(world.agent, 1),
         keep_running=False,
+        profile=await resolve_sandbox_profile(None, owner=caller()),
         network="egress",
         state_lifetime=None,
         forked_from=ForkedFrom(session=source, turn=None),

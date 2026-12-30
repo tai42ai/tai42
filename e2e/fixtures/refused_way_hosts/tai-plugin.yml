@@ -20,7 +20,7 @@ provides:
           credential:
             kind: form
             fields:
-              - {key: token, label: "Key", target: header, secret: true}
+              - {key: token, label: "Key", target: env, secret: true}
           hosts: ["api.{token}.e2e.test"]
   - kind: agent-kind
     name: e2e-unknown-hosts-kind
@@ -34,7 +34,7 @@ provides:
           credential:
             kind: form
             fields:
-              - {key: token, label: "Key", target: header, secret: true}
+              - {key: token, label: "Key", target: env, secret: true}
           hosts: ["api.{zone}.e2e.test"]
   - kind: agent-kind
     name: e2e-secret-by-value-kind
@@ -48,8 +48,8 @@ provides:
           credential:
             kind: form
             fields:
-              - {key: token, label: "Key", target: header, secret: true}
-              - {key: region, label: "Region", target: header}
+              - {key: token, label: "Key", target: env, secret: true}
+              - {key: region, label: "Region", target: env}
           hosts:
             - field: region
               hosts: {eu: "eu.{token}.e2e.test"}
@@ -66,8 +66,8 @@ provides:
           credential:
             kind: form
             fields:
-              - {key: token, label: "Key", target: header, secret: true}
-              - {key: region, label: "Region", target: header}
+              - {key: token, label: "Key", target: env, secret: true}
+              - {key: region, label: "Region", target: env}
           hosts:
             - field: region
               hosts: {eu: "eu.{zone}.e2e.test"}
@@ -84,8 +84,8 @@ provides:
           credential:
             kind: form
             fields:
-              - {key: token, label: "Key", target: header, secret: true}
-              - {key: region, label: "Region", target: header}
+              - {key: token, label: "Key", target: env, secret: true}
+              - {key: region, label: "Region", target: env}
           hosts:
             - field: token
               hosts: {eu: "eu.e2e.test"}
@@ -102,8 +102,8 @@ provides:
           credential:
             kind: form
             fields:
-              - {key: token, label: "Key", target: header, secret: true}
-              - {key: region, label: "Region", target: header}
+              - {key: token, label: "Key", target: env, secret: true}
+              - {key: region, label: "Region", target: env}
           hosts:
             - field: zone
               hosts: {eu: "eu.e2e.test"}
@@ -120,5 +120,5 @@ provides:
           credential:
             kind: form
             fields:
-              - {key: region, label: "Region", target: header}
+              - {key: region, label: "Region", target: env}
           hosts: ["api.{region}.e2e.test"]

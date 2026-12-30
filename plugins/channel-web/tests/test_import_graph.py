@@ -33,6 +33,7 @@ ALLOWED_THIRD_PARTY = frozenset(
         "click",
         "cryptography",
         "dotenv",
+        "filetype",
         "httpx",
         "idna",
         "jsonschema",

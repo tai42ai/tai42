@@ -5,12 +5,30 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from tai42_contract.states import (
     StateSubject,
 )
 
-from tai42_skeleton.states.outbox.models import RowStatus
+from tai42_skeleton.operations._paging import PageCursor, page_size_field
+from tai42_skeleton.states.outbox.models import PendingSavesFilter, RowStatus
+
+#: Saves a page of the listing holds when the request names no ``page_size``.
+DEFAULT_PENDING_SAVES_PAGE_SIZE = 50
+
+
+class StatePendingSavesQuery(BaseModel):
+    """The page of outstanding pending saves to read: those in one ``status``, or every one."""
+
+    status: PendingSavesFilter | None = Field(
+        default=None,
+        description=(
+            "`failed`, `awaiting_outcome` or `parked` keeps the saves in that status alone; `outstanding`, or "
+            "none, keeps every one."
+        ),
+    )
+    page_size: int = page_size_field("Saves", DEFAULT_PENDING_SAVES_PAGE_SIZE)
+    cursor: PageCursor = None
 
 
 class StatePendingSaveSubject(BaseModel):

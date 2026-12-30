@@ -1,20 +1,19 @@
-"""The ``proxy`` tool wrapper: registration, dispatcher install, composed signature,
+"""The ``proxy`` tool wrapper: registration, composed signature, its words to a caller,
 and routing a wrapped tool call with reset afterwards.
 """
 
 import asyncio
 import inspect
-import socket
+import threading
 
 import pytest
+from fastmcp.exceptions import ValidationError
+from fastmcp.tools import FunctionTool
 from tai42_contract.extensions import ExtensionKind
 
 import tai42_toolbox.extensions.proxy as proxy_module
-from tai42_toolbox._internal.extensions.socket_routing import (
-    RouteConfig,
-    RoutingSocket,
-    active_route,
-)
+from tai42_toolbox._internal.extensions.proxy_tunnel import RouteConfig
+from tai42_toolbox._internal.extensions.socket_routing import current_route
 from tai42_toolbox.extensions.proxy import proxy
 
 from ._proxy_support import (
@@ -33,9 +32,20 @@ def test_reserved_params_value():
     assert proxy.reserved_params == frozenset({"proxies"})
 
 
-def test_factory_installs_the_dispatcher():
-    proxy(_tool, "tool", "desc")
-    assert socket.socket is RoutingSocket
+def test_description_names_what_is_not_routed():
+    doc = proxy(_tool, "tool", "desc").__doc__
+    assert doc is not None
+    assert doc.startswith("desc\n\n")
+    for unrouted in (
+        "curl (the `request` tool is one)",
+        "the platform's own backend clients (Redis, Postgres, S3 storage)",
+        "UDP traffic",
+        "another process",
+        "a thread",
+        "already open",
+        "psycopg: `hostaddr`",
+    ):
+        assert unrouted in doc
 
 
 def test_composed_signature_is_original_plus_proxies():
@@ -67,7 +77,7 @@ def test_wrapper_runs_tool_with_route_active_and_resets_after(monkeypatch):
     captured: dict[str, object] = {}
 
     async def tool(text: str) -> str:
-        captured["route"] = active_route.get()
+        captured["route"] = current_route()
         return text
 
     wrapped = proxy(tool, "tool", "desc")
@@ -77,7 +87,7 @@ def test_wrapper_runs_tool_with_route_active_and_resets_after(monkeypatch):
     assert isinstance(captured["route"], RouteConfig)
     assert captured["route"].proxy_host == "pool-proxy.example"
     # The route is reset once the call returns.
-    assert active_route.get() is None
+    assert current_route() is None
 
 
 def test_wrapper_raises_out_of_pool_url_and_routes_nothing(monkeypatch):
@@ -104,11 +114,34 @@ def test_wrapper_supports_sync_tools(monkeypatch):
     assert asyncio.run(wrapped("hi")) == "HI"
 
 
+def test_the_loop_serves_while_a_blocking_tool_runs_with_the_route_active(monkeypatch):
+    _settings(monkeypatch, pool=["http://pool-proxy.example:8080"])
+    served = threading.Event()
+
+    def tool(text: str) -> tuple[bool, object]:
+        return served.wait(5), current_route()
+
+    async def run() -> tuple[bool, object]:
+        call = asyncio.ensure_future(proxy(tool, "tool", "desc")("hi"))
+        await asyncio.sleep(0.05)
+        served.set()
+        return await call
+
+    loop_served, routed = asyncio.run(run())
+    assert loop_served
+    assert isinstance(routed, RouteConfig)
+
+
+def test_a_refused_argument_is_told_under_the_tools_name():
+    with pytest.raises(ValidationError, match=r"call\[my_tool\]"):
+        asyncio.run(FunctionTool.from_function(proxy(_tool, "my-tool", "desc")).run({"text": 1}))
+
+
 def test_an_awaitable_a_plain_tool_returns_runs_with_the_route_active(monkeypatch):
     _settings(monkeypatch, pool=["http://pool-proxy.example:8080"])
 
     async def answer() -> object:
-        return active_route.get()
+        return current_route()
 
     def tool(text: str):
         return answer()

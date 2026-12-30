@@ -150,7 +150,7 @@ def build_fleet_env_stack_builder(env_key: str) -> Callable[[StackResources, Var
     importing *env_key* changes the RESOLVED config the write validates and every worker
     reloads.
 
-    The marker resolves to ``pyaml_env``'s ``"N/A"`` default while *env_key* is unset
+    The marker resolves to the literal ``"N/A"`` while *env_key* is unset
     at boot, then to the written value after the mutation. The harness ``safe_dump``
     path cannot carry a YAML tag, so this seeds the manifest verbatim (``raw_manifest``)."""
 
@@ -170,7 +170,7 @@ def build_fleet_env_stack_builder(env_key: str) -> Callable[[StackResources, Var
 
 def build_fleet_connectors_stack(res: StackResources, variants: Variants) -> StackConfig:
     """The convergence fleet with the connection surface: the ``connections`` profile (the
-    connections router + the fixture items' connectors and managed entries + KEK/HMAC + connector
+    connections router + the fixture items' connectors + KEK/HMAC + connector
     store) re-shaped to MULTIWORKER(2), no backend WORKER process.
 
     ``backend_module`` stays in the manifest — the profile's probe tools carry

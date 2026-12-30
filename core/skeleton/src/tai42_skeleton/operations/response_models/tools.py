@@ -7,12 +7,14 @@ from tai42_contract.interactions import RunAnswer
 
 
 class ToolTagRow(BaseModel):
-    """One tool's declared description, tags, visibility, and capability badges.
+    """One tool's declared description, tags, visibility, and capability badges, and its owner.
 
     ``description`` is the tool's own declaration, null when the tool declares none.
     ``hidden`` and ``badges`` are the tool's OWN declaration (before the tool_meta overlay's override).
     ``schedulable`` is whether the tool's schedule vehicle is registered (the scheduling backend's
     ``schedule_task`` extension is attached to it).
+    ``owner`` is the owner of the preset or custom connector behind the tool or behind the tool it is a
+    branch of, null for a tool nobody owns.
     """
 
     name: str
@@ -21,6 +23,7 @@ class ToolTagRow(BaseModel):
     hidden: bool
     badges: list[str]
     schedulable: bool
+    owner: str | None
 
 
 class ToolTagListResponse(RootModel[list[ToolTagRow]]):

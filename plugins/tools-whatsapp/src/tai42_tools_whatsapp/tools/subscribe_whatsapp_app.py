@@ -1,6 +1,6 @@
 """The ``subscribe_whatsapp_app`` tool: subscribe the app to the account's webhooks.
 
-Subscribes the app to the configured WhatsApp Business Account's webhooks through the Graph client
+Subscribes the app to the webhooks of the call's connection's WhatsApp Business Account through the Graph client
 and returns Graph's response, optionally overriding the callback URI and verify token. The Graph
 call and the pinned API base live in :mod:`tai42_tools_whatsapp._internal.tools.whatsapp_client`.
 """
@@ -11,6 +11,8 @@ from typing import Any
 from urllib.parse import urlparse
 
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors import call_connection
+from tai42_contract.secrets import SecretText
 
 from tai42_tools_whatsapp._internal.tools.whatsapp_client import subscribe_app
 
@@ -18,7 +20,7 @@ from tai42_tools_whatsapp._internal.tools.whatsapp_client import subscribe_app
 @tai42_app.tools.tool(tags={"whatsapp", "provisioning"})
 async def subscribe_whatsapp_app(
     callback_uri: str | None = None,
-    verify_token: str | None = None,
+    verify_token: SecretText | None = None,
 ) -> dict[str, Any]:
     """Subscribe the app to the business account's webhooks and return Graph's response.
 
@@ -41,4 +43,4 @@ async def subscribe_whatsapp_app(
         parsed = urlparse(callback_uri)
         if parsed.scheme != "https" or not parsed.netloc:
             raise ValueError(f"callback_uri must be an https URL with a host; got {callback_uri!r}")
-    return await subscribe_app(callback_uri, verify_token)
+    return await subscribe_app(call_connection(), callback_uri, verify_token)

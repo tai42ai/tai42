@@ -262,14 +262,6 @@ def test_write_env_round_trips_tricky_values(tmp_path) -> None:
     assert mgr.read_env() == tricky
 
 
-def test_write_env_rejects_malformed_key(tmp_path) -> None:
-    mgr = FileConfigManager(config_dir_path=str(tmp_path))
-    with pytest.raises(ValueError, match="invalid env key"):
-        mgr.write_env({"BAD KEY": "1"})
-    with pytest.raises(ValueError, match="invalid env key"):
-        mgr.write_env({"A\nB": "1"})
-
-
 def test_write_env_round_trips_dollar_values_without_interpolation(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     """Values containing ``$``, ``$var`` and ``${OTHER}`` survive a write→read
     cycle byte-identically — ``read_env`` must NOT POSIX-interpolate them, even
@@ -353,16 +345,6 @@ def test_write_env_round_trips_even_backslash_and_tricky_values(tmp_path) -> Non
     }
     mgr.write_env(values)
     assert mgr.read_env() == values
-
-
-def test_write_env_rejects_key_with_trailing_newline(tmp_path) -> None:
-    """A key ending in a newline (or containing a space) is rejected before it can
-    inject a stray line into ``.env``."""
-    mgr = FileConfigManager(config_dir_path=str(tmp_path))
-    with pytest.raises(ValueError, match="invalid env key"):
-        mgr.write_env({"A\n": "1"})
-    with pytest.raises(ValueError, match="invalid env key"):
-        mgr.write_env({"A B": "1"})
 
 
 def test_write_env_preserves_key_order_across_updates(tmp_path) -> None:
@@ -506,12 +488,6 @@ def test_replace_env_drops_empty_and_none_values(tmp_path) -> None:
     mgr = FileConfigManager(config_dir_path=str(tmp_path))
     mgr.replace_env({"A": "1", "B": "", "C": None})  # type: ignore[dict-item]
     assert mgr.read_env() == {"A": "1"}
-
-
-def test_replace_env_rejects_malformed_key(tmp_path) -> None:
-    mgr = FileConfigManager(config_dir_path=str(tmp_path))
-    with pytest.raises(ValueError, match="invalid env key"):
-        mgr.replace_env({"BAD KEY": "1"})
 
 
 def test_replace_env_round_trips_a_backslash_ending_value(tmp_path) -> None:

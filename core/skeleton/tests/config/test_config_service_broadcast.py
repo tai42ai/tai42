@@ -73,7 +73,7 @@ async def test_a_combo_on_a_base_not_bound_passes_the_gate_and_the_reload_refusa
         combo = [{"name": "labelled", "config": {"label": "ok"}}]
 
         def attach(document: dict[str, Any]) -> None:
-            document["tools"][0]["extensions"] = {"fresh": [combo]}
+            document["tools"][0] |= {"include": [], "extensions": {"fresh": [combo]}}
 
         with pytest.raises(FleetBroadcastError, match="'fresh' not found"):
             await service.apply_change(attach)

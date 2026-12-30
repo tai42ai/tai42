@@ -21,16 +21,11 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.channel_doors import post_inbound
 from tai42_e2e.channel_stubs import TINY_PNG, MediaBlob
 from tai42_e2e.waiting import wait_for_async
 
-from ._bridge_support import (
-    TELEGRAM_INBOUND_PATH,
-    BridgeHarness,
-    get_served_media,
-    post_inbound,
-    wait_probe_entries,
-)
+from ._bridge_support import TELEGRAM_INBOUND_PATH, BridgeHarness, get_served_media, wait_probe_entries
 
 pytestmark = [
     pytest.mark.needs(

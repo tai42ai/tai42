@@ -4,7 +4,8 @@ Build work resolves the core of the epoch under construction; every other work r
 live epoch's core, or the boot scaffold while no epoch is installed.
 """
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from datetime import datetime
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
     from tai42_skeleton.backend.registry import BackendHolder
     from tai42_skeleton.backup import BackupRegistry
     from tai42_skeleton.channels.registry import ChannelRegistry
+    from tai42_skeleton.connectors.managed_listing import MountedServer
     from tai42_skeleton.conversations.target_validators import TargetBindValidatorRegistry
     from tai42_skeleton.manifest import Manifest
     from tai42_skeleton.ownership.registry import OwnershipRegistry
@@ -42,6 +44,7 @@ if TYPE_CHECKING:
         StatesConsumerListerRegistry,
         StatesService,
     )
+    from tai42_skeleton.storage import StorageRegistry
     from tai42_skeleton.template import ResourceManager
     from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
     from tai42_skeleton.tools import (
@@ -117,6 +120,15 @@ class ServingCoreAccessMixin(LifecycleState):
             return self._scaffold_core
         raise RuntimeError("no serving epoch is installed and no boot scaffold exists")
 
+    def _generation_handlers(self, hook: str) -> dict[str, Callable] | None:
+        """The handlers the manifest modules of this work's generation registered on ``hook``.
+
+        ``None`` for a generation with no serving core, which no module can have registered on.
+        """
+        epoch = epoch_being_built() or current_epoch_or_none()
+        core = self._scaffold_core if epoch is None else epoch.core
+        return None if core is None else core._manifest_handlers.setdefault(hook, {})
+
     # -- recorded auth providers -------------------------------------------------
 
     def record_auth_provider(self, name: str, provider: IdentityProvider) -> None:
@@ -182,14 +194,6 @@ class ServingCoreAccessMixin(LifecycleState):
         self._serving_core._mcp_bound_tools = value
 
     @property
-    def _mcp_preset_conflicts(self) -> dict[str, set[str]]:
-        return self._serving_core._mcp_preset_conflicts
-
-    @_mcp_preset_conflicts.setter
-    def _mcp_preset_conflicts(self, value: dict[str, set[str]]) -> None:
-        self._serving_core._mcp_preset_conflicts = value
-
-    @property
     def _mcp_listed_tools(self) -> dict[str, list["mcp.types.Tool"]]:
         return self._serving_core._mcp_listed_tools
 
@@ -198,12 +202,28 @@ class ServingCoreAccessMixin(LifecycleState):
         self._serving_core._mcp_listed_tools = value
 
     @property
-    def _mcp_unusable_tools(self) -> dict[str, set[str]]:
-        return self._serving_core._mcp_unusable_tools
+    def _mcp_skipped_tools(self) -> dict[str, dict[str, str]]:
+        return self._serving_core._mcp_skipped_tools
 
-    @_mcp_unusable_tools.setter
-    def _mcp_unusable_tools(self, value: dict[str, set[str]]) -> None:
-        self._serving_core._mcp_unusable_tools = value
+    @_mcp_skipped_tools.setter
+    def _mcp_skipped_tools(self, value: dict[str, dict[str, str]]) -> None:
+        self._serving_core._mcp_skipped_tools = value
+
+    @property
+    def _mcp_bound_listed_at(self) -> dict[str, datetime | None]:
+        return self._serving_core._mcp_bound_listed_at
+
+    @_mcp_bound_listed_at.setter
+    def _mcp_bound_listed_at(self, value: dict[str, datetime | None]) -> None:
+        self._serving_core._mcp_bound_listed_at = value
+
+    @property
+    def _mounted_servers(self) -> dict[str, "MountedServer"]:
+        return self._serving_core._mounted_servers
+
+    @_mounted_servers.setter
+    def _mounted_servers(self, value: dict[str, "MountedServer"]) -> None:
+        self._serving_core._mounted_servers = value
 
     @property
     def _resource_manager_cache(self) -> "ResourceManager | None":
@@ -232,6 +252,10 @@ class ServingCoreAccessMixin(LifecycleState):
     @property
     def _sandbox_holder(self) -> "SandboxHolder":
         return self._serving_core._sandbox_holder
+
+    @property
+    def _storage_registry(self) -> "StorageRegistry":
+        return self._serving_core._storage_registry
 
     @property
     def _http_surface(self) -> "HttpSurface":

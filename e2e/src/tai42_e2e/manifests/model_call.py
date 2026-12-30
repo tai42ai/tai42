@@ -18,6 +18,9 @@ if TYPE_CHECKING:
 #: thread are each tried for.
 MODEL_CALL_HORIZON_SECONDS = 12
 
+#: The model that writes the summary on the summary stack.
+MODEL_CALL_SUMMARY_MODEL = "e2e-summary"
+
 #: The model call's own route, the door table that lists its door, and the checkpoint sweep a paused call outlives.
 _MODEL_CALL_ROUTERS = [
     "tai42_skeleton.routers.model_call",
@@ -73,13 +76,14 @@ def build_model_call_stack(res: StackResources, variants: Variants) -> StackConf
 
 def build_model_call_summary_stack(res: StackResources, variants: Variants) -> StackConfig:
     """The model-call stack whose context overflow summarizes: a conversation past a hundred tokens has all but its
-    last two messages replaced by a summary the deployment's model writes."""
+    last two messages replaced by a summary, which ``MODEL_CALL_SUMMARY_MODEL`` writes."""
     base = build_model_call_stack(res, variants)
     env = {
         **base.env,
         "CONTEXT_OVERFLOW_METHODS": '["summarization"]',
         "SUMMARIZATION_MIDDLEWARE_TRIGGER_TOKENS": "100",
         "SUMMARIZATION_MIDDLEWARE_KEEP_MESSAGES": "2",
+        "SUMMARIZATION_MIDDLEWARE_MODEL": MODEL_CALL_SUMMARY_MODEL,
     }
     return replace(base, name="model-call-summary", env=env)
 
@@ -100,6 +104,7 @@ def build_model_call_bounds_stack(res: StackResources, variants: Variants, relay
 
 __all__ = [
     "MODEL_CALL_HORIZON_SECONDS",
+    "MODEL_CALL_SUMMARY_MODEL",
     "build_model_call_bounds_stack",
     "build_model_call_memory_stack",
     "build_model_call_stack",

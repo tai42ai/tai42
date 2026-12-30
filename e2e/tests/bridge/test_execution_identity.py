@@ -16,6 +16,7 @@ from collections.abc import Callable
 import pytest
 from tai42_skeleton.authz.execution import RUNS_AS_NOT_HELD
 
+from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, post_inbound
 from tai42_e2e.keys import create_service_owner, mint_key_for
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT, BRIDGE_TWILIO_FROM_B
 from tai42_e2e.recorded_sends import wait_one_send
@@ -23,7 +24,7 @@ from tai42_e2e.route_reply_texts import UNAVAILABLE_TEXT
 from tai42_e2e.seeding import seed_owner_and_key
 from tai42_e2e.session_setup import template
 
-from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, default_twilio_identity, post_inbound
+from ._bridge_support import BridgeHarness, default_twilio_identity
 
 # FakeTwilio is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL, not in CI.
 pytestmark = [

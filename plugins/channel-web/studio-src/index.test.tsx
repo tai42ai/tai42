@@ -100,7 +100,9 @@ describe('the web route panel', () => {
   });
 
   it('draws only the entry gate where the projection reaches only the gate routes', async () => {
-    const request = renderRegistered(scopedProjection(['/api/channels/web/gates/{identity}']));
+    const request = renderRegistered(
+      scopedProjection({ '/api/channels/web/gates/{identity}': ['GET'] }),
+    );
     expect(await screen.findByText('No entry codes')).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Words' })).not.toBeInTheDocument();
     expect(request.mock.calls.map((call) => call[0])).toEqual([
@@ -109,7 +111,9 @@ describe('the web route panel', () => {
   });
 
   it('draws only the words where the projection reaches only the words routes', async () => {
-    const request = renderRegistered(scopedProjection(['/api/channels/web/words/{identity}']));
+    const request = renderRegistered(
+      scopedProjection({ '/api/channels/web/words/{identity}': ['GET'] }),
+    );
     expect(await screen.findByRole('heading', { name: 'Words' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Entry gate' })).not.toBeInTheDocument();
     await waitFor(() => {

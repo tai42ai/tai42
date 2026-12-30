@@ -36,7 +36,7 @@ from ..operations.model_call._asking_platform import (
 from ..operations.model_call._rig import DURABLE
 from .conftest import FakeChannel, FakeManager, _settle, _store, _wire, serve_tool
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "access_control_off")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "every_preset_has_an_owner", "access_control_off")
 
 _OUR, _ADDRESS = "+15550001111", "+15550002222"
 

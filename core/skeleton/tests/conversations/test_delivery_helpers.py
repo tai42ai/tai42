@@ -19,7 +19,7 @@ from tests._fakes.addressing_channels import AddressingChannel
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations.address import canonical_address
 from tai42_skeleton.conversations.channel_refusal import unsupported_rich_capability
-from tai42_skeleton.conversations.delivery import _backoff_seconds, _sign, split_message
+from tai42_skeleton.conversations.delivery import _backoff_seconds, _sign
 from tai42_skeleton.conversations.delivery_channel import _part_notification
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.settings import ConversationsSettings
@@ -44,30 +44,6 @@ async def test_delivery_spawn_runs_in_a_fresh_root_context():
     await asyncio.gather(*spawned)
 
     assert seen["probe"] == "default"
-
-
-def test_split_short_message_is_one_chunk():
-    assert split_message("hello", 100) == ["hello"]
-
-
-def test_split_preserves_and_reorders_nothing():
-    text = "word " * 100  # 500 chars
-    chunks = split_message(text, 40)
-    assert all(len(c) <= 40 for c in chunks)
-    assert "".join(chunks) == text
-    assert len(chunks) > 1
-
-
-def test_split_hard_cuts_an_unbreakable_run():
-    text = "x" * 90
-    chunks = split_message(text, 40)
-    assert chunks == ["x" * 40, "x" * 40, "x" * 10]
-    assert "".join(chunks) == text
-
-
-def test_split_rejects_nonpositive_limit():
-    with pytest.raises(ValueError, match="must be positive"):
-        split_message("hi", 0)
 
 
 def test_sign_is_hmac_sha256_hex_with_prefix():
@@ -98,6 +74,7 @@ def test_canonical_address_trims_and_rejects_blank():
 # -- rich-part seams: the schema field on a delivered part -----------------------
 
 
+_SENDER = "+15550001111"
 _FORM_SCHEMA = {"type": "object", "properties": {"name": {"type": "string"}}}
 
 
@@ -125,9 +102,9 @@ def test_part_notification_schema_rides_the_final_chunk_only():
     # chunk of a multi-chunk part is plain text — the schema follows the same rule.
     part = AnswerPart(message="fill this in", schema=_FORM_SCHEMA)
     record = _channel_record()
-    early = _part_notification(part, "fill th", record, final=False)
+    early = _part_notification(part, "fill th", record, sender_identity=_SENDER, final=False)
     assert early.schema is None
-    last = _part_notification(part, "is in", record, final=True)
+    last = _part_notification(part, "is in", record, sender_identity=_SENDER, final=True)
     assert last.schema == _FORM_SCHEMA
 
 
@@ -144,10 +121,10 @@ def test_part_notification_form_prefill_rides_the_final_chunk():
         pages=[FormPage(title="Details", elements=[FieldElement(kind="field", name="name")])],
     )
     record = _channel_record()
-    early = _part_notification(part, "fill th", record, final=False)
+    early = _part_notification(part, "fill th", record, sender_identity=_SENDER, final=False)
     assert early.data is None
     assert early.pages is None
-    last = _part_notification(part, "is in", record, final=True)
+    last = _part_notification(part, "is in", record, sender_identity=_SENDER, final=True)
     assert last.data is not None
     assert last.data.values == {"name": "Ada"}
     assert last.pages is not None
@@ -159,17 +136,17 @@ def test_part_notification_form_tag_rides_the_final_chunk_only():
     # beside its schema; an earlier chunk of a multi-chunk part carries neither.
     part = AnswerPart(message="fill this in", schema=_FORM_SCHEMA, form_tag="ref-42")
     record = _channel_record()
-    early = _part_notification(part, "fill th", record, final=False)
+    early = _part_notification(part, "fill th", record, sender_identity=_SENDER, final=False)
     assert early.form_tag is None
-    last = _part_notification(part, "is in", record, final=True)
+    last = _part_notification(part, "is in", record, sender_identity=_SENDER, final=True)
     assert last.form_tag == "ref-42"
 
 
 def test_part_notification_time_zone_rides_the_final_chunk_only():
     part = AnswerPart(message="fill this in", schema=_FORM_SCHEMA, time_zone="Asia/Jerusalem")
     record = _channel_record()
-    assert _part_notification(part, "fill th", record, final=False).time_zone is None
-    assert _part_notification(part, "is in", record, final=True).time_zone == "Asia/Jerusalem"
+    assert _part_notification(part, "fill th", record, sender_identity=_SENDER, final=False).time_zone is None
+    assert _part_notification(part, "is in", record, sender_identity=_SENDER, final=True).time_zone == "Asia/Jerusalem"
 
 
 def test_reply_part_bad_prefill_is_refused_loudly():
@@ -225,11 +202,11 @@ def test_part_notification_maps_every_new_field_on_the_final_chunk():
         footer="tap one",
     )
     record = _channel_record()
-    early = _part_notification(part, "me", record, final=False)
+    early = _part_notification(part, "me", record, sender_identity=_SENDER, final=False)
     assert early.sections is None
     assert early.header is None
     assert early.footer is None
-    last = _part_notification(part, "nu", record, final=True)
+    last = _part_notification(part, "nu", record, sender_identity=_SENDER, final=True)
     assert last.sections == part.sections
     assert last.header == _IMG
     assert last.footer == "tap one"
@@ -242,7 +219,7 @@ def test_part_notification_maps_location_and_link_options():
         options=[LinkOption(label="Map", url="https://maps.example/hq")],
     )
     record = _channel_record()
-    last = _part_notification(part, "here", record, final=True)
+    last = _part_notification(part, "here", record, sender_identity=_SENDER, final=True)
     assert last.location == part.location
     assert last.options == part.options
 

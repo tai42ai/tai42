@@ -7,18 +7,22 @@ declaration's lock. The store writes what comes back; nothing here reads or writ
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
+from tai42_contract.ownership import OwnershipAct
 from tai42_contract.states import StateMigration, StateMigrationEntry
 from tai42_contract.states.errors import MigrationFailedError, MigrationProgramError
 from tai42_kit.states.record_validation import document_reasons
 from tai42_kit.states.template_jq import record_subtree
 from tai42_kit.utils.data.jq_errors import JqProgramError
+from tai42_kit.utils.data.jq_library import bound_view
 from tai42_kit.utils.data.jq_util import compile_check, run_jq_bounded
 from tai42_kit.utils.data.json_schema_util import schema_validator
 
+from tai42_skeleton.ownership import acting_owner
 from tai42_skeleton.states.service.base import _StatesServiceBase
 
 # The jq variable a migration program reads the record's subject from, beside its binding's variables.
@@ -81,6 +85,16 @@ class ProgramBinding:
 WHOLE_DOCUMENT = ProgramBinding()
 
 
+@asynccontextmanager
+async def giver_view(migration: StateMigration | None) -> AsyncIterator[None]:
+    """Inside the block, a state's ``migration`` composes in the view of the acting principal, who gives it."""
+    if migration is None:
+        yield
+        return
+    async with bound_view(acting_owner()):
+        yield
+
+
 async def check_migration_program(of: str, migration: StateMigration, binding: ProgramBinding = WHOLE_DOCUMENT) -> None:
     """Refuse a migration of ``of`` (a state or a template, as a message names it) whose program does not compile."""
     try:
@@ -89,6 +103,13 @@ async def check_migration_program(of: str, migration: StateMigration, binding: P
         )
     except JqProgramError as exc:
         raise MigrationProgramError(f"the migration program of {of} does not compile: {exc}") from exc
+
+
+async def check_given_migration(state: str, migration: StateMigration | None) -> None:
+    """:func:`check_migration_program` of the migration given for ``state``, in its giver's view; nothing for none."""
+    if migration is not None:
+        async with giver_view(migration):
+            await check_migration_program(f"state {state!r}", migration)
 
 
 def record_migrator(
@@ -153,7 +174,7 @@ def record_migrator(
 
 class _MigrationMixin(_StatesServiceBase):
     async def list_migrations(self, name: str) -> list[StateMigrationEntry]:
-        """The migrations applied to the state, newest first; :class:`StateNotFoundError` when undeclared."""
+        """The migrations applied to the state, newest first; asks the state's READ."""
         self._ensure_available()
-        await self._require_declaration(name)
+        await self._asked_scalars(name, OwnershipAct.READ)
         return [StateMigrationEntry.model_validate(row) for row in await self._store.list_migrations(name)]

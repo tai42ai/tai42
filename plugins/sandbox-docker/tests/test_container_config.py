@@ -126,6 +126,10 @@ def test_a_persistent_home_at_the_workspace_is_rejected() -> None:
         _config(durability="persistent", home_path="/workspace")
 
 
+def test_the_platform_s_private_directory_is_a_tmpfs_apart_from_the_temp_folder() -> None:
+    assert _config()["HostConfig"]["Tmpfs"] == {"/run/tai42": "mode=1777"}
+
+
 def test_the_container_is_hardened_and_idles_under_an_init_whatever_the_image_s_entrypoint() -> None:
     config = _config()
     host = config["HostConfig"]

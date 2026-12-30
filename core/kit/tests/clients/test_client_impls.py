@@ -4,6 +4,7 @@ real Redis/Postgres/curl/MCP connection is opened.
 """
 
 import asyncio
+import json
 import logging
 from typing import cast
 
@@ -13,10 +14,12 @@ from pydantic import SecretStr
 from pydantic_settings import SettingsConfigDict
 from tai42_contract.errors import ClientConnectError, ClientDisconnectedError, ErrorKind, error_kind, is_transport_error
 
+from tai42_kit.clients import client_ctx
 from tai42_kit.clients.background_end import wait_for_background_ends
 from tai42_kit.clients.impl import curl as curl_mod
 from tai42_kit.clients.impl import http as http_mod
 from tai42_kit.clients.impl import mcp as mcp_mod
+from tai42_kit.clients.impl import mcp_lost_request as lost_mod
 from tai42_kit.clients.impl import postgres as pg_mod
 from tai42_kit.clients.impl import redis as redis_mod
 from tai42_kit.clients.settings import PostgresConnectionSettings, RedisConnectionSettings
@@ -25,6 +28,24 @@ from tai42_kit.settings.cache_registry import reset_all_settings
 from tai42_kit.time_testing import park_until, poll_until
 
 from ._postgres_probe import FakeProbe
+
+
+@pytest.mark.parametrize(
+    ("client", "kwargs", "per_scope"),
+    [
+        (http_mod.HttpxClient(), {}, True),
+        (redis_mod.SyncRedisClient(), {"url": "redis://h:6379/0"}, False),
+        (redis_mod.RedisClient(), {"url": "redis://h:6379/0"}, False),
+        (pg_mod.PostgresClient(), {"dsn": "postgresql://h/d"}, False),
+        (curl_mod.CurlClient(), {}, False),
+        (mcp_mod.FastMCPClient(), {"config": {"title": "srv", "config": {"url": "http://h/mcp", "uds": None}}}, True),
+        (mcp_mod.FastMCPClient(), {"config": {"title": "srv", "config": {"command": "server"}}}, False),
+        (mcp_mod.FastMCPClient(), {"config": {"title": "srv", "config": {"uds": "/run/srv.sock"}}}, False),
+    ],
+    ids=["httpx", "redis-sync", "redis", "postgres", "curl", "mcp-url", "mcp-command", "mcp-uds"],
+)
+def test_only_a_client_whose_connections_follow_the_caller_is_leased_per_scope(client, kwargs, per_scope):
+    assert client._per_scope(**kwargs) is per_scope
 
 
 # ---------------------------------------------------------------------------
@@ -190,9 +211,8 @@ def test_redis_pool_key_from_settings_is_serializable():
     assert kw["retry_attempts"] == 2
     assert kw["socket_timeout"] == 5.0
     assert kw["retry_on_timeout"] is True
-    import json
-
-    json.dumps(kw)  # must be JSON-serializable for the pool key
+    _, connection = redis_mod.RedisClient().pool_key(**kw)
+    assert json.loads(connection) == {name: value for name, value in kw.items() if name != "env_prefix"}
 
 
 def test_redis_pool_identity_is_the_full_connection_configuration():
@@ -444,10 +464,37 @@ async def test_mcp_create_connect_timeout_raises_named(monkeypatch):
     reset_all_settings()
     try:
         with pytest.raises(ClientConnectError, match="MCP_CLIENT_CONNECT_TIMEOUT_SECONDS") as excinfo:
-            await mcp_mod.FastMCPClient()._create(config={"title": "srv", "config": {"url": "http://h/mcp"}})
+            async with client_ctx(
+                mcp_mod.FastMCPClient, fresh=True, config={"title": "srv", "config": {"url": "http://h/mcp"}}
+            ):
+                pass
     finally:
         reset_all_settings()
     assert isinstance(excinfo.value.__cause__, TimeoutError)
+
+
+async def test_every_caller_of_a_hung_mcp_server_fails_with_the_one_connect_they_wait_on(monkeypatch):
+    connects = 0
+
+    class _HungClient(_FakeMCPClient):
+        async def __aenter__(self):
+            nonlocal connects
+            connects += 1
+            await asyncio.Event().wait()
+
+    async def call():
+        async with client_ctx(mcp_mod.FastMCPClient, config={"title": "srv", "config": {"url": "http://h/mcp"}}):
+            pass
+
+    _fake_mcp(monkeypatch, _HungClient, _FakeMCPTransport())
+    monkeypatch.setenv("MCP_CLIENT_CONNECT_TIMEOUT_SECONDS", "0.05")
+    reset_all_settings()
+    try:
+        outcomes = await asyncio.gather(*(call() for _ in range(10)), return_exceptions=True)
+    finally:
+        reset_all_settings()
+    assert [type(outcome) for outcome in outcomes] == [ClientConnectError] * 10
+    assert connects == 1
 
 
 async def test_mcp_create_connect_failure_raises_client_connect_error(monkeypatch):
@@ -605,21 +652,23 @@ def test_mcp_mcperror_evicts_on_session_terminated_shape():
     client = mcp_mod.FastMCPClient()
     # The streamable-http SDK's stale-session rejection after an upstream restart
     # (HTTP 404 -> this exact code+message) marks a dead session — evict.
-    terminated = McpError(ErrorData(code=mcp_mod._SESSION_TERMINATED_CODE, message=mcp_mod._SESSION_TERMINATED_MESSAGE))
+    terminated = McpError(
+        ErrorData(code=lost_mod._SESSION_TERMINATED_CODE, message=lost_mod._SESSION_TERMINATED_MESSAGE)
+    )
     assert client._is_disconnection_error(terminated) is True
     # The same code carrying a different message is not the session-terminated
     # shape — caller-visible, must not evict.
-    nearby_code = McpError(ErrorData(code=mcp_mod._SESSION_TERMINATED_CODE, message="something else"))
+    nearby_code = McpError(ErrorData(code=lost_mod._SESSION_TERMINATED_CODE, message="something else"))
     assert client._is_disconnection_error(nearby_code) is False
     # The session-terminated message on a different code is likewise not a match.
-    other_code = McpError(ErrorData(code=-32600, message=mcp_mod._SESSION_TERMINATED_MESSAGE))
+    other_code = McpError(ErrorData(code=-32600, message=lost_mod._SESSION_TERMINATED_MESSAGE))
     assert client._is_disconnection_error(other_code) is False
 
 
 def test_mcp_dead_session_messages_evict():
     client = mcp_mod.FastMCPClient()
     # Each fastmcp dead-session RuntimeError message evicts the pooled corpse.
-    for message in mcp_mod._DEAD_SESSION_ERROR_MARKERS:
+    for message in lost_mod.DEAD_SESSION_ERROR_MARKERS:
         assert client._is_disconnection_error(RuntimeError(message)) is True
     # The full fastmcp "not connected" message (superstring of the marker) matches.
     assert (

@@ -25,17 +25,18 @@ from tai42_contract.app import tai42_app
 from tai42_contract.errors import ErrorKind, error_kind
 from tai42_contract.interactions import ParkableRunFailedError, ParkedEntryGoneError, ToolHandOver, VisitAct
 from tai42_contract.monitoring import SpanKind
+from tai42_kit.utils.error_text import failure_text, named_error_text
 
 from tai42_skeleton.authz.execution import bind_execution_identity
 from tai42_skeleton.monitoring import get_monitoring
 from tai42_skeleton.operations.errors import NotFoundError
-from tai42_skeleton.runs.recorded_values import failure_text, named_error_text
 from tai42_skeleton.states.context import state_context
 
 from . import runtime
+from .attempts import max_attempts
 from .loud import report_failed
 from .metrics import hook_run_metrics
-from .models import ClaimIntent, HookRun, HookRunActed, StartSpec
+from .models import COMMITTED_CLAIMS, ClaimIntent, HookRun, HookRunActed, StartSpec
 
 logger = logging.getLogger(__name__)
 
@@ -64,20 +65,20 @@ class _Verdict:
     error: str = ""
 
 
-async def _disposition(acted: HookRunActed, start: StartSpec | None, *, attempts_used: int) -> _Verdict:
+async def _disposition(job: HookRun, acted: HookRunActed, start: StartSpec | None, *, attempts_used: int) -> _Verdict:
     from tai42_skeleton.operations.tool_runs.reconcile import _tool_declares_crash_resume
 
-    max_attempts = runtime.manager().settings.run_max_attempts
     if acted == "":
         disposition: Disposition = "rerun"
     elif acted == "start" and start is not None and await _tool_declares_crash_resume(start.tool):
         disposition = "replay_start"
     else:
         return _Verdict("fail", f"interrupted after the hook acted ({acted})")
-    if attempts_used > max_attempts:
+    allowed = await max_attempts(job)
+    if attempts_used > allowed:
         return _Verdict(
             "fail",
-            f"interrupted on attempt {attempts_used - 1} of {max_attempts} and no attempts remain (acted={acted})",
+            f"interrupted on attempt {attempts_used - 1} of {allowed} and no attempts remain (acted={acted})",
         )
     return _Verdict(disposition)
 
@@ -100,7 +101,7 @@ async def interrupted_disposition(job: HookRun, *, attempts_used: int) -> Dispos
     A run whose hook has not acted runs again; a start of a tool that declares crash-resume is
     replayed alone; either fails once the attempts are used up. Every other acted run fails.
     """
-    return (await _disposition(job.acted, _stored_start(job), attempts_used=attempts_used)).disposition
+    return (await _disposition(job, job.acted, _stored_start(job), attempts_used=attempts_used)).disposition
 
 
 def _last_error_text(exc: BaseException) -> str:
@@ -116,20 +117,28 @@ def untold_claim_text(
     gone: tuple[str, ...],
     claim_error: str | None,
     recorded_error: str | None = None,
+    *,
+    acted: HookRunActed,
 ) -> str:
     """The failure text of a claim whose entry is no longer open, so the store cannot tell who resolved it.
 
     ``claim_error`` is this attempt's own claim-call failure. ``recorded_error`` is the run's last
     recorded error when the intent is settled at the start of an attempt; it carries the claim
-    call's failure an earlier attempt recorded when its own settle failed.
+    call's failure an earlier attempt recorded when its own settle failed. ``acted`` is what the run's
+    hook did before this claim: one that committed a resume or a take is offered no retry.
     """
+    ways_on = (
+        f"Check the interactions, then discard this run: its hook had already committed a {acted}, so it cannot be "
+        "retried."
+        if acted in COMMITTED_CLAIMS
+        else "Check the interactions, then discard this run, or retry it: a retry is a fresh run whose checks and "
+        "door contract decide again, and it may act again if the claim was not this run's."
+    )
     text = (
         f"hook run {run_id}: its hook was making a {intent.action} claim on {list(intent.ids)} when the run "
         f"stopped before confirming it. These are no longer open: {list(gone)}. The interactions store cannot "
         "tell whether this run's claim resolved them or another door did (an answer, a reaper expiry, another "
-        "caller, the retention sweep or a TTL). Nothing was re-run. Check the interactions, then discard this "
-        "run, or retry it: a retry is a fresh run whose checks and door contract decide again, and it may act "
-        "again if the claim was not this run's."
+        f"caller, the retention sweep or a TTL). Nothing was re-run. {ways_on}"
     )
     if claim_error is not None:
         text += f" The claim call failed with: {claim_error}"
@@ -272,7 +281,7 @@ class _Attempt:
             return
         if job.reclaimed:
             hook_run_metrics().interrupted.labels(cause="lease").inc()
-            verdict = await _disposition(self.acted, self.start, attempts_used=job.attempts)
+            verdict = await _disposition(job, self.acted, self.start, attempts_used=job.attempts)
             if verdict.disposition == "fail":
                 logger.warning("hook run %s: its lease lapsed and it cannot go on: %s", job.id, verdict.error)
                 await self._fail(verdict.error, ErrorKind.UNKNOWN.value)
@@ -331,6 +340,7 @@ class _Attempt:
                         start=recorded_start(start.tool, start.input, run_recorded, self.job.id),
                         extras=start.extras,
                         state_binding=start.state_binding,
+                        binding_owner=hook.owner,
                         receives_outcome=False,
                         on_act=_on_act,
                     )
@@ -405,7 +415,8 @@ class _Attempt:
             return "open"
         metrics.claim_settles.labels(result="untold").inc()
         await self._fail(
-            untold_claim_text(job.id, intent, tuple(gone), claim_error, recorded_error), ErrorKind.CONFLICT.value
+            untold_claim_text(job.id, intent, tuple(gone), claim_error, recorded_error, acted=self.acted),
+            ErrorKind.CONFLICT.value,
         )
         return "stopped"
 
@@ -442,10 +453,20 @@ class _Attempt:
         if text is None:
             text = _last_error_text(exc)
         hook_run_metrics().attempt_failures.labels(error_kind=kind).inc()
-        settings = runtime.manager().settings
-        if self.acted != "" or kind in TERMINAL_KINDS or job.attempts >= settings.run_max_attempts:
+        if self.acted != "" or kind in TERMINAL_KINDS:
             await self._fail(text, kind)
             return
+        try:
+            allowed = await max_attempts(job)
+        except Exception:
+            logger.exception(
+                "hook run %s: its attempts could not be read after a failure (%s); the lease reclaims it", job.id, text
+            )
+            return
+        if job.attempts >= allowed:
+            await self._fail(text, kind)
+            return
+        settings = runtime.manager().settings
         delay = min(settings.run_retry_cap_seconds, settings.run_retry_base_seconds * 2 ** (job.attempts - 1))
         logger.warning(
             "hook run %s (%s on %s) attempt %d of %d failed [%s]; retrying in %.1fs: %s",
@@ -453,7 +474,7 @@ class _Attempt:
             job.hook,
             job.topic,
             job.attempts,
-            settings.run_max_attempts,
+            allowed,
             kind,
             delay,
             text,
@@ -475,7 +496,11 @@ class _Attempt:
         except HookRunLeaseLostError:
             return
         start = self.start if self.start is not None else _stored_start(job)
-        verdict = await _disposition(self.acted, start, attempts_used=job.attempts + 1)
+        try:
+            verdict = await _disposition(job, self.acted, start, attempts_used=job.attempts + 1)
+        except Exception:
+            logger.exception("hook run %s: what it does next could not be decided; the lease reclaims it", job.id)
+            return
         if verdict.disposition == "fail":
             error = verdict.error if reason is None else f"{verdict.error}: {reason}"
             logger.warning("hook run %s: interrupted (%s) and failed: %s", job.id, cause, error)

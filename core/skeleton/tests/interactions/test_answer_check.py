@@ -7,11 +7,29 @@ callable behind the ``tai42_app.interactions.check_answer`` facet.
 
 from __future__ import annotations
 
-import pytest
-from tai42_contract.interactions import AnswerFormat, AnswerMismatchError, FormShapeKind, QuestionFormat
+from datetime import UTC, datetime, timedelta
 
+import pytest
+from tai42_contract.interactions import (
+    AnswerFormat,
+    AnswerMismatchError,
+    FormShapeKind,
+    InteractionRequest,
+    QuestionFormat,
+)
+
+from tai42_skeleton.interactions import InteractionStore, callback_claim
 from tai42_skeleton.interactions.answer_check import check_answer, schema_mismatch
 from tai42_skeleton.interactions.form_shape_words import shape_sentence
+from tai42_skeleton.interactions.settings import InteractionsSettings
+from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.operations import interactions as ops
+from tai42_skeleton.routers import interactions as router
+
+from .._fakes.caller_identity import deployment_caller
+from .._http_requests import http_request
+from .._http_responses import response_json
+from .._interactions_store import configure_interactions_store
 
 
 def _qf(fmt: AnswerFormat, payload: dict | None = None) -> QuestionFormat:
@@ -236,9 +254,8 @@ def test_form_refuses_a_broken_pattern_and_a_date_bound_with_their_sentences():
     assert exc.value.field == "on"
 
 
-def test_form_evaluates_visibility_on_the_submitted_values_once():
-    # ``c`` shows when ``b`` is filled; ``b`` is hidden by ``a``. Evaluated once on the submitted
-    # values, ``c`` stays visible (and checked) even though ``b`` is dropped from the answer.
+def test_form_drops_a_field_whose_controlling_field_is_hidden():
+    # ``c`` shows when ``b`` is filled; ``b`` is hidden by ``a``, and hides ``c`` with it.
     schema = {
         "type": "object",
         "properties": {
@@ -249,8 +266,8 @@ def test_form_evaluates_visibility_on_the_submitted_values_once():
     }
     qf = _qf(AnswerFormat.FORM, {"schema": schema})
     with pytest.raises(AnswerMismatchError, match=r"^Enter a number of at least 5$"):
-        check_answer(qf, {"a": "no", "b": "x", "c": 1})
-    assert check_answer(qf, {"a": "no", "b": "x", "c": 7}) == {"a": "no", "c": 7}
+        check_answer(qf, {"a": "yes", "b": "x", "c": 1})
+    assert check_answer(qf, {"a": "no", "b": "x", "c": 1}) == {"a": "no"}
 
 
 def test_schema_only_asserts_a_declared_format():
@@ -528,6 +545,142 @@ def test_form_timed_range_refuses_a_same_day_earlier_end_time_on_the_end_time():
     with pytest.raises(AnswerMismatchError, match="The end time must be on or after the start time") as exc:
         check_answer(_form(schema), {**day, "start_time": "10:00", "end_time": "09:00"})
     assert exc.value.field == "end_time"
+
+
+# === characters no store holds ==============================================
+
+
+_TEXT_FORM = {"type": "object", "properties": {"note": {"type": "string"}}}
+
+
+@pytest.mark.parametrize(
+    ("question", "answer", "field"),
+    [
+        pytest.param(_qf(AnswerFormat.TEXT), "a{}b", None, id="text"),
+        pytest.param(_qf(AnswerFormat.SELECT, {"options": ["a{}b"]}), "a{}b", None, id="select"),
+        pytest.param(_form(_TEXT_FORM), {"note": "a{}b"}, "note", id="form"),
+        pytest.param(_qf(AnswerFormat.FREE), "a{}b", None, id="free"),
+        pytest.param(_qf(AnswerFormat.FREE), {"a": [1, {"b": "a{}b"}]}, "a[1].b", id="free-nested"),
+        pytest.param(_qf(AnswerFormat.FREE), {"a": {"k{}": 1}}, "a", id="free-key"),
+        pytest.param(_qf(AnswerFormat.EXTERNAL, {"url": "https://x"}), {"note": "a{}b"}, "note", id="external"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("character", "named"), [("\x00", "U+0000"), ("\ud800", "U+D800"), ("\udfff", "U+DFFF")], ids=["nul", "high", "low"]
+)
+def test_an_answer_holding_a_character_no_store_holds_is_refused(question, answer, field, character, named):
+    def with_character(value):
+        if isinstance(value, str):
+            return value.replace("{}", character)
+        if isinstance(value, dict):
+            return {with_character(key): with_character(item) for key, item in value.items()}
+        return [with_character(item) for item in value] if isinstance(value, list) else value
+
+    question = question.model_copy(update={"format_payload": with_character(question.format_payload)})
+    with pytest.raises(AnswerMismatchError) as caught:
+        check_answer(question, with_character(answer))
+    assert str(caught.value) == f"answer holds a character that cannot be stored ({named})"
+    assert caught.value.field == field
+
+
+@pytest.mark.parametrize("answer", ["line\n\ttab \x01", "\U0001f600", "\\u0000", {"k\ufffd": ["\ue000"]}])
+def test_an_answer_of_storable_characters_is_kept(answer):
+    assert check_answer(_qf(AnswerFormat.FREE), answer) == answer
+
+
+def test_an_unstorable_character_in_a_hidden_field_is_dropped_with_it():
+    result = check_answer(_form(_conditional_schema()), {"mode": "b", "detail": "a\x00b"})
+    assert result == {"mode": "b"}
+
+
+def test_a_deeply_nested_answer_is_searched_to_its_end():
+    answer: list = ["a\x00b"]
+    for _ in range(5000):
+        answer = [answer]
+    with pytest.raises(AnswerMismatchError, match="cannot be stored"):
+        check_answer(_qf(AnswerFormat.FREE), answer)
+
+
+def test_a_refusal_naming_a_key_that_holds_a_lone_surrogate_can_be_sent():
+    schema = {"type": "object", "additionalProperties": {"type": "integer"}}
+    with pytest.raises(AnswerMismatchError) as caught:
+        check_answer(_form(schema), {"b\ud800": "x"})
+    assert caught.value.field == "['b\ufffd']"
+    assert str(caught.value) == "answer does not match schema at ['b\ufffd']: 'x' is not of type 'integer'"
+
+
+async def test_a_question_refusing_an_unstorable_answer_stays_open_for_another(
+    monkeypatch, fake_redis, fake_client_ctx
+):
+    configure_interactions_store(monkeypatch)
+    settings = InteractionsSettings()
+    for door in (ops, callback_claim):
+        monkeypatch.setattr(door, "client_ctx", fake_client_ctx)
+        monkeypatch.setattr(door, "interactions_settings", lambda: settings)
+    store = InteractionStore(settings.key_prefix)
+    now = datetime.now(UTC)
+    request = InteractionRequest(
+        interaction_id="i1",
+        group_id="g1",
+        question="?",
+        answer_format=AnswerFormat.TEXT,
+        reply_to=store.reply_key("i1"),
+        created_at=now,
+        timeout_at=now + timedelta(seconds=60),
+    )
+    await store.add(fake_redis, request, idle_ttl=86400, ticket="TKT", ticket_ttl=60)
+
+    with deployment_caller():
+        for answer in ("a\x00b", ops.PersonReply("a\x00b")):
+            with pytest.raises(BadRequestError, match=r"^answer holds a character that cannot be stored \(U\+0000\)$"):
+                await ops.answer_interaction("i1", answer)
+        reply = await router.callback(
+            http_request(
+                "POST",
+                "/api/interactions/callback/x",
+                body=b'{"answer": "a\\u0000b"}',
+                path_params={"ticket": "TKT"},
+                after_body="disconnect",
+            )
+        )
+        assert reply.status_code == 400
+        assert response_json(reply)["retry_in_place"] is True
+
+        assert (await ops.answer_interaction("i1", "ab"))["status"] == "answered"
+    state = await store.get_state(fake_redis, "i1")
+    assert state is not None
+    assert state.response is not None
+    assert state.response.answer == "ab"
+
+
+_DRAFT_07 = "http://json-schema.org/draft-07/schema#"
+
+
+@pytest.mark.parametrize("fmt", [AnswerFormat.FREE, AnswerFormat.FORM, AnswerFormat.EXTERNAL])
+@pytest.mark.parametrize("price", [19.99, 0.07, 1.1, 1e22, 3, pytest.param(10**400, id="past a float")])
+def test_a_multiple_of_a_decimal_step_is_accepted(fmt, price):
+    schema = {"type": "object", "properties": {"price": {"type": "number", "multipleOf": 0.01}}}
+    assert check_answer(_qf(fmt, {"schema": schema}), {"price": price}) == {"price": price}
+
+
+@pytest.mark.parametrize("schema", [{"multipleOf": 0.01}, {"$schema": _DRAFT_07, "multipleOf": 0.01}])
+def test_a_number_between_two_decimal_steps_is_refused(schema):
+    question = _qf(AnswerFormat.FREE, {"schema": {"properties": {"price": schema}}})
+    with pytest.raises(AnswerMismatchError, match=r"at price: 19\.995 is not a multiple of 0\.01$"):
+        check_answer(question, {"price": 19.995})
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+def test_a_number_that_is_not_finite_is_a_multiple_of_nothing(value):
+    assert schema_mismatch(value, {"multipleOf": 0.01}) == (
+        f"answer does not match schema: {value!r} is not a multiple of 0.01",
+        None,
+    )
+
+
+def test_a_subschema_naming_its_dialect_judges_a_decimal_step_as_the_root_does():
+    schema = {"properties": {"price": {"$schema": _DRAFT_07, "multipleOf": 0.01}}}
+    assert schema_mismatch({"price": 19.99}, schema) is None
 
 
 def test_form_refuses_an_answer_lacking_a_required_name_no_property_declares():

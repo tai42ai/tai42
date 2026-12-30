@@ -27,13 +27,15 @@ from pydantic import BaseModel, ConfigDict
 from tai42_contract.app import tai42_app
 from tai42_contract.app.responses import ApplyResponse
 from tai42_contract.errors import UnavailableError
+from tai42_contract.secrets import SecretText
 from tai42_kit.settings import present_env_value, registered_settings, settings_field_env_value
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.boot_rules import translate_config_invariants
+from tai42_skeleton.app.lifecycle.config_reload import stored_env
 from tai42_skeleton.config import config_mode
+from tai42_skeleton.config.boundary import ENV_KEY_RE
 from tai42_skeleton.config.deployment_env import resolve_deployment_ownership
-from tai42_skeleton.config.file_manager import ENV_KEY_RE
 from tai42_skeleton.config.service import ConfigService
 from tai42_skeleton.operations import (
     BadRequestError,
@@ -85,15 +87,8 @@ class ReloadConfigRequest(BaseModel):
 
 
 def _stored_env() -> dict[str, str]:
-    """The stored env map, treating a missing ``.env`` as an empty map.
-
-    A never-written env store (``FileNotFoundError``) means "no stored keys",
-    not a failure — the caller falls back to the deployment env / defaults.
-    """
-    try:
-        return tai42_app.config.config_manager.read_env()
-    except FileNotFoundError:
-        return {}
+    """The app's stored env map; where a key is missing the caller falls back to the deployment env / defaults."""
+    return stored_env(tai42_app.config.config_manager)
 
 
 @operation(
@@ -228,7 +223,7 @@ async def read_settings_schema() -> dict:
     request_model=EnvUpdate,
     response_model=ApplyResponse,
 )
-async def write_env(env: dict[str, str], secret_keys: list[str] | None = None) -> Any:
+async def write_env(env: dict[str, SecretText], secret_keys: list[str] | None = None) -> Any:
     """Merge env changes into the stored env and reload this worker and the fleet.
 
     A hot-class key is re-read in place. A recycle-class key rolls a worker recycle across the

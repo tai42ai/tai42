@@ -26,10 +26,9 @@ class MyLimits(BaseModel):
     max_open_sessions: CountedLimitFigure
     max_agents: CountedLimitFigure
     max_lifetime_seconds: int
-    idle_shutdown_seconds: int
     network_reach: NetworkReach
     environment_reach: EnvironmentReach
-    disk_class: str | None
+    share_with_everyone: bool
 
 
 class PersonLimits(BaseModel):

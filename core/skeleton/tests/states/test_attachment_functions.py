@@ -7,7 +7,8 @@ from typing import Any
 
 import pytest
 from tai42_contract.jq_library import FunctionText
-from tai42_contract.states.errors import AttachConflictError, StateNotFoundError, TemplateValidationError
+from tai42_contract.ownership import RecordOutOfReachError
+from tai42_contract.states.errors import AttachConflictError, TemplateValidationError
 from tai42_contract.states.models import AttachBody, StateDeclaration, StateTemplateDocument
 from tai42_kit.utils.data.jq_library import NO_LIBRARY, pinned
 from tai42_kit.utils.data.jq_util import undefined_calls
@@ -15,8 +16,10 @@ from tai42_kit.utils.data.jq_util import undefined_calls
 from tai42_skeleton.app.facets import StatesFacet
 from tai42_skeleton.jq_library.holder import build_held_library
 from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.store import PostgresStatesStore
 
 from .conftest import FakeStatesPg
+from .owned_rows import TEMPLATE_OWNERSHIP
 
 _STATE = StateDeclaration(
     name="alerts", schema={"type": "object"}, subject_kinds=["thread"], default_subject_kind="thread"
@@ -32,6 +35,15 @@ def _template(name: str, *programs: str, **over: Any) -> StateTemplateDocument:
             **over,
         }
     )
+
+
+async def test_a_committed_write_of_a_template_with_a_jq_file_evicts_the_library(states_pg: FakeStatesPg) -> None:
+    store = PostgresStatesStore()
+    written: dict[str, Any] = {"programs": {}, "ownership": TEMPLATE_OWNERSHIP}
+    await store.upsert_template("plain", {"name": "plain"}, None, jq_source=None, **written)
+    assert states_pg.library_evictions == 0
+    await store.upsert_template("t", {"name": "t"}, None, jq_source="def t_one: 1;", **written)
+    assert states_pg.library_evictions == 1
 
 
 async def test_every_committed_attachment_write_evicts_the_library_once(
@@ -100,8 +112,8 @@ def _facet(svc: StatesService) -> StatesFacet:
 
 async def _held(svc: StatesService) -> list[FunctionText]:
     """The functions of the library the stored attachments make."""
-    library = await build_held_library({}, await svc.attached_programs())
-    return [FunctionText(one.name, one.arity, one.text, one.source) for one in library.defs]
+    library = await build_held_library({}, {}, await svc.attached_programs())
+    return [FunctionText(one.name, one.arity, one.text, one.source, one.owner) for one in library.defs]
 
 
 async def test_the_functions_of_an_attach_are_known_before_it_and_are_the_ones_it_makes(svc: StatesService) -> None:
@@ -147,8 +159,8 @@ async def test_the_functions_of_an_attach_are_refused_as_the_attach_is(svc: Stat
         await svc.put_declaration(_STATE.model_copy(update={"name": state}))
     await svc.attach("a-b", "t", AttachBody(path=["a"]))
     for state, template, body, refusal in (
-        ("absent", "t", AttachBody(path=["a"]), StateNotFoundError),
-        ("a-b", "absent", AttachBody(path=["a"]), StateNotFoundError),
+        ("absent", "t", AttachBody(path=["a"]), RecordOutOfReachError),
+        ("a-b", "absent", AttachBody(path=["a"]), RecordOutOfReachError),
         ("a-b", "t", AttachBody(path=["c"]), AttachConflictError),
         ("a_b", "t", AttachBody(path=["a"]), AttachConflictError),
         ("a_b", "other", AttachBody(path=["a", ""]), AttachConflictError),

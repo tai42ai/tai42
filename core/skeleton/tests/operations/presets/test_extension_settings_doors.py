@@ -51,11 +51,7 @@ async def _create(extensions: list[list[Any]]) -> None:
 async def _save(extensions: list[list[Any]]) -> None:
     await preset_ops.save_version(
         name="p",
-        fixed_kwargs=None,
         extensions=extensions,
-        output_schema=None,
-        output_schema_provided=False,
-        description=None,
     )
 
 
@@ -113,20 +109,38 @@ def test_rollback_refuses_a_stored_version_whose_combo_the_bind_refuses(
 
 
 @pytest.mark.parametrize(("combo", "refusal"), [(_REFUSED, _REFUSAL), (_MISSING_LABEL, _SCHEMA_REFUSAL)])
-def test_the_validate_door_reports_the_refusal_in_both_modes(
-    versioning_pg, combo: dict[str, Any], refusal: str
-) -> None:
+def test_each_dry_run_reports_the_refusal(versioning_pg, combo: dict[str, Any], refusal: str) -> None:
     async def body() -> None:
-        created = await preset_ops.validate_preset(
-            name="p", base_tool="echo", description="d", extensions_present=True, extensions_value=[[combo]]
-        )
+        created = await preset_ops.validate_preset(name="p", base_tool="echo", description="d", extensions=[[combo]])
         assert created["valid"] is False
         assert created["error"] == refusal
 
         await _create([])
-        versioned = await preset_ops.validate_preset(name="p", extensions_present=True, extensions_value=[[combo]])
+        versioned = await preset_ops.validate_version(name="p", extensions=[[combo]])
         assert versioned["valid"] is False
         assert versioned["error"] == refusal
+
+    run_within(instance.app.app_context(_manifest()), body)
+
+
+def test_two_combos_making_one_branch_two_ways_are_refused_at_every_door(versioning_pg) -> None:
+    async def body() -> None:
+        ambiguous: list[list[Any]] = [[_ACCEPTED], [{"name": "refusing", "config": {"label": "other"}}]]
+        refusal = "tool 'p': two extension combos make its branch 'p_refusing' with different extensions or settings"
+        assert await preset_ops.validate_preset(name="p", base_tool="echo", extensions=ambiguous) == {
+            "valid": False,
+            "error": refusal,
+        }
+        with pytest.raises(preset_ops.BadRequestError) as created:
+            await _create(ambiguous)
+        assert created.value.message == refusal
+
+        await _create([])
+        assert await preset_ops.validate_version(name="p", extensions=ambiguous) == {"valid": False, "error": refusal}
+        with pytest.raises(preset_ops.BadRequestError) as saved:
+            await _save(ambiguous)
+        assert saved.value.message == refusal
+        assert await _active_version() == 1
 
     run_within(instance.app.app_context(_manifest()), body)
 
@@ -134,7 +148,7 @@ def test_the_validate_door_reports_the_refusal_in_both_modes(
 def test_a_combo_the_bind_accepts_passes_every_door(versioning_pg) -> None:
     async def body() -> None:
         verdict = await preset_ops.validate_preset(
-            name="p", base_tool="echo", description="d", extensions_present=True, extensions_value=[[_ACCEPTED]]
+            name="p", base_tool="echo", description="d", extensions=[[_ACCEPTED]]
         )
         assert verdict["valid"] is True
         _factory_calls().clear()

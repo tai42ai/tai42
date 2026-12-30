@@ -5,10 +5,10 @@ from __future__ import annotations
 import logging
 
 from tai42_contract.errors import CompletionOwedError
+from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.presets.definition import _PRESET_KIND
-from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.versioning.restore_checks import AfterRestoreOutcome, RestoredLive, register_after_restore
 
 logger = logging.getLogger(__name__)
@@ -58,13 +58,13 @@ async def _announce_restored_presets(restored: RestoredLive) -> AfterRestoreOutc
     notes: list[str] = []
     errors: list[str] = []
     for name in restored.changed:
-        version, body = await instance.app.presets.get_active_versioned_body(name)
+        active = await instance.app.presets.get_active_versioned_body(name)
         try:
-            lines = await announce_activation(name, body.base_tool, version)
+            lines = await announce_activation(name, active.body.base_tool, active.version)
         except ActivationNotAnnouncedError as exc:
             errors.append(error_text(exc))
             continue
-        notes.extend(f"preset {name!r} (version {version}): {line}" for line in lines)
+        notes.extend(f"preset {name!r} (version {active.version}): {line}" for line in lines)
     return AfterRestoreOutcome(notes=notes, errors=errors)
 
 

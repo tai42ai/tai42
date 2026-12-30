@@ -28,11 +28,12 @@ from tai42_skeleton.conversations import media_reaper
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.states.context import current_state_context
+from tai42_skeleton.storage import ownership as ownership_module
 from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
 
 from .._fakes.access_control_gate import set_execution_gate
 from .._fakes.memory_storage import InMemoryBytesStorage
-from .._fakes.template_holders import fresh_referees
+from .._fakes.template_holders import fresh_referees, hook_referee
 from .conftest import media_blob, media_meta_on_fakeredis, put_media_meta
 
 pytestmark = pytest.mark.usefixtures("process_app_bound")
@@ -389,6 +390,22 @@ async def test_a_pass_after_a_rebuild_deposits_a_system_door_the_new_generation_
     assert lookup_door(SYSTEM_DOOR.name) == SYSTEM_DOOR
 
 
+async def test_reaps_an_expired_blob_while_a_text_is_held_where_no_records_store_was_chosen(
+    store, lua_redis, monkeypatch, fixed_now, referees
+):
+    fixed_now(2000.0)
+    monkeypatch.setattr(ownership_module, "component_store_configured", lambda _component: False)
+    monkeypatch.setattr(ownership_module, "_choice", None)
+    ownership_module.choose_stored_file_store(workers=2, execution_backend=False)
+    provider = _FakeProvider({media_blob("due")})
+    _install_provider(monkeypatch, provider)
+    referees.register(hook_referee)
+    await put_media_meta(store, "due", pending=False, bound_record_id="msg-1", expiry_at=1000.0)
+
+    assert await media_reaper.reap_expired_media_once() == 1
+    assert provider.deleted == [media_blob("due")]
+
+
 async def test_media_reaper_scan_fault_propagates(store, lua_redis, monkeypatch, fixed_now):
     # A whole-scan fault (the index read itself) is NOT swallowed — it propagates out of the pass.
     fixed_now(2000.0)
@@ -427,7 +444,7 @@ async def test_media_reaper_dead_task_marks_readiness(monkeypatch: pytest.Monkey
     from .._fakes.bus import FakeBus
 
     class _M(TaiMCPLifecycleMixin):
-        def _mcp_tools(self, config, tools, preset_names):  # pragma: no cover - unused here
+        def _mcp_tools(self, config, tools):  # pragma: no cover - unused here
             self._mcp_bound_tools[config.title] = set()
 
     m = _M()

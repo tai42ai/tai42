@@ -34,8 +34,11 @@ from tai42_kit.states.templates.attach_rules import (
 )
 from tai42_kit.time_testing import poll_until_blocking
 from tai42_kit.utils.data import JqBudgetExceededError
+from tai42_kit.utils.data.jq_library import build_library, pinned
 
 from ._template_documents import template_doc
+
+pytestmark = pytest.mark.usefixtures("empty_jq_library")
 
 _FRAGMENT: dict[str, Any] = {"type": "object", "properties": {"count": {"$parameter": "cap"}}}
 
@@ -145,6 +148,35 @@ async def test_a_stored_document_is_judged_as_its_validated_template_is() -> Non
         await validate_attach_values(document, {"cap": "x"}, {"n": 3}, _inline_content)
     with pytest.raises(TemplateValidationError, match="rejected by template"):
         await validate_attach_values(document, None, {"n": 4}, _inline_content)
+
+
+def test_the_defaults_filled_into_stored_values_are_the_template_s_as_it_stands_at_the_read() -> None:
+    def _template(**defaults: int) -> StateTemplate:
+        parameters = {name: {"schema": {"type": "integer"}, "default": value} for name, value in defaults.items()}
+        return validate_template(template_doc(parameters=parameters))
+
+    stored = {"cap": 3}
+    assert effective_parameters(_template(cap=3, floor=1), stored) == {"cap": 3, "floor": 1}
+    assert effective_parameters(_template(cap=9, floor=2), stored) == {"cap": 3, "floor": 2}
+    assert stored == {"cap": 3}
+
+
+async def test_the_declarations_check_runs_in_the_view_its_caller_binds() -> None:
+    library = build_library(
+        {"private.jq": "def allowed: . > 0;"},
+        owners={"private.jq": "alice"},
+        readers={"private.jq": frozenset({"alice"})},
+    )
+    template = validate_template(
+        template_doc(declarations={"schema": {"type": "object"}, "check": {"content": ".n | allowed"}})
+    )
+    with pinned(library.view_of("alice")):
+        await _validate(template, {}, {"n": 1})
+    with (
+        pinned(library.view_of("bob")),
+        pytest.raises(TemplateValidationError, match="check failed to evaluate: allowed/0 is not defined"),
+    ):
+        await _validate(template, {}, {"n": 1})
 
 
 def test_the_declarations_schema_is_judged_without_the_check() -> None:

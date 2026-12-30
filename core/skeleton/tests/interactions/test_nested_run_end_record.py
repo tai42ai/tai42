@@ -12,6 +12,7 @@ from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 
 import pytest
+from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
     ChainedResume,
     DeliveryAddress,
@@ -29,6 +30,7 @@ from tai42_skeleton.app.facets.interactions import InteractionsFacet
 from tai42_skeleton.interactions.run_end import answering_run
 from tai42_skeleton.tools.stage_frames import drive_output_stages, run_stage_scope, stage_frame
 
+from .._fakes.preset_ownership import deployment_presets
 from .test_deferred_output_stages import _mapping
 
 KEY = "tai42:chained-park:k"
@@ -207,7 +209,12 @@ async def test_the_end_of_a_nested_run_settles_by_its_record_once_whoever_drives
         record = facet.capture_run_end_record()
     of_the_question = PresetParkStages(terminal=[OF_THE_DOOR])
 
-    with answering_run(), drive_output_stages(of_the_question), facet.run_end_record_bound(record):
+    with (
+        tai42_app.bound(SimpleNamespace(presets=deployment_presets("nested"))),
+        answering_run(),
+        drive_output_stages(of_the_question),
+        facet.run_end_record_bound(record),
+    ):
         with _driver():
             again = facet.capture_run_end_record()
         end = await facet.settle_run_end(3)

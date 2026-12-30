@@ -27,7 +27,7 @@ def record_share_and_publish(monkeypatch: pytest.MonkeyPatch, bus: FakeBus) -> l
     """
     events: list[str] = []
     real_owned_writes = standing_module.owned_writes
-    real_record_locked = owner_write_module._record_locked
+    real_record_held = owner_write_module.record_held
     real_publish = bus.publish
 
     @asynccontextmanager
@@ -39,13 +39,13 @@ def record_share_and_publish(monkeypatch: pytest.MonkeyPatch, bus: FakeBus) -> l
             events.append("share released")
 
     @asynccontextmanager
-    async def recording_owned_writes(kind: OwnedKind, owners: Collection[str | None]) -> AsyncIterator[None]:
-        async with real_owned_writes(kind, owners), recorded():
-            yield
+    async def recording_owned_writes(kind: OwnedKind, owners: Collection[str | None]) -> AsyncIterator[Any]:
+        async with real_owned_writes(kind, owners) as share, recorded():
+            yield share
 
     @asynccontextmanager
-    async def recording_record_locked(kind: OwnedKind, name: str) -> AsyncIterator[Any]:
-        async with real_record_locked(kind, name) as share, recorded():
+    async def recording_record_held(kind: OwnedKind, name: str) -> AsyncIterator[Any]:
+        async with real_record_held(kind, name) as share, recorded():
             yield share
 
     async def recording_publish(*args: Any, **kwargs: Any) -> Any:
@@ -54,7 +54,7 @@ def record_share_and_publish(monkeypatch: pytest.MonkeyPatch, bus: FakeBus) -> l
 
     monkeypatch.setattr(standing_module, "owned_writes", recording_owned_writes)
     monkeypatch.setattr(stored_files_module, "owned_writes", recording_owned_writes)
-    monkeypatch.setattr(owner_write_module, "_record_locked", recording_record_locked)
+    monkeypatch.setattr(owner_write_module, "record_held", recording_record_held)
     monkeypatch.setattr(bus, "publish", recording_publish)
     return events
 

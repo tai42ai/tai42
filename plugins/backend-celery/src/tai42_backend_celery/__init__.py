@@ -10,7 +10,12 @@ the runtime that runs the application does both, as it builds and runs. The host
 this package in its manifest's ``backend_module`` field and imports it at startup.
 """
 
-from tai42_kit.backend import register_inspection_tools, register_schedule_tools, register_task_branches
+from tai42_kit.backend import (
+    register_follow_up,
+    register_inspection_tools,
+    register_schedule_tools,
+    register_task_branches,
+)
 
 import tai42_backend_celery.core.tasks  # noqa: F401  (registers the Celery task surface)
 from tai42_backend_celery.core.backend import CeleryBackend
@@ -20,7 +25,9 @@ from tai42_backend_celery.core.settings import celery_settings
 from tai42_backend_celery.core.task_door import CeleryTaskDoor
 
 _store = CeleryScheduleStore()
-register_task_branches(CeleryTaskDoor(), _store, celery_settings, CeleryBackend.label)
+_door = CeleryTaskDoor()
+register_task_branches(_door, _store, celery_settings, CeleryBackend.label)
+register_follow_up(_door, celery_settings, __name__)
 register_schedule_tools(_store, celery_settings, CeleryBackend.label, __name__)
 register_inspection_tools(CeleryInspection(CeleryBackend.label), __name__)
 

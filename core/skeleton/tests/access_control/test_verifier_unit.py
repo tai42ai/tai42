@@ -520,7 +520,7 @@ async def test_route_repoint_visible_to_warm_cache_after_version_bump(monkeypatc
 
     # A store write that bypasses the management writer changes the row WITHOUT bumping
     # the version: the warm cache still serves the old scope (proves the cache is warm).
-    await store_module.access_control_store().add_url_to_scope("strong", "/admin")
+    await store_module.access_control_store().place_routes([store_module.scope_route("strong", "/admin")])
     assert await v.resolve_resource_ids("/admin") == ["weak"]
 
     # The management writer bumps the version after its write → cross-worker cache miss,
@@ -545,7 +545,9 @@ async def test_dynamic_pattern_change_visible_after_version_bump(monkeypatch):
 
     # Register a dynamic pattern + its route straight in the store, WITHOUT bumping: the
     # warm empty cache still resolves nothing.
-    await store_module.access_control_store().add_url_to_scope("dynroute", "/dyn/template", pattern=r"^/dyn/\d+$")
+    await store_module.access_control_store().place_routes(
+        [store_module.scope_route("dynroute", "/dyn/template", pattern=r"^/dyn/\d+$")]
+    )
     assert await v.resolve_resource_ids("/dyn/7") == []
 
     # Bump the version → both the route and the dynamic-pattern caches miss and
@@ -976,12 +978,22 @@ async def test_declared_protection_tier_claims_a_mounted_transport_from_the_regi
     from tai42_skeleton.app.route_registry import route_registry
 
     route_registry.record_mounted(
-        path="/xport-sse", methods=["GET"], name="x-sse", summary="transport", door=TEST_ROUTES_DOOR.name
+        path="/xport-sse",
+        methods=["GET"],
+        name="x-sse",
+        summary="transport",
+        door=TEST_ROUTES_DOOR.name,
+        ahead_of_handlers=True,
     )
     # A TEMPLATED sub-MCP mount (``/xport-app/{path:path}``) — a concrete GET beneath it must
     # also win over the catch-all, else a GET beneath the sub-MCP mount stays shell-public.
     route_registry.record_mounted(
-        path="/xport-app/{path:path}", methods=["GET"], name="x-app", summary="sub-mcp", door=TEST_ROUTES_DOOR.name
+        path="/xport-app/{path:path}",
+        methods=["GET"],
+        name="x-app",
+        summary="sub-mcp",
+        door=TEST_ROUTES_DOOR.name,
+        ahead_of_handlers=False,
     )
     served = route_registry.live_routes()
     sse_mount = next(m for m in served if m.path == "/xport-sse")

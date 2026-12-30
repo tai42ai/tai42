@@ -37,7 +37,16 @@ from tai42_skeleton.operations import (
 from tai42_skeleton.operations.model_call.arguments import read_arguments
 from tai42_skeleton.operations.model_call.composed_tools import composed_tools
 from tai42_skeleton.operations.model_call.content import bind_uploads
-from tai42_skeleton.operations.model_call.input import ModelCallArguments, ModelCallInputBody, NonBlank, ToolsReach
+from tai42_skeleton.operations.model_call.input import (
+    ModelCallArguments,
+    ModelCallInputBody,
+    NonBlank,
+    OwnContextOverflow,
+    OwnThreadRetention,
+    StopAfterToolNames,
+    StructuredOutputRetries,
+    ToolsReach,
+)
 from tai42_skeleton.operations.model_call.names import MODEL_CALL_RUN_KIND
 from tai42_skeleton.operations.model_call.pause.drive import DrivePause
 from tai42_skeleton.operations.model_call.pause.takedown import ThreadLeft, end_left
@@ -47,6 +56,7 @@ from tai42_skeleton.operations.model_call.run import CallEnd, EventSink, drive_c
 from tai42_skeleton.operations.model_call.thread_store import (
     mark_minted_thread_finished,
     mark_thread_active,
+    refuse_foreign_checkpoint,
 )
 
 API_MODEL_CALL_DOOR = DoorDeclaration(
@@ -94,9 +104,13 @@ def _taken_for_this_call() -> Iterator[tuple[CallReport | None, Any]]:
 
 
 async def _driven(prepared: PreparedCall, pause: DrivePause, report: CallReport | None, receipt: Any) -> CallEnd:
-    """Drive a call that holds its thread, its uploads bound and its route told it runs."""
+    """Drive a call that holds its thread, its uploads bound and its route told it runs.
+
+    The thread may have been deleted while the call waited for it, so its checkpoint is looked up again.
+    """
     thread = prepared.thread
     if thread is not None and not thread.minted:
+        await refuse_foreign_checkpoint(thread)
         await mark_thread_active(thread)
     await bind_uploads(prepared.input)
     if report is not None:
@@ -106,6 +120,9 @@ async def _driven(prepared: PreparedCall, pause: DrivePause, report: CallReport 
     pause_stands = False
     routing = get_chained_resume()
     try:
+        if thread is not None and thread.minted and thread.retention is not None:
+            # Inside the try: the mark records the thread's own waiting, which only its finish lets go of.
+            await mark_thread_active(thread)
         end = await drive_call(
             prepared.parts,
             thread,
@@ -119,12 +136,12 @@ async def _driven(prepared: PreparedCall, pause: DrivePause, report: CallReport 
         pause_stands = end.pause is not None
     finally:
         if thread is not None and thread.minted and not pause_stands:
-            await mark_minted_thread_finished(thread.provider, thread.stored_name)
+            await mark_minted_thread_finished(thread.provider, thread.stored_name, thread.retention)
     return end
 
 
 async def run_model_call(arguments: ModelCallArguments) -> Any:
-    """Run one model call: its answer, or the platform's sentinel where it paused.
+    """Run one model call: its answer, ``None`` after a stop tool, or the platform's sentinel where it paused.
 
     A first call is never redelivered, so every raise ends its run and takes down what its drive left, once the thread
     is let go: a takedown holds the thread itself.
@@ -165,13 +182,17 @@ async def model_call(
     instructions: TemplatedText | None = None,
     tools: ToolsReach | None = None,
     presets: list[PresetSpec] | None = None,
+    stop_after_tools: StopAfterToolNames = None,
     response_format: TemplatedText | dict[str, Any] | None = None,
+    structured_output_retries: StructuredOutputRetries = None,
     llm_provider: str | None = None,
     llm_kwargs: dict[str, Any] | None = None,
     max_steps: PositiveInt | None = None,
+    context_overflow: OwnContextOverflow = None,
     thread: NonBlank | None = None,
     checkpoint: NonBlank | None = None,
     checkpoint_provider: NonBlank | None = None,
+    thread_retention: OwnThreadRetention = None,
     system_content_kwargs: dict[str, Any] | None = None,
     user_content_kwargs: dict[str, Any] | None = None,
 ) -> Any:
@@ -181,13 +202,17 @@ async def model_call(
         "instructions": instructions,
         "tools": tools,
         "presets": presets,
+        "stop_after_tools": stop_after_tools,
         "response_format": response_format,
+        "structured_output_retries": structured_output_retries,
         "llm_provider": llm_provider,
         "llm_kwargs": llm_kwargs,
         "max_steps": max_steps,
+        "context_overflow": context_overflow,
         "thread": thread,
         "checkpoint": checkpoint,
         "checkpoint_provider": checkpoint_provider,
+        "thread_retention": thread_retention,
         "system_content_kwargs": system_content_kwargs,
         "user_content_kwargs": user_content_kwargs,
     }

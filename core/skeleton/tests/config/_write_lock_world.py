@@ -70,11 +70,11 @@ class WriteLockWorld:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         disable_bus(monkeypatch)
-        monkeypatch.setenv("M_PICK", "m_a")
+        monkeypatch.setenv("M_PICK", "m__a")
         monkeypatch.setenv("M_GONE", "1")
         self.monkeypatch = monkeypatch
         self.log: list[str] = []
-        self.store = LoggingStore(self.log, manifest=m_server_manifest(), env={"M_PICK": "m_a", "M_GONE": "1"})
+        self.store = LoggingStore(self.log, manifest=m_server_manifest(), env={"M_PICK": "m__a", "M_GONE": "1"})
         self.during: Callable[[], Awaitable[None]] | None = None
         self.builds: list[dict[str, str]] = []
         world = self
@@ -141,7 +141,7 @@ def write_doors(world: WriteLockWorld, service: ConfigService) -> dict[str, Call
         "apply_env_change": lambda: service.apply_env_change({"OTHER": "v"}),
         "apply_env_and_change": lambda: service.apply_env_and_change(prepare),
         "apply_replace_env": lambda: world.apply_profile(
-            service, {"M_PICK": "m_b", "M_GONE": "1", "SEC": "s"}, world.build()
+            service, {"M_PICK": "m__b", "M_GONE": "1", "SEC": "s"}, world.build()
         ),
     }
 

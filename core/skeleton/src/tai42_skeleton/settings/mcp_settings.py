@@ -1,18 +1,16 @@
-"""``TAI_MCP_*`` config for the skeleton's MCP dispatch seam.
+"""The installation's ``TAI_MCP_*`` settings of the MCP dispatch seam; an MCP server's own win over them.
 
-Shared across the two layers of a managed MCP tool call: the connector call layer
-(``connectors.token_injection.call_with_auth`` hands ``call_timeout_seconds`` to
-fastmcp so a downstream that accepts a request then stalls cannot hang the caller
-forever) and the tool-adapter layer (``tools.adapters.mcp_tool_to_func`` and
-``tools.binding`` read ``schema_max_depth`` when converting an advertised tool's
-JSON schema). It lives in the neutral ``settings`` package so both layers depend
-on it downward. Read at call time through the ``settings_cache`` accessor so a
-``.env`` override applied by the CLI bootstrap is honoured.
+Read at call time through the ``settings_cache`` accessor so a ``.env`` override applied by
+the CLI bootstrap is honoured.
 """
 
 from pydantic import Field
+from pydantic.config import JsonDict
 from pydantic_settings import SettingsConfigDict
 from tai42_kit.settings import TaiBaseSettings, settings_cache
+
+# The mark of a field an MCP server may set its own value for.
+OWN_OF_AN_MCP_SERVER: JsonDict = {"own_of": "MCP server"}
 
 
 class MCPDispatchSettings(TaiBaseSettings):
@@ -23,6 +21,7 @@ class MCPDispatchSettings(TaiBaseSettings):
     call_timeout_seconds: float = Field(
         default=300,
         gt=0,
+        json_schema_extra=OWN_OF_AN_MCP_SERVER,
         description=(
             "Seconds one call to a tool on a connected MCP server may take before it fails; raise it for long-running "
             "tools."
@@ -32,6 +31,7 @@ class MCPDispatchSettings(TaiBaseSettings):
     schema_max_depth: int = Field(
         default=50,
         gt=0,
+        json_schema_extra=OWN_OF_AN_MCP_SERVER,
         description=(
             "Deepest nesting accepted in a connected MCP tool's input or output schema; a tool with a deeper schema is "
             "skipped."

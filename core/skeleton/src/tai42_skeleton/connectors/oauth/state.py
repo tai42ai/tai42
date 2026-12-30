@@ -11,7 +11,8 @@ Two parts:
   The HMAC is over the base64url payload string (not the decoded JSON) so the
   verifier never re-serialises JSON; :func:`decode` re-verifies it.
 
-- A redis-backed transient store for the in-flight flow record (TTL 600s).
+- A redis-backed transient store for the in-flight flow record (TTL 600s), an ``oauth``
+  way's sign-in or an ``external`` way's, whose field values are sealed in it.
   Single-use: :func:`get_and_delete` removes the key on the call that returns
   it, so a replayed callback produces no second token write.
 """
@@ -22,21 +23,20 @@ import base64
 import hmac
 import json
 import logging
+from collections.abc import Mapping
 from hashlib import sha256
+from typing import Annotated, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, SecretStr, TypeAdapter
 from tai42_contract.connectors.service import FlowOperation
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
-from tai42_skeleton.connectors.settings import (
-    connector_crypto_secrets,
-    connector_store_settings,
-)
+from tai42_skeleton.connectors.oauth import crypto
+from tai42_skeleton.connectors.settings import connector_store_settings
 
 logger = logging.getLogger(__name__)
 
-_KEY_PREFIX = "connectors:flow:"
 _TTL_SECONDS = 600
 
 
@@ -72,14 +72,14 @@ def _b64url_decode(s: str) -> bytes:
 def encode(*, flow_id: str, origin: str) -> str:
     """Encode ``flow_id`` + originating deployment ``origin`` into a signed envelope.
 
-    Fails loudly if either is empty or if ``CONNECTORS_STATE_HMAC_KEY`` is not
-    configured.
+    Fails loudly if either is empty; a missing or malformed ``CONNECTORS_STATE_HMAC_KEY``
+    raises :class:`~tai42_skeleton.connectors.oauth.crypto.ConnectorStateKeyConfigError`.
     """
     if not flow_id:
         raise ValueError("flow_id must be non-empty")
     if not origin:
         raise ValueError("origin must be non-empty")
-    key = connector_crypto_secrets().require_state_hmac_key_bytes()
+    key = crypto.ensure_state_hmac_key()
     payload_json = json.dumps(
         {"f": flow_id, "o": origin},
         separators=(",", ":"),
@@ -93,8 +93,8 @@ def encode(*, flow_id: str, origin: str) -> str:
 def decode(state: str) -> DecodedState:
     """Return the verified :class:`DecodedState` after HMAC verification.
 
-    Raises :class:`StateInvalidError` on every failure, logging a short reason
-    code.
+    Raises :class:`StateInvalidError` on every failure of the envelope, logging a short reason
+    code; the key's own failure raises as in :func:`encode`.
     """
     if not isinstance(state, str) or not state:
         raise StateInvalidError("state must be a non-empty string")
@@ -105,7 +105,7 @@ def decode(state: str) -> DecodedState:
         raise StateInvalidError("state envelope has wrong shape")
     payload_b64, tag_hex = parts
 
-    key = connector_crypto_secrets().require_state_hmac_key_bytes()
+    key = crypto.ensure_state_hmac_key()
     expected = hmac.new(key, payload_b64.encode("ascii"), sha256).hexdigest()
     if not hmac.compare_digest(expected, tag_hex):
         logger.warning("connectors: state rejected (bad_hmac)")
@@ -134,39 +134,73 @@ def decode(state: str) -> DecodedState:
 # -- Flow state store --------------------------------------------------------
 
 
-class OAuthFlowState(BaseModel):
-    """The transient record of an in-flight OAuth connect flow, held in redis until callback."""
+class _FlowState(BaseModel):
+    """What every in-flight connect flow holds in redis until its callback, whatever its way's kind."""
 
     flow_id: str
     connector_id: str
     # The principal the connection is made for, and the way it is made under.
     owner: str
     way: str
-    requested_scopes: list[str]
     enabled_sub_services: list[str]
-    pkce_verifier: str
     return_url: str
+    operation: FlowOperation
+    reconnect_connection_id: str | None = None
+    # The session's connect ask the flow's completion answers; None where the start named none.
+    ask: str | None = None
+
+
+class OAuthFlowState(_FlowState):
+    """The in-flight sign-in of an ``oauth`` way."""
+
+    kind: Literal["oauth"] = "oauth"
+    requested_scopes: list[str]
+    pkce_verifier: str
     # The provider redirect URI validated at authorize-start. Stored so the token
     # exchange re-sends it byte-identically (RFC 6749) instead of recomputing it
     # from the completion request's Origin header.
     redirect_uri: str
-    operation: FlowOperation
-    reconnect_connection_id: str | None = None
     # The issuer the login was started with, the protected resource it asks for (a discovered
     # sign-in only), the client it uses, and whether the server said it sends ``iss`` on the redirect.
     issuer: str
     resource: str | None = None
     client_id: str
     iss_required: bool = False
-    # The session's connect ask the flow's completion answers; None where the start named none.
-    ask: str | None = None
+
+
+class ExternalFlowState(_FlowState):
+    """The in-flight flow of an ``external`` way, on the page its connector's plugin serves."""
+
+    kind: Literal["external"] = "external"
+    # The values the person filled the way's fields with, as :func:`seal_fields` seals them to this flow.
+    sealed_fields: str
+
+    def fields(self) -> dict[str, SecretStr]:
+        """The way's field values, opened."""
+        plaintext = crypto.decrypt(base64.b64decode(self.sealed_fields, validate=True), aad=_fields_aad(self.flow_id))
+        return {key: SecretStr(value) for key, value in json.loads(plaintext).items()}
+
+
+FlowState = OAuthFlowState | ExternalFlowState
+
+_FLOW_STATE: TypeAdapter[FlowState] = TypeAdapter(Annotated[FlowState, Field(discriminator="kind")])
+
+
+def _fields_aad(flow_id: str) -> str:
+    return f"connect-flow:{flow_id}"
+
+
+def seal_fields(flow_id: str, fields: Mapping[str, SecretStr]) -> str:
+    """Seal an ``external`` way's field values to the flow ``flow_id``, for :attr:`ExternalFlowState.sealed_fields`."""
+    plaintext = json.dumps({key: value.get_secret_value() for key, value in fields.items()})
+    return base64.b64encode(crypto.encrypt(plaintext.encode("utf-8"), aad=_fields_aad(flow_id))).decode("ascii")
 
 
 def _key(flow_id: str) -> str:
-    return f"{_KEY_PREFIX}{flow_id}"
+    return f"{connector_store_settings().key_prefix}flow:{flow_id}"
 
 
-async def put(state: OAuthFlowState) -> None:
+async def put(state: FlowState) -> None:
     """Write a flow record with the standard TTL.
 
     ``flow_id`` is a fresh uuid4, so the key is always new.
@@ -175,7 +209,7 @@ async def put(state: OAuthFlowState) -> None:
         await redis.set(_key(state.flow_id), state.model_dump_json(), ex=_TTL_SECONDS)
 
 
-async def get_and_delete(flow_id: str) -> OAuthFlowState | None:
+async def get_and_delete(flow_id: str) -> FlowState | None:
     """Pop the flow record (single-use). Returns ``None`` if expired or absent."""
     async with client_ctx(RedisClient, connector_store_settings().redis) as redis:
         pipe = redis.pipeline()
@@ -186,4 +220,4 @@ async def get_and_delete(flow_id: str) -> OAuthFlowState | None:
         return None
     if isinstance(raw, bytes):
         raw = raw.decode("utf-8")
-    return OAuthFlowState.model_validate_json(raw)
+    return _FLOW_STATE.validate_json(raw)

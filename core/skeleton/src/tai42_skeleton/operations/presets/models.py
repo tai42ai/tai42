@@ -42,11 +42,11 @@ class PresetCreate(BaseModel):
 class PresetVersionSave(BaseModel):
     """A new-preset-version request.
 
-    At least one field must be present; an omitted field carries forward, an explicit ``[]``
-    clears (the store sentinel rule). ``output_schema`` carries forward when omitted, clears on
-    an explicit ``null``, and wins on an explicit object schema; ``input_schema`` follows the
-    SAME carry-forward rule (omitted carries, ``null`` clears, an object schema wins), and so do
-    ``input_map`` and ``output_map`` (omitted carries, ``null`` clears, a program wins).
+    An omitted field carries forward, an explicit ``[]`` clears (the store sentinel rule).
+    ``output_schema`` carries forward when omitted, clears on an explicit ``null``, and wins on an
+    explicit object schema; ``input_schema`` follows the SAME carry-forward rule (omitted carries,
+    ``null`` clears, an object schema wins), and so do ``input_map`` and ``output_map`` (omitted
+    carries, ``null`` clears, a program wins).
     ``description`` carries forward when omitted and is SET by an explicit non-empty string (an
     explicit ``""`` is rejected — the resulting description is validated non-empty on every save).
     A key it does not declare — an ownership field the platform writes among them — is refused.
@@ -62,8 +62,7 @@ class PresetVersionSave(BaseModel):
     output_map: PresetOutputMap = None
     description: str | None = None
     #: Omitted carries the active binding forward; an explicit ``null`` clears it; a
-    #: binding sets it — the presence flag (``state_binding_provided``) tells absent from
-    #: an explicit ``null``, mirroring ``input_schema``.
+    #: binding sets it.
     state_binding: StateBinding | None = None
 
 
@@ -79,25 +78,10 @@ class PresetRename(BaseModel):
     new_name: str
 
 
-class PresetValidate(BaseModel):
-    """A preset validation (dry-run) request — the full create field set.
+class PresetValidate(PresetCreate):
+    """The create's dry-run request: the create body, whose ``description`` a draft may omit."""
 
-    When a preset named ``name`` already exists the door validates a NEW VERSION: then
-    ``base_tool`` / ``description`` carry forward from the active body (a provided value that
-    differs is rejected) and any absent field merges from it, exactly as the save-version route
-    merges.
-    """
-
-    name: str
-    base_tool: str | None = None
     description: str | None = None
-    fixed_kwargs: dict[str, Any] | None = None
-    extensions: list[list[ExtensionElement]] | None = None
-    output_schema: TemplatedText | dict[str, Any] | None = None
-    input_schema: TemplatedText | dict[str, Any] | None = None
-    input_map: PresetInputMap = None
-    output_map: PresetOutputMap = None
-    state_binding: StateBinding | None = None
 
 
 class PresetVersionTags(BaseModel):

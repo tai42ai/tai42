@@ -15,7 +15,9 @@ token (via ``_meta``) and no-auth ``config_values`` (via env) are handled engine
 wire contract. ``reflect_env`` exposes the injected ``config_values`` so a scenario can read
 one back. ``ping`` advertises a display title and a read-only hint, so a scenario can read
 them back from the fleet's own MCP listing of the bound tool. ``media`` answers MCP content
-holding media in the form its argument names, so a scenario reads what the fleet made of it."""
+holding media in the form its argument names, so a scenario reads what the fleet made of it.
+``pause`` answers as late as it is asked to, and its list argument nests its input schema two
+levels deep, one more than every other tool's."""
 
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ import argparse
 import os
 from typing import Literal
 
+import anyio
 from fastmcp import FastMCP
 from fastmcp.tools.base import ToolResult
 from mcp.types import ToolAnnotations
@@ -80,6 +83,14 @@ def reflect_env(key: str) -> dict:
     the stdio transport, so a scenario reads an injected config value back through
     this tool."""
     return {"value": os.environ.get(key, "")}
+
+
+@mcp.tool
+async def pause(steps: list[float]) -> dict:
+    """Wait each of ``steps`` seconds in turn, then return ``{"paused": <their sum>}``."""
+    for step in steps:
+        await anyio.sleep(step)
+    return {"paused": sum(steps)}
 
 
 MountedMediaForm = Literal[

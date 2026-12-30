@@ -573,6 +573,15 @@ async def _dead_compute(root: Path) -> Path:
     return directory
 
 
+async def _failed_removal_of(directory: Path, ends: _Ends) -> SandboxError:
+    """The failure the reading of the dead compute ``directory`` gives with it, its removal failing."""
+    [compute] = await read_standing_computes([directory], end_holder=ends)
+    assert (compute.directory, compute.state) == (directory, ComputeState.DEAD)
+    assert compute.removal_failure is not None
+    assert compute.listed_object.removal_failure is compute.removal_failure
+    return compute.removal_failure
+
+
 def _busy(*args: object, **kwargs: object) -> NoReturn:
     raise OSError(errno.EBUSY, "busy")
 
@@ -607,9 +616,9 @@ async def test_a_removal_failing_in_the_entries_leaves_the_record_standing_for_t
 
     with monkeypatch.context() as patch:
         patch.setattr(host_compute_record, "remove_host_tree", _busy)
-        with pytest.raises(SandboxError, match=r"cannot be removed: \[Errno 16\] busy"):
-            await read_standing_computes([directory], end_holder=ends)
+        failure = await _failed_removal_of(directory, ends)
 
+    assert "cannot be removed: [Errno 16] busy" in str(failure)
     assert (directory / RECORD_NAME).is_file()
     assert await read_standing_computes([directory], end_holder=ends) == []
     assert not directory.exists()
@@ -623,10 +632,11 @@ async def test_a_removal_whose_directory_cannot_go_writes_its_record_back_for_th
 
     with monkeypatch.context() as patch:
         _busy_at(directory, patch)
-        with pytest.raises(SandboxError, match=r"cannot be removed: \[Errno 16\] busy") as raised:
-            await read_standing_computes([directory], end_holder=ends)
+        failure = await _failed_removal_of(directory, ends)
 
-    assert getattr(raised.value, "__notes__", []) == []
+    assert "cannot be removed: [Errno 16] busy" in str(failure)
+    [note] = failure.__notes__
+    assert note.startswith(f"the compute {directory} of workspace ws-dead no longer stands: ")
     assert sorted(path.name for path in directory.iterdir()) == [RECORD_NAME]
     assert (directory / RECORD_NAME).read_bytes() == before
     assert await read_standing_computes([directory], end_holder=ends) == []
@@ -641,10 +651,10 @@ async def test_a_removal_whose_directory_cannot_go_and_whose_record_cannot_be_wr
     with monkeypatch.context() as patch:
         _busy_at(directory, patch)
         patch.setattr(os, "replace", _busy)
-        with pytest.raises(SandboxError, match=r"cannot be removed: \[Errno 16\] busy") as raised:
-            await read_standing_computes([directory], end_holder=ends)
+        failure = await _failed_removal_of(directory, ends)
 
-    [note] = raised.value.__notes__
+    assert "cannot be removed: [Errno 16] busy" in str(failure)
+    note, _ = failure.__notes__
     assert note.startswith(f"its record could not be written back: the compute record in {directory} cannot be written")
     assert not (directory / RECORD_NAME).exists()
     assert await read_standing_computes([directory], end_holder=ends) == []
@@ -866,6 +876,26 @@ async def test_the_compute_objects_of_a_parent_are_its_standing_computes_its_dea
     assert not dead.exists()
     assert recordless.is_dir()
     assert ends.ended == []
+
+
+async def test_a_dead_compute_that_cannot_be_removed_leaves_the_reading_of_the_others_whole(
+    tmp_path: Path, ends: _Ends, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stuck = await _dead_compute(tmp_path)
+    live = await make_compute_directory(tmp_path, _markers("ws-live", "persistent"), end_holder=ends)
+    dead = _compute_dir(tmp_path, "z-dead")
+    await write_compute_record(dead, markers=_markers("ws-other", "persistent"), holder=_dead_holder())
+
+    with monkeypatch.context() as patch:
+        _busy_at(stuck, patch)
+        listed = await list_compute_objects(tmp_path, end_holder=ends)
+
+    assert {obj.workspace_key: obj.removal_failure is None for obj in listed if isinstance(obj, ListedCompute)} == {
+        "ws-dead": False,
+        "ws-live": True,
+    }
+    assert live.directory.is_dir()
+    assert not dead.exists()
 
 
 async def test_the_compute_objects_of_a_parent_not_there_are_none(tmp_path: Path, ends: _Ends) -> None:

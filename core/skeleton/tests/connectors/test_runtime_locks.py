@@ -16,7 +16,6 @@ from tai42_skeleton.connectors.runtime.locks import (
     _lock_key,
     _refresh_cooldown_key,
     _release,
-    claim_keep_alive,
     clear_refresh_cooldown,
     connection_lock,
     open_refresh_cooldown,
@@ -249,34 +248,3 @@ async def test_a_release_that_never_answers_ends_at_its_deadline(install_redis, 
     assert asyncio.get_running_loop().time() - started == pytest.approx(locks.RELEASE_DEADLINE_SECONDS)
     assert redis.value is not None  # left to its expiry
     assert any("will expire via PX" in record.message for record in caplog.records)
-
-
-# -- the keep-alive marker -------------------------------------------------------------
-
-
-class MarkerRedis:
-    def __init__(self, *, error: bool = False) -> None:
-        self.keys: dict[str, int | None] = {}
-        self.error = error
-
-    async def set(self, key, value, nx=False, ex=None):
-        if self.error:
-            raise RuntimeError("redis down")
-        if nx and key in self.keys:
-            return None
-        self.keys[key] = ex
-        return True
-
-
-async def test_the_keep_alive_marker_is_claimed_once_per_interval(install_redis):
-    redis = install_redis(MarkerRedis())
-    assert await claim_keep_alive(CID, 3600) is True
-    assert await claim_keep_alive(CID, 3600) is False
-    assert redis.keys == {f"connectors:keep_alive:{CID}": 3600}
-
-
-async def test_a_redis_error_on_the_marker_claims_the_write_and_is_logged(install_redis, caplog):
-    install_redis(MarkerRedis(error=True))
-    with caplog.at_level(logging.WARNING, logger=locks.__name__):
-        assert await claim_keep_alive(CID, 3600) is True
-    assert any("writing it anyway" in record.message for record in caplog.records)

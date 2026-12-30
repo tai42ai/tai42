@@ -27,6 +27,7 @@ from fastmcp.exceptions import ToolError
 from tai42_e2e import Infra, wait_for_async
 from tai42_e2e.booting import boot_stack
 from tai42_e2e.manifests import MANAGED_SERVER_RELOAD_PROBE_ENV, build_queue_choice_stack
+from tai42_e2e.manifests.manifest_mcp import served_tool_name
 from tai42_e2e.probe_records import decoded_records, first_record
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_calls import result_map
@@ -44,7 +45,7 @@ _POOLS = ("gevent", "eventlet")
 _RESTART_LINE = "restarting with process prelude "
 _FORK_GATE_LINE = "fork gate: a fork"
 _MCP_TITLE = "greenmcp"
-_MCP_TOOL = f"{_MCP_TITLE}_ping"
+_MCP_TOOL = served_tool_name(_MCP_TITLE, "ping")
 # Each slow job sleeps this long; two that run one after the other start this far apart.
 _SLOW_JOB_SECONDS = 8
 # Both slow jobs start within this of being sent when they run side by side, and the second within

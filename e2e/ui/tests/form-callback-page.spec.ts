@@ -30,7 +30,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, type APIRequestContext, type APIResponse, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 
-import { apiHeaders, resolveCallbackTicket, resolveWebVisitorId, uniq, WEB_SESSION_COOKIE } from './helpers';
+import { apiHeaders, resolveCallbackTicket, resolveWebVisitorId, uniq, webSessionCookie } from './helpers';
 import { test } from './test';
 
 test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:redis') }, () => {
@@ -79,7 +79,7 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     const identity = uniq(prefix).replace(/_/g, '-');
     await page.goto(`/api/channels/web/chat/${identity}`);
     const cookies = await page.context().cookies();
-    const token = cookies.find((c) => c.name === WEB_SESSION_COOKIE)?.value;
+    const token = cookies.find((c) => c.name === webSessionCookie(identity))?.value;
     expect(token, 'the chat page minted no web-session cookie').toBeTruthy();
     const visitorId = await resolveWebVisitorId(token as string);
     return `${identity}:${visitorId}`;
@@ -315,7 +315,7 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
         headers: apiHeaders(),
         timeout: 30_000,
         data: {
-          tool_name: 'e2e_image_slot_form_ask',
+          tool_name: 'e2e_reacting_form_ask',
           arguments: {
             question: uniq('formslot_q'),
             channel: 'web',
@@ -323,6 +323,7 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
             schema: SLOTTED_SCHEMA,
             pages: SLOTTED_PAGES,
             reactions: { field_changed: ['picture'] },
+            reaction_tool: 'e2e_form_image_reaction',
             expiry_seconds: 120,
           },
         },
@@ -1006,6 +1007,79 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     expect(await askResult(answered)).toEqual(answered200({ first: 'no' }));
   });
 
+  test('the callback form page hides a field asked for by an empty answer with the field it reads', async ({
+    page,
+    request,
+  }) => {
+    const { ticket, answered } = await openCallbackForm(page, request, 'formchainempty', {
+      schema: {
+        type: 'object',
+        properties: {
+          first: { type: 'string', enum: ['yes', 'no'] },
+          second: { type: 'string', visibleWhen: { field: 'first', equals: 'yes' } },
+          third: { type: 'string', visibleWhen: { field: 'second', equals: null } },
+        },
+      },
+    });
+    await gotoCallbackPage(page, ticket);
+    await choice(page, 'first', 'yes').check();
+    await field(page, 'third').fill('y');
+    await choice(page, 'first', 'no').check();
+    await expect(field(page, 'second')).toBeHidden();
+    await expect(field(page, 'third')).toBeHidden();
+    await press(page, 'Submit');
+    expect(await askResult(answered)).toEqual(answered200({ first: 'no' }));
+  });
+
+  test('the callback form page hides fields that read a hidden date range from another page', async ({
+    page,
+    request,
+  }) => {
+    const { ticket, answered } = await openCallbackForm(page, request, 'formrangeread', {
+      schema: {
+        type: 'object',
+        properties: {
+          mode: { type: 'string', enum: ['yes', 'no'] },
+          start: { type: 'string', format: 'date', visibleWhen: { field: 'mode', equals: 'yes' } },
+          end: {
+            type: 'string',
+            format: 'date',
+            rangeStart: 'start',
+            visibleWhen: { field: 'mode', equals: 'yes' },
+          },
+          at: {
+            type: 'string',
+            format: 'time',
+            timeOf: 'start',
+            visibleWhen: { field: 'mode', equals: 'yes' },
+          },
+          note: { type: 'string', visibleWhen: { field: 'end', notEmpty: true } },
+          memo: { type: 'string', visibleWhen: { field: 'at', notEmpty: true } },
+          last: { type: 'string' },
+        },
+      },
+      pages: [fieldsPage('One', 'mode', 'start', 'end', 'at'), fieldsPage('Two', 'note', 'memo', 'last')],
+    });
+    await gotoCallbackPage(page, ticket);
+    // One control for the pair and its time, so neither field read below has a row of its own.
+    await expect(page.locator('fieldset.daterange')).toHaveCount(1);
+    await choice(page, 'mode', 'yes').check();
+    await field(page, 'start').fill('2027-01-01');
+    await field(page, 'end').fill('2027-01-02');
+    await field(page, 'at').fill('09:00');
+    await press(page, 'Next');
+    await field(page, 'note').fill('x');
+    await field(page, 'memo').fill('y');
+    await field(page, 'last').fill('z');
+    await press(page, 'Back');
+    await choice(page, 'mode', 'no').check();
+    await press(page, 'Next');
+    await expect(field(page, 'note')).toBeHidden();
+    await expect(field(page, 'memo')).toBeHidden();
+    await press(page, 'Submit');
+    expect(await askResult(answered)).toEqual(answered200({ mode: 'no', last: 'z' }));
+  });
+
   test('the callback form page sends a 17-digit integer as typed', async ({ page, request }) => {
     const { ticket, answered } = await openCallbackForm(page, request, 'formdigits', {
       schema: { type: 'object', properties: { reference: { type: 'integer' } } },
@@ -1102,8 +1176,15 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
         headers: apiHeaders(),
         timeout: 30_000,
         data: {
-          tool_name: 'e2e_image_slot_form_ask',
-          arguments: { question: uniq(`${prefix}_q`), channel: 'web', recipient, expiry_seconds: 120, ...form },
+          tool_name: 'e2e_reacting_form_ask',
+          arguments: {
+            question: uniq(`${prefix}_q`),
+            channel: 'web',
+            recipient,
+            reaction_tool: 'e2e_form_image_reaction',
+            expiry_seconds: 120,
+            ...form,
+          },
         },
       });
       expect(parked.status(), await parked.text()).toBe(200);

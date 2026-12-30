@@ -3,7 +3,8 @@
 Fire the run's out-of-band address, else park a waiting outcome on its subject, else drop. Every
 rung is IDEMPOTENT, keyed by the run's per-run ``completion_id``: an address fire dedupes and a
 waiting outcome writes once, so a redelivery of the same terminal lands once. A park whose
-continuation identity cannot be bound ends here too (:func:`end_unbound_park`).
+continuation identity cannot be bound ends here too (:func:`end_unbound_park`), and so does the run
+of a question whose identity was refused (:func:`end_unbound_run`).
 """
 
 from __future__ import annotations
@@ -19,14 +20,18 @@ from tai42_contract.interactions import (
     DeferredBinding,
     DeliveryAddress,
     ParkSignal,
+    RunEnd,
     RunFailed,
+    RunFollowUp,
     RunIdentityUnboundError,
+    follow_up_scope,
 )
-from tai42_contract.states import SubjectCandidates
+from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.authz.execution import IdentityBindError
+from tai42_skeleton.interactions.park_turn_writes import finish_turn_writes_unmade, held_turn
 from tai42_skeleton.interactions.run_completion import apply_deferred_binding, run_completion_id
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
@@ -52,6 +57,11 @@ def is_nonterminal(result: Any) -> bool:
     delivery forward. So is a ``ResumeHandedOff``: the end is another's to deliver.
     """
     return isinstance(result, ParkSignal)
+
+
+def named_run(end: Any) -> str | None:
+    """The run ``end`` names as the one it is the end of; ``None`` for a value that names none."""
+    return end.run_delivery_id if isinstance(end, RunEnd | RunFailed) else None
 
 
 async def leave_running_membership(
@@ -98,6 +108,29 @@ async def end_unbound_park(
         run_delivery_id=run_delivery_id,
         candidates=candidates,
     )
+
+
+async def end_unbound_run(
+    store: InteractionStore,
+    *,
+    interaction_id: str,
+    refusal: IdentityBindError,
+    run_delivery_id: str | None,
+    candidates: SubjectCandidates | None,
+    park_context: StateContext | None,
+) -> None:
+    """End the run of a question whose identity was refused (:func:`end_unbound_park`).
+
+    What the turn of ``park_context`` held for the reply is finished unmade: the run ends without one.
+    """
+    await end_unbound_park(
+        store,
+        interaction_id=interaction_id,
+        refusal=refusal,
+        run_delivery_id=run_delivery_id,
+        candidates=candidates,
+    )
+    await finish_turn_writes_unmade(held_turn(park_context))
 
 
 async def deliver_terminal(
@@ -240,12 +273,13 @@ async def deliver_run_outcome(
     run_delivery_id: str | None,
     candidates: SubjectCandidates | None,
     deferred_binding: DeferredBinding | None,
+    follow_up: RunFollowUp | None,
 ) -> None:
     """Deliver a run's outermost outcome to the run's address with no live receiver.
 
     A still-parked step (a re-park, a buffered step) delivers nothing; a :class:`RunFailed` delivers
     FAILED with its outcome and its ``reply``; any other value is a SUCCESS: the run's deferred door binding updates
-    apply over it, then SUCCEEDED is delivered.
+    apply over it, then SUCCEEDED is delivered and the run's ``follow_up`` started over it.
     """
     if is_nonterminal(result):
         return
@@ -271,3 +305,21 @@ async def deliver_run_outcome(
         run_delivery_id=run_delivery_id,
         candidates=candidates,
     )
+    await start_follow_up(follow_up, result)
+
+
+async def start_follow_up(follow_up: RunFollowUp | None, result: Any) -> None:
+    """Run the tool that follows a run up over ``result``, the run's good end; a no-op where nothing follows it.
+
+    It is run as the run's address is fired: in the run's own frame, under the platform's delivery-fire context, with
+    the opaque context's keys, the ``result`` and the run's ``completion_id``, by which the tool starts nothing twice
+    where a delivery is made again. A failure propagates, so the caller keeps the due record for the reaper.
+    """
+    if follow_up is None:
+        return
+    if follow_up.run_delivery_id is None:
+        raise RuntimeError(f"the follow-up {follow_up.tool!r} of an ended run names no run")
+    completion_id = run_completion_id(follow_up.run_delivery_id)
+    payload = {**follow_up.context, "result": result, "completion_id": completion_id}
+    with follow_up_scope(None), delivery_fire(completion_id):
+        await tai42_app.tools.run_tool(follow_up.tool, payload)

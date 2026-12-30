@@ -26,6 +26,7 @@ from tai42_kit.compute.testing import (
 from tai42_kit.fork_gate import ForkGate
 from tai42_kit.process_testing import kill_process
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.utils.data.jq_library import NO_LIBRARY, pinned
 from tai42_kit.utils.data.jq_util import run_jq_first
 
 pytestmark = pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")
@@ -84,7 +85,6 @@ def _fork_guarded_process() -> object:  # pragma: no cover - runs in the forked 
 
 
 def _evaluates_jq() -> object:  # pragma: no cover - runs in the billiard child
-    return {
-        "daemon": current_process().daemon,
-        "value": asyncio.run(run_jq_first("[.[] * 2]", [1, 2, 3])),
-    }
+    with pinned(NO_LIBRARY):
+        value = asyncio.run(run_jq_first("[.[] * 2]", [1, 2, 3]))
+    return {"daemon": current_process().daemon, "value": value}

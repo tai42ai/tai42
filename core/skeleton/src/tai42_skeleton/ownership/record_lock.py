@@ -4,6 +4,15 @@ The administrator's three acts, an ended principal's pass and the owner's write 
 record take it on the transaction of the share of the principal guard's lock they run under,
 before they read the record, so each decides on the record as the writer before it left it and no
 two of them write one record at once. It is released with the share.
+
+A transaction takes its record locks first, kind by kind; a kind's store's own lock on its records
+only after the record lock, or alone, by a door that takes no record lock (the stored-file owner's
+delete, under the guard's share); and a ``principal_ends`` row (``FOR UPDATE``, or its fenced write)
+only after its last record lock and its last store lock. The transfer rows' writes, the landed mark
+and its claim release among them, go on a transaction of their own that holds no record lock and no
+store lock. So the end's pass, which locks its kinds in turn, holds no end row between them, and an
+owner's write or a transfer waits for an end row on no transaction that holds a record lock or a
+store lock.
 """
 
 from __future__ import annotations

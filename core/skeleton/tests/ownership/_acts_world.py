@@ -1,12 +1,12 @@
 """A real Postgres world for the ownership acts: principal rows, neutral owned kinds, the outside effects recorded.
 
-Principals and the two act tables live in the real database; the owned kinds are neutral
-in-memory ones registered as a plugin registers them — a team kind, a removable personal kind and
-a connection kind — beside the real session kind over the real session table. A connection's
-read through its service, its revocation at its vendor (one gone refused as the store refuses it)
-and its removal, a session's holder, the notification sink, the policy-version bump, the policy's
-version-history write and the owned keys' revocation are stood in for: each is proven by its own
-module's tests.
+Principals and the two act tables live in the real database; the owned kinds are neutral in-memory
+ones registered as a plugin registers them — a team kind that is told of what an end removes, a
+personal kind and a connection kind — beside the real session kind over the real session table. A
+connection's read through its service, its revocation at its vendor (one gone refused as the store
+refuses it) and its removal, a session's holder, the notification sink, the policy-version bump, the
+policy's version-history write and the owned keys' revocation are stood in for: each is proven by
+its own module's tests.
 """
 
 from __future__ import annotations
@@ -21,12 +21,13 @@ from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import pytest
+from tai42_contract.app import tai42_app
 from tai42_contract.connectors import CONNECTION_KIND
-from tai42_contract.ownership import OwnedKind, OwnedRecord
+from tai42_contract.ownership import LockRecords, OwnedKind, OwnedRecord, RemovedRecords
 from tai42_kit.ownership import whole_store_registration
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
-from tests._store_sql import advisory_lock_waiters, execute_store_sql, fetch_store_value
+from tests._store_sql import execute_store_sql, fetch_store_value, lock_waiters
 
 from tai42_skeleton.access_control import policy_version, principal_lifecycle, role_surface, roles
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
@@ -39,7 +40,7 @@ from tai42_skeleton.sessions.ownership import session_registration
 
 from .._env_gated_tiers import require_real_pg
 from .._fakes.caller_identity import caller_identity
-from .._fakes.team_kinds import GADGETS, KEEPSAKES, Gadget, Keepsake, TeamKindStore
+from .._fakes.team_kinds import GADGETS, KEEPSAKES, Gadget, Keepsake, TeamKindStore, removal_from
 from .._platform_chains import apply_platform_chains
 from ._held import Held
 
@@ -68,6 +69,7 @@ class ActsWorld:
     vendor_answers: dict[str, str | None] = field(default_factory=dict)
     revoked: list[str] = field(default_factory=list)
     removed: list[str] = field(default_factory=list)
+    removals_told: list[RemovedRecords] = field(default_factory=list)
     served: list[str] = field(default_factory=list)
     failing: set[str] = field(default_factory=set)
 
@@ -98,9 +100,10 @@ async def add_session(owner: str, *, ended: bool = False) -> str:
     session_id = f"s-{uuid.uuid4().hex[:12]}"
     expires = datetime.now(UTC) + (timedelta(hours=-1) if ended else timedelta(hours=1))
     await execute_store_sql(
-        "INSERT INTO sessions (id, owner, agent, agent_version, kind, state, keep_running, network, expires_at, "
-        "expiry_cause, idle_shutdown_seconds) VALUES (%s, %s, 'assistant', 1, 'scripted', 'idle', false, 'none', %s, "
-        "'lifetime', 600)",
+        "INSERT INTO sessions (id, owner, agent, agent_version, kind, state, keep_running, "
+        "sandbox_profile, network, idle_seconds, expires_at, expiry_cause) "
+        "VALUES (%s, %s, 'assistant', 1, 'scripted', 'idle', false, 'default', "
+        "'none', 600, %s, 'lifetime')",
         (session_id, owner, expires),
     )
     return session_id
@@ -131,7 +134,7 @@ def acting_as(principal: str | None) -> Iterator[None]:
 
 async def _until_finished_or_waiting(task: asyncio.Task[Any]) -> None:
     async def finished_or_waiting() -> bool:
-        return task.done() or await advisory_lock_waiters() > 0
+        return task.done() or await lock_waiters() > 0
 
     await poll_until(finished_or_waiting)
 
@@ -153,14 +156,14 @@ async def disable_the_maker(world: ActsWorld) -> None:
         await principal_lifecycle.set_principal_disabled(world.maker, True)
 
 
-def held_at_the_pass_s_lock(monkeypatch: pytest.MonkeyPatch) -> Held:
-    """An end's worker held where its pass locks the records it passes."""
-    held = Held(end_steps.lock_owned_records)
+def held_at_the_pass_s_lock(monkeypatch: pytest.MonkeyPatch, passed: OwnedKind = GADGETS) -> Held:
+    """An end's worker held where its pass locks the records of the kind ``passed``."""
+    held = Held(end_steps.lock_owned_records, when=lambda _conn, kind, _names: kind == passed.key)
     monkeypatch.setattr(end_steps, "lock_owned_records", held)
     return held
 
 
-def _install(monkeypatch: pytest.MonkeyPatch, world: ActsWorld) -> None:
+def _install(monkeypatch: pytest.MonkeyPatch, world: ActsWorld) -> TaiMCP:
     app = TaiMCP(name="ownership-acts")
 
     async def keepsakes_read_all() -> list[tuple[str, OwnedRecord]]:
@@ -169,24 +172,25 @@ def _install(monkeypatch: pytest.MonkeyPatch, world: ActsWorld) -> None:
     async def keepsakes_rewrite(name: str, _as_read: OwnedRecord, new: OwnedRecord) -> None:
         world.keepsakes[name] = new
 
-    async def remove_keepsakes(owner: str) -> list[str]:
-        gone = sorted(name for name, record in world.keepsakes.items() if record.owner == owner)
-        for name in gone:
-            del world.keepsakes[name]
-        return gone
+    async def told_of_removals(removed: RemovedRecords, _lock: LockRecords) -> None:
+        if "told" in world.failing:
+            raise RuntimeError("the told kind is down")
+        world.removals_told.append(removed)
 
-    keepsakes = whole_store_registration(KEEPSAKES, read_all=keepsakes_read_all, rewrite=keepsakes_rewrite)
     for registration in (
-        whole_store_registration(GADGETS, read_all=world.gadgets.read_all, rewrite=world.gadgets.rewrite),
+        whole_store_registration(
+            GADGETS,
+            read_all=world.gadgets.read_all,
+            rewrite=lambda name, as_read, new: world.gadgets.rewrite(name, as_read, new),
+            remove_with_owner=removal_from(world.gadgets.records),
+            told=told_of_removals,
+        ),
         whole_store_registration(CONNECTION_KIND, read_all=lambda: world.links.read_all(), rewrite=world.links.rewrite),
-        type(keepsakes)(
-            kind=KEEPSAKES,
-            list_by_owner=keepsakes.list_by_owner,
-            list_for_existence=keepsakes.list_for_existence,
-            rewrite_owner=keepsakes.rewrite_owner,
-            write_enabled=keepsakes.write_enabled,
-            records_named=keepsakes.records_named,
-            remove_with_owner=remove_keepsakes,
+        whole_store_registration(
+            KEEPSAKES,
+            read_all=keepsakes_read_all,
+            rewrite=keepsakes_rewrite,
+            remove_with_owner=removal_from(world.keepsakes),
         ),
         session_registration(),
     ):
@@ -201,19 +205,28 @@ def _install(monkeypatch: pytest.MonkeyPatch, world: ActsWorld) -> None:
             raise RuntimeError(f"vendor down for {connection_id}")
         world.revoked.append(connection_id)
         answer = world.vendor_answers.get(connection_id, "revoked")
-        world.links.records[connection_id] = record.rewritten({"state": "revoked", "vendor_revocation": answer})
+        world.links.records[connection_id] = record.rewritten(
+            {
+                "state": "revoked",
+                "vendor_revocation": answer,
+                "access_token": None,
+                "refresh_token": None,
+                "access_token_expires_at": None,
+                "config_values": {},
+            }
+        )
         return answer
 
     async def remove(connection_id: str) -> bool:
         world.removed.append(connection_id)
         return world.links.records.pop(connection_id, None) is not None
 
-    async def load_link(connection_id: str, *, include_expired: bool) -> OwnedRecord:
-        assert include_expired
+    async def load_link(connection_id: str, *, include_expired: bool, durable: bool) -> SimpleNamespace:
+        assert (include_expired, durable) == (True, True)
         record = world.links.records.get(connection_id)
         if record is None:
             raise ConnectionNotFoundError(connection_id)
-        return record
+        return SimpleNamespace(facts=record)
 
     async def serve(session_id: str) -> None:
         world.served.append(session_id)
@@ -233,8 +246,7 @@ def _install(monkeypatch: pytest.MonkeyPatch, world: ActsWorld) -> None:
 
     monkeypatch.setattr(end_steps, "revoke_connection", revoke)
     monkeypatch.setattr(end_steps, "remove_revoked_connection", remove)
-    monkeypatch.setattr(principal_end, "load_record", load_link)
-    monkeypatch.setattr(end_steps, "load_record", load_link)
+    monkeypatch.setattr(principal_end, "load_connection", load_link)
     monkeypatch.setattr(end_steps, "hold_and_serve", serve)
     monkeypatch.setattr(tells, "record_notification", notify)
     monkeypatch.setattr(roles, "ac_policy_store", lambda: SimpleNamespace(write=history_written))
@@ -242,6 +254,7 @@ def _install(monkeypatch: pytest.MonkeyPatch, world: ActsWorld) -> None:
     monkeypatch.setattr(principal_lifecycle, "revoke_owned_keys", step_done)
     monkeypatch.setattr(policy_version, "bump_policy_version", step_done)
     monkeypatch.setattr(completer, "_complete_lock", lock)
+    return app
 
 
 @pytest.fixture
@@ -264,8 +277,8 @@ async def acts_world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ActsWorld
     await add_principal(world.second_admin, admin=True, name="Bea")
     await add_principal(world.maker, name="Max")
     await add_principal(world.service, kind="service", name="nightly-bot")
-    _install(monkeypatch, world)
-    yield world
+    with tai42_app.bound(_install(monkeypatch, world)):
+        yield world
     everyone = [world.admin, world.second_admin, world.maker, world.service, DEPLOYMENT_PRINCIPAL]
     await execute_store_sql("DELETE FROM principal_ends WHERE principal = ANY(%s)", (everyone,))
     await execute_store_sql("DELETE FROM owner_transfers WHERE former_owner = ANY(%s)", (everyone,))

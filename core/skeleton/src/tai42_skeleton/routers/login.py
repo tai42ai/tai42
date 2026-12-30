@@ -19,7 +19,7 @@ Two doors fanning out over the accounts-provider registry:
 
 The doors are thin adapters over operations in
 ``tai42_skeleton.operations.login``. The logout candidates are HTTP-edge input —
-extracted from the request's credential headers/cookies here and passed to the
+extracted from the request's credential headers here and passed to the
 operation as a flat ``candidates`` argument, so the operation stays request-free.
 """
 
@@ -83,11 +83,7 @@ exchange_claim_token = register_operation_route(
 
 
 async def _logout_candidates(request: Request) -> dict:
-    """The credential candidates the logout dispatcher fans out over.
-
-    Every value presented in ``Authorization`` / ``X-Api-Key`` / a session cookie, in
-    the registry-order the operation iterates.
-    """
+    """The credential candidates of ``Authorization`` and ``X-Api-Key``, in that order."""
     return {"candidates": extract_credential_candidates(request)}
 
 

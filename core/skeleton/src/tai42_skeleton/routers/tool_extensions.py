@@ -5,7 +5,9 @@ the ``extensions`` MAP on a ``tools``/``mcp`` config is the single source of
 truth for which clip-on powers (chain/batch/monitor/…) a tool carries, decoupled
 from ``include``/``exclude`` (selection). These doors read and write that map
 through the live-manifest edit path, mirroring ``POST /api/mcp-config``
-(``routers/manifest.py``).
+(``routers/manifest.py``). A tool of a connector's mounted server has its map in that
+server's settings, written through the same checks; the write re-mounts the connector's
+servers. A custom connector's is its maker's to write: anyone else's write is a 404.
 
 The doors:
 

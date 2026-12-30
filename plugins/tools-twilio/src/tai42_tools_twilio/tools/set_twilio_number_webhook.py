@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors import call_connection
 
 from tai42_tools_twilio._internal.tools.twilio_client import update_incoming_phone_number_sms_url
 
@@ -38,7 +39,7 @@ async def set_twilio_number_webhook(phone_number_sid: str, sms_url: str) -> dict
     if parsed.scheme != "https" or not parsed.netloc:
         raise ValueError(f"sms_url must be an https URL with a host; got {sms_url!r}")
 
-    number = await update_incoming_phone_number_sms_url(phone_number_sid, sms_url)
+    number = await update_incoming_phone_number_sms_url(call_connection(), phone_number_sid, sms_url)
     return {
         "sid": number.get("sid"),
         "phone_number": number.get("phone_number"),

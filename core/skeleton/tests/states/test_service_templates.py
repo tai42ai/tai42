@@ -6,8 +6,8 @@ from __future__ import annotations
 
 import pytest
 from pydantic import ValidationError
+from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.states.errors import (
-    StateNotFoundError,
     StatesError,
     TemplateExistsError,
     TemplateInUseError,
@@ -22,6 +22,7 @@ from tai42_kit.utils.render import SchemaBodyError
 from tai42_skeleton.operations.states_door import states_door
 from tai42_skeleton.states.service import StatesService
 
+from .conftest import FakeStatesPg
 from .fake_service_store import _STATE, FakeStatesStore, _template_doc
 
 pytestmark = pytest.mark.usefixtures("check_resources_held")
@@ -34,7 +35,8 @@ async def test_list_and_get_template(svc: StatesService) -> None:
     got = await svc.get_template("m1")
     assert got is not None
     assert got.name == "m1"
-    assert await svc.get_template("absent") is None
+    with pytest.raises(RecordOutOfReachError):
+        await svc.get_template("absent")
 
 
 async def test_a_stored_template_body_the_model_refuses_is_a_fault_at_every_read(svc: StatesService) -> None:
@@ -52,6 +54,28 @@ async def test_a_stored_template_body_the_model_refuses_is_a_fault_at_every_read
         assert not isinstance(at_door.value, StatesError)
 
 
+@pytest.mark.usefixtures("library_evictions_land", "empty_jq_library")
+async def test_the_catalog_reads_in_as_many_statements_however_many_templates_and_states_there_are(
+    pg_svc: StatesService, states_pg: FakeStatesPg
+) -> None:
+    async def add(template: str, *states: str) -> None:
+        await pg_svc.put_template(_template_doc(template), replace=False)
+        for state in states:
+            await pg_svc.put_declaration(_STATE.model_copy(update={"name": state}))
+            await pg_svc.attach(state, template, AttachBody(path=["sub"]))
+
+    async def statements() -> int:
+        before = len(states_pg.executed)
+        await pg_svc.list_templates_catalog()
+        return len(states_pg.executed) - before
+
+    await add("m1", "s1")
+    few = await statements()
+    await add("m2", "s2", "s3")
+    await add("m3", "s4", "s5", "s6")
+    assert await statements() == few
+
+
 async def test_put_template_without_replace_refuses_existing(svc: StatesService) -> None:
     await svc.put_template(_template_doc("m"), replace=False)
     with pytest.raises(TemplateExistsError, match="already exists"):
@@ -62,7 +86,7 @@ async def test_put_template_replace_revalidates_live_attachments(svc: StatesServ
     await svc.put_declaration(_STATE)
     await svc.put_template(_template_doc("m"), replace=False)
     await svc.attach("alerts", "m", AttachBody(path=["sub"]))
-    # a replace with a still-compatible body backfills the attach's parameters and succeeds
+    # a replace with a still-compatible body succeeds
     await svc.put_template(
         _template_doc(
             "m", schema={"type": "object", "properties": {"y": {"type": "integer"}, "z": {"type": "string"}}}
@@ -122,16 +146,17 @@ async def test_put_template_replace_refuses_a_composition_the_declare_rules_refu
 
 
 async def test_delete_template_paths(svc: StatesService) -> None:
-    with pytest.raises(StateNotFoundError, match="no template"):
+    with pytest.raises(RecordOutOfReachError, match="is not yours or does not exist"):
         await svc.delete_template("absent")
     await svc.put_declaration(_STATE)
     await svc.put_template(_template_doc("m"), replace=False)
     await svc.attach("alerts", "m", AttachBody(path=["sub"]))
-    with pytest.raises(TemplateInUseError, match="attached on state"):
+    with pytest.raises(TemplateInUseError, match=r"m is attached on your state\(s\) alerts — detach yours$"):
         await svc.delete_template("m")
     await svc.detach("alerts", "m")
     await svc.delete_template("m")
-    assert await svc.get_template("m") is None
+    with pytest.raises(RecordOutOfReachError):
+        await svc.get_template("m")
 
 
 async def test_put_declaration_resolves_a_by_id_base_schema(svc: StatesService) -> None:
@@ -161,7 +186,8 @@ async def test_put_declaration_naming_an_id_the_store_lacks_is_refused(svc: Stat
     with pytest.raises(ValueValidationError) as caught:
         await svc.put_declaration(decl)
     assert str(caught.value) == "stored id 'schemas/missing' at schema is not a stored template"
-    assert await svc.get_declaration("byid") is None
+    with pytest.raises(RecordOutOfReachError):
+        await svc.get_declaration("byid")
 
 
 async def test_put_declaration_by_id_invalid_json_fails_loudly(svc: StatesService) -> None:
@@ -211,7 +237,8 @@ async def test_put_template_naming_ids_the_store_lacks_is_refused_with_every_sit
         "stored id 'jq/orphans' at reconcile.orphans is not a stored template",
         "stored id 'jq/admit' at reconcile.input.check is not a stored template",
     ]
-    assert await svc.get_template("byidtpl") is None
+    with pytest.raises(RecordOutOfReachError):
+        await svc.get_template("byidtpl")
 
 
 async def test_put_template_naming_an_unsafe_id_is_refused_with_the_guard_line(svc: StatesService) -> None:
@@ -235,52 +262,7 @@ async def test_put_template_by_id_invalid_json_fails_loudly(svc: StatesService) 
         await svc.put_template(doc, replace=True)
 
 
-# --------------------------------------------------------------------------- #
-# put_templates: one write of a set of templates                               #
-# --------------------------------------------------------------------------- #
-_OLD = {"type": "object", "properties": {"y": {"type": "integer"}}}
-_NEW = {"type": "object", "properties": {"y": {"type": "integer"}, "z": {"type": "string"}}}
-
-
-async def test_put_templates_composes_each_attach_with_every_template_of_the_write(svc: StatesService) -> None:
-    await svc.put_declaration(_STATE)
-    await svc.put_templates([_template_doc("a", schema=_OLD), _template_doc("b", schema=_OLD)], replace=False)
-    await svc.attach("alerts", "a", AttachBody(path=["box_a"]))
-    await svc.attach("alerts", "b", AttachBody(path=["box_b"]))
-
-    async def both_or_neither(state, path, doc, declarations, effective) -> None:
-        fields = {name: "z" in effective["properties"][name]["properties"] for name in ("box_a", "box_b")}
-        if len(set(fields.values())) != 1:
-            raise TemplateValidationError(f"the boxes disagree: {fields}")
-
-    svc.register_attach_validator(both_or_neither)
-
-    await svc.put_templates([_template_doc("a", schema=_NEW), _template_doc("b", schema=_NEW)], replace=True)
-
-    effective = await svc.effective_schema_for("alerts")
-    assert "z" in effective["properties"]["box_a"]["properties"]
-    assert "z" in effective["properties"]["box_b"]["properties"]
-    with pytest.raises(TemplateInUseError, match="the boxes disagree"):
-        await svc.put_template(_template_doc("a", schema=_OLD), replace=True)
-
-
-async def test_put_templates_with_one_refused_document_names_it_and_stores_nothing(svc: StatesService) -> None:
-    with pytest.raises(TemplateValidationError, match=r"^template 'bad': ") as excinfo:
-        await svc.put_templates([_template_doc("good"), _template_doc("bad", schema={"type": "string"})], replace=False)
-
-    assert "template 'good'" not in str(excinfo.value)
-    assert await svc.get_template("good") is None
-    assert await svc.get_template("bad") is None
-
-
-async def test_put_templates_refuses_a_name_given_twice(svc: StatesService) -> None:
-    with pytest.raises(TemplateValidationError, match="more than once"):
-        await svc.put_templates([_template_doc("m"), _template_doc("m")], replace=False)
-
-    assert await svc.get_template("m") is None
-
-
-async def test_put_template_is_the_write_of_a_set_of_one(svc: StatesService) -> None:
+async def test_put_template_answers_what_it_stored(svc: StatesService) -> None:
     written = await svc.put_template(_template_doc("m"), replace=False)
 
     assert written.template.name == "m"

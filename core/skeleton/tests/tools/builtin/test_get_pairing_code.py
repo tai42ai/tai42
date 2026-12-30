@@ -7,12 +7,17 @@ code — returning ONLY ``{"code", "expires_at"}``.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from fastmcp.utilities.types import get_cached_typeadapter
 from pydantic import ValidationError
-from tai42_contract.conversations import MultichannelDisabledError, TargetConversationConfig
+from tai42_contract.conversations import (
+    ChannelConversationRoute,
+    ConversationRoute,
+    MultichannelDisabledError,
+    TargetConversationConfig,
+)
 
 from tai42_skeleton.conversations import cache, pairing, turn
 from tai42_skeleton.conversations.managers.redis_conversations_manager import RedisConversationsManager
@@ -23,17 +28,19 @@ from tai42_skeleton.tools.builtin import get_pairing_code as builtin_get_pairing
 _EXPIRES_AT = datetime(2026, 8, 8, 12, 15, 0, tzinfo=UTC)
 
 
-def _route(**overrides: object) -> SimpleNamespace:
-    """A stand-in resolved route carrying exactly the fields the helper reads off it."""
-    fields: dict[str, object] = {
-        "target_kind": "agent",
-        "target_name": "assistant",
-        "route_name": "tg-assistant",
-        "door": "channel:telegram",
-        "our_identity": "123456",
-    }
-    fields.update(overrides)
-    return SimpleNamespace(**fields)
+def _route(**own: Any) -> ConversationRoute:
+    """The resolved route; ``own`` holds its own values over the installation's settings."""
+    return ChannelConversationRoute(
+        owner="svc",
+        route_name="tg-assistant",
+        door="channel:telegram",
+        target_kind="agent",
+        target_name="assistant",
+        runs_as="svc",
+        our_identity="123456",
+        runs_as_fingerprint="fp-1",
+        **own,
+    )
 
 
 class _StubConfigStore:
@@ -49,16 +56,18 @@ class _StubConfigStore:
 
 
 class _StubCodeStore:
-    """Stub the manager's ``pair_codes`` accessor serves: records every minting conversation and
+    """Stub the manager's ``pair_codes`` accessor serves: records every minting conversation and lifetime and
     returns a fixed ``(code, expires_at)``."""
 
     def __init__(self, code: str = "LINK-ABCD1234", expires_at: datetime = _EXPIRES_AT) -> None:
         self.code = code
         self.expires_at = expires_at
         self.minted: list[MintingConversation] = []
+        self.ttls: list[int] = []
 
-    async def mint(self, conversation: MintingConversation) -> tuple[str, datetime]:
+    async def mint(self, conversation: MintingConversation, ttl_seconds: int) -> tuple[str, datetime]:
         self.minted.append(conversation)
+        self.ttls.append(ttl_seconds)
         return self.code, self.expires_at
 
 
@@ -66,10 +75,10 @@ class _StubCodeStore:
 def wired(monkeypatch: pytest.MonkeyPatch):
     """Wire the pairing helper to stubbed seams and return a knob to set the route + config."""
 
-    def _install(*, route: SimpleNamespace, config: TargetConversationConfig | None) -> tuple:
+    def _install(*, route: ConversationRoute, config: TargetConversationConfig | None) -> tuple:
         resolve_calls: list[tuple[str, str]] = []
 
-        async def fake_resolve(channel: str, our_identity_canonical: str) -> SimpleNamespace:
+        async def fake_resolve(channel: str, our_identity_canonical: str) -> ConversationRoute:
             resolve_calls.append((channel, our_identity_canonical))
             return route
 
@@ -110,6 +119,16 @@ async def test_mints_for_the_resolved_conversation(wired) -> None:
             address="chat-42",
         )
     ]
+
+
+@pytest.mark.parametrize("own", [None, 60])
+async def test_the_code_lives_as_long_as_the_route_says_else_the_installation(wired, own: int | None) -> None:
+    config = TargetConversationConfig(target_kind="agent", target_name="assistant", multichannel=True)
+    _resolve_calls, _config_store, code_store = wired(route=_route(pair_code_ttl_seconds=own), config=config)
+
+    await pairing.mint_pairing_code("telegram", "123456", "chat-42")
+
+    assert code_store.ttls == [own or ConversationsSettings().pair_code_ttl_seconds]
 
 
 async def test_our_identity_canonicalized_before_resolution(wired) -> None:

@@ -13,6 +13,7 @@ import pytest
 from tai42_contract.app import tai42_app
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.backup import storage_section
 from tai42_skeleton.backup.registry import BackupMode, import_mode
 from tai42_skeleton.marketplace.skill_files import INSTALLED_SKILLS_DIR_ID
@@ -47,6 +48,7 @@ def _serving(store: InMemoryBytesStorage, monkeypatch: pytest.MonkeyPatch):
         store,
         on_evicted=lambda _: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
     return tai42_app.bound(SimpleNamespace(storage=SimpleNamespace(resource_manager=manager)))

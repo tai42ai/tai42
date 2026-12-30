@@ -1,5 +1,6 @@
 """Tests for the ``create_stripe_checkout`` tool: the form-encoded create body, the metadata
-stamps, the deterministic Idempotency-Key, argument validation, and the empty/missing secret."""
+stamps, the deterministic Idempotency-Key, argument validation, the empty/missing secret, and the
+argument the schema marks a secret."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ from typing import Any
 from urllib.parse import parse_qs
 
 import pytest
+from pydantic import TypeAdapter
 
 from tai42_tools_stripe._internal.tools.stripe_client import STRIPE_API_VERSION
 from tai42_tools_stripe.tools.create_stripe_checkout import create_stripe_checkout
@@ -127,3 +129,16 @@ def test_missing_or_empty_secret_key_raises(stripe_env: Callable[..., None], sec
 def test_registration(load_registrations: Callable[[str], Any]) -> None:
     app = load_registrations("tai42_tools_stripe.tools.create_stripe_checkout")
     assert set(app.tools.registered) == {"create_stripe_checkout"}
+
+
+def test_the_schema_marks_the_callback_url_alone() -> None:
+    tool: Any = create_stripe_checkout
+    properties = TypeAdapter(tool).json_schema()["properties"]
+
+    assert properties["callback_url"] == {
+        "format": "password",
+        "title": "Callback Url",
+        "type": "string",
+        "writeOnly": True,
+    }
+    assert [name for name, schema in properties.items() if "writeOnly" in schema] == ["callback_url"]

@@ -141,7 +141,7 @@ def _connector_with_env(env: str) -> str:
 
 
 _CONNECTOR_WITH_HOST = (
-    "connectors:\n  - item: i\n    cardinality: one\n    display_name: d\n    connector:\n      id: c\n"
+    "connectors:\n  - item: i\n    plugin: p\n    display_name: d\n    connector:\n      id: c\n"
     "      ways:\n        - id: w\n          label: l\n          credential:\n            kind: form\n"
     "            fields: []\n          hosts:\n            - {host}\n"
 )
@@ -189,8 +189,8 @@ _BROKEN = {
     "unclosed quote": (f'a: "{_VALUE}\n', "is not valid YAML at line 2, column 1"),
     "alias": (f"mcp: *{_VALUE}\n", "is not valid YAML at line 1, column 6"),
     "unknown tag": (f"mcp: !{_VALUE} x\n", "is not valid YAML at line 1, column 6"),
-    "arguments a rule quotes": (
-        f"mcp:\n  - title: a\n    config:\n      url: http://x\n      args:\n        - {_STORED}\n",
+    "variable's name a rule quotes": (
+        f"mcp:\n  - title: a\n    config:\n      url: http://x\n      env:\n        ? {_STORED}\n        : x\n",
         "mcp.0.config: the value is refused (value_error)",
     ),
     "host template a rule quotes in part": (

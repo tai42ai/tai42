@@ -30,6 +30,7 @@ from tai42_kit.sandbox import (
     ListedCompute,
     ProviderRef,
     StartedHolder,
+    host_compute_record,
     permissive_policy,
 )
 from tai42_kit.sandbox.conformance_harness import no_claim_to_lose
@@ -216,9 +217,7 @@ async def test_the_fall_of_a_compute_whose_holder_died_ends_its_daemon(
 ) -> None:
     compute = await _compute(sandbox, "fallen")
     daemon = await _daemon(compute, watched)
-    holder = compute_holder(compute.ref)
-    os.kill(holder.pid, signal.SIGKILL)
-    await _ended(holder)
+    await _fall(compute)
     assert await _listed(sandbox) == []
     assert not Path(compute.runtime.id).exists()
     assert not daemon.stands()
@@ -230,15 +229,44 @@ async def test_a_create_or_reach_apply_that_removes_a_compute_whose_holder_died_
 ) -> None:
     compute = await _compute(sandbox, "fallen")
     daemon = await _daemon(compute, watched)
-    holder = compute_holder(compute.ref)
-    os.kill(holder.pid, signal.SIGKILL)
-    await _ended(holder)
+    await _fall(compute)
     if removal == "create on its key":
         await _compute(sandbox, "fallen")
     else:
         await sandbox._apply_reach_policy(reach_in_force())
     assert not Path(compute.runtime.id).exists()
     assert not daemon.stands()
+
+
+async def test_a_fallen_compute_that_cannot_be_removed_is_listed_with_the_failure_and_its_daemon_ended(
+    sandbox: Any, watched: list[ComputeHolder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fallen, standing = await _compute(sandbox, "fallen"), await _compute(sandbox, "standing")
+    daemon, other = await _daemon(fallen, watched), await _daemon(standing, watched)
+    await _fall(fallen)
+    with monkeypatch.context() as patched:
+        patched.setattr(host_compute_record, "remove_host_tree", _busy)
+        failures = {listed.workspace_key: listed.removal_failure for listed in await _listed(sandbox)}
+    assert failures["standing"] is None
+    assert str(failures["fallen"]) == f"the compute directory {fallen.runtime.id} cannot be removed: busy"
+    assert (daemon.stands(), other.stands()) == (False, True)
+
+
+async def test_a_reach_apply_writes_no_record_of_a_fallen_compute_it_cannot_remove(
+    sandbox: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fallen, standing = await _compute(sandbox, "fallen"), await _compute(sandbox, "standing")
+    await _fall(fallen)
+    written: list[str] = []
+
+    async def _written(directory: Path, **_: object) -> None:
+        written.append(str(directory))
+
+    with monkeypatch.context() as patched:
+        patched.setattr(host_compute_record, "remove_host_tree", _busy)
+        patched.setattr(fixture_module(), "write_compute_record", _written)
+        await sandbox._apply_reach_policy(reach_in_force())
+    assert written == [standing.runtime.id]
 
 
 async def test_a_compute_stands_after_its_creating_worker_is_killed_and_another_worker_reaches_it(
@@ -370,6 +398,17 @@ async def _line_of(creator: subprocess.Popen[str]) -> str:
     line = await asyncio.wait_for(asyncio.to_thread(creator.stdout.readline), _WAIT_SECONDS)
     assert line, f"the creating worker ended with {creator.wait(timeout=_WAIT_SECONDS)} before it wrote its line"
     return line.rstrip("\n")
+
+
+def _busy(*_: object, **__: object) -> None:
+    raise OSError("busy")
+
+
+async def _fall(compute: _Compute) -> None:
+    """Kill the compute's holder and wait for its end."""
+    holder = compute_holder(compute.ref)
+    os.kill(holder.pid, signal.SIGKILL)
+    await _ended(holder)
 
 
 async def _ended(process: ComputeHolder) -> None:

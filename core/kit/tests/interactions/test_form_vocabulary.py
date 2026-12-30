@@ -88,9 +88,59 @@ def test_each_operator_reads_the_controlling_value(predicate, values, visible):
     assert evaluate_visible_when(predicate, values) is visible
 
 
+@pytest.mark.parametrize(
+    ("operand", "value", "equal"),
+    [
+        (1, True, False),
+        (0, False, False),
+        (True, 1, False),
+        (False, 0, False),
+        (True, True, True),
+        (False, False, True),
+        (1, 1.0, True),
+        ([1], [True], False),
+        ([True], [True], True),
+        ({"x": 0}, {"x": False}, False),
+        ({"x": [True]}, {"x": [True]}, True),
+        (None, False, False),
+        (None, None, True),
+    ],
+)
+def test_a_condition_compares_json_values_a_boolean_apart_from_a_number(operand: Any, value: Any, equal: bool) -> None:
+    assert evaluate_visible_when({"field": "kind", "equals": operand}, {"kind": value}) is equal
+    assert evaluate_visible_when({"field": "kind", "in": ["other", operand]}, {"kind": value}) is equal
+
+
 def test_a_property_without_a_predicate_or_with_a_non_mapping_entry_is_never_hidden():
     properties = {"plain": {"type": "string"}, "odd": "not-a-mapping", "flagged": {"visibleWhen": "nope"}}
     assert hidden_fields(properties, {}) == set()
+
+
+def _shown_by(field: str, value: str) -> dict[str, object]:
+    return {"type": "string", "visibleWhen": {"field": field, "equals": value}}
+
+
+@pytest.mark.parametrize("names", [("a", "b", "c", "d"), ("d", "c", "b", "a")])
+def test_a_field_is_hidden_with_the_field_its_condition_names_through_a_chain(names: tuple[str, ...]) -> None:
+    chain = {"a": {"type": "string"}, "b": _shown_by("a", "1"), "c": _shown_by("b", "2"), "d": _shown_by("c", "3")}
+    properties = {name: chain[name] for name in names}
+    values = {"a": "1", "b": "2", "c": "3", "d": "4"}
+    assert hidden_fields(properties, values) == set()
+    assert hidden_fields(properties, {**values, "a": "0"}) == {"b", "c", "d"}
+    assert hidden_fields(properties, {**values, "b": "0"}) == {"c", "d"}
+
+
+def test_a_pair_naming_each_other_hides_only_through_a_condition_that_fails() -> None:
+    pair = {"a": _shown_by("b", "2"), "b": _shown_by("a", "1")}
+    assert hidden_fields(pair, {"a": "1", "b": "2"}) == set()
+    assert hidden_fields(pair, {"a": "0", "b": "2"}) == {"a", "b"}
+    assert hidden_fields(pair, {"a": "1", "b": "0"}) == {"a", "b"}
+
+
+def test_a_controller_the_group_does_not_declare_is_judged_by_its_value() -> None:
+    properties = {"b": _shown_by("a", "1"), "c": _shown_by("b", "2")}
+    assert hidden_fields(properties, {"a": "1", "b": "2"}) == set()
+    assert hidden_fields(properties, {"b": "2"}) == {"b", "c"}
 
 
 def test_the_shared_constants():
@@ -365,6 +415,14 @@ def test_a_hidden_start_gives_no_floor() -> None:
     }
     assert range_end_floors(properties, {"mode": "one", "start": "2026-05-04"}) == {}
     assert range_end_floors(properties, {"mode": "two", "start": "2026-05-04"}) == {"end": "2026-05-04"}
+
+
+def test_a_start_hidden_with_its_controller_gives_no_floor() -> None:
+    start = {"type": "string", "format": "date", "visibleWhen": {"field": "kind", "equals": "x"}}
+    properties = {**_period(), "mode": {"type": "string"}, "kind": _shown_by("mode", "two"), "start": start}
+    values = {"kind": "x", "start": "2026-05-04"}
+    assert range_end_floors(properties, {**values, "mode": "one"}) == {}
+    assert range_end_floors(properties, {**values, "mode": "two"}) == {"end": "2026-05-04"}
 
 
 def test_only_a_date_end_is_floored_by_a_date_start() -> None:

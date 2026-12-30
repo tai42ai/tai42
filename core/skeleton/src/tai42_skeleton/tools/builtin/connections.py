@@ -1,7 +1,7 @@
 """The builtin ``connection_request`` tool: a session's engine asks the session's owner to connect a service.
 
-The ask is the session's, of format ``external``: its link is the Studio's connect page for the connector, carrying
-the ask's id, under the deployment's public address; the person completes the connect there or with the CLI, and the
+The ask is the session's, of format ``external``: its link opens the connector's page of the hosted UI with its
+connect dialog, carrying the ask's id; the person completes the connect there or with the CLI, and the
 flow's last step answers the ask with the connection's id. Outside a session there is no owner to ask.
 """
 
@@ -12,8 +12,10 @@ from typing import Any, Final
 
 from fastmcp.exceptions import ToolError
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors.errors import ConnectorError
+from tai42_contract.ownership import RecordDisabledError
 
-from tai42_skeleton.connectors.service.connection_service import installed_connector
+from tai42_skeleton.connectors.providers.registry import usable_connector
 from tai42_skeleton.connectors.service.connection_service.connect_ask import connect_page_link
 from tai42_skeleton.interactions.ask.prepared import AskShape
 from tai42_skeleton.interactions.session_ask import current_session_asker
@@ -35,9 +37,9 @@ _CONNECTED_SCHEMA: Final[dict[str, Any]] = {
 async def connection_request(connector_id: str) -> dict[str, str]:
     """Ask the session's owner to connect a service, and wait until they have.
 
-    The owner gets a question whose link opens the connect page for the connector (a connect where they hold
+    The owner gets a question whose link opens the connector's connect dialog (a connect where they hold
     no connection of it, a reconnect where they hold one); it is answered when they complete it there. A connector
-    no installed item ships is refused before anything is asked.
+    the owner may not use is refused before anything is asked.
 
     Args:
         connector_id: The connector to connect.
@@ -49,8 +51,8 @@ async def connection_request(connector_id: str) -> dict[str, str]:
     if asker is None:
         raise ToolError(NO_SESSION_REFUSAL)
     try:
-        entry = installed_connector(connector_id)
-    except ValueError as exc:
+        entry = await usable_connector(connector_id, asker.owner)
+    except (ConnectorError, RecordDisabledError) as exc:
         raise ToolError(str(exc)) from exc
     ask_id = str(uuid.uuid4())
 

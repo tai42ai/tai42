@@ -1,4 +1,4 @@
-"""The root of a session: the host's filesystem with the session's own disks and /tmp over it.
+"""The root of a session: the host's filesystem with the session's own disks, /tmp and private directory over it.
 
 The holder builds it in its mount namespace, whose mounts the kernel lets it make, and nothing of it
 reaches the host's own tree. Every path of a :class:`RootPlan` is a path of the host. The session's
@@ -25,9 +25,11 @@ _MS_BIND = 4096
 _MS_REC = 16384
 _MNT_DETACH = 2
 
-# Where a session's processes find its workspace and its own /tmp tmpfs.
+# Where a session's processes find its workspace, its own /tmp tmpfs, and the tmpfs of the platform's own files for it.
+# That one stands at the root, where a place for it is made without covering a directory of the host's.
 WORKSPACE_MOUNT = "/workspace"
 PRIVATE_TMP_MOUNT = "/tmp"  # noqa: S108 - the mount point of the session's own tmpfs
+PRIVATE_DIR_MOUNT = "/.tai42"
 _RESOLV_CONF = "/etc/resolv.conf"
 _PROC = "/proc"
 
@@ -240,6 +242,7 @@ def build_session_root(plan: RootPlan, mounts: Mounts, *, host: str = "/") -> No
     own = [
         _OwnMount(_PROC, mounts.proc),
         _OwnMount(PRIVATE_TMP_MOUNT, lambda path: mounts.tmpfs(path, 0o1777)),
+        _OwnMount(PRIVATE_DIR_MOUNT, lambda path: mounts.tmpfs(path, 0o1777)),
         _OwnMount(plan.hidden, lambda path: mounts.tmpfs(path, 0o755)),
         *(_OwnMount(disk.target, bind_disk(disk)) for disk in plan.disks),
         _OwnMount(_RESOLV_CONF, bind_resolver, is_directory=False),

@@ -117,10 +117,15 @@ _ENVELOPE_VARIABLE_RE = re.compile(r"\$__in\b")
 # A name jq can both read as a field (``$__in.v.<name>``) and bind as ``$<name>``.
 _VARIABLE_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
-# The header line jq gives each compile error, ``<top-level>`` being the compiled text. Anchored to
-# the whole line, so a location-shaped string in the author's text, which jq quotes only on the
-# indented snippet line below the header, is never matched; the greedy head takes the last location.
-_ERROR_HEADER_RE = re.compile(r"^(jq: error: .*) at <top-level>, line (\d+), column (\d+):$", re.MULTILINE)
+# The layout of jq's compile-error text. An error jq locates is its cause, `` at <top-level>, line N, column C:``,
+# the compiled text's line N indented by four spaces and a line of carets under the column; one it does not locate is
+# the cause alone; the count of the errors comes last. Only the layout is read, never a cause: a cause may hold a line
+# break, may lack the ``jq: error: `` prefix, and may be worded in any way.
+_LOCATED_ERROR_RE = re.compile(
+    r"(?P<cause>.*?) at <top-level>, line (?P<line>\d+), column (?P<column>\d+):\n {4}[^\n]*\n {4} *\^*\n", re.DOTALL
+)
+_UNLOCATED_ERROR_RE = re.compile(r"(?P<cause>jq: error: [^\n]*)\n")
+_ERROR_COUNT_RE = re.compile(r"jq: \d+ compile errors?\Z")
 
 
 def envelope(payload: Any, variables: dict[str, Any] | None, count: int) -> dict[str, Any]:
@@ -222,33 +227,68 @@ def _def_at[D: (ComposedDef, PlacedDef)](defs: Sequence[D], line: int) -> tuple[
     return definition, line - definition.first_line + 1
 
 
-def _author_message(message: str, prelude_lines: int, source: JqSource) -> str:
-    """Locate jq's compile error ``message`` for the compiled text in the author's own lines.
+@dataclass(frozen=True, slots=True)
+class _CompileError:
+    """One error of a jq compile."""
 
-    The compiled text is one generated line followed by the author's text, so jq's snippet and
-    caret already show the author's line and only the line number of each header moves: line
+    cause: str
+    """What failed, as jq words it."""
+    place: tuple[int, int] | None
+    """The compiled text's line and column, where jq located it."""
+
+
+def _read_compile_errors(text: str) -> tuple[list[_CompileError], str]:
+    """The errors jq's compile-error ``text`` tells, in order, and its closing count line.
+
+    Raises ``RuntimeError``, which holds nothing of ``text``, where a part of it is not of jq's layout.
+    """
+    errors: list[_CompileError] = []
+    position = 0
+    while True:
+        if located := _LOCATED_ERROR_RE.match(text, position):
+            errors.append(_CompileError(located["cause"], (int(located["line"]), int(located["column"]))))
+            position = located.end()
+        elif unlocated := _UNLOCATED_ERROR_RE.match(text, position):
+            errors.append(_CompileError(unlocated["cause"], None))
+            position = unlocated.end()
+        elif count := _ERROR_COUNT_RE.match(text, position):
+            return errors, count.group()
+        else:
+            raise RuntimeError("jq: the compile error's text is not of the shape the kit reads")
+
+
+def _author_message(text: str, prelude_lines: int, source: JqSource) -> str:
+    """Jq's compile-error ``text`` for the compiled text, located in the author's own lines, no source line quoted.
+
+    Who is told of a failure may not be who may read the text that failed, so each error is its
+    cause and its place alone. The compiled text is one generated line followed by the author's text: line
     ``L`` of the compiled text is the author's line ``L - 1``. On a line of a library def the
-    header names its source and def and the line within the def's text (``at jq library file
-    'lib/a.jq', def name/0, line 1``); on one of the caller's own prelude lines after the library
-    it is ``at <prelude>`` (numbered from the caller's first, or within the def where ``source.own``
-    names it: ``at <prelude>, def name/0, line 1``), else ``at <top-level>`` on the expression's own
-    line.
+    message names its source and def and the line within the def's text (``at jq library file
+    'lib/a.jq', def name/0, line 1``), whose first line starts at its ``def``; on one of the
+    caller's own prelude lines after the library it is ``at <prelude>`` (numbered from the caller's
+    first, or within the def where ``source.own`` names it: ``at <prelude>, def name/0, line 1``),
+    else ``at <top-level>`` on the expression's own line. An error on the generated line, or one jq
+    gives no place, is about the program as a whole and is its cause alone. Raises ``RuntimeError``
+    where ``text`` is not of jq's layout.
     """
     library, library_lines = source.library, source.library_lines
 
-    def _locate(match: re.Match[str]) -> str:
-        head, line, column = match.group(1), int(match.group(2)) - 1, match.group(3)
-        if 1 <= line <= library_lines:
+    def _located(error: _CompileError) -> str:
+        if error.place is None or error.place[0] == 1:
+            return error.cause
+        line, column = error.place[0] - 1, error.place[1]
+        if line <= library_lines:
             definition, within = _def_at(library, line)
-            return f"{head} at {definition.source}, def {definition.key}, line {within}, column {column}:"
+            return f"{error.cause} at {definition.source}, def {definition.key}, line {within}, column {column}"
         if line <= prelude_lines and source.own:
             own, within = _def_at(source.own, line)
-            return f"{head} at <prelude>, def {own.key}, line {within}, column {column}:"
+            return f"{error.cause} at <prelude>, def {own.key}, line {within}, column {column}"
         if line <= prelude_lines:
-            return f"{head} at <prelude>, line {line - library_lines}, column {column}:"
-        return f"{head} at <top-level>, line {line - prelude_lines}, column {column}:"
+            return f"{error.cause} at <prelude>, line {line - library_lines}, column {column}"
+        return f"{error.cause} at <top-level>, line {line - prelude_lines}, column {column}"
 
-    return _ERROR_HEADER_RE.sub(_locate, message)
+    errors, count = _read_compile_errors(text)
+    return "\n".join([*map(_located, errors), count])
 
 
 def is_empty_expression(expression: str) -> bool:
@@ -280,10 +320,15 @@ def _author_text(source: JqSource) -> tuple[str, int]:
     if prelude and not prelude.endswith("\n"):
         prelude += "\n"
     author_text = prelude + expression
+    refusal: str | None = None
     try:
         author_text.encode("utf-8")
     except UnicodeEncodeError as exc:
-        raise JqCompileError(f"jq: the program is not valid Unicode text at offset {exc.start}: {exc.reason}") from exc
+        refusal = f"jq: the program is not valid Unicode text at offset {exc.start}: {exc.reason}"
+    # Raised outside the ``except`` block, which would leave the encoder's error, the program whole in it, on
+    # ``__context__``.
+    if refusal is not None:
+        raise JqCompileError(refusal)
     if is_empty_expression(expression):
         raise JqCompileError('jq: the expression is empty (try ".")')
     return author_text, prelude.count("\n")
@@ -297,10 +342,11 @@ def compile_jq(source: JqSource):
     variable name that is not a jq identifier, a reference to ``$ENV`` / ``$__in``, a NUL
     character, text that is not valid Unicode, or an empty expression; jq's message names the
     author's own line and column, ``at <prelude>`` for an error inside the caller's prelude (with
-    the def where ``source.own`` names it) and the source and def for an error inside a
-    library def of ``source.library``. Inside the program ``$__loc__`` reports the compiled text's
-    line: one generated line, then the prelude (its library defs first), then the expression, so an
-    author's line reports itself plus one plus ``source.library_lines``.
+    the def, and counted from it, where ``source.own`` names it) and the source and def, counted from
+    the def, for an error inside a library def of ``source.library``. Inside the program
+    ``$__loc__`` reports the compiled text's line: one generated line, then the prelude (its library
+    defs first), then the expression, so an author's line reports itself plus one plus
+    ``source.library_lines``.
 
     The author's text is compiled bare first, and that compile alone accepts or refuses it. The
     program returned wraps the accepted text in the bound (``limit`` over the envelope's ``n``),
@@ -331,7 +377,9 @@ def _compile_bounded(bounded: str):
 def _compile_bare(source: JqSource) -> tuple[str, str]:
     """Compile ``source`` bare, the compile that accepts or refuses it.
 
-    Returns the generated line and the author's text. Raises the :class:`JqCompileError` :func:`compile_jq` documents.
+    Returns the generated line and the author's text. Raises the :class:`JqCompileError` :func:`compile_jq` documents,
+    or ``RuntimeError`` where jq's error is not of the layout the kit reads. Neither holds jq's own error, as
+    ``__cause__`` or as ``__context__``, nor the line of the program it quotes.
     """
     # Opt-in dependency (the "jq" extra) — imported at call time so the module
     # (and the utils.data namespace) stays importable without it.
@@ -340,10 +388,14 @@ def _compile_bare(source: JqSource) -> tuple[str, str]:
     author_text, prelude_lines = _author_text(source)
     # The generated text is exactly one line, so the author's text starts on line 2 whole.
     generated = _HALT_PREAMBLE + _GUARD_PREAMBLE + _binding_preamble(source.variables)
+    error_text: str | None = None
     try:
         jq.compile(f"{generated}\n{author_text}")
     except ValueError as exc:
-        raise JqCompileError(_author_message(str(exc), prelude_lines, source)) from exc
+        error_text = str(exc)
+    # Read and raised outside the ``except`` block, which would leave jq's error on ``__context__``.
+    if error_text is not None:
+        raise JqCompileError(_author_message(error_text, prelude_lines, source))
     return generated, author_text
 
 
@@ -402,10 +454,22 @@ def library_job[T](library: str | JqLibrary, job: Callable[..., T], *args: Any) 
     global _library
     if not isinstance(library, str):
         _library = library
+        _view.cache_clear()
         _with_functions.cache_clear()
     elif _library is None or _library.digest != library:
         raise LibraryNeeded(library)
     return job(_library, *args)
+
+
+def view_job[T](library: JqLibrary, principal: str, job: Callable[..., T], *args: Any) -> T:
+    """What ``job`` gives for ``principal``'s view of ``library`` and ``args``."""
+    return job(_view(library, principal), *args)
+
+
+@lru_cache(maxsize=1)
+def _view(library: JqLibrary, principal: str) -> JqLibrary:
+    """``principal``'s view of ``library``, held for the next programs composed in it."""
+    return library.view_of(principal)
 
 
 @lru_cache(maxsize=1)
@@ -516,10 +580,15 @@ def def_groups_job(library: JqLibrary, files: Set[str], most: int) -> list[list[
     return [[(one.source, one.name, one.arity) for one in group] for group in library.groups(files, most)]
 
 
+def callers_job(library: JqLibrary, files: Set[str]) -> dict[str, list[tuple[str, str]]]:
+    """:meth:`~tai42_kit.utils.data.jq_library.JqLibrary.callers`."""
+    return library.callers(files)
+
+
 def refused_defs_job(
     library: JqLibrary, defs: Sequence[tuple[str, str, int]]
 ) -> list[tuple[tuple[str, str, int], str]]:
-    """The first def of each file a call of which does not compile, with the refusal, as it follows the def's name.
+    """The first def of each file a call of which does not compile, with the refusal, as it follows the file's name.
 
     ``defs`` are defs of ``library``, each its file, name and arity; the answer keeps their order. A call hands a def
     its arguments alone, with no variable bound. The calls are compiled as one program, in halves where that is
@@ -532,14 +601,26 @@ def refused_defs_job(
         _compile_bare(composed_source(library, JqProgram(calls, "", ()))[0])
     except JqCompileError as exc:
         if len(defs) == 1:
-            _file, name, arity = defs[0]
-            unread = library.unread_def(name, arity)
-            return [(defs[0], f"does not compile: {exc}" if unread is None else f"cannot be read: {unread}")]
+            return [(defs[0], _def_refusal(library, *defs[0][1:], exc))]
         half = len(defs) // 2
         first = refused_defs_job(library, defs[:half])
         refused = {one[0] for one, _message in first}
         return first + refused_defs_job(library, [one for one in defs[half:] if one[0] not in refused])
     return []
+
+
+def _def_refusal(library: JqLibrary, name: str, arity: int, exc: JqCompileError) -> str:
+    """Why the def ``name`` of ``arity``, refused with ``exc``, does not compile.
+
+    A call it writes that is not defined for it is given by jq's own text, any other cause with the def's name.
+    """
+    unread = library.unread_def(name, arity)
+    if unread is not None:
+        return f", def {name}/{arity} cannot be read: {unread}"
+    undefined = library.undefined_call(name, arity)
+    if undefined is not None:
+        return f": {undefined} is not defined"
+    return f", def {name}/{arity} does not compile: {exc}"
 
 
 def undefined_calls_job(

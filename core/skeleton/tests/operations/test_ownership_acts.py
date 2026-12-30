@@ -2,20 +2,29 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, ClassVar
 
 import pytest
 from pydantic import ValidationError
-from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, OwnershipLevel, OwnerUnboundError
+from tai42_contract.ownership import (
+    KindNoun,
+    OwnedKind,
+    OwnedRecord,
+    OwnershipLevel,
+    OwnerUnboundError,
+    UnknownShareeError,
+)
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.ownership_acts import ShareRequest, kept_ownership, share_record, upserted_ownership
+from tai42_skeleton.ownership import check as check_module
 from tai42_skeleton.ownership import standing as standing_module
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.live_principals import every_owner_live
+from .._fakes.ownership_check import set_ownership_gate
 
 pytestmark = pytest.mark.usefixtures("ownership_gate_off")
 
@@ -92,6 +101,32 @@ async def test_share_and_unshare_write_the_sharing_through_the_store() -> None:
     unshared = await share_record(_TEAM, "b1", None, read=_read, write=_write)
     assert (unshared.visibility, unshared.shared_with) == ("private", None)
     assert [record.visibility for record in written[1:]] == ["shared", "private"]
+
+
+async def test_a_share_naming_a_principal_that_does_not_exist_is_refused_and_shares_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Principals:
+        async def principal_policies(self, user_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+            return {user_id: {} for user_id in user_ids if user_id == "bob"}
+
+    set_ownership_gate(monkeypatch, enable=True)
+    every_owner_live(monkeypatch)
+    monkeypatch.setattr(check_module, "access_control_store", _Principals)
+    written: list[_Board] = []
+
+    async def _read() -> _Board:
+        return _Board(owner="alice")
+
+    async def _write(record: _Board) -> None:
+        written.append(record)
+
+    with bound_caller_identity("alice"):
+        with pytest.raises(UnknownShareeError, match=r"^principal bbo does not exist$") as caught:
+            await share_record(_TEAM, "b1", ["bob", "bbo"], read=_read, write=_write)
+        assert (caught.value.status, written) == (400, [])
+        await share_record(_TEAM, "b1", ["bob"], read=_read, write=_write)
+    assert [record.shared_with for record in written] == [["bob"]]
 
 
 async def test_a_personal_kind_s_share_is_the_contract_s_400() -> None:

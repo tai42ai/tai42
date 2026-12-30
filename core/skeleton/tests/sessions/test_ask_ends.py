@@ -1,14 +1,15 @@
 """A session ask's end is read off who resolved it, never off the value; a bridge call's ask returns or raises it; a
 withdrawal's close hands the waiting call its withdrawal, then closes the ask in the machinery where it holds it; an
 expiry that kills stops its turn only while the turn's events run; a
-take-over withdraws an unheld ask only where nothing ended it and no ``answer`` command awaits it."""
+take-over withdraws an unheld ask only where nothing ended it and no ``answer`` command awaits it; an ask of the turn
+that ended while the turn goes on lets the working sign of the message the turn answers go on."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
@@ -19,6 +20,7 @@ from tai42_contract.agent_kinds import AskAnswered, AskExpired, AskWithdrawn, Wi
 from tai42_contract.interactions import AskAnswer
 from tai42_contract.secrets import SecretValue
 
+from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.interactions.ask.errors import InteractionTimeoutError
 from tai42_skeleton.interactions.continuation_dispatch import CANCEL_ANSWERED_BY, EXPIRY_ANSWERED_BY
 from tai42_skeleton.sessions.actor import ask_ends
@@ -27,8 +29,10 @@ from tai42_skeleton.sessions.actor.ask_ends import (
     execute_answer,
     execute_withdraw,
     withdraw_unheld_asks,
+    withdraw_work_asks,
 )
 from tai42_skeleton.sessions.actor.asks import call_answer
+from tai42_skeleton.sessions.actor.held import TurnAddress
 from tai42_skeleton.sessions.log import LoggedEvent
 from tai42_skeleton.sessions.queue import Command
 
@@ -247,10 +251,103 @@ async def test_a_take_over_withdraws_only_the_unheld_asks_nothing_ended_and_no_a
 
     monkeypatch.setattr(ask_ends, "ask_ended", ask_ended)
     monkeypatch.setattr(ask_ends, "answer_command_written", answer_command_written)
-    held = SimpleNamespace(session_id="s1", reread=reread)
+    held = SimpleNamespace(session_id="s1", reread=reread, held_turn=lambda: None)
 
     await withdraw_unheld_asks(cast(Any, held), cast(Any, write), [ended_since, awaited, lost])
 
     withdrawn = {"ask_id": "lost", "cause": "worker lost"}
     closing = {**withdrawn, "expiry_at": _EXPIRY.isoformat()}
     assert write.acts == [("append", "ask.withdrawn", withdrawn), ("command", "withdraw", closing)]
+
+
+class _TakenWrite(_UnheldWrite):
+    """The fenced write an ``answer`` command is taken in."""
+
+    async def take(self, command_id: int, token: str) -> None:
+        self.acts.append(("take", command_id))
+
+    async def done_answer(self, command_id: int) -> None:
+        self.acts.append(("done", command_id))
+
+
+def _route_turn_held(message_id: str | None, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A held session running its turn 1 on the route's message ``message_id``, no other ask of the turn pending."""
+    turn = running_turn(input_id="in-1", door="channel:line")
+    turn.address = TurnAddress(route="line", address="alice", inbound_kind="message", message_id=message_id)
+
+    async def reread(write: Any = None) -> Any:
+        return SimpleNamespace(state="running")
+
+    async def none_ended(asked: LoggedEvent, *, conn: Any) -> None:
+        return None
+
+    async def handed(runtime: object, ask_id: str, outcome: object) -> None:
+        return None
+
+    @asynccontextmanager
+    async def fenced() -> AsyncIterator[Any]:
+        yield _TakenWrite()
+
+    monkeypatch.setattr(ask_ends, "ask_ended", none_ended)
+    return SimpleNamespace(
+        session_id="s1",
+        token="hold-1",
+        turn=turn,
+        held_turn=lambda: turn,
+        reread=reread,
+        fenced=fenced,
+        kind=SimpleNamespace(answer=handed),
+    )
+
+
+@pytest.fixture
+def closed_questions(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str | None, str]]:
+    """Each question a working sign no longer waits on: the sign's run id and the question."""
+    closed: list[tuple[str | None, str]] = []
+    monkeypatch.setattr(working_signal, "question_answered", lambda run_id, asked: closed.append((run_id, asked)))
+    monkeypatch.setattr(working_signal, "question_withdrawn", lambda run_id, asked: closed.append((run_id, asked)))
+    return closed
+
+
+@pytest.mark.parametrize("answered_by", ["alice", EXPIRY_ANSWERED_BY, CANCEL_ANSWERED_BY])
+async def test_the_working_sign_goes_on_at_the_end_the_answer_command_carries(
+    monkeypatch: pytest.MonkeyPatch, closed_questions: list[tuple[str | None, str]], answered_by: str
+) -> None:
+    held = _route_turn_held("m-1", monkeypatch)
+
+    async def ask_raised(session_id: str, ask_id: str) -> LoggedEvent:
+        return _asked(ask_id)
+
+    monkeypatch.setattr(ask_ends, "ask_raised", ask_raised)
+    payload = {"ask_id": "a1", "answer": _ANSWER, "answered_by": answered_by}
+    command = Command(3, "s1", "answer", payload, datetime.now(UTC), None, None)
+
+    await execute_answer(cast(Any, SimpleNamespace(held=held, runtime="rt")), command)
+
+    assert closed_questions == [("m-1", "a1")]
+
+
+async def test_the_working_sign_goes_on_where_a_failed_raise_withdraws_its_ask(
+    monkeypatch: pytest.MonkeyPatch, closed_questions: list[tuple[str | None, str]]
+) -> None:
+    held = _route_turn_held("m-1", monkeypatch)
+
+    await ask_ends.withdraw_failed_ask(held, cast(Any, _UnheldWrite()), _asked("a1"))
+
+    assert closed_questions == [("m-1", "a1")]
+
+
+async def test_the_end_of_an_open_work_s_ask_moves_no_working_sign(
+    monkeypatch: pytest.MonkeyPatch, closed_questions: list[tuple[str | None, str]]
+) -> None:
+    held = _route_turn_held("m-1", monkeypatch)
+    of_work = replace(_asked("a1"), work_id="w-1")
+
+    async def pending(session_id: str, turn: int, *, conn: Any) -> list[LoggedEvent]:
+        return [of_work]
+
+    monkeypatch.setattr(ask_ends, "pending_turn_asks", pending)
+
+    await withdraw_work_asks(held, cast(Any, _UnheldWrite()), {"w-1": 1})
+
+    assert closed_questions == []

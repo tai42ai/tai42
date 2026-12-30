@@ -14,7 +14,7 @@ from typing import Any, Literal
 import pytest
 from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.accounts.errors import PrincipalEndRefusedError
-from tai42_contract.sessions import ExpiryCause
+from tai42_contract.sandbox import SandboxError, SandboxPolicy, SandboxSessionSpec
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
@@ -26,6 +26,8 @@ from tai42_skeleton.access_control.owed_completions import (
 )
 from tai42_skeleton.access_control.principal_lifecycle import SkeletonAccountsAdminServices
 from tai42_skeleton.access_control.principals_mixin import SharedPrincipalGuard
+from tai42_skeleton.app import instance
+from tai42_skeleton.connectors.command_server.session_identity import command_session_labels, command_workspace_key
 from tai42_skeleton.operations import principals as principals_door
 from tai42_skeleton.operations._authority import Caller
 from tai42_skeleton.ownership import completer, end_rows, end_steps, principal_end, tells
@@ -34,6 +36,7 @@ from tai42_skeleton.ownership.end_rows import EndRow, take_owed_end
 from tai42_skeleton.ownership.holds import new_holder_token
 from tai42_skeleton.ownership.owed_completion import PrincipalEndNotCompleteError, PrincipalEndNotToldError
 
+from ..sandbox.in_memory_provider import InMemorySandbox
 from ._acts_world import (
     ActsWorld,
     Keepsake,
@@ -94,14 +97,13 @@ async def test_a_disable_ends_what_the_principal_held_and_tells_its_administrato
     assert world.links.records["c-old"].owner == world.maker
     for name in ("g-private", "g-fires"):
         moved = world.gadgets.records[name]
-        assert (moved.owner, moved.transferred_by) == (world.admin, world.admin)
+        assert (moved.owner, moved.transferred_by, moved.runs_as) == (world.admin, world.admin, None)
         assert moved.transferred_at is not None
     assert world.keepsakes["k-1"].owner == world.maker
     assert world.told_to(world.admin) == [
         "Max's account was disabled. Expired: 1 sessions. Revoked: 2 connections (c-private, c-refused). "
         "Not revoked at the vendor, revoke there: c-refused. Passed to you: 1 connections, 2 gadgets "
-        "(c-shared, g-private, g-fires). Need a key of yours to run as: g-fires (a route targeting a session, a "
-        "session of yours too; one naming a connection, a connection of yours or the deployment's shared one too)."
+        "(c-shared, g-private, g-fires)."
     ]
     assert await column(
         "SELECT done_at IS NOT NULL AND administrator_told_at IS NOT NULL AND holder IS NULL "
@@ -110,7 +112,7 @@ async def test_a_disable_ends_what_the_principal_held_and_tells_its_administrato
     )
 
 
-async def test_an_end_lists_a_whole_store_kind_with_one_read_of_its_store(
+async def test_an_end_reads_a_whole_store_kind_once_to_list_it_and_once_to_act_on_what_it_lists(
     acts_world: ActsWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world = acts_world
@@ -126,7 +128,7 @@ async def test_an_end_lists_a_whole_store_kind_with_one_read_of_its_store(
     await disable_the_maker(world)
 
     assert world.revoked == ["c-private"]
-    assert reads == ["links"]
+    assert reads == ["links", "links"]
 
 
 async def test_the_re_enabled_principal_reads_one_notification_of_its_end(acts_world: ActsWorld) -> None:
@@ -151,7 +153,7 @@ async def test_a_removal_takes_the_personal_records_with_the_account(acts_world:
     world = acts_world
     _stock(world)
     with acting_as(world.admin):
-        await principal_lifecycle.delete_principal(world.maker, person=world.maker)
+        await principal_lifecycle.delete_principal(world.maker, "keep", person=world.maker)
 
     assert await column("SELECT count(*) FROM access_control_principals WHERE user_id = %s", world.maker) == 0
     assert sorted(world.removed) == ["c-old", "c-private", "c-refused"]
@@ -160,6 +162,89 @@ async def test_a_removal_takes_the_personal_records_with_the_account(acts_world:
     assert text.startswith("Max's account was removed. ")
     assert "Removed with the account: 3 connections (c-private, c-refused, c-old), 1 keepsakes (k-1)." in text
     assert await column("SELECT kind FROM principal_ends WHERE principal = %s", world.maker) == "removed"
+
+
+@pytest.fixture
+def sandbox(
+    acts_world: ActsWorld, monkeypatch: pytest.MonkeyPatch, ledger_redis: object, open_reach: None
+) -> InMemorySandbox:
+    """The world's sandbox provider, in memory."""
+    provider = InMemorySandbox()
+    provider.bind_policy(SandboxPolicy(egress="egress", isolation="container", scrub_transcript=False, durable=True))
+    monkeypatch.setattr(instance.app._sandbox_holder, "_sandbox", provider)
+    return provider
+
+
+async def _command_sandbox(provider: InMemorySandbox, person: str, profile: str = "default") -> str:
+    session = await provider.create_session(
+        SandboxSessionSpec(
+            image="registry.test/mcp@sha256:" + "a" * 64,
+            workspace_key=command_workspace_key(person, profile),
+            durability="persistent",
+            home_path="/home/sandbox",
+            ttl_seconds=1800,
+            labels=command_session_labels(person, profile),
+        )
+    )
+    return session.id
+
+
+async def _sandboxes(provider: InMemorySandbox) -> set[str]:
+    return {info.id for info in await provider.list_sessions()}
+
+
+async def test_a_removal_ends_the_sandboxes_of_an_account_owning_nothing_else(
+    acts_world: ActsWorld, sandbox: InMemorySandbox
+) -> None:
+    world = acts_world
+    await _command_sandbox(sandbox, world.maker)
+    await sandbox.sleep_session(await _command_sandbox(sandbox, world.maker, "small"))
+    another_s = await _command_sandbox(sandbox, world.admin)
+    with acting_as(world.admin):
+        await principal_lifecycle.delete_principal(world.maker, None, person=world.maker)
+
+    assert await _sandboxes(sandbox) == {another_s}
+    assert set(sandbox.disks) == {command_workspace_key(world.admin, "default")}
+    assert await column("SELECT done_at IS NOT NULL FROM principal_ends WHERE principal = %s", world.maker)
+
+
+async def test_a_disable_ends_no_sandbox(acts_world: ActsWorld, sandbox: InMemorySandbox) -> None:
+    world = acts_world
+    kept = await _command_sandbox(sandbox, world.maker)
+    await disable_the_maker(world)
+    assert await _sandboxes(sandbox) == {kept}
+    assert await column("SELECT count(*) FROM principal_ends WHERE principal = %s", world.maker) == 0
+
+
+async def test_a_removal_whose_sandbox_cannot_be_ended_leaves_it_to_the_completer(
+    acts_world: ActsWorld, sandbox: InMemorySandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = acts_world
+    await _command_sandbox(sandbox, world.maker)
+
+    async def failing(*_: Any, **__: Any) -> None:
+        raise SandboxError("the engine is down")
+
+    with monkeypatch.context() as down:
+        down.setattr(sandbox, "destroy_session", failing)
+        with acting_as(world.admin), pytest.raises(PrincipalEndNotCompleteError, match="the engine is down"):
+            await principal_lifecycle.delete_principal(world.maker, None, person=world.maker)
+    assert await column("SELECT done_at IS NULL FROM principal_ends WHERE principal = %s", world.maker)
+
+    await lapse_ends(world.maker)
+    await complete_once()
+    assert await _sandboxes(sandbox) == set()
+    assert await column("SELECT done_at IS NOT NULL FROM principal_ends WHERE principal = %s", world.maker)
+
+
+async def test_a_removal_of_an_account_with_a_sandbox_by_nobody_is_refused(
+    acts_world: ActsWorld, sandbox: InMemorySandbox
+) -> None:
+    world = acts_world
+    kept = await _command_sandbox(sandbox, world.maker)
+    with acting_as(None), pytest.raises(PrincipalEndRefusedError, match="has 1 things to settle"):
+        await principal_lifecycle.delete_principal(world.maker, None, person=world.maker)
+    assert await _sandboxes(sandbox) == {kept}
 
 
 async def test_an_end_that_holds_nothing_writes_no_record(acts_world: ActsWorld) -> None:
@@ -176,7 +261,9 @@ async def test_an_end_nobody_can_receive_is_refused_with_nothing_written(acts_wo
     with acting_as(None), pytest.raises(PrincipalEndRefusedError) as refused:
         await principal_lifecycle.set_principal_disabled(world.maker, True)
 
-    assert str(refused.value) == f"principal {world.maker} holds 1 things and no administrator is bound to receive them"
+    assert str(refused.value) == (
+        f"the end of principal {world.maker} has 1 things to settle and no administrator is bound to perform it"
+    )
     assert await column("SELECT disabled FROM access_control_principals WHERE user_id = %s", world.maker) is False
     assert await column("SELECT count(*) FROM principal_ends WHERE principal = %s", world.maker) == 0
     assert world.gadgets.records["g-private"].owner == world.maker
@@ -189,13 +276,13 @@ async def test_an_end_whose_performer_was_removed_while_it_waited_is_refused_wit
     world.gadgets.records["g-private"] = gadget(world.maker)
     held = Held(
         principal_end.list_principal_end,
-        when=lambda _guard, principal, _kind: principal == world.second_admin,
+        when=lambda _guard, principal, *_choice: principal == world.second_admin,
     )
     monkeypatch.setattr(principal_end, "list_principal_end", held)
 
     async def remove_the_performer() -> None:
         with acting_as(world.admin):
-            await principal_lifecycle.delete_principal(world.second_admin)
+            await principal_lifecycle.delete_principal(world.second_admin, "keep")
 
     async def disable_as_the_performer() -> None:
         with acting_as(world.second_admin):
@@ -206,7 +293,9 @@ async def test_an_end_whose_performer_was_removed_while_it_waited_is_refused_wit
     assert not isinstance(removed, BaseException), removed
     assert await column("SELECT count(*) FROM access_control_principals WHERE user_id = %s", world.second_admin) == 0
     assert isinstance(ended, PrincipalEndRefusedError), ended
-    assert str(ended) == f"principal {world.maker} holds 1 things and no administrator is bound to receive them"
+    assert str(ended) == (
+        f"the end of principal {world.maker} has 1 things to settle and no administrator is bound to perform it"
+    )
     assert await column("SELECT disabled FROM access_control_principals WHERE user_id = %s", world.maker) is False
     assert await column("SELECT count(*) FROM principal_ends WHERE principal = %s", world.maker) == 0
     assert world.gadgets.records["g-private"].owner == world.maker
@@ -216,7 +305,7 @@ async def test_a_self_removal_holding_things_is_refused(acts_world: ActsWorld) -
     world = acts_world
     world.gadgets.records["g-own"] = gadget(world.second_admin)
     with acting_as(world.second_admin), pytest.raises(PrincipalEndRefusedError) as refused:
-        await principal_lifecycle.delete_principal(world.second_admin)
+        await principal_lifecycle.delete_principal(world.second_admin, "keep")
     assert str(refused.value) == (
         f"principal {world.second_admin} holds 1 things and they would pass to nobody: another administrator removes it"
     )
@@ -285,7 +374,7 @@ def _at_the_principals_door(
     async def end_the_maker() -> object:
         if ended == "disabled":
             return await principals_door.update_principal(world.maker, disabled=True)
-        return await principals_door.delete_principal(world.maker)
+        return await principals_door.delete_principal(world.maker, "keep")
 
     monkeypatch.setattr(principals_door, "resolve_caller", administrator)
     monkeypatch.setattr(principals_door, "_refuse_if_claimed", unclaimed)
@@ -424,7 +513,7 @@ async def test_a_removal_whose_tell_fails_raises_at_the_provider_s_call_and_the_
     recorded = tells.record_notification
     monkeypatch.setattr(tells, "record_notification", _feed_down)
     with acting_as(world.admin), pytest.raises(PrincipalEndNotToldError) as refused:
-        await SkeletonAccountsAdminServices().remove_policy(world.maker)
+        await SkeletonAccountsAdminServices().remove_policy(world.maker, "keep")
 
     assert refused.value.status == 503
     assert str(refused.value) == (
@@ -606,7 +695,7 @@ async def test_a_re_enable_whose_policy_version_bump_fails_raises_with_the_princ
     assert await column("SELECT disabled FROM access_control_principals WHERE user_id = %s", world.maker) is False
 
 
-async def test_a_removal_whose_key_revocation_fails_raises_unbumped_and_leaves_its_end_to_the_completer(
+async def test_a_removal_whose_key_revocation_fails_raises_bumped_and_leaves_its_end_to_the_completer(
     acts_world: ActsWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world = acts_world
@@ -618,14 +707,14 @@ async def test_a_removal_whose_key_revocation_fails_raises_unbumped_and_leaves_i
 
     monkeypatch.setattr(principal_lifecycle, "revoke_owned_keys", identity_provider_down)
     with acting_as(world.admin), pytest.raises(OwnedKeysNotRevokedError) as refused:
-        await SkeletonAccountsAdminServices().remove_policy(world.maker)
+        await SkeletonAccountsAdminServices().remove_policy(world.maker, "keep")
 
     assert refused.value.status == 503
     assert str(refused.value) == (
         f"principal {world.maker} was removed; its owned keys are not all revoked: identity provider down"
     )
     assert isinstance(refused.value.__cause__, RuntimeError)
-    assert bumped == []
+    assert bumped == ["bumped"]
     assert await column("SELECT count(*) FROM access_control_principals WHERE user_id = %s", world.maker) == 0
     assert await column("SELECT count(*) FROM access_control_policies WHERE user_id = %s", world.maker) == 0
     assert await column("SELECT done_at IS NULL FROM principal_ends WHERE principal = %s", world.maker)
@@ -647,7 +736,7 @@ async def test_a_removal_whose_policy_version_bump_fails_raises_and_leaves_its_e
     world.gadgets.records["g-private"] = gadget(world.maker)
     monkeypatch.setattr(policy_version, "bump_policy_version", _redis_down)
     with acting_as(world.admin), pytest.raises(EnforcementNotRefreshedError) as refused:
-        await SkeletonAccountsAdminServices().remove_policy(world.maker)
+        await SkeletonAccountsAdminServices().remove_policy(world.maker, "keep")
 
     assert refused.value.status == 503
     assert (
@@ -701,7 +790,7 @@ async def test_a_removal_whose_step_fails_raises_at_the_provider_s_call_and_the_
     world.gadgets.records["g-private"] = gadget(world.maker)
     world.failing.add("c-down")
     with acting_as(world.admin), pytest.raises(PrincipalEndNotCompleteError) as refused:
-        await SkeletonAccountsAdminServices().remove_policy(world.maker)
+        await SkeletonAccountsAdminServices().remove_policy(world.maker, "keep")
 
     assert refused.value.status == 503
     assert (
@@ -768,19 +857,13 @@ async def test_an_end_lost_after_its_expiries_is_completed_without_expiring_agai
 ) -> None:
     world = acts_world
     live = await add_session(world.maker)
-    expiries: list[str] = []
-    expire = end_steps.expire_session_now
-
-    async def expiring(session_id: str, cause: ExpiryCause) -> bool:
-        expiries.append(session_id)
-        return await expire(session_id, cause)
-
-    monkeypatch.setattr(end_steps, "expire_session_now", expiring)
     await lost_at(_lost_at_a_step_s_write(monkeypatch, lambda row: bool(row.expired)), disable_the_maker(world))
+    expired_at = await column("SELECT expires_at FROM sessions WHERE id = %s", live)
     await lapse_ends(world.maker)
     await complete_once()
 
-    assert expiries == [live]
+    assert await column("SELECT expires_at FROM sessions WHERE id = %s", live) == expired_at
+    assert await column("SELECT array_agg(kind) FROM session_commands WHERE session_id = %s", live) == ["expire"]
     assert world.told_to(world.admin) == ["Max's account was disabled. Expired: 1 sessions."]
 
 
@@ -809,7 +892,7 @@ async def test_a_removal_lost_after_its_removals_is_completed_without_removing_a
 
     async def remove_the_maker() -> None:
         with acting_as(world.admin):
-            await principal_lifecycle.delete_principal(world.maker)
+            await principal_lifecycle.delete_principal(world.maker, "keep")
 
     landed = _lost_at_a_step_s_write(monkeypatch, lambda row: bool(row.removed_with_account))
     await lost_at(landed, remove_the_maker())
@@ -1005,7 +1088,7 @@ async def test_an_ended_receiver_s_pending_receipts_re_point_to_the_administrato
     with acting_as(world.second_admin), pytest.raises(PrincipalEndNotCompleteError):
         await principal_lifecycle.set_principal_disabled(world.maker, True)
     with acting_as(world.admin):
-        await principal_lifecycle.delete_principal(world.second_admin)
+        await principal_lifecycle.delete_principal(world.second_admin, "keep")
 
     record = (
         "SELECT administrator || '/' || administrator_name || '/' || performed_by FROM principal_ends "
@@ -1132,7 +1215,7 @@ async def test_a_removal_while_a_disable_is_not_done_and_the_disable_each_name_t
     world.failing.clear()
 
     with acting_as(removed_by):
-        await principal_lifecycle.delete_principal(world.maker)
+        await principal_lifecycle.delete_principal(world.maker, "keep")
     await lapse_ends(world.maker)
     await complete_once()
 
@@ -1171,7 +1254,7 @@ async def test_a_removal_after_a_disable_s_worker_lost_after_its_pass_leaves_the
     await lapse_ends(world.maker)
 
     with acting_as(world.admin):
-        await principal_lifecycle.delete_principal(world.maker)
+        await principal_lifecycle.delete_principal(world.maker, "keep")
     await complete_once()
 
     assert sorted(world.told_to(world.admin)) == [
@@ -1191,7 +1274,7 @@ async def test_a_removal_after_a_disable_s_worker_lost_after_its_revocation_leav
     await lapse_ends(world.maker)
 
     with acting_as(world.admin):
-        await principal_lifecycle.delete_principal(world.maker)
+        await principal_lifecycle.delete_principal(world.maker, "keep")
     await complete_once()
 
     assert sorted(world.told_to(world.admin)) == [

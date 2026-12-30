@@ -70,6 +70,7 @@ class PreparedAsk:
     channel: str | None
     recipient: str | None
     sender_identity: str | None
+    route_name: str | None
     channel_obj: Channel | None
     window: timing.DeadlineWindow
     callback: timing.CallbackTicket | None
@@ -115,6 +116,7 @@ class PreparedAsk:
             question=self.question,
             sensitive=self.sensitive,
             session_id=session_id,
+            route_name=self.route_name,
             claim=self.media_claim,
         )
 
@@ -143,6 +145,7 @@ class AskDraft:
     channel: str | None
     recipient: str | None
     sender_identity: str | None
+    route_name: str | None
     mode: Literal["sync", "async"]
     expiry_at: datetime | None
     to: Literal["user", "caller"]
@@ -179,6 +182,7 @@ class AskDraft:
             channel=self.channel,
             recipient=self.recipient,
             sender_identity=self.sender_identity,
+            route_name=self.route_name,
             channel_obj=self.validation.channel_obj,
             window=self.window,
             callback=self.callback,
@@ -188,7 +192,7 @@ class AskDraft:
             media_claim=claim,
         )
 
-    def _address_resolver(self) -> Callable[[], ChannelAddress] | None:
+    def _address_resolver(self) -> Callable[[], Awaitable[ChannelAddress]] | None:
         channel_obj = self.validation.channel_obj
         if channel_obj is None or self.to == "caller":
             return None
@@ -213,6 +217,7 @@ class AskDraft:
             channel=self.channel,
             recipient=self.recipient,
             sender_identity=self.sender_identity,
+            route_name=self.route_name,
             addressee=self.validation.addressee,
             media=media,
             mode=self.mode,
@@ -235,6 +240,7 @@ async def draft_ask(
     channel: str | None,
     recipient: str | None,
     sender_identity: str | None,
+    route_name: str | None,
     mode: Literal["sync", "async"],
     timeout: float | None,
     expiry_at: datetime | None,
@@ -246,8 +252,8 @@ async def draft_ask(
 
     The store's off gate is a loud, named raise before anything else. A ``to="caller"`` ask
     addresses a run, never a human, so it mints no callback ticket and runs no link builder; a set
-    channel or the external format bridges the reply back through the public callback route, so it
-    forces the ticket for every format.
+    channel, which claims a reply by the ticket, or the external format, answered at the public
+    callback route, forces the ticket for every format.
     """
     # The ask reads its settings through the helper's accessor at each use and keeps none across an
     # await: a configuration reload in the meantime retires the instance a held local would pin.
@@ -305,6 +311,7 @@ async def draft_ask(
         channel=channel,
         recipient=recipient,
         sender_identity=sender_identity,
+        route_name=route_name,
         mode=mode,
         expiry_at=expiry_at,
         to=to,

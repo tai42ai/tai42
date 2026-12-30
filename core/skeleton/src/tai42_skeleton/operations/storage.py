@@ -37,8 +37,8 @@ sees the write. An unconfirmed worker is logged loudly by the broadcast.
 from __future__ import annotations
 
 import base64
-from collections.abc import Awaitable, Callable
-from contextlib import AbstractAsyncContextManager, nullcontext
+from collections.abc import Awaitable, Callable, Sequence
+from contextlib import AbstractAsyncContextManager
 from typing import Any
 from urllib.parse import quote
 
@@ -46,6 +46,7 @@ from pydantic import BaseModel
 from tai42_contract.doors import DoorDeclaration
 from tai42_contract.ownership import OwnershipAct, RecordOutOfReachError
 from tai42_contract.storage import StoragePathConflictError
+from tai42_contract.tools import TemplateRef
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus.ops import EvictTemplate
@@ -79,17 +80,20 @@ from tai42_skeleton.operations.storage_provider import require_storage_provider,
 from tai42_skeleton.operations.store_keys import checked_store_key, writable_store_key
 from tai42_skeleton.operations.template_door import template_door
 from tai42_skeleton.storage.entries import read_stored_entry
+from tai42_skeleton.storage.file_renders import remove_files, write_file_readers
 from tai42_skeleton.storage.ownership import (
     FILE_KIND,
     StoredFileOwnership,
     reached_file,
     stored_file_ownership,
 )
+from tai42_skeleton.storage.references import assert_templates_usable
 from tai42_skeleton.storage.stored_files import (
     StoredFileRecordsRemovalError,
     delete_stored_file,
     delete_stored_files,
     path_conflict_refusal,
+    remove_owners_files,
     replace_stored_file_record,
     store_refusal_as_bad_request,
     stored_files_in_reach,
@@ -131,13 +135,14 @@ class StorageUpload(BaseModel):
 
 def _upload_write(
     manager: ResourceManager, resource_id: str, content_text: str | None, content_base64: str | None
-) -> Callable[[], Awaitable[None]]:
-    """The store write for a validated upload: the text verbatim, else the decoded base64 bytes.
+) -> tuple[Callable[[], Awaitable[None]], str | None]:
+    """The store write for a validated upload, the text verbatim, else the decoded base64 bytes; and the text it stores.
 
+    Bytes that are not UTF-8 are no text: ``None``.
     Undecodable base64 is a ``400`` raised here, before anything is written.
     """
     if content_text is not None:
-        return lambda: manager.upload_template(resource_id, content_text)
+        return lambda: manager.upload_template(resource_id, content_text), content_text
     if content_base64 is None:
         raise AssertionError
     try:
@@ -145,7 +150,22 @@ def _upload_write(
         data = base64.b64decode(content_base64, validate=True)
     except ValueError as exc:
         raise BadRequestError(f"'content_base64' is not valid base64: {exc}") from exc
-    return lambda: manager.upload_bytes(resource_id, data)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        text = None
+    return lambda: manager.upload_bytes(resource_id, data), text
+
+
+async def refuse_unusable_includes(manager: ResourceManager, resource_id: str, content: str) -> None:
+    """Refuse with a ``400`` the write of ``content`` at ``resource_id`` where it names a text its writer may not use.
+
+    The names are those ``content`` includes, extends or imports by a literal name, its own among
+    them passed over. One out of the writer's reach and one not stored get one line,
+    a disabled one its refusal.
+    """
+    included = sorted(manager.literal_includes(content) - {resource_id})
+    await assert_templates_usable([TemplateRef(id=name, site="include") for name in included], BadRequestError)
 
 
 def _content_disposition(filename: str) -> str:
@@ -283,8 +303,11 @@ async def upload_resource(
     An id under the platform's reserved prefix or the jq library's place is a ``400``, writing
     nothing. The write runs under the owner's
     standing read; a create claims the record before its object and leaves none when the object
-    write fails. A record's key the provider refuses is a ``500``, the object removed, nothing
-    stored, the refusal in the log.
+    write is refused; one whose object write breaks off leaves the record, so the same upload or a
+    delete of the id goes through. A record's key the provider refuses is a ``500``, the object
+    removed, nothing stored, the refusal in the log. A text that includes, extends or imports by a
+    literal name a file the writer may not use, or that is not stored, is a ``400`` naming each,
+    storing nothing.
     """
     if not isinstance(resource_id, str) or not resource_id:
         raise BadRequestError("body must contain a non-empty string 'id'")
@@ -299,19 +322,19 @@ async def upload_resource(
 
     require_storage_provider()
     manager = instance.app.storage.resource_manager
-    write = _upload_write(manager, resource_id, content_text, content_base64)
+    write, text = _upload_write(manager, resource_id, content_text, content_base64)
+    if text is not None:
+        await refuse_unusable_includes(manager, resource_id, text)
     try:
         async with template_door():
             await broadcast_after_change(
                 EvictTemplate(op="evict_template", path=resource_id),
-                lambda: write_stored_file(
-                    resource_id, write, lambda: manager.delete_object(resource_id, standing=nullcontext())
-                ),
+                lambda: write_stored_file(resource_id, write, lambda: manager.remove_objects_unasked([resource_id])),
             )
     except StoragePathConflictError as exc:
         # An id cannot be both a file and a directory that still holds objects; the
         # provider names the ids in the way, beneath the id or a file above it.
-        raise path_conflict_refusal("store", resource_id, exc) from exc
+        raise await path_conflict_refusal("store", resource_id, exc) from exc
     return {"id": resource_id, "stored": True}
 
 
@@ -397,6 +420,17 @@ async def delete_dir(dir_path: str) -> dict:
     return {"dir": dir_path, "deleted": True}
 
 
+async def remove_files_with_owner(owner: str, names: Sequence[str]) -> list[str]:
+    """Remove each stored file of ``names`` that is ``owner``'s, whose account ends; answer the ids gone.
+
+    One that is another's is left. No holder is asked.
+
+    The render state is cleared fleet-wide, after a removal that failed part way too.
+    """
+    manager = instance.app.storage.resource_manager
+    return await remove_files(lambda: remove_owners_files(owner, names, manager.remove_objects_unasked))
+
+
 async def delete_stored_dir(dir_path: str, manager: ResourceManager) -> dict[str, Any]:
     """Delete the caller's stored files under ``dir_path`` with the directory's eviction; answer the fleet report.
 
@@ -436,9 +470,8 @@ async def _share_file(resource_id: str, share_with: ShareWith | None) -> SharedR
             await replace_stored_file_record(
                 resource_id, as_read[-1], updated, act="unshare" if share_with is None else "share"
             )
-            instance.app.storage.resource_manager.evict_compiled(resource_id)
 
-        await broadcast_after_change(EvictTemplate(op="evict_template", path=resource_id), replace)
+        await write_file_readers(resource_id, replace)
 
     return await share_record(FILE_KIND, resource_id, share_with, read=read, write=write)
 

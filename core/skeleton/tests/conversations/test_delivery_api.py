@@ -9,20 +9,22 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import json
 import time
 
 import httpx
 import pytest
-from tai42_contract.conversations import ApiConversationRoute, ConversationRoute
+from tai42_contract.conversations import AnswerPart, ApiConversationRoute, ConversationRoute
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import delivery_api as delivery_api_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.pair_code_mask import PAIR_CODE_MASK, masked_part
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
-from .conftest import FakeManager, _accepting_callback, create_record
+from .conftest import FakeManager, _accepting_callback, create_record, serve_routes
 from .delivery_harness import (
     delivery_claim,
     delivery_redis,
@@ -37,7 +39,8 @@ pytestmark = pytest.mark.usefixtures(delivery_redis.__name__, delivery_settings_
 
 
 @pytest.fixture
-def store(delivery_redis: FakeRecordRedis) -> ConversationRecordStore:
+def store(delivery_redis: FakeRecordRedis, monkeypatch: pytest.MonkeyPatch) -> ConversationRecordStore:
+    serve_routes(monkeypatch)
     return ConversationRecordStore(ConversationsSettings())
 
 
@@ -119,7 +122,7 @@ async def test_the_callback_post_is_signed_under_the_rows_secret(monkeypatch, de
 
     requests, client_kwargs = _wire_callback(monkeypatch, _ok)
     assert await store.claim_delivery("m-api", time.time(), "worker-1", 120) == 1
-    await delivery_api_module._deliver_api(store, record, "worker-1")
+    await delivery_api_module._deliver_api(store, record, "worker-1", store.settings)
 
     assert len(requests) == 1
     sent = requests[0]
@@ -155,7 +158,7 @@ async def test_the_callback_timeout_comes_from_settings(monkeypatch, delivery_re
 
     _, client_kwargs = _wire_callback(monkeypatch, _ok)
     assert await store.claim_delivery("m-timeout", time.time(), "worker-1", 120) == 1
-    await delivery_api_module._deliver_api(store, await stored_record(store, "m-timeout"), "worker-1")
+    await delivery_api_module._deliver_api(store, await stored_record(store, "m-timeout"), "worker-1", store.settings)
 
     assert client_kwargs == [{"timeout": 7.0, "trust_env": False}]
     assert (await stored_record(store, "m-timeout")).delivery_status is DeliveryStatus.DELIVERED
@@ -180,7 +183,7 @@ async def test_a_slow_callback_is_bounded_by_the_total_deadline_not_left_in_flig
     requests, _ = _wire_callback(monkeypatch, _slow_then_ok)
     assert await store.claim_delivery("m-slow", time.time(), "worker-1", 120) == 1
     async with asyncio.timeout(WAIT_TIMEOUT_S):  # the fix bounds the POST; without it this test would hang
-        await delivery_api_module._deliver_api(store, await stored_record(store, "m-slow"), "worker-1")
+        await delivery_api_module._deliver_api(store, await stored_record(store, "m-slow"), "worker-1", store.settings)
 
     assert len(requests) == 2  # the slow first POST was cut off and retried
     assert (await stored_record(store, "m-slow")).delivery_status is DeliveryStatus.DELIVERED
@@ -201,7 +204,7 @@ async def test_a_transport_failure_is_retried_rather_than_raised(monkeypatch, de
 
     requests, _ = _wire_callback(monkeypatch, _reset_then_accept)
     assert await store.claim_delivery("m-blip", time.time(), "worker-1", 120) == 1
-    await delivery_api_module._deliver_api(store, await stored_record(store, "m-blip"), "worker-1")
+    await delivery_api_module._deliver_api(store, await stored_record(store, "m-blip"), "worker-1", store.settings)
 
     assert len(requests) == 2
     assert (await stored_record(store, "m-blip")).delivery_status is DeliveryStatus.DELIVERED
@@ -226,7 +229,7 @@ async def test_the_api_retry_extends_the_lease_over_its_own_backoff(monkeypatch,
 
     requests, _ = _wire_callback(monkeypatch, _refuse_then_accept)
     assert await store.claim_delivery("m-backoff", time.time(), "worker-1", 120) == 1
-    await delivery_api_module._deliver_api(store, await stored_record(store, "m-backoff"), "worker-1")
+    await delivery_api_module._deliver_api(store, await stored_record(store, "m-backoff"), "worker-1", store.settings)
 
     first_post, expiry = observed
     assert expiry >= first_post + 0.5 + settings.delivery_claim_lease_seconds
@@ -247,7 +250,7 @@ async def test_the_api_retry_stops_when_it_loses_the_lease_during_backoff(monkey
 
     requests, _ = _wire_callback(monkeypatch, _refuse_and_hand_over)
     assert await store.claim_delivery("m-taken", time.time(), "worker-1", 120) == 1
-    await delivery_api_module._deliver_api(store, await stored_record(store, "m-taken"), "worker-1")
+    await delivery_api_module._deliver_api(store, await stored_record(store, "m-taken"), "worker-1", store.settings)
 
     assert len(requests) == 1
     assert (await stored_record(store, "m-taken")).delivery_status is DeliveryStatus.PENDING_DELIVERY
@@ -297,7 +300,7 @@ async def test_a_no_callback_api_record_delivers_readable_without_a_post(monkeyp
     monkeypatch.setattr(delivery_module, "get_conversations_manager", lambda: FakeManager(_no_callback_api_route()))
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
     assert await store.claim_delivery("m-poll", time.time(), "worker-1", 120) == 1
-    await delivery_api_module._deliver_api(store, await stored_record(store, "m-poll"), "worker-1")
+    await delivery_api_module._deliver_api(store, await stored_record(store, "m-poll"), "worker-1", store.settings)
 
     assert posted == []  # no callback attempt
     delivered = await stored_record(store, "m-poll")
@@ -401,3 +404,24 @@ async def test_an_api_record_forgotten_after_its_callback_was_posted_is_not_post
     assert len(requests) == 1
     assert await store.get_record("m-forgotten") is None
     assert not any("lost the delivery lease" in message for message in caplog.messages)
+
+
+async def test_the_callback_carries_a_masked_part_as_built(monkeypatch, delivery_redis, store):
+    masked = _api_record("m-masked", f"send {PAIR_CODE_MASK}").model_copy(
+        update={"answer_parts": [masked_part(AnswerPart(message="send LINK-ABCD1234"))]}
+    )
+    await create_record(store, masked)
+
+    async def _ok(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200)
+
+    requests, _ = _wire_callback(monkeypatch, _ok)
+    await delivery_api_module._deliver_api(store, await stored_record(store, "m-masked"), "worker-1", store.settings)
+
+    [sent] = requests
+    assert json.loads(sent.content) == {
+        "message_id": "m-masked",
+        "thread_id": "bridge:chat:alice/user-7",
+        "status": "answered",
+        "answer": "send LINK-ABCD1234",
+    }

@@ -3,7 +3,7 @@ namespace: tai42
 name: e2e-agent-kinds
 package: tai42-e2e
 version: 0.0.0
-description: "The e2e suite's fake agent kinds, a scripted engine over the session runtime."
+description: "The e2e suite's fake agent kinds, a scripted engine over the session runtime, fake channels and a fake tool."
 license: Apache-2.0
 contract: ">=42.1,<43"
 categories: [dev]
@@ -36,19 +36,19 @@ provides:
             fields:
               - key: token
                 label: "Key"
-                target: header
+                target: env
                 secret: true
               - key: region
                 label: "Region"
-                target: header
+                target: env
                 required: false
               - key: base_url
                 label: "Gateway URL"
-                target: header
+                target: env
                 required: false
               - key: tier
                 label: "Tier"
-                target: header
+                target: env
                 required: false
           hosts:
             - "api.{region}.signin.e2e.test"
@@ -64,7 +64,7 @@ provides:
             fields:
               - key: pair_key
                 label: "Pair key"
-                target: header
+                target: env
                 secret: true
         - id: signin
           label: "Sign in"
@@ -108,3 +108,107 @@ provides:
     name: e2e-transient-kind
     module: tai42_e2e_kinds.transient_kind
     description: "A scripted engine the deployment loads only while its setting is on."
+  - kind: channel
+    name: e2e-external-channel
+    module: tai42_e2e_kinds.external_channel
+    description: "A fake channel whose account is connected on the item's own page, or by its name."
+    settings:
+      - key: E2E_EXTERNAL_SERVICE_ID
+    connector:
+      id: e2e_external
+      ways:
+        - id: page
+          label: "Connect on the service's page"
+          credential:
+            kind: external
+          page: /connect
+          setting: E2E_EXTERNAL_SERVICE_ID
+        - id: form
+          label: "Connect by the account's name"
+          credential:
+            kind: form
+            fields:
+              - key: account
+                label: "Account"
+                target: env
+    routes:
+      base: e2e-external
+      paths:
+        - path: /connect
+          methods: [GET]
+          public: true
+  - kind: channel
+    name: e2e-line-channel
+    module: tai42_e2e_kinds.line_channel
+    description: "A fake channel whose accounts are lines, each connected by its key."
+    connector:
+      id: e2e_line
+      category: communication
+      cardinality: many
+      noun:
+        one: line
+        many: lines
+      details_labels:
+        - key: line_name
+          label: "Line name"
+      ways:
+        - id: paste
+          label: "Enter the values yourself"
+          credential:
+            kind: form
+            fields:
+              - key: line_key
+                label: "Line key"
+                target: env
+                secret: true
+    routes:
+      base: channels/e2e-line
+      paths:
+        - path: /inbound
+          methods: [POST]
+          public: true
+  - kind: channel
+    name: e2e-two-way-channel
+    module: tai42_e2e_kinds.two_way_channel
+    description: "A fake channel whose accounts are signed up on the item's own page, or connected by their key."
+    connector:
+      id: e2e_two_way_channel
+      category: communication
+      cardinality: many
+      noun:
+        one: account
+        many: accounts
+      ways:
+        - id: signup
+          label: "Sign up on the service's page"
+          credential:
+            kind: external
+            fields:
+              - key: setup_pin
+                label: "Setup PIN"
+                target: env
+                secret: true
+          page: /signup
+        - id: paste
+          label: "Enter the values yourself"
+          credential:
+            kind: form
+            fields:
+              - key: account_key
+                label: "Account key"
+                target: env
+                secret: true
+    routes:
+      base: channels/e2e-two-way
+      paths:
+        - path: /inbound
+          methods: [POST]
+          public: true
+        - path: /signup
+          methods: [GET]
+          public: true
+  - kind: tool
+    name: e2e-line-account
+    module: tai42_e2e_kinds.line_connection
+    description: "A fake tool that answers which line its call was given."
+    uses_connector: e2e_line

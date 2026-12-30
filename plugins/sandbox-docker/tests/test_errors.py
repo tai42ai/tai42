@@ -16,7 +16,12 @@ import aiohttp  # pyright: ignore[reportMissingImports]
 import pytest
 import trustme
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
-from tai42_contract.sandbox import SandboxError, SandboxFileNotFoundError, SandboxNetwork
+from tai42_contract.sandbox import (
+    SandboxActsFailedError,
+    SandboxError,
+    SandboxFileNotFoundError,
+    SandboxNetwork,
+)
 from tai42_kit.backend import PrivateLoop
 from tai42_kit.clients.base import advance_client_epoch
 from tai42_kit.loop_bound import close_retired_registries, release_loop_bound_resources
@@ -396,6 +401,41 @@ async def test_orphan_sweep_connection_failure_is_loud(fake_docker: FakeDocker) 
     sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=docker_settings())
     with pytest.raises(SandboxError, match="SANDBOX_DOCKER_HOST"):
         await sandbox.recover_orphans()
+
+
+async def test_a_recovery_settles_every_dead_session_though_the_engine_refuses_to_delete_one_container(
+    fake_docker: FakeDocker,
+) -> None:
+    fake_docker.seed_image("img:1")
+    sandbox = docker_sandbox(fake_docker)
+    kept = await sandbox.create_session(session_spec(workspace_key="wsKept", durability="persistent"))
+    stuck = await sandbox.create_session(session_spec(workspace_key="wsStuck"))
+    gone = await sandbox.create_session(session_spec(workspace_key="wsGone"))
+    containers = {(await runtime_of(session)).id: session for session in (kept, stuck, gone)}
+    for container in fake_docker.store_containers:
+        container.stopped = True
+        if containers[container.id] is stuck:
+            container.delete_error = 500
+            refusing = container
+
+    with pytest.raises(SandboxActsFailedError) as raised:
+        await sandbox.recover_orphans()
+
+    [failure] = raised.value.exceptions
+    assert str(failure) == f"docker engine error [500]: delete {refusing.id}: engine error"
+    assert failure.__notes__ == [
+        f"the compute {refusing.id} of workspace wsStuck no longer stands: its state is exited",
+        f'the act that failed: the removal of the compute {{"container": "{refusing.id}"}} on workspace wsStuck',
+    ]
+    slept = await sandbox.session_ledger.read_row(kept.id)
+    assert slept is not None
+    assert slept.state == "asleep"
+    assert await sandbox.session_ledger.read_row(gone.id) is None
+    assert [container.id for container in fake_docker.store_containers if not container.deleted] == [refusing.id]
+
+    refusing.delete_error = None
+    assert await sandbox.recover_orphans() == []
+    assert refusing.deleted is True
 
 
 # -- teardown error paths --------------------------------------------------------

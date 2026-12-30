@@ -9,7 +9,7 @@ factory coroutine.
 
 A loop's current-epoch registry serves until the client epoch advances;
 :func:`close_retired_registries` closes a retired epoch's registries on the
-running loop (the serving loop's retire of a generation);
+running loop;
 :func:`_release_registries` closes every epoch's registries of the running loop
 (the loop's end, or an application's shutdown on a loop that lives on). A map
 made ``across_epochs`` keeps one registry per loop that no retire closes.
@@ -208,10 +208,9 @@ async def _release_registries() -> None:
 async def close_retired_registries(epoch: int) -> None:
     """Close the retired ``epoch``'s registry of every loop-bound registry map on the running loop, and drop it.
 
-    The retire of a generation calls it on the serving loop once the generation's admitted
-    work has drained or the drain budget has run out. The current epoch is refused with
-    ``ValueError``: its registries still serve. Every registry is tried even after a
-    failure; the failures are raised together as one ``ExceptionGroup``.
+    The current epoch is refused with ``ValueError``: its registries still serve. Every
+    registry is tried even after a failure; the failures are raised together as one
+    ``ExceptionGroup``.
     """
     if epoch == current_client_epoch():
         raise ValueError(f"cannot close the loop-bound registries of the current epoch {epoch}")

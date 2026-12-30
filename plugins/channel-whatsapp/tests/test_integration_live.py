@@ -1,11 +1,13 @@
 """Live integration tests against the real WhatsApp API (outbound only).
 
-Run with ``pytest -m integration``. Reads the operator's
-``CHANNEL_WHATSAPP_*`` credentials from the environment; a selected test fails, naming each
-variable it needs that is unset. Only the outbound Graph calls are live; the correlation store is
+Run with ``pytest -m integration``. The number the tests send from is the default connection, its
+facts and token read from the ``WHATSAPP_LIVE_*`` variables; the deployment's own settings are the
+environment's ``CHANNEL_WHATSAPP_*``. A selected test fails, naming each variable it needs that is
+unset. Only the outbound Graph calls are live; the correlation store is
 the in-memory fake, except in the endpoint leg, which writes to the host's store
-(``CHANNEL_WHATSAPP_REDIS_URL``) so the host's data endpoint can serve the Flow it sends.
-The flow legs create and publish Flows on the WABA ``CHANNEL_WHATSAPP_WABA_ID`` names. The
+(``CHANNEL_WHATSAPP_REDIS_URL``) so the host's data endpoint, at ``TAI_PUBLIC_BASE_URL``, can serve
+the Flow it sends.
+The flow legs create and publish Flows on the WABA ``WHATSAPP_LIVE_WABA_ID`` names. The
 lifecycle probes clean up every Flow they create, however the probe ends: a draft is deleted, and a
 published one is deprecated (Meta never deletes a published Flow, so a deprecated probe Flow stays
 listed on the WABA).
@@ -36,20 +38,21 @@ from tai42_kit.settings import reset_all_settings
 from tai42_channel_whatsapp import WhatsAppChannel
 from tai42_channel_whatsapp.channel.forms import send_form_ask_flow
 from tai42_channel_whatsapp.client import send_message
+from tai42_channel_whatsapp.connection import SendingNumber, graph_call, sending_number
+from tai42_channel_whatsapp.deployment import door_address, keep_mount_base
 from tai42_channel_whatsapp.flow_assets import FlowCreateResult, create_flow, delete_flow, list_flows, publish_flow
 from tai42_channel_whatsapp.flow_pictures import _PICTURE_MAX_BYTES
 from tai42_channel_whatsapp.flows import build_form_flow
 from tai42_channel_whatsapp.flows_data_budget import _PICTURED_DATA_MAX_BYTES
 from tai42_channel_whatsapp.flows_resolve import slot_datanames
 from tai42_channel_whatsapp.flows_send_data import build_flow_data
-from tai42_channel_whatsapp.graph import send_request
 from tai42_channel_whatsapp.settings import whatsapp_settings
 
-from .conftest import FakeRedis, make_delivery
+from .conftest import CONNECTION_ID, MOUNT_BASE, FakeRedis, make_connection, make_delivery
 
 _ENV_KEYS = (
-    "CHANNEL_WHATSAPP_ACCESS_TOKEN",
-    "CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID",
+    "WHATSAPP_LIVE_ACCESS_TOKEN",
+    "WHATSAPP_LIVE_PHONE_NUMBER_ID",
     "CHANNEL_WHATSAPP_ALLOWED_RECIPIENTS",
 )
 
@@ -81,11 +84,21 @@ class _LiveHttpx:
 
 
 @pytest.fixture(autouse=True)
-def live_clients(stub_app):
+def live_clients(stub_app, monkeypatch: pytest.MonkeyPatch):
     _require_env(*_ENV_KEYS, why="this integration test sends through the WhatsApp account they name")
     # The operator's real env must win over any cached test settings, and the
     # send path must reach the real API (the correlation store stays in-memory).
+    monkeypatch.setenv("CHANNEL_WHATSAPP_DEFAULT_CONNECTION", CONNECTION_ID)
     reset_all_settings()
+    stub_app.connectors.hold(
+        make_connection(
+            phone_number_id=os.environ["WHATSAPP_LIVE_PHONE_NUMBER_ID"],
+            waba_id=os.environ.get("WHATSAPP_LIVE_WABA_ID", ""),
+            access_token=os.environ["WHATSAPP_LIVE_ACCESS_TOKEN"],
+        )
+    )
+    stub_app.http.public_url = os.environ.get("TAI_PUBLIC_BASE_URL")
+    keep_mount_base(MOUNT_BASE)
     stub_app.clients.by_class[HttpxClient] = _LiveHttpx()
     stub_app.clients.by_class[RedisClient] = FakeRedis()
     yield
@@ -94,27 +107,23 @@ def live_clients(stub_app):
 
 @pytest.fixture
 def _waba() -> None:
-    _require_env("CHANNEL_WHATSAPP_WABA_ID", why="this integration test creates its Flows on that WABA")
+    _require_env("WHATSAPP_LIVE_WABA_ID", why="this integration test creates its Flows on that WABA")
 
 
 @pytest.fixture
 def _flow_endpoint() -> None:
     _require_env(
-        "CHANNEL_WHATSAPP_WABA_ID",
+        "WHATSAPP_LIVE_WABA_ID",
         "CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY",
-        "CHANNEL_WHATSAPP_FLOW_ENDPOINT_URI",
+        "TAI_PUBLIC_BASE_URL",
         why="this integration test creates a Flow the host's data endpoint serves",
     )
 
 
 async def test_send_message_returns_a_wamid_and_the_recipient_wa_id():
-    settings = whatsapp_settings()
-    assert settings.default_phone_number_id is not None
-    recipient = settings.allowed_recipients[0]
-
     sent = await send_message(
-        phone_number_id=settings.default_phone_number_id,
-        to=recipient,
+        await sending_number(None),
+        whatsapp_settings().allowed_recipients[0],
         body="tai42-channel-whatsapp live smoke: send_message",
     )
 
@@ -196,8 +205,8 @@ def _probe_name() -> str:
 class _ProbeFlows:
     """The Flows one live probe created on the WABA, each with the state the probe left it in."""
 
-    def __init__(self, waba_id: str, api_base_url: str) -> None:
-        self._waba_id = waba_id
+    def __init__(self, number: SendingNumber, api_base_url: str) -> None:
+        self._number = number
         self._api_base_url = api_base_url
         self._states: dict[str, str] = {}
 
@@ -205,21 +214,21 @@ class _ProbeFlows:
         self, name: str, flow_json: dict[str, Any] | None = None, endpoint_uri: str | None = None
     ) -> FlowCreateResult:
         created = await create_flow(
-            waba_id=self._waba_id, name=name, flow_json=flow_json or _probe_flow_json(), endpoint_uri=endpoint_uri
+            self._number, name=name, flow_json=flow_json or _probe_flow_json(), endpoint_uri=endpoint_uri
         )
         self._states[created.flow_id] = "DRAFT"
         return created
 
     async def publish(self, flow_id: str) -> None:
-        await publish_flow(flow_id)
+        await publish_flow(self._number, flow_id)
         self._states[flow_id] = "PUBLISHED"
 
     async def deprecate(self, flow_id: str) -> None:
-        await send_request(f"{self._api_base_url}/{flow_id}/deprecate", {})
+        await graph_call(self._number, f"{self._api_base_url}/{flow_id}/deprecate", {})
         self._states[flow_id] = "DEPRECATED"
 
     async def delete(self, flow_id: str) -> None:
-        await delete_flow(flow_id)
+        await delete_flow(self._number, flow_id)
         del self._states[flow_id]
 
     async def clean_up(self) -> None:
@@ -240,9 +249,7 @@ class _ProbeFlows:
 @asynccontextmanager
 async def _probe_flows() -> AsyncIterator[_ProbeFlows]:
     """A probe's Flow tracker, cleaned up in a ``finally`` whether the probe passed or failed."""
-    settings = whatsapp_settings()
-    assert settings.waba_id is not None
-    flows = _ProbeFlows(settings.waba_id, settings.api_base_url)
+    flows = _ProbeFlows(await sending_number(None), whatsapp_settings().api_base_url)
     try:
         yield flows
     finally:
@@ -253,21 +260,20 @@ async def _probe_flows() -> AsyncIterator[_ProbeFlows]:
 async def test_flow_list_page_shape_and_after_cursor_paging():
     # Meta's documented list shape: ``data[]`` of ``{id, name, status}`` and ``paging.cursors.after``;
     # ``next`` is present only while another page follows, and that page is reached by ``after``.
-    settings = whatsapp_settings()
-    assert settings.waba_id is not None
-    url = f"{settings.api_base_url}/{settings.waba_id}/flows"
+    number = await sending_number(None)
+    url = f"{whatsapp_settings().api_base_url}/{number.waba_id}/flows"
 
-    first = (await send_request(url, method="get")).json()
+    first = (await graph_call(number, url, method="get")).json()
     assert isinstance(first["data"], list)
     for item in first["data"]:
         assert {"id", "name", "status"} <= set(item)
     if "next" in first.get("paging", {}):
         after = first["paging"]["cursors"]["after"]
-        second = (await send_request(url, method="get", params={"after": after})).json()
+        second = (await graph_call(number, url, method="get", params={"after": after})).json()
         assert isinstance(second["data"], list)
         assert {item["id"] for item in second["data"]}.isdisjoint({item["id"] for item in first["data"]})
 
-    flows = await list_flows(settings.waba_id)
+    flows = await list_flows(number)
     assert {flow.flow_id for flow in flows} >= {item["id"] for item in first["data"]}
 
 
@@ -474,7 +480,7 @@ async def test_a_multi_value_visible_when_publishes_without_validation_errors():
         },
     ]
     layouts = [build_form_flow(schema, pages, option_fields={"target"})[0] for pages in (None, two_pages)]
-    endpoint_uri = whatsapp_settings().flow_endpoint_uri
+    endpoint_uri = door_address("/flow-data")
     async with _probe_flows() as flows:
         for flow_json in layouts:
             assert flow_json["data_api_version"] == "3.0"
@@ -644,7 +650,7 @@ async def test_endpoint_driven_display_slots_publish_without_validation_errors()
     tier = slot_datanames(pages)["tier"]
     assert f"${{data.{tier}}}" in json.dumps(flow_json["screens"][0]["layout"]["children"][-1])
     async with _probe_flows() as flows:
-        created = await flows.create(_probe_name(), flow_json, endpoint_uri=whatsapp_settings().flow_endpoint_uri)
+        created = await flows.create(_probe_name(), flow_json, endpoint_uri=door_address("/flow-data"))
         assert created.validation_errors == []
 
 
@@ -739,8 +745,6 @@ async def test_pictured_data_over_the_documented_payload_figure_send_outcome(
     # pictures each within the picture cap and records whether Meta accepts the send.
     monkeypatch.setenv("CHANNEL_WHATSAPP_REDIS_URL", "redis://in-memory-fake/0")
     reset_all_settings()
-    settings = whatsapp_settings()
-    assert settings.default_phone_number_id is not None
     pictures = [_png(310, seed=seed) for seed in range(3)]
     assert all(len(picture) <= _PICTURE_MAX_BYTES for picture in pictures)
     display = [{"kind": "image", "slot": f"chart{n}", "src": _b64(p), "alt": "Chart"} for n, p in enumerate(pictures)]
@@ -749,8 +753,8 @@ async def test_pictured_data_over_the_documented_payload_figure_send_outcome(
     assert len(json.dumps(data, separators=(",", ":")).encode("utf-8")) > _PICTURED_DATA_MAX_BYTES
     try:
         sent = await send_form_ask_flow(
-            phone_number_id=settings.default_phone_number_id,
-            to=settings.allowed_recipients[0],
+            await sending_number(None),
+            to=whatsapp_settings().allowed_recipients[0],
             body_text="tai42-channel-whatsapp live probe: pictured data over 1 Mb.",
             flow_token=_probe_name(),
             schema=_NOTE_SCHEMA,

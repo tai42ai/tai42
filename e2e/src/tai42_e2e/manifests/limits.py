@@ -36,8 +36,9 @@ def build_limits_stack(res: StackResources, variants: Variants) -> StackConfig:
     The neutral providers own the members ``LIMITS_NEUTRAL_MEMBERS`` and ``LIMITS_RIVAL_MEMBERS``
     name, whose principals a spec creates through the principals door; neither logs anyone in. The
     agents family and the fake kinds are installed, so a template's create meets its seam's count, and
-    the sessions family over the fake sandbox provider, so a session's open meets the open seam. The
-    images a template may name are ``LIMITS_SANDBOX_IMAGES``. Seeded with a root key (``seed_auth=True``)."""
+    the sessions family over the fake sandbox provider, so a session's open meets the open seam, and
+    the sandbox profiles' doors, so a template names one a spec makes. The images a template may name are
+    ``LIMITS_SANDBOX_IMAGES``. Seeded with a root key (``seed_auth=True``)."""
     base = build_accounts_stack(res, variants)
     manifest = with_fake_kinds(
         {
@@ -47,6 +48,7 @@ def build_limits_stack(res: StackResources, variants: Variants) -> StackConfig:
                 "tai42_skeleton.routers.limits",
                 "tai42_skeleton.routers.agents",
                 "tai42_skeleton.routers.sessions",
+                "tai42_skeleton.routers.sandbox_profiles",
             ],
             "sandbox_module": SANDBOX_FAKE_MODULE,
         },

@@ -38,12 +38,14 @@ _FORWARDED = {
 
 
 class _Ctx:
-    def __init__(self) -> None:
+    def __init__(self, *, confirms: bool = True) -> None:
         self.enqueued: list[tuple[Any, ...]] = []
+        self.confirms = confirms
 
     async def enqueue_job(self, *args: Any, **kwargs: Any) -> Any:
+        """Record the call; answer as arq does, ``None`` where it did not confirm the job as queued."""
         self.enqueued.append(args)
-        return None
+        return object() if self.confirms else None
 
 
 # -- tool_execution --------------------------------------------------------------------
@@ -67,6 +69,14 @@ async def test_tool_execution_chains_the_callback_after_the_tool_succeeds(stub_a
     await tasks.tool_execution(ctx, backend_tool_name="mytool", callback_kwargs={"tool": "next"})
 
     assert redis.enqueued == [("callback_job", "job-9", {"tool": "next"})]
+
+
+async def test_tool_execution_fails_when_its_callback_was_not_confirmed_as_queued(stub_app) -> None:
+    stub_app.tools.reply = AsyncMock(return_value={"out": 1})
+    ctx = {"redis": _Ctx(confirms=False), "job_id": "job-9"}
+
+    with pytest.raises(RuntimeError, match=r"^arq did not confirm that the callback of job job-9 was queued$"):
+        await tasks.tool_execution(ctx, backend_tool_name="mytool", callback_kwargs={"tool": "next"})
 
 
 async def test_tool_execution_chains_no_callback_when_the_tool_fails(stub_app) -> None:
@@ -112,6 +122,16 @@ async def test_callback_job_raises_on_a_predecessor_unfinished_at_the_timeout(mo
     _bind_job(monkeypatch, FakeJob(statuses=[JobStatus.in_progress], result=None), callback_timeout=0)
     with pytest.raises(TimeoutError, match=r"^callback predecessor job job-1 still in_progress after 0 seconds$"):
         await tasks.callback_job({"redis": object()}, "job-1", CallbackSchema())
+
+
+async def test_a_callback_job_is_cut_ahead_of_its_budget_its_wait_for_the_predecessor_included(monkeypatch) -> None:
+    # The budget of one second is cut half way, long before the wait for the predecessor would give up.
+    monkeypatch.setattr(
+        tasks, "job_handle", handle_of(lambda *a, **kw: FakeJob(statuses=[JobStatus.in_progress] * 1000, result=None))
+    )
+    monkeypatch.setattr(tasks, "arq_settings", lambda: ArqSettings(callback_timeout=30, task_timeout=1))
+    with pytest.raises(TimeoutError, match="the run exceeded its 1s time budget"):
+        await tasks.callback_job({"redis": object()}, "job-1", {"tool": "t"})
 
 
 async def test_callback_job_propagates_unexpected_poll_error(monkeypatch) -> None:

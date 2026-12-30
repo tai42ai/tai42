@@ -3,6 +3,7 @@ backend-selection property."""
 
 from __future__ import annotations
 
+from tai42_skeleton.conversations.route_settings import RouteOwnSettings
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
 
@@ -112,3 +113,12 @@ def test_a_non_positive_split_cap_is_refused_at_startup(monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_MAX_MESSAGE_CHARS", '{"twilio": 0}')
     with pytest.raises(ValidationError, match="must be positive"):
         ConversationsSettings()
+
+
+def test_the_settings_a_conversation_route_may_set_its_own_of_say_so():
+    marked = {
+        name
+        for name, field in ConversationsSettings.model_fields.items()
+        if field.json_schema_extra == {"own_of": "conversation route"}
+    }
+    assert marked == set(RouteOwnSettings.model_fields)

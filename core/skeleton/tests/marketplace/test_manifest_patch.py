@@ -8,6 +8,8 @@ collision semantics and the final ``Manifest.model_validate`` acceptance.
 
 from __future__ import annotations
 
+import itertools
+
 import pytest
 from tai42_contract.plugins import PluginSpec
 
@@ -17,11 +19,13 @@ from tai42_skeleton.marketplace import manifest_patch
 from tai42_skeleton.marketplace.errors import ManifestBindingError, ManifestCollisionError
 from tai42_skeleton.marketplace.manifest_patch import (
     apply_provides,
+    brought_names,
     collisions,
     remove_provides,
     revert_provides,
     update_provides,
 )
+from tai42_skeleton.marketplace.row_connectors import refuse_tools_rows_missing_their_connector
 
 from ._specs import connector_item, make_spec, skill_item
 
@@ -33,6 +37,13 @@ def _item(kind: str, name: str, module: str) -> dict:
         # to route content, so a minimal generic declaration keeps these tests focused.
         item["routes"] = {"base": name, "paths": [{"path": "/ping", "methods": ["GET"], "public": False}]}
     return item
+
+
+def _shipped_connector(connector_id: str, *sub_services: str) -> dict:
+    connector = {**connector_item(connector_id)["connector"]}
+    [main] = connector["sub_services"].values()
+    connector["sub_services"] = {name: {**main, "id": name} for name in sub_services or ("main",)}
+    return connector
 
 
 # -- apply per kind ----------------------------------------------------------
@@ -54,7 +65,7 @@ def test_apply_agent_kind_adds_a_row_of_the_agents_section_and_its_connector() -
                 "label": "Key",
                 "credential": {
                     "kind": "form",
-                    "fields": [{"key": "token", "label": "Token", "target": "header", "secret": True}],
+                    "fields": [{"key": "token", "label": "Token", "target": "env", "secret": True}],
                 },
             }
         ],
@@ -105,36 +116,43 @@ def _connector_spec() -> PluginSpec:
     return make_spec(package=None, contract=None, provides=[connector_item("acme")])
 
 
-def test_apply_connector_appends_its_installed_entry_and_a_managed_entry_per_sub_service() -> None:
-    # An item that ships a connector adds its installed-connector entry to ``connectors`` and, for
-    # each sub-service it serves, one managed ``mcp`` entry ``<item>_<sub_service>`` for everyone.
+def test_apply_connector_writes_its_installed_entry_alone() -> None:
+    # The server of each sub-service is mounted from the installed-connector entry.
     manifest: dict = {}
     apply_provides(manifest, _connector_spec())
     [entry] = manifest["connectors"]
-    assert (entry["item"], entry["cardinality"], entry["connector"]["id"]) == ("acme", "one", "acme")
-    assert [(e["title"], e["managed"]) for e in manifest["mcp"]] == [
-        ("acme_main", {"connector_id": "acme", "sub_service": "main"})
-    ]
+    assert entry["plugin"] == _connector_spec().name
+    assert (entry["item"], entry["connector"]["cardinality"], entry["connector"]["id"]) == ("acme", "one", "acme")
+    assert set(manifest) == {"connectors"}
+
+
+@pytest.mark.parametrize(("kind", "declared", "written"), [("tool", "many", "one"), ("channel", "one", "many")])
+def test_the_connector_s_cardinality_is_its_item_s_kind_s_whatever_it_declares(
+    kind: str, declared: str, written: str
+) -> None:
+    ships = {**connector_item("acme")["connector"], "cardinality": declared}
+    manifest: dict = {}
+    apply_provides(manifest, make_spec(provides=[{**_item(kind, "acme", "pkg.acme"), "connector": ships}]))
+    [entry] = Manifest.model_validate(manifest).connectors
+    assert entry.connector.cardinality == written
 
 
 def test_connector_collides_on_an_installed_connector_of_the_same_id() -> None:
     spec = _connector_spec()
-    installed: dict = {}
-    apply_provides(installed, spec)
-    manifest: dict = {"connectors": installed["connectors"]}
+    manifest: dict = {}
+    apply_provides(manifest, spec)
     found = collisions(manifest, spec)
-    assert found == ["connectors entry of connector 'acme' already exists"]
+    assert found == ["acme is taken by connector acme"]
     with pytest.raises(ManifestCollisionError):
         apply_provides(manifest, spec)
 
 
-def test_connector_remove_drops_its_entries_and_is_convergent() -> None:
+def test_connector_remove_drops_its_entry_and_is_convergent() -> None:
     spec = _connector_spec()
     manifest: dict = {}
     apply_provides(manifest, spec)
     assert remove_provides(manifest, spec) is True
-    assert manifest["connectors"] == []
-    assert manifest["mcp"] == []
+    assert manifest == {"connectors": []}
     # A second removal is a convergent no-op, never an error.
     assert remove_provides(manifest, spec) is False
 
@@ -627,3 +645,151 @@ def test_installed_scalar_slot_whitelists_the_plugins_sibling_modules(
     assert manifest_dict[field] == impl_module.partition(".")[0]
     manifest = Manifest.model_validate(manifest_dict)
     assert manifest.should_include_tool("x_probe", sibling_module) is True
+
+
+# -- update: the operator's keys on a row ------------------------------------
+
+
+def test_update_keeps_the_selection_and_extensions_of_a_tools_row_and_takes_every_other_key_from_the_new_spec() -> None:
+    old = make_spec(provides=[_item("tool", "t", "pkg.tools.t")])
+    new = make_spec(
+        version="2.0.0", provides=[{**_item("tool", "t", "pkg.tools.t"), "connector": _shipped_connector("line")}]
+    )
+    kept = {"include": ["read"], "exclude": ["drop"], "extensions": {"read": [["confirm"]]}}
+    row = {"title": "renamed", "module": "pkg.tools.t", "connector": "stale", **kept}
+    manifest: dict = {"tools": [{"title": "x", "module": "x"}, row]}
+    undo = update_provides(manifest, old, new)
+    assert manifest["tools"] == [
+        {"title": "x", "module": "x"},
+        {"title": "pkg.tools.t", "module": "pkg.tools.t", "connector": "line", **kept},
+    ]
+    revert_provides(manifest, undo)
+    assert manifest["tools"] == [{"title": "x", "module": "x"}, row]
+
+
+def test_update_keeps_the_selection_of_an_agents_row() -> None:
+    old = make_spec(provides=[_item("agent-kind", "engine", "pkg.kinds.engine")])
+    new = make_spec(version="2.0.0", provides=[_item("agent-kind", "engine", "pkg.kinds.engine")])
+    row = {"title": "pkg.kinds.engine", "module": "pkg.kinds.engine", "include": ["a"], "exclude": ["b"]}
+    manifest: dict = {"agents": [dict(row)]}
+    update_provides(manifest, old, new)
+    assert manifest["agents"] == [row]
+
+
+def test_update_adds_no_operator_key_to_a_row_that_had_none() -> None:
+    old = make_spec(provides=[_item("tool", "t", "pkg.tools.t")])
+    new = make_spec(version="2.0.0", provides=[_item("tool", "t", "pkg.tools.t"), _item("tool", "u", "pkg.tools.u")])
+    manifest: dict = {}
+    apply_provides(manifest, old)
+    update_provides(manifest, old, new)
+    assert manifest["tools"] == [
+        {"title": "pkg.tools.t", "module": "pkg.tools.t"},
+        {"title": "pkg.tools.u", "module": "pkg.tools.u"},
+    ]
+
+
+# -- items sharing a module --------------------------------------------------
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(range(3))))
+def test_the_one_row_of_a_shared_module_names_the_connector_its_items_declare_in_any_order(
+    order: tuple[int, ...],
+) -> None:
+    items = [
+        _item("tool", "plain", "pkg.tools.multi"),
+        {**_item("tool", "ships", "pkg.tools.multi"), "connector": _shipped_connector("line")},
+        {**_item("tool", "uses", "pkg.tools.multi"), "uses_connector": "line"},
+    ]
+    spec = make_spec(provides=[items[index] for index in order])
+    manifest: dict = {}
+    apply_provides(manifest, spec)
+    assert manifest["tools"] == [{"title": "pkg.tools.multi", "module": "pkg.tools.multi", "connector": "line"}]
+    refuse_tools_rows_missing_their_connector(Manifest.model_validate(manifest), [spec])
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(range(3))))
+def test_items_of_one_module_declaring_different_connectors_collide_in_any_order(order: tuple[int, ...]) -> None:
+    # One row names one connector: writing either would hand the other item's tools the wrong connection.
+    items = [
+        _item("tool", "plain", "pkg.tools.multi"),
+        {**_item("tool", "one", "pkg.tools.multi"), "uses_connector": "line_a"},
+        {**_item("tool", "two", "pkg.tools.multi"), "uses_connector": "line_b"},
+    ]
+    spec = make_spec(provides=[items[index] for index in order])
+    manifest: dict = {}
+    [found] = collisions(manifest, spec)
+    assert found.startswith("tools entry with module 'pkg.tools.multi' names one connector but this plugin's items")
+    assert "'line_a'" in found
+    assert "'line_b'" in found
+    with pytest.raises(ManifestCollisionError, match="names one connector"):
+        apply_provides(manifest, spec)
+    assert manifest == {}
+
+
+# -- the names a spec takes in the one list ----------------------------------
+
+
+def test_two_items_of_one_name_each_install_their_own_connector() -> None:
+    spec = make_spec(
+        provides=[
+            {**_item("tool", "relay", "pkg.tools.relay"), "connector": _shipped_connector("line_a", "api")},
+            {**_item("agent-kind", "relay", "pkg.kinds.relay"), "connector": _shipped_connector("line_b", "api")},
+        ]
+    )
+    manifest: dict = {}
+    apply_provides(manifest, spec)
+    assert [(entry.connector.id, list(entry.connector.sub_services)) for entry in _installed(manifest)] == [
+        ("line_a", ["api"]),
+        ("line_b", ["api"]),
+    ]
+
+
+def _installed(manifest: dict) -> list:
+    return Manifest.model_validate(manifest).connectors
+
+
+def _connector_plugin(connector: dict, version: str = "1.0.0") -> PluginSpec:
+    return make_spec(version=version, provides=[{**_item("tool", "t", "pkg.tools.t"), "connector": connector}])
+
+
+def test_a_connector_brings_its_id_and_each_of_several_servers_titles() -> None:
+    assert brought_names(_connector_plugin(_shipped_connector("line", "mail", "files"))) == [
+        "line",
+        "line_mail",
+        "line_files",
+    ]
+    assert brought_names(_connector_plugin(_shipped_connector("line", "mail"))) == ["line"]
+
+
+def test_an_update_brings_the_names_the_installed_version_does_not_hold() -> None:
+    old = _connector_plugin(_shipped_connector("line", "mail", "files"))
+    new = _connector_plugin(_shipped_connector("line", "mail", "notes"), "2.0.0")
+    assert brought_names(new, old) == ["line_notes"]
+
+
+def test_every_taken_name_a_connector_brings_is_refused_naming_its_holder() -> None:
+    spec = _connector_plugin(_shipped_connector("line", "mail", "files"))
+    holders = {"line": "preset line", "line_files": "the platform"}
+    manifest: dict = {}
+    assert collisions(manifest, spec, holders) == [
+        "line is taken by preset line",
+        "line_files is taken by the platform",
+    ]
+    with pytest.raises(ManifestCollisionError, match="line is taken by preset line"):
+        apply_provides(manifest, spec, holders)
+    assert manifest == {}
+
+
+def test_a_connector_collides_with_a_hand_written_mcp_title_as_it_is_served() -> None:
+    manifest: dict = {"mcp": [{"title": "Line-Mail", "config": {"command": "x"}}]}
+    spec = _connector_plugin(_shipped_connector("line", "mail", "files"))
+    assert collisions(manifest, spec) == ["line_mail is taken by the manifest entry Line-Mail"]
+
+
+def test_an_update_refuses_a_taken_name_the_new_version_adds() -> None:
+    old = _connector_plugin(_shipped_connector("line"))
+    new = _connector_plugin(_shipped_connector("line", "main", "files"), "2.0.0")
+    manifest: dict = {}
+    apply_provides(manifest, old)
+    with pytest.raises(ManifestCollisionError, match=r"^line_files is taken by preset line_files$"):
+        update_provides(manifest, old, new, {"line_files": "preset line_files"})

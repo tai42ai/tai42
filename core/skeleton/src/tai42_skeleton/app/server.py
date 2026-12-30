@@ -7,8 +7,6 @@ from fastmcp import FastMCP
 from fastmcp.server.http import StarletteWithLifespan, create_sse_app
 from fastmcp.server.server import Transport
 from starlette.middleware import Middleware
-from tai42_contract.connectors.installed import InstalledConnector
-from tai42_contract.connectors.store import ConnectorTokenStore
 from tai42_contract.manifest import TaiMCPConfig
 from tai42_contract.storage import Storage
 from tai42_contract.template import TemplatedText
@@ -18,6 +16,7 @@ from tai42_skeleton.access_control.middleware import DeploymentPrincipalMiddlewa
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.app.channels_facet import ChannelsFacet
 from tai42_skeleton.app.clients import ClientsFacet
+from tai42_skeleton.app.connectors_facet import ConnectorsFacet
 from tai42_skeleton.app.conversations_facet import ConversationsFacet
 from tai42_skeleton.app.error_envelope import install_error_handlers
 from tai42_skeleton.app.facets import (
@@ -28,7 +27,6 @@ from tai42_skeleton.app.facets import (
     BackupFacet,
     ComputeFacet,
     ConfigFacet,
-    ConnectorsFacet,
     ExtensionsFacet,
     HttpFacet,
     InteractionsFacet,
@@ -49,16 +47,21 @@ from tai42_skeleton.app.media_facet import MediaFacet
 from tai42_skeleton.app.ownership_facet import OwnershipFacet
 from tai42_skeleton.app.serving_core import ServingCore, record_sse_surface, record_streamable_http_surface
 from tai42_skeleton.app.sub_mcp_app import SubMcpAppRouter
-from tai42_skeleton.app.transport_stream import TransportStreamDrainExemptMiddleware, bind_sse_session_ender
+from tai42_skeleton.app.template_delete_referees import agent_holders_of
+from tai42_skeleton.app.transport_stream import (
+    TransportStreamDrainExemptMiddleware,
+    bind_sse_session_ender,
+    lift_sse_body_cap,
+    lift_streamable_http_body_cap,
+)
 from tai42_skeleton.config import ConfigManagerFactory
-from tai42_skeleton.jq_library import StoredJqLibrary
+from tai42_skeleton.jq_library import StoredJqLibrary, library_sources
 from tai42_skeleton.middleware.audit_log import AuditLogMiddleware
 from tai42_skeleton.middleware.body_limit import BodyLimitMiddleware
 from tai42_skeleton.middleware.door_deposit import DoorDepositMiddleware
 from tai42_skeleton.middleware.writer_exit import WriterExitMiddleware
 from tai42_skeleton.presets.manager import PresetManager
 from tai42_skeleton.settings.audit_log import audit_log_settings
-from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 
 if TYPE_CHECKING:
@@ -66,9 +69,9 @@ if TYPE_CHECKING:
 
     from fastmcp.server.auth import TokenVerifier
     from fastmcp.tools import Tool
+    from pydantic import BaseModel
     from tai42_contract.app import PendingMessage, TaiApp
     from tai42_contract.channels import SendOutcome
-    from tai42_contract.connectors.models import ResolvedConnection
     from tai42_contract.conversations import AnswerPart, DeliveryReceipt, InboundMediaKind, InboundRejectionReason
     from tai42_contract.interactions.models import (
         IngestedMedia,
@@ -120,7 +123,6 @@ class TaiMCP(TaiMCPLifecycleMixin):
         # epoch serves. Set to the eager boot-scaffold core at the end of construction.
         self._scaffold_core: ServingCore | None = None
 
-        self._storage_registry: StorageRegistry = StorageRegistry()
         self._config_manager = ConfigManagerFactory.create()
         self._mcp_sub_app_router: SubMcpAppRouter = SubMcpAppRouter(app=self)
         self._clients: ClientsFacet = ClientsFacet()
@@ -131,7 +133,7 @@ class TaiMCP(TaiMCPLifecycleMixin):
         self._backends_facet = BackendsFacet(self)
         self._sandboxes_facet = SandboxesFacet(self)
         self._storage_facet = StorageFacet(self)
-        self._connectors_facet = ConnectorsFacet(self)
+        self._connectors_facet = ConnectorsFacet()
         self._interactions_facet = InteractionsFacet(self)
         self._accounts_facet = AccountsFacet(self)
         self._webhook_verifiers_facet = WebhookVerifiersFacet(self)
@@ -155,7 +157,7 @@ class TaiMCP(TaiMCPLifecycleMixin):
 
         # The stored jq library this app's jq programs compose once it starts, reloaded on its templates' eviction.
         self._jq_library = StoredJqLibrary(
-            lambda: self._resource_manager, lambda: self._states_service.attached_programs()
+            lambda: self._resource_manager, lambda: library_sources(self._states_service)
         )
         self._on_template_evicted(self._jq_library.evicted)
 
@@ -342,12 +344,11 @@ class TaiMCP(TaiMCPLifecycleMixin):
         return self._fast_mcp
 
     async def emit_list_changed(self, kind: str) -> None:
-        """Broadcast a ``list_changed`` notification to every active MCP session for the given registry ``kind``.
+        """Start sending ``list_changed`` to every active MCP session for the given registry ``kind``, waiting for none.
 
         ``kind`` is SINGULAR (``tool`` / ``prompt`` / ``resource``). The generic in-process
         registration-mutation path (e.g. a dev's runtime ``add_prompt`` via ``app.fastmcp``) awaits
-        this after its own registry mutation; the reload path drives the same registry from its
-        sync scheduler.
+        this after its own registry mutation; the reload path drives the same registry.
         """
         await self._session_registry.emit_list_changed(kind)
 
@@ -432,10 +433,15 @@ class TaiMCP(TaiMCPLifecycleMixin):
             sse_path=actual_path,
             message_path=actual_message_path,
             auth=self._fast_mcp.auth,
+            debug=fastmcp.settings.debug,
             middleware=self._base_middleware(middleware, stream_path=actual_path, carries_replies=True),
+            host_origin_protection=fastmcp.settings.http_host_origin_protection,
+            allowed_hosts=fastmcp.settings.http_allowed_hosts,
+            allowed_origins=fastmcp.settings.http_allowed_origins,
         )
         # Its sessions end with the lifespan that owns it (its generation's close).
         bind_sse_session_ender(base_app, actual_message_path)
+        lift_sse_body_cap(base_app, actual_message_path)
         record_sse_surface(actual_path, actual_message_path)
 
         # Install the shared error-envelope handlers on the base app's own middleware
@@ -473,8 +479,10 @@ class TaiMCP(TaiMCPLifecycleMixin):
         if transport == "sse":
             # Its sessions end with the lifespan that owns it (its generation's close).
             bind_sse_session_ender(base_app, fastmcp.settings.message_path)
+            lift_sse_body_cap(base_app, fastmcp.settings.message_path)
             record_sse_surface(stream_path, fastmcp.settings.message_path)
         else:
+            lift_streamable_http_body_cap(base_app)
             record_streamable_http_surface(
                 stream_path,
                 stateless=stateless_http if stateless_http is not None else fastmcp.settings.stateless_http,
@@ -489,13 +497,13 @@ class TaiMCP(TaiMCPLifecycleMixin):
         return self._http_surface.finalize(base_app)
 
     async def run_async(
-        self, transport: Transport | None = None, show_banner: bool = True, **transport_kwargs: Any
+        self, transport: Transport | None = None, show_banner: bool | None = None, **transport_kwargs: Any
     ) -> None:
-        """Run the FastMCP server asynchronously over ``transport``."""
+        """Run the FastMCP server asynchronously over ``transport``; fastmcp's setting decides an unsaid banner."""
         await self._fast_mcp.run_async(transport, show_banner, **transport_kwargs)
 
-    def run(self, transport: Transport | None = None, show_banner: bool = True, **transport_kwargs: Any) -> None:
-        """Run the FastMCP server (blocking) over ``transport``."""
+    def run(self, transport: Transport | None = None, show_banner: bool | None = None, **transport_kwargs: Any) -> None:
+        """Run the FastMCP server (blocking) over ``transport``; fastmcp's setting decides an unsaid banner."""
         self._fast_mcp.run(transport, show_banner, **transport_kwargs)
 
     async def run_backend(self, args) -> None:
@@ -515,61 +523,21 @@ class TaiMCP(TaiMCPLifecycleMixin):
     @property
     def _resource_manager(self) -> ResourceManager:
         if not self._resource_manager_cache:
+            from tai42_skeleton.storage.ownership import stored_ids_starting_with
             from tai42_skeleton.storage.stored_files import StoredFileUses
 
             self._resource_manager_cache = ResourceManager(
                 self._storage_registry.provider,
                 on_evicted=self._fire_template_evicted,
                 held_templates=lambda: self._template_delete_referee_registry.held_templates(),
+                held_alone=agent_holders_of,
                 stored_uses=StoredFileUses,
+                stored_ids_starting_with=stored_ids_starting_with,
             )
         return self._resource_manager_cache
 
     def _register_storage(self, cls: type[Storage] | None = None):
         return self._storage_registry.register_storage(cls)
-
-    # -- Connectors (AppConnectors facet body) -------------------------------
-
-    def _register_connector(self, entry: InstalledConnector) -> None:
-        """Register an installed item's connector.
-
-        Forwarded by the ``tai42_app.connectors`` handle for every manifest ``connectors`` entry
-        during boot/reload registration. A connector is pure data, so this is a plain call, not a
-        decorator — it stores the entry in the engine registry.
-        """
-        from tai42_skeleton.connectors.providers.registry import register_connector
-
-        register_connector(entry)
-
-    @property
-    def _token_store(self) -> ConnectorTokenStore:
-        return self._connector_token_store()
-
-    @staticmethod
-    def _connector_token_store() -> ConnectorTokenStore:
-        from tai42_skeleton.connectors.store import token_store
-
-        return token_store()
-
-    async def _resolve_connection(
-        self, connector_id: str, principal: str, connection: str | None
-    ) -> "ResolvedConnection":
-        """The ``app.connectors.resolve_connection`` facade body."""
-        from tai42_skeleton.connectors.runtime.resolver import resolve_connection
-
-        return await resolve_connection(connector_id, principal, connection)
-
-    async def _resolve_shared_connection(self, setting: str, connection_id: str) -> "ResolvedConnection":
-        """The ``app.connectors.resolve_shared_connection`` facade body; fails closed on an identity-less door."""
-        from tai42_skeleton.connectors.runtime.resolver import resolve_shared_connection
-
-        return await resolve_shared_connection(setting, connection_id)
-
-    async def _resolve_named_connection(self, connection_id: str, principal: str) -> "ResolvedConnection":
-        """The ``app.connectors.resolve_named_connection`` facade body."""
-        from tai42_skeleton.connectors.runtime.resolver import resolve_named_connection
-
-        return await resolve_named_connection(connection_id, principal)
 
     # -- Conversations (AppConversations facet body) --------------------------
     # ``app.conversations`` forwards here; the bridge core lives in its own module
@@ -678,6 +646,7 @@ class TaiMCP(TaiMCPLifecycleMixin):
         filename: str | None,
         declared_size: int | None,
         origin: "MediaOrigin",
+        own: "BaseModel | None",
     ) -> "IngestedMedia":
         from tai42_skeleton.interactions.media_ingest import ingest_media
 
@@ -688,6 +657,7 @@ class TaiMCP(TaiMCPLifecycleMixin):
             filename=filename,
             declared_size=declared_size,
             origin=origin,
+            own=own,
         )
 
     async def _media_bind_media(
@@ -774,6 +744,6 @@ class TaiMCP(TaiMCPLifecycleMixin):
 
     # -- Lifecycle seam --------------------------------------------------------
 
-    def _mcp_tools(self, config: TaiMCPConfig, tools, preset_names: frozenset[str]):
+    def _mcp_tools(self, config: TaiMCPConfig, tools):
         # The mixin's re-init path binds remote-MCP tools through this seam.
-        self._tool_binding.mcp_tools(config, tools, preset_names)
+        self._tool_binding.mcp_tools(config, tools)

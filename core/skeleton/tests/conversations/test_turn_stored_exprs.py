@@ -156,7 +156,7 @@ async def test_the_late_delivery_maps_the_reply_in_the_continuation_s_re_bind_of
     _wire(monkeypatch, FakeManager(route), FakeChannel())
     monkeypatch.setattr(route_reply_module, "tai42_app", instance.app)
     monkeypatch.setattr(continuation_frame, "bind_execution_identity", _binding)
-    async with continuation_frame.continuation_frame(runs_as, fingerprint, None):
+    async with continuation_frame.continuation_frame(runs_as, fingerprint, None, ()):
         with delivery_fire("late-1"):
             await turn_module.deliver_tool_completion(
                 thread_id=f"bridge:{route.route_name}:+15550002222",

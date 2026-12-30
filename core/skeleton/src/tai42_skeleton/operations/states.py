@@ -21,6 +21,7 @@ from __future__ import annotations
 from typing import Any
 
 from tai42_contract.errors import UnavailableError
+from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.states import (
     ApplyResult,
     AttachBody,
@@ -34,6 +35,7 @@ from tai42_contract.states import (
     WriteOrigin,
     WritesPage,
 )
+from tai42_contract.states.attachments import StateAttachmentRow
 
 from tai42_skeleton.operations import (
     BadRequestError,
@@ -45,10 +47,13 @@ from tai42_skeleton.operations import (
 )
 from tai42_skeleton.operations._paging import page_limit
 from tai42_skeleton.operations.adapter import validate_body
-from tai42_skeleton.operations.holders import detach_holders, holders_preview, holders_refusal
+from tai42_skeleton.operations.holders import detach_holders, holders_preview, holders_refusal, holders_view
+from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS, USE_ERRORS
 from tai42_skeleton.operations.response_models.holders import HoldersPreview
 from tai42_skeleton.operations.response_models.states import (
+    DEFAULT_STATES_PAGE_SIZE,
     AttachAck,
+    AttachCheck,
     AttachUpdateAck,
     DetachAck,
     EraseAck,
@@ -56,7 +61,6 @@ from tai42_skeleton.operations.response_models.states import (
     PruneResult,
     ServedStateView,
     StateAttachmentList,
-    StateAttachmentRow,
     StateConsumerList,
     StateDeclarationList,
     StateDeclarationPutResponse,
@@ -68,10 +72,12 @@ from tai42_skeleton.operations.response_models.states import (
     StateSearchPage,
     StateStats,
     StateSubjectsPage,
+    StateSubjectsQuery,
+    StateWritesQuery,
 )
 from tai42_skeleton.operations.states_door import parse_migration, states_door, states_facet
-from tai42_skeleton.states.consumer_view import consumers_view
 from tai42_skeleton.states.service.records import FoldMode
+from tai42_skeleton.states.views import with_owner_name, with_owner_names
 
 #: The largest page a paged states door serves. A larger ``page_size`` is capped to it, never refused.
 MAX_STATES_PAGE_SIZE = 500
@@ -100,38 +106,44 @@ def _subject(target_kind: str, target_name: str, kind: str, key: str) -> StateSu
     response_model=StateDeclarationList,
 )
 async def list_states() -> list[dict[str, Any]]:
-    """Every declared state, base + composed effective schema included, each with its ``updated_at``.
+    """The declared states in the caller's reach, base + composed effective schema included.
 
-    The ``updated_at`` timestamp is the Updated column.
+    Each carries its ``updated_at`` timestamp, the Updated column, and names its owner, whether it is
+    enabled and whom it is shared with.
     """
     with states_door():
-        # ``mode="json"`` so the served ``updated_at`` datetime encodes as an ISO string;
-        # a python-mode dump leaves a raw datetime the JSON response cannot serialize.
-        return [decl.model_dump(mode="json") for decl in await states_facet().list_declarations()]
+        return await with_owner_names(await states_facet().served_declarations())
 
 
 @operation(
     summary="Get a state",
     tags=["states"],
-    errors=[NotSupportedError, NotFoundError],
+    errors=[NotSupportedError, RecordOutOfReachError],
     response_model=ServedStateView,
 )
 async def get_state(name: str) -> dict[str, Any]:
     """One state's served declaration.
 
     Base ``schema``, ``effective_schema``, ``subject_kinds``, ``default_subject_kind``, its
-    ``attachments``, computed ``regimes`` and ``updated_at`` (the ISO timestamp of its last
-    write).
+    ``attachments``, computed ``regimes``, ``updated_at`` (the ISO timestamp of its last
+    write), its owner, whether it is enabled and whom it is shared with.
     """
     with states_door():
-        return await states_facet().served_declaration(name)
+        return await with_owner_name(await states_facet().served_declaration(name))
 
 
 @operation(
     summary="Create or re-declare a state",
     tags=["states"],
     destructive=True,
-    errors=[NotSupportedError, ValidationRejectedError, ConflictError, NotFoundError, UnavailableError],
+    errors=[
+        NotSupportedError,
+        ValidationRejectedError,
+        ConflictError,
+        NotFoundError,
+        UnavailableError,
+        *OWNER_ACT_ERRORS,
+    ],
     request_model=StatePutRequest,
     response_model=StateDeclarationPutResponse,
 )
@@ -174,7 +186,7 @@ async def put_state(name: str, declaration: dict[str, Any], migration: dict[str,
     summary="Delete a state",
     tags=["states"],
     destructive=True,
-    errors=[NotSupportedError, NotFoundError, ConflictError, UnavailableError],
+    errors=[NotSupportedError, NotFoundError, ConflictError, UnavailableError, *OWNER_ACT_ERRORS],
     response_model=StateDeleteResult,
 )
 async def delete_state(name: str) -> dict[str, Any]:
@@ -190,7 +202,7 @@ async def delete_state(name: str) -> dict[str, Any]:
 @operation(
     summary="A state's record statistics",
     tags=["states"],
-    errors=[NotSupportedError, NotFoundError, UnavailableError],
+    errors=[NotSupportedError, NotFoundError, UnavailableError, RecordOutOfReachError],
     response_model=StateStats,
 )
 async def state_stats(name: str) -> dict[str, Any]:
@@ -202,7 +214,7 @@ async def state_stats(name: str) -> dict[str, Any]:
 @operation(
     summary="A state's migration history",
     tags=["states"],
-    errors=[NotSupportedError, NotFoundError],
+    errors=[NotSupportedError, RecordOutOfReachError],
     response_model=StateMigrationList,
 )
 async def list_state_migrations(name: str) -> list[dict[str, Any]]:
@@ -218,41 +230,57 @@ async def list_state_migrations(name: str) -> list[dict[str, Any]]:
 # --------------------------------------------------------------------------- #
 # Attachments                                                                  #
 # --------------------------------------------------------------------------- #
-@operation(
-    summary="List a state's attachments",
-    tags=["states"],
-    errors=[NotSupportedError, NotFoundError],
-    response_model=StateAttachmentList,
-)
-async def list_state_attachments(name: str) -> list[dict[str, Any]]:
-    """Every template attached on the state — its path, resolved parameters and declarations."""
+async def _served_attachment(name: str, template: str) -> dict[str, Any]:
+    """``template``'s attachment on ``name``, once the state's READ is asked; a 404 where it is not attached."""
     with states_door():
-        return await states_facet().list_attachments(name)
-
-
-@operation(
-    summary="Get a state's attachment",
-    tags=["states"],
-    errors=[NotSupportedError, NotFoundError],
-    response_model=StateAttachmentRow,
-)
-async def get_state_attachment(name: str, template: str) -> dict[str, Any]:
-    """One template's attachment on the state — its path, resolved parameters and declarations.
-
-    The same row the list serves. A template not attached on the state is a 404.
-    """
-    with states_door():
-        rows = await states_facet().list_attachments(name, template=template)
+        rows = await states_facet().served_attachments(name, template=template)
     if not rows:
         raise NotFoundError(f"template {template!r} is not attached on state {name!r}")
     return rows[0]
 
 
 @operation(
+    summary="List a state's attachments",
+    tags=["states"],
+    errors=[NotSupportedError, RecordOutOfReachError],
+    response_model=StateAttachmentList,
+)
+async def list_state_attachments(name: str) -> list[dict[str, Any]]:
+    """Every template attached on the state — its path, its parameters as given, and its declarations.
+
+    ``attached`` is what the attached template declares of its programs and inputs, never a program's text, and
+    ``null`` where no template stands under the name.
+    """
+    with states_door():
+        return await states_facet().served_attachments(name)
+
+
+@operation(
+    summary="Get a state's attachment",
+    tags=["states"],
+    errors=[NotSupportedError, NotFoundError, RecordOutOfReachError],
+    response_model=StateAttachmentRow,
+)
+async def get_state_attachment(name: str, template: str) -> dict[str, Any]:
+    """One template's attachment on the state — its path, its parameters as given, and its declarations.
+
+    The same row the list serves. A template not attached on the state is a 404.
+    """
+    return await _served_attachment(name, template)
+
+
+@operation(
     summary="Attach a template on a state",
     tags=["states"],
     destructive=True,
-    errors=[NotSupportedError, NotFoundError, ValidationRejectedError, ConflictError, UnavailableError],
+    errors=[
+        NotSupportedError,
+        NotFoundError,
+        ValidationRejectedError,
+        ConflictError,
+        UnavailableError,
+        *OWNER_ACT_ERRORS,
+    ],
     request_model=AttachBody,
     response_model=AttachAck,
 )
@@ -271,10 +299,42 @@ async def attach_state_template(name: str, template: str, body: dict[str, Any]) 
 
 
 @operation(
+    summary="Check a template's attach on a state",
+    tags=["states"],
+    errors=[
+        NotSupportedError,
+        NotFoundError,
+        ValidationRejectedError,
+        ConflictError,
+        *USE_ERRORS,
+    ],
+    request_model=AttachBody,
+    response_model=AttachCheck,
+)
+async def check_state_attach(name: str, template: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Whether the attach of ``template`` with this body would be admitted, writing nothing.
+
+    A refused one answers the attach's own refusal. Whether each stored record fits, and what a ``migration`` makes of
+    them, is judged by the attach alone.
+    """
+    attach_body = validate_body(AttachBody, body, "attach body", error=ValidationRejectedError)
+    with states_door():
+        await states_facet().check_attach(name, template, attach_body)
+    return {"state": name, "template": template, "admitted": True}
+
+
+@operation(
     summary="Update an attachment's declarations",
     tags=["states"],
     destructive=True,
-    errors=[NotSupportedError, NotFoundError, ValidationRejectedError, ConflictError, UnavailableError],
+    errors=[
+        NotSupportedError,
+        NotFoundError,
+        ValidationRejectedError,
+        ConflictError,
+        UnavailableError,
+        *OWNER_ACT_ERRORS,
+    ],
     response_model=AttachUpdateAck,
 )
 async def update_state_attachment(
@@ -293,18 +353,10 @@ async def update_state_attachment(
     return {"updated": True, "state": name, "template": template, "held": [h.model_dump(mode="json") for h in held]}
 
 
-async def _require_attachment(name: str, template: str) -> None:
-    """Raise the 404 for a template not attached on ``name`` (an unknown state attaches none)."""
-    with states_door():
-        attached = await states_facet().list_attachments(name, template=template)
-    if not attached:
-        raise NotFoundError(f"template {template!r} is not attached on state {name!r}")
-
-
 @operation(
     summary="List live holders of a state's template attachment",
     tags=["states"],
-    errors=[NotSupportedError, NotFoundError],
+    errors=[NotSupportedError, NotFoundError, RecordOutOfReachError],
     response_model=HoldersPreview,
 )
 async def state_template_referees(name: str, template: str) -> dict[str, Any]:
@@ -313,7 +365,7 @@ async def state_template_referees(name: str, template: str) -> dict[str, Any]:
     404 for an unknown state or an unattached template; a referee raising propagates loudly,
     exactly as at the gate.
     """
-    await _require_attachment(name, template)
+    await _served_attachment(name, template)
     holders = await detach_holders(name, template)
     return await holders_preview("detach", holders)
 
@@ -322,7 +374,14 @@ async def state_template_referees(name: str, template: str) -> dict[str, Any]:
     summary="Detach a template from a state",
     tags=["states"],
     destructive=True,
-    errors=[NotSupportedError, NotFoundError, ConflictError, ValidationRejectedError, UnavailableError],
+    errors=[
+        NotSupportedError,
+        NotFoundError,
+        ConflictError,
+        ValidationRejectedError,
+        UnavailableError,
+        *OWNER_ACT_ERRORS,
+    ],
     request_model=StateDetachRequest,
     response_model=DetachAck,
 )
@@ -338,7 +397,7 @@ async def detach_state_template(name: str, template: str, migration: dict[str, A
     holders, so a binding never faults at run time on a template detached out from under it.
     """
     rewrite = parse_migration(migration)
-    await _require_attachment(name, template)
+    await _served_attachment(name, template)
     holders = await detach_holders(name, template)
     if holders:
         raise await holders_refusal(
@@ -355,11 +414,12 @@ async def detach_state_template(name: str, template: str, migration: dict[str, A
 @operation(
     summary="List a state's subjects",
     tags=["states"],
-    errors=[BadRequestError, NotSupportedError, NotFoundError, UnavailableError],
+    errors=[BadRequestError, NotSupportedError, NotFoundError, UnavailableError, *USE_ERRORS],
+    request_model=StateSubjectsQuery,
     response_model=StateSubjectsPage,
 )
 async def list_state_subjects(
-    name: str, kind: str | None = None, page_size: int = 200, cursor: str | None = None
+    name: str, kind: str | None = None, page_size: int = DEFAULT_STATES_PAGE_SIZE, cursor: str | None = None
 ) -> dict[str, Any]:
     """A keyset page of the subjects holding a record for the state, optionally one ``kind``."""
     limit = page_limit(page_size, max_page_size=MAX_STATES_PAGE_SIZE)
@@ -370,11 +430,11 @@ async def list_state_subjects(
 @operation(
     summary="Search a state's records",
     tags=["states"],
-    errors=[BadRequestError, NotSupportedError, NotFoundError, UnavailableError],
+    errors=[BadRequestError, NotSupportedError, NotFoundError, UnavailableError, *USE_ERRORS],
     response_model=StateSearchPage,
 )
 async def search_state_records(
-    name: str, filters: dict[str, Any], page_size: int = 200, cursor: str | None = None
+    name: str, filters: dict[str, Any], page_size: int = DEFAULT_STATES_PAGE_SIZE, cursor: str | None = None
 ) -> dict[str, Any]:
     """A keyset page of records whose document contains ``filters`` (a JSON containment match)."""
     limit = page_limit(page_size, max_page_size=MAX_STATES_PAGE_SIZE)
@@ -385,7 +445,7 @@ async def search_state_records(
 @operation(
     summary="Validate a candidate record against a state's schema",
     tags=["states"],
-    errors=[NotSupportedError, NotFoundError, ValidationRejectedError],
+    errors=[NotSupportedError, NotFoundError, ValidationRejectedError, *USE_ERRORS],
     response_model=RecordValidation,
 )
 async def validate_state_record(name: str, data: Any) -> dict[str, Any]:
@@ -403,11 +463,12 @@ async def validate_state_record(name: str, data: Any) -> dict[str, Any]:
 @operation(
     summary="Check a state's stored records against its schema",
     tags=["states"],
-    errors=[BadRequestError, NotSupportedError, NotFoundError, UnavailableError],
+    errors=[BadRequestError, NotSupportedError, NotFoundError, UnavailableError, *USE_ERRORS],
+    request_model=StateSubjectsQuery,
     response_model=RecordCheckPage,
 )
 async def check_state_records(
-    name: str, kind: str | None = None, page_size: int = 200, cursor: str | None = None
+    name: str, kind: str | None = None, page_size: int = DEFAULT_STATES_PAGE_SIZE, cursor: str | None = None
 ) -> dict[str, Any]:
     """A keyset page of the stored records that do NOT fit the state's current effective schema.
 
@@ -424,7 +485,7 @@ async def check_state_records(
 @operation(
     summary="Read a subject's record",
     tags=["states"],
-    errors=[NotSupportedError, NotFoundError, ValidationRejectedError, ConflictError, UnavailableError],
+    errors=[NotSupportedError, NotFoundError, ValidationRejectedError, ConflictError, UnavailableError, *USE_ERRORS],
     response_model=StateRecordOrNull,
 )
 async def read_state_record(
@@ -445,7 +506,7 @@ async def read_state_record(
 @operation(
     summary="Evaluate an input-purpose template_jq program for a subject",
     tags=["states"],
-    errors=[NotSupportedError, NotFoundError, ValidationRejectedError, ConflictError, UnavailableError],
+    errors=[NotSupportedError, NotFoundError, ValidationRejectedError, ConflictError, UnavailableError, *USE_ERRORS],
     response_model=TemplateJqResult,
 )
 async def eval_state_template_jq(
@@ -474,7 +535,7 @@ async def eval_state_template_jq(
     summary="Apply an update-purpose template_jq program to a subject's record",
     tags=["states"],
     destructive=True,
-    errors=[NotSupportedError, NotFoundError, ValidationRejectedError, ConflictError, UnavailableError],
+    errors=[NotSupportedError, NotFoundError, ValidationRejectedError, ConflictError, UnavailableError, *USE_ERRORS],
     response_model=TemplateJqApplyResult,
 )
 async def apply_state_template_jq(
@@ -507,7 +568,7 @@ async def apply_state_template_jq(
     summary="Replace a subject's record",
     tags=["states"],
     destructive=True,
-    errors=[NotSupportedError, NotFoundError, ValidationRejectedError, ConflictError, UnavailableError],
+    errors=[NotSupportedError, NotFoundError, ValidationRejectedError, ConflictError, UnavailableError, *USE_ERRORS],
     response_model=StateRecord,
 )
 async def replace_state_record(
@@ -528,7 +589,7 @@ async def replace_state_record(
     summary="Merge into a subject's record",
     tags=["states"],
     destructive=True,
-    errors=[NotSupportedError, NotFoundError, ValidationRejectedError, ConflictError, UnavailableError],
+    errors=[NotSupportedError, NotFoundError, ValidationRejectedError, ConflictError, UnavailableError, *USE_ERRORS],
     response_model=StateRecord,
 )
 async def merge_state_record(
@@ -549,7 +610,7 @@ async def merge_state_record(
     summary="Apply ops to a subject's record",
     tags=["states"],
     destructive=True,
-    errors=[NotSupportedError, NotFoundError, ValidationRejectedError, ConflictError, UnavailableError],
+    errors=[NotSupportedError, NotFoundError, ValidationRejectedError, ConflictError, UnavailableError, *USE_ERRORS],
     response_model=ApplyResult,
 )
 async def apply_state_record(
@@ -576,7 +637,7 @@ async def apply_state_record(
     summary="Erase a subject's record",
     tags=["states"],
     destructive=True,
-    errors=[NotSupportedError, NotFoundError, ValidationRejectedError, ConflictError, UnavailableError],
+    errors=[NotSupportedError, NotFoundError, ValidationRejectedError, ConflictError, UnavailableError, *USE_ERRORS],
     response_model=EraseAck,
 )
 async def erase_state_record(name: str, target_kind: str, target_name: str, kind: str, key: str) -> dict[str, Any]:
@@ -591,7 +652,7 @@ async def erase_state_record(name: str, target_kind: str, target_name: str, kind
     summary="Fold one subject into another",
     tags=["states"],
     destructive=True,
-    errors=[NotSupportedError, NotFoundError, ValidationRejectedError, ConflictError, UnavailableError],
+    errors=[NotSupportedError, NotFoundError, ValidationRejectedError, ConflictError, UnavailableError, *USE_ERRORS],
     response_model=FoldReport,
 )
 async def fold_state_record(
@@ -623,7 +684,9 @@ async def fold_state_record(
         ValidationRejectedError,
         ConflictError,
         UnavailableError,
+        *USE_ERRORS,
     ],
+    request_model=StateWritesQuery,
     response_model=WritesPage,
 )
 async def list_state_writes(
@@ -632,7 +695,7 @@ async def list_state_writes(
     target_name: str,
     kind: str,
     key: str,
-    page_size: int = 200,
+    page_size: int = DEFAULT_STATES_PAGE_SIZE,
     cursor: str | None = None,
 ) -> dict[str, Any]:
     """One keyset page of a subject's write ledger.
@@ -651,18 +714,17 @@ async def list_state_writes(
 @operation(
     summary="A state's consumers",
     tags=["states"],
-    errors=[NotSupportedError, NotFoundError],
+    errors=[NotSupportedError, NotFoundError, RecordOutOfReachError],
     response_model=StateConsumerList,
 )
 async def state_consumers(name: str) -> list[dict[str, Any]]:
-    """Everything that binds the state — every registered consumer family — as the Consumers tab reads it.
+    """Every holder of the state: the records whose binding names it or that run a state tool on it.
 
-    A consumer that is a record the caller may not open is counted with the others of its kind,
-    never named. A consumer family the deployment cannot list is a labelled, muted row.
+    The holders the caller may not read are one count holder per kind, never named.
     """
     with states_door():
-        view = await consumers_view(await states_facet().consumers(name))
-        return [row.model_dump() for row in view.rows]
+        view = await holders_view(await states_facet().consumers(name))
+        return [holder.model_dump() for holder in view.rows]
 
 
 # --------------------------------------------------------------------------- #

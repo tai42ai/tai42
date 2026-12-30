@@ -39,6 +39,8 @@ from ._binding_save_fixtures import door_app as _door_app
 from ._binding_save_fixtures import guarded_service, readable_holders
 from ._binding_save_fixtures import template as _template
 
+pytestmark = pytest.mark.usefixtures("acting_deployment", "ownership_gate_off", "empty_jq_library")
+
 
 @pytest.fixture
 def svc(monkeypatch: pytest.MonkeyPatch):

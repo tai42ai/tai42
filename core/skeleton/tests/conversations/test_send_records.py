@@ -14,9 +14,10 @@ import logging
 import time
 from contextlib import contextmanager
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
-from tai42_contract.channels import ChannelDeliveryError, ChannelNotification, InboundBridge, SendOutcome
+from tai42_contract.channels import Channel, ChannelDeliveryError, ChannelNotification, InboundBridge, SendOutcome
 from tai42_contract.conversations import (
     AnswerPart,
     ConversationTurnRef,
@@ -36,10 +37,14 @@ from tai42_skeleton.channels import inbound_rejection as inbound_rejection_modul
 from tai42_skeleton.channels import notify as notify_module
 from tai42_skeleton.channels.notify import notify_user
 from tai42_skeleton.conversations import delivery as delivery_module
+from tai42_skeleton.conversations import run_identity as run_identity_module
 from tai42_skeleton.conversations import sends as sends_module
 from tai42_skeleton.conversations.channel_refusal import notify_refusal
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.pair_code_mask import PAIR_CODE_MASK
 from tai42_skeleton.conversations.record_send import SETTLE_ERROR
+from tai42_skeleton.conversations.route_connection import RouteConnectionRefusedError
+from tai42_skeleton.conversations.send_models import AskSend
 from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
 from tai42_skeleton.states.context import state_context
 
@@ -86,7 +91,8 @@ def channels(monkeypatch):
             assert name == "twilio"
             return channel
 
-        monkeypatch.setattr(notify_module, "resolve_channel", _resolve)
+        for module in (notify_module, run_identity_module):
+            monkeypatch.setattr(module, "resolve_channel", _resolve)
         return channel
 
     return _register
@@ -512,8 +518,8 @@ class _HandleChannel(FakeChannel):
         super().__init__()
         self.fail = fail
 
-    def resolve_address(self, recipient, sender_identity):
-        return super().resolve_address("@handle", sender_identity)
+    async def resolve_address(self, recipient, sender_identity):
+        return await super().resolve_address("@handle", sender_identity)
 
     async def notify(self, notification):
         self.sends.append(notification)
@@ -814,3 +820,216 @@ async def test_with_no_conversations_store_notify_still_sends_and_returns_the_id
 
     assert [sent.message for sent in channel.sends] == ["hello"]
     assert no_store == []
+
+
+# -- the connection of a named route -----------------------------------------
+
+
+class _Connections:
+    """The read of a route's connection: what it was asked, and the refusal it answers, if any."""
+
+    def __init__(self) -> None:
+        self.asked: list[tuple[str, str]] = []
+        self.refusal: str | None = None
+
+    async def read(self, connection_id: str, owner: str) -> None:
+        self.asked.append((connection_id, owner))
+        if self.refusal is not None:
+            raise RouteConnectionRefusedError(self.refusal)
+
+
+@pytest.fixture
+async def connections(lua_env, monkeypatch) -> _Connections:
+    """The ``line`` route names the connection ``c-1``, read through the double answered."""
+    await lua_env.manager.put_route(_channel_route().model_copy(update={"connection_id": "c-1"}))
+    connections = _Connections()
+    monkeypatch.setattr(sends_module, "read_route_connection", connections.read)
+    return connections
+
+
+@contextmanager
+def _in_the_turn(thread_id: str):
+    token = set_conversation_turn(ConversationTurnRef(message_id="lead-1", route_name="line"))
+    try:
+        with state_context(StateContext(door="channel:twilio", candidates=None, thread=thread_id)):
+            yield
+    finally:
+        reset_conversation_turn(token)
+
+
+async def test_a_notification_into_its_conversation_goes_out_on_the_route_s_connection(lua_env, channels, connections):
+    lead = await _lead(lua_env)
+    channel = channels(FakeChannel())
+
+    with _in_the_turn(lead.thread_id):
+        await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
+
+    assert connections.asked == [("c-1", "svc")]
+    assert [sent.message for sent in channel.sends] == ["hello"]
+
+
+async def test_a_notification_whose_route_s_connection_is_refused_is_a_failed_record_with_nothing_sent(
+    lua_env, channels, connections
+):
+    lead = await _lead(lua_env)
+    channel = channels(FakeChannel())
+    connections.refusal = "connection c-1 is not yours"
+
+    with (
+        _in_the_turn(lead.thread_id),
+        pytest.raises(ChannelDeliveryError, match=r"^connection c-1 is not yours$") as refused,
+    ):
+        await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
+
+    assert refused.value.retryable is False
+    assert channel.sends == []
+    [record] = await send_records(lua_env)
+    assert record.delivery_status is DeliveryStatus.FAILED
+    assert "connection c-1 is not yours" in (record.error or "")
+    assert await sending_ids(lua_env) == []
+
+
+async def test_an_ask_on_a_named_route_whose_connection_is_refused_makes_no_attempt(lua_env, connections):
+    channel = FakeChannel()
+    connections.refusal = "connection c-1 does not exist (deleted)"
+
+    async def send():
+        raise AssertionError("the send ran")
+
+    with pytest.raises(ChannelDeliveryError, match="does not exist"):
+        await sends_module.recorded_send(
+            channel="twilio",
+            channel_obj=cast("Channel", channel),
+            address=await channel.resolve_address(_ADDRESS, _IDENTITY),
+            parts=[AnswerPart(message="proceed?")],
+            sent_by="ask",
+            send=send,
+            bound=5,
+            ask=AskSend(interaction_id="i-1", answer_format="text", sensitive=False),
+            attempts=sends_module.SendAttempts(),
+            route_name="line",
+        )
+
+    [record] = await send_records(lua_env)
+    assert record.delivery_status is DeliveryStatus.FAILED
+    assert record.ask is not None
+    assert record.ask.attempts == 0
+
+
+async def test_a_send_on_no_named_route_is_recorded_and_reads_no_route_s_connection(lua_env, channels, connections):
+    channel = channels(FakeChannel())
+    connections.refusal = "connection c-1 is not yours"
+
+    await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
+
+    assert connections.asked == []
+    assert [sent.message for sent in channel.sends] == ["hello"]
+    [record] = await send_records(lua_env)
+    assert record.route_name == "line"
+
+
+async def test_a_channel_s_own_send_is_made_on_the_route_its_identity_finds(lua_env, monkeypatch, connections):
+    monkeypatch.setattr(sends_module, "resolve_channel", lambda name: FakeChannel())
+    connections.refusal = "connection c-1 is not yours"
+
+    async def send():
+        raise AssertionError("the send ran")
+
+    with pytest.raises(ChannelDeliveryError, match="is not yours"):
+        await sends_module.send_recorded(
+            channel="twilio",
+            our_identity=_IDENTITY,
+            client_address=_ADDRESS,
+            content=AnswerPart(message="again"),
+            send=send,
+        )
+
+    [record] = await send_records(lua_env)
+    assert (record.sent_by, record.delivery_status) == ("channel", DeliveryStatus.FAILED)
+
+
+_MOVED_IDENTITY = "+15550009999"
+
+
+async def _move_the_route(lua_env: LuaEnv) -> None:
+    await lua_env.manager.put_route(
+        _channel_route().model_copy(update={"connection_id": "c-2", "our_identity": _MOVED_IDENTITY})
+    )
+
+
+async def test_a_rejected_answer_s_notice_goes_as_the_account_its_route_answers_for_now(
+    lua_env, monkeypatch, connections
+):
+    await _move_the_route(lua_env)
+    channel = FakeChannel()
+    monkeypatch.setattr(inbound_module, "tai42_app", _FakeApp(channel))
+    bridge = InboundBridge(
+        channel_id="twilio",
+        our_identity=_IDENTITY,
+        client_address=_ADDRESS,
+        cap_key=_ADDRESS,
+        provider_message_id="inbound-2",
+        medium_message_id=None,
+        reply_to_medium_message_id=None,
+        bridge_text="maybe",
+    )
+
+    await inbound_module._notify_participant(bridge, "that did not match; try again", route_name="line")
+
+    assert connections.asked == [("c-2", "svc")]
+    assert [sent.sender_identity for sent in channel.sends] == [_MOVED_IDENTITY]
+    [record] = await send_records(lua_env)
+    assert (record.our_identity, record.sent_by) == (_MOVED_IDENTITY, "notice")
+
+
+async def test_a_send_begun_as_an_account_its_route_no_longer_answers_for_is_refused(lua_env, connections):
+    await _move_the_route(lua_env)
+    channel = FakeChannel()
+
+    async def send():
+        raise AssertionError("the send ran")
+
+    with pytest.raises(ChannelDeliveryError, match="route line answers for") as refused:
+        await sends_module.recorded_send(
+            channel="twilio",
+            channel_obj=cast("Channel", channel),
+            address=await channel.resolve_address(_ADDRESS, _IDENTITY),
+            parts=[AnswerPart(message="proceed?")],
+            sent_by="ask",
+            send=send,
+            bound=5,
+            ask=AskSend(interaction_id="i-1", answer_format="text", sensitive=False),
+            attempts=sends_module.SendAttempts(),
+            route_name="line",
+        )
+
+    assert refused.value.retryable is False
+    [record] = await send_records(lua_env)
+    assert record.delivery_status is DeliveryStatus.FAILED
+
+
+@pytest.mark.parametrize("multichannel", [True, False])
+async def test_a_send_carrying_a_pairing_code_is_recorded_masked_on_a_multichannel_target_alone(
+    multichannel, lua_env, channels
+):
+    code = "LINK-ABCD1234"
+    await _routed(lua_env)
+    await lua_env.manager.target_configs.upsert(
+        TargetConversationConfig(target_kind="agent", target_name="echo", multichannel=multichannel)
+    )
+
+    async def during():
+        return await send_records(lua_env)
+
+    channel = channels(GatedChannel(during))
+    channel.release.set()
+    await notify_user(ChannelNotification(message=f"send {code}", recipient=_ADDRESS), channel="twilio")
+
+    [sending] = channel.seen
+    [record] = await send_records(lua_env)
+    for stored in (sending, record):
+        assert stored.multichannel is multichannel
+        assert stored.answer == (f"send {PAIR_CODE_MASK}" if multichannel else f"send {code}")
+        assert stored.delivered_answer() == (f"send {code}", None)
+    assert [sent.message for sent in channel.sends] == [f"send {code}"]
+    assert [sent.chars for sent in record.sends] == [len(f"send {code}")]

@@ -5,7 +5,7 @@ field) and ``signin`` (an ``oauth`` way over the stub sign-in service). A connec
 a body naming none, a way the connector does not declare, or a field of the other way is refused. A
 reconnect with no way re-runs the recorded way; one naming the other way re-makes the connection
 under it, its id kept, and a grant left behind is revoked at the sign-in service — the answer recorded
-as the connection's ``vendor_revocation``. The one-way fixture items' connects name no way.
+as the connection's ``vendor_revocation``. The one-way fixture items' connects name their one way.
 """
 
 from __future__ import annotations
@@ -58,9 +58,9 @@ async def test_the_directory_lists_both_ways_and_a_connect_names_one(
     for body, error in (
         (
             {"connector_id": TWO_WAY_CONNECTOR},
-            f"connector {TWO_WAY_CONNECTOR} declares 2 ways; name one in way: key (API key), signin (Sign in)",
+            "invalid request body",
         ),
-        ({"connector_id": TWO_WAY_CONNECTOR, "way": "nope"}, f"connector {TWO_WAY_CONNECTOR} declares no way nope"),
+        ({"connector_id": TWO_WAY_CONNECTOR, "way": "nope"}, f"nope is not a way of connector {TWO_WAY_CONNECTOR}"),
         (
             {"connector_id": TWO_WAY_CONNECTOR, "way": "signin", "fields": {"e2e_api_key": "x"}},
             "e2e_api_key is not a field of way signin",
@@ -73,21 +73,21 @@ async def test_the_directory_lists_both_ways_and_a_connect_names_one(
     assert "SENTINEL-key" not in str(form)
     await api_a.delete(f"/api/connections/{form['connection_id']}")
 
-    await set_vendor_app(api_a, TWO_WAY_CONNECTOR, TWO_WAY_CONNECTOR, oauth_idp.base_url)
+    await set_vendor_app(api_a, TWO_WAY_CONNECTOR, oauth_idp.base_url)
     connection_id = await connect_oauth(api_a, api_b, TWO_WAY_CONNECTOR, way="signin")
     view = await api_a.get(f"/api/connections/{connection_id}")
     assert (view["way"], view["kind"], view["state"]) == ("signin", "oauth", "connected"), view
     await api_a.delete(f"/api/connections/{connection_id}")
 
 
-async def test_the_one_way_items_connect_with_no_way_named(connections_stack: TaiStack) -> None:
+async def test_a_one_way_item_connects_under_its_one_way(connections_stack: TaiStack) -> None:
     api = connections_stack.api(port=connections_stack.port_a)
     for connector_id, fields, way in (
         (NOAUTH_ALPHA_CONNECTOR, {}, "open"),
         (WIDGETS_CONNECTOR, {"e2e_api_key": "SENTINEL-widgets"}, "key"),
     ):
         await disconnect_all(api, connector_id, DEPLOYMENT_PRINCIPAL)
-        record = await start_connect(api, connector_id, fields=fields)
+        record = await start_connect(api, connector_id, way=way, fields=fields)
         assert record["way"] == way, record
         await api.delete(f"/api/connections/{record['connection_id']}")
 
@@ -98,7 +98,7 @@ async def test_a_reconnect_re_runs_the_recorded_way_or_re_makes_the_connection_u
 ) -> None:
     api_a = connections_stack.api(port=connections_stack.port_a)
     api_b = connections_stack.api(port=connections_stack.port_b)
-    await set_vendor_app(api_a, TWO_WAY_CONNECTOR, TWO_WAY_CONNECTOR, oauth_idp.base_url)
+    await set_vendor_app(api_a, TWO_WAY_CONNECTOR, oauth_idp.base_url)
     await disconnect_all(api_a, TWO_WAY_CONNECTOR, DEPLOYMENT_PRINCIPAL)
     connection_id = await connect_oauth(api_a, api_b, TWO_WAY_CONNECTOR, way="signin")
     reconnect = f"/api/connections/{connection_id}/reconnect"

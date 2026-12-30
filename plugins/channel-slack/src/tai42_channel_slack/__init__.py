@@ -1,7 +1,7 @@
 """Slack channel plugin.
 
-Delivers ``ask`` questions to a configured Slack channel and bridges
-threaded replies back through the interactions callback door. Importing this
+Delivers ``ask`` questions to a Slack channel and takes their answers from
+thread replies, button taps and forms. Importing this
 package does NOT register anything (library use); the runtime imports
 :mod:`tai42_channel_slack.register` to register the ``"slack"`` channel and its
 inbound route.

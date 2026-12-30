@@ -51,10 +51,10 @@ class _World:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, live_surface_checks: Any = None) -> None:
         disable_bus(monkeypatch)
-        monkeypatch.setenv("M_PICK", "m_a")
-        monkeypatch.setenv("M_SYSTEM", "m_c")
+        monkeypatch.setenv("M_PICK", "m__a")
+        monkeypatch.setenv("M_SYSTEM", "m__c")
         monkeypatch.setenv("M_GONE", "1")
-        self.store = FakeConfigStore(manifest=_manifest(), env={"M_PICK": "m_a", "M_GONE": "1"})
+        self.store = FakeConfigStore(manifest=_manifest(), env={"M_PICK": "m__a", "M_GONE": "1"})
         self.service = ConfigService(
             config_manager=self.store,
             admin=FakeReloadAdmin(),
@@ -130,7 +130,7 @@ async def test_a_process_env_key_dropped_during_the_check_is_refused_as_dangling
     world.during = lambda: os.environ.pop("M_SYSTEM", None)
 
     with pytest.raises(ValueError, match=r"markers dangling .*M_SYSTEM"):
-        await world.write(door, {"M_PICK": "m_b", "M_GONE": ""})
+        await world.write(door, {"M_PICK": "m__b", "M_GONE": ""})
 
     _assert_nothing_written(world)
 
@@ -149,7 +149,7 @@ async def test_a_manifest_marker_written_during_the_check_on_a_key_the_write_dro
     world.during = reference_gone
 
     with pytest.raises(ValueError, match=r"markers dangling .*M_GONE"):
-        await world.write(door, {"M_PICK": "m_b", "M_GONE": ""})
+        await world.write(door, {"M_PICK": "m__b", "M_GONE": ""})
 
     _assert_nothing_written(world)
 
@@ -167,7 +167,7 @@ async def test_a_manifest_marker_written_before_the_build_on_a_key_the_profile_d
     world.on_save_previous = reference_gone
 
     with pytest.raises(ValueError, match=r"markers dangling .*M_GONE"):
-        await world.write("replace_env", {"M_PICK": "m_b"})
+        await world.write("replace_env", {"M_PICK": "m__b"})
 
     _assert_nothing_written(world)
 
@@ -189,7 +189,7 @@ async def test_a_serving_generation_swapped_during_the_check_rechecks_the_combos
     world.during = lambda: monkeypatch.setattr(epoch_module, "_current", swapped)
 
     with pytest.raises(ValueError, match=r"^tools\[a\]\.extensions\[echo\]\[0\]: .* cannot bind: refused$"):
-        await world.write(door, {"M_PICK": "m_b", "M_GONE": ""})
+        await world.write(door, {"M_PICK": "m__b", "M_GONE": ""})
 
     assert checks == [False, True]
     _assert_nothing_written(world)
@@ -202,7 +202,7 @@ async def test_an_env_write_nothing_changed_under_checks_each_combo_once(
     checks = FakeLiveSurfaceChecks()
     world = _World(monkeypatch, live_surface_checks=checks)
 
-    await world.write(door, {"M_PICK": "m_b", "M_GONE": ""})
+    await world.write(door, {"M_PICK": "m__b", "M_GONE": ""})
 
     assert checks.calls == [("echo", [_LABELLED], None)] * (1 + _TRANSACTION_CHECKS[door])
 
@@ -221,7 +221,7 @@ async def test_a_tool_surface_change_during_the_check_retakes_the_bases_and_rech
 
     world.during = rebind
 
-    await world.write(door, {"M_PICK": "m_b", "M_GONE": ""})
+    await world.write(door, {"M_PICK": "m__b", "M_GONE": ""})
 
     assert checks.calls == [("echo", [_LABELLED], before)] + [("echo", [_LABELLED], after)] * (
         1 + _TRANSACTION_CHECKS[door]

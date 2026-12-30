@@ -41,6 +41,7 @@ from tai42_kit.time_testing import (
 )
 from tests._fakes.rebuild import no_rebuild
 from tests._route_door import TEST_ROUTES_DOOR
+from tests._staged_generations import stage_in_place_of_the_route_registry
 
 from tai42_skeleton.app import admission as admission_mod
 from tai42_skeleton.app import applied_env
@@ -255,11 +256,10 @@ async def test_route_audit_failure_in_rebuild_keeps_old_epoch_serving(monkeypatc
     from starlette.requests import Request
     from starlette.responses import JSONResponse, Response
 
-    from tai42_skeleton.app import registry_staging
     from tai42_skeleton.app.route_registry import EpochRouteAuditError, RouteOwner, RouteRegistry
 
     registry = RouteRegistry()
-    monkeypatch.setattr(registry_staging, "route_registry", registry)
+    stage_in_place_of_the_route_registry(monkeypatch, registry)
     owner = RouteOwner(kind="plugin", owner_ref="acme/one", item_name="web")
 
     async def _plugin_handler(request: Request) -> Response:
@@ -1175,7 +1175,7 @@ async def test_a_reload_cancelled_after_the_build_finished_closes_the_new_genera
     import asyncio
     from contextlib import asynccontextmanager
 
-    from tai42_skeleton.app.sub_mcp_app import SubAppLifespan
+    from tai42_skeleton.app.sub_mcp_lifespan import SubAppLifespan
 
     app_state = install_boot("boot-app")
     boot_epoch = current_epoch()
@@ -1216,6 +1216,54 @@ async def test_a_reload_cancelled_after_the_build_finished_closes_the_new_genera
     assert app_state["app"].name == "boot-app"
     assert current_epoch() is boot_epoch
     assert "TAI_EPOCH_CANCELLED" not in os.environ
+
+
+@pytest.mark.parametrize("cancelled_in", ["retire", "handlers"])
+async def test_a_reload_cancelled_after_the_swap_runs_the_post_swap_handlers_then_ends_cancelled(
+    cancelled_in: str,
+) -> None:
+    """The new generation serves already, so its loops start and the previous generation is
+    closed whatever ends the reload; the cancel is raised after them."""
+    app_state = install_boot("boot-app")
+    boot_epoch = current_epoch()
+    closed: list[str] = []
+    boot_epoch.supervisor = ClosingSupervisor(closed)  # type: ignore[assignment]
+    reached, resume = asyncio.Event(), asyncio.Event()
+    handlers_ran: list[Epoch] = []
+
+    async def _old_loop_cancel() -> None:
+        if cancelled_in == "retire":
+            reached.set()
+            await park_until(resume)
+
+    async def _handlers() -> None:
+        if cancelled_in == "handlers":
+            reached.set()
+            await park_until(resume)
+        handlers_ran.append(current_epoch())
+
+    boot_epoch.register_periodic_loop(_old_loop_cancel)
+    reload = asyncio.create_task(
+        build_and_swap_epoch(
+            {"K": "v"},
+            rebuild=no_rebuild,
+            build_serving_app=serve_sentinel("new-app"),
+            run_post_swap_handlers=_handlers,
+            drain_deadline=WAIT_TIMEOUT_S,
+            ownership=DeploymentOwnership(),
+        )
+    )
+    await wait_reached(reached, f"the reload's {cancelled_in}")
+    reload.cancel()
+    await asyncio.sleep(0)
+    resume.set()
+    with pytest.raises(asyncio.CancelledError):
+        await reload
+
+    assert app_state["app"].name == "new-app"
+    assert closed == ["closed"]
+    assert handlers_ran == [current_epoch()]
+    assert current_epoch() is not boot_epoch
 
 
 async def test_a_build_failing_after_its_lifespan_entered_closes_that_lifespan() -> None:

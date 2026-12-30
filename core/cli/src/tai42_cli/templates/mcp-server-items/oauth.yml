@@ -13,7 +13,7 @@
             kind: oauth
             # Leave ``endpoints`` and ``issuer`` out to have the engine read them from the MCP
             # server's own metadata at connect time. The OAuth client is the connector's vendor
-            # app, set by an administrator in the marketplace once the item is installed.
+            # app, set by an administrator (tai connectors vendor-app set) once it is installed.
             oauth:
               endpoints:
                 authorize: https://example.invalid/oauth/authorize

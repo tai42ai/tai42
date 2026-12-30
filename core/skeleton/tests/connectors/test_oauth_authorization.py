@@ -6,6 +6,7 @@ Endpoints, the caller's issuer binding, clients, scopes, the redirect check, gra
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import SecretStr
@@ -14,10 +15,14 @@ from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord
 from tai42_contract.errors import ErrorKind, error_kind
 from tai42_kit.settings import reset_all_settings
 
+from tai42_skeleton.access_control import management
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.connectors.custom import store as custom_store
+from tai42_skeleton.connectors.custom.entry import custom_connector_entry
 from tai42_skeleton.connectors.oauth import authorization
 from tai42_skeleton.connectors.oauth.authorization import (
     GrantUnservableError,
+    NoOAuthWayError,
     OAuthAuthorizationCancelledError,
     OAuthIssuerMismatchError,
     ResolvedAuthorization,
@@ -28,6 +33,8 @@ from tai42_skeleton.connectors.oauth.authorization import (
     resolve_for_grant,
 )
 from tai42_skeleton.connectors.oauth.discovery import OAuthDiscoveryError
+from tai42_skeleton.connectors.oauth.registration import RegisteredClient
+from tai42_skeleton.connectors.providers import registry
 
 from .client_store_fake import FakeClientStore
 from .conftest import (
@@ -38,6 +45,7 @@ from .conftest import (
     make_form_stdio_descriptor,
     make_oauth_descriptor,
 )
+from .custom._records import custom_record
 from .oauth_fakes import FakeOAuthServer, Reply
 
 pytestmark = pytest.mark.usefixtures("allow_loopback", "fresh_discovery_cache")
@@ -73,11 +81,14 @@ def _resolved(**overrides) -> ResolvedAuthorization:
     return ResolvedAuthorization(**base)
 
 
-def _record(*, granted: list[str], wanted: list[str]) -> ConnectionRecord:
+def _record(*, granted: list[str], wanted: list[str], grant: ConnectionGrant | None = None) -> ConnectionRecord:
     now = datetime.now(UTC)
     return ConnectionRecord(
         connection_id=CID,
         connector_id="remote",
+        connector_display_name="Remote",
+        single=False,
+        credential_written_at=now,
         kind="oauth",
         way="signin",
         owner=DEPLOYMENT_PRINCIPAL,
@@ -87,6 +98,7 @@ def _record(*, granted: list[str], wanted: list[str]) -> ConnectionRecord:
         scopes_wanted=wanted,
         access_token=SecretStr("at"),
         state="connected",
+        grant=grant,
         created_at=now,
     )
 
@@ -105,9 +117,18 @@ async def test_a_declared_sign_in_resolves_from_its_descriptor_without_discovery
     assert not resolved.iss_parameter_supported
 
 
-async def test_a_connector_with_no_oauth_way_is_a_caller_bug():
-    with pytest.raises(RuntimeError):
-        await resolve_authorization(make_form_stdio_descriptor())
+async def test_a_connector_with_no_oauth_way_is_refused_by_name():
+    descriptor = make_form_stdio_descriptor()
+    with pytest.raises(NoOAuthWayError, match=rf"^connector {descriptor.id} has no oauth way$") as info:
+        await resolve_authorization(descriptor)
+    assert error_kind(info.value) is ErrorKind.BAD_INPUT
+
+
+async def test_a_grant_of_a_connector_with_no_oauth_way_left_is_unservable():
+    with pytest.raises(GrantUnservableError, match="has no oauth way"):
+        await resolve_for_grant(
+            make_form_stdio_descriptor(), ConnectionGrant(issuer="https://as.example.com", client_id="c-1")
+        )
 
 
 async def test_a_discovered_sign_in_resolves_through_discovery(fake: FakeOAuthServer):
@@ -477,6 +498,25 @@ async def test_an_unpinned_server_that_no_longer_lists_the_grants_issuer(fake: F
         await resolve_for_grant(make_discovered_descriptor(mcp_url=mcp), grant)
 
 
+async def test_a_grant_the_cached_list_lacks_is_served_when_the_server_lists_its_issuer_now(fake: FakeOAuthServer):
+    mcp = _two_servers(fake, order=("/b",))
+    descriptor = make_discovered_descriptor(mcp_url=mcp)
+    await resolve_authorization(descriptor)
+    _two_servers(fake, order=("/a",))
+    target = await resolve_for_grant(descriptor, ConnectionGrant(issuer=f"{fake.base}/a"))
+    assert target.resolved.issuer == f"{fake.base}/a"
+
+
+async def test_a_listed_issuer_whose_metadata_names_another_leaves_the_grant_to_be_tried_again(fake: FakeOAuthServer):
+    mcp = _two_servers(fake)
+    fake.authorization_server("/a", issuer="https://other-as.example.com")
+    with pytest.raises(OAuthDiscoveryError, match=r"https://other-as\.example\.com") as info:
+        await resolve_for_grant(
+            make_discovered_descriptor(mcp_url=mcp), ConnectionGrant(issuer=f"{fake.base}/a", client_id="c-1")
+        )
+    assert info.value.step == "authorization-server-metadata"
+
+
 async def test_a_grant_of_another_issuer_under_a_declared_sign_in_is_unservable():
     grant = ConnectionGrant(issuer="https://other-as.example.com")
     with pytest.raises(GrantUnservableError, match="declares the issuer"):
@@ -507,4 +547,142 @@ def test_grant_for_records_where_and_with_which_client_a_login_was_made():
     declared = make_oauth_descriptor()
     assert authorization.grant_for(authorization._declared(declared), VENDOR_CLIENT) == ConnectionGrant(
         issuer=ACME_ISSUER, resource=None, client_id=VENDOR_CLIENT.client_id
+    )
+
+
+# -- the client of the grant a reconnect renews ----------------------------------------
+
+
+async def test_a_reconnect_keeps_the_client_its_grant_was_issued_to(client_store_fake: FakeClientStore):
+    issuer = "https://as.example.com"
+    await client_store_fake.add_dynamic(
+        "remote",
+        issuer,
+        RegisteredClient(
+            client_id="held", client_secret=None, auth_method="none", secret_expires_at=None, redirect_uri=CALLBACK
+        ),
+    )
+    await client_store_fake.put_manual("remote", issuer, "app", "s", "client_secret_post")
+    descriptor = make_discovered_descriptor()
+
+    async def client_of(grant: ConnectionGrant | None) -> str:
+        record = _record(granted=[], wanted=[], grant=grant)
+        found = await resolve_client(descriptor, _resolved(), redirect_uri=CALLBACK, origin=ORIGIN, record=record)
+        return found.client_id
+
+    assert await client_of(ConnectionGrant(issuer=issuer, client_id="held")) == "held"
+    assert await client_of(None) == "app"
+    assert await client_of(ConnectionGrant(issuer="https://other-as.example.com", client_id="held")) == "app"
+    assert await client_of(ConnectionGrant(issuer=issuer, client_id="gone")) == "app"
+
+
+HELD = ConnectionGrant(issuer="https://as.example.com", client_id="held")
+
+
+async def _reconnect_client(resolved: ResolvedAuthorization, record: ConnectionRecord):
+    """The client a reconnect of ``record`` signs in with, asking for every scope it is to ask for."""
+    descriptor = make_discovered_descriptor()
+    return await resolve_client(
+        descriptor,
+        resolved,
+        redirect_uri=CALLBACK,
+        origin=ORIGIN,
+        scopes=requested_scopes(descriptor, ["files"], resolved, record=record),
+        record=record,
+    )
+
+
+def _registered_scopes(fake: FakeOAuthServer) -> list[str]:
+    return [request.json["scope"] for request in fake.requests_to("/register", "POST")]
+
+
+def _hold_a_registered_client(store: FakeClientStore, **row) -> None:
+    store.add_row(
+        connector_id="remote", issuer=HELD.issuer, client_id="held", source="dynamic", redirect_uri=CALLBACK, **row
+    )
+
+
+async def test_a_reconnect_for_a_further_scope_registers_a_client_with_it(
+    fake: FakeOAuthServer, client_store_fake: FakeClientStore
+):
+    _hold_a_registered_client(client_store_fake)
+    resolved = _registering(fake, challenge_scopes=("files.read",))
+    asking = _record(granted=["files.read"], wanted=["files.write"], grant=HELD)
+    client = await _reconnect_client(resolved, asking)
+    assert client.client_id == "dyn-new"
+    assert _registered_scopes(fake) == ["files.read files.write"]
+
+    # The scope granted, the next reconnect keeps the client that was registered with it.
+    answered = _record(
+        granted=["files.read", "files.write"],
+        wanted=[],
+        grant=ConnectionGrant(issuer=HELD.issuer, client_id=client.client_id),
+    )
+    assert (await _reconnect_client(resolved, answered)).client_id == "dyn-new"
+    assert len(_registered_scopes(fake)) == 1
+
+
+async def test_a_reconnect_whose_own_client_is_gone_uses_another_only_for_the_connectors_scopes(
+    fake: FakeOAuthServer, client_store_fake: FakeClientStore
+):
+    _hold_a_registered_client(client_store_fake, dead=True)
+    client_store_fake.add_row(
+        connector_id="remote", issuer=HELD.issuer, client_id="other", source="dynamic", redirect_uri=CALLBACK
+    )
+    resolved = _registering(fake, challenge_scopes=("files.read",))
+    within = _record(granted=["files.read"], wanted=[], grant=HELD)
+    assert (await _reconnect_client(resolved, within)).client_id == "other"
+    beyond = _record(granted=["files.read", "files.write"], wanted=[], grant=HELD)
+    assert (await _reconnect_client(resolved, beyond)).client_id == "dyn-new"
+    assert _registered_scopes(fake) == ["files.read files.write"]
+
+
+async def test_a_reconnect_for_a_further_scope_keeps_a_client_set_by_hand(
+    fake: FakeOAuthServer, client_store_fake: FakeClientStore
+):
+    client_store_fake.add_row(connector_id="remote", issuer=HELD.issuer, client_id="app", source="manual")
+    _hold_a_registered_client(client_store_fake)
+    asking = _record(granted=["files.read"], wanted=["files.write"], grant=HELD)
+    assert (await _reconnect_client(_registering(fake), asking)).client_id == "app"
+    assert _registered_scopes(fake) == []
+
+
+async def test_a_reconnect_for_a_further_scope_keeps_the_client_document(
+    fake: FakeOAuthServer, client_store_fake: FakeClientStore, document_origins
+):
+    _hold_a_registered_client(client_store_fake)
+    asking = _record(granted=["files.read"], wanted=["files.write"], grant=HELD)
+    client = await _reconnect_client(_registering(fake, client_id_document_supported=True), asking)
+    assert client.client_id == DOCUMENT
+    assert _registered_scopes(fake) == []
+
+
+async def test_a_flow_with_no_client_names_the_service_and_who_sets_one(client_store_fake: FakeClientStore):
+    with pytest.raises(ConnectorClientRequiredError) as info:
+        await resolve_client(make_discovered_descriptor(), _resolved(), redirect_uri=CALLBACK, origin=ORIGIN)
+    assert str(info.value) == (
+        "the sign-in at https://as.example.com needs client credentials: an administrator sets them on the connector"
+    )
+
+
+@pytest.mark.parametrize(
+    ("names", "shown"), [({"alice": "Alice A."}, "Alice A."), ({}, "alice")], ids=["named", "gone"]
+)
+async def test_a_flow_with_no_client_of_a_custom_connector_names_its_owner(
+    monkeypatch: pytest.MonkeyPatch, client_store_fake: FakeClientStore, names: dict[str, str], shown: str
+):
+    record = custom_record()
+
+    async def display_name(principal: str) -> str:
+        return names[principal]
+
+    monkeypatch.setattr(management, "principal_display_name", display_name)
+    monkeypatch.setattr(custom_store, "read_custom_connector", AsyncMock(return_value=record))
+    descriptor = make_discovered_descriptor(connector_id=record.connector_id)
+    with registry.registrations_fresh():
+        registry.hold_custom_connectors([custom_connector_entry(record)])
+        with pytest.raises(ConnectorClientRequiredError) as info:
+            await resolve_client(descriptor, _resolved(), redirect_uri=CALLBACK, origin=ORIGIN)
+    assert str(info.value) == (
+        f"the sign-in at https://as.example.com needs client credentials: {shown} sets them on the connector"
     )

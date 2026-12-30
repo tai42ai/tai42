@@ -19,7 +19,8 @@ class RecordInputFire(BaseModel):
     record and takes no entry. ``input_id`` is the fire's own: a fire
     handed over again under it delivers the input it first delivered.
     ``built`` is what the record's start program built, ``None`` where the record sets none, and ``default_input``
-    then is the input. ``state_binding`` runs its injections over the input under ``state_context``, the fire's.
+    then is the input. ``state_binding`` runs its injections over the input under ``state_context``, the fire's;
+    ``binding_owner`` is the owner of the record that holds it, ``None`` where the caller gave it.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -31,6 +32,7 @@ class RecordInputFire(BaseModel):
     default_input: SessionInput
     built: JsonValue | None = None
     state_binding: StateBinding | None = None
+    binding_owner: str | None = None
     state_context: StateContext | None = None
 
     @model_validator(mode="after")

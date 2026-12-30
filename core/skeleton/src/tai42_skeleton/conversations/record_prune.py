@@ -9,10 +9,11 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections.abc import Iterable
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from redis.asyncio import Redis as AsyncRedis
+from tai42_contract.conversations import ConversationRoute
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.conversations import records as _records
@@ -20,16 +21,43 @@ from tai42_skeleton.conversations.models import TERMINAL_STATUSES
 from tai42_skeleton.conversations.record_keys import _member, _resume_at
 from tai42_skeleton.conversations.record_scripts import (
     _DELETE_LUA,
+    _DROP_ROUTE_THREADS_LUA,
     _INDEXED_STATUSES,
     _PRUNE_THREAD_LUA,
+    _ROUTE_STANDS,
 )
 from tai42_skeleton.conversations.record_send_scripts import (
     _FORGET_SENDING_LUA,
 )
 from tai42_skeleton.conversations.record_store_base import RecordStoreBase
+from tai42_skeleton.conversations.route_settings import route_settings
+from tai42_skeleton.conversations.thread_ids import person_id_of
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
 
 logger = logging.getLogger(__name__)
+
+
+async def _written_elsewhere(route_name: str, thread_id: str) -> bool:
+    """Whether ``thread_id`` is a person's thread they write in on a standing route other than ``route_name``.
+
+    Read off the person's present addresses, never the thread indexes: a route the person has no record on
+    yet counts, and a name whose route is gone does not.
+    """
+    # Deferred: the manager builds the record store this module is a part of.
+    from tai42_skeleton.conversations.cache import get_conversations_manager
+    from tai42_skeleton.conversations.person_thread import person_routes
+
+    person_id = person_id_of(thread_id)
+    if person_id is None:
+        return False
+    manager = get_conversations_manager()
+    person = await manager.persons.get_by_id(person_id)
+    if person is None:
+        return False
+    for other in sorted(person_routes(person) - {route_name}):
+        if await manager.get_route(other) is not None:
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -84,7 +112,7 @@ class RecordPruneMixin(RecordStoreBase):
     """Reclamation and teardown of the thread/route indexes (keyspaces 7-8)."""
 
     async def prune_expired_terminal_indexes(
-        self, route_names: Iterable[str], cursor: PruneCursor = PRUNE_START
+        self, routes: Mapping[str, ConversationRoute], cursor: PruneCursor = PRUNE_START
     ) -> PruneCursor:
         """Drop the index members no read reaches, so neither index outgrows the keyspace it names.
 
@@ -95,8 +123,8 @@ class RecordPruneMixin(RecordStoreBase):
         expiry moment, and the ``delivered``/``shed``/``silent`` indexes are read by nothing
         (the live and on-demand ones are pruned lazily on every read).
 
-        Every thread of every named route is then offered its expired members — a member
-        scored older than the retention window whose row is indeed gone — so a long-lived
+        Every thread of every route of ``routes`` (by name) is then offered its expired members — a
+        member scored older than its route's retention window whose row is indeed gone — so a long-lived
         ACTIVE thread stops over-reporting its ``message_count`` too, not just an idle one.
 
         One pass is BOUNDED in every dimension: it reads at most
@@ -112,18 +140,18 @@ class RecordPruneMixin(RecordStoreBase):
         :data:`PRUNE_START`.
         """
         now = time.time()
-        expired_before = now - self.settings.answer_retention_ttl_seconds
         budget = _records._PRUNE_WORK_PER_PASS
-        routes = _resume_at(list(route_names), cursor.route_name)
+        names = _resume_at(list(routes), cursor.route_name)
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
             for status in TERMINAL_STATUSES:
                 await awaited(r.zremrangebyscore(self.settings.keyspace.status_index_key(status.value), "-inf", now))
-            for position, route_name in enumerate(routes):
+            for position, route_name in enumerate(names):
+                retention = route_settings(routes[route_name], self.settings).answer_retention_ttl_seconds
                 resuming = position == 0 and route_name == cursor.route_name
                 spent, stopped = await self._prune_route(
                     r,
                     route_name,
-                    expired_before,
+                    now - retention,
                     thread_rank=cursor.thread_rank if resuming else 0,
                     member_rank=cursor.member_rank if resuming else 0,
                     member_thread=cursor.thread_id if resuming else None,
@@ -133,7 +161,7 @@ class RecordPruneMixin(RecordStoreBase):
                 if stopped is not None:
                     return stopped
                 if budget <= 0:
-                    following = routes[position + 1 :]
+                    following = names[position + 1 :]
                     return PruneCursor(following[0]) if following else PRUNE_START
         return PRUNE_START
 
@@ -276,43 +304,48 @@ class RecordPruneMixin(RecordStoreBase):
             return [_member(member) for member in await awaited(r.zrange(key, 0, -1))]
 
     async def drop_route_threads(self, route_name: str) -> None:
-        """Delete a route's thread indexes.
+        """Delete a route's thread indexes, only while no row stands under its name.
 
-        Every per-thread transcript ZSET the route's thread index names and each thread's mode
-        override, then the index itself. Neither the transcript indexes nor the route index
-        carry a TTL and the prune pass only walks LIVE routes, so a deleted route's indexes are
-        unreachable unless its delete reclaims them here. The records themselves are left to
-        their own retention TTL, and each thread's record of its memories is left with them, for
-        the erase or the thread delete that ends the thread.
+        Every per-thread transcript ZSET the route's thread index names, and the mode override and
+        stated language of each thread not written in on another standing route
+        (:func:`_written_elsewhere`); the index itself goes with its last member, as Redis removes an
+        emptied sorted set. Neither the transcript indexes nor the route index carry a TTL and the prune
+        pass only walks LIVE routes, so a deleted route's indexes are unreachable unless its delete
+        reclaims them here. The records themselves are left to their own retention TTL, and each thread's
+        record of its memories is left with them, for the erase or the thread delete that ends the
+        thread.
+
+        Whether a row stands is decided in the same step as each window's deletes, so a route
+        written under the name meanwhile keeps the threads opened on it, and the walk ends there.
 
         Walked in rank windows of :data:`_PRUNE_THREADS_PER_BATCH`, so no single reply
         carries a whole route's threads; each window leaves the route index as it is
         handled, which is what makes re-reading rank 0 walk forward, and what makes an
-        interrupted run RESUMABLE: a thread's own index is deleted before the thread leaves
-        the route index, so the route index still names every thread a stopped run had not
+        interrupted run RESUMABLE: a thread's own index is deleted in the same step as the
+        thread leaves the route index, so the route index still names every thread a stopped run had not
         finished with, and re-running this reclaims exactly the remainder. That index is
         therefore the durable marker a repeated delete finds the work by — which is why the
         delete door treats a name with a surviving route index as reclaimable rather than
         as an unknown route.
         """
-        key = self.settings.keyspace.route_threads_key(route_name)
+        keyspace = self.settings.keyspace
+        threads_key = keyspace.route_threads_key(route_name)
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
             while True:
-                members = [
-                    _member(member) for member in await awaited(r.zrange(key, 0, _records._PRUNE_THREADS_PER_BATCH - 1))
+                window = [
+                    _member(member)
+                    for member in await awaited(r.zrange(threads_key, 0, _records._PRUNE_THREADS_PER_BATCH - 1))
                 ]
-                if not members:
-                    break
-                for thread_id in members:
-                    await awaited(r.delete(self.settings.keyspace.thread_index_key(route_name, thread_id)))
-                    await awaited(
-                        r.delete(
-                            self.settings.keyspace.mode_key(thread_id),
-                            self.settings.keyspace.thread_locale_key(thread_id),
-                        )
-                    )
-                await awaited(r.zrem(key, *members))
-            await awaited(r.delete(key))
+                if not window:
+                    return
+                keys = [keyspace.route_key(route_name), threads_key]
+                for thread_id in window:
+                    keys.append(keyspace.thread_index_key(route_name, thread_id))
+                    if not await _written_elsewhere(route_name, thread_id):
+                        keys += [keyspace.mode_key(thread_id), keyspace.thread_locale_key(thread_id)]
+                dropped = int(await eval_script(r, _DROP_ROUTE_THREADS_LUA, len(keys), *keys, *window))
+                if dropped == _ROUTE_STANDS:
+                    return
 
     async def forget_sending(self, route_name: str, thread_id: str) -> int:
         """Mark every send of ``route_name`` still going out as landing nowhere in ``thread_id``.

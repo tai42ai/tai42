@@ -1,5 +1,4 @@
-"""Tests for ``ChannelSettlement`` — one delivered question whose end reached the platform by a path that is not the
-channel's own forwarded reply."""
+"""Tests for ``ChannelSettlement`` — one delivered question that ended before its deadline."""
 
 from __future__ import annotations
 

@@ -1,17 +1,19 @@
-"""Shared harness for the connection-lifecycle tests: the in-memory store fake, the ``harness``
-fixture wiring it onto the connection_service package, and the token-response / flow-state /
-descriptor builders the operation tests reuse."""
+"""Shared harness for the connection-lifecycle tests: the real connection store over in-memory backends,
+the ``harness`` fixture wiring it onto the connection_service package, and the token-response /
+flow-state / descriptor builders the operation tests reuse."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Iterator, MutableMapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Literal
 
 import pytest
+from fakeredis import aioredis
 from tai42_contract.app import tai42_app
 from tai42_contract.connectors.models import ConnectionRecord
 from tai42_contract.connectors.providers import (
@@ -22,16 +24,21 @@ from tai42_contract.connectors.providers import (
     SubServiceDescriptor,
 )
 from tai42_contract.connectors.service import FlowOperation
-from tai42_contract.connectors.store import ConnectionSlot, ConnectionSlotTakenError, LiveConnection, SlotHolder
+from tai42_contract.connectors.store import ConnectionSlot, StoredConnection
 
 import tai42_skeleton.connectors.service.connection_service as cs
+from tai42_skeleton.connectors import connection_steps
 from tai42_skeleton.connectors.oauth import client as oauth_client
-from tai42_skeleton.connectors.oauth import crypto
 from tai42_skeleton.connectors.oauth.client import RevokeOutcome, TokenResponse
-from tai42_skeleton.connectors.oauth.state import OAuthFlowState
+from tai42_skeleton.connectors.oauth.state import FlowState, OAuthFlowState
 from tai42_skeleton.connectors.providers import registry
+from tai42_skeleton.connectors.service.connection_service import flow as flow_module
+from tai42_skeleton.connectors.store import persistence
+from tai42_skeleton.connectors.store.persistence import open_record, sealed_connection
+from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
 
 from ..._fakes.ownership_check import set_ownership_gate
+from .._connections_pg import FakePg, FlakyRedis, wire_store
 from ..conftest import (
     ACME_ISSUER,
     OWNER,
@@ -47,93 +54,108 @@ REDIRECT = "https://app.example.com/oauth-bridge.html"
 ORIGIN = "https://app.example.com"
 
 
-def _blob_for(cid: str) -> bytes:
-    return f"blob:{cid}".encode()
+class Records(MutableMapping[str, ConnectionRecord]):
+    """The connections the store holds, by id: read opened, and put in the table past the store."""
+
+    def __init__(self, redis: FlakyRedis, pg: FakePg) -> None:
+        self._redis = redis
+        self._pg = pg
+
+    def __getitem__(self, connection_id: str) -> ConnectionRecord:
+        if connection_id not in self._pg.rows:
+            raise KeyError(connection_id)
+        return open_record(self._pg.held(connection_id))
+
+    def __setitem__(self, connection_id: str, record: ConnectionRecord) -> None:
+        self._pg.keep(sealed_connection(record))
+        self.uncache()
+
+    def __delitem__(self, connection_id: str) -> None:
+        del self._pg.rows[connection_id]
+        self.uncache()
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(sorted(self._pg.rows))
+
+    def __len__(self) -> int:
+        return len(self._pg.rows)
+
+    def uncache(self) -> None:
+        """Empty the cache: the table was written past the store."""
+        self._redis.real = aioredis.FakeRedis()
 
 
-def _slot_key(slot: ConnectionSlot) -> tuple[str, str | None, str]:
-    return (slot.connector_id, slot.owner if slot.visibility == "private" else None, slot.visibility)
+class Blobs(MutableMapping[str, bytes]):
+    """The sealed secrets the table holds, by connection id."""
+
+    def __init__(self, pg: FakePg, records: Records) -> None:
+        self._pg = pg
+        self._records = records
+
+    def __getitem__(self, connection_id: str) -> bytes:
+        return self._pg.held(connection_id).blob
+
+    def __setitem__(self, connection_id: str, blob: bytes) -> None:
+        self._pg.rows[connection_id]["encrypted_blob"] = blob
+        self._records.uncache()
+
+    def __delitem__(self, connection_id: str) -> None:
+        raise TypeError("a connection's row always holds its blob")
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._records)
+
+    def __len__(self) -> int:
+        return len(self._records)
 
 
-class _FakeStore:
-    """Record-keyed fake with real compare-and-set and slot semantics on ``put``.
+class RecordingStore(RedisPgConnectorTokenStore):
+    """The store over its backends in memory; ``puts`` and ``deleted`` record what it was asked, in order."""
 
-    A committed ``put`` decrypts its blob into ``records``, so the load path reads what was written.
-
-    ``blobs`` tracks the currently-stored ciphertext per connection; a put with ``expected_blob``
-    commits only when it matches. ``slots`` models the store's two partial unique indexes over a
-    ``single`` slot: a write whose slot another connection holds raises :class:`ConnectionSlotTakenError`.
-    """
-
-    def __init__(self, records) -> None:
+    def __init__(self, pg: FakePg, records: Records) -> None:
+        super().__init__()
+        self.pg = pg
         self.records = records
-        self.blobs: dict[str, bytes] = {}
-        self.slots: dict[tuple[str, str | None, str], str] = {}
-        self.puts: list = []
-        self.deleted: list = []
-        self.usable_reads: list[tuple[str, str]] = []
-        # Connection ids whose session has lapsed: a default (serving) load reads
-        # them as missing, only an include_expired cleanup load sees them.
-        self.expired: set[str] = set()
+        self.puts: list[tuple[str, bool]] = []
+        self.deleted: list[str] = []
+        self.blobs = Blobs(pg, records)
 
     async def put(
-        self,
-        connection_id,
-        blob,
-        *,
-        create_only=False,
-        expected_blob=None,
-        session_expires_at=None,
-        slot=None,
-    ):
-        if expected_blob is not None and self.blobs.get(connection_id, _blob_for(connection_id)) != expected_blob:
-            return False
-        if slot is not None:
-            # A refused write changes nothing: the held slot is checked before the record's own slot moves.
-            if slot.single and self.slots.get(_slot_key(slot), connection_id) != connection_id:
-                raise ConnectionSlotTakenError(slot)
-            for key, holder in list(self.slots.items()):
-                if holder == connection_id:
-                    del self.slots[key]
-            if slot.single:
-                self.slots[_slot_key(slot)] = connection_id
-        self.puts.append((connection_id, create_only))
-        # A write resets the record's session, as the real store's ``session_expires_at`` does.
-        self.expired.discard(connection_id)
-        self.blobs[connection_id] = blob
-        self.records[connection_id] = ConnectionRecord.model_validate_json(crypto.decrypt(blob, aad=connection_id))
-        return True
+        self, connection: StoredConnection, *, create_only: bool = False, expected_blob: bytes | None = None
+    ) -> bool:
+        committed = await super().put(connection, create_only=create_only, expected_blob=expected_blob)
+        if committed:
+            self.puts.append((connection.facts.connection_id, create_only))
+        return committed
 
-    async def delete(self, connection_id):
+    async def delete(self, connection_id: str) -> None:
         self.deleted.append(connection_id)
-        self.blobs.pop(connection_id, None)
-        # The record dict backs the fake load path too, so a delete makes a
-        # subsequent load raise ConnectionNotFoundError (mirrors the real store).
-        self.records.pop(connection_id, None)
-        for key, holder in list(self.slots.items()):
-            if holder == connection_id:
-                del self.slots[key]
+        await super().delete(connection_id)
 
-    async def slot_holder(self, slot):
-        holder = self.slots.get(_slot_key(slot))
-        return None if holder is None else SlotHolder(connection_id=holder, lapsed=holder in self.expired)
+    async def delete_lapsed_slot_holder(self, slot: ConnectionSlot, *, claimant: str) -> StoredConnection | None:
+        deleted = await super().delete_lapsed_slot_holder(slot, claimant=claimant)
+        if deleted is not None:
+            self.deleted.append(deleted.facts.connection_id)
+        return deleted
 
-    async def usable_connections(self, connector_id, principal):
-        self.usable_reads.append((connector_id, principal))
-        held = set(self.slots.values())
-        return [
-            LiveConnection(
-                connection_id=cid,
-                owner=record.owner,
-                visibility=record.visibility,
-                single=cid in held,
-                blob=self.blobs.get(cid, _blob_for(cid)),
-            )
-            for cid, record in sorted(self.records.items())
-            if cid not in self.expired
-            and record.connector_id == connector_id
-            and (record.shared or record.owner == principal)
-        ]
+    @property
+    def slots(self) -> dict[tuple[str, str | None, str], str]:
+        """The connection holding each slot, by connector, owner (none for a shared slot) and visibility."""
+        held = [self.pg.held(cid).facts for cid in self.pg.rows]
+        return {
+            (facts.connector_id, None if facts.shared else facts.owner, facts.visibility): facts.connection_id
+            for facts in held
+            if facts.single
+        }
+
+    def lapse(self, connection_id: str) -> None:
+        """End the connection's session a day ago."""
+        self.pg.rows[connection_id]["session_expires_at"] = datetime.now(UTC) - timedelta(days=1)
+        self.records.uncache()
+
+    def lapsed(self, connection_id: str) -> bool:
+        end = self.pg.held(connection_id).session_expires_at
+        return end is not None and end <= datetime.now(UTC)
 
 
 class ListingAdmin:
@@ -154,7 +176,8 @@ class ListingAdmin:
 def harness(monkeypatch, vendor_app):
     # The ownership rule as access control off has it: the completion's owner write reads no standing.
     set_ownership_gate(monkeypatch, enable=False)
-    records: dict[str, ConnectionRecord] = {}
+    redis, pg = wire_store(monkeypatch)
+    records = Records(redis, pg)
     connectors: dict[str, ConnectorDescriptor] = {
         "acme": make_oauth_descriptor(),
         "widgets": make_form_stdio_descriptor(),
@@ -163,24 +186,12 @@ def harness(monkeypatch, vendor_app):
     registry.reset_registry()
     for descriptor in connectors.values():
         registry.register_connector(installed(descriptor))
-    store = _FakeStore(records)
-    flows: dict[str, OAuthFlowState] = {}
+    store = RecordingStore(pg, records)
+    flows: dict[str, FlowState] = {}
     events = {"revoked": [], "state_put": [], "broadcasts": [], "listings": []}
 
     monkeypatch.setattr(cs, "token_store", lambda: store)
-
-    async def fake_load(cid, *, include_expired=False):
-        if cid not in records or (cid in store.expired and not include_expired):
-            from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError
-
-            raise ConnectionNotFoundError(cid)
-        return records[cid]
-
-    async def fake_load_with_blob(cid, *, include_expired=False):
-        return await fake_load(cid, include_expired=include_expired), store.blobs.get(cid, _blob_for(cid))
-
-    monkeypatch.setattr(cs, "load_record", fake_load)
-    monkeypatch.setattr(cs, "load_record_with_blob", fake_load_with_blob)
+    monkeypatch.setattr(persistence, "token_store", lambda: store)
 
     held_locks: set[tuple[asyncio.Task | None, str]] = set()
 
@@ -229,24 +240,39 @@ def harness(monkeypatch, vendor_app):
     monkeypatch.setattr(cs.state, "put", fake_state_put)
     monkeypatch.setattr(cs.state, "get_and_delete", fake_state_get_delete)
 
-    yield cs, records, store, flows, events, connectors
+    with connection_steps.registrations_fresh():
+        yield cs, records, store, flows, events, connectors
     registry.reset_registry()
 
 
-def hold_the_shared_slot(store, records, holder: ConnectionRecord, *, lapsed: bool = False) -> None:
+@pytest.fixture
+def mounted(monkeypatch) -> list[SimpleNamespace]:
+    """The live routes: one of the item ``acme`` and one of ``httpsvc``, each mounted at ``/p/<item>``."""
+    routes = [
+        SimpleNamespace(owner=SimpleNamespace(item_name=item), mount_base=f"/p/{item}") for item in ("acme", "httpsvc")
+    ]
+    monkeypatch.setattr(flow_module, "route_registry", SimpleNamespace(live_routes=lambda: routes))
+    return routes
+
+
+def hold_the_shared_slot(
+    store: RecordingStore, records: Records, holder: ConnectionRecord, *, lapsed: bool = False
+) -> None:
     """Store ``holder`` as the deployment's shared connection of its connector, its session lapsed where asked."""
-    records[holder.connection_id] = holder
-    store.slots[(holder.connector_id, None, "shared")] = holder.connection_id
-    if lapsed:
-        store.expired.add(holder.connection_id)
+    _hold_its_slot(store, records, holder, lapsed=lapsed)
 
 
-def hold_the_private_slot(store, records, holder: ConnectionRecord, *, lapsed: bool = False) -> None:
+def hold_the_private_slot(
+    store: RecordingStore, records: Records, holder: ConnectionRecord, *, lapsed: bool = False
+) -> None:
     """Store ``holder`` as its owner's private connection of its connector, its session lapsed where asked."""
-    records[holder.connection_id] = holder
-    store.slots[(holder.connector_id, holder.owner, "private")] = holder.connection_id
+    _hold_its_slot(store, records, holder, lapsed=lapsed)
+
+
+def _hold_its_slot(store: RecordingStore, records: Records, holder: ConnectionRecord, *, lapsed: bool) -> None:
+    records[holder.connection_id] = holder.rewritten({"single": True})
     if lapsed:
-        store.expired.add(holder.connection_id)
+        store.lapse(holder.connection_id)
 
 
 def recording_order(monkeypatch, store, outcome: Literal["success", "failed"] = "success") -> list[tuple[str, str]]:
@@ -257,23 +283,30 @@ def recording_order(monkeypatch, store, outcome: Literal["success", "failed"] = 
         order.append(("revoke", token))
         return RevokeOutcome(outcome=outcome, http_status=200 if outcome == "success" else 500)
 
-    real_delete, real_put = store.delete, store.put
+    real_delete, real_purge, real_put = store.delete, store.delete_lapsed_slot_holder, store.put
 
     async def delete(connection_id):
         order.append(("delete", connection_id))
         await real_delete(connection_id)
 
-    async def put(connection_id, blob, **kwargs):
-        order.append(("put", connection_id))
-        return await real_put(connection_id, blob, **kwargs)
+    async def purge(slot, *, claimant):
+        deleted = await real_purge(slot, claimant=claimant)
+        if deleted is not None:
+            order.append(("delete", deleted.facts.connection_id))
+        return deleted
+
+    async def put(connection, **kwargs):
+        order.append(("put", connection.facts.connection_id))
+        return await real_put(connection, **kwargs)
 
     monkeypatch.setattr(oauth_client, "revoke", fake_revoke)
     monkeypatch.setattr(store, "delete", delete)
+    monkeypatch.setattr(store, "delete_lapsed_slot_holder", purge)
     monkeypatch.setattr(store, "put", put)
     return order
 
 
-PURGE_LOGGER = "tai42_skeleton.connectors.service.connection_service.disconnect"
+PURGE_LOGGER = "tai42_skeleton.connectors.service.connection_service.letting_go"
 
 
 def assert_one_purge_warning(caplog, connection_id: str, connector_id: str, outcome: str) -> None:
@@ -293,12 +326,22 @@ def two_way_descriptor() -> ConnectorDescriptor:
     return oauth.model_copy(update={"ways": [*oauth.ways, token]})
 
 
+def without_its_sign_in() -> ConnectorDescriptor:
+    """``acme`` once it offers its ``form`` way alone, its ``oauth`` way gone."""
+    descriptor = two_way_descriptor()
+    return descriptor.model_copy(update={"ways": [way for way in descriptor.ways if way.id == "token"]})
+
+
 def install_in_place(descriptor: ConnectorDescriptor, *, cardinality: ConnectorCardinality = "one") -> None:
     """Install ``descriptor`` in place of the installed connector of its id, the others kept."""
-    kept = [entry for entry in registry.list_connectors() if entry.connector.id != descriptor.id]
+    kept = [
+        installed(entry.descriptor, item=entry.source.item, cardinality=entry.cardinality)
+        for entry in registry.list_connectors()
+        if isinstance(entry.source, registry.MarketplaceSource) and entry.descriptor.id != descriptor.id
+    ]
     registry.reset_registry()
-    for entry in [*kept, installed(descriptor, cardinality=cardinality)]:
-        registry.register_connector(entry)
+    for connector in [*kept, installed(descriptor, cardinality=cardinality)]:
+        registry.register_connector(connector)
 
 
 def _token_response(

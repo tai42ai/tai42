@@ -30,19 +30,20 @@ def test_conversation_message_rejects_blank_fields(blank: str):
         ConversationMessage(external_user_id="u-1", text=blank)
 
 
-def test_conversation_message_reply_to_message_id_takes_a_uuid4():
-    from uuid import UUID, uuid4
-
+@pytest.mark.parametrize(
+    "quoted",
+    ["6f1c1e9e-6f0b-4c55-9d52-0f4f1f0b8a11", "session-ses_1-7", "session-ses_1-input-inp_2", "run-completion-abc"],
+)
+def test_conversation_message_takes_any_delivered_message_id_as_its_reply_to(quoted: str):
     from tai42_contract.conversations import ConversationMessage
 
     assert ConversationMessage(external_user_id="u-1", text="hi").reply_to_message_id is None
-    quoted = str(uuid4())
     msg = ConversationMessage.model_validate({"external_user_id": "u-1", "text": "hi", "reply_to_message_id": quoted})
-    assert msg.reply_to_message_id == UUID(quoted)
+    assert msg.reply_to_message_id == quoted
 
 
-@pytest.mark.parametrize("bad", ["", "   ", "not-a-uuid", "6ba7b810-9dad-11d1-80b4-00c04fd430c8", 42])
-def test_conversation_message_refuses_a_malformed_reply_to_message_id(bad: object):
+@pytest.mark.parametrize("bad", ["", "   ", 42])
+def test_conversation_message_refuses_a_blank_or_non_string_reply_to_message_id(bad: object):
     from tai42_contract.conversations import ConversationMessage
 
     with pytest.raises(ValidationError, match="reply_to_message_id"):

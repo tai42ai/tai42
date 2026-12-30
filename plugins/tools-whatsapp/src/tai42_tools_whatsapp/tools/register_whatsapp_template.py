@@ -1,6 +1,6 @@
 """The ``register_whatsapp_template`` tool: register a WhatsApp message template.
 
-Registers a template on the configured WhatsApp Business Account through the Graph client and
+Registers a template on the WhatsApp Business Account of the call's connection through the Graph client and
 returns Graph's response (the new template's id and review status). The Graph call and the pinned
 API base live in :mod:`tai42_tools_whatsapp._internal.tools.whatsapp_client`.
 """
@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors import call_connection
 
 from tai42_tools_whatsapp._internal.tools.whatsapp_client import register_template
 
@@ -46,4 +47,4 @@ async def register_whatsapp_template(
         raise ValueError("category is required and must be non-empty")
     if not components:
         raise ValueError("components is required and must be non-empty")
-    return await register_template(name, language, category, components)
+    return await register_template(call_connection(), name, language, category, components)

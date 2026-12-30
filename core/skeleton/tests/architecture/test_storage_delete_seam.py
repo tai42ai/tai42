@@ -1,4 +1,4 @@
-"""Every delete of a stored object goes through the store writes, where a held object is refused.
+"""Every delete of a stored object goes through the store writes, where a held object is refused or passed knowingly.
 
 A storage provider's ``delete`` and ``delete_objects`` are called only from
 ``template/store_writes.py``, and from ``storage/provider_records.py`` for keys under the

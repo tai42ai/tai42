@@ -18,6 +18,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from tai42_contract.states.models import StateSubject, WriteOrigin
 from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.utils.data.jq_library import bound_view
 
 from tai42_skeleton.access_control.role_gate import grant_map_admits, reset_route_index, resolve_route_meta
 from tai42_skeleton.app import instance
@@ -143,7 +144,8 @@ async def test_a_door_tells_a_caller_without_states_access_nothing_a_record_hold
     method, path, body = _DOORS[door]
     async with _caller(monkeypatch) as (client, service):
         await service.put_declaration(STATE)
-        await service.put_template(template("free"), replace=False)
+        async with bound_view(None):
+            await service.put_template(template("free"), replace=False)
         await service.replace(STATE.name, _SUBJECT, {"n": 1, TEMPLATE: _STORED_TEXT}, origin=WriteOrigin())
 
         refused = await client.get(f"/api/states/{STATE.name}")

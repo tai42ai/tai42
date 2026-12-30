@@ -25,6 +25,7 @@ from .._platform_chains import apply_platform_chains
 from .._refused_text import each_refused_text
 from .._written_order import DOCUMENT, FORM, written
 from .guarded_writes import guarded, redeclare
+from .owned_rows import STATE_OWNERSHIP, TEMPLATE_OWNERSHIP
 
 pytestmark = pytest.mark.integration
 
@@ -49,17 +50,19 @@ async def declared() -> AsyncIterator[tuple[PostgresStatesStore, str]]:
     reset_all_settings()
     await apply_platform_chains()
     store, state = PostgresStatesStore(), f"st_{uuid.uuid4().hex[:12]}"
-    await store.upsert_declaration(state, "", _OPEN, ["thread"], "thread", None)
+    await store.upsert_declaration(state, "", _OPEN, ["thread"], "thread", None, ownership=STATE_OWNERSHIP)
     yield store, state
     await store.delete_declaration(state)
-    await store.delete_template(f"{state}_t")
+    await store.remove_templates([f"{state}_t"])
 
 
 async def test_a_declarations_schemas_read_back_as_written(declared: tuple[PostgresStatesStore, str]) -> None:
     store, state = declared
     effective = {**FORM, "$comment": "composed"}
 
-    await store.upsert_declaration(state, "", FORM, ["thread"], "thread", None, effective_schema=effective)
+    await store.upsert_declaration(
+        state, "", FORM, ["thread"], "thread", None, effective_schema=effective, ownership=STATE_OWNERSHIP
+    )
     row = await store.get_declaration(state)
     assert row is not None
     assert [written(row["schema"]), written(row["effective_schema"])] == [written(FORM), written(effective)]
@@ -74,7 +77,7 @@ async def test_a_declarations_schemas_read_back_as_written(declared: tuple[Postg
 async def test_a_templates_body_reads_back_as_written(declared: tuple[PostgresStatesStore, str]) -> None:
     store, state = declared
     body = {"name": f"{state}_t", "kind": "state-template", "schema": FORM}
-    await store.upsert_template(f"{state}_t", body, None, programs={})
+    await store.upsert_template(f"{state}_t", body, None, programs={}, jq_source=None, ownership=TEMPLATE_OWNERSHIP)
     row = await store.get_template(f"{state}_t")
     assert row is not None
     assert written(row["body"]) == written(body)
@@ -89,12 +92,20 @@ async def test_an_attachments_values_read_back_as_written(declared: tuple[Postgr
         assert row is not None
         return [written(row["parameters"]), written(row["declarations"])]
 
-    await guarded(store, store.upsert_attachment, state, template, ["a"], DOCUMENT, FORM, effective_schema=_OPEN)
+    await guarded(
+        store,
+        store.upsert_attachment,
+        state,
+        template,
+        ["a"],
+        DOCUMENT,
+        FORM,
+        template_id=template,
+        effective_schema=_OPEN,
+    )
     assert await held() == [written(DOCUMENT), written(FORM)]
-    await guarded(store, store.update_attachment_parameters, state, template, FORM, effective_schema=_OPEN)
-    assert await held() == [written(FORM), written(FORM)]
     await guarded(store, store.update_attachment_declarations, state, template, DOCUMENT, effective_schema=_OPEN)
-    assert await held() == [written(FORM), written(DOCUMENT)]
+    assert await held() == [written(DOCUMENT), written(DOCUMENT)]
 
 
 @each_refused_text
@@ -107,7 +118,14 @@ async def test_a_declaration_whose_text_is_refused_is_not_stored(
     for schema, effective in ((refused, FORM), (FORM, refused)):
         with pytest.raises(refusal):
             await store.upsert_declaration(
-                f"{state}_new", "", schema, ["thread"], "thread", None, effective_schema=effective
+                f"{state}_new",
+                "",
+                schema,
+                ["thread"],
+                "thread",
+                None,
+                effective_schema=effective,
+                ownership=STATE_OWNERSHIP,
             )
         with pytest.raises(refusal):
             await redeclare(store, state, schema, effective_schema=effective)
@@ -122,13 +140,17 @@ async def test_a_template_whose_text_is_refused_is_not_stored(
     store, state = declared
     body = {"name": f"{state}_t", "kind": "state-template", "schema": FORM}
     with pytest.raises(refusal):
-        await store.upsert_template(f"{state}_t", {**body, "description": text}, None, programs={})
+        await store.upsert_template(
+            f"{state}_t", {**body, "description": text}, None, programs={}, jq_source=None, ownership=TEMPLATE_OWNERSHIP
+        )
     assert await store.get_template(f"{state}_t") is None
 
-    await store.upsert_template(f"{state}_t", body, None, programs={})
+    await store.upsert_template(f"{state}_t", body, None, programs={}, jq_source=None, ownership=TEMPLATE_OWNERSHIP)
     before = await store.get_template(f"{state}_t")
     with pytest.raises(refusal):
-        await store.upsert_template(f"{state}_t", {**body, "description": text}, None, programs={})
+        await store.upsert_template(
+            f"{state}_t", {**body, "description": text}, None, programs={}, jq_source=None, ownership=TEMPLATE_OWNERSHIP
+        )
     assert await store.get_template(f"{state}_t") == before
 
 
@@ -151,6 +173,7 @@ async def test_an_attachment_whose_text_is_refused_is_not_stored(
             ["a"],
             parameters,
             declarations,
+            template_id=template,
             effective_schema=effective,
         )
 
@@ -167,9 +190,8 @@ async def test_an_attachment_whose_text_is_refused_is_not_stored(
     await refuse_each()
 
     before = await held()
-    for update in (store.update_attachment_parameters, store.update_attachment_declarations):
-        with pytest.raises(refusal):
-            await guarded(store, update, state, template, refused, effective_schema=FORM)
+    with pytest.raises(refusal):
+        await guarded(store, store.update_attachment_declarations, state, template, refused, effective_schema=FORM)
     assert await held() == before
 
 

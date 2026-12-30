@@ -22,7 +22,7 @@ def backend_provider() -> str:
 
 @settings_cache
 def mcp_probe_timeout() -> float:
-    """The MCP server start budget in seconds: how long a server start may take before it is torn down."""
+    """Seconds an MCP server start may take before it is torn down, where the server sets no value of its own."""
     return CoreSettings().mcp_probe_timeout
 
 

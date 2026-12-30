@@ -2,10 +2,8 @@
 
 A ``TaiBaseSettings`` subclass reading the ``CHANNEL_WHATSAPP_`` env group
 through accessors cached by ``tai42_kit.settings.settings_cache`` (dropped on a
-soft restart). ``CHANNEL_WHATSAPP_ALLOWED_RECIPIENTS`` whitelists
-caller-requested destinations for ask. The access token, app secret, and
-verify token are ``SecretStr`` (never in a repr/log/traceback); the plaintext is
-read only at the Bearer-auth and signature-HMAC seams.
+soft restart). They describe the deployment and its Meta app; a number's own values are
+its connection's. Every secret is a ``SecretStr`` (never in a repr/log/traceback).
 """
 
 from __future__ import annotations
@@ -21,57 +19,57 @@ from tai42_kit.settings import TaiBaseSettings, settings_cache
 
 
 class WhatsAppSettings(TaiBaseSettings):
-    """The WhatsApp channel's ``CHANNEL_WHATSAPP_`` settings: Graph API credentials, recipient policy, dedupe."""
+    """The WhatsApp channel's ``CHANNEL_WHATSAPP_`` settings: the Meta app, recipient policy, dedupe."""
 
     model_config = SettingsConfigDict(env_prefix="CHANNEL_WHATSAPP_")
 
-    access_token: SecretStr | None = Field(
-        default=None, description="Meta Graph API access token used to send messages; one token can serve many numbers."
-    )
+    app_id: str | None = Field(default=None, description="Id of the Meta app that numbers are signed up with.")
     app_secret: SecretStr | None = Field(
         default=None, description="Meta app secret that verifies the signature of incoming webhook requests."
     )
     verify_token: SecretStr | None = Field(
-        default=None, description="Token Meta echoes back when it verifies the webhook URL."
+        default=None,
+        description="Token Meta sends to verify the webhook URL; the channel checks it and echoes Meta's challenge.",
+    )
+    signup_config_id: str | None = Field(
+        default=None,
+        description=(
+            "Id of the Meta app's sign-up configuration, which the sign-up dialog opens with; it decides whether the "
+            "access token a sign-up yields expires."
+        ),
+    )
+    default_connection: str | None = Field(
+        default=None,
+        description=(
+            "Id of the WhatsApp connection messages are sent from when no route names a sender, as "
+            "`tai connections list` prints it."
+        ),
     )
     api_base_url: str = Field(
         default="https://graph.facebook.com/v23.0",
         description="Origin of the Meta Graph API, with its version; change it only to point at a test stand-in.",
     )
-    default_phone_number_id: str | None = Field(
-        default=None, description="Phone number id messages are sent from when the route names no sender."
-    )
-    waba_id: str | None = Field(
-        default=None,
-        description="WhatsApp Business Account id that owns the forms (WhatsApp Flows); needed only to send forms.",
-    )
     flow_private_key: SecretStr | None = Field(
         default=None,
         description=(
             "RSA-2048 private key (PEM) that decrypts the requests of forms that call back to this server. Needed only "
-            "for such forms; register its public key for the sending number through the admin /flow-encryption route."
+            "for such forms; its public key is registered on each number as the number is connected."
         ),
     )
     flow_private_key_passphrase: SecretStr | None = Field(
         default=None, description="Passphrase of flow_private_key, when the key is encrypted."
     )
-    flow_endpoint_uri: str | None = Field(
-        default=None,
-        description=(
-            "Public HTTPS URL of this server's form data endpoint ({public base}/api/channels/whatsapp/flow-data), "
-            "given to Meta for forms that call back. Needed only for such forms."
-        ),
-    )
     allowed_recipients: Annotated[list[str], NoDecode] = Field(
         default_factory=list,
         description=(
-            "WhatsApp ids a caller may ask to send a question to; any other is refused. Comma-separated or a JSON list."
+            "WhatsApp ids a template send may reach when the recipient is not a known contact of the sending number; "
+            "comma-separated or a JSON list. Questions and replies are not fenced by it."
         ),
     )
     http_timeout_seconds: float = Field(
         default=30.0,
         gt=0,
-        description="Longest one call to the Graph API, or one forward of an answer, may take, in seconds.",
+        description="Longest one call to the Graph API may take, in seconds.",
     )
     dedupe_ttl: int = Field(
         default=172_800,
@@ -85,6 +83,7 @@ class WhatsAppSettings(TaiBaseSettings):
             "Days after a contact last wrote in during which a template message may reach them without being on the "
             "allowed list; 0 allows template messages only to the allowed list."
         ),
+        json_schema_extra={"own_of": "channel connection"},
     )
 
     @field_validator("allowed_recipients", mode="before")

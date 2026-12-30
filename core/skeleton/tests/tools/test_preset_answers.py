@@ -8,12 +8,13 @@ again.
 from __future__ import annotations
 
 import asyncio
+import functools
 import threading
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from typing import Any
 
 import pytest
-from fastmcp import Client
+from fastmcp import Client, Context
 from fastmcp.exceptions import ToolError
 from fastmcp.tools.base import ToolResult
 from fastmcp.utilities.types import Image
@@ -22,6 +23,7 @@ from pydantic import BaseModel
 from tai42_contract.errors import ErrorKind
 from tai42_contract.secrets import SecretValue
 from tai42_contract.tools import ClientToolError, ToolRetryPolicy
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
@@ -38,6 +40,7 @@ pytestmark = pytest.mark.usefixtures(
     "process_app_bound",
     clean_server.__name__,
     "preset_use_admitted",
+    "every_preset_has_an_owner",
     "preset_manager_restored",
     "door_context",
     "as_the_platform",
@@ -68,7 +71,7 @@ def _over(answer: Callable[[], Any], body: Callable[[list[int]], Awaitable[Any]]
     return _over_tool(answering, lambda: body(runs), **preset)
 
 
-def _over_tool(tool: Callable[[], Any], body: Callable[[], Awaitable[Any]], **preset: Any) -> Any:
+def _over_tool(tool: Callable[..., Any], body: Callable[[], Awaitable[Any]], **preset: Any) -> Any:
     """Run ``body`` with the function ``tool`` and a preset over it served."""
 
     async def run() -> Any:
@@ -136,6 +139,76 @@ def test_a_plain_function_runs_where_the_calls_door_runs_it(
             assert [thread == threading.get_ident() for thread in threads] == [on_the_loop], name
 
     _over_tool(answering, body, extensions=[["exta"]])
+
+
+def test_a_plain_generators_body_runs_where_the_calls_door_runs_it() -> None:
+    threads: list[int] = []
+
+    def answering() -> Iterator[int]:
+        """Note the thread each step of its body runs on."""
+        for step in (1, 2):
+            threads.append(threading.get_ident())
+            yield step
+
+    async def body() -> None:
+        doors = [(_by_run_tool, True), (_by_offloading_run_tool, False), (_by_handle, True), (_by_the_mcp_edge, False)]
+        for call, on_the_loop in doors:
+            for name in (_BASE, _PRESET):
+                threads.clear()
+                await call(name)
+                assert [thread == threading.get_ident() for thread in threads] == [on_the_loop] * 2, (call, name)
+
+    _over_tool(answering, body)
+
+
+def test_a_plain_generator_taking_the_context_runs_off_the_loop() -> None:
+    threads: list[int] = []
+
+    def answering(ctx: Context) -> Iterator[bool]:
+        """Note the thread its body runs on."""
+        threads.append(threading.get_ident())
+        yield ctx is not None
+
+    async def body() -> None:
+        assert await _by_offloading_run_tool(_BASE) == [True]
+        assert threads != [threading.get_ident()]
+
+    _over_tool(answering, body)
+
+
+def test_an_event_loop_goes_on_while_a_blocking_generator_is_read() -> None:
+    released = threading.Event()
+    loops: list[asyncio.AbstractEventLoop] = []
+
+    def answering() -> Iterator[bool]:
+        """Block until the loop runs what it is handed here."""
+        loops[0].call_soon_threadsafe(released.set)
+        yield released.wait(timeout=WAIT_TIMEOUT_S)
+
+    async def body() -> None:
+        loops.append(asyncio.get_running_loop())
+        assert await _by_offloading_run_tool(_BASE) == [True]
+
+    _over_tool(answering, body)
+
+
+def test_a_partial_runs_and_a_preset_is_made_over_it() -> None:
+    got: list[tuple[int, int]] = []
+
+    def adding(a: int = 1, b: int = 2) -> int:
+        """Add."""
+        got.append((a, b))
+        return a + b
+
+    async def body() -> None:
+        await app.preset_manager.register("fixing", _BASE, {"a": 7}, [["exta"]], "d")
+        for call in (_by_run_tool, _by_offloading_run_tool, _by_handle, _by_the_mcp_edge):
+            got.clear()
+            for name in (_BASE, _PRESET, "fixing", "fixing_exta"):
+                await call(name)
+            assert got == [(1, 5), (1, 5), (7, 5), (7, 5)], call
+
+    _over_tool(functools.partial(adding, b=5), body)
 
 
 def test_a_call_a_body_makes_runs_a_plain_function_where_its_own_door_runs_it() -> None:

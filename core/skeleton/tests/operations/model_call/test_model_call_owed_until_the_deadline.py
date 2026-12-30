@@ -34,7 +34,7 @@ from ._another_driver import (
 from ._asking_platform import AskingPlatform, ask_call, asking_platform, step
 from ._rig import DURABLE
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "access_control_off")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "every_preset_has_an_owner", "access_control_off")
 
 _ABANDONED = {"tai42:resume_abandoned": True}
 _REFUSED = preset_output_failed_outcome("picky", "preset 'picky' output map failed")
@@ -171,7 +171,7 @@ async def test_a_question_answered_long_before_the_last_one_of_its_step_is_still
     platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     now = datetime.now(UTC)
-    monkeypatch.setattr(thread_store, "latest_park_deadline", lambda _provider: now + timedelta(days=90))
+    monkeypatch.setattr(thread_store, "latest_park_deadline", lambda _provider, _retention: now + timedelta(days=90))
     monkeypatch.setattr(persist, "model_call_settings", lambda: SimpleNamespace(chained_park_horizon_cap_hours=24 * 90))
     asks = step(ask_call("c1", expiry_at=now + timedelta(hours=1)), ask_call("c2", expiry_at=now + timedelta(days=60)))
     platform.stores.script(asks)

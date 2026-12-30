@@ -23,14 +23,13 @@ from fastmcp.tools.base import Tool
 from fastmcp.tools.function_tool import FunctionTool
 from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.interactions import ParkSignal, RunTerminalFailed
-from tai42_contract.ownership import RecordDisabledError, RecordOutOfReachError
 from tai42_contract.tools import ClientTool, ClientToolError
 from tai42_kit.interactions.outcome_text import failed_outcome_text
 from tai42_kit.llm.models import check_tool_name
+from tai42_kit.utils.error_text import error_text
 from tai42_kit.utils.unset import without_unset
 
 from tai42_skeleton.operations.errors import ForbiddenError, PermissionDeniedError
-from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.tools.binding.branch import _BranchBindingMixin
 from tai42_skeleton.tools.binding.client_result import handed_result
 from tai42_skeleton.tools.binding.dispatch import _DispatchMixin
@@ -42,14 +41,12 @@ from tai42_skeleton.tools.tool_errors import refusal_words, tool_failure_words
 
 logger = logging.getLogger(__name__)
 
-# The seam's refusals of a call, before the tool's body runs: the tier fence, the caller's reach
-# (a no-caller dispatch, a preset out of reach or disabled), the identity's authorization, the call's
-# connection, and the tool no longer registered under its name.
+# The seam's refusals of a call, before the tool's body runs: the tier fence, a dispatch with no caller
+# logged in, the identity's authorization, the call's connection, and a name the dispatch's reach does
+# not hold.
 _SEAM_REFUSALS = (
     ForbiddenError,
     PermissionDeniedError,
-    RecordOutOfReachError,
-    RecordDisabledError,
     ConnectionRefusedByResolverError,
     UnknownToolError,
 )
@@ -130,7 +127,7 @@ class _ClientToolCall:
         """Make what the handle hands of the run, a park signal excepted, and record the run."""
         if not isinstance(value, ParkSignal):
             self.handed = handed_result(tool, returned, value)
-        scope.observe(value)
+        scope.observe(returned, value)
 
 
 class _ClientToolsMixin(_DispatchMixin, _BranchBindingMixin):
@@ -150,7 +147,7 @@ class _ClientToolsMixin(_DispatchMixin, _BranchBindingMixin):
                 raise UnknownToolError(name)
         handles: list[ClientTool] = []
         for name, tool_obj in tools.items():
-            if names and name not in names:
+            if names is not None and name not in names:
                 continue
             check_tool_name(name)
             handles.append(

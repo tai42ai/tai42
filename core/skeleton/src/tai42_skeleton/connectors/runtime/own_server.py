@@ -1,8 +1,4 @@
-"""A connection's credential goes only to the server its connector defines.
-
-The pure comparison both the run-time check and the managed-entry repair use, so what the check
-refuses and what the repair rewrites cannot drift.
-"""
+"""A connection's credential goes only to the server its connector defines: the pure comparison."""
 
 from __future__ import annotations
 
@@ -19,10 +15,9 @@ def own_server_refusal(config: TaiMCPConfig, descriptor: ConnectorDescriptor | N
 
     An entry of a connector's sub-service that talks to a ``url`` (the transport its address field
     sets, which a stated ``type`` must agree with) must carry, exactly, the ``url`` ``descriptor``
-    defines for that sub-service — the value the managed-entry builder copies verbatim. The entry of
-    an item that uses another item's connector (no sub-service) serves its own installed server and
-    is not checked, nor is any other entry. ``descriptor`` is ``None`` when no installed item ships
-    the referenced connector.
+    defines for that sub-service. The entry of an item that uses another item's connector (no
+    sub-service) serves its own installed server and is not checked, nor is any other entry.
+    ``descriptor`` is ``None`` when no installed item ships the referenced connector.
     """
     ref = config.managed
     if ref is None:

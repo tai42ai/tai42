@@ -14,6 +14,7 @@ from tai42_contract.storage import Storage
 from tai42_contract.template import TemplatedText, TemplateNotTextError, TemplateRenderError
 
 import tai42_skeleton.operations.templates as templates_ops
+from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
@@ -41,6 +42,7 @@ def _manager(storage: type[Storage]) -> ResourceManager:
         registry.provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
 

@@ -27,9 +27,9 @@ from tai42_skeleton.plugins.registry import StudioPluginError
 from .lifecycle._doubles import _Mixin
 
 _CHANNELS = [
-    ("the telegram channel", "CHANNEL_TELEGRAM_BOT_TOKEN"),
-    ("the slack channel", "CHANNEL_SLACK_BOT_USER_ID"),
-    ("Twilio channel", "CHANNEL_TWILIO_AUTH_TOKEN"),
+    ("the telegram channel", "CHANNEL_TELEGRAM_DEFAULT_CONNECTION"),
+    ("the slack channel", "CHANNEL_SLACK_DEFAULT_CONNECTION"),
+    ("Twilio channel", "CHANNEL_TWILIO_DEFAULT_CONNECTION"),
     ("WhatsApp channel", "CHANNEL_WHATSAPP_APP_SECRET"),
 ]
 
@@ -124,15 +124,15 @@ def test_every_unconfigured_hook_is_named():
     _, body = _reply(_hook_failure(*(_unset(*channel) for channel in _CHANNELS[:2])))
 
     assert body["error"].splitlines() == [
-        "the telegram channel is not configured: set CHANNEL_TELEGRAM_BOT_TOKEN.",
-        "the slack channel is not configured: set CHANNEL_SLACK_BOT_USER_ID.",
+        "the telegram channel is not configured: set CHANNEL_TELEGRAM_DEFAULT_CONNECTION.",
+        "the slack channel is not configured: set CHANNEL_SLACK_DEFAULT_CONNECTION.",
     ]
 
 
 def test_another_hook_error_beside_it_stays_masked():
     _, body = _reply(_broadcast(_hook_failure(_unreachable, _unset(*_CHANNELS[0]))))
 
-    assert "CHANNEL_TELEGRAM_BOT_TOKEN" in body["error"]
+    assert "CHANNEL_TELEGRAM_DEFAULT_CONNECTION" in body["error"]
     assert "db.internal" not in str(body)
 
 

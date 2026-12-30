@@ -77,8 +77,8 @@ def _standalone_reads_on_pool_connection() -> list[str]:
         relative = path.relative_to(_SKELETON_SRC).as_posix()
         constants: dict[str, list[str]] = {}
         for node in tree.body:
-            if isinstance(node, ast.Assign) and node.value is not None:
-                for target in node.targets:
+            if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
+                for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
                     if isinstance(target, ast.Name):
                         constants[target.id] = _strings(node.value)
         functions = _functions(tree)

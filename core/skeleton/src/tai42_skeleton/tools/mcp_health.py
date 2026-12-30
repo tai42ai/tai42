@@ -20,8 +20,7 @@ from threading import Lock
 from typing import Any
 
 from tai42_kit.logging import redact_urls_in_text
-
-from tai42_skeleton.runs.recorded_values import error_text
+from tai42_kit.utils.error_text import error_text
 
 
 def redact_probe_error(text: str) -> str:

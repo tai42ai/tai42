@@ -12,42 +12,78 @@ from time import monotonic
 from typing import Any
 
 from psycopg import AsyncConnection
-from tai42_contract.states.errors import DeclarationInUseError, StateNotFoundError, ValueValidationError
+from tai42_contract.ownership import OwnershipAct
+from tai42_contract.states.errors import DeclarationInUseError, ValueValidationError
 from tai42_contract.states.migration import StateMigration
 from tai42_contract.states.models import StateDeclaration, WriteOrigin
+from tai42_contract.states.ownership import STATE_KIND, StateOwnership
 from tai42_contract.states.pending import HeldPendingSave, StateDeclarationSaved
 from tai42_contract.template import TemplatedText
 from tai42_kit.states.schema_change_rules import SchemaChange
 from tai42_kit.states.schema_rules import validate_schema
 from tai42_kit.states.template_refs import declaration_template_refs
 
+from tai42_skeleton.ownership import owners_upsert, owners_write, records_in_reach
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.outbox.drain import drain_state
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.catalog import StateEntry, served_row
-from tai42_skeleton.states.service.migration import check_migration_program, nothing_to_migrate
-from tai42_skeleton.states.service.rows import _resolve_state_schema, _row_to_declaration
+from tai42_skeleton.states.service.gate import absent_state
+from tai42_skeleton.states.service.migration import check_given_migration, giver_view, nothing_to_migrate
+from tai42_skeleton.states.service.rows import _resolve_state_schema, _row_to_declaration, shown_ownership
 from tai42_skeleton.states.service.schema_change import DoorCheck, held_extra, subject_text
 from tai42_skeleton.states.store.held_saves import HeldUnderLock
+from tai42_skeleton.states.store.schema_change import ChangedDeclaration
 from tai42_skeleton.storage.references import assert_templates_usable
 
 
 class _DeclarationMixin(_StatesServiceBase):
-    async def list_declarations(self) -> list[StateDeclaration]:
-        self._ensure_available()
-        out: list[StateDeclaration] = []
-        for row in await self._store.list_declarations():
-            entry = await self._catalog.catalog_entry_at(row["name"], int(row["version"]))
-            if entry is None:
-                continue  # deleted between the list and this read
-            out.append(_served_declaration(entry))
-        return out
+    async def _declared_entries(self) -> list[tuple[str, StateEntry]]:
+        rows = await self._store.list_declarations()
+        entries = [
+            (row["name"], await self._catalog.catalog_entry_at(row["name"], int(row["version"]))) for row in rows
+        ]
+        # An entry is absent for a state deleted between the list and its read.
+        return [(name, entry) for name, entry in entries if entry is not None]
 
-    async def get_declaration(self, name: str) -> StateDeclaration | None:
-        """The declaration from the catalog snapshot after one ``SELECT version`` probe; ``None`` when undeclared."""
+    async def list_declarations(self) -> list[StateDeclaration]:
+        """Every declared state, whoever asks."""
         self._ensure_available()
-        entry = await self._catalog.catalog_entry(name)
-        return None if entry is None else _served_declaration(entry)
+        return [_served_declaration(entry) for _name, entry in await self._declared_entries()]
+
+    async def declarations_in_reach(self) -> list[StateDeclaration]:
+        """The declared states the acting principal reads."""
+        return [_served_declaration(entry) for entry in await self._entries_in_reach()]
+
+    async def served_declarations(self) -> list[dict[str, Any]]:
+        """The declared states the acting principal reads, each with its ownership fields."""
+        return [
+            {**_served_declaration(entry).model_dump(mode="json"), **shown_ownership(entry.ownership)}
+            for entry in await self._entries_in_reach()
+        ]
+
+    async def _entries_in_reach(self) -> list[StateEntry]:
+        self._ensure_available()
+        entries = await self._declared_entries()
+        reached = await records_in_reach((entry, entry.ownership) for _name, entry in entries)
+        return [entry for entry, _ownership in reached]
+
+    async def get_declaration(self, name: str) -> StateDeclaration:
+        """The declaration from the catalog snapshot after one ``SELECT version`` probe, once its READ is asked."""
+        self._ensure_available()
+        return _served_declaration(await self._asked_entry(name, OwnershipAct.READ))
+
+    async def _stored_ownership(self, name: str) -> StateOwnership | None:
+        scalars = await self._store.declaration_scalars(name)
+        return None if scalars is None else scalars.ownership
+
+    async def ownership_of_state(self, name: str) -> StateOwnership:
+        """The ownership of the state ``name``, whoever asks; an undeclared one is refused as one out of reach."""
+        self._ensure_available()
+        ownership = await self._stored_ownership(name)
+        if ownership is None:
+            raise absent_state(name)
+        return ownership
 
     async def put_declaration(
         self, decl: StateDeclaration, *, migration: StateMigration | None = None, origin: WriteOrigin | None = None
@@ -75,7 +111,9 @@ class _DeclarationMixin(_StatesServiceBase):
         :class:`MigrationProgramError` before anything is drained or locked.
 
         The effective schema is composed and stored under the attachments lock, so a concurrent
-        attachment write neither misses the new base schema nor is lost to it.
+        attachment write neither misses the new base schema nor is lost to it. A re-declare asks the state's EDIT;
+        a create is owned by the acting principal. The base schema renders with the right of the state's owner,
+        the migration runs in the view of whoever gives it.
         """
         self._ensure_available()
         await assert_templates_usable(declaration_template_refs(decl), ValueValidationError)
@@ -85,16 +123,30 @@ class _DeclarationMixin(_StatesServiceBase):
             raise ValueError("regimes are computed by the platform")
         if decl.updated_at is not None:
             raise ValueError("updated_at is set by the platform")
-        if migration is not None:
-            if await self._store.declaration_version(decl.name) is None:
-                raise nothing_to_migrate(decl.name)
-            await check_migration_program(f"state {decl.name!r}", migration)
+        async with owners_upsert(STATE_KIND, decl.name, read=lambda: self._stored_ownership(decl.name)) as held:
+            saved = await self._store_declaration(
+                decl, held.record or StateOwnership(owner=held.owner), held.record is None, migration, origin
+            )
+        return StateDeclarationSaved(declaration=decl, version=saved.version, held=saved.held, migrated=saved.migrated)
+
+    async def _store_declaration(
+        self,
+        decl: StateDeclaration,
+        ownership: StateOwnership,
+        creates: bool,
+        migration: StateMigration | None,
+        origin: WriteOrigin | None,
+    ) -> ChangedDeclaration:
+        """Judge and write ``decl``, its record held; ``creates`` when no state stands under its name."""
+        if migration is not None and creates:
+            raise nothing_to_migrate(decl.name)
+        await check_given_migration(decl.name, migration)
         # The base ``schema`` is the ``TemplatedText | dict`` union: resolve it ONCE here — the
         # save-and-use door — to its schema dict for validation and effective composition. An
         # unfetchable by-id schema (or one that does not render to a JSON object) fails the save
         # loudly, naming the field, never a silently empty schema. The UNION is stored as-is
         # (baseline), so a read serves the by-id reference back.
-        resolved_schema = await _resolve_state_schema(f"state {decl.name!r} schema", decl.schema_)
+        resolved_schema = await _resolve_state_schema(f"state {decl.name!r} schema", decl.schema_, ownership.owner)
         validate_schema(resolved_schema)
         stored_schema = decl.schema_.model_dump() if isinstance(decl.schema_, TemplatedText) else decl.schema_
         async with self.attachments_lock():
@@ -111,60 +163,58 @@ class _DeclarationMixin(_StatesServiceBase):
                     decl.default_subject_kind,
                     decl.retention_days,
                     effective_schema=effective_schema,
+                    ownership=ownership,
                     conn=conn,
                 )
 
-            saved = await self.apply_schema_change(
-                SchemaChange(state=decl.name, effective_schema=effective_schema, act="re-declare"),
-                write_row=write_row,
-                held_saves=held_saves,
-                migration=migration,
-                origin=origin,
-                creates=True,
-                check=removed_kinds_check(decl, held_saves),
-            )
-        return StateDeclarationSaved(declaration=decl, version=saved.version, held=saved.held, migrated=saved.migrated)
+            async with giver_view(migration):
+                return await self.apply_schema_change(
+                    SchemaChange(state=decl.name, effective_schema=effective_schema, act="re-declare"),
+                    write_row=write_row,
+                    held_saves=held_saves,
+                    migration=migration,
+                    origin=origin,
+                    creates=True,
+                    check=removed_kinds_check(decl, held_saves),
+                )
 
     async def delete_declaration(self, name: str) -> None:
         """Delete a state with its records, attachments, aliases and migration history.
 
-        Refuses while a registered consumer still binds it, whether or not the caller may open
+        Refuses while anything still holds it, whether or not the caller may open
         it, or for a save its drain did not count (:class:`DeclarationInUseError`). Runs under
         the attachments lock, so no binding save lands between the consumers' answer and the delete.
         """
         self._ensure_available()
-        if await self._store.declaration_version(name) is None:
-            raise StateNotFoundError(f"no state declared as {name!r}")
-        async with self.attachments_lock():
-            # Deleting the state under a pending save would leave a save whose declaration is gone.
+        owned = owners_write(STATE_KIND, name, OwnershipAct.DELETE, read=lambda: self.ownership_of_state(name))
+        async with owned, self.attachments_lock():
+            # An unapplied save's writes of the state would be lost with it.
             deadline = monotonic() + states_settings().outbox_drain_timeout_seconds
             await drain_state(self, name, deadline, held="raise", scan="delete_declaration")
-            consumers = await self.consumers(name)
-            binders = [c for c in consumers if c.unavailable is None]
-            if binders:
-                from tai42_skeleton.states.consumer_view import consumer_label, consumers_view
+            consumers = (await self.holders_of(frozenset({name})))[name]
+            if consumers:
+                from tai42_skeleton.operations.holders import holders_refusal
 
-                view = await consumers_view(binders)
-                raise DeclarationInUseError(
-                    f"state {name!r} is still bound by {', '.join(sorted(map(consumer_label, view.rows)))}"
-                    f" — {view.clearing('remove the binding(s) first')}"
+                refusal = await holders_refusal(
+                    f"state {name!r} cannot be deleted", consumers, "remove those references first"
                 )
+                raise DeclarationInUseError(str(refusal), extra=refusal.extra)
             await self._store.delete_declaration(name)
 
     async def stats(self, name: str) -> dict[str, Any]:
         """``{records, per_field, per_kind, consumers}`` for the listing."""
         self._ensure_available()
-        decl = await self._require_declaration(name)
+        entry = await self._asked_entry(name, OwnershipAct.READ)
         deadline = monotonic() + states_settings().outbox_drain_timeout_seconds
         held = await drain_state(self, name, deadline, held="skip", scan="stats")
         records, per_field, per_kind = await self._store.field_stats(name)
-        props = (await _resolve_state_schema(f"state {name!r} schema", decl["schema"])).get("properties", {})
-        consumers = await self.consumers(name)
+        props = (await self._resolve_base_schema(entry)).get("properties", {})
+        consumers = (await self.holders_of(frozenset({name})))[name]
         return {
             "records": records,
             "per_field": {f: per_field.get(f, 0) for f in props},
             "per_kind": per_kind,
-            "consumers": len([c for c in consumers if c.unavailable is None]),
+            "consumers": len(consumers),
             "held": [h.model_dump(mode="json") for h in held],
         }
 

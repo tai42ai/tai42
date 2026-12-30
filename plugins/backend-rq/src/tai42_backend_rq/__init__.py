@@ -8,7 +8,12 @@ and :class:`RqScheduleStore`), and the kit's ``backend_*`` tool surface over the
 same store and :class:`RqInspection`.
 """
 
-from tai42_kit.backend import register_inspection_tools, register_schedule_tools, register_task_branches
+from tai42_kit.backend import (
+    register_follow_up,
+    register_inspection_tools,
+    register_schedule_tools,
+    register_task_branches,
+)
 
 from tai42_backend_rq.backend import RqBackend
 from tai42_backend_rq.inspection import RqInspection
@@ -17,7 +22,9 @@ from tai42_backend_rq.settings import rq_settings
 from tai42_backend_rq.task_door import RqTaskDoor
 
 _store = RqScheduleStore()
-register_task_branches(RqTaskDoor(), _store, rq_settings, RqBackend.label)
+_door = RqTaskDoor()
+register_task_branches(_door, _store, rq_settings, RqBackend.label)
+register_follow_up(_door, rq_settings, __name__)
 register_schedule_tools(_store, rq_settings, RqBackend.label, __name__)
 register_inspection_tools(RqInspection(RqBackend.label), __name__)
 

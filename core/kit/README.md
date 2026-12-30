@@ -79,13 +79,16 @@ before. A loop that is not marked (one `asyncio.run` ends) refuses nothing: a le
 made on it after its last release opens a resource that stays open, so the code
 that ends such a loop leases nothing after that release.
 `close_retired_registries(epoch)` closes one retired epoch's registries on the
-running loop (the current epoch is refused); the retire of a serving generation
-calls it once that generation's work has drained or its drain budget has run out.
+running loop (the current epoch is refused).
 
 A backend whose pool gives each running job an OS thread with no loop running on
 it runs the job's coroutine on `tai42_kit.backend.PrivateLoop`, a loop the job's
 thread runs itself, one job at a time; the backend makes one per job or keeps one
-for job after job. While a job runs, the loop is its thread's current event loop,
+for job after job. A kept loop outlives client epochs, and nothing runs it between
+jobs: its keeper closes what the retired epochs left on it with
+`close_retired_epochs()` as a job ends, and is told of an epoch's retirement
+(`tai42_kit.clients.epoch_watch`) for the loops no job is running.
+While a job runs, the loop is its thread's current event loop,
 and the thread has none after, as with `asyncio.Runner`. An exception raised into
 the loop by none of its tasks (a pool's time limit from a signal handler) cancels
 the job's task and runs it to its end, its cleanup included, before the job raises
@@ -139,7 +142,10 @@ one ownership check of the schedule it names, and registers the schedule's owned
 with `tai42_app.ownership` over the same store; and
 `register_inspection_tools` registers the twelve task and worker tools
 (`INSPECTION_TOOLS`) over its worker inspection, a subclass of
-`tai42_kit.backend.BackendInspection`. A backend passes its package name
+`tai42_kit.backend.BackendInspection`. `register_follow_up` registers the hidden
+`backend_follow_up` tool over its `TaskDoor`: the platform runs it when a task with a
+`callback_kwargs` paused to ask and then ended, and it queues the callback over that end,
+which runs once. A backend passes its package name
 (`__name__`) as `module`: the tools are registered as tools of that package,
 tagged `backend`.
 
@@ -156,10 +162,14 @@ cancel a running task without stopping it, and a
 status reply is `{"status", "name"}`. `tai42_kit.backend.check_tool_surface`
 certifies a backend's registered tools against the surface.
 
-A schedule's job carries the schedule's name. When its fire is refused because
-the schedule's identity cannot be bound, the refusal is recorded on the same
-store (`ScheduleStore.set_fire_error`) and read back as the schedule's row
-`error`; the next fire that binds clears it.
+A schedule's job carries the schedule's name. When its fire fails, the
+schedule's identity refused or its target raising, the failure is recorded on the
+same store (`ScheduleStore.set_fire_outcome`) and read back as the schedule's row
+`error`; the next fire that works clears it. An error written on the row while a
+fire runs stands over that fire's outcome. The store decides that on the field the
+outcome replaces alone, by the one rule `tai42_kit.backend.error_written_since_read`:
+what else it composes a row's `error` from neither holds an outcome back nor is
+changed by it.
 
 ## Backend liveness
 

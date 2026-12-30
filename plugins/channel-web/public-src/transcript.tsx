@@ -2,12 +2,12 @@
  * The scrolling transcript: day dividers, gap-based message grouping, the
  * typing bubble, and tail-following with a "Jump to latest" escape hatch.
  *
- * SCROLL. While the reader is at the tail, new content pulls the view down;
- * scrolling up detaches the follow and reveals the jump button, which carries the
- * count of everything that arrived while detached. A send re-attaches it — the
- * visitor's own message is never something they missed. The jump is INSTANT and
- * CONTAINER-ONLY: a smooth or window-level scroll emits intermediate non-bottom
- * scroll events that flip the follow off again and drag the composer out of view.
+ * SCROLL. While the reader is at the tail, new content and every change of height (the
+ * region's own or its entries') pull the view down; scrolling up detaches the follow and
+ * reveals the jump button, which carries the count of everything that arrived while
+ * detached. A send re-attaches it — the visitor's own message is never something they
+ * missed. The jump is INSTANT and CONTAINER-ONLY: a reader's move up is told by where the
+ * jump left the view, and a window-level scroll drags the composer out of view.
  *
  * GROUPING is pure ({@link buildRows}) — one row per entry plus a divider per new
  * day, with a time stamp on the first entry of each group. A group breaks on a new
@@ -16,6 +16,7 @@
 import { ArrowDownIcon, Button, EmptyState, Spinner } from '@tai42/studio-sdk';
 import type { ReactElement } from 'react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 
 import { Bubble, type SendStatus } from '@/bubble';
 import { FormCard, type FormCardItem } from '@/form-card';
@@ -178,6 +179,8 @@ export function buildRows(entries: readonly TranscriptEntry[], now: number): Tra
 }
 
 export interface TranscriptProps {
+  /** The chat's name, which a question's form posts its reactions under. */
+  readonly identity: string;
   readonly entries: readonly TranscriptEntry[];
   /** How each settled question ended, by interaction id. */
   readonly settled: ReadonlyMap<string, SettledEnd>;
@@ -201,6 +204,7 @@ export interface TranscriptProps {
 }
 
 export function Transcript({
+  identity,
   entries,
   settled,
   typing,
@@ -214,6 +218,7 @@ export function Transcript({
   pinToken,
 }: TranscriptProps): ReactElement {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const entriesRef = useRef<HTMLDivElement | null>(null);
   const [pinned, setPinned] = useState(true);
   const [seen, setSeen] = useState(0);
   const [announce, setAnnounce] = useState(false);
@@ -230,18 +235,26 @@ export function Transcript({
   }, [today]);
   const rows = useMemo(() => buildRows(entries, today), [entries, today]);
 
-  // A manual scroll re-decides whether we are still at the tail: scrolling up
-  // detaches the follow (and reveals the jump affordance); scrolling back down
-  // re-arms it.
-  const onScroll = useCallback(() => {
-    const el = scrollRef.current;
-    if (el === null) return;
-    setPinned(isAtBottom(el));
-  }, []);
+  // Where the last scroll to the tail left the view.
+  const tailTopRef = useRef(0);
 
   const scrollToTail = useCallback(() => {
     const el = scrollRef.current;
-    if (el !== null) el.scrollTop = el.scrollHeight;
+    if (el === null) return;
+    el.scrollTop = el.scrollHeight;
+    tailTopRef.current = el.scrollTop;
+  }, []);
+
+  // Reaching the tail arms the follow; moving up from where it left the view detaches it
+  // (and reveals the jump affordance). The distance alone does not say the reader left: the
+  // event of the follow's own scroll comes a frame late, by when the content may have grown.
+  // Detaching is flushed, since a resize observed in this same frame would still pull the
+  // reader back.
+  const onScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (el === null) return;
+    if (isAtBottom(el)) setPinned(true);
+    else if (el.scrollTop < tailTopRef.current) flushSync(() => setPinned(false));
   }, []);
 
   // Follow the tail on new content while pinned. The typing bubble counts as
@@ -254,6 +267,19 @@ export function Transcript({
     setSeen(entries.length);
     scrollToTail();
   }, [growth, entries.length, pinned, scrollToTail]);
+
+  // Follow the tail through a change of height no entry brings: a picture that loads, a
+  // keyboard that opens, a window resized. A layout effect, so a reader who scrolls away is
+  // let go of in the same commit.
+  useLayoutEffect(() => {
+    const region = scrollRef.current;
+    const list = entriesRef.current;
+    if (!pinned || region === null || list === null) return;
+    const observer = new ResizeObserver(scrollToTail);
+    observer.observe(region);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [pinned, scrollToTail]);
 
   // A send re-arms the follow; the tail scroll and the unread count then fall out
   // of the effect above.
@@ -283,7 +309,7 @@ export function Transcript({
       <div
         ref={scrollRef}
         onScroll={onScroll}
-        className="tcw-transcript"
+        className={pinned ? 'tcw-transcript tcw-transcript--following' : 'tcw-transcript'}
         data-testid="transcript"
         role="log"
         aria-live={announce ? 'polite' : 'off'}
@@ -292,41 +318,44 @@ export function Transcript({
         // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- role="log" focusable scroll region for keyboard scroll
         tabIndex={0}
       >
-        {loading ? (
-          <div className="tcw-centered">
-            <Spinner label="Loading the conversation" />
-          </div>
-        ) : null}
-        {!loading && entries.length === 0 && !typing ? (
-          <div className="tcw-centered">
-            <EmptyState
-              title="Start the conversation"
-              description="Send a message and the reply lands right here."
-            />
-          </div>
-        ) : null}
-        {rows.map((row) =>
-          row.kind === 'day' ? (
-            <p key={row.key} className="tcw-day">
-              <span>{row.label}</span>
-            </p>
-          ) : row.kind === 'unavailable' ? (
-            <UnavailableNotice key={row.key} />
-          ) : (
-            <EntryRow
-              key={row.key}
-              row={row}
-              settled={settled}
-              locked={locked}
-              onAnswer={onAnswer}
-              onAnswered={onAnswered}
-              onRetry={onRetry}
-              onSend={onSend}
-              onSubmitForm={onSubmitForm}
-            />
-          ),
-        )}
-        {typing ? <TypingBubble /> : null}
+        <div ref={entriesRef} className="tcw-entries" data-testid="transcript-entries">
+          {loading ? (
+            <div className="tcw-centered">
+              <Spinner label="Loading the conversation" />
+            </div>
+          ) : null}
+          {!loading && entries.length === 0 && !typing ? (
+            <div className="tcw-centered">
+              <EmptyState
+                title="Start the conversation"
+                description="Send a message and the reply lands right here."
+              />
+            </div>
+          ) : null}
+          {rows.map((row) =>
+            row.kind === 'day' ? (
+              <p key={row.key} className="tcw-day">
+                <span>{row.label}</span>
+              </p>
+            ) : row.kind === 'unavailable' ? (
+              <UnavailableNotice key={row.key} />
+            ) : (
+              <EntryRow
+                key={row.key}
+                identity={identity}
+                row={row}
+                settled={settled}
+                locked={locked}
+                onAnswer={onAnswer}
+                onAnswered={onAnswered}
+                onRetry={onRetry}
+                onSend={onSend}
+                onSubmitForm={onSubmitForm}
+              />
+            ),
+          )}
+          {typing ? <TypingBubble /> : null}
+        </div>
       </div>
       {!pinned ? (
         <div className="tcw-jump-wrap">
@@ -347,6 +376,7 @@ export function Transcript({
 }
 
 interface EntryRowProps {
+  readonly identity: string;
   readonly row: Extract<TranscriptRow, { kind: 'entry' }>;
   readonly settled: ReadonlyMap<string, SettledEnd>;
   readonly locked: boolean;
@@ -358,6 +388,7 @@ interface EntryRowProps {
 }
 
 function EntryRow({
+  identity,
   row,
   settled,
   locked,
@@ -383,6 +414,7 @@ function EntryRow({
       ) : null}
       {entry.kind === 'question' ? (
         <QuestionCard
+          identity={identity}
           question={entry.question}
           settled={settled.get(entry.question.interactionId) ?? null}
           onAnswer={onAnswer}

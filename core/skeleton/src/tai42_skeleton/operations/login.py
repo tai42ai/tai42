@@ -25,14 +25,14 @@ import logging
 
 from pydantic import BaseModel, Field
 from tai42_contract.access_control import get_current_user_id
-from tai42_contract.accounts import LoginAttachingProvider
 from tai42_contract.accounts.models import InviteCredential, PasswordCredential
+from tai42_contract.secrets import SecretText
 
 from tai42_skeleton.access_control import management
 from tai42_skeleton.access_control.claim_links import ClaimLinkError
 from tai42_skeleton.access_control.claim_links import exchange_claim_token as _exchange_claim_token
 from tai42_skeleton.operations import NotFoundError, operation
-from tai42_skeleton.operations.accounts_providers import active_accounts_providers
+from tai42_skeleton.operations.accounts_providers import active_accounts_providers, active_login_attaching_provider
 from tai42_skeleton.operations.response_models.login import ClaimExchangeResult, LoginMethodsListing, LogoutResult
 from tai42_skeleton.plugins.settings import hosted_ui_settings
 
@@ -68,13 +68,10 @@ async def login_methods() -> dict:
     methods list).
     """
     methods: list[dict] = []
-    has_login_attaching = False
     for _name, provider in active_accounts_providers():
         methods.extend(method.model_dump(exclude_none=True) for method in provider.login_methods())
-        if isinstance(provider, LoginAttachingProvider):
-            has_login_attaching = True
     needs_setup = not await management.any_added_principal_exists()
-    setup_login = {"kinds": list(_SETUP_LOGIN_KINDS)} if has_login_attaching else None
+    setup_login = {"kinds": list(_SETUP_LOGIN_KINDS)} if active_login_attaching_provider() is not None else None
     return {
         "methods": methods,
         "needs_setup": needs_setup,
@@ -91,7 +88,7 @@ async def login_methods() -> dict:
     request_model=ClaimExchange,
     response_model=ClaimExchangeResult,
 )
-async def exchange_claim_token(token: str) -> dict:
+async def exchange_claim_token(token: SecretText) -> dict:
     """Burn a one-time claim token and return the raw API key it carried — the public exchange leg.
 
     The public exchange leg of QR onboarding: its route is public by declaration
@@ -122,7 +119,7 @@ async def exchange_claim_token(token: str) -> dict:
     errors=[NotFoundError],
     response_model=LogoutResult,
 )
-async def logout(candidates: list[str]) -> dict:
+async def logout(candidates: list[SecretText]) -> dict:
     """Revoke the caller's session by fanning ``revoke_session`` out over every candidate and provider.
 
     Fans out over every presented credential candidate and every registered accounts

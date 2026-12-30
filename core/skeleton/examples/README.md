@@ -95,9 +95,14 @@ tools: [..., 'greet', ...]
 greet -> Hello, World!
 ```
 
-Only `greet` came from the manifest's `tools:`. The rest are the server's own management
-operations, which it serves as tools unless the manifest's `api_tools` block switches that
-off (`api_tools: {enabled: false}`).
+`greet` is one of many: the server lists its own tools too. Most of them are its
+management operations, the ones that delete things included, and with access
+control off anyone who reaches the port can call them. To turn the management
+tools off, add this to the manifest:
+
+```yaml
+api_tools: {enabled: false}
+```
 
 From here, add a second tool: write its function in `myapp/tools.py`, with the same
 decorator, and add its name to `include` in `hello/manifest.yml` — a function that

@@ -21,7 +21,7 @@ from typing import Any
 
 from psycopg.errors import ForeignKeyViolation
 from tai42_contract.app import tai42_app
-from tai42_contract.errors import ErrorKind, OperationError, UnavailableError, error_kind
+from tai42_contract.errors import UnavailableError, error_kind
 from tai42_contract.sandbox import (
     SandboxError,
     SandboxFileNotFoundError,
@@ -36,10 +36,10 @@ from tai42_contract.sandbox.models import SandboxDirEntry
 from tai42_contract.sessions import SessionRecord
 
 from tai42_skeleton.operations.errors import (
+    REFUSAL_ANSWERS_BY_KIND,
     BadRequestError,
     ConflictError,
     NotFoundError,
-    NotSupportedError,
     PayloadTooLargeError,
 )
 from tai42_skeleton.operations.sessions.session_views import not_yours, reached_session
@@ -54,16 +54,6 @@ from tai42_skeleton.sessions.writes import session_write
 
 #: The ``error`` codes a ``wake`` that failed on an ``expired`` session ends with.
 _WAKE_FAILURE_CODES = frozenset({"wake_failed", "prepare_refused", "create_refused"})
-
-#: The door's answer to a refusal of the sandbox contract by the kind its class carries; the outside-the-workspace,
-#: platform-path, put-bound and not-found refusals are answered with the door's own texts in ``_provider_answered``
-#: before it.
-_REFUSAL_ANSWERS: dict[ErrorKind, type[OperationError]] = {
-    ErrorKind.BAD_INPUT: BadRequestError,
-    ErrorKind.NOT_FOUND: NotFoundError,
-    ErrorKind.CONFLICT: ConflictError,
-    ErrorKind.UNAVAILABLE: NotSupportedError,
-}
 
 
 def _now() -> datetime:
@@ -153,7 +143,7 @@ async def _files_clock(record: SessionRecord) -> AsyncIterator[None]:
 
     async def renew() -> None:
         while True:
-            await asyncio.sleep(record.idle_shutdown_seconds / 3)
+            await asyncio.sleep(record.idle_seconds / 3)
             await mark_files_act(record.id)
 
     renewal = asyncio.create_task(renew())
@@ -189,7 +179,7 @@ def _provider_answered(path: str) -> Iterator[None]:
     except SandboxFileNotFoundError as exc:
         raise NotFoundError(f"{path} is not in the workspace") from exc
     except SandboxRefusedError as exc:
-        raise _REFUSAL_ANSWERS[error_kind(exc)](str(exc)) from exc
+        raise REFUSAL_ANSWERS_BY_KIND[error_kind(exc)](str(exc)) from exc
     except SandboxError as exc:
         raise UnavailableError(f"the transfer was interrupted: {exc}") from exc
 

@@ -71,9 +71,10 @@ def create_role(
     grant: Annotated[list[str] | None, typer.Option("--grant", help="Repeatable tag=level (none/read/write).")] = None,
     description: Annotated[str, typer.Option("--description", help="Role description.")] = "",
 ) -> None:
-    """Create a role over a base tier with a per-tag grant map.
+    r"""Create a role over a base tier with a per-tag grant map.
 
-    Example: ``tai roles create ops --base-tier editor --grant presets=write --grant hooks=read``
+    Example: ``tai roles create ops --base-tier editor --grant presets=write \
+    --grant hooks=read``
     """
     ctx_obj = app_context(ctx)
     body = {
@@ -95,11 +96,15 @@ def edit_role(
     grant: Annotated[list[str] | None, typer.Option("--grant", help="Repeatable tag=level (none/read/write).")] = None,
     description: Annotated[str | None, typer.Option("--description", help="New description.")] = None,
 ) -> None:
-    """Edit a role's per-tag grant map (and optionally its description).
+    r"""Edit a role.
+
+    --grant TAG=LEVEL (repeatable) replaces the role's whole grant map with the grants given; --description sets
+    its description. To change one tag's grant and keep the rest, use: ``tai roles grants NAME --set TAG=LEVEL``.
 
     LIVE — every holder's reach changes on their next request.
 
-    Example: ``tai roles edit ops --grant hooks=write``
+    Example: ``tai roles edit ops --description "Operations" \
+    --grant presets=write --grant hooks=read``
     """
     ctx_obj = app_context(ctx)
     # Omit-means-keep: send ``grants`` only when ``--grant`` was passed (else the server

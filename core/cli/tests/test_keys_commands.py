@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import json
 import re
-import shlex
 
 import httpx
 import pytest
 
-from .remote_harness import data_response, run_cli, visible
+from .remote_harness import data_response, printed_examples, run_cli, visible
 
 
 def test_keys_create_returns_raw_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -590,19 +589,14 @@ def _no_request(_request: httpx.Request) -> httpx.Response:
 
 
 def test_validate_condition_s_printed_example_runs_as_copied(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("COLUMNS", "80")
-    shown = run_cli(monkeypatch, _no_request, ["keys", "validate-condition", "--help"])
-    assert shown.exit_code == 0, shown.output
-    (example,) = re.findall(r"``(tai keys validate-condition .*)``", shown.output)
-    program, *argv = shlex.split(example)
-    assert program == "tai"
+    [example] = printed_examples(monkeypatch, "keys", "validate-condition")
     seen: dict = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.update(json.loads(request.content))
         return data_response({"valid": True})
 
-    result = run_cli(monkeypatch, handler, argv)
+    result = run_cli(monkeypatch, handler, example)
     assert result.exit_code == 0, result.output
     assert seen == {"condition": {"content": ".scopes != []"}}
 

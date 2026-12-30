@@ -21,10 +21,17 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from tai42_contract.secrets import SecretText
 from tai42_contract.template import TemplatedText
 
 # A platform role name, or ``None`` when the policy is not written from a role template.
 _RoleName = Annotated[str, Field(min_length=1)] | None
+
+# Whose account a member action ends, or ``None`` where it ends none.
+_EndsAccount = Annotated[str, Field(min_length=1)] | None
+
+# What an account's end does with everything the account owns.
+OwnedChoice = Literal["keep", "delete"]
 
 # A directory row's provider-sourced text: ``None`` on a platform-held person's row.
 _ProviderText = Annotated[str, Field(min_length=1)] | None
@@ -126,7 +133,7 @@ class PasswordCredential(BaseModel):
 
     kind: Literal["password"] = "password"
     email: str = Field(min_length=1)
-    password: str = Field(min_length=1)
+    password: SecretText = Field(min_length=1)
 
 
 class InviteCredential(BaseModel):
@@ -202,6 +209,11 @@ class MemberAction(BaseModel):
     reference (a stored template id or inline content), so the wording is localizable
     through the platform's existing resource manager and never held as a literal here.
 
+    ``ends_account`` marks an action that ends an account: ``member`` where it ends every
+    principal of the row, else the name of the ``input_model`` field whose value is the one
+    principal it ends; ``None`` where the action ends none. An action that ends an account
+    takes the :data:`OwnedChoice` over what the account owns as its input field ``owned``.
+
     Not serialized to the wire (it carries class references), so
     ``arbitrary_types_allowed`` is safe.
     """
@@ -212,6 +224,7 @@ class MemberAction(BaseModel):
     label: TemplatedText
     scope: MemberActionScope
     destructive: bool = False
+    ends_account: _EndsAccount = None
     input_model: type[BaseModel]
     result_model: type[BaseModel]
 
@@ -224,9 +237,10 @@ class MemberActionDescriptor(BaseModel):
     declaration's :class:`TemplatedText` rendered at the door). ``provider_name`` is the
     display name the owning provider declares (never the platform's registry name) — the
     caller shows it next to the label so actions of different providers read apart.
+    ``ends_account`` is the declaration's own (:attr:`MemberAction.ends_account`).
     ``input_schema`` and ``result_schema`` are the declared models' ``model_json_schema()``
     — a caller renders a form and a read-only result view from them generically, with no
-    provider field name known to the platform.
+    provider field name known to the platform but the one ``ends_account`` gives.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -236,6 +250,7 @@ class MemberActionDescriptor(BaseModel):
     provider_name: str = Field(min_length=1)
     scope: MemberActionScope
     destructive: bool
+    ends_account: _EndsAccount
     input_schema: dict[str, Any]
     result_schema: dict[str, Any]
 
@@ -459,5 +474,6 @@ __all__ = [
     "MemberListing",
     "MemberPrincipalState",
     "MemberRow",
+    "OwnedChoice",
     "PasswordCredential",
 ]

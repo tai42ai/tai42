@@ -7,13 +7,15 @@ from __future__ import annotations
 import json
 
 import pytest
+from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.states.errors import (
     AttachConflictError,
     SchemaValidationError,
     StateNotFoundError,
     TemplateValidationError,
 )
-from tai42_contract.states.models import AttachBody, StateDeclaration
+from tai42_contract.states.models import AttachBody, StateDeclaration, StateTemplateDocument
+from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.tools.programs_attach_guard import preset_holder
@@ -59,7 +61,7 @@ async def test_attach_refuses_a_path_segment_that_is_no_object_key(svc: StatesSe
 
 async def test_attach_missing_template_raises(svc: StatesService) -> None:
     await svc.put_declaration(_STATE)
-    with pytest.raises(StateNotFoundError, match="no template"):
+    with pytest.raises(RecordOutOfReachError, match="is not yours or does not exist"):
         await svc.attach("alerts", "absent", AttachBody(path=["sub"]))
 
 
@@ -143,8 +145,8 @@ async def test_effective_schema_for_undeclared_raises(svc: StatesService) -> Non
 
 
 def test_register_consumer_lister_refuses_duplicate_kind(svc: StatesService) -> None:
-    async def lister(_state: str):
-        return []
+    async def lister(_states: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
+        return {}
 
     svc.register_consumer_lister("hook", lister)
     with pytest.raises(ValueError, match="already registered"):
@@ -319,3 +321,54 @@ async def test_attach_refuses_a_fragment_its_parameters_make_malformed(
     with pytest.raises(SchemaValidationError, match=f"template 'm'.*{match}"):
         await svc.attach("alerts", "m", AttachBody(path=path, parameters={"p": value}))
     assert await svc.list_attachments("alerts") == []
+
+
+def _limited(default: int) -> StateTemplateDocument:
+    """Template ``limited``: ``count`` at most ``limit``, its parameter defaulting to ``default``."""
+    return _template_doc(
+        "limited",
+        schema={"type": "object", "properties": {"count": {"type": "integer", "maximum": {"$parameter": "limit"}}}},
+        parameters={"limit": {"schema": {"type": "integer"}, "default": default}},
+    )
+
+
+async def _maximum(svc: StatesService) -> int:
+    effective = await svc.effective_schema_for("alerts")
+    return effective["properties"]["sub"]["properties"]["count"]["maximum"]
+
+
+async def test_an_attachment_keeps_the_parameters_its_author_gave_and_a_new_default_reaches_it(
+    svc: StatesService,
+) -> None:
+    await svc.put_declaration(_STATE)
+    await svc.put_template(_limited(5), replace=False)
+    await svc.attach("alerts", "limited", AttachBody(path=["sub"]))
+    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    assert store.attachments[("alerts", "limited")]["parameters"] == {}
+    assert await _maximum(svc) == 5
+
+    await svc.put_template(_limited(9), replace=True)
+    assert store.attachments[("alerts", "limited")]["parameters"] == {}
+    assert await _maximum(svc) == 9
+    (rendered,) = await svc.rendered_attachments("alerts")
+    assert rendered.parameters == {"limit": 9}
+
+
+async def test_a_parameter_the_author_gave_stands_over_a_new_default(svc: StatesService) -> None:
+    await svc.put_declaration(_STATE)
+    await svc.put_template(_limited(5), replace=False)
+    await svc.attach("alerts", "limited", AttachBody(path=["sub"], parameters={"limit": 7}))
+    await svc.put_template(_limited(9), replace=True)
+    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    assert store.attachments[("alerts", "limited")]["parameters"] == {"limit": 7}
+    assert await _maximum(svc) == 7
+
+
+async def test_a_parameter_the_template_drops_is_gone_from_an_attachment_that_never_gave_it(svc: StatesService) -> None:
+    await svc.put_declaration(_STATE)
+    await svc.put_template(_limited(5), replace=False)
+    await svc.attach("alerts", "limited", AttachBody(path=["sub"]))
+    schema = {"type": "object", "properties": {"count": {"type": "integer"}}}
+    await svc.put_template(_template_doc("limited", schema=schema), replace=True)
+    (rendered,) = await svc.rendered_attachments("alerts")
+    assert rendered.parameters == {}

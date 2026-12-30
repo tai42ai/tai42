@@ -14,6 +14,11 @@ from pydantic import Field
 from tai42_kit.utils.data import makefun_func_name
 from tai42_kit.utils.unset import UNSET, without_unset
 
+from tai42_skeleton.tools.binding.call_connection import (
+    CONNECTION_ARGUMENT,
+    branch_module,
+    presents_the_seams_connection,
+)
 from tai42_skeleton.tools.binding.in_process_run import in_process_body, preset_return
 from tai42_skeleton.tools.binding.preset_tool import PresetTool
 from tai42_skeleton.tools.binding.schema import _resolved_signature, schema_signature
@@ -24,7 +29,8 @@ def _runner_signature(tool: PresetTool) -> tuple[inspect.Signature, str | None]:
 
     A preset with an authored input presents its authored schema. Any other takes its parent
     function's own arguments, so it presents that function's resolved signature kept to the names
-    its ``parameters`` lists: its hidden arguments and every injected parameter are left to its run.
+    its ``parameters`` lists: its hidden arguments and every injected parameter are left to its run,
+    and the ``connection`` argument the connector seam added to the seam, which adds it to the branch too.
     Either way an optional argument's default is :data:`~tai42_kit.utils.unset.UNSET`: a default is
     applied by whoever declared it.
     """
@@ -33,7 +39,9 @@ def _runner_signature(tool: PresetTool) -> tuple[inspect.Signature, str | None]:
     parent = tool.parent_tool
     if not isinstance(parent, FunctionTool):
         raise TypeError(f"preset {tool.name!r} has no function base to branch")
-    properties = tool.parameters.get("properties", {})
+    properties = dict(tool.parameters.get("properties", {}))
+    if presents_the_seams_connection(tool):
+        del properties[CONNECTION_ARGUMENT]
     full = _resolved_signature(parent.fn)
     unknown = sorted(set(properties) - set(full.parameters))
     if unknown:
@@ -75,6 +83,7 @@ def _transformed_tool_runner(tool: PresetTool, fastmcp: Callable[[], FastMCP]) -
         signature,
         cast(Callable[[Any], Any], run),
         func_name=makefun_func_name(tool.name),
+        module_name=branch_module(tool),
         doc=cast(str, doc),
     )
 

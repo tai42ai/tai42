@@ -2,7 +2,7 @@
 -- skeleton component — baseline schema (migration 0001)
 -- ============================================================
 -- The full core-owned schema the skeleton features require: the connector
--- token store, OAuth client store and market catalog, the generic
+-- token store, OAuth client store and market catalog, the custom connectors, the generic
 -- versioned-document store and its role_audit append-only triggers, the
 -- access-control policy/route tables, the
 -- marketplace install-attribution record, the per-person settings overrides, the
@@ -14,56 +14,96 @@
 -- ------------------------------------------------------------
 -- Connectors — per-connection token store (durable source of truth)
 -- ------------------------------------------------------------
--- Durable home for hub OAuth connections. One row per connection, holding
--- the SAME AES-GCM-encrypted blob the redis-pg ConnectorTokenStore caches in Redis
--- (`encrypted_blob` is opaque ciphertext — the DB never sees plaintext). The
--- store reads Redis first and falls back to this table on a cache miss, so a
--- large fleet of connections never opens a Postgres connection per request.
+-- Durable home of the connections, one row each: its non-secret facts as columns
+-- and its secrets sealed beside them in `encrypted_blob`, AES-GCM ciphertext the DB
+-- never sees opened. The redis-pg ConnectorTokenStore caches a row in Redis and
+-- falls back to this table on a cache miss.
 --
 -- `connection_id` is the single global identity (uuid4, globally unique) and
 -- the whole primary key: the store is single-namespace, with no tenant
--- partition. `session_expires_at` is the effective session/refresh-token expiry
--- the API computed (provider expiry, capped by CONNECTORS_MAX_SESSION_TTL); it
--- lets a cache-miss repopulate Redis with the remaining TTL. Scopes and
--- per-token expiries live INSIDE the encrypted blob, not as columns — the store
--- treats the blob as opaque and nothing queries by them.
+-- partition. `session_expires_at` ends a session nothing wrote or used: a row past
+-- it is served by no read.
 --
--- `connector_id`, `owner`, `visibility` and `single` are the ONLY plaintext record
--- fields kept as columns, and only to back the two partial unique indexes that
--- arbitrate a connector of cardinality `one` (`single`): at most one `private`
--- connection per (connector, owner) and at most one `shared` connection per
--- connector. Two racing connects cannot both persist: the second write hits a
--- slot index and is rejected. A `many` connector's rows (`single` false) are
--- never arbitrated.
+-- `encrypted_blob` is empty on a connection ended with its secrets dropped unread.
+-- It is sealed for its row's connector, owner and visibility, so a row whose plain
+-- columns name another is refused where it is opened.
 --
--- `cache_version` is a per-row monotonic counter bumped on every durable write.
--- The redis-pg store carries it alongside the cached blob and applies a cache
--- write only when the incoming version is newer, so a slow cache-miss populate
--- holding an old snapshot can never overwrite a fresher entry a concurrent
--- writer already installed (cache-coherence fence).
+-- `single` says whether the connection holds the slot its `visibility` names on a
+-- connector of cardinality `one`; NULL on a `many` connector's, which holds none. Two
+-- partial unique indexes arbitrate the slots: at most one `private` connection per
+-- (connector, owner) and at most one `shared` connection per connector. A third
+-- arbitrates a `many` connector's accounts: at most one connection not `revoked` per
+-- (connector, account). Of two racing writes the second hits the index and is refused.
+--
+-- `cache_version` grows with every durable write, and is read off the clock so that it
+-- also outranks what a cache kept from another database holds. A cache write applies
+-- only when its version is newer, so a slow cache-miss populate holding an old snapshot
+-- never overwrites a fresher entry (cache-coherence fence).
 CREATE TABLE IF NOT EXISTS connector_connections (
-    connection_id      UUID         NOT NULL,
-    connector_id       TEXT         NOT NULL,
-    owner              TEXT         NOT NULL,
-    visibility         TEXT         NOT NULL CHECK (visibility IN ('private', 'shared')),
-    single             BOOLEAN      NOT NULL,
-    encrypted_blob     BYTEA        NOT NULL,
-    session_expires_at TIMESTAMPTZ,
-    cache_version      BIGINT       NOT NULL DEFAULT 1,
-    created_at         TIMESTAMPTZ  NOT NULL DEFAULT now(),
-    updated_at         TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    connection_id           UUID         NOT NULL,
+    connector_id            TEXT         NOT NULL,
+    connector_display_name  TEXT         NOT NULL,
+    way                     TEXT         NOT NULL,
+    kind                    TEXT         NOT NULL CHECK (kind IN ('oauth', 'form', 'external', 'none')),
+    owner                   TEXT         NOT NULL,
+    visibility              TEXT         NOT NULL CHECK (visibility IN ('private', 'shared')),
+    shared_with             TEXT,
+    runs_as                 TEXT,
+    runs_as_fingerprint     TEXT,
+    transferred_by          TEXT,
+    transferred_at          TIMESTAMPTZ,
+    account_identity        TEXT,
+    details                 JSONB        NOT NULL,
+    settings                JSONB        NOT NULL,
+    enabled_sub_services    TEXT[]       NOT NULL,
+    granted_scopes          TEXT[]       NOT NULL,
+    scopes_wanted           TEXT[]       NOT NULL,
+    access_token_expires_at TIMESTAMPTZ,
+    "grant"                 JSONB,
+    state                   TEXT         NOT NULL CHECK (state IN ('connected', 'expired', 'revoked', 'error')),
+    state_text              TEXT,
+    vendor_revocation       TEXT         CHECK (vendor_revocation IN ('revoked', 'skipped', 'failed')),
+    single                  BOOLEAN,
+    created_at              TIMESTAMPTZ  NOT NULL,
+    credential_written_at   TIMESTAMPTZ  NOT NULL,
+    encrypted_blob          BYTEA        NOT NULL,
+    session_expires_at      TIMESTAMPTZ,
+    cache_version           BIGINT       NOT NULL DEFAULT (extract(epoch FROM clock_timestamp()) * 1000000)::bigint,
+    updated_at              TIMESTAMPTZ  NOT NULL DEFAULT now(),
     PRIMARY KEY (connection_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS connector_connections_private_slot
     ON connector_connections (connector_id, owner) WHERE single AND visibility = 'private';
 CREATE UNIQUE INDEX IF NOT EXISTS connector_connections_shared_slot
     ON connector_connections (connector_id) WHERE single AND visibility = 'shared';
+CREATE UNIQUE INDEX IF NOT EXISTS connector_connections_account
+    ON connector_connections (connector_id, account_identity)
+    WHERE single IS NULL AND state <> 'revoked' AND account_identity IS NOT NULL;
 CREATE INDEX IF NOT EXISTS connector_connections_by_connector
     ON connector_connections (connector_id, owner);
 -- The `connection_id` primary key is the point-read path (`WHERE connection_id = %s`);
 -- the connector index serves the choice of a principal's connection at use (own
--- private and shared, one read); the listing read enumerates the table. The two
--- slot indexes arbitrate concurrent connects and shares of a `one` connector.
+-- private and shared, one read); the listing read enumerates the table.
+
+-- ------------------------------------------------------------
+-- Mounted servers' settings — the tools offered of a connector's mounted server, the
+-- extensions attached to them, by the server's own tool names, and the server's own
+-- timeouts and schema depth, as a manifest entry carries them. One row per server; no row
+-- is a server with nothing picked, nothing attached and no value of its own, and a NULL
+-- timeout or depth is the installation's.
+-- `sub_service` is NULL for the one server of a connector that has no sub-service;
+-- `NULLS NOT DISTINCT` keeps that row single too.
+CREATE TABLE IF NOT EXISTS mounted_server_settings (
+    connector_id          TEXT   NOT NULL,
+    sub_service           TEXT,
+    include               TEXT[] NOT NULL,
+    exclude               TEXT[] NOT NULL,
+    extensions            JSONB  NOT NULL,
+    call_timeout_seconds  DOUBLE PRECISION,
+    probe_timeout_seconds DOUBLE PRECISION,
+    schema_max_depth      INTEGER,
+    CONSTRAINT mounted_server_settings_server_unique UNIQUE NULLS NOT DISTINCT (connector_id, sub_service)
+);
 
 -- ------------------------------------------------------------
 -- Connectors — OAuth client store (sealed client credentials)
@@ -132,12 +172,12 @@ INSERT INTO connector_category (id, display_name, sort_order) VALUES
 ON CONFLICT (id) DO NOTHING;
 
 -- ------------------------------------------------------------
--- Managed entries' listed tools — GLOBAL, the deployment's, no owner and no
--- credential. One row per managed manifest entry (`<item>_<sub_service>`): the
--- server's `tools/list` answer, written by a connection's act that lists the
--- entry (or by a credential-less listing that answered), replaced by the next
--- such listing, deleted with the item's entries at the uninstall. Every worker
--- binds the entry's tools from it with no request to the server
+-- Connectors' listed tools — GLOBAL, the deployment's, no owner and no
+-- credential. One row per server of a connector, by the server's title: its
+-- `tools/list` answer, written by a connection's act that lists the server (or by
+-- a credential-less listing that answered), replaced by the next such listing,
+-- deleted with its connector. Every worker binds the server's tools from it with
+-- no request to the server
 -- (connectors.store.listing_store). `tools` is JSON: it reads back with its members in the
 -- order the server listed them. Its check refuses a NUL character or a lone surrogate.
 CREATE TABLE IF NOT EXISTS managed_entry_listings (
@@ -146,6 +186,33 @@ CREATE TABLE IF NOT EXISTS managed_entry_listings (
     tools         JSON         NOT NULL CHECK ((tools::jsonb) IS NOT NULL),
     listed_at     TIMESTAMPTZ  NOT NULL,
     PRIMARY KEY (title)
+);
+
+-- ------------------------------------------------------------
+-- Custom connectors — the connectors the deployment's people make and own, one row
+-- per record. It holds no secret. `connector_id` is written at the create and never
+-- changes; `name`, the prefix its tools are served under, is one record's alone: of
+-- two racing writes of a name the second is refused. `ownership` is the record's
+-- ownership fields as opaque JSONB. `definition` is JSON: its values by name read
+-- back in the order its maker wrote them. Its check refuses a NUL character or a
+-- lone surrogate.
+CREATE TABLE IF NOT EXISTS custom_connectors (
+    connector_id     TEXT COLLATE "C" NOT NULL,
+    name             TEXT             NOT NULL,
+    display_name     TEXT             NOT NULL,
+    description      TEXT             NOT NULL,
+    category         TEXT             NOT NULL,
+    type             TEXT             NOT NULL,
+    definition       JSON             NOT NULL CHECK ((definition::jsonb) IS NOT NULL),
+    credential       JSONB            NOT NULL,
+    prepared         JSONB            NOT NULL,
+    sandbox_profile  TEXT,
+    session_ttl_seconds BIGINT,
+    ownership        JSONB            NOT NULL,
+    created_at       TIMESTAMPTZ      NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ      NOT NULL DEFAULT now(),
+    PRIMARY KEY (connector_id),
+    CONSTRAINT custom_connectors_name_unique UNIQUE (name)
 );
 
 -- ============================================================
@@ -318,8 +385,12 @@ CREATE TABLE IF NOT EXISTS sessions (
     kind                  TEXT         NOT NULL,
     state                 TEXT         NOT NULL,
     keep_running          BOOLEAN      NOT NULL,
+    sandbox_profile       TEXT         NOT NULL,
     network               TEXT         NOT NULL CHECK (network IN ('none', 'internal', 'egress')),
+    cpu                   DOUBLE PRECISION,
+    memory_mb             BIGINT,
     disk_class            TEXT,
+    idle_seconds          BIGINT       NOT NULL CHECK (idle_seconds > 0),
     sandbox_session_id    TEXT,
     opened_at             TIMESTAMPTZ  NOT NULL DEFAULT now(),
     last_turn_at          TIMESTAMPTZ,
@@ -330,7 +401,6 @@ CREATE TABLE IF NOT EXISTS sessions (
     expiry_cause          TEXT         NOT NULL CHECK (expiry_cause IN ('lifetime', 'kind_state', 'account_ended')),
     kind_state_until      TIMESTAMPTZ,
     removal_at            TIMESTAMPTZ,
-    idle_shutdown_seconds BIGINT       NOT NULL CHECK (idle_shutdown_seconds > 0),
     open_work             JSONB        NOT NULL DEFAULT '{}'::jsonb,
     holder                TEXT,
     lease_until           TIMESTAMPTZ,
@@ -531,9 +601,8 @@ CREATE TABLE IF NOT EXISTS marketplace_installs (
     -- plugin (a PluginSpec whose every item is a data item and which names no
     -- `package`): it resolves from a `spec` pointer and installs nothing but its
     -- manifest entry, carrying its provenance in the same repository_url/tag/
-    -- artifact_ref/sha256 columns a github pin uses. `address` is an MCP server
-    -- installed by its address: an item the install created, no registry pin.
-    source         TEXT         NOT NULL CHECK (source IN ('pypi', 'github', 'spec', 'address')),
+    -- artifact_ref/sha256 columns a github pin uses.
+    source         TEXT         NOT NULL CHECK (source IN ('pypi', 'github', 'spec')),
     -- The git repository URL and tag the github pin came from (both NULL for a
     -- pypi source), kept for display/provenance. The install itself does NOT
     -- clone this tag: it downloads `artifact_ref` and verifies `sha256` (below).
@@ -581,6 +650,59 @@ CREATE TABLE IF NOT EXISTS stored_file_ownership (
 );
 
 -- ============================================================
+-- jq library files — one uploaded file of the jq library per row
+-- ============================================================
+-- `key` is the file's path as its maker typed it, `source` its text as typed and
+-- `ownership` its ownership fields as opaque JSONB. The copy the library builds from
+-- is an object of the content store (the storage provider, outside this database).
+CREATE TABLE IF NOT EXISTS jq_library_files (
+    key       TEXT COLLATE "C" PRIMARY KEY,
+    ownership JSONB NOT NULL,
+    source    TEXT  NOT NULL
+);
+
+-- ============================================================
+-- Sandbox profiles and variables — two owned kinds, one row per record
+-- ============================================================
+-- Each is keyed by the name its maker gave it, and `ownership` is its ownership
+-- fields as opaque JSONB. A sandbox profile's NULL limit is the reach's or the
+-- provider's own default. `default`, the deployment's and shared with everyone, is
+-- the profile a record that names none runs under.
+CREATE TABLE IF NOT EXISTS sandbox_profiles (
+    name          TEXT COLLATE "C" NOT NULL,
+    description   TEXT             NOT NULL DEFAULT '',
+    network       TEXT,
+    cpu           DOUBLE PRECISION CHECK (cpu > 0),
+    memory_mb     BIGINT           CHECK (memory_mb > 0),
+    disk_class    TEXT             CHECK (disk_class <> ''),
+    idle_seconds  BIGINT           NOT NULL CHECK (idle_seconds > 0),
+    ownership     JSONB            NOT NULL,
+    created_at    TIMESTAMPTZ      NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ      NOT NULL DEFAULT now(),
+    PRIMARY KEY (name)
+);
+
+INSERT INTO sandbox_profiles (name, idle_seconds, ownership) VALUES
+    ('default', 1800, '{"owner": "deployment", "visibility": "shared", "shared_with": "*", "enabled": true}')
+ON CONFLICT (name) DO NOTHING;
+
+-- A plain variable's text is `value`. A secret's is `sealed_value` alone, AES-GCM
+-- ciphertext with the variable's name as associated data; NULL is a secret whose
+-- value was emptied when the variable changed owner.
+CREATE TABLE IF NOT EXISTS variables (
+    name          TEXT COLLATE "C" NOT NULL,
+    secret        BOOLEAN          NOT NULL,
+    value         TEXT,
+    sealed_value  BYTEA,
+    ownership     JSONB            NOT NULL,
+    created_at    TIMESTAMPTZ      NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ      NOT NULL DEFAULT now(),
+    PRIMARY KEY (name),
+    CHECK (secret = (value IS NULL)),
+    CHECK (secret OR sealed_value IS NULL)
+);
+
+-- ============================================================
 -- Person limits — one per-person settings override per person
 -- ============================================================
 -- `person` is the person's key: the member id an accounts provider gives, or the
@@ -591,27 +713,27 @@ CREATE TABLE IF NOT EXISTS person_limits (
     max_open_sessions     BIGINT  CHECK (max_open_sessions > 0),
     max_agents            BIGINT  CHECK (max_agents > 0),
     max_lifetime_seconds  BIGINT  CHECK (max_lifetime_seconds > 0),
-    idle_shutdown_seconds BIGINT  CHECK (idle_shutdown_seconds > 0),
     network_reach         TEXT    CHECK (network_reach IN ('open', 'tools-only')),
     environment_reach     TEXT    CHECK (environment_reach IN ('base', 'custom')),
-    disk_class            TEXT    CHECK (disk_class <> ''),
+    share_with_everyone   BOOLEAN,
     PRIMARY KEY (person)
 );
 
 -- ============================================================
 -- Ownership acts — the one-record transfers and the ended principals
 -- ============================================================
--- `owner_transfers`: one row per administrator's one-record transfer, written in
--- the transaction of the owner rewrite, with the three principals' display names
--- and the former owner's kind as they stood at the transfer, so the former owner's
--- notification reads the row and never a principal row a removal deleted since.
--- `told_at` is set with the notification's write. `principal_ends`: one row per
--- ended principal that had something to work on, written in the principal guard's
--- transaction with the account's change; `works_on` is what the act works on and
--- `expired`, `revoked`, `removed_with_account`, `passed` and `needs_key` what each
--- step did. In both tables `holder` and `lease_until` are the worker's hold: a row
--- whose `holder` is NULL or whose `lease_until` has passed is lapsed, and every
--- write of a holding worker is fenced by its `holder`.
+-- `owner_transfers`: one row per administrator's one-record transfer, with the
+-- three principals' display names and the former owner's kind as they stood at the
+-- transfer, so the former owner's notification reads the row and never a principal
+-- row a removal deleted since. `landed_at` marks that the transfer's owner rewrite
+-- landed; `told_at` is set with the notification's write. `principal_ends`: one row
+-- per ended principal that had something to work on, written in the principal
+-- guard's transaction with the account's change; `works_on` is what the act works
+-- on, `holders` what depended on each removed thing, and `expired`, `revoked`,
+-- `removed_with_account`, `passed`, `needs_key` and `released` what each step did.
+-- In both tables `holder` and `lease_until` are the worker's hold: a row whose `holder` is
+-- NULL or whose `lease_until` has passed is lapsed, and every write of a holding
+-- worker is fenced by its `holder`.
 CREATE TABLE IF NOT EXISTS owner_transfers (
     id                  UUID         NOT NULL,
     kind                TEXT         NOT NULL,
@@ -624,6 +746,7 @@ CREATE TABLE IF NOT EXISTS owner_transfers (
     transferred_by      TEXT         NOT NULL,
     transferred_by_name TEXT         NOT NULL,
     transferred_at      TIMESTAMPTZ  NOT NULL,
+    landed_at           TIMESTAMPTZ,
     told_at             TIMESTAMPTZ,
     holder              TEXT,
     lease_until         TIMESTAMPTZ,
@@ -643,11 +766,13 @@ CREATE TABLE IF NOT EXISTS principal_ends (
     administrator_kind    principal_kind NOT NULL,
     kind                  TEXT         NOT NULL CHECK (kind IN ('disabled', 'removed')),
     works_on              JSONB        NOT NULL,
+    holders               JSONB        NOT NULL DEFAULT '[]'::jsonb,
     expired               JSONB        NOT NULL DEFAULT '[]'::jsonb,
     revoked               JSONB        NOT NULL DEFAULT '[]'::jsonb,
     removed_with_account  JSONB        NOT NULL DEFAULT '[]'::jsonb,
     passed                JSONB        NOT NULL DEFAULT '[]'::jsonb,
     needs_key             JSONB        NOT NULL DEFAULT '[]'::jsonb,
+    released              JSONB        NOT NULL DEFAULT '[]'::jsonb,
     written_at            TIMESTAMPTZ  NOT NULL DEFAULT now(),
     done_at               TIMESTAMPTZ,
     administrator_told_at TIMESTAMPTZ,
@@ -671,9 +796,10 @@ CREATE INDEX IF NOT EXISTS principal_ends_owner_untold_idx ON principal_ends (pr
 -- `parent_id`); `tool_meta` is a per-tool row keyed by tool name carrying a
 -- display name, a folder placement, user tags, and a tri-state hidden override.
 -- Both are plain single-tenant tables (each user runs their own stack). Rows are
--- written by the tool_meta store and cascaded by the preset lifecycle; a dangling
--- overlay row for an uninstalled plugin tool is kept by design (the UI hides it,
--- and it returns on reinstall).
+-- written by the tool_meta store and cascaded by the preset lifecycle; the rows of
+-- a connector's tools go with the connector, and a dangling overlay row for a tool an
+-- uninstalled plugin registered itself is kept by design (the UI hides it, and it
+-- returns on reinstall).
 CREATE TABLE IF NOT EXISTS tool_folders (
     id         UUID         NOT NULL DEFAULT gen_random_uuid(),
     name       TEXT         NOT NULL,

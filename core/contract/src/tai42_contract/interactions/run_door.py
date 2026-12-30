@@ -9,7 +9,9 @@ from pydantic import BaseModel, ConfigDict
 from tai42_contract.interactions.binding_in_force import BindingInForce, binding_in_force
 from tai42_contract.interactions.caller_ask_landing import CallerAskLanding, door_caller_ask_landing
 from tai42_contract.interactions.continuation import DeliveryAddress
+from tai42_contract.interactions.follow_up import RunFollowUp, current_follow_up
 from tai42_contract.interactions.models.deferred_binding import DeferredBinding
+from tai42_contract.ownership.record_frame import RecordFrame
 from tai42_contract.states import StateContext
 from tai42_contract.states.context import current_state_context
 
@@ -23,7 +25,8 @@ class RunDoor(BaseModel):
     with no receiver. ``identity`` and ``fingerprint`` are the execution identity the run acts as, ``None`` for a run
     with none bound. ``deferred_binding`` is the door's state binding, applied once at the run's own end.
     ``state_context`` is whom the run's writes are about, ``caller_ask_landing`` the door's declaration of whether a
-    caller ask lands.
+    caller ask lands. ``record_frames`` are the records the run itself is dispatched under, outermost first, and
+    ``follow_up`` what follows its own end, ``None`` for a run nothing follows.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -35,6 +38,8 @@ class RunDoor(BaseModel):
     deferred_binding: DeferredBinding | None
     state_context: StateContext | None
     caller_ask_landing: CallerAskLanding | None
+    record_frames: tuple[RecordFrame, ...]
+    follow_up: RunFollowUp | None
 
 
 class SeenRunDoor(NamedTuple):
@@ -75,6 +80,8 @@ def see_run_door() -> SeenRunDoor | None:
         ),
         state_context=current_state_context(),
         caller_ask_landing=door_caller_ask_landing(),
+        record_frames=tai42_app.interactions.run_record_frames(),
+        follow_up=current_follow_up(),
     )
     return SeenRunDoor(door, in_force)
 

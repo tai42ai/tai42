@@ -21,11 +21,12 @@ from psycopg.errors import UniqueViolation
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.accounts.errors import LastAdminError
 from tai42_kit.settings import reset_all_settings
-from tests._store_sql import execute_store_sql
+from tai42_kit.time_testing import poll_until
+from tests._store_sql import a_statement_waits_on_a_lock, execute_store_sql
 
 from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.settings import access_control_settings
-from tai42_skeleton.access_control.store import PostgresAccessControlStore
+from tai42_skeleton.access_control.store import PostgresAccessControlStore, RouteChange, public_route, scope_route
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 
 from .._env_gated_tiers import require_real_pg
@@ -113,10 +114,10 @@ async def test_delete_policy_deletes_only_the_row_of_the_named_key(
 async def test_route_url_unique_upsert_repoints_in_place(store: tuple[PostgresAccessControlStore, str]) -> None:
     s, token = store
     url = f"/{token}/x"
-    await s.add_url_to_scope(f"scope-{token}-a", url, pattern=rf"/{token}/x/\d+")
+    await s.place_routes([scope_route(f"scope-{token}-a", url, pattern=rf"/{token}/x/\d+")])
     # ``ON CONFLICT (url)`` against the real ``UNIQUE (url)`` re-points the single row rather
     # than inserting a second: the scope changes and the dropped pattern clears.
-    await s.add_url_to_scope(f"scope-{token}-b", url)
+    await s.place_routes([scope_route(f"scope-{token}-b", url)])
     assert await s.fetch_route(url) == f"scope-{token}-b"
     assert await s.get_all_existing_patterns() == {}
     scopes = await s.get_all_existing_scopes()
@@ -128,24 +129,15 @@ async def test_scope_strip_cascade_runs_as_real_array_remove(store: tuple[Postgr
     scope = f"scope-{token}-a"
     keep = f"scope-{token}-keep"
     user = f"{token}-u1"
-    await s.add_url_to_scope(scope, f"/{token}/a")
-    await s.add_url_to_scope(keep, f"/{token}/keep")
+    await s.place_routes([scope_route(scope, f"/{token}/a")])
+    await s.place_routes([scope_route(keep, f"/{token}/keep")])
     await s.create_policy(user, [scope, keep, "*"])
     # ``remove_scope`` deletes the route (its exclusive lock) then strips the scope from every
     # policy in one ``UPDATE ... array_remove(scopes, %s) WHERE %s = ANY(scopes) RETURNING`` —
     # genuine TEXT[] semantics the fake only mimics. The wildcard and the kept scope survive.
     deleted, affected = await s.remove_scope(scope)
     assert deleted == 2  # one route row + one policy stripped
-    assert affected == [
-        (
-            user,
-            {
-                "scopes": [keep, "*"],
-                "policy_data": {},
-                "condition": None,
-            },
-        )
-    ]
+    assert affected == {user: {"scopes": [keep, "*"], "policy_data": {}, "condition": None}}
     body = await s.get_policy_body(user)
     assert body is not None
     assert body["scopes"] == [keep, "*"]
@@ -169,21 +161,90 @@ async def test_remove_url_cascade_reads_last_route_via_any(store: tuple[Postgres
     s, token = store
     scope = f"scope-{token}-a"
     user = f"{token}-u1"
-    await s.add_url_to_scope(scope, f"/{token}/a")
-    await s.add_url_to_scope(scope, f"/{token}/b")
+    await s.place_routes([scope_route(scope, f"/{token}/a")])
+    await s.place_routes([scope_route(scope, f"/{token}/b")])
     await s.create_policy(user, [scope])
-    # Two routes back the scope, so dropping one leaves it live (the ``LIMIT 1`` emptiness
+    # Two routes back the scope, so dropping one leaves it live (the emptiness
     # probe still finds ``/b``): no cascade.
-    existed, affected = await s.remove_url_from_scope(f"/{token}/a")
-    assert existed is True
-    assert affected == []
+    assert await s.remove_url_from_scope(f"/{token}/a") == RouteChange()
     body = await s.get_policy_body(user)
     assert body is not None
     assert body["scopes"] == [scope]
     # Dropping the last route empties the scope, so the cascade strips it from the policy.
-    existed, affected = await s.remove_url_from_scope(f"/{token}/b")
-    assert existed is True
-    assert affected == [(user, {"scopes": [], "policy_data": {}, "condition": None})]
+    assert await s.remove_url_from_scope(f"/{token}/b") == RouteChange(
+        emptied_scopes=(scope,), rewritten={user: {"scopes": [], "policy_data": {}, "condition": None}}
+    )
+
+
+async def test_a_url_moved_or_pinned_strips_the_scope_it_emptied(
+    store: tuple[PostgresAccessControlStore, str],
+) -> None:
+    s, token = store
+    moved, pinned, user = f"scope-{token}-moved", f"scope-{token}-pinned", f"{token}-u1"
+    await s.place_routes([scope_route(moved, f"/{token}/a")])
+    await s.place_routes([scope_route(pinned, f"/{token}/b")])
+    await s.create_policy(user, [moved, pinned, "*"])
+
+    change = await s.place_routes([scope_route(f"scope-{token}-new", f"/{token}/a", pattern=rf"/{token}/a/\d+")])
+    body = await s.get_policy_body(user)
+    assert body is not None
+    assert body["scopes"] == [pinned, "*"]
+    assert change == RouteChange(emptied_scopes=(moved,), rewritten={user: body})
+
+    change = await s.place_routes([public_route(f"/{token}/b")])
+    body = await s.get_policy_body(user)
+    assert body is not None
+    assert body["scopes"] == ["*"]
+    assert change == RouteChange(emptied_scopes=(pinned,), rewritten={user: body})
+
+
+async def test_routes_placed_together_strip_only_the_scopes_the_whole_change_emptied(
+    store: tuple[PostgresAccessControlStore, str],
+) -> None:
+    s, token = store
+    kept, gone_1, gone_2 = (f"scope-{token}-{name}" for name in ("kept", "gone-1", "gone-2"))
+    user = f"{token}-u1"
+    await s.place_routes(
+        [scope_route(kept, f"/{token}/a"), scope_route(gone_1, f"/{token}/b"), scope_route(gone_2, f"/{token}/c")]
+    )
+    await s.create_policy(user, [kept, gone_1, gone_2])
+    change = await s.place_routes(
+        [
+            scope_route(kept, f"/{token}/d", rf"/{token}/d/\d+"),
+            scope_route(f"scope-{token}-new", f"/{token}/a"),
+            public_route(f"/{token}/b"),
+            scope_route(f"scope-{token}-new", f"/{token}/c"),
+        ]
+    )
+    assert change == RouteChange(
+        emptied_scopes=(gone_1, gone_2), rewritten={user: {"scopes": [kept], "policy_data": {}, "condition": None}}
+    )
+    mappings = await s.get_all_route_mappings()
+    assert {url: value for url, value in mappings.items() if token in url} == {
+        f"/{token}/a": f"scope-{token}-new",
+        f"/{token}/b": access_control_settings().public_resource_id,
+        f"/{token}/c": f"scope-{token}-new",
+        f"/{token}/d": kept,
+    }
+    patterns = await s.get_all_existing_patterns()
+    assert {url: pattern for url, pattern in patterns.items() if token in url} == {f"/{token}/d": rf"/{token}/d/\d+"}
+
+
+async def test_the_conditioned_policies_are_every_one_with_a_condition_by_id_or_inline(
+    store: tuple[PostgresAccessControlStore, str],
+) -> None:
+    s, token = store
+    by_id = {"id": "jq/gate", "content": None, "kwargs": {}}
+    inline = {"id": None, "content": "{% include 'jq/gate' %}", "kwargs": {}}
+    await s.create_policy(f"{token}-by-id", ["*"], condition=by_id)
+    await s.create_policy(f"{token}-inline", ["*"], condition=inline)
+    # A policy written with no condition holds a JSON null; a row inserted without the column holds an SQL one.
+    await s.create_policy(f"{token}-none", ["*"])
+    await execute_store_sql("INSERT INTO access_control_policies (user_id) VALUES (%s)", (f"{token}-no-column",))
+    conditions = {
+        user_id: body["condition"] for user_id, body in await s.list_conditioned_policies() if token in user_id
+    }
+    assert conditions == {f"{token}-by-id": by_id, f"{token}-inline": inline}
 
 
 async def test_grant_and_remove_serialize_under_row_lock_coupling(
@@ -199,7 +260,7 @@ async def test_grant_and_remove_serialize_under_row_lock_coupling(
     s, token = store
     scope = f"scope-{token}-race"
     user = f"{token}-u1"
-    await s.add_url_to_scope(scope, f"/{token}/race")
+    await s.place_routes([scope_route(scope, f"/{token}/race")])
 
     async def _grant() -> None:
         # The removal may commit first: the scope then has no live route, so the grant is
@@ -218,6 +279,107 @@ async def test_grant_and_remove_serialize_under_row_lock_coupling(
         assert scope not in body["scopes"]
 
 
+async def test_a_grant_and_a_move_of_the_scope_s_last_url_serialize(
+    store: tuple[PostgresAccessControlStore, str],
+) -> None:
+    """A grant of a scope beside the move of its last url to another one. The grant shares the
+    lock on the route row the move takes whole, so one waits for the other and no policy is left
+    holding the scope with no address."""
+    s, token = store
+    scope = f"scope-{token}-race"
+    user = f"{token}-u1"
+    await s.place_routes([scope_route(scope, f"/{token}/race")])
+
+    async def _grant() -> None:
+        with contextlib.suppress(ValueError):
+            await s.create_policy(user, [scope])
+
+    await asyncio.gather(_grant(), s.place_routes([scope_route(f"scope-{token}-new", f"/{token}/race")]))
+
+    assert await s.fetch_route(f"/{token}/race") == f"scope-{token}-new"
+    body = await s.get_policy_body(user)
+    assert body is None or scope not in body["scopes"]
+
+
+async def test_a_move_waits_for_the_grant_that_holds_the_scope_s_route_and_strips_it(
+    store: tuple[PostgresAccessControlStore, str],
+) -> None:
+    s, token = store
+    scope = f"scope-{token}-race"
+    user = f"{token}-u1"
+    await s.place_routes([scope_route(scope, f"/{token}/race")])
+    async with s._pool() as pool, pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+        await s._lock_and_validate_scopes(cur, [scope])
+        move = asyncio.create_task(s.place_routes([scope_route(f"scope-{token}-new", f"/{token}/race")]))
+        await poll_until(a_statement_waits_on_a_lock)
+        await cur.execute("INSERT INTO access_control_policies (user_id, scopes) VALUES (%s, %s)", (user, [scope, "*"]))
+    change = await move
+    assert change.emptied_scopes == (scope,)
+    assert change.rewritten[user]["scopes"] == ["*"]
+    body = await s.get_policy_body(user)
+    assert body is not None
+    assert body["scopes"] == ["*"]
+
+
+@pytest.mark.parametrize(
+    ("first", "second"), [("move", "move"), ("remove", "remove"), ("move", "remove"), ("remove", "move")]
+)
+async def test_two_writes_that_take_a_scope_s_last_two_urls_strip_it(
+    store: tuple[PostgresAccessControlStore, str], monkeypatch: pytest.MonkeyPatch, first: str, second: str
+) -> None:
+    """The second write starts while the first has written and not committed: it waits for the first,
+    then finds the scope with no url left."""
+    s, token = store
+    scope, user = f"scope-{token}-race", f"{token}-u1"
+    await s.place_routes([scope_route(scope, f"/{token}/a"), scope_route(scope, f"/{token}/b")])
+    await s.create_policy(user, [scope, "*"])
+
+    async def _write(by: PostgresAccessControlStore, kind: str, url: str) -> RouteChange | None:
+        if kind == "remove":
+            return await by.remove_url_from_scope(url)
+        return await by.place_routes([scope_route(f"scope-{token}-new", url)])
+
+    held = PostgresAccessControlStore()
+    strip = held._strip_emptied_scopes
+    others: list[asyncio.Task[RouteChange | None]] = []
+
+    async def _strip_then_meet_the_other(cur: Any, left: set[str]) -> RouteChange:
+        change = await strip(cur, left)
+        other = asyncio.create_task(_write(s, second, f"/{token}/b"))
+        others.append(other)
+
+        async def _waits_or_ended() -> bool:
+            return other.done() or await a_statement_waits_on_a_lock()
+
+        await poll_until(_waits_or_ended)
+        return change
+
+    monkeypatch.setattr(held, "_strip_emptied_scopes", _strip_then_meet_the_other)
+    assert await _write(held, first, f"/{token}/a") == RouteChange()
+    change = await others[0]
+
+    assert scope not in (await s.get_all_existing_scopes()).values()
+    body = await s.get_policy_body(user)
+    assert body is not None
+    assert body["scopes"] == ["*"]
+    assert change == RouteChange(emptied_scopes=(scope,), rewritten={user: body})
+
+
+async def test_an_unpin_beside_a_write_of_the_same_url_waits_and_leaves_the_new_scope(
+    store: tuple[PostgresAccessControlStore, str],
+) -> None:
+    s, token = store
+    url, scope = f"/{token}/a", f"scope-{token}-new"
+    await s.place_routes([public_route(url)])
+    async with s._pool() as pool, pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+        await s._lock_routes(cur, [url])
+        unpin = asyncio.create_task(s.unpin_public_route(url))
+        await poll_until(a_statement_waits_on_a_lock)
+        await cur.execute("UPDATE access_control_routes SET scope_id = %s WHERE url = %s", (scope, url))
+    assert await unpin is False
+    assert await s.fetch_route(url) == scope
+
+
 @pytest.mark.parametrize("user_id_suffix", ["auth0|abc:123", "user@example.com", "naïve-Ünïcode"])
 async def test_oidc_subject_and_metachar_scope_round_trip(
     store: tuple[PostgresAccessControlStore, str], user_id_suffix: str
@@ -229,7 +391,7 @@ async def test_oidc_subject_and_metachar_scope_round_trip(
     # Postgres identities are parameterized COLUMN values, so a subject / scope carrying
     # ``:``/``@``/unicode is a plain bound value with no key-encoding hazard — the real driver
     # round-trips it verbatim, no charset guard.
-    await s.add_url_to_scope(scope, url)
+    await s.place_routes([scope_route(scope, url)])
     await s.create_policy(user, [scope])
     assert await s.fetch_route(url) == scope
     body = await s.get_policy_body(user)
@@ -240,8 +402,8 @@ async def test_oidc_subject_and_metachar_scope_round_trip(
 async def test_settings_public_marker_excluded_by_real_filter(store: tuple[PostgresAccessControlStore, str]) -> None:
     s, token = store
     public = access_control_settings().public_resource_id
-    await s.add_url_to_scope(f"scope-{token}-a", f"/{token}/a")
-    await s.pin_route_public(f"/{token}/open")
+    await s.place_routes([scope_route(f"scope-{token}-a", f"/{token}/a")])
+    await s.place_routes([public_route(f"/{token}/open")])
     # The ``scope_id <> marker`` filter runs in SQL: the public row is absent from the scope
     # enumeration but present in the full mapping a backup round-trips.
     scopes = await s.get_all_existing_scopes()
@@ -404,11 +566,12 @@ async def test_guard_counts_only_enabled_admins(store: tuple[PostgresAccessContr
     # From a1's view exactly one OTHER enabled admin (a2) counts; the conditioned editor and
     # the disabled admin are excluded by the shared predicate and the enabled filter.
     async with s.principal_guard_txn() as guard:
-        assert await guard.count_other_enabled_admins(a1) == 1
+        assert await guard.count_other_enabled_admins([a1]) == 1
+        assert await guard.count_other_enabled_admins([a1, a2]) == 0
     # Delete a2 and a1 becomes the last enabled admin.
     await s.delete_principal(a2)
     async with s.principal_guard_txn() as guard:
-        assert await guard.count_other_enabled_admins(a1) == 0
+        assert await guard.count_other_enabled_admins([a1]) == 0
 
 
 async def test_concurrent_delete_principal_one_wins(store: tuple[PostgresAccessControlStore, str]) -> None:

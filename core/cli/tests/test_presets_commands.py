@@ -655,7 +655,7 @@ def test_presets_kwargs_help_names_the_reference_convention(monkeypatch: pytest.
     def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - help never calls the API
         return data_response({})
 
-    for command in ("create", "save-version", "validate"):
+    for command in ("create", "save-version", "validate", "validate-version"):
         result = run_cli(monkeypatch, handler, ["presets", command, "--help"])
         assert result.exit_code == 0, result.output
         text = visible(result.output)
@@ -668,9 +668,10 @@ def test_presets_kwargs_help_names_the_reference_convention(monkeypatch: pytest.
 _COMMANDS = {
     "create": (["presets", "create", "greet", "--base-tool", "echo", "--description", "d"], "/api/presets"),
     "save-version": (["presets", "save-version", "greet"], "/api/presets/greet/versions"),
-    "validate": (["presets", "validate", "greet"], "/api/presets/validate"),
+    "validate": (["presets", "validate", "greet", "--base-tool", "echo"], "/api/presets/validate"),
+    "validate-version": (["presets", "validate-version", "greet"], "/api/presets/greet/versions/validate"),
 }
-_CLEARING = ["save-version", "validate"]
+_CLEARING = ["save-version", "validate-version"]
 
 _SCHEMA = {"type": "object", "properties": {"x": {"type": "string"}}}
 _SCHEMA_REFERENCE = {"id": "schema_template", "kwargs": {"n": 1}}
@@ -854,8 +855,35 @@ def test_a_set_option_with_its_clear_is_a_usage_error(
         "--clear-output-map",
     ],
 )
-def test_create_has_no_clear(monkeypatch: pytest.MonkeyPatch, clear: str) -> None:
-    assert "No such option" in _refused(monkeypatch, "create", [clear])
+@pytest.mark.parametrize("command", ["create", "validate"])
+def test_a_create_and_its_dry_run_have_no_clear(monkeypatch: pytest.MonkeyPatch, command: str, clear: str) -> None:
+    assert "No such option" in _refused(monkeypatch, command, [clear])
+
+
+def test_validate_leaves_an_omitted_description_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _run(monkeypatch, "validate", []) == {"name": "greet", "base_tool": "echo", "fixed_kwargs": {}}
+
+
+def test_validate_needs_a_base_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - never reached
+        raise AssertionError("a refused command sent a request")
+
+    result = run_cli(monkeypatch, handler, ["presets", "validate", "greet"])
+    assert result.exit_code == 2
+    assert "--base-tool" in visible(result.output)
+
+
+def test_validate_version_sends_an_empty_draft(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _run(monkeypatch, "validate-version", []) == {}
+
+
+def test_validate_version_sends_the_fields_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    options = ["--kwargs", '{"n":2}', "--description", "new", "--extensions", "[]"]
+    assert _run(monkeypatch, "validate-version", options) == {
+        "fixed_kwargs": {"n": 2},
+        "description": "new",
+        "extensions": [],
+    }
 
 
 def test_the_save_version_emptiness_refusal_names_every_option(monkeypatch: pytest.MonkeyPatch) -> None:

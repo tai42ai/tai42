@@ -321,7 +321,10 @@ async def test_an_api_event_turn_failing_without_a_reply_waits_out_an_error_with
     _wire_tool(monkeypatch, raising(RunTerminalFailed(OUTCOME)))
 
     result = await turn_module.submit_event(
-        "tool-api", event_submission(address="u-7", wait_seconds=WAIT_TIMEOUT_S), "alice", client_connected=_connected
+        "tool-api",
+        event_submission(address="alice/u-7", wait_seconds=WAIT_TIMEOUT_S),
+        "alice",
+        client_connected=_connected,
     )
     await _settle()
 
@@ -339,7 +342,7 @@ async def test_an_api_event_turn_failing_without_a_reply_posts_an_error_with_no_
     _wire_tool(monkeypatch, raising(RunTerminalFailed(OUTCOME)))
 
     result = await turn_module.submit_event(
-        "tool-api", event_submission(address="u-7"), "alice", client_connected=_connected
+        "tool-api", event_submission(address="alice/u-7"), "alice", client_connected=_connected
     )
     await _settle()
 
@@ -358,7 +361,7 @@ async def test_an_api_event_turn_failing_with_a_reply_posts_the_reply(conversati
     _wire_tool(monkeypatch, raising(RunTerminalFailed(OUTCOME, reply=_REPLY)))
 
     result = await turn_module.submit_event(
-        "tool-api", event_submission(address="u-7"), "alice", client_connected=_connected
+        "tool-api", event_submission(address="alice/u-7"), "alice", client_connected=_connected
     )
     await _settle()
 

@@ -52,6 +52,7 @@ def is_same_origin_path(value: str) -> bool:
 # What a composed link appends to each path that must carry no query of its own.
 _APPENDED_TO_PATH = {
     "login_path": "an invite link appends its own query",
+    "connectors_path": "a connector's page appends its id",
     "sessions_path": "a session's page appends its id",
 }
 
@@ -59,7 +60,8 @@ _APPENDED_TO_PATH = {
 class HostedUiSettings(TaiBaseSettings):
     """``HOSTED_UI_*``: the page addresses of the hosted UI this deployment serves.
 
-    Claim links, invite links, the OAuth redirect URI, the connectors landing page and a session's
+    Claim links, invite links, the OAuth redirect URI, the connectors landing page, a connector's page
+    (``<connectors_path>/<connector id>``, where a session's connect question leads) and a session's
     page (``<sessions_path>/<session id>``, where a session's ask is answered) are composed from these,
     so a hosted UI that serves its pages elsewhere declares it here.
     ``oauth_callback_path`` is registered with external OAuth providers: changing it registers
@@ -86,7 +88,10 @@ class HostedUiSettings(TaiBaseSettings):
         ),
     )
     connectors_path: str = Field(
-        default="/connectors", description="Path of the hosted UI's connectors page, where a Connect flow lands."
+        default="/connectors",
+        description=(
+            "Path of the hosted UI's connectors page, where a Connect flow lands; a link to a connector opens it."
+        ),
     )
     sessions_path: str = Field(
         default="/sessions", description="Path of the hosted UI's sessions page; a link to a session opens it."
@@ -102,7 +107,7 @@ class HostedUiSettings(TaiBaseSettings):
             )
         return value
 
-    @field_validator("login_path", "sessions_path")
+    @field_validator("login_path", "connectors_path", "sessions_path")
     @classmethod
     def _path_carries_no_query(cls, value: str, info: ValidationInfo) -> str:
         if "?" in value:

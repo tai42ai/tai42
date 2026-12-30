@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING
 
 from tai42_contract.presets import CARRY_FORWARD
 
+from tai42_skeleton.tools.tier import resolve_run_tier
+
 from .base import _Facet
 
 if TYPE_CHECKING:
@@ -29,7 +31,7 @@ if TYPE_CHECKING:
     from tai42_contract.states import StateBinding
     from tai42_contract.template import TemplatedText
     from tai42_contract.tool_meta import ToolMetaStore
-    from tai42_contract.versioning import VersionedStore
+    from tai42_contract.versioning import ActiveVersion, VersionedStore
 
     from tai42_skeleton.app.route_registry import RouteAction
 
@@ -100,13 +102,12 @@ class PresetsFacet(_Facet):
         from tai42_skeleton.operations.presets import _create_preset_core, _create_response
         from tai42_skeleton.presets.store import stored_preset_ownership
 
-        combos = extensions or []
-        record, report, cross = await _create_preset_core(
+        record, body, report, cross = await _create_preset_core(
             name,
             base_tool,
             description,
             fixed_kwargs,
-            combos,
+            extensions or [],
             output_schema,
             input_schema,
             input_map=input_map,
@@ -117,13 +118,7 @@ class PresetsFacet(_Facet):
         )
         return _create_response(
             name,
-            base_tool,
-            description,
-            combos,
-            output_schema,
-            input_schema,
-            input_map=input_map,
-            output_map=output_map,
+            body,
             active_version=record.active_version,
             ownership=stored_preset_ownership(record),
             report=report,
@@ -148,8 +143,9 @@ class PresetsFacet(_Facet):
         """Save a new preset version in-process, returning the version row the HTTP save door returns.
 
         Shared response builder — the two doors cannot drift. Omitted fields carry the active value forward
-        (``input_schema``, ``input_map`` and ``output_map`` via the ``CARRY_FORWARD`` sentinel;
-        ``output_schema`` only when ``output_schema_provided`` is ``True``).
+        (``input_schema``, ``input_map`` and ``output_map`` via the ``CARRY_FORWARD`` sentinel). With
+        ``output_schema_provided`` ``False`` the active ``output_schema`` is kept; with it ``True`` the
+        given one is stored, ``None`` clearing it.
 
         The tier fence is OFF for the reason :meth:`create` states — the registration-tier
         fence authorizes a request principal at the HTTP doors, and an in-process caller
@@ -157,18 +153,20 @@ class PresetsFacet(_Facet):
         every content check stays on.
         """
         from tai42_skeleton.operations.presets import _save_version_core, _save_version_response
+        from tai42_skeleton.presets.version_draft import VersionDraft
 
         row, report, notes = await _save_version_core(
             name,
-            fixed_kwargs=fixed_kwargs,
-            extensions=extensions,
-            output_schema=output_schema,
-            output_schema_provided=output_schema_provided,
-            description=description,
-            input_schema=input_schema,
-            input_map=input_map,
-            output_map=output_map,
-            state_binding=state_binding,
+            VersionDraft(
+                fixed_kwargs=fixed_kwargs,
+                extensions=extensions,
+                description=description,
+                output_schema=output_schema if output_schema_provided else CARRY_FORWARD,
+                input_schema=input_schema,
+                input_map=input_map,
+                output_map=output_map,
+                state_binding=state_binding,
+            ),
             tags=tags,
             enforce_tier=False,
         )
@@ -199,8 +197,8 @@ class PresetsFacet(_Facet):
         return self._app._registration_tier_registry.register(base_tool, tier)
 
     def registration_tier(self, base_tool: str) -> RouteAction | None:
-        """Return the registration tier declared for ``base_tool``, or ``None`` when none is declared."""
-        return self._app._registration_tier_registry.get(base_tool)
+        """Return the tier of the tool ``base_tool`` settles on, or ``None`` when none is declared."""
+        return resolve_run_tier(self._app, base_tool)
 
     def register_seed(self, seed: PresetSeed) -> None:
         """Register a preset seed applied at startup and on reload."""
@@ -241,25 +239,25 @@ class PresetsFacet(_Facet):
         The body-only projection of :meth:`list_active_versioned_bodies`: its one store query and its
         store gate, so a deployment with no skeleton database answers ``{}``.
         """
-        return {name: body for name, (_version, body) in (await self.list_active_versioned_bodies()).items()}
+        return {name: active.body for name, active in (await self.list_active_versioned_bodies()).items()}
 
-    async def list_active_versioned_bodies(self) -> dict[str, tuple[int, PresetBody]]:
-        """Every stored preset's ``(active_version, active_body)``, keyed by name — one batched JOIN read.
+    async def list_active_versioned_bodies(self) -> dict[str, ActiveVersion[PresetBody]]:
+        """Every stored preset's active version, its body and its record's identity, by name — one batched JOIN read.
 
         The one read of the stored-preset population and its one store gate: a deployment with no
         skeleton database has no stored presets, so it answers ``{}`` and opens no store. A configured
-        store that cannot be read raises. The version pointer and its body are captured TOGETHER (never
+        store that cannot be read raises. The record, its version pointer and its body are captured TOGETHER (never
         a skewed second read). Reached through the concrete ``_versioned_store``.
         """
         from tai42_kit.db import component_store_configured
 
         from tai42_skeleton.db import SKELETON_COMPONENT
-        from tai42_skeleton.presets.store import stored_preset_body
+        from tai42_skeleton.presets.store import stored_active_version
 
         if not component_store_configured(SKELETON_COMPONENT):
             return {}
         raw = await self._app._versioned_store.list_active_version_and_body("preset")
-        return {name: (version, stored_preset_body(body)) for name, (version, body) in raw.items()}
+        return {name: stored_active_version(active) for name, active in raw.items()}
 
     async def list_version_bodies(self) -> dict[str, list[tuple[int, PresetBody]]]:
         """Every version's ``(version, body)`` of every stored preset, keyed by name, oldest first — one read.
@@ -280,8 +278,8 @@ class PresetsFacet(_Facet):
             name: [(version, stored_preset_body(body)) for version, body in versions] for name, versions in raw.items()
         }
 
-    async def get_active_versioned_body(self, name: str) -> tuple[int, PresetBody]:
-        """One preset's ``(active_version, active_body)``, read TOGETHER in one JOIN.
+    async def get_active_versioned_body(self, name: str) -> ActiveVersion[PresetBody]:
+        """One preset's active version, its body and its record's identity, read TOGETHER in one JOIN.
 
         The version-aware sibling of ``store.get_active_body`` used by the edit-reload
         path so the freshly-active version is retained beside the body it re-binds.
@@ -293,13 +291,13 @@ class PresetsFacet(_Facet):
         from tai42_contract.presets.errors import PresetNotFoundError
         from tai42_contract.versioning.errors import DocumentNotFoundError
 
-        from tai42_skeleton.presets.store import stored_preset_body
+        from tai42_skeleton.presets.store import stored_active_version
 
         try:
-            version, body = await self._app._versioned_store.get_active_version_and_body("preset", name)
+            active = await self._app._versioned_store.get_active_version_and_body("preset", name)
         except DocumentNotFoundError as exc:
             raise PresetNotFoundError(name) from exc
-        return version, stored_preset_body(body)
+        return stored_active_version(active)
 
     async def used_by(self, name: str) -> list[str]:
         """The other presets whose active bodies compose preset ``name`` as a tool, sorted.

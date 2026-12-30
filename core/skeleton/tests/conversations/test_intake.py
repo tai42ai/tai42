@@ -10,6 +10,7 @@ from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations.pair_code_mask import PAIR_CODE_MASK
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import intake as intake_module
@@ -34,6 +35,7 @@ from .conftest import (
     serve_tool,
 )
 from .delivery_harness import pass_delivery_lease
+from .pairing_harness import seed_target_config
 
 
 async def test_accept_channel_happy_path(conversations_env, monkeypatch):
@@ -1079,3 +1081,40 @@ async def test_api_submit_with_form_tag_stamps_the_record_and_the_tool_payload(c
     assert record is not None
     assert record.inbound_form_tag == "ref-42"
     assert record.caller_view()["inbound_form_tag"] == "ref-42"
+
+
+@pytest.mark.parametrize("multichannel", [True, False])
+async def test_a_message_carrying_a_pairing_code_is_stored_masked_whatever_its_admission(
+    conversations_env, monkeypatch, multichannel
+):
+    monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
+    caps_module._CAPS_CACHE.clear()
+    seed_target_config(conversations_env, target_name="echo", multichannel=multichannel)
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), FakeChannel())
+    _wire_tool(monkeypatch, echo)
+    statuses, texts, forms = [], [], []
+
+    for provider_id in ("PID1", "PID2", "PID3"):
+        message_id = await turn_module.accept(
+            "twilio",
+            "+15550001111",
+            "+15550002222",
+            "+15550002222",
+            "it is LINK-ABCD1234",
+            provider_id,
+            medium_message_id=None,
+            reply_to_medium_message_id=None,
+            form={"code": "LINK-ABCD1234"},
+        )
+        await _settle()
+        record = await _store().get_record(message_id)
+        assert record is not None
+        assert (record.multichannel, record.pairing) == (multichannel, multichannel)
+        statuses.append(record.delivery_status)
+        texts.append(record.inbound_text)
+        forms.append(record.inbound_form)
+
+    assert statuses == [DeliveryStatus.DELIVERED, DeliveryStatus.DELIVERED, DeliveryStatus.SHED]
+    stored = PAIR_CODE_MASK if multichannel else "LINK-ABCD1234"
+    assert texts == [f"it is {stored}"] * 3
+    assert forms == [{"code": stored}] * 3

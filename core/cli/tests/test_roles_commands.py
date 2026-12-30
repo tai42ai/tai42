@@ -12,7 +12,7 @@ import json
 import httpx
 import pytest
 
-from .remote_harness import data_response, run_cli
+from .remote_harness import data_response, run_cli, visible
 
 
 def _capture():
@@ -53,6 +53,19 @@ def test_edit_with_grant_and_description_sends_both(monkeypatch) -> None:
     assert result.exit_code == 0, result.output
     assert captured["body"]["grants"] == {"hooks": "read"}
     assert captured["body"]["description"] == "d"
+
+
+def test_edit_help_says_grant_replaces_the_map_and_names_the_one_tag_command(monkeypatch) -> None:
+    handler, _ = _capture()
+    result = run_cli(monkeypatch, handler, ["roles", "edit", "--help"])
+    assert result.exit_code == 0, result.output
+    shown = visible(result.output).replace("`", "")
+    assert (
+        "Edit a role. --grant TAG=LEVEL (repeatable) replaces the role's whole grant map with the grants given; "
+        "--description sets its description. To change one tag's grant and keep the rest, use: "
+        "tai roles grants NAME --set TAG=LEVEL. LIVE — every holder's reach changes on their next request. "
+        'Example: tai roles edit ops --description "Operations" \\ --grant presets=write --grant hooks=read'
+    ) in shown
 
 
 def test_grants_set_parses_and_posts(monkeypatch) -> None:

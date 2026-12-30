@@ -89,17 +89,37 @@ async def caller_view[R](
     ``record_of`` answers the record a row names (``None``: it names none); ``count_row`` builds the
     row that stands for the withheld ones of one kind.
     """
-    placed = [(row, record_of(row)) for row in rows]
-    records = [record for _row, record in placed if record is not None]
+    return (await caller_views([rows], record_of=record_of, count_row=count_row))[0]
+
+
+async def caller_views[R](
+    lists: Sequence[Sequence[R]],
+    *,
+    record_of: Callable[[R], NamedRecord | None],
+    count_row: Callable[[WithheldRecords], R],
+) -> list[CallerView[R]]:
+    """:func:`caller_view` of each of ``lists``, in their order; the role and the records are read once for all."""
+    placed = [[(row, record_of(row)) for row in rows] for rows in lists]
+    records = [record for rows in placed for _row, record in rows if record is not None]
     readable = await readable_feature_tags({record.tag for record in records})
     read = await _records_read(records, readable)
+    return [_view_of(rows, readable, read, count_row) for rows in placed]
+
+
+def _view_of[R](
+    placed: Sequence[tuple[R, NamedRecord | None]],
+    readable: frozenset[str],
+    read: set[tuple[str, str]],
+    count_row: Callable[[WithheldRecords], R],
+) -> CallerView[R]:
+    """The rows, each with the record it names, as a caller reading the tags ``readable`` and the records ``read``."""
 
     def withheld(record: NamedRecord) -> bool:
         return record.tag not in readable or (
             record.owned_kind is not None and (record.owned_kind, record.name) not in read
         )
 
-    counts = Counter((record.kind, record.tag) for record in records if withheld(record))
+    counts = Counter((record.kind, record.tag) for _row, record in placed if record is not None and withheld(record))
     view: list[R] = []
     counted: set[tuple[str, str]] = set()
     for row, record in placed:
@@ -115,5 +135,5 @@ async def caller_view[R](
         rows=view,
         withheld_tags=sorted({tag for _kind, tag in counts if tag not in readable}),
         withheld_records=any(tag in readable for _kind, tag in counts),
-        named=len(rows) - counts.total(),
+        named=len(placed) - counts.total(),
     )

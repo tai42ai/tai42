@@ -75,7 +75,7 @@ def test_an_operation_whose_route_is_not_served_is_not_listed_and_its_call_is_an
                         answer = await client.call_tool_mcp(name, {})
                         assert answer.isError
                         texts = [getattr(block, "text", None) for block in answer.content]
-                        assert texts == [f"Unknown tool: {name!r}"]
+                        assert texts == [f"unknown tool: {name}"]
                         with pytest.raises(UnknownToolError):
                             await app.tools.run_tool(name, {})
                         await _decide(name)
@@ -124,7 +124,7 @@ def test_a_call_on_a_retired_generations_server_is_refused_once_a_reload_drops_i
                     answer = await client.call_tool_mcp(_CONFIG_OPERATION, {})
                     texts = [getattr(block, "text", None) for block in answer.content]
                     assert answer.isError, texts
-                    assert texts == [f"Unknown tool: {_CONFIG_OPERATION!r}"]
+                    assert texts == [f"unknown tool: {_CONFIG_OPERATION}"]
                     assert answer.structuredContent is None
 
     asyncio.run(run())

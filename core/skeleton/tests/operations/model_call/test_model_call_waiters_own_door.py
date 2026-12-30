@@ -35,6 +35,7 @@ from tai42_skeleton.utils.finite_json import UnstorableJsonError
 
 from ..._fakes.access_control_gate import set_access_control
 from ..._fakes.scripted_chat import ScriptedChatModel, answer
+from ..._fakes.settled_attaches import settled
 from ._another_driver import (
     DOOR_LANDS,
     LateParkingRun,
@@ -103,7 +104,7 @@ async def test_a_run_whose_door_the_store_cannot_read_back_is_refused_as_it_woul
     with at_door("holders"):
         one, persons = await held_call_paused_on(platform, "caller", "user")
     deep = DeferredBinding(
-        binding=StateBinding.model_validate({"states": [{"state": "s"}]}),
+        attaches=settled(StateBinding.model_validate({"states": [{"state": "s"}]})),
         run_input={"x": nested_lists(230)},
         door_id="ones",
         run_delivery_id="run-of-first",

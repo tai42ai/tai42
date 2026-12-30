@@ -161,6 +161,7 @@ class InteractionsSettings(TaiBaseSettings):
             "cut 3 seconds before it (at half of a deadline under 6 seconds), so its own failure handling runs "
             "inside the deadline; the reaction then fails and the person sees the error."
         ),
+        json_schema_extra={"own_of": "form"},
     )
 
     callback_gone_text: str = Field(

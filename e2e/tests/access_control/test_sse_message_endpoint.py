@@ -2,10 +2,8 @@
 
 ``tai serve --transport sse`` serves the event stream at ``/sse`` and mounts the message
 endpoint at ``/messages``; a client posts to ``/messages?session_id=...`` (or
-``/messages/?session_id=...``). Both spellings reduce to the canonical ``/messages``, a
-recorded credential-gated surface: an unauthenticated post is refused 401, and an
-authenticated editor passes the gate and reaches the transport (which answers for the
-unknown session itself).
+``/messages/?session_id=...``). Under either spelling an unauthenticated post is refused
+401, and an authenticated editor passes the gate and is not refused.
 """
 
 from __future__ import annotations

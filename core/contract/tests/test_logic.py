@@ -59,6 +59,7 @@ def _oauth_record(**overrides: Any) -> ConnectionRecord:
         "owner": "alice",
         "connection_id": UUID,
         "connector_id": "acme",
+        "connector_display_name": "Acme",
         "way": "signin",
         "kind": "oauth",
         "account_identity": "alice@example.invalid",
@@ -66,7 +67,9 @@ def _oauth_record(**overrides: Any) -> ConnectionRecord:
         "access_token": "a-token",
         "refresh_token": "r-token",
         "access_token_expires_at": datetime.now(UTC),
+        "single": True,
         "created_at": datetime.now(UTC),
+        "credential_written_at": datetime.now(UTC),
     }
     base.update(overrides)
     return ConnectionRecord(**base)
@@ -77,19 +80,22 @@ def _noauth_record(**overrides: Any) -> ConnectionRecord:
         "owner": "alice",
         "connection_id": UUID,
         "connector_id": "local",
+        "connector_display_name": "Local",
         "way": "token",
         "kind": "form",
         "enabled_sub_services": ["files"],
         "config_values": {"api_key": "secret-v"},
+        "single": True,
         "created_at": datetime.now(UTC),
+        "credential_written_at": datetime.now(UTC),
     }
     base.update(overrides)
     return ConnectionRecord(**base)
 
 
-def test_to_storage_json_exposes_oauth_token_plaintext():
+def test_to_sealed_json_exposes_oauth_token_plaintext():
     rec = _oauth_record()
-    data = json.loads(rec.to_storage_json())
+    data = json.loads(rec.to_sealed_json())
     assert data["access_token"] == "a-token"
     assert data["refresh_token"] == "r-token"
     # oauth carries no config_values.
@@ -98,9 +104,9 @@ def test_to_storage_json_exposes_oauth_token_plaintext():
     assert "a-token" not in repr(rec)
 
 
-def test_to_storage_json_exposes_config_values_and_null_tokens():
+def test_to_sealed_json_exposes_config_values_and_null_tokens():
     rec = _noauth_record()
-    data = json.loads(rec.to_storage_json())
+    data = json.loads(rec.to_sealed_json())
     assert data["access_token"] is None
     assert data["refresh_token"] is None
     assert data["config_values"] == {"api_key": "secret-v"}

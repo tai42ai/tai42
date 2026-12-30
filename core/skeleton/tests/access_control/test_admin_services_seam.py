@@ -23,6 +23,7 @@ from tai42_skeleton.access_control.role_surface import seed_default_roles
 from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.settings import AccessControlSettings
 
+from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.memory_versioned_store import MemoryVersionedStore
 from .._identity_provider import install_sole_identity_provider
 from .conftest import FakeAccessControlPg, FakeRedis, SpyApiKeyProvider, install_access_control_redis
@@ -44,6 +45,14 @@ class _StandInDirectory:
         self.seen_at_write: list[Any] = []
         self.write_fault: Exception | None = None
 
+    def acting(self) -> str | None:
+        return self._admin.acting_principal()
+
+    async def admit(self, person: str, role: str) -> None:
+        await self._admin.create_principal(
+            person, kind="human", display_name=person, created_by=self.acting(), role=role
+        )
+
     async def change_role(self, person: str, role: str) -> None:
         await self._admin.apply_role(person, role)
 
@@ -57,7 +66,7 @@ class _StandInDirectory:
         self.suspended.add(person)
 
     async def forget(self, person: str) -> None:
-        await self._admin.remove_policy(person)
+        await self._admin.remove_policy(person, None)
 
     async def roles_of(self, people: list[str]) -> Mapping[str, str | None]:
         return await self._admin.principal_roles(people)
@@ -123,6 +132,19 @@ async def test_roles_are_read_through_the_seam(pg: FakeAccessControlPg, director
     _admin_principal(pg, "person-2")
     await directory.change_role("person-2", "editor")
     assert await directory.roles_of(["person-1", "person-2", "nobody"]) == {"person-1": "admin", "person-2": "editor"}
+
+
+async def test_a_person_created_through_the_seam_by_an_administrator_s_key_names_the_administrator(
+    pg: FakeAccessControlPg, directory: _StandInDirectory
+) -> None:
+    await seed_default_roles()
+    with bound_caller_identity("person-1-key", owner="person-1", is_admin=True):
+        await directory.admit("person-2", "viewer")
+    assert pg.principal("person-2")["created_by"] == "person-1"
+
+
+async def test_nobody_acts_where_no_caller_is_bound(directory: _StandInDirectory) -> None:
+    assert directory.acting() is None
 
 
 async def test_the_provider_s_credential_write_runs_after_the_principal_s_change_inside_the_call(

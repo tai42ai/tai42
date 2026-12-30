@@ -10,7 +10,7 @@
 import { expect, type APIResponse } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 
-import { apiHeaders, resolveWebVisitorId, uniq, WEB_SESSION_COOKIE } from './helpers';
+import { apiHeaders, resolveWebVisitorId, uniq, webSessionCookie } from './helpers';
 import { usesFetchStreams } from './engine-tags';
 import { test } from './test';
 
@@ -31,7 +31,7 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     expect(put.status(), await put.text()).toBe(200);
     try {
       await page.goto(`/api/channels/web/chat/${identity}`);
-      const token = (await page.context().cookies()).find((c) => c.name === WEB_SESSION_COOKIE)?.value;
+      const token = (await page.context().cookies()).find((c) => c.name === webSessionCookie(identity))?.value;
       expect(token, 'the chat page minted no web-session cookie').toBeTruthy();
       const visitorId = await resolveWebVisitorId(token as string);
 

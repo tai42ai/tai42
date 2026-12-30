@@ -36,7 +36,7 @@ def _pg(stack: TaiStack) -> psycopg.Connection:
 async def _fresh_idp_connection(stack: TaiStack, oauth_idp: OAuthIdp) -> str:
     """The caller's one ``e2e_idp`` connection, made now: started on A, completed on B."""
     api_a = stack.api(port=stack.port_a)
-    await set_vendor_app(api_a, IDP_CONNECTOR, IDP_CONNECTOR, oauth_idp.base_url)
+    await set_vendor_app(api_a, IDP_CONNECTOR, oauth_idp.base_url)
     await disconnect_all(api_a, IDP_CONNECTOR, DEPLOYMENT_PRINCIPAL)
     return await connect_oauth(api_a, stack.api(port=stack.port_b), IDP_CONNECTOR)
 
@@ -117,6 +117,9 @@ async def test_kek_rotation_serves_via_ring_and_converges(connections_stack: Tai
     result = await api_a.post("/api/connections/tokens/reencrypt")
     assert result["failed"] == 0, f"re-encrypt sweep reported failures: {result}"
     assert result["reencrypted"] >= 1, f"sweep re-encrypted nothing: {result}"
+    # The vendor app the sign-in was made with is sealed under the same key.
+    assert result["clients_failed"] == 0, f"re-encrypt sweep reported failures: {result}"
+    assert result["clients_reencrypted"] >= 1, f"sweep re-encrypted no vendor app: {result}"
 
     connections_stack.rotate_connectors_kek(new_kek=key_b, previous=[])
     assert (await _resolve(connections_stack, connections_stack.port_b)).get("resolved"), (

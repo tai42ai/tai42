@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from types import SimpleNamespace
+from typing import Any
+
 import pytest
+from tai42_contract.app import tai42_app
 from tai42_contract.presets import PresetSpec
+from tai42_kit.presets.testing import StoredPresets
 
 import tai42_skeleton.runs.chokepoint as chokepoint
 from tai42_skeleton.app import instance
@@ -25,6 +31,17 @@ def spy_store(monkeypatch) -> RecordingRunIndexStore:
     store = install_run_index_store(monkeypatch, RecordingRunIndexStore())
     monkeypatch.setattr(chokepoint, "_safe_trace_id", lambda: "trace-x")
     return store
+
+
+@pytest.fixture
+def stored_presets() -> Iterator[StoredPresets]:
+    """An app whose stored presets are ``p``, ``r`` and ``v``, the deployment's."""
+    stored = StoredPresets()
+    for name in ("p", "r", "v"):
+        stored.put(name, owner="deployment")
+    app: Any = SimpleNamespace(presets=stored)
+    with tai42_app.bound(app):
+        yield stored
 
 
 async def register_deployment_preset(name: str, base_tool: str, fixed_kwargs: dict) -> None:

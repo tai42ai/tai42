@@ -3,8 +3,12 @@
 A tool extension extends a single tool (a plugin, by contrast, extends the
 platform). Every extension is registered as a factory callable — it is handed
 the tool's callable, its current name, and its description, and returns a
-NEW-NAMED callable that the platform binds as a branch tool ALONGSIDE the
-original. :class:`ExtensionFactory` names that shape.
+callable that the platform binds as a branch tool ALONGSIDE the original.
+:class:`ExtensionFactory` names that shape.
+
+The platform composes the branch's name: ``<tool>_<extension>``, the extension's
+registered name after the name it extends, layer by layer in a stacked combo. The
+name of the callable a factory returns is never the branch's.
 
 The callable an extension is handed presents the tool's hints as types, or as
 written where one of them does not resolve. An iterator the tool returns, a tool
@@ -34,7 +38,7 @@ Stacking and ordering (settled by the apply site): a stacked combo ``[a, b]``
 applies ``a`` first then ``b`` — left to right in combo order — producing
 ``b(a(tool))`` with ``b`` the outermost layer, and binds one branch tool per
 prefix (``tool_a``, then ``tool_a_b``); the original ``tool`` stays bound too.
-Every kind branches by rename; there is no in-place-replacement path.
+Every kind branches; there is no in-place-replacement path.
 
 ``reserved_params`` (wrapper only): a wrapper may add control kwargs for itself
 (e.g. a cache wrapper appending ``exp``). It declares them by carrying a
@@ -58,6 +62,12 @@ collides with an existing input param, before the apply-site collision guard
 runs; the guard is the safety net for a factory that declares a reserved name
 without re-adding it, not the primary trap.
 
+Composed tool names (``tool_refs`` at registration): the names a kwargs blob
+handed to a branch composes are read layer by layer, outermost first. A layer that
+presents the extended tool's parameters adds the names its own parameters hold and
+passes the blob, less its ``reserved_params``, to the layer beneath; a layer that
+presents its own schema answers for the whole blob, or composes none.
+
 ``runtime_checkable`` on :class:`ExtensionFactory` verifies only that
 ``__call__`` exists — it cannot check the 3-argument shape. It is documentation
 plus a type-checking aid; real conformance is exercised by the apply-site call.
@@ -73,12 +83,12 @@ from typing import Any, Protocol, runtime_checkable
 class ExtensionFactory(Protocol):
     """The registered form of every tool extension: a factory that produces a branch tool.
 
-    Called with the tool's callable, its current name, and its description, returning a
-    NEW-NAMED callable that the platform binds as a branch tool alongside the original.
+    Called with the tool's callable, its current name, and its description, returning the
+    callable that the platform binds, under the name it composes, as a branch tool alongside the original.
     """
 
     def __call__(self, func: Callable[..., Any], name: str, description: str) -> Callable[..., Any]:
-        """Build the NEW-NAMED branch callable from ``func`` and its current ``name``/``description``."""
+        """Build the branch callable from ``func`` and its current ``name``/``description``."""
         ...
 
 

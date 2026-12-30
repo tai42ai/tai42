@@ -6,7 +6,7 @@ A text outside the subset raises :class:`UnboundedProgramError` naming the first
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import chain, pairwise
 from types import MappingProxyType
 from typing import Final
@@ -111,12 +111,17 @@ _INTERPOLATION_STOP_RE: Final = re.compile(r'["#()]')
 
 @dataclass(frozen=True)
 class Token:
-    """One lexical token; a string token carries its literal segments and its tokenized interpolations."""
+    """One lexical token; a string token carries its literal segments and its tokenized interpolations.
+
+    ``gap`` is the blank text between the token before it and it, as typed, the comments there taken out: the layout
+    of the text the tokens came from, which two equal tokens may differ in.
+    """
 
     kind: str  # "field" "dot" "dotdot" "ident" "kw" "var" "num" "str" "fmt" "op" "eof"
     text: str
     segments: tuple[str, ...] = ()  # a string's literal segments, around its interpolations
     interpolations: tuple[tuple["Token", ...], ...] = ()  # a string's ``\\(...)`` programs, tokenized
+    gap: str = field(default="", compare=False)
 
 
 def tokenize(text: str) -> list[Token]:
@@ -127,22 +132,26 @@ def tokenize(text: str) -> list[Token]:
 def _scan(text: str, i: int, *, in_interpolation: bool) -> tuple[list[Token], int]:
     r"""The tokens of ``text`` from ``i``, ending in an ``eof`` token, and the index just past them.
 
-    ``in_interpolation`` reads one ``\(...)`` program, ``i`` just past its ``(``, up to the ``)`` that closes it.
+    ``in_interpolation`` reads one ``\(...)`` program, ``i`` just past its ``(``, up to the ``)`` that closes it; the
+    ``eof`` token carries the gap before that ``)``.
     """
     tokens: list[Token] = []
     append = tokens.append
     match = _TOKEN_RE.match
     n = len(text)
     depth = 0
+    gap = ""
     while i < n:
         m = match(text, i)
         if m is None:
-            tok, i = _string_token(text, i)
+            tok, i = _string_token(text, i, gap)
             append(tok)
+            gap = ""
             continue
         kind = m.lastgroup
         i = m.end()
         if kind == "blank":
+            gap += m.group()
             continue
         if kind == "comment":
             # jq ends a comment at the line feed, and joins the next line where a backslash that no other one escapes
@@ -153,29 +162,30 @@ def _scan(text: str, i: int, *, in_interpolation: bool) -> tuple[list[Token], in
             if in_interpolation:
                 raise UnboundedProgramError("a comment inside a string interpolation")
             continue
-        tok = _matched_token(m)
+        tok = _matched_token(m, gap)
+        gap = ""
         if in_interpolation and kind == "op":
             depth += _NESTING.get(tok.text, 0)
             if depth < 0:
-                append(Token("eof", ""))
+                append(Token("eof", "", gap=tok.gap))
                 return tokens, i
         append(tok)
     if in_interpolation:
         raise UnboundedProgramError("an unterminated string interpolation")
-    append(Token("eof", ""))
+    append(Token("eof", "", gap=gap))
     return tokens, n
 
 
-def _matched_token(m: re.Match[str]) -> Token:
-    """The token of a ``_TOKEN_RE`` match that is neither a blank nor a comment."""
+def _matched_token(m: re.Match[str], gap: str) -> Token:
+    """The token of a ``_TOKEN_RE`` match that is neither a blank nor a comment, ``gap`` before it."""
     kind = m.lastgroup
     if kind == "word":
         word = m.group()
-        return Token("kw" if word in _KEYWORDS else "ident", word)
+        return Token("kw" if word in _KEYWORDS else "ident", word, gap=gap)
     if kind == "str":
         literal = m.group()
-        return Token("str", literal, (literal[1:-1],))
-    return Token(kind, m.group(kind))  # type: ignore[arg-type]
+        return Token("str", literal, (literal[1:-1],), gap=gap)
+    return Token(kind, m.group(kind), gap=gap)  # type: ignore[arg-type]
 
 
 _SIGILS: Final = {"field": ".", "var": "$", "fmt": "@"}
@@ -183,26 +193,28 @@ _NO_RENAMES: Final[Mapping[str, str]] = MappingProxyType({})
 
 
 def spell(tokens: Sequence[Token], renames: Mapping[str, str] = _NO_RENAMES) -> str:
-    """The jq text of ``tokens`` (ending in ``eof``), one space between tokens.
+    """The jq text of ``tokens`` (ending in ``eof``): each as typed, then the blanks up to the next, comments gone.
 
-    The text compiles to the program the tokens were read from; comments are gone. A call ``NAME(`` whose name
-    ``renames`` maps is spelled with the new name, in string interpolations too; every other token keeps its text.
+    The text starts at the first token and compiles to the program the tokens were read from. Counted from there, every
+    token stands on the line and at the column it was typed at, but one after a renamed call on its line. A call
+    ``NAME(`` whose name ``renames`` maps is spelled with the new name, in string interpolations too; every other token
+    keeps its text.
     """
-    words: list[str] = []
-    for tok, following in pairwise(tokens):
-        if tok.kind == "ident" and following.kind == "op" and following.text == "(":
-            words.append(renames.get(tok.text, tok.text))
-        elif tok.kind == "str" and tok.interpolations:
-            words.append(_spelled_string(tok, renames))
-        else:
-            words.append(_SIGILS.get(tok.kind, "") + tok.text)
-    return " ".join(words)
+    return "".join(_word(tok, following, renames) + following.gap for tok, following in pairwise(tokens))
+
+
+def _word(tok: Token, following: Token, renames: Mapping[str, str]) -> str:
+    if tok.kind == "ident" and following.kind == "op" and following.text == "(":
+        return renames.get(tok.text, tok.text)
+    if tok.kind == "str" and tok.interpolations:
+        return _spelled_string(tok, renames)
+    return _SIGILS.get(tok.kind, "") + tok.text
 
 
 def _spelled_string(tok: Token, renames: Mapping[str, str]) -> str:
     parts = [tok.segments[0]]
     for program, segment in zip(tok.interpolations, tok.segments[1:], strict=True):
-        parts.append(f"\\({spell(program, renames)})")
+        parts.append(f"\\({program[0].gap}{spell(program, renames)})")
         parts.append(segment)
     return '"' + "".join(parts) + '"'
 
@@ -229,8 +241,8 @@ def _unscannable(c: str) -> UnboundedProgramError:
     return UnboundedProgramError(f"an unrecognised character {c!r}")
 
 
-def _string_token(text: str, i: int) -> tuple[Token, int]:
-    """The string token opening at ``text[i]`` and the index just past it; its interpolations are tokenized.
+def _string_token(text: str, i: int, gap: str) -> tuple[Token, int]:
+    """The string token opening at ``text[i]``, its interpolations tokenized, and the index just past it.
 
     Raises :class:`UnboundedProgramError` where no string opens there: no token form starts with that character.
     """
@@ -243,7 +255,7 @@ def _string_token(text: str, i: int) -> tuple[Token, int]:
         j = stop.start()
         if text[j] == '"':
             segments.append(text[segment_start:j])
-            return Token("str", text[i : j + 1], tuple(segments), tuple(programs)), j + 1
+            return Token("str", text[i : j + 1], tuple(segments), tuple(programs), gap), j + 1
         if text.startswith("(", j + 1):
             segments.append(text[segment_start:j])
             program, segment_start = _scan(text, j + 2, in_interpolation=True)

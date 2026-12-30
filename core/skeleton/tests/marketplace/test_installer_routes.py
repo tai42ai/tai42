@@ -15,18 +15,35 @@ import importlib.metadata
 from typing import Any
 
 import pytest
+from tai42_contract.plugins import PluginSpec
 
+from tai42_skeleton.app.mount_map import MountMapError
+from tai42_skeleton.app.route_registry import CrossOwnerRouteCollisionError
 from tai42_skeleton.app.route_shapes import parse_shape
+from tai42_skeleton.config.service import ApplyResult, PersistedChange
+from tai42_skeleton.marketplace import candidate as candidate_module
 from tai42_skeleton.marketplace.errors import (
+    ConnectorDeclarationError,
+    InstallStateError,
+    ManifestCollisionError,
+    PipUnavailableError,
+    PluginsDirError,
     PublicRoutesNotAcceptedError,
     ReservedRoutePrefixError,
     RouteCollisionError,
     RouteMountError,
 )
-from tai42_skeleton.marketplace.routes import OwnedRoute
+from tai42_skeleton.marketplace.routes import (
+    OwnedRoute,
+    find_collisions,
+    reserved_public_offenders,
+    resolve_mounts,
+    resolved_routes,
+)
+from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
 from ._installer_fakes import Harness
-from ._specs import make_resolved, make_spec, router_item
+from ._specs import make_resolved, make_spec, mcp_server_item, router_item, tool_item
 
 
 def _owned(path: str, methods: list[str], *, label: str = "core", ref: str | None = None) -> OwnedRoute:
@@ -202,7 +219,7 @@ def test_reserved_public_offenders_canonicalizes_the_full_path() -> None:
     # dot-resolution. The audit canonicalizes before comparing, so "reserved always
     # wins" holds — matching the boot mount-map audit and the runtime verifier. A raw
     # startswith comparison would miss it.
-    from tai42_skeleton.marketplace.routes import ResolvedRoute, reserved_public_offenders
+    from tai42_skeleton.marketplace.routes import ResolvedRoute
 
     route = ResolvedRoute(
         item="web",
@@ -453,75 +470,179 @@ async def test_preview_update_narrows_new_public_rows() -> None:
     assert out["requires_public_acceptance"] is True
 
 
-async def test_the_remount_reload_continues_the_forward_apply_with_its_recycle_roll() -> None:
-    from tai42_skeleton.app.bus import FleetResult, WorkerIdentity, WorkerKind
-    from tai42_skeleton.app.recycle import RECYCLED, RecycleReport, RecycleRow
-    from tai42_skeleton.config.recycle_policy import RecycleDecision, RecycleReason, ReportedKeys
-    from tai42_skeleton.config.service import ApplyResult
-    from tai42_skeleton.marketplace import manifest_apply
+def _installed_tool_row() -> dict[str, str]:
+    return {"title": "by hand", "module": "pkg.new"}
 
-    roll = RecycleReport(
-        rows=[
-            RecycleRow(
-                name="backend-1", kind="backend", generation_before=1, status=RECYCLED, keys=["BACKEND_MANIFEST_KEY"]
-            )
-        ]
+
+def _no_pip() -> None:
+    raise PipUnavailableError("no pip")
+
+
+@pytest.mark.parametrize("installed", [False, True], ids=["install", "update"])
+@pytest.mark.parametrize("refusal", ["entry", "pip", "plugins-dir", "connector"])
+async def test_a_preview_refuses_what_its_operation_refuses(
+    monkeypatch: pytest.MonkeyPatch, refusal: str, installed: bool
+) -> None:
+    h = Harness(manifest={"tools": [_installed_tool_row()]} if refusal == "entry" else None)
+    if installed:
+        h.store.preload(make_spec(version="1.0.0", provides=[tool_item("pkg.old")]), version="1.0.0")
+    candidate = make_spec(version="2.0.0", provides=[tool_item("pkg.new")])
+    if refusal == "connector":
+        server = {**mcp_server_item(), "uses_connector": "absent"}
+        candidate = make_spec(version="2.0.0", contract=None, provides=[server])
+    h.registry.resolved = make_resolved(candidate, version="2.0.0", contract_range=candidate.contract)
+    if refusal == "pip":
+        monkeypatch.setattr(candidate_module, "ensure_pip_available", _no_pip)
+    if refusal == "plugins-dir":
+        h.plugins_dir = None
+    expected = {
+        "entry": ManifestCollisionError,
+        "pip": PipUnavailableError,
+        "plugins-dir": PluginsDirError,
+        "connector": ConnectorDeclarationError,
+    }[refusal]
+
+    inst = h.installer(owned_routes=list, reserved_prefixes=_reserved)
+    with pytest.raises(expected) as previewed:
+        await inst.preview("tai42/toolbox", "2.0.0")
+    with pytest.raises(expected) as operated:
+        await (inst.update if installed else inst.install)("tai42/toolbox", "2.0.0")
+
+    assert str(previewed.value) == str(operated.value)
+
+
+async def test_an_update_preview_sets_the_plugin_s_own_entries_aside() -> None:
+    h = Harness(manifest={"tools": [{"title": "pkg.same", "module": "pkg.same"}]})
+    h.store.preload(make_spec(version="1.0.0", provides=[tool_item("pkg.same")]), version="1.0.0")
+    h.registry.resolved = make_resolved(make_spec(version="2.0.0", provides=[tool_item("pkg.same")]), version="2.0.0")
+
+    out = await h.installer(owned_routes=list, reserved_prefixes=_reserved).preview("tai42/toolbox")
+
+    assert out["version"] == "2.0.0"
+    assert h.cm._manifest == {"tools": [{"title": "pkg.same", "module": "pkg.same"}]}
+
+
+@pytest.mark.parametrize(
+    ("version", "package", "refusal"),
+    [
+        ("1.0.0", "tai42-toolbox", "already at 1.0.0"),
+        ("2.0.0", None, "delivery form changed between versions"),
+    ],
+    ids=["same-version", "delivery-form"],
+)
+async def test_an_update_preview_refuses_the_installed_version_and_another_delivery_form(
+    version: str, package: str | None, refusal: str
+) -> None:
+    h = Harness()
+    h.store.preload(make_spec(version="1.0.0"), version="1.0.0")
+    candidate = make_spec(version=version, package=package, contract=None, provides=[mcp_server_item()])
+    h.registry.resolved = make_resolved(candidate, version=version, contract_range=None)
+
+    with pytest.raises(InstallStateError, match=refusal):
+        await h.installer(owned_routes=list, reserved_prefixes=_reserved).preview("tai42/toolbox", version)
+
+
+# -- the reload mounts where the operator said --------------------------------
+
+
+def _mounting_reload(h: Harness, spec: PluginSpec, owned: list[OwnedRoute]) -> list[str]:
+    """Make each reload mount ``spec``'s routes as a rebuild does; returns the paths the last one served.
+
+    A route-carrying item mounts at the base its stored row names, else at its declared one. A
+    public route under a reserved prefix, a route another owner holds and two items on one path
+    each fail the reload, the paths served before it standing.
+    """
+    served: list[str] = []
+    reload = h.svc._reload
+
+    def _reload(persisted: PersistedChange) -> ApplyResult:
+        result = reload(persisted)
+        row = h.store.rows.get(spec.ref)
+        mounts = resolve_mounts(spec, None, prior=None if row is None else row.route_mounts)
+        mounted = resolved_routes(spec, mounts)
+        refused: Exception | None = None
+        if reserved_public_offenders(mounted, _reserved()):
+            refused = MountMapError("a public route may not mount there")
+        elif find_collisions(mounted, owned, exclude_ref=spec.ref):
+            refused = CrossOwnerRouteCollisionError("one owner per route shape")
+        if refused is not None:
+            raise FleetBroadcastError("reload_config", result.fleet, refused) from refused
+        served[:] = [route.full_path for route in mounted]
+        return result
+
+    h.svc._reload = _reload  # type: ignore[method-assign]
+    return served
+
+
+@pytest.mark.parametrize(
+    ("base", "public"), [("taken", False), ("auth", True)], ids=["another-owner-s", "reserved-for-a-public-route"]
+)
+async def test_an_install_remapped_off_an_unusable_declared_base_lands(base: str, public: bool) -> None:
+    h = Harness()
+    spec = _router_spec(base=base, paths=[{"path": "/status", "methods": ["GET"], "public": public}])
+    h.registry.resolved = make_resolved(spec)
+    owned = [_owned("/api/taken/status", ["GET"])]
+    served = _mounting_reload(h, spec, owned)
+    inst = h.installer(owned_routes=lambda: owned, reserved_prefixes=_reserved)
+
+    result = await inst.install("acme/relay", route_mounts={"relay": "free"}, accept_public_routes=public)
+
+    assert served == ["/api/free/status"]
+    assert [route["full_path"] for route in result["routes"]] == served
+    assert h.events.count("reload") == 1
+
+
+async def test_an_update_whose_new_route_is_remapped_off_a_taken_base_lands() -> None:
+    h = Harness()
+    paths = [{"path": "/status", "methods": ["GET"], "public": False}]
+    _preload_relay(h, paths=paths, route_mounts={"relay": "kept"})
+    new = make_spec(
+        namespace="acme",
+        name="relay",
+        package="acme-relay",
+        version="2.0.0",
+        provides=[
+            router_item(paths=paths),
+            router_item(name="extra", module="tai42_relay.extra", base="taken", paths=paths),
+        ],
     )
-    writer = WorkerIdentity(name="serve-writer", kind=WorkerKind.serve, pid=1, generation=2)
-    decision = RecycleDecision(
-        writer=writer,
-        reported={"backend-1": ReportedKeys(generation=1, keys=("BACKEND_MANIFEST_KEY",))},
-        unconfirmed={},
-        clean=frozenset(),
-        writer_reason=RecycleReason(keys=("BACKEND_MANIFEST_KEY",)),
-        withheld={},
-        addressed=None,
-        report_unreachable=False,
-    )
-    prior = ApplyResult(
-        fleet=FleetResult(op="reload_config", results=[]),
-        local={"status": "ok", "env_keys": 1, "awaiting_respawn": []},
-        decision=decision,
-        recycle=roll,
-    )
-    remounted = ApplyResult(
-        fleet=FleetResult(op="reload_config", results=[]), local={"status": "ok", "env_keys": 2, "awaiting_respawn": []}
-    )
-    handed: list[ApplyResult | None] = []
+    h.registry.resolved = make_resolved(new, version="2.0.0")
+    owned = [_owned("/api/taken/status", ["GET"])]
+    served = _mounting_reload(h, new, owned)
+    inst = h.installer(owned_routes=lambda: owned, reserved_prefixes=_reserved)
 
-    class _Svc:
-        async def reapply_manifest(self, *, continues: ApplyResult | None = None) -> ApplyResult:
-            handed.append(continues)
-            return remounted
+    result = await inst.update("acme/relay", route_mounts={"extra": "free"})
 
-    result = await manifest_apply.remount_reload(_Svc(), prior)  # type: ignore[arg-type]
-
-    assert handed == [prior]
-    assert result is remounted
+    assert served == ["/api/kept/status", "/api/free/status"]
+    assert [route["full_path"] for route in result["routes"]] == served
+    assert h.events.count("reload") == 1
 
 
-async def test_a_failed_remount_keeps_its_span_release_error_on_the_forward_result() -> None:
-    from tai42_skeleton.app.bus import FleetResult
-    from tai42_skeleton.config.service import ApplyResult
-    from tai42_skeleton.marketplace import manifest_apply
-    from tai42_skeleton.operations._broadcast import FleetBroadcastError
+@pytest.mark.parametrize("installed", [False, True], ids=["install", "update"])
+async def test_a_remap_that_cannot_mount_is_refused_and_the_routes_served_before_stand(installed: bool) -> None:
+    # The address is taken after the pre-flight read the routes: the operation fails whole, so no
+    # receipt names an address the plugin is not served at.
+    h = Harness()
+    paths = [{"path": "/status", "methods": ["GET"], "public": False}]
+    items = [
+        router_item(paths=paths),
+        router_item(name="extra", module="tai42_relay.extra", base="extra", paths=paths),
+    ]
 
-    prior = ApplyResult(
-        fleet=FleetResult(op="reload_config", results=[]),
-        local={"status": "ok", "env_keys": 1, "awaiting_respawn": []},
-        span_release_error="OSError: the forward release failed",
-    )
+    def spec(version: str) -> PluginSpec:
+        return make_spec(namespace="acme", name="relay", package="acme-relay", version=version, provides=items)
 
-    class _Svc:
-        async def reapply_manifest(self, *, continues: ApplyResult | None = None) -> ApplyResult:
-            raise FleetBroadcastError(
-                "reload_config",
-                FleetResult(op="reload_config", reachable=False, error="boom"),
-                RuntimeError("boom"),
-                span_release_error="OSError: the remount release failed",
-            )
+    served = _mounting_reload(h, spec("2.0.0"), [_owned("/api/one/status", ["GET"])])
+    inst = h.installer(owned_routes=list, reserved_prefixes=_reserved)
+    if installed:
+        h.registry.resolved = make_resolved(spec("1.0.0"), version="1.0.0")
+        await inst.install("acme/relay", route_mounts={"relay": "kept"})
+    h.registry.resolved = make_resolved(spec("2.0.0"), version="2.0.0")
+    before = dict(h.store.rows)
 
-    result = await manifest_apply.remount_reload(_Svc(), prior)  # type: ignore[arg-type]
+    with pytest.raises(FleetBroadcastError):
+        await (inst.update if installed else inst.install)("acme/relay", route_mounts={"relay": "one"})
 
-    assert result.local == prior.local
-    assert result.span_release_error == "OSError: the forward release failed; OSError: the remount release failed"
+    assert h.store.rows == before
+    if installed:
+        assert served == ["/api/kept/status", "/api/extra/status"]

@@ -19,8 +19,9 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.conversations import language as language_module
+from tai42_skeleton.conversations import run_identity as run_identity_module
 from tai42_skeleton.conversations import turn as turn_module
-from tai42_skeleton.conversations.run_identity import conversation_sender_identity
+from tai42_skeleton.conversations.run_identity import ConversationSender, conversation_sender_identity
 from tai42_skeleton.interactions import ask, continuation_frame, parked_runs, visit
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import delivery_ladder as ladder_module
@@ -83,6 +84,7 @@ def _serve(conversations_env, monkeypatch, run: Callable[[dict[str, Any]], Await
     seed_target_config(conversations_env)
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(pairing_channel_route()), channel)
+    monkeypatch.setattr(run_identity_module, "resolve_channel", lambda name: channel)
     _wire_tool(monkeypatch, run)
     return channel
 
@@ -306,13 +308,13 @@ async def test_a_run_s_send_into_its_conversation_goes_from_the_route_s_identity
     conversations_env, monkeypatch, linked_before, other_is_older
 ):
     held = _HeldRun()
-    identities: dict[str, str | None] = {}
+    senders: dict[str, ConversationSender | None] = {}
 
     async def run(kwargs: dict[str, Any]) -> str:
         if kwargs["message"] == "slow":
             await held.hold()
         if kwargs["message"] != "hello":
-            identities[kwargs["message"]] = await conversation_sender_identity("twilio", _FIRST)
+            senders[kwargs["message"]] = await conversation_sender_identity("twilio", _FIRST)
         return "ok"
 
     channel = _serve(conversations_env, monkeypatch, run)
@@ -320,7 +322,8 @@ async def test_a_run_s_send_into_its_conversation_goes_from_the_route_s_identity
         channel, held, "slow", "queued behind", linked_before=linked_before, other_is_older=other_is_older
     )
 
-    assert identities == {"slow": _US, "queued behind": _US}
+    sender = ConversationSender("line-a", _US)
+    assert senders == {"slow": sender, "queued behind": sender}
 
 
 @_NAMED
@@ -368,7 +371,8 @@ async def test_a_language_stated_after_a_merge_is_the_next_turn_s(
 async def test_a_language_a_resumed_run_states_is_the_next_turn_s(asking, monkeypatch, move, named):
     tool = _AskingTool(resumed=lambda: state_conversation_language("fr", **named))
     channel = asking(tool)
-    monkeypatch.setattr(language_module, "resolve_channel", lambda name: channel)
+    for module in (language_module, run_identity_module):
+        monkeypatch.setattr(module, "resolve_channel", lambda name: channel)
     if move != "first-link":
         await _link(channel, _FIRST, _SECOND)
     await _say(_FIRST, "park")

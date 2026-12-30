@@ -13,8 +13,9 @@ A template is a stored file (:mod:`tai42_skeleton.storage.ownership`), the same 
 storage door reaches under the same key, with its one ownership record: an upload of a new path
 is a create owned by the acting principal and private, an upload over a stored file its owner's
 edit, a delete its owner's act; a read of its entry is a read of the file, and a render — its
-includes and the stored sources it loads among them — a use of each stored file it loads, as the
-acting principal. An object with no ownership record is no template to these doors.
+includes and the stored sources it loads among them — a use of each stored file it loads: one a
+stored text includes by a literal name as that text's owner, any other as the acting principal. An
+object with no ownership record is no template to these doors.
 
 **Fleet eviction:** the compiled template is held in a per-worker cache, so a store
 write on one worker leaves every sibling rendering the old body. Each write op writes
@@ -30,8 +31,6 @@ under a place of the store its own doors alone write, the installed skills' ``.t
 """
 
 from __future__ import annotations
-
-from contextlib import nullcontext
 
 from jinja2 import TemplateError
 from pydantic import BaseModel
@@ -59,7 +58,7 @@ from tai42_skeleton.operations.response_models.templates import (
     TemplateEntry,
     TemplateUploadResult,
 )
-from tai42_skeleton.operations.storage import delete_stored_dir
+from tai42_skeleton.operations.storage import delete_stored_dir, refuse_unusable_includes
 from tai42_skeleton.operations.storage_provider import require_storage_provider
 from tai42_skeleton.operations.store_keys import checked_store_key, writable_store_key
 from tai42_skeleton.operations.template_door import template_door
@@ -182,11 +181,13 @@ async def upload_template(path: str, content: str) -> dict:
     held by:``). A path under the platform's reserved prefix or the jq library's place is a ``400``,
     writing nothing. A path the provider refuses (a key the
     store keeps for itself, content it cannot hold) is a ``400`` carrying the provider's words,
-    writing nothing.
+    writing nothing. A text that includes, extends or imports by a literal name a file the writer
+    may not use, or that is not stored, is a ``400`` naming each, writing nothing. An upload that breaks
+    off leaves the record of a new path, so the same upload or a delete of it goes through.
 
     A template id cannot also name a directory that still holds templates: an
     upload whose ``path`` collides with such a directory is refused with a ``409``
-    naming the templates in the way, so the caller deletes them first.
+    naming the templates in the way the caller may read, so the caller deletes them first.
 
     The store write is a single durable act, but the compiled template is held in a
     per-worker cache: the write evicts this process's compiled entry with it, then a fleet
@@ -198,6 +199,7 @@ async def upload_template(path: str, content: str) -> dict:
     if not isinstance(content, str):
         raise BadRequestError("content must be a string")
     manager = tai42_app.storage.resource_manager
+    await refuse_unusable_includes(manager, key, content)
     try:
         async with template_door():
             _, report = await broadcast_after_change(
@@ -205,11 +207,11 @@ async def upload_template(path: str, content: str) -> dict:
                 lambda: write_stored_file(
                     key,
                     lambda: manager.upload_template(path=key, content=content),
-                    lambda: manager.delete_object(key, standing=nullcontext()),
+                    lambda: manager.remove_objects_unasked([key]),
                 ),
             )
     except StoragePathConflictError as exc:
-        raise path_conflict_refusal("upload template", key, exc) from exc
+        raise await path_conflict_refusal("upload template", key, exc) from exc
     return {"path": key, "uploaded": True, "fanout": fleet_fanout(FleetResult.model_validate(report))}
 
 
@@ -310,9 +312,10 @@ async def render_template(text: TemplatedText) -> dict:
     the body includes, that names no stored template is a ``404`` naming it; any other text
     that cannot be rendered as authored (a body that does not parse or render — a syntax
     error, a construct the sandbox refuses, an undefined access — or a stored object that is
-    not UTF-8 text) is author error → ``400``. The render is a use of each stored file it loads,
-    as the caller: one out of the caller's reach answers as one not stored, a disabled one
-    ``409 file <id> is disabled``. Genuine storage failures raise other types (``500``).
+    not UTF-8 text) is author error → ``400``. The render is a use of each stored file it loads:
+    one a stored text includes by a literal name as that text's owner, any other as the caller. One
+    out of that reach answers as one not stored, a disabled one ``409 file <id> is disabled``.
+    Genuine storage failures raise other types (``500``).
     """
     # A stored id is a caller-supplied logical key: run it through the containment guard
     # (which maps an escape to a loud 400) before it reaches the store.

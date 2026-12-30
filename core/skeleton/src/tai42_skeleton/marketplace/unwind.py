@@ -4,8 +4,9 @@ The plugin environments go back first: each ``current`` returns to the build tha
 use before the operation and the new build is deleted, with no pip call
 (:meth:`~tai42_skeleton.marketplace.environments.change.OperationChange.swap_back`), so the
 manifest reversal's reload imports against the environment the restored manifest was
-written for. The manifest patch is then reversed through the pipeline from the stored
-manifest the write exclusion holds
+written for. The attribution row goes back next, so that reload mounts the plugin's routes
+where the restored row says. The manifest patch is then reversed through the pipeline from
+the stored manifest the write exclusion holds
 (:func:`~tai42_skeleton.marketplace.manifest_patch.revert_provides`), so every edit another
 config door landed meanwhile stands, and the env write is reverted after it so no restored
 marker references a key being dropped. The skill folders the operation created go last, once
@@ -15,6 +16,7 @@ no restored manifest entry can name a folder that is not there. Any failed sub-s
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from tai42_skeleton.config.service import ApplyResult, ConfigService, joined_span_release_errors
@@ -32,6 +34,7 @@ async def unwind_operation(
     step_error: BaseException,
     *,
     change: OperationChange | None,
+    restore_row: Callable[[], Awaitable[object]] | None,
     provides_undo: ProvidesUndo | None,
     env_written: env_apply.EnvWrite | None,
     written_folders: WrittenSkillFolders | None,
@@ -41,7 +44,8 @@ async def unwind_operation(
     """Reverse an operation whose step after the environment swap failed or was cancelled.
 
     Swaps the environments ``change`` made back (``None`` when the operation changed no
-    environment), reverses the provides patch when it had persisted (``provides_undo`` is
+    environment), puts the attribution row back as it was through ``restore_row`` (``None`` when
+    the operation wrote no row), reverses the provides patch when it had persisted (``provides_undo`` is
     that patch's :class:`ProvidesUndo`, ``None`` when nothing persisted), then reverts the
     operation's env write ``env_written`` against the stored env
     (:func:`~tai42_skeleton.marketplace.env_apply.revert_env_write`), then deletes the skill
@@ -59,6 +63,8 @@ async def unwind_operation(
     try:
         if change is not None:
             change.swap_back()
+        if restore_row is not None:
+            await restore_row()
         if provides_undo is not None:
             released.append((await _revert_manifest(svc, provides_undo)).span_release_error)
         released.append(await env_apply.revert_env_write(svc, cm, env_written))

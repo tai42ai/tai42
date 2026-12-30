@@ -1,4 +1,4 @@
-"""A question's end meeting its record: the platform's settle and the restore after a lost forward.
+"""A question's end meeting its record: the platform's settle and the restore after a lost claim.
 
 Both write first and read the other's write after, on one Redis: the settle writes the end mark, then
 reads the record; the restore writes the record back, then reads the end mark. So at least one of them
@@ -29,7 +29,7 @@ from tai42_channel_web.store.questions import (
 )
 from tai42_channel_web.store.transcript import queue_settled, transcript_order
 
-#: How a lost forward's restore ended: the record put back, nothing written past the deadline, or the
+#: How a lost claim's restore ended: the record put back, nothing written past the deadline, or the
 #: end the platform's settle left, with which the restore settled the card itself.
 QuestionRestore = Literal["restored", "lapsed"] | SettlementEnd
 
@@ -37,7 +37,7 @@ QuestionRestore = Literal["restored", "lapsed"] | SettlementEnd
 async def settle_question(interaction_id: str, end: SettlementEnd, timeout_at: datetime) -> QuestionRecord | None:
     """Leave ``interaction_id``'s end, then claim its pending record and append its ``chat.settled`` frame.
 
-    The end is written first and lives to the deadline ``timeout_at``, so a forward that claimed the
+    The end is written first and lives to the deadline ``timeout_at``, so an answer that claimed the
     record before this settle and puts it back after it finds the end and settles the card itself.
     ``None`` when nothing is held, read in the same round trip as the end's write. A held record's
     read, frame and claim are one WATCH/MULTI transaction under the pair's ``transcript_order``: a
@@ -68,14 +68,14 @@ async def settle_question(interaction_id: str, end: SettlementEnd, timeout_at: d
 
 
 async def restore_question(interaction_id: str, record: QuestionRecord) -> QuestionRestore:
-    """Put a forward's claimed ``record`` back after the forward failed or was refused; how it ended.
+    """Put an answer's claimed ``record`` back after the answer failed or was refused; how it ended.
 
     At or past the deadline nothing is written: the card lapses on its own clock. Otherwise the record
     goes back with ``SET NX`` and its remaining TTL, then the end mark is read: where the platform's
-    settle ran during the forward, the card is settled with its end here. A refused ``SET NX`` that
+    settle ran during the claim, the card is settled with its end here. A refused ``SET NX`` that
     meets exactly the value this restore writes is its own batch sent again by the client's retry,
     and counts as put back, as does a record gone again by the time it is read (a settle or a duplicate
-    forward claimed it). An interaction id is minted once, so any other record standing under it is a
+    answer claimed it). An interaction id is minted once, so any other record standing under it is a
     corrupt store and raises.
     """
     seconds_left = seconds_until(record.timeout_at)
@@ -87,7 +87,7 @@ async def restore_question(interaction_id: str, record: QuestionRecord) -> Quest
         stored, raw_end = await pipe.execute()
     if not stored and await read_question_raw(interaction_id) not in (restored, None):
         raise RuntimeError(
-            f"the pending question {interaction_id} is already held while its forward's claim is being put back"
+            f"the pending question {interaction_id} is already held while its answer's claim is being put back"
         )
     end = decode_question_end(raw_end)
     if end is None:

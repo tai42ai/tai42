@@ -8,6 +8,7 @@ them with the template's ``close`` jq. No template concept enters this body.
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
 from tai42_contract.app import tai42_app
@@ -21,8 +22,13 @@ from tai42_contract.states.errors import (
 from tai42_contract.states.models import StateSubject, StateTemplateReconcile
 from tai42_contract.template import TemplatedText, TemplateRenderError
 from tai42_kit.states.template_jq import rebase_op, record_subtree
-from tai42_kit.states.templates import RECONCILE_JQ_VARIABLES, validate_reconcile_input, validate_template
+from tai42_kit.states.templates import (
+    RECONCILE_JQ_VARIABLES,
+    validate_reconcile_input,
+    validate_template,
+)
 from tai42_kit.utils.data.jq_errors import JqProgramError
+from tai42_kit.utils.data.jq_library import bound_view
 from tai42_kit.utils.data.jq_util import run_jq_first
 
 from tai42_skeleton.states.service.base import _StatesServiceBase
@@ -32,50 +38,56 @@ from tai42_skeleton.states.service.reconcile_support import (
     _reconcile_orphans_extra,
     _reconcile_refusal,
 )
+from tai42_skeleton.template.stored_uses import TextHolder, held_by
 
 # The ``options`` key holding the close input; its presence is the directive to close.
 _CLOSE_OPTION = "close"
 
 
 class _ReconcileMixin(_StatesServiceBase):
-    async def _reconcile_template_records(self, context: AttachReconcileContext) -> None:
-        """The platform's own attach reconciler (always registered).
+    async def _reconcile_template_records(self, context: AttachReconcileContext, owner: str) -> None:
+        """The platform's own attach reconciler, run at every attach door.
 
         On a declarations update of a template that declares ``reconcile``, it settles the state's open
         records against the new declarations — a no-op on a first attach (no previous declarations) or a
         template without ``reconcile``. ``options.close`` is admitted against the template's
         ``reconcile.input`` whether or not anything orphans. An update that orphans is refused with the
-        orphans listed, unless ``options.close`` is given, which closes them.
+        orphans listed, unless ``options.close`` is given, which closes them. Its programs render with the
+        right of ``owner``, the template's, and run in ``owner``'s view.
         """
         previous = context.previous_declarations
         if previous is None:
             return
         resolved_body, _by_id = await self._resolve_template_body(
-            context.template.name, context.template.model_dump(by_alias=True)
+            context.template.name, context.template.model_dump(by_alias=True), owner
         )
         template = validate_template(resolved_body)
         if template.reconcile is None:
             return
-        closing = _CLOSE_OPTION in context.options
-        if closing:
-            await validate_reconcile_input(
-                template,
-                context.options[_CLOSE_OPTION],
-                state=context.state,
-                parameters=context.parameters,
-                declarations=context.new_declarations,
-                previous=previous,
-                render=tai42_app.storage.resource_manager.render_templated_text,
-            )
-        orphans = await self._collect_reconcile_orphans(context, template.reconcile)
-        if not orphans:
-            return
-        if not closing:
-            raise TemplateValidationError(_reconcile_refusal(context, orphans), extra=_reconcile_orphans_extra(orphans))
-        await self._close_reconcile_orphans(context, template.reconcile, orphans)
+        reconcile, holder = template.reconcile, held_by(owner)
+        async with bound_view(owner):
+            closing = _CLOSE_OPTION in context.options
+            if closing:
+                await validate_reconcile_input(
+                    template,
+                    context.options[_CLOSE_OPTION],
+                    state=context.state,
+                    parameters=context.parameters,
+                    declarations=context.new_declarations,
+                    previous=previous,
+                    render=partial(tai42_app.storage.resource_manager.render_held_text, holder=holder),
+                )
+            orphans = await self._collect_reconcile_orphans(context, reconcile, holder)
+            if not orphans:
+                return
+            if not closing:
+                raise TemplateValidationError(
+                    _reconcile_refusal(context, orphans), extra=_reconcile_orphans_extra(orphans)
+                )
+            await self._close_reconcile_orphans(context, reconcile, holder, orphans)
 
     async def _collect_reconcile_orphans(
-        self, context: AttachReconcileContext, reconcile: StateTemplateReconcile
+        self, context: AttachReconcileContext, reconcile: StateTemplateReconcile, holder: TextHolder
     ) -> list[tuple[StateSubject, dict[str, Any]]]:
         """The keyset-paged scan gathering the items the new declarations no longer cover.
 
@@ -91,7 +103,7 @@ class _ReconcileMixin(_StatesServiceBase):
                 if view is None:
                     continue
                 subtree = record_subtree(view.data, context.path)
-                items = await self._run_reconcile_jq(context, "orphans", reconcile.orphans, subtree)
+                items = await self._run_reconcile_jq(context, "orphans", reconcile.orphans, holder, subtree)
                 orphans.extend((subject, item) for item in _orphan_items(context.template.name, items))
             cursor = page.get("next_cursor")
             if cursor is None:
@@ -102,6 +114,7 @@ class _ReconcileMixin(_StatesServiceBase):
         self,
         context: AttachReconcileContext,
         reconcile: StateTemplateReconcile,
+        holder: TextHolder,
         orphans: list[tuple[StateSubject, dict[str, Any]]],
     ) -> None:
         """Run the ``close`` jq per orphan, over the record the previous close left, and apply its ops.
@@ -113,7 +126,7 @@ class _ReconcileMixin(_StatesServiceBase):
             current = await context.records.read(subject)
             subtree = record_subtree(None if current is None else current.data, context.path)
             ops = await self._run_reconcile_jq(
-                context, "close", reconcile.close, subtree, item, context.options[_CLOSE_OPTION]
+                context, "close", reconcile.close, holder, subtree, item, context.options[_CLOSE_OPTION]
             )
             if not isinstance(ops, list):
                 raise TemplateValidationError(
@@ -130,7 +143,13 @@ class _ReconcileMixin(_StatesServiceBase):
                 ) from exc
 
     async def _run_reconcile_jq(
-        self, context: AttachReconcileContext, label: str, text: TemplatedText, subtree: dict[str, Any], *values: Any
+        self,
+        context: AttachReconcileContext,
+        label: str,
+        text: TemplatedText,
+        holder: TextHolder,
+        subtree: dict[str, Any],
+        *values: Any,
     ) -> Any:
         """One reconcile jq program over a record's attached subtree.
 
@@ -145,7 +164,7 @@ class _ReconcileMixin(_StatesServiceBase):
         """
         program = f"template {context.template.name!r} reconcile {label}"
         try:
-            expr = await tai42_app.storage.resource_manager.render_templated_text(text)
+            expr = await tai42_app.storage.resource_manager.render_held_text(text, holder)
         except TemplateRenderError as exc:
             raise TemplateValidationError(f"{program} {exc}") from exc
         bound = (context.parameters, context.new_declarations, context.previous_declarations, *values)

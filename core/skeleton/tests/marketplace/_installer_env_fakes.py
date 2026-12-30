@@ -23,6 +23,8 @@ from tai42_skeleton.config.service import ApplyResult, OrphanEnvWriteError, Pers
 from tai42_skeleton.marketplace.installer import Installer
 from tai42_skeleton.marketplace.store import InstallRecord
 
+from ._installer_fakes import listed_versions, no_name_held
+
 
 def _fleet_report() -> FleetResult:
     return FleetResult(op="reload_config", results=[])
@@ -35,6 +37,9 @@ class _FakeRegistry:
     async def resolve(self, ns: str, name: str, version: str | None = None) -> dict[str, Any]:
         assert self.resolved is not None
         return self.resolved
+
+    async def versions(self, ns: str, name: str) -> list[dict[str, Any]]:
+        return listed_versions(self.resolved)
 
 
 class _FakePip:
@@ -65,6 +70,9 @@ class _FakeStore:
             installed_at=datetime.now(UTC),
             **kw,
         )
+
+    async def restore(self, record: InstallRecord) -> None:
+        self.rows[record.ref] = record
 
     async def delete(self, ref: str) -> bool:
         return self.rows.pop(ref, None) is not None
@@ -164,7 +172,9 @@ class _FakeSvc:
         refuse_dangling_env_markers(candidate, effective)  # dangling → ValueError, before any write
         self._cm.write_env(changes)  # env-write FIRST
         if self.fail_persist:
-            raise OrphanEnvWriteError(f"orphan env write for {sorted(changes)} (intended pointer {manifest_pointer!r})")
+            raise OrphanEnvWriteError(
+                f"The manifest was not written at {manifest_pointer}: disk full", settings=sorted(changes), rerun=True
+            )
         self._cm._manifest = candidate
         return ApplyResult(fleet=_fleet_report(), local={"reloaded": True}, document=candidate)
 
@@ -204,4 +214,5 @@ class Harness:
             fleet_lock=FakeFleetLock(),
             config_manager=self.cm,
             plugins_dir=lambda: self.plugins_dir,
+            name_holders=no_name_held,
         )

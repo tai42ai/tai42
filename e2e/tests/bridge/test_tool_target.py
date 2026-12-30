@@ -21,6 +21,7 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, post_inbound
 from tai42_e2e.manifests import (
     BRIDGE_TWILIO_CLIENT,
     BRIDGE_TWILIO_CLIENT_B,
@@ -31,7 +32,7 @@ from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT
 
-from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, wait_record_status
+from ._bridge_support import BridgeHarness, wait_record_status
 
 # An https callback URL with no server behind it — the delivery POST connection-refuses, so
 # an api-door async record exhausts its (shortened) attempts and lands terminal ``failed``.
@@ -206,6 +207,12 @@ async def _api_failing_route(bridge: BridgeHarness, uniq: Callable[[str], str], 
     return route
 
 
+async def _listed_address(bridge: BridgeHarness, route: str) -> str:
+    """The address the listing shows for the route's one thread, by which an event names it."""
+    (thread,) = (await bridge.api().get(f"/api/conversations/{route}/threads"))["items"]
+    return thread["client_address"]
+
+
 async def test_api_tool_target_failed_event_without_a_reply_answers_an_error_with_no_answer_inline(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
@@ -215,20 +222,19 @@ async def test_api_tool_target_failed_event_without_a_reply_answers_an_error_wit
     reason = uniq("evtapi-internal-detail")
     route = await _api_failing_route(bridge, uniq, "evtapi", start_expr=f"{{reason: {json.dumps(reason)}}}")
     caller = await bridge.mint_key(user_id=uniq("evtapi-caller"), scopes=["e2e-all"])
-    user = uniq("evtapi-user")
-
     message = await bridge.api(token=caller).post(
         f"/api/conversations/{route}/messages",
-        json={"external_user_id": user, "text": "ping", "wait_seconds": 20},
+        json={"external_user_id": uniq("evtapi-user"), "text": "ping", "wait_seconds": 20},
         expect=200,
     )
     assert message["answer"]["status"] == "error"
     assert message["answer"]["answer"] == ERROR_ANSWER_TEXT
+    address = await _listed_address(bridge, route)
 
     data = await bridge.api(token=caller).post(
         f"/api/conversations/{route}/events",
         json={
-            "address": user,
+            "address": address,
             "event": {"event_id": uniq("evtapi-evt"), "kind": "provider.update", "payload": {}},
             "wait_seconds": 20,
         },
@@ -259,17 +265,17 @@ async def test_api_tool_target_failed_event_with_a_reply_answers_the_reply_inlin
         start_expr=f"{{reason: {json.dumps(reason)}, reply: {json.dumps(reply)}}}",
     )
     caller = await bridge.mint_key(user_id=uniq("evtapireply-caller"), scopes=["e2e-all"])
-    user = uniq("evtapireply-user")
     await bridge.api(token=caller).post(
         f"/api/conversations/{route}/messages",
-        json={"external_user_id": user, "text": "ping", "wait_seconds": 20},
+        json={"external_user_id": uniq("evtapireply-user"), "text": "ping", "wait_seconds": 20},
         expect=200,
     )
+    address = await _listed_address(bridge, route)
 
     data = await bridge.api(token=caller).post(
         f"/api/conversations/{route}/events",
         json={
-            "address": user,
+            "address": address,
             "event": {"event_id": uniq("evtapireply-evt"), "kind": "provider.update", "payload": {}},
             "wait_seconds": 20,
         },

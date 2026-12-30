@@ -7,6 +7,7 @@ import contextlib
 import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any, cast
 
@@ -633,6 +634,39 @@ async def test_an_ending_that_raises_is_raised_once_every_other_case_is_done() -
         f"made: {_removed('env-key')}",
     ]
     assert [compute.provider_ref["id"] for compute in sandbox.orphans] == ["bad"]
+
+
+async def test_an_object_the_listing_could_not_remove_is_one_failed_act_once_every_other_case_is_done() -> None:
+    sandbox = _sandbox()
+    stuck = await sandbox.create_session(_spec("stuck"))
+    lost = await sandbox.create_session(_spec("lost", "ephemeral"))
+    sandbox.objects.clear()
+    refused, busy = SandboxError("engine refused"), SandboxError("busy")
+
+    def with_unremoved(original: Primitive) -> Primitive:
+        async def _list() -> list[ProviderObject]:
+            return [
+                replace(_compute("c-stuck", "stuck", stuck.id), removal_failure=refused),
+                ListedEnvironment(cache_key="env-key", removal_failure=busy),
+                *await original(),
+            ]
+
+        return _list
+
+    with (
+        wrapped_primitive(sandbox, "_list_objects", with_unremoved),
+        pytest.raises(SandboxActsFailedError) as raised,
+    ):
+        await sandbox.recover_orphans()
+
+    assert raised.value.exceptions == (refused, busy)
+    assert refused.__notes__ == ['the act that failed: the removal of the compute {"id": "c-stuck"} on workspace stuck']
+    assert busy.__notes__ == ["the act that failed: the removal of a compute of the prepared environment env-key"]
+    row = await _row(sandbox, stuck.id)
+    assert row is not None
+    assert row.state == "asleep"
+    assert await _row(sandbox, lost.id) is None
+    assert not [act for act in sandbox.acts if act == ("destroy compute", "c-stuck")]
 
 
 async def test_each_act_is_logged_at_warning_as_it_is_returned(caplog: pytest.LogCaptureFixture) -> None:

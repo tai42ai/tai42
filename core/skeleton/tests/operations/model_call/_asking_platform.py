@@ -22,7 +22,7 @@ from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.interactions.park_index import ParkIndex, ResolutionRecord
 from tai42_kit.utils.state_context import state_context
 
-from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.authz.execution import bind_execution_identity, execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.interactions import authorization, continuation_frame, parked_runs, reaper
 from tai42_skeleton.interactions import caller_questions as caller_questions_module
@@ -223,7 +223,11 @@ def _bind_interactions(monkeypatch: pytest.MonkeyPatch, fake_redis: Any) -> Simp
         monkeypatch.setattr(module, "interactions_settings", lambda: wired.settings)
 
     @contextlib.asynccontextmanager
-    async def _bound(identity: str, **_kwargs: Any) -> AsyncIterator[CallerIdentity]:
+    async def _bound(identity: str | None, **binding: Any) -> AsyncIterator[CallerIdentity | None]:
+        if identity is None:
+            async with bind_execution_identity(None, **binding) as bound:
+                yield bound
+            return
         assert identity == ALICE.user_id
         with execution_identity_scope(ALICE):
             yield ALICE

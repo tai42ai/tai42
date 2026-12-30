@@ -31,7 +31,6 @@ ROW_STATUSES: tuple[RowStatus, ...] = get_args(RowStatus)
 # What the operator door's listing keeps: every outstanding save, or the saves in one status an
 # operator acts on.
 PendingSavesFilter = Literal["outstanding", "failed", HeldStatus]
-PENDING_SAVES_FILTERS: tuple[PendingSavesFilter, ...] = get_args(PendingSavesFilter)
 FailedPhase = Literal["records", "calls"]
 
 
@@ -59,6 +58,11 @@ class OutboxItem(BaseModel):
     ledger: bool | None = None
     row: bool | None = None
     provisional: ApplyResult | None = None
+
+    @property
+    def written_state(self) -> str | None:
+        """The state the item writes, whichever its kind."""
+        return self.state if self.write is None else self.write.state
 
 
 class OutboxSubject(BaseModel):

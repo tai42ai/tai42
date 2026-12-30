@@ -5,8 +5,9 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING
 
-from tai42_e2e.manifests.connectors import plugin_installed_connector
+from tai42_e2e.manifests.connectors import connector_keys_env, plugin_installed_connector
 from tai42_e2e.manifests.feature_env import _base_env, _switch
+from tai42_e2e.manifests.neutral_accounts import with_accounts_sign_in
 from tai42_e2e.manifests.tool_entries import _CORE_ROUTERS, _PROJECTED_API_TOOLS, _builtin_entries
 from tai42_e2e.topology import StackConfig, StackResources, Topology
 
@@ -43,14 +44,15 @@ def stripe_connection_fields() -> dict[str, str]:
 def build_stripe_stack(res: StackResources, variants: Variants) -> StackConfig:
     """REPLICAS, access control ON, NO backend/metrics — the Stripe payments home.
 
-    Loads the ``stripe`` webhook verifier (canonical ``webhook_verifier_modules``), the
-    built-in ``shared_secret`` verifier (the composed ask's per-question binding resolves
-    it), the identity provider (access control resolves a caller principal), the
-    ``ask_external`` extension, and the stripe tool modules — the builder composed with
-    ``ask_external``, the bridge and the reconciler for the recovery leg, and the payment-link
-    builder — each row naming the ``stripe`` connector the plugin's item ships, installed here.
-    The connections router and the connector store's KEK serve the stack's ``stripe`` connection,
-    which the ``stripe_stack`` fixture makes from :func:`stripe_connection_fields` after boot.
+    Loads the ``stripe`` webhook verifier (canonical ``webhook_verifier_modules``), the built-in
+    ``shared_secret`` verifier (the composed ask's per-question binding resolves it), the
+    identity provider (access control resolves a caller principal), the accounts provider (a
+    person signs in), the ``ask_external`` extension, and the stripe tool modules — the
+    builder composed with ``ask_external``, the bridge and the reconciler for the recovery
+    leg, and the payment-link builder — each row naming the ``stripe`` connector the
+    plugin's item ships, installed here. The connections router and the connector store's
+    KEK serve the stack's ``stripe`` connection, which the ``stripe_stack`` fixture makes
+    from :func:`stripe_connection_fields` after boot.
     The fixture seeds a root key + the public webhook/callback route table before boot, and the
     FakeStripe stub's origin, the two secrets and the connector keys ride in as resources.
 
@@ -97,7 +99,7 @@ def build_stripe_stack(res: StackResources, variants: Variants) -> StackConfig:
             # The flexible-amount payment-link builder — a fire-and-return hosted link with no
             # ask/callback. It mints a Checkout Session through the SAME client seam as the
             # checkout builder, so the FakeStripe stub answers it and no run-time call reaches
-            # a real Stripe host. Kept off every user/agent surface (see ``user_tools`` below).
+            # a real Stripe host.
             {
                 "title": "stripe-payment-link",
                 "module": "tai42_tools_stripe.tools.create_stripe_payment_link",
@@ -106,8 +108,9 @@ def build_stripe_stack(res: StackResources, variants: Variants) -> StackConfig:
             *_builtin_entries(),
         ],
         "api_tools": _PROJECTED_API_TOOLS,
-        # The four stripe names are kept off the user surface (they are answer capabilities);
-        # agents are given the money-pinned preset over the composed tool, never these.
+        # Kept and shown as written; who may call a tool is access control's. The four stripe
+        # tools are answer capabilities: agents are given the money-pinned preset over the
+        # composed tool, never these.
         "user_tools": ["ask", "reload_config"],
     }
     switch = _switch()
@@ -119,10 +122,7 @@ def build_stripe_stack(res: StackResources, variants: Variants) -> StackConfig:
     # default = real api.stripe.com).
     if not stripe_real and res.stripe_stub_base is not None:
         env["STRIPE_API_BASE"] = res.stripe_stub_base
-    if res.connectors_kek is not None:
-        env["CONNECTORS_KEK"] = res.connectors_kek
-    if res.connectors_state_hmac_key is not None:
-        env["CONNECTORS_STATE_HMAC_KEY"] = res.connectors_state_hmac_key
+    env.update(connector_keys_env(res))
     # The topic's stripe verifier reads this env name; MOCK signs deliveries with the
     # harness-minted secret, REAL feeds the dashboard endpoint's ``whsec_`` signing secret.
     if stripe_real:
@@ -136,7 +136,7 @@ def build_stripe_stack(res: StackResources, variants: Variants) -> StackConfig:
     # webhook loop + forged rejection + reconciliation volume never trips it.
     env["TAI_RATE_LIMIT_FAMILIES__INTERACTIONS_CALLBACK__LIMIT"] = "100000"
     env["TAI_RATE_LIMIT_FAMILIES__INTERACTIONS_CALLBACK__BURST"] = "100000"
-    return StackConfig(
+    config = StackConfig(
         name="notifications",
         topology=Topology.REPLICAS,
         manifest=manifest,
@@ -152,3 +152,4 @@ def build_stripe_stack(res: StackResources, variants: Variants) -> StackConfig:
         public_base_url_env_keys=["TAI_PUBLIC_BASE_URL"] if stripe_real else [],
         public_base_url=switch.public_base_url,
     )
+    return with_accounts_sign_in(config)

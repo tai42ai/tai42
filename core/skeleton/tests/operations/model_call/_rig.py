@@ -26,12 +26,14 @@ from tai42_contract.interactions import (
     reset_drive_redelivery,
     set_drive_redelivery,
 )
+from tai42_contract.ownership import RecordFrame
 from tai42_contract.presets import PresetParkStages
 from tai42_contract.states import StateContext, UnitCommitResult
 from tai42_contract.tools import get_run_delivery_id
 from tai42_kit.interactions import park_drivers
 from tai42_kit.interactions.park_index import ParkIndex
 from tai42_kit.llm import call_model
+from tai42_kit.llm.checkpoint.retention import ThreadRetention
 from tai42_kit.time_testing import park_until
 from tai42_kit.utils.state_context import state_context
 
@@ -65,6 +67,7 @@ class RigTool:
     description: str = "A tool of the rig."
     input_schema: dict[str, Any] = field(default_factory=lambda: {"type": "object", "properties": {}})
     pauses: bool = False
+    meta: dict[str, Any] | None = None
     calls: list[dict[str, Any]] = field(default_factory=list)
 
     async def invoke(self, arguments: dict[str, Any]) -> Any:
@@ -99,6 +102,9 @@ class RigTools:
 
     async def get_tools(self) -> dict[str, Any]:
         return dict(self.tools)
+
+    async def has_tool(self, name: str) -> bool:
+        return name in self.tools
 
     async def get_client_tools(self, names: list[str] | None = None) -> list[RigTool]:
         return [self.tools[name] for name in names or []]
@@ -139,6 +145,9 @@ class RigInteractions:
     def current_fire_identity(self) -> None:
         return None
 
+    def run_record_frames(self) -> tuple[RecordFrame, ...]:
+        return ()
+
     async def record_waiter(self, chain_key: str, door: RunDoor, *, until: datetime | None) -> None:
         return None
 
@@ -170,18 +179,23 @@ class _LeaseRedis:
 @dataclass
 class RigStores:
     """The model call's stores of one test: one in-process saver per checkpoint provider, the pause Redis, the threads
-    marked active and finished and kept longer, and the model each call is built with; each call runs under the app
-    bound."""
+    marked active and finished and kept longer, the retention each saver was opened and each mark was made with, the
+    models the calls are built with, and the provider and the settings each was built from; each call runs under the
+    app bound."""
 
     savers: dict[str, InMemorySaver] = field(default_factory=dict)
     redis: Any = field(default_factory=lambda: aioredis.FakeRedis(decode_responses=True))
     models: list[ScriptedChatModel] = field(default_factory=list)
+    built_from: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     active: list[tuple[str, str]] = field(default_factory=list)
     finished: list[tuple[str, str]] = field(default_factory=list)
     kept: list[tuple[str, str, datetime]] = field(default_factory=list)
+    opened_for: list[ThreadRetention | None] = field(default_factory=list)
+    active_for: list[ThreadRetention | None] = field(default_factory=list)
+    finished_for: list[ThreadRetention | None] = field(default_factory=list)
 
     def script(self, *steps: Any) -> ScriptedChatModel:
-        """The model the next call is built with, answering ``steps`` in turn."""
+        """The model built after those scripted before it, answering ``steps`` in turn."""
         model = ScriptedChatModel(list(steps))
         self.models.append(model)
         return model
@@ -236,7 +250,10 @@ def bind_rig_stores(monkeypatch: pytest.MonkeyPatch, stores: RigStores) -> None:
     """Serve the model call's stores and its model from ``stores`` for one test."""
 
     class _Registry:
-        async def get_checkpointer(self, *, provider: str, conn_string: Any = None) -> InMemorySaver:
+        async def get_checkpointer(
+            self, *, provider: str, conn_string: Any = None, retention: Any = None
+        ) -> InMemorySaver:
+            stores.opened_for.append(retention)
             return stores.savers.setdefault(provider, InMemorySaver())
 
     @contextlib.asynccontextmanager
@@ -244,12 +261,15 @@ def bind_rig_stores(monkeypatch: pytest.MonkeyPatch, stores: RigStores) -> None:
         yield stores.redis
 
     async def _model(provider: str, **kwargs: Any) -> ScriptedChatModel:
+        stores.built_from.append((provider, kwargs))
         return stores.models.pop(0)
 
-    async def _active(names: list[str], *, provider: str) -> None:
+    async def _active(names: list[str], *, retention: Any, provider: str) -> None:
+        stores.active_for.append(retention)
         stores.active.extend((provider, name) for name in names)
 
-    async def _finished(names: list[str], *, provider: str) -> None:
+    async def _finished(names: list[str], *, retention: Any, provider: str) -> None:
+        stores.finished_for.append(retention)
         stores.finished.extend((provider, name) for name in names)
 
     async def _kept(name: str, *, until: datetime, provider: str) -> None:
@@ -318,11 +338,12 @@ def rig_bound(
     delivers itself."""
     rig = Rig()
 
-    async def _in_reach(app: Any, selected: Any) -> list[str]:
+    async def _in_reach(app: Any, selected: Any, held: Any) -> list[str]:
         return list(selected)
 
     bind_rig_stores(monkeypatch, rig)
     monkeypatch.setattr("tai42_skeleton.sessions.tool_reach.tools_in_reach", _in_reach)
+    monkeypatch.setattr("tai42_skeleton.tools.dispatch_gate._viewed", _in_reach)
     app = SimpleNamespace(
         tools=rig.tools,
         interactions=RigInteractions(),

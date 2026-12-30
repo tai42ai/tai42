@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import logging
 import string
-from dataclasses import replace
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from tai42_contract.conversations import (
@@ -13,15 +14,18 @@ from tai42_contract.conversations import (
     CrossTargetMergeError,
     NotLinkedError,
     PairCodeInvalidError,
+    PairCodeOwnConversationError,
     Person,
     PersonAddress,
 )
 from tai42_contract.states import PERSON_KIND, THREAD_KIND
+from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.conversations import cache
-from tai42_skeleton.conversations.pairing import Link, Redeem, Unlink
+from tai42_skeleton.conversations.pairing import Link, Redeem, Unlink, mint_on_route
+from tai42_skeleton.conversations.person_thread import written_threads
 from tai42_skeleton.conversations.persons import PairingTarget, PersonErasingError
-from tai42_skeleton.conversations.thread_ids import person_thread_id
+from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
 from tai42_skeleton.conversations.turn.outcome import (
     _FailedOutcome,
     _pairing_reply,
@@ -34,7 +38,6 @@ from tai42_skeleton.conversations.turn.outcome import (
     reply_text,
 )
 from tai42_skeleton.conversations.turn.routing import _Multichannel
-from tai42_skeleton.runs.recorded_values import error_text
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
 
@@ -49,6 +52,7 @@ _NOT_LINKED_TEXT = "This conversation is not linked to anything, so there is not
 # The UNIFORM redeem refusal: an unknown/expired/already-redeemed code, a cross-target code,
 # or a throttled attempt all read the same, so the reply reveals no oracle.
 _INVALID_CODE_TEXT = "That pairing code is not valid. It may have expired or already been used."
+_OWN_CODE_TEXT = "This code was sent to you here. Send it from your other conversation to link the two."
 # A person on either side is being erased: the redeem already consumed the code, so a new one is
 # needed, minted in the other conversation.
 _LINK_UNAVAILABLE_TEXT = (
@@ -66,7 +70,9 @@ def _template_references_code(template: str) -> bool:
     return any(field == GREETING_PLACEHOLDER for _literal, field, _spec, _conv in string.Formatter().parse(template))
 
 
-async def _greeting_and_code(multichannel: _Multichannel) -> tuple[str | None, _MintedCode | None]:
+async def _greeting_and_code(
+    multichannel: _Multichannel, route: ConversationRoute
+) -> tuple[str | None, _MintedCode | None]:
     """The rendered first-contact greeting for a created-now person and the code it minted.
 
     Returns ``(None, None)`` when the target configures no template. ``{pairing_code}``
@@ -78,7 +84,7 @@ async def _greeting_and_code(multichannel: _Multichannel) -> tuple[str | None, _
     if template is None:
         return None, None
     if _template_references_code(template):
-        minted = await cache.get_conversations_manager().pair_codes.mint(multichannel.minting_conversation())
+        minted = await mint_on_route(route, multichannel.minting_conversation())
         return template.format(pairing_code=minted[0]), minted
     return template.format(), None
 
@@ -87,17 +93,19 @@ def _with_greeting(outcome: _SilentOutcome | _ResolvedOutcome, greeting: str) ->
     r"""Prepend ``greeting`` to a DELIVERING outcome as its own LEADING message.
 
     A greeting is a message of its own, so it becomes the first ordered part ahead of the turn's
-    parts; a silent outcome becomes an answered greeting-only reply. The joined answer for a
-    single-part outcome renders as ``f"{greeting}\n\n{answer}"``. A failed outcome carries the
-    greeting as a leading part instead (:func:`_deliver_with_owed_greeting`), and a superseded
-    outcome delivers nothing and never reaches here — its greeting stays owed for the successor.
+    parts; a silent outcome becomes an answered greeting-only reply. A turn whose reply is still to
+    come stays ``reply_pending``. The joined answer for a single-part outcome renders as
+    ``f"{greeting}\n\n{answer}"``. A failed outcome carries the greeting as a leading part instead
+    (:func:`_deliver_with_owed_greeting`), and a superseded outcome delivers nothing and never
+    reaches here — its greeting stays owed for the successor.
     """
-    if isinstance(outcome, _SilentOutcome):
-        return _ResolvedOutcome(parts=[_text_part(greeting)])
-    return _ResolvedOutcome(parts=[_text_part(greeting), *outcome.parts])
+    parts = [] if isinstance(outcome, _SilentOutcome) else outcome.parts
+    return _ResolvedOutcome(parts=[_text_part(greeting), *parts], reply_pending=outcome.reply_pending)
 
 
-async def _mint_and_owe_greeting(multichannel: _Multichannel, thread_id: str) -> _MintedCode | None:
+async def _mint_and_owe_greeting(
+    multichannel: _Multichannel, thread_id: str, route: ConversationRoute
+) -> _MintedCode | None:
     """Mint this first-contact turn's greeting, park it as owed on the thread, and return its pair code.
 
     Called once, when the turn's person was created (first contact). The rendered greeting is parked
@@ -106,10 +114,10 @@ async def _mint_and_owe_greeting(multichannel: _Multichannel, thread_id: str) ->
     minted ``{pairing_code}`` (if any) is RETURNED so a same-turn ``/link`` presents that SAME live
     code rather than minting a second one; a template with no placeholder mints and returns no code.
     """
-    greeting, minted = await _greeting_and_code(multichannel)
+    greeting, minted = await _greeting_and_code(multichannel, route)
     if greeting is not None:
         records = cache.get_conversations_manager().records
-        await records.record_owed_greeting(thread_id, greeting, carries_pair_code=minted is not None)
+        await records.record_owed_greeting(thread_id, greeting, carries_pair_code=minted is not None, route=route)
     return minted
 
 
@@ -139,6 +147,40 @@ async def _deliver_with_owed_greeting(thread_id: str, outcome: _ToolOutcome) -> 
     return _with_greeting(outcome, greeting), thread_id
 
 
+@dataclass(frozen=True, slots=True)
+class _Standing:
+    """What stands on a person's conversation: an operator's hold (a ``manual`` override) and the stated language."""
+
+    held: bool
+    locale: str | None
+
+
+async def _read_standing(thread_ids: Iterable[str]) -> _Standing:
+    """What stands on ``thread_ids`` together: a hold where any is held, the language of the first that states one."""
+    manager = cache.get_conversations_manager()
+    held, locale = False, None
+    for thread_id in thread_ids:
+        held = await manager.modes.get_mode(thread_id) == "manual" or held
+        locale = locale or await manager.records.get_thread_locale(thread_id)
+    return _Standing(held, locale)
+
+
+async def _move_standing(standing: _Standing, *, onto: Iterable[str], ended: Iterable[str]) -> None:
+    """Put ``standing`` on each of ``onto``, then clear the mode override and the stated language of each of ``ended``.
+
+    The clearing comes last, so a stop on the way loses nothing that stood.
+    """
+    manager = cache.get_conversations_manager()
+    for thread_id in onto:
+        if standing.held:
+            await manager.modes.set_mode(thread_id, "manual")
+        if standing.locale is not None:
+            await manager.records.set_thread_locale(thread_id, standing.locale)
+    for thread_id in ended:
+        await manager.modes.delete_mode(thread_id)
+        await manager.records.delete_thread_locale(thread_id)
+
+
 async def _run_pairing_turn(
     multichannel: _Multichannel,
     person: Person,
@@ -156,26 +198,20 @@ async def _run_pairing_turn(
 
     Error scoping: ONLY the named pairing domain errors (``PairCodeInvalidError``,
     ``CrossTargetMergeError``, ``NotLinkedError``) become the uniform answered refusal — it
-    IS the answer, detail logged. A person being erased (``PersonErasingError``, from the
-    redeem's ``ensure_provisional`` or ``merge`` or the ``/unlink`` ``detach``) is its own answered
-    refusal, ``pairing_link_unavailable`` or ``pairing_unlink_unavailable``, logged at WARNING.
-    ANY other exception (a redis fault, a reset) takes
+    IS the answer, detail logged. A code sent back in the conversation it was minted in
+    (``PairCodeOwnConversationError``) is its own answered refusal. A person being erased
+    (``PersonErasingError``, from the redeem's ``ensure_provisional`` or ``merge`` or the
+    ``/unlink`` ``detach``) is its own answered refusal, ``pairing_link_unavailable`` or
+    ``pairing_unlink_unavailable``, logged at WARNING. ANY other exception (a redis fault, a reset) takes
     the platform's standard client-safe ``error`` outcome, so an infra fault never
     masquerades as an invalid code.
     """
     try:
         if isinstance(action, Link):
-            code, expires_at = greeting_code or await cache.get_conversations_manager().pair_codes.mint(
-                multichannel.minting_conversation()
-            )
+            code, expires_at = greeting_code or await mint_on_route(route, multichannel.minting_conversation())
             return _pairing_reply(_link_reply(code, expires_at, route, locales))
         if isinstance(action, Unlink):
-            await cache.get_conversations_manager().persons.detach(
-                person.person_id,
-                door=multichannel.door,
-                our_identity=multichannel.our_identity,
-                address=multichannel.address,
-            )
+            await _unlink(multichannel, person)
             return _pairing_reply(reply_text(route, "pairing_unlinked", _UNLINKED_TEXT, locales))
         return await _redeem_turn(multichannel, person, action, route, locales)
     except PersonErasingError as exc:
@@ -188,6 +224,9 @@ async def _run_pairing_turn(
     except NotLinkedError as exc:
         logger.info("conversations: /unlink refused on route %r: %s", multichannel.route_name, exc)
         return _pairing_reply(reply_text(route, "pairing_not_linked", _NOT_LINKED_TEXT, locales))
+    except PairCodeOwnConversationError as exc:
+        logger.info("conversations: pairing refused on route %r: %s", multichannel.route_name, exc)
+        return _pairing_reply(reply_text(route, "pairing_code_own_conversation", _OWN_CODE_TEXT, locales))
     except (PairCodeInvalidError, CrossTargetMergeError) as exc:
         logger.info("conversations: pairing refused on route %r: %s", multichannel.route_name, exc)
         return _pairing_reply(reply_text(route, "pairing_code_invalid", _INVALID_CODE_TEXT, locales))
@@ -196,13 +235,43 @@ async def _run_pairing_turn(
         return _tool_error(f"pairing turn error: {error_text(exc)}")
 
 
+async def _unlink(multichannel: _Multichannel, person: Person) -> None:
+    """Detach the sending address from ``person`` and give the conversations after it what stood on the joined one.
+
+    Those are the leaving address's threads and, where the person is left with one address, that address's; the
+    joined conversation, which nobody writes in then, is cleared.
+    """
+    persons = cache.get_conversations_manager().persons
+    leaving = await persons.detach(
+        person.person_id,
+        door=multichannel.door,
+        our_identity=multichannel.our_identity,
+        address=multichannel.address,
+    )
+    joined = person_thread_id(person.person_id)
+    left = await persons.get_by_id(person.person_id)
+    staying = written_threads(left) if left is not None else []
+    onto = [thread_id for thread_id in (*written_threads(leaving), *staying) if thread_id != joined]
+    await _move_standing(await _read_standing([joined]), onto=onto, ended=[] if joined in staying else [joined])
+
+
+def _taken_over(multichannel: _Multichannel, redeeming: Person, minting: Person) -> list[str]:
+    """The threads the two persons write in, each once, the one the code was redeemed in first."""
+    here = route_thread_id(multichannel.route_name, multichannel.address)
+    of_redeeming = sorted(written_threads(redeeming), key=lambda thread_id: thread_id != here)
+    return list(dict.fromkeys([*of_redeeming, *written_threads(minting)]))
+
+
 async def _redeem_turn(
     multichannel: _Multichannel, person: Person, action: Redeem, route: ConversationRoute, locales: tuple[str, ...]
 ) -> _ToolOutcome:
     """Redeem a pair code and merge the two persons — behind the brute-force throttle.
 
     A locked source, and an invalid code, both return the SAME uniform reply (no
-    oracle); a valid redeem clears the throttle. The minting side's provisional row is
+    oracle); a valid redeem clears the throttle. The conversation's own code raises
+    ``PairCodeOwnConversationError``, which neither counts as an attempt nor clears the
+    throttle. The joined conversation takes over what stood on those the two persons wrote in
+    (:func:`_read_standing`). The minting side's provisional row is
     ensured from the code's stored value (a tool-minted code may name an address with
     no admitted inbound yet); such a row consumes no greeting — the person is already
     linked, and the greeting predicate fires only at that address's OWN admitted
@@ -214,7 +283,7 @@ async def _redeem_turn(
     if await throttle.is_locked(multichannel.target, source):
         return _pairing_reply(reply_text(route, "pairing_code_invalid", _INVALID_CODE_TEXT, locales))
     try:
-        minting = await manager.pair_codes.redeem(action.code)
+        minting = await manager.pair_codes.redeem(action.code, multichannel.minting_conversation())
     except PairCodeInvalidError:
         await throttle.record_failure(multichannel.target, source)
         return _pairing_reply(reply_text(route, "pairing_code_invalid", _INVALID_CODE_TEXT, locales))
@@ -229,7 +298,11 @@ async def _redeem_turn(
             linked_at=datetime.now(UTC),
         ),
     )
+    before = _taken_over(multichannel, person, minting_person)
+    standing = await _read_standing(before)
     survivor = await manager.persons.merge(person.person_id, minting_person.person_id)
+    joined = person_thread_id(survivor.person_id)
+    await _move_standing(standing, onto=[joined], ended=[thread_id for thread_id in before if thread_id != joined])
     # Re-key every park/outcome of the absorbed person onto the survivor, so a resume after the
     # merge addresses the surviving subject (its person id and its aggregated person-thread key).
     from tai42_skeleton.interactions.helper import rekey_park_subjects

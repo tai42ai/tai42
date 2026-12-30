@@ -3,6 +3,9 @@
 Storage is the plugin's own Postgres schema; login throttling lives in the injected
 Redis. Registered at import. As a :class:`LoginAttachingProvider` it can attach the
 owner's login for the platform setup door.
+
+The provider is off while the accounts database has no password: it offers no login method
+and no member action, holds nobody and no session, and has no store to probe.
 """
 
 from __future__ import annotations
@@ -34,12 +37,12 @@ from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.db import component_store_settings
 
 from tai42_accounts_postgres import member_actions, service
-from tai42_accounts_postgres.db import COMPONENT
+from tai42_accounts_postgres.db import COMPONENT, accounts_store_configured
 from tai42_accounts_postgres.hashing import hash_password_async
 from tai42_accounts_postgres.settings import accounts_settings
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from tai42_contract.accounts import AccountsProviderSettings
 
@@ -68,7 +71,7 @@ class PostgresAccountsProvider(LoginAttachingProvider):
         expired or idle-timed-out session is deleted and reads as ``None``.
         """
         # Fast-reject non-session tokens without a DB hit so resolution moves on.
-        if not is_session_token(token):
+        if not is_session_token(token) or not accounts_store_configured():
             return None
 
         token_hash = session_token_hash(token)
@@ -114,7 +117,9 @@ class PostgresAccountsProvider(LoginAttachingProvider):
         return "Postgres"
 
     def login_methods(self) -> list[LoginMethod]:
-        """The login methods the sign-in UI renders: password sign-in and invite acceptance."""
+        """The login methods the sign-in UI renders: password sign-in and invite acceptance; none while off."""
+        if not accounts_store_configured():
+            return []
         # Static config-derived metadata. Submit paths resolve through the login
         # router's mount base (captured at its import) so an operator remap of the
         # route base moves them too.
@@ -156,20 +161,31 @@ class PostgresAccountsProvider(LoginAttachingProvider):
         total — each user appears exactly once, so a user in any anomalous in-between state
         is shown as a member rather than dropped. Store errors propagate (fail loud).
 
+        A user with no password and no open invitation is a member offered a login link, while
+        its principal stands.
+
         Each member carries the platform principal id it holds (this provider provisions one
         principal per user, keyed by ``user_id``) so the Members aggregator joins the
         access-control ``disabled`` state and the role from the platform's own records; the
         provider reports neither (``users.disabled`` stays this plugin's private
         bookkeeping). Each invite's role is the one its principal holds, read for every
-        invited user in one ``principal_roles`` call; an invited user with no principal is a
+        user with no password in one ``principal_roles`` call; an invited user with no principal is a
         member, since its invitation can sign nobody in. Each row names the provider's own action ids that apply to it.
         """
+        if not accounts_store_configured():
+            return MemberListing(members=[], invites=[])
         rows = await service.users_store().list()
         open_invites = await service.invites_store().list_open()
-        roles = await self.settings.admin.principal_roles([row["user_id"] for row in open_invites])
+        # The two reads are not one snapshot: a person invited between them is in the second alone.
+        no_password = [row["user_id"] for row in rows if not row["has_password"]]
+        roles = await self.settings.admin.principal_roles(
+            list(dict.fromkeys([*no_password, *(row["user_id"] for row in open_invites)]))
+        )
         invited = [row for row in open_invites if row["user_id"] in roles]
         invited_ids = {row["user_id"] for row in invited}
-        members = [_member_entry(row, invited=False) for row in rows if row["user_id"] not in invited_ids]
+        members = [
+            _member_entry(row, _member_row_actions(row, roles)) for row in rows if row["user_id"] not in invited_ids
+        ]
         invites = [
             InviteEntry(
                 id=row["user_id"],
@@ -191,14 +207,19 @@ class PostgresAccountsProvider(LoginAttachingProvider):
         that invitation's actions, whatever row :meth:`list_members` gives them. A store error
         propagates (fail loud).
         """
+        if not accounts_store_configured():
+            return None
         row = await service.users_store().get_member(principal_id)
         if row is None:
             return None
-        return _member_entry(row, invited=row["invited"])
+        if row["invited"]:
+            return _member_entry(row, member_actions.INVITE_ROW_ACTIONS)
+        roles = {} if row["has_password"] else await self.settings.admin.principal_roles([principal_id])
+        return _member_entry(row, _member_row_actions(row, roles))
 
     def member_actions(self) -> list[MemberAction]:
-        """Declare this provider's member-admin actions (static metadata)."""
-        return member_actions.declare_member_actions()
+        """Declare this provider's member-admin actions (static metadata); none while off."""
+        return member_actions.declare_member_actions() if accounts_store_configured() else []
 
     async def invoke_member_action(self, action_id: str, *, target: str | None, payload: BaseModel) -> BaseModel:
         """Perform this provider's action ``action_id`` against ``target`` with ``payload``.
@@ -217,7 +238,7 @@ class PostgresAccountsProvider(LoginAttachingProvider):
         actions on the Members page, not the principals door. A store error propagates
         (fail closed).
         """
-        return await service.users_store().get_by_user_id(user_id) is not None
+        return accounts_store_configured() and await service.users_store().get_by_user_id(user_id) is not None
 
     async def attach_login(self, user_id: str, *, credential: LoginCredential) -> LoginAttachment:
         """Attach the owner's interactive login to the EXISTING principal ``user_id``.
@@ -226,14 +247,19 @@ class PostgresAccountsProvider(LoginAttachingProvider):
         :class:`PasswordCredential` sets the password now and returns ``attached=True``;
         an :class:`InviteCredential` leaves the password unset and returns the one-time
         invite link on the attachment. Either way the ``accounts_users`` login row is
-        created for the owner. A too-short
-        password raises :class:`~tai42_contract.accounts.errors.LoginAttachError`; a login
+        created for the owner. A blank email, a too-short
+        password and a provider that is off raise :class:`~tai42_contract.accounts.errors.LoginAttachError`; a login
         already existing for the principal or a taken email raises
         :class:`~tai42_contract.accounts.errors.LoginConflictError` (through the store's
         :class:`LoginExistsError`/:class:`EmailTakenError`) — the setup door surfaces the
         failure and stays retriable.
         """
-        email = service.normalize_email(credential.email)
+        if not accounts_store_configured():
+            raise LoginAttachError("the accounts database is not configured")
+        try:
+            email = service.new_account_email(credential.email)
+        except ValueError as exc:
+            raise LoginAttachError(str(exc)) from exc
         store = service.users_store()
         if credential.kind == "password":
             too_short = service.password_too_short(credential.password)
@@ -264,14 +290,16 @@ class PostgresAccountsProvider(LoginAttachingProvider):
         A local login has no identity-provider session behind it, so a revocation carries no
         end-session URL.
         """
-        if not is_session_token(token):
+        if not is_session_token(token) or not accounts_store_configured():
             # Not ours — the logout dispatcher moves on.
             return None
         deleted = await service.sessions_store().delete(session_token_hash(token))
         return SessionRevocation() if deleted else None
 
-    def readiness_targets(self) -> tuple[ReadinessTarget, ReadinessTarget]:
-        """The provider's backing stores probed by the readiness check: its Postgres and its Redis."""
+    def readiness_targets(self) -> tuple[ReadinessTarget, ...]:
+        """The provider's backing stores probed by the readiness check: its Postgres and its Redis; none while off."""
+        if not accounts_store_configured():
+            return ()
         # Both backing stores: the plugin's own Postgres and its own login-throttle Redis.
         return (
             ReadinessTarget("accounts", PostgresClient, component_store_settings(COMPONENT)),
@@ -279,9 +307,18 @@ class PostgresAccountsProvider(LoginAttachingProvider):
         )
 
 
-def _member_entry(row: Mapping[str, Any], *, invited: bool) -> MemberEntry:
-    """The member row of user ``row``, its actions an invite's while ``invited`` (an open invitation)."""
-    actions = member_actions.INVITE_ROW_ACTIONS if invited else member_actions.MEMBER_ROW_ACTIONS
+def _member_row_actions(row: Mapping[str, Any], roles: Mapping[str, str | None]) -> Sequence[str]:
+    """The actions on member ``row``: a login link among them for a user with no password whose principal stands.
+
+    ``roles`` holds the role of each such user's standing principal.
+    """
+    if not row["has_password"] and row["user_id"] in roles:
+        return member_actions.NO_PASSWORD_ROW_ACTIONS
+    return member_actions.MEMBER_ROW_ACTIONS
+
+
+def _member_entry(row: Mapping[str, Any], actions: Sequence[str]) -> MemberEntry:
+    """The member row of user ``row``, offering ``actions``."""
     return MemberEntry(
         id=row["user_id"],
         email=row["email"],

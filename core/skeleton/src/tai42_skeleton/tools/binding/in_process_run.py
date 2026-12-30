@@ -7,9 +7,10 @@ attempt.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 from collections.abc import Awaitable, Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Any
 
@@ -18,18 +19,24 @@ from fastmcp.server.dependencies import without_injected_parameters
 from fastmcp.tools.base import Tool, ToolResult
 from fastmcp.tools.function_tool import FunctionTool
 from fastmcp.utilities.types import get_cached_typeadapter
-from mcp.types import CallToolResult
 from pydantic import ValidationError
 from tai42_contract.interactions import ParkSignal, RunEnd
 from tai42_contract.presets import PresetOutputStage
 
+from tai42_skeleton.exceptions.exceptions import ToolInputRefusedError
 from tai42_skeleton.tools.binding.argument_refusal import arguments_refused
 from tai42_skeleton.tools.binding.arguments import _validation_wrapper
+from tai42_skeleton.tools.binding.call_connection import (
+    CONNECTION_ARGUMENT,
+    preset_connection_of,
+    takes_the_seams_connection,
+)
 from tai42_skeleton.tools.binding.preset_tool import PresetTool
 from tai42_skeleton.tools.context_bridge import bridge_context
+from tai42_skeleton.tools.failed_result import is_failed_result
 from tai42_skeleton.tools.run_value import content_form, tool_run_value
-from tai42_skeleton.tools.stage_frames import stage_frame
-from tai42_skeleton.tools.tool_errors import staged_value
+from tai42_skeleton.tools.stage_frames import preset_frame
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError, staged_value
 
 type InProcessBody = Callable[[Mapping[str, Any]], Awaitable[Any]]
 
@@ -61,20 +68,21 @@ def in_process_body(name: str, tool: Tool, fastmcp: FastMCP) -> InProcessBody:
 
 
 def _preset_body(tool: PresetTool, base_body: InProcessBody) -> InProcessBody:
-    """The body of the preset ``tool``: ``base_body`` on the arguments it makes, under the frame of its stage."""
+    """The body of the preset ``tool``: ``base_body`` on the arguments it makes, under the preset's frames."""
 
     async def run_preset(arguments: Mapping[str, Any]) -> Any:
         base_arguments = await tool.base_arguments(arguments)
-        if tool.stage is None:
-            return await base_body(base_arguments)
-        with stage_frame(tool.stage):
+        with await preset_connection_of(tool, base_arguments) or nullcontext(), preset_frame(tool.name, tool.stage):
             return await base_body(base_arguments)
 
     return run_preset
 
 
 def _function_body(name: str, tool: FunctionTool, fastmcp: FastMCP) -> InProcessBody:
-    """The body of the function ``tool``: its arguments validated, then its ``fn`` run."""
+    """The body of the function ``tool``: its arguments validated, then its ``fn`` run.
+
+    The ``connection`` argument the connector seam added is no argument of the function's.
+    """
     # ``without_injected_parameters`` strips the fastmcp Context / ``Depends``
     # params from the signature AND, when called, resolves and injects them
     # before invoking ``fn``. Validation runs against that stripped signature,
@@ -87,13 +95,19 @@ def _function_body(name: str, tool: FunctionTool, fastmcp: FastMCP) -> InProcess
     # offloaded, and only when the dispatch opted in. ``iscoroutinefunction`` tracks the
     # wrapped async-ness through ``without_injected_parameters``.
     plain = not inspect.iscoroutinefunction(resolved_fn)
+    # The injecting wrapper runs a plain function on a worker thread, whatever the dispatch says.
+    threaded_by_injection = resolved_fn is not tool.fn and not inspect.iscoroutinefunction(tool.fn)
+    seams_connection = takes_the_seams_connection(tool)
 
     async def run_function(arguments: Mapping[str, Any]) -> Any:
+        if seams_connection:
+            arguments = {name: value for name, value in arguments.items() if name != CONNECTION_ARGUMENT}
+        offload = plain and _offloads_plain_functions.get()
         # A stable per-(resolved_fn, offload) wrapper: fastmcp caches
         # ``resolved_fn``, so this reuses one makefun wrapper across calls and
         # ``get_cached_typeadapter`` below hits its process-global LRU instead of
         # thrashing it with a per-call throwaway.
-        safe_wrapper = _validation_wrapper(resolved_fn, plain and _offloads_plain_functions.get())
+        safe_wrapper = _validation_wrapper(resolved_fn, offload)
         # In-process Context bridge: this invocation has no connected client, so
         # an injected ``ctx.elicit()`` routes to the interactions ``ask``
         # waiter and ``ctx.sample()`` falls back to the platform LLM. The bridge
@@ -109,18 +123,17 @@ def _function_body(name: str, tool: FunctionTool, fastmcp: FastMCP) -> InProcess
             except ValidationError as exc:
                 raise arguments_refused(name, inspect.signature(safe_wrapper), arguments, exc) from exc
             if inspect.isawaitable(result):
-                result = await result
+                try:
+                    result = await result
+                except ToolInputRefusedError as exc:
+                    raise ToolArgumentsRefusedError(name, str(exc)) from exc
             # A generator is read here once, by the attempt whose body it is; every reader of the return sees its list.
+            # A plain one's body runs as it is read, so it is read where its function ran.
+            if (offload or threaded_by_injection) and inspect.isgenerator(result):
+                return await asyncio.to_thread(list, result)
             return await FunctionTool._materialize_generator(result)
 
     return run_function
-
-
-def is_failed_result(returned: Any) -> bool:
-    """Whether a body's return is a failed call's result: read of the result's type, never of a value's own fields."""
-    if isinstance(returned, ToolResult):
-        return returned.is_error
-    return isinstance(returned, CallToolResult) and returned.isError
 
 
 def _passes_the_stages(returned: Any) -> bool:
@@ -196,7 +209,6 @@ __all__ = [
     "checked_return",
     "in_process_answer",
     "in_process_body",
-    "is_failed_result",
     "offloading_plain_functions",
     "output_mapped",
     "preset_return",

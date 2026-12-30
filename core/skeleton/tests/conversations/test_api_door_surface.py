@@ -299,10 +299,10 @@ def test_an_absent_reply_to_message_id_reaches_the_engine_as_none(monkeypatch):
 
 @pytest.mark.parametrize(
     "reply_to_message_id",
-    ["not-a-uuid", "3f2b8c1e-5a4d-1e6f-9b7a-1c2d3e4f5a6b", 42],
-    ids=["malformed", "not_version_4", "non_string"],
+    ["", "   ", 42],
+    ids=["empty", "blank", "non_string"],
 )
-def test_a_reply_to_message_id_that_is_not_a_uuid4_is_a_400(monkeypatch, reply_to_message_id):
+def test_a_blank_or_non_string_reply_to_message_id_is_a_400(monkeypatch, reply_to_message_id):
     engine = _Engine()
     client = _client(monkeypatch, engine)
     response = client.post(
@@ -362,7 +362,7 @@ def test_invalid_params_are_a_400_that_never_echoes_the_value(monkeypatch):
 
 
 _EVENT_PATH = "/api/conversations/chat/events"
-_EVENT_BODY = {"address": "u-7", "event": {"event_id": "evt-1", "kind": "provider.update"}}
+_EVENT_BODY = {"address": "alice/u-7", "event": {"event_id": "evt-1", "kind": "provider.update"}}
 
 
 class _EventEngine:

@@ -30,6 +30,7 @@ _FAMILY_DOORS = {
     "client_identity": "client-identity",
     "config": "api:config",
     "connections": "api:connections",
+    "connectors": "api:connectors",
     "conversations.routes": "api:conversations",
     "conversations.submissions": "api:conversations-messages",
     "doors": "api:doors",
@@ -58,6 +59,7 @@ _FAMILY_DOORS = {
     "resources": "api:resources",
     "runs": "api:runs",
     "sandbox": "api:sandbox",
+    "sandbox_profiles": "api:sandbox",
     "schedules": "api:schedules",
     "sessions": "api:sessions",
     "setup": "api:setup",
@@ -71,6 +73,7 @@ _FAMILY_DOORS = {
     "tool_meta": "api:tool-meta",
     "tool_runs": "api:tools",
     "tools": "api:tools",
+    "variables": "api:variables",
     "well_known": "well-known",
 }
 
@@ -164,6 +167,7 @@ def _declaration(name: str, identity: str, owner: str) -> DoorDeclaration:
     ("name", "identity", "owner"),
     [
         ("api:login", "public", "tai42_skeleton.routers.login"),
+        ("api:sandbox", "caller", "tai42_skeleton.operations.sandbox"),
         ("api:setup", "public", "tai42_skeleton.routers.setup"),
         ("health", "public", "tai42_skeleton.routers.health"),
         ("metrics", "caller", "tai42_skeleton.routers.metrics"),
@@ -217,12 +221,15 @@ def test_a_tool_door_may_start_a_model_call_beside_a_tool_run(declared: dict[str
         ("api:ownership", "members"),
         ("api:limits", "members"),
         ("api:doors", "doors"),
+        ("api:connections", "connectors"),
+        ("api:connectors", "connectors"),
         ("api:schedules", "scheduling"),
         ("api:states", "states"),
         ("api:templates", "storage"),
         ("api:manifest", "manifest"),
         ("api:config", "settings"),
         ("api:marketplace", "marketplace"),
+        ("api:variables", "variables"),
     ],
 )
 def test_a_door_names_the_studio_page_that_shows_it(declared: dict[str, DoorDeclaration], name: str, page: str) -> None:

@@ -34,7 +34,8 @@ async def assert_token_free_evaluable(condition_text: str) -> None:
     """Assert that ``condition_text`` can be evaluated for a background execution.
 
     Returns on an evaluable condition; raises :class:`TokenFreeConditionError` naming the
-    offending construct and its offset otherwise, including text the jq compile check refuses.
+    offending construct and its offset otherwise, including text the jq compile check refuses in
+    the jq library view the caller bound.
     See the module docstring for the rule and the load-bearing gate order.
     """
     _assert_no_control_characters(condition_text)

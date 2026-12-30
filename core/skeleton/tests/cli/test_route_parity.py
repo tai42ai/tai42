@@ -29,6 +29,8 @@ from tai42_skeleton.app.route_registry import load_api_routes
 # ``load_api_routes`` never enumerates them and they need no entry here.)
 ALLOWLIST: set[tuple[str, str]] = {
     ("POST", "/api/connections/oauth/complete"),  # browser OAuth callback
+    # a member's act, made in the Studio: every CLI call carries a key
+    ("POST", "/api/connections/{connection_id}/share"),
     ("GET", "/api/interactions/callback/{ticket}"),  # unauthenticated external answer route
     ("POST", "/api/interactions/callback/{ticket}"),  # unauthenticated external answer route
     ("POST", "/api/interactions/callback/{ticket}/react"),  # unauthenticated channel mid-form reaction route
@@ -42,7 +44,7 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("POST", "/api/auth/logout"),  # browser/session logout, not an operator function
     ("GET", "/api/auth/capabilities"),  # studio mint-capability gating (browser)
     ("GET", "/api/auth/roles"),  # Members page role action (browser)
-    ("GET", "/api/auth/members"),  # studio members-admin listing (browser)
+    ("GET", "/api/ownership/my-things"),  # the caller's own things, one page of them (browser)
     # NB the settings-profiles surface is CLI-covered (``tai config profile ...``), so
     # those routes are attributed via ``@covers`` and NOT allowlisted.
     # manifest secret-env + preserved-read surface — a Studio door; no CLI command covers it.

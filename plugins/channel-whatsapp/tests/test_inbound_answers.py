@@ -16,6 +16,9 @@ from .conftest import (
     _CALLBACK,
     _SEEN_KEY,
     _WAMID,
+    PHONE_NUMBER_ID,
+    WA_ID,
+    FakeHttpx,
     FakeRedis,
     _pending_intact,
     _seed_pending,
@@ -34,17 +37,17 @@ def _correlation() -> Correlation:
     return Correlation(callback_url=_CALLBACK, interaction_id="int-1", ttl_deadline=datetime.now(UTC))
 
 
-# --- Forward status policy (correlated reply) ---------------------------------
+# --- What the ladder's end leaves (correlated reply) ----------------------------
 
 
 async def test_ladder_forward_error_raises_and_does_not_dedupe(handler, channels, fake_redis: FakeRedis):
-    # A door 5xx / 401 / transport fault surfaces as AnswerForwardError from the ladder
-    # (which keeps the correlation for the retry); the plugin lets it propagate and does
-    # release the wamid claim, so Meta's redelivery re-runs the ladder.
+    # A failed submit check surfaces as AnswerForwardError from the ladder (which keeps the
+    # correlation for the retry); the plugin lets it propagate and releases the wamid claim,
+    # so Meta's redelivery re-runs the ladder.
     await _seed_pending()
-    channels.inbound_error = AnswerForwardError("interactions callback rejected the answer: HTTP 500: oops")
+    channels.inbound_error = AnswerForwardError("the question's submit check failed: boom")
 
-    with pytest.raises(AnswerForwardError, match="HTTP 500"):
+    with pytest.raises(AnswerForwardError, match="submit check failed"):
         await handler(signed_request(message_payload()))
 
     assert await _pending_intact(fake_redis)  # the ladder kept it (stub left it intact)
@@ -70,6 +73,24 @@ async def test_ladder_bridged_text_reply_acks_and_renders_bridge_text(handler, c
     redelivery = await handler(signed_request(message_payload(text="yes please")))
     assert redelivery.status_code == 200
     assert len(channels.inbound_calls) == 1  # still once
+
+
+async def test_a_reply_to_a_question_another_answer_closed_is_bridged_once_as_the_chats_own_message(
+    handler, stub_app, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
+    # The ladder releases the closed ask and bridges the reply itself: the channel hands it what the
+    # turn needs, bridges nothing beside it, and the next message is a plain one of the chat.
+    await _seed_pending()
+    channels.inbound_outcome = InboundAnswerOutcome.BRIDGED
+
+    await handler(signed_request(message_payload(wamid="wamid.LATE", text="me too")))
+    await handler(signed_request(message_payload(wamid="wamid.NEXT", text="anyone there?")))
+
+    (late,) = channels.inbound_calls
+    assert (late.bridge.our_identity, late.bridge.client_address) == (PHONE_NUMBER_ID, WA_ID)
+    assert (late.bridge.provider_message_id, late.bridge.bridge_text) == ("wamid.LATE", "me too")
+    assert [call["provider_message_id"] for call in stub_app.conversations.accept_calls] == ["wamid.NEXT"]
+    assert stub_app.conversations.rejected_calls == []
 
 
 async def test_bridged_select_tap_renders_the_option_label(handler, channels, fake_redis: FakeRedis):
@@ -151,12 +172,12 @@ def test_render_form_answer_with_a_boolean_renders_json_not_python_repr():
 
 
 async def test_ladder_forward_error_does_not_bridge(handler, stub_app, channels, fake_redis: FakeRedis):
-    # A raised AnswerForwardError (5xx/transport) must NOT be converted into a bridge:
+    # A raised AnswerForwardError must NOT be converted into a bridge:
     # the ladder kept the correlation and the plugin re-raises for Meta's retry.
     await _seed_pending()
-    channels.inbound_error = AnswerForwardError("interactions callback rejected the answer: HTTP 500: oops")
+    channels.inbound_error = AnswerForwardError("the question's submit check failed: boom")
 
-    with pytest.raises(AnswerForwardError, match="HTTP 500"):
+    with pytest.raises(AnswerForwardError, match="submit check failed"):
         await handler(signed_request(message_payload()))
 
     assert stub_app.conversations.accept_calls == []  # never bridged

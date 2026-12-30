@@ -7,6 +7,8 @@ import pytest
 from tai42_kit.utils.data.jq_reads import ReadSet, SourceReads, handed_variables, narrowed, narrowed_first, parse
 from tai42_kit.utils.data.jq_util import run_jq_bounded
 
+pytestmark = pytest.mark.usefixtures("empty_jq_library")
+
 _WHOLE = SourceReads(frozenset(), whole=True)
 _KEYS = SourceReads.of({"a": _WHOLE, "c": SourceReads.of({"d": _WHOLE})})
 

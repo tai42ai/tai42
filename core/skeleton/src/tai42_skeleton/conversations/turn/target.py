@@ -29,6 +29,7 @@ from tai42_contract.conversations import (
     set_conversation_turn,
 )
 from tai42_contract.interactions import LocationElement, MediaItem
+from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.conversations import cache, working_signal
 from tai42_skeleton.conversations.language import conversation_locales
@@ -46,7 +47,6 @@ from tai42_skeleton.conversations.turn.reply_window import read_turn_reply_windo
 from tai42_skeleton.conversations.turn.route_identity import route_turn_principal
 from tai42_skeleton.conversations.turn.routing import _Multichannel, _resolve_existing_person
 from tai42_skeleton.conversations.turn.unseen import read_unseen
-from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.tools.attribution import run_attribution
 
@@ -82,7 +82,7 @@ def _target_running(
     """The target's run scope: the turn's attribution and state context deposited, the working-on-it loop started."""
     attribution = _conversation_attribution(route, intake, person)
     context = _conversation_state_context(route, intake, person, locales=locales, actor=attribution.user_id)
-    working_signal.start_turn(intake)
+    working_signal.start_turn(intake, route)
     with run_attribution(attribution), state_context(context):
         yield
 
@@ -279,7 +279,7 @@ async def _resolve_turn_record(
         refused = _TargetTurn(_tool_error(error_text(exc)), "none", None, _route_target(route))
         return await _turn_record(intake, route, refused, None), None
     locales = await _turn_locales(route, intake, person)
-    greeting_code = await pairing._mint_and_owe_greeting(multichannel, intake.thread_id) if created else None
+    greeting_code = await pairing._mint_and_owe_greeting(multichannel, intake.thread_id, route) if created else None
     action = classify(text)
     if isinstance(action, Passthrough):
         turn = await _target_outcome(

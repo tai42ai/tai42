@@ -38,6 +38,7 @@ async def test_enforce_empty_expression_is_noop():
     assert await PolicyEnforcer(_settings()).enforce({"anything": 1}, RenderedCondition("", configured=False)) is None
 
 
+@pytest.mark.usefixtures("empty_jq_library")
 async def test_enforce_passes_when_condition_true():
     assert (
         await PolicyEnforcer(_settings()).enforce(
@@ -47,6 +48,7 @@ async def test_enforce_passes_when_condition_true():
     )
 
 
+@pytest.mark.usefixtures("empty_jq_library")
 async def test_enforce_raises_on_violation():
     enforcer = PolicyEnforcer(_settings())
     # ``match`` pins the generic message: a regression that re-wraps this as
@@ -63,6 +65,7 @@ async def test_enforce_raises_on_violation():
         ({"s": "yes"}, ".s"),  # truthy string
     ],
 )
+@pytest.mark.usefixtures("empty_jq_library")
 async def test_enforce_denies_truthy_non_true_results(context, expression):
     # The jq result must be literally ``true`` to allow. A truthy-but-not-``true``
     # value (a list, a number, a string) must DENY. This guards against a future

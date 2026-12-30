@@ -107,8 +107,9 @@ return {{'existing', raw}}
 # lexically smaller person_id) — chosen IN-SCRIPT so no caller can decide it. The absorbed addresses
 # union into the survivor, every index field pointing at the absorbed id is repointed at the survivor
 # (the index itself is authoritative for which addresses belong, so no address key is re-derived
-# here), and the absorbed row is deleted. Same-key ids are a no-op; differing targets refuse; a
-# person whose erase mark stands refuses with ``{'erasing', person_id}``.
+# here), and the absorbed row is deleted. A survivor with no stored locale takes the absorbed
+# person's. Same-key ids are a no-op; differing targets refuse; a person whose erase mark stands
+# refuses with ``{'erasing', person_id}``.
 #
 # The same step adds the absorbed id and every id it had absorbed to the survivor's absorbed SET
 # (a chain flattens), deletes the absorbed person's own SET, and points each of those ids at the
@@ -168,6 +169,9 @@ for _, addr in ipairs(absorbed.addresses) do
     end
   end
   table.insert(survivor.addresses, addr)
+end
+if survivor.locale == nil or survivor.locale == cjson.null then
+  survivor.locale = absorbed.locale
 end
 local tk, tn = survivor.target_kind, survivor.target_name
 local index_key = ARGV[1] .. tk .. ':' .. tn

@@ -6,29 +6,37 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 
+import anyio
 import pytest
 from tai42_contract.ownership import OwnerUnboundError, RecordDisabledError, RecordOutOfReachError
-from tai42_contract.storage import Storage
-from tai42_contract.template import TemplatedText
+from tai42_contract.storage import Storage, StoragePathConflictError
+from tai42_contract.template import TemplatedText, TemplateNotFoundError
+from tai42_contract.tools import ReferenceHolder
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.authz.execution import bind_internal_identity
-from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError
+from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, operation_metadata_of
 from tai42_skeleton.operations import storage as storage_ops
 from tai42_skeleton.operations import templates as templates_ops
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 from tai42_skeleton.routers import storage as storage_router
 from tai42_skeleton.storage.ownership import (
+    FILE_KIND,
     StoredFileOwnership,
     StoredFileRecordHomeRefusalError,
     stored_file_registration,
 )
 from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX
-from tai42_skeleton.storage.stored_files import StoredFileRecordLandingError, StoredFileRecordsRemovalError
+from tai42_skeleton.storage.stored_files import (
+    StoredFileRecordLandingError,
+    StoredFileRecordsRemovalError,
+    delete_stored_files,
+)
 
 from .._fakes.bus import FakeBus
 from .._fakes.caller_identity import bound_caller_identity
@@ -41,7 +49,15 @@ from .._fakes.stored_file_ownership import (
     MemoryStoredFileOwnership,
     install_stored_file_ownership,
 )
+from .._fakes.template_holders import fresh_referees
 from .._http_requests import json_request, path_params_request
+from ..access_control.conftest import (
+    PRINCIPALS_READ_SQL,
+    SHARE_LOCK_SQL,
+    UNLANDED_TRANSFERS_SQL,
+    FakeAccessControlPg,
+    install_access_control_on,
+)
 
 
 @pytest.fixture
@@ -267,6 +283,33 @@ async def test_a_directory_delete_over_three_owners_files_holds_one_share_for_ev
     assert share_events == ["share held", "holders", "share released", "publish"]
     assert files.records == {}
     assert await _stored().list() == []
+
+
+async def test_a_delete_marks_its_files_transfers_that_landed_under_no_record_lock_before_the_records_and_objects_go(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    moved_at = datetime(2026, 1, 2, 3, 4, tzinfo=UTC)
+    pg = FakeAccessControlPg()
+    pg.add_principal("alice")
+    moved = pg.add_cut_transfer(FILE_KIND.key, "t/a.txt", former_owner="bob", owner="alice", transferred_at=moved_at)
+    other = pg.add_cut_transfer(FILE_KIND.key, "t/b.txt", former_owner="alice", owner="bob", transferred_at=moved_at)
+    install_access_control_on(monkeypatch, pg)
+    records = install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership())
+    records.own("t/a.txt", "alice", transferred_by="alice", transferred_at=moved_at)
+    records.own("t/b.txt", "alice")
+    seen: list[str] = []
+    transfers: list[tuple[str, bool]] = []
+
+    async def delete_objects(standing: AbstractAsyncContextManager[None]) -> None:
+        async with standing:
+            seen.extend(pg.executed)
+            transfers.extend((row["id"], row["landed_at"] is not None) for row in pg.transfers)
+
+    await delete_stored_files(sorted(records.records.items()), delete_objects)
+
+    assert seen[:3] == [SHARE_LOCK_SQL, PRINCIPALS_READ_SQL, UNLANDED_TRANSFERS_SQL]
+    assert transfers == [(moved, True), (other, False)]
+    assert records.records == {}
 
 
 class _RemovalFails(MemoryStoredFileOwnership):
@@ -510,56 +553,127 @@ async def test_a_share_whose_file_changed_since_its_read_is_refused_and_writes_n
         assert await _stored().list() == []
 
 
-class _DeletedAfterFullRead(_DeletedAfterGet):
-    """The records, with the race :class:`_DeletedAfterGet` stages landing after the next full read instead."""
-
-    async def read_all(self) -> list[tuple[str, StoredFileOwnership]]:
-        read = await super().read_all()
-        resource_id, self.key = self.key, None
-        if resource_id is not None:
-            await _as("alice", lambda: storage_ops.delete_resource(resource_id))
-            if self.then_bob:
-                await _upload("bob", resource_id, "bob's text")
-        return read
-
-
 @pytest.mark.parametrize("then_bob", [False, True], ids=["deleted", "deleted-then-claimed"])
 async def test_a_registration_rewrite_of_a_file_changed_since_its_read_is_out_of_reach_and_writes_no_record(
-    files: MemoryStoredFileOwnership, monkeypatch: pytest.MonkeyPatch, then_bob: bool
+    files: MemoryStoredFileOwnership, then_bob: bool
 ) -> None:
-    raced = install_stored_file_ownership(monkeypatch, _DeletedAfterFullRead())
     await _upload("alice", "a.txt")
-    raced.key = "a.txt"
-    raced.then_bob = then_bob
+    as_read = files.records["a.txt"]
+    await _as("alice", lambda: storage_ops.delete_resource("a.txt"))
+    if then_bob:
+        await _upload("bob", "a.txt", "bob's text")
 
     with pytest.raises(RecordOutOfReachError):
-        await stored_file_registration().write_enabled("a.txt", False)
+        await stored_file_registration().write_enabled("a.txt", as_read, False)
 
     if then_bob:
-        record = raced.records["a.txt"]
+        record = files.records["a.txt"]
         assert (record.owner, record.enabled) == ("bob", True)
         assert (await _stored().load("a.txt")) == "bob's text"
     else:
-        assert raced.records == {}
+        assert files.records == {}
         assert await _stored().list() == []
 
 
-async def test_a_create_whose_object_write_fails_leaves_no_record_and_raises(
+@_WRITE_DOORS
+@pytest.mark.parametrize("stands", [True, False], ids=["stored", "not-stored"])
+async def test_a_create_whose_object_write_breaks_off_raises_and_leaves_a_file_its_owner_writes_again_or_deletes(
+    files: MemoryStoredFileOwnership,
+    monkeypatch: pytest.MonkeyPatch,
+    door: Callable[..., Awaitable[Any]],
+    stands: bool,
+) -> None:
+    store_object = _stored().upload
+
+    async def _breaks_off(path: str, content: str) -> None:
+        if stands:
+            await store_object(path, content)
+        raise TimeoutError("the provider did not answer")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(_stored(), "upload", _breaks_off)
+        for resource_id in ("a.txt", "b.txt"):
+            with pytest.raises(TimeoutError, match=r"^the provider did not answer$"):
+                await door("alice", resource_id)
+
+    assert await _listed("alice") == ["a.txt", "b.txt"]
+    await door("alice", "a.txt", "again")
+    assert await _stored().load("a.txt") == "again"
+    await _as("alice", lambda: storage_ops.delete_resource("b.txt"))
+    assert sorted(files.records) == await _stored().list() == ["a.txt"]
+
+
+@pytest.mark.parametrize("scoped", [False, True], ids=["task", "anyio-scope"])
+async def test_a_create_cancelled_during_its_object_write_leaves_a_file_its_owner_deletes(
+    files: MemoryStoredFileOwnership, monkeypatch: pytest.MonkeyPatch, scoped: bool
+) -> None:
+    slow = _SlowWrite(monkeypatch)
+    files_landing = files.claim_or_hold
+
+    @asynccontextmanager
+    async def _landing_awaits(resource_id: str, ownership: StoredFileOwnership) -> AsyncIterator[HeldMemoryRecords]:
+        async with files_landing(resource_id, ownership) as claim:
+            yield claim
+            await asyncio.sleep(0)
+
+    monkeypatch.setattr(files, "claim_or_hold", _landing_awaits)
+    scope = anyio.CancelScope()
+
+    async def uploading() -> None:
+        with scope:
+            await _upload("alice", "a.txt")
+
+    upload = asyncio.ensure_future(uploading())
+    await asyncio.wait_for(slow.started.wait(), WAIT_TIMEOUT_S)
+    if scoped:
+        scope.cancel()
+        await asyncio.wait_for(upload, WAIT_TIMEOUT_S)
+    else:
+        upload.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(upload, WAIT_TIMEOUT_S)
+
+    assert (await _stored().list(), await _listed("alice")) == (["a.txt"], ["a.txt"])
+    await _as("alice", lambda: storage_ops.delete_resource("a.txt"))
+    assert (files.records, await _stored().list()) == ({}, [])
+
+
+async def test_a_create_whose_object_write_is_refused_leaves_no_record(
     files: MemoryStoredFileOwnership, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def _write_fails(path: str, content: str) -> None:
-        raise ConnectionError("the provider dropped the write")
+    async def _refuses(path: str, content: str) -> None:
+        raise ValueError("the store keeps that key")
 
-    monkeypatch.setattr(_stored(), "upload", _write_fails)
+    monkeypatch.setattr(_stored(), "upload", _refuses)
 
-    with pytest.raises(ConnectionError, match="the provider dropped the write"):
+    with pytest.raises(BadRequestError, match=r"^the store keeps that key$"):
         await _upload("alice", "a.txt")
 
     assert files.records == {}
 
 
+async def test_a_broken_off_create_whose_record_fails_to_land_removes_its_object_and_raises_what_broke_it_off(
+    files: MemoryStoredFileOwnership, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unlanded = install_stored_file_ownership(monkeypatch, FailingClaimOrHoldLandings("claim"))
+    store_object = _stored().upload
+
+    async def _breaks_off(path: str, content: str) -> None:
+        await store_object(path, content)
+        raise TimeoutError("the provider did not answer")
+
+    monkeypatch.setattr(_stored(), "upload", _breaks_off)
+
+    with pytest.raises(TimeoutError, match=r"^the provider did not answer\n") as caught:
+        await _upload("alice", "a.txt")
+
+    (note,) = caught.value.__notes__
+    assert note.startswith("the landing of the record of a.txt failed: ")
+    assert (unlanded.records, await _stored().list()) == ({}, [])
+
+
 @_WRITE_DOORS
-async def test_a_create_whose_record_fails_to_land_after_its_object_write_raises_naming_the_key_and_the_fault(
+async def test_a_create_whose_record_fails_to_land_after_its_object_write_removes_it_and_names_the_key_and_the_fault(
     files: MemoryStoredFileOwnership, monkeypatch: pytest.MonkeyPatch, door: Callable[..., Awaitable[Any]]
 ) -> None:
     unlanded = install_stored_file_ownership(monkeypatch, FailingClaimOrHoldLandings("claim"))
@@ -569,11 +683,11 @@ async def test_a_create_whose_record_fails_to_land_after_its_object_write_raises
 
     assert caught.value.resource_id == "a.txt"
     assert str(caught.value) == (
-        "stored a.txt; the landing of its record raised, so it may or may not stand: "
+        "the landing of the record of a.txt raised, so it may or may not stand; its object was removed: "
         f"{FailingClaimOrHoldLandings.LANDING_ERROR}"
     )
     assert isinstance(caught.value.__cause__, ConnectionError)
-    assert await _stored().list() == ["a.txt"]
+    assert await _stored().list() == []
     assert unlanded.records == {}
 
 
@@ -588,6 +702,25 @@ async def test_a_create_whose_record_the_home_refuses_removes_its_object_and_rai
 
     assert await _stored().list() == []
     assert refused.records == {}
+
+
+@_WRITE_DOORS
+async def test_a_create_whose_record_the_home_refuses_leaves_nothing_though_a_configuration_names_the_file(
+    files: MemoryStoredFileOwnership, monkeypatch: pytest.MonkeyPatch, door: Callable[..., Awaitable[Any]]
+) -> None:
+    async def names_the_file() -> dict[str, list[ReferenceHolder]]:
+        return {"a.txt": [ReferenceHolder(kind="setting", tag="config", name="s", summary="setting 's' names 'a.txt'")]}
+
+    fresh_referees(monkeypatch).register(names_the_file)
+    install_stored_file_ownership(monkeypatch, HomeRefusedClaimLandings())
+
+    with pytest.raises(StoredFileRecordHomeRefusalError, match=f"^{HomeRefusedClaimLandings.HOME_REFUSAL}$"):
+        await door("alice", "a.txt")
+
+    assert await _stored().list() == []
+    served = install_stored_file_ownership(monkeypatch, files)
+    await door("alice", "a.txt", "again")
+    assert (sorted(served.records), await _stored().load("a.txt")) == (["a.txt"], "again")
 
 
 class _SlowWrite:
@@ -958,17 +1091,142 @@ async def test_a_render_including_another_principal_s_private_file_is_refused(
     files: MemoryStoredFileOwnership,
 ) -> None:
     await _upload_template("alice", "t/secret.j2", "SECRET")
+    await _as("alice", lambda: storage_ops.share_resource("t/secret.j2", "*"))
     await _upload_template("bob", "t/page.j2", "page {% include 't/secret.j2' %}")
     await _as("bob", lambda: storage_ops.share_resource("t/page.j2", "*"))
+    await _as("alice", lambda: storage_ops.unshare_resource("t/secret.j2"))
 
     with pytest.raises(NotFoundError, match=r"its include 't/secret.j2' is not stored"):
         await _as("bob", lambda: templates_ops.render_template(TemplatedText(id="t/page.j2")))
     inline = TemplatedText(content="{% include 't/secret.j2' %}")
     with pytest.raises(NotFoundError, match=r"its include 't/secret.j2' is not stored"):
         await _as("bob", lambda: templates_ops.render_template(inline))
-    assert await _as("alice", lambda: templates_ops.render_template(TemplatedText(id="t/page.j2"))) == {
-        "rendered": "page SECRET"
-    }
+    with pytest.raises(NotFoundError, match=r"its include 't/secret.j2' is not stored"):
+        await _as("alice", lambda: templates_ops.render_template(TemplatedText(id="t/page.j2")))
+
+
+async def _rendered(caller: str, text_id: str, locales: tuple[str, ...] = (), **kwargs: str) -> str:
+    text = TemplatedText(id=text_id, kwargs=kwargs)
+    manager = instance.app.storage.resource_manager
+    return await _as(caller, lambda: manager.render_templated_text(text, locales))
+
+
+async def _sharing_a_page_over_unshared_parts() -> None:
+    """``alice``'s shared page includes one of her own files and ``carol``'s part, which includes another of carol's."""
+    await _upload_template("carol", "c/deep.j2", "deep")
+    await _upload_template("carol", "c/part.j2", "{% include 'c/deep.j2' %}")
+    await _as("carol", lambda: storage_ops.share_resource("c/part.j2", ["alice"]))
+    await _upload_template("alice", "a/own.j2", "own")
+    await _upload_template("alice", "a/page.j2", "{% include 'c/part.j2' %} {% include 'a/own.j2' %}")
+    await _as("alice", lambda: storage_ops.share_resource("a/page.j2", ["bob"]))
+
+
+@pytest.mark.parametrize("caller", ["alice", "bob"])
+async def test_a_text_s_includes_are_read_as_the_owner_of_the_text_naming_each(
+    files: MemoryStoredFileOwnership, caller: str
+) -> None:
+    await _sharing_a_page_over_unshared_parts()
+    for _ in range(2):
+        assert await _rendered(caller, "a/page.j2") == "deep own"
+
+
+async def test_a_text_is_not_opened_by_a_shared_text_including_it(files: MemoryStoredFileOwnership) -> None:
+    await _sharing_a_page_over_unshared_parts()
+    for caller, text_id in (("bob", "a/own.j2"), ("bob", "c/part.j2"), ("alice", "c/deep.j2")):
+        with pytest.raises(TemplateNotFoundError, match="not found"):
+            await _rendered(caller, text_id)
+    inline = TemplatedText(content="{% include 'a/own.j2' %}")
+    with pytest.raises(NotFoundError, match=r"its include 'a/own.j2' is not stored"):
+        await _as("bob", lambda: templates_ops.render_template(inline))
+
+
+@pytest.mark.parametrize("include", ["{% include name %}", "{% include [name] %}", "{% extends name %}"])
+async def test_a_computed_include_of_a_shared_text_is_read_as_the_caller(
+    files: MemoryStoredFileOwnership, include: str
+) -> None:
+    await _upload_template("alice", "a/own.j2", "alice's")
+    await _upload_template("bob", "b/own.j2", "bob's")
+    await _upload_template("alice", "a/page.j2", include)
+    await _as("alice", lambda: storage_ops.share_resource("a/page.j2", ["bob"]))
+
+    assert await _rendered("bob", "a/page.j2", name="b/own.j2") == "bob's"
+    for caller, name in (("bob", "a/own.j2"), ("alice", "b/own.j2")):
+        with pytest.raises(TemplateNotFoundError, match=f"its include '{name}' is not stored"):
+            await _rendered(caller, "a/page.j2", name=name)
+
+
+@pytest.mark.parametrize(
+    "include",
+    ["{% extends 'a/own.j2' %}", "{% import 'a/own.j2' as own %}{{ own }}", "{% include ['a/gone.j2', 'a/own.j2'] %}"],
+    ids=["extends", "import", "list"],
+)
+async def test_a_text_named_by_any_literal_is_read_as_the_owner_of_the_text_naming_it(
+    files: MemoryStoredFileOwnership, include: str
+) -> None:
+    await _upload_template("alice", "a/own.j2", "own")
+    await _upload_template("alice", "a/gone.j2", "gone")
+    await _upload_template("alice", "a/page.j2", include)
+    await _as("alice", lambda: storage_ops.share_resource("a/page.j2", ["bob"]))
+    del files.records["a/gone.j2"]
+
+    assert await _rendered("bob", "a/page.j2") == "own"
+
+
+async def test_an_imported_text_s_computed_include_is_read_as_each_caller(files: MemoryStoredFileOwnership) -> None:
+    await _upload_template("bob", "b/own.j2", "bob's")
+    await _upload_template("alice", "a/part.j2", "{% set name = 'b/own.j2' %}{% include name %}")
+    await _upload_template("alice", "a/page.j2", "{% import 'a/part.j2' as part %}{{ part }}")
+    await _as("alice", lambda: storage_ops.share_resource("a/page.j2", ["bob"]))
+
+    assert await _rendered("bob", "a/page.j2") == "bob's"
+    with pytest.raises(TemplateNotFoundError, match=r"its include 'b/own.j2' is not stored"):
+        await _rendered("alice", "a/page.j2")
+
+
+async def test_a_text_an_imported_text_includes_is_served_new_once_written(files: MemoryStoredFileOwnership) -> None:
+    await _upload_template("alice", "a/own.j2", "old")
+    await _upload_template("alice", "a/part.j2", "{% include 'a/own.j2' %}")
+    await _upload_template("alice", "a/page.j2", "{% import 'a/part.j2' as part %}{{ part }}")
+    assert await _rendered("alice", "a/page.j2") == "old"
+
+    await _upload_template("alice", "a/own.j2", "new")
+    assert await _rendered("alice", "a/page.j2") == "new"
+
+
+async def test_a_locale_variant_s_includes_are_read_as_the_variant_s_owner(files: MemoryStoredFileOwnership) -> None:
+    await _upload_template("alice", "a/page.j2", "default")
+    await _upload_template("carol", "c/own.j2", "carol's")
+    await _upload_template("carol", "a/page.j2@he", "{% include 'c/own.j2' %}")
+    await _as("carol", lambda: storage_ops.share_resource("a/page.j2@he", ["bob"]))
+
+    assert await _rendered("bob", "a/page.j2", ("he",)) == "carol's"
+
+
+@pytest.mark.parametrize("caller", ["alice", "bob"])
+async def test_a_held_include_that_was_deleted_says_so_and_a_new_file_of_its_name_stands_under_it(
+    files: MemoryStoredFileOwnership, caller: str
+) -> None:
+    await _sharing_a_page_over_unshared_parts()
+    del files.records["a/own.j2"]
+    await _stored().delete_objects(["a/own.j2"])
+
+    with pytest.raises(TemplateNotFoundError) as refused:
+        await _rendered(caller, "a/page.j2")
+    assert str(refused.value) == (
+        "references stored id 'a/page.j2', which could not be rendered: file a/own.j2 does not exist (deleted)"
+    )
+    with pytest.raises(NotFoundError, match=r"its include 'a/own.j2' is not stored"):
+        await _as(caller, lambda: templates_ops.render_template(TemplatedText(content="{% include 'a/own.j2' %}")))
+
+    await _upload_template("alice", "a/own.j2", "new")
+    assert await _rendered(caller, "a/page.j2") == "deep new"
+
+
+async def test_a_deleted_include_that_may_be_missing_is_passed_over(files: MemoryStoredFileOwnership) -> None:
+    await _upload_template("alice", "a/own.j2", "own")
+    await _upload_template("alice", "a/page.j2", "[{% include 'a/own.j2' ignore missing %}]")
+    del files.records["a/own.j2"]
+    assert await _rendered("alice", "a/page.j2") == "[]"
 
 
 async def test_a_render_including_a_disabled_file_is_refused_as_disabled(files: MemoryStoredFileOwnership) -> None:
@@ -1006,10 +1264,145 @@ async def test_the_registration_lists_by_owner_and_writes_enabled(files: MemoryS
     await _upload("bob", "b.txt")
     registration = stored_file_registration()
     assert [row.name for row in await registration.list_by_owner("alice")] == ["a.txt"]
-    await registration.write_enabled("a.txt", False)
+    await registration.write_enabled("a.txt", files.records["a.txt"], False)
     assert files.records["a.txt"].enabled is False
     with pytest.raises(RecordOutOfReachError):
-        await registration.write_enabled("absent.txt", False)
+        await registration.write_enabled("absent.txt", files.records["a.txt"], False)
+
+
+def test_the_registration_s_share_route_is_the_file_s_share_door() -> None:
+    door = operation_metadata_of(storage_ops.share_resource)
+    assert stored_file_registration().share_route == door.route_template
+
+
+async def _removed_with(owner: str, *names: str) -> list[str]:
+    remove = stored_file_registration().remove_with_owner
+    assert remove is not None
+    return list(await remove(owner, names))
+
+
+async def test_a_removal_with_the_owner_s_account_deletes_its_files_whoever_names_them_and_clears_the_fleet(
+    files: MemoryStoredFileOwnership, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def names_the_file() -> dict[str, list[ReferenceHolder]]:
+        return {"a.txt": [ReferenceHolder(kind="hook", tag="hooks", name="h", summary="hook 'h' names 'a.txt'")]}
+
+    for resource_id in ("a.txt", "c.txt"):
+        await _upload("alice", resource_id)
+    await _upload("bob", "b.txt")
+    fresh_referees(monkeypatch).register(names_the_file)
+    bus = FakeBus()
+    monkeypatch.setattr(instance.app, "_bus", bus)
+
+    assert await _removed_with("alice", "a.txt", "b.txt", "c.txt") == ["a.txt", "c.txt"]
+
+    assert sorted(files.records) == await _stored().list() == ["b.txt"]
+    assert [call[0]["op"] for call in bus.publish_calls] == ["clear_template_cache"]
+    assert await _removed_with("alice", "a.txt", "b.txt") == ["a.txt"]
+
+
+async def test_a_removal_with_the_owner_s_account_leaves_a_file_that_passed_to_another_since_its_listing(
+    files: MemoryStoredFileOwnership, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for resource_id in ("a.txt", "c.txt"):
+        await _upload("alice", resource_id)
+    held = files.held
+
+    def passed_before_the_hold(resource_ids: Collection[str]) -> Any:
+        files.own("a.txt", "bob")
+        return held(resource_ids)
+
+    monkeypatch.setattr(files, "held", passed_before_the_hold)
+
+    assert await _removed_with("alice", "a.txt", "c.txt") == ["c.txt"]
+    assert sorted(files.records) == await _stored().list() == ["a.txt"]
+
+
+async def test_a_removal_with_the_owner_s_account_whose_object_delete_fails_leaves_the_records_for_the_next(
+    files: MemoryStoredFileOwnership, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _upload("alice", "a.txt")
+
+    async def _fails(paths: Collection[str]) -> None:
+        raise ConnectionError("the provider dropped the delete")
+
+    with monkeypatch.context() as failing:
+        failing.setattr(_stored(), "delete_objects", _fails)
+        with pytest.raises(FleetBroadcastError, match="the provider dropped the delete"):
+            await _removed_with("alice", "a.txt")
+
+    assert sorted(files.records) == ["a.txt"]
+    assert await _removed_with("alice", "a.txt") == ["a.txt"]
+
+
+_CONFLICTS = {
+    "all": (
+        ["d/mine.txt", "d/shared.txt"],
+        "it collides with stored objects: 'd/mine.txt', 'd/shared.txt'; delete them first",
+    ),
+    "some": (
+        ["d/loose.txt", "d/mine.txt", "d/private.txt"],
+        "it collides with stored objects: 'd/mine.txt', and others outside your reach",
+    ),
+    "none": (["d/loose.txt", "d/private.txt"], "it collides with stored objects outside your reach"),
+}
+
+
+@_WRITE_DOORS
+@pytest.mark.parametrize(("in_the_way", "said"), _CONFLICTS.values(), ids=_CONFLICTS)
+async def test_an_upload_colliding_with_stored_objects_names_those_its_writer_reads_and_no_other(
+    files: MemoryStoredFileOwnership,
+    monkeypatch: pytest.MonkeyPatch,
+    door: Callable[..., Awaitable[Any]],
+    in_the_way: list[str],
+    said: str,
+) -> None:
+    files.own("d/mine.txt", "alice")
+    files.own("d/shared.txt", "bob", visibility="shared", shared_with=["alice"])
+    files.own("d/private.txt", "bob")
+
+    async def _collides(path: str, content: str) -> None:
+        raise StoragePathConflictError(path, in_the_way)
+
+    monkeypatch.setattr(_stored(), "upload", _collides)
+
+    with pytest.raises(ConflictError) as refused:
+        await door("alice", "d")
+
+    assert str(refused.value).split("'d': ", 1)[1] == said
+    assert "d" not in files.records
+
+
+@_WRITE_DOORS
+async def test_a_text_naming_a_file_its_writer_may_not_use_is_refused_naming_each_and_stores_nothing(
+    files: MemoryStoredFileOwnership, door: Callable[..., Awaitable[Any]]
+) -> None:
+    await _upload("bob", "bob.j2")
+    await _upload("alice", "alice.j2")
+    names = ["absent.j2", "alice.j2", "bob.j2", "page.j2"]
+    text = "".join(f'{{% include "{name}" %}}' for name in names) + "{% include chosen %}"
+
+    with pytest.raises(BadRequestError) as refused:
+        await door("alice", "page.j2", text)
+
+    assert str(refused.value) == (
+        "stored id 'absent.j2' at include is not a stored template\n"
+        "stored id 'bob.j2' at include is not a stored template"
+    )
+    assert "page.j2" not in files.records
+
+    await _as("bob", lambda: storage_ops.share_resource("bob.j2", ["alice"]))
+    await _upload("alice", "absent.j2")
+    await door("alice", "page.j2", text)
+    assert await _stored().load("page.j2") == text
+
+
+@_WRITE_DOORS
+async def test_a_text_that_is_no_template_names_nothing_and_is_stored(
+    files: MemoryStoredFileOwnership, door: Callable[..., Awaitable[Any]]
+) -> None:
+    await door("alice", "a.txt", '{% include "absent.j2" %} {{ unclosed')
+    assert sorted(files.records) == ["a.txt"]
 
 
 async def test_an_upload_body_naming_an_ownership_field_is_refused_as_an_unknown_field(

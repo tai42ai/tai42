@@ -43,8 +43,8 @@ def _validation_wrapper(resolved_fn: Callable[..., Any], offload: bool) -> Calla
         cast(Callable[[Any], Any], safe_impl),
         # ``resolved_fn.__name__`` may be a branch's raw non-identifier name (a
         # hyphenated / leading-digit tool + extension); normalize it so makefun
-        # emits a compilable ``def`` for the cosmetic wrapper name.
-        func_name=makefun_func_name(resolved_fn.__name__),
+        # emits a compilable ``def`` for the cosmetic wrapper name. A partial has none.
+        func_name=makefun_func_name(getattr(resolved_fn, "__name__", type(resolved_fn).__name__)),
         # makefun's ``doc`` is annotated ``str`` but accepts ``None`` (its own
         # default), falling back to the impl's docstring.
         doc=cast(str, resolved_fn.__doc__),

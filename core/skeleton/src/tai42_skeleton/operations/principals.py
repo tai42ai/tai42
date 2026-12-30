@@ -1,11 +1,12 @@
 """The admin-only principal-management operations.
 
 A principal is the unit of identity and authority every credential belongs to. These
-doors create/list/update/delete the ``human`` and ``service`` principals an operator
-manages: ``GET/POST /api/auth/principals`` and ``PUT/DELETE /api/auth/principals/{user_id}``.
-They live under ``/api/auth`` (the control-plane gate admin-gates them); the op-level
-``require_admin`` is defense in depth. With access control off they, like every other rule,
-allow: there is no principal to classify and the surface is already reachable.
+doors create/list/update/delete, and read what a delete would do to, the ``human`` and ``service``
+principals an operator manages: ``GET/POST /api/auth/principals``, ``PUT/DELETE
+/api/auth/principals/{user_id}`` and ``GET /api/auth/principals/{user_id}/end``. They live under
+``/api/auth`` (the control-plane gate admin-gates them); the op-level ``require_admin`` is defense
+in depth. With access control off they, like every other rule, allow: there is no principal to
+classify and the surface is already reachable.
 
 Who may DELETE a principal is decided by ownership of its login record; who may DISABLE it by
 ownership of its interactive credential — never by its kind. A DELETE first asks every
@@ -28,25 +29,48 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from secrets import token_urlsafe
 from typing import Any
+from urllib.parse import quote
 
-from pydantic import BaseModel, Field, RootModel
+from pydantic import BaseModel, ConfigDict, Field, RootModel, field_validator
 from tai42_contract.access_control.models import AddedPrincipalKind, ListedPrincipal, Principal
-from tai42_contract.accounts import LoginAttachingProvider, LoginOwningProvider
+from tai42_contract.accounts import LoginAttachingProvider, LoginOwningProvider, OwnedChoice
 from tai42_contract.accounts.errors import LastAdminError, PrincipalEndRefusedError
 from tai42_contract.errors import CompletionOwedError
+from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.access_control import management, principal_lifecycle, roles
+from tai42_skeleton.access_control.path_canon import MalformedPathError, canonicalize_path
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import DeploymentPrincipalAdminError, DeploymentPrincipalRemovalError
-from tai42_skeleton.operations import BadRequestError, ConflictError, ForbiddenError, NotFoundError, operation
+from tai42_skeleton.operations import (
+    BadRequestError,
+    ConflictError,
+    ForbiddenError,
+    NotFoundError,
+    ValidationRejectedError,
+    operation,
+)
 from tai42_skeleton.operations._authority import require_admin, resolve_caller
 from tai42_skeleton.operations.accounts_providers import active_accounts_providers
+
+
+def _is_one_path_segment(value: str) -> bool:
+    """Whether ``value``, percent-encoded, reaches a route as the one path segment it was sent as.
+
+    It is read with a segment after it: a ``.`` ending the path is kept, one before another segment is dropped.
+    """
+    try:
+        canonical = canonicalize_path(f"/{quote(value, safe='')}/end")
+    except MalformedPathError:
+        return False
+    return "/" not in value and canonical != "/end"
 
 
 class PrincipalCreate(BaseModel):
     """The create-principal request body.
 
-    ``user_id`` is optional — the door mints one when absent. ``kind`` is ``human`` or
+    ``user_id`` is optional — the door mints one when absent — and is one the principal's own
+    routes, whose path carries it as one segment, can address. ``kind`` is ``human`` or
     ``service``; ``role`` names the role template applied to the principal's policy.
     """
 
@@ -54,6 +78,13 @@ class PrincipalCreate(BaseModel):
     kind: AddedPrincipalKind
     display_name: str = Field(min_length=1)
     role: str = Field(min_length=1)
+
+    @field_validator("user_id")
+    @classmethod
+    def _addressable(cls, value: str | None) -> str | None:
+        if value and not _is_one_path_segment(value):
+            raise ValueError("a principal's id cannot be '.' or '..' or hold '/', '\\' or a control character")
+        return value
 
 
 class PrincipalUpdate(BaseModel):
@@ -69,6 +100,42 @@ class PrincipalUpdate(BaseModel):
 
 class PrincipalListing(RootModel[list[ListedPrincipal]]):
     """Every principal the operator manages, each with the role it holds."""
+
+
+class PrincipalDelete(BaseModel):
+    """The delete-principal request body: what becomes of the team things and shared connections the principal owns.
+
+    ``keep`` passes each to the administrator deleting it, ``delete`` removes each. A principal that
+    owns none needs none.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    owned: OwnedChoice | None = None
+
+
+class OwnedNames(BaseModel):
+    """The names of one kind's things a principal owns, with the kind's key and its many-form noun."""
+
+    kind: str
+    noun: str
+    names: list[str]
+
+
+class UsedThing(BaseModel):
+    """One thing of a principal's, by its kind's key and one-form noun and its name, with others' holders of it."""
+
+    kind: str
+    noun: str
+    name: str
+    holders: list[ReferenceHolder]
+
+
+class PrincipalEndView(BaseModel):
+    """What deleting a principal would do: the things its choice decides, and what others use of what goes."""
+
+    owns: list[OwnedNames]
+    used_by_others: list[UsedThing]
 
 
 class PrincipalDeleted(BaseModel):
@@ -171,16 +238,17 @@ async def create_principal(user_id: str | None, kind: AddedPrincipalKind, displa
     """Create a ``human`` or ``service`` principal and apply its role (admin only).
 
     The door mints a ``user_id`` when absent. A duplicate id, the deployment's own id, and an id in the
-    platform's reserved ``system:`` namespace are a 409; an unknown role is a 400. ``created_by`` records
-    the admin who created it. A create that landed whose completion is owed answers 503 with the principal
-    standing.
+    platform's reserved ``system:`` namespace are a 409, and so is the id of a removed principal whose end
+    is not yet complete; an unknown role is a 400. ``created_by`` records the administrator who created it,
+    a key's owner where a key made the call. A create that landed whose completion is owed answers
+    503 with the principal standing.
     """
     caller = await resolve_caller()
     require_admin(caller)
     resolved_id = user_id or f"usr-{token_urlsafe(8)}"
     try:
         created = await principal_lifecycle.create_principal(
-            resolved_id, kind=kind, display_name=display_name, created_by=caller.caller_id, role=role
+            resolved_id, kind=kind, display_name=display_name, created_by=caller.principal, role=role
         )
     except ValueError as exc:
         raise ConflictError(str(exc)) from exc
@@ -252,6 +320,37 @@ async def update_principal(
 
 
 @operation(
+    summary="Read what deleting a principal would do",
+    tags=["access-control"],
+    errors=[ForbiddenError, NotFoundError],
+    response_model=PrincipalEndView,
+)
+async def read_principal_end(user_id: str) -> PrincipalEndView:
+    """What a principal owns that its removal asks to keep or delete, and what others use of it (admin only).
+
+    ``owns`` lists its team things and shared connections by kind; where it is empty the removal
+    asks no choice. ``used_by_others`` names each thing the removal would take, where the choice is
+    to delete, that something of another's names: a holder the caller may read as it is, the others
+    of one kind as a count. A missing principal is a 404.
+    """
+    caller = await resolve_caller()
+    require_admin(caller)
+    if await access_control_store().get_principal(user_id) is None:
+        raise NotFoundError(f"principal not found: {user_id!r}")
+    # The end's modules read the ownership registry off the app, whose server imports this module.
+    from tai42_skeleton.ownership import principal_end
+
+    reading = await principal_end.read_principal_end(user_id)
+    return PrincipalEndView(
+        owns=[OwnedNames(kind=group.kind, noun=group.noun, names=group.names) for group in reading.owns],
+        used_by_others=[
+            UsedThing(kind=thing.kind, noun=thing.noun, name=thing.name, holders=thing.holders)
+            for thing in reading.used_by_others
+        ],
+    )
+
+
+@operation(
     summary="Delete a principal",
     tags=["access-control"],
     authority_changing=True,
@@ -261,11 +360,16 @@ async def update_principal(
         ConflictError,
         ForbiddenError,
         NotFoundError,
+        ValidationRejectedError,
     ],
+    request_model=PrincipalDelete,
     response_model=PrincipalDeleted,
 )
-async def delete_principal(user_id: str) -> dict[str, Any]:
+async def delete_principal(user_id: str, owned: OwnedChoice | None = None) -> dict[str, Any]:
     """Delete a principal, revoking every key it owns plus its policy row (admin only).
+
+    ``owned`` says what becomes of the team things and shared connections it owns: ``keep`` passes
+    each to the caller, ``delete`` removes each. With none, a principal that owns any is refused (409).
 
     Refused (409) when a login-owning accounts provider keeps a login record for the principal
     — that provider's member actions on the Members page remove the principal and the record
@@ -273,8 +377,8 @@ async def delete_principal(user_id: str) -> dict[str, Any]:
     (service, hand-provisioned OIDC human, keys-only owner) is deleted here; deleting the last
     enabled admin principal is refused (409) by the last-admin guard, and so is an end that holds
     things nobody can receive, and so is the deployment's own principal, the identity the stdio
-    transport serves as. A removal that landed whose completion is owed — its owned keys'
-    revocation, its enforcement refresh, its end's step or notification — answers 503 with the
+    transport serves as. A removal that landed whose completion is owed — its enforcement
+    refresh, its owned keys' revocation, its end's step or notification — answers 503 with the
     principal removed, the error naming what landed and what is owed; what stands then, and what
     finishes it, each kind of :class:`~tai42_contract.errors.CompletionOwedError` states. A missing
     principal is a 404. A ``human`` principal no provider claims is its own person: its per-person
@@ -288,5 +392,5 @@ async def delete_principal(user_id: str) -> dict[str, Any]:
         raise NotFoundError(f"principal not found: {user_id!r}")
     await _refuse_if_claimed(user_id, _login_owning_providers(), change="remove it")
     with _guarded_act_refusals_answered(user_id):
-        await principal_lifecycle.delete_principal(user_id, person=user_id)
+        await principal_lifecycle.delete_principal(user_id, owned, person=user_id)
     return {"user_id": user_id, "deleted": True}

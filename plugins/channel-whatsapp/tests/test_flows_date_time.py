@@ -189,7 +189,7 @@ def test_a_form_sent_without_a_zone_shows_a_field_for_the_date_and_time_typed_as
             "why": {"type": "string", "visibleWhen": {"field": "at", "equals": at}},
         },
     }
-    WhatsAppChannel().validate_form_schema(schema, "When?")
+    WhatsAppChannel().validate_form_schema(schema, "When?", ())
     sent = with_split_date_times(ChannelNotification(message="When?", recipient="1", schema=schema))
     assert sent.schema == schema
     flow, _ = build_form_flow(schema)

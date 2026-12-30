@@ -25,6 +25,7 @@ from tai42_contract.access_control import (
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import IntervalCadence, ScheduleOwnership, ScheduleRowError, StoredSchedule
 from tai42_contract.errors import ErrorKind, error_kind
+from tai42_contract.ownership import RecordFrame
 from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_kit.backend import (
     CallbackSchema,
@@ -35,6 +36,7 @@ from tai42_kit.backend import (
 )
 from tai42_kit.backend.settings import BackendDispatchSettings
 from tai42_kit.backend.worker_fire import backend_fire, pop_job_signals
+from tai42_kit.ownership.testing import AccessOffOwnership
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_DOOR_ARG,
     SCHEDULE_RUNS_AS_ARG,
@@ -62,11 +64,13 @@ class _Tools:
     def __init__(self) -> None:
         self.runs: list[tuple[str, Any, Any]] = []
         self.secret_capability_seen: list[bool] = []
+        self.frames_seen: list[tuple[RecordFrame, ...]] = []
         self.acting_seen: list[str | None] = []
 
     async def run_tool(self, name: str, arguments: Any, *, offload_sync: bool = False) -> str:
         self.runs.append((name, get_execution_identity(), current_state_context()))
         self.secret_capability_seen.append(caller_may_read_secrets())
+        self.frames_seen.append(tai42_app.interactions.current_record_frames())
         self.acting_seen.append(acting_identity())
         return "ran"
 
@@ -77,6 +81,7 @@ def worker_app(bound_app) -> Any:
     app = SimpleNamespace(
         interactions=InteractionsFacet(bound_app),
         tools=_Tools(),
+        ownership=AccessOffOwnership(),
         storage=bound_app.storage,
         lifecycle=SimpleNamespace(admitted_job=nullcontext),
     )
@@ -179,6 +184,27 @@ def test_gate_on_a_callback_s_follow_up_reads_the_secret_capability_of_the_key_i
     assert caller_may_read_secrets() is False
 
 
+def test_a_task_s_job_and_its_callback_run_under_the_records_of_their_submitter(
+    monkeypatch: pytest.MonkeyPatch, worker_app
+) -> None:
+    set_execution_gate(monkeypatch, enable=False)
+    frames = (RecordFrame(kind="presets", name="outer"), RecordFrame(kind="presets", name="inner"))
+    callback = CallbackSchema(tool="next")
+
+    async def submitted() -> dict[str, Any]:
+        with worker_app.interactions.record_frames_bound(frames):
+            return await prepare_backend_kwargs(_greet, "backend_tool_name", "greet", {"m": "hi"})
+
+    async def dequeued(kwargs: dict[str, Any]) -> None:
+        kwargs.pop("backend_tool_name")
+        carry_forwarded_fire(callback, kwargs)
+        await backend_fire("greet", kwargs, pop_job_signals(kwargs), job_id="job-1")
+        await callback_execution({"value": 1}, callback, settings=BackendDispatchSettings(task_timeout=90))
+
+    asyncio.run(dequeued(asyncio.run(submitted())))
+    assert worker_app.tools.frames_seen == [frames, frames]
+
+
 class _RecordingSchedules:
     def __init__(self) -> None:
         self.fire_errors: list[tuple[str, ScheduleRowError | None]] = []
@@ -191,8 +217,10 @@ class _RecordingSchedules:
             ownership=ScheduleOwnership(owner="deployment", visibility="private", enabled=True, shared_with=None),
         )
 
-    async def set_fire_error(self, name: str, error: ScheduleRowError | None) -> bool:
-        self.fire_errors.append((name, error))
+    async def set_fire_outcome(
+        self, name: str, outcome: ScheduleRowError | None, *, read: ScheduleRowError | None
+    ) -> bool:
+        self.fire_errors.append((name, outcome))
         return True
 
 

@@ -34,11 +34,11 @@ def fired(wired: Any) -> list[tuple[str, str]]:
     """Each continuation the cancel fired: the ask and who resolved it."""
     fires: list[tuple[str, str]] = []
 
-    async def fire(r: Any, store: Any, request: InteractionRequest, response: Any) -> None:
+    def fire(store: Any, request: InteractionRequest, fingerprint: str | None, response: Any) -> None:
         fires.append((request.interaction_id, response.answered_by))
 
     settings = wired.settings
-    wired.monkeypatch.setattr(withdrawal_module, "fire_continuation_after_claim", fire)
+    wired.monkeypatch.setattr(withdrawal_module, "dispatch_continuation", fire)
     wired.monkeypatch.setattr(withdrawal_module, "interactions_settings", lambda: settings)
     return fires
 
@@ -55,10 +55,8 @@ async def test_a_cancel_withdraws_a_session_ask_and_fires_its_continuation_with_
 ) -> None:
     await _cancelled(wired)
 
-    state = await wired.store.get_state(wired.fake, "sa1")
-    assert state is not None
-    assert state.status == "withdrawn"
-    assert state.withdrawn_cause == "cancelled"
+    assert await wired.store.get_state(wired.fake, "sa1") is None
+    assert await wired.store.withdrawn_mark(wired.fake, "sa1") == "cancelled"
     assert fired == [("sa1", CANCEL_ANSWERED_BY)]
     events = await wired.fake.xrange(wired.store.events_key)
     removed = [fields for _id, fields in events if fields["type"] == "interaction.removed"]

@@ -2,10 +2,10 @@
 
 :func:`install_stored_programs` puts an in-memory provider holding the given texts behind a real
 manager whose delete checks are the app's own, with the platform's delete referees, every
-stored text a stored file of the deployment (access control off), and a
-states service over the fake states store, where the template, storage, states and backup doors read
-them. :func:`restore_backup` drives
-the backup restore of a document's sections through the real core sections.
+stored text a stored file or an uploaded jq library file of the deployment (access control off), and a
+states service over the fake states store, its states and templates owned kinds of the app, where the
+template, storage, states and backup doors read them. :func:`restore_backup` drives the backup restore of
+a document's sections through the real core sections.
 """
 
 from __future__ import annotations
@@ -18,20 +18,24 @@ from tai42_contract.app import tai42_app
 from tai42_kit.utils.data import jq_library
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.template_delete_referees import PLATFORM_TEMPLATE_DELETE_REFEREES
+from tai42_skeleton.app.template_delete_referees import PLATFORM_TEMPLATE_DELETE_REFEREES, agent_holders_of
 from tai42_skeleton.backup.registry import BackupRegistry
 from tai42_skeleton.backup.sections import register_core_sections
 from tai42_skeleton.operations.backup import import_backup
+from tai42_skeleton.ownership.registry import OwnershipRegistry
 from tai42_skeleton.states import backup as states_backup
 from tai42_skeleton.states import db as states_db
+from tai42_skeleton.states import ownership as states_ownership
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
-from tai42_skeleton.storage.ownership import StoredFileOwnership
+from tai42_skeleton.storage.ownership import StoredFileOwnership, stored_ids_starting_with
 from tai42_skeleton.template import ResourceManager
 
 from ..states.fake_service_store import FakeStatesStore
 from ..states.stored_programs import archived_programs
 from .bus import FakeBus
+from .jq_library_archive import archived_library
+from .jq_library_rows import install_library_rows
 from .memory_storage import InMemoryBytesStorage
 from .stored_file_ownership import install_held_stored_files
 from .stored_use import EveryStoredIdUsable
@@ -55,17 +59,25 @@ def install_stored_programs(monkeypatch: pytest.MonkeyPatch, texts: dict[str, st
         store,
         on_evicted=instance.app._fire_template_evicted,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        stored_ids_starting_with=stored_ids_starting_with,
     )
     install_held_stored_files(monkeypatch, store)
+    install_library_rows(monkeypatch).own_stored(texts)
     monkeypatch.setattr(instance.app, "_resource_manager_cache", manager)
     monkeypatch.setattr(instance.app, "_bus", bus)
     monkeypatch.setattr(tai42_app, "_impl", instance.app)
-    for module in (states_db, service_mod, states_backup):
+    for module in (states_db, service_mod, states_backup, states_ownership):
         monkeypatch.setattr(module, "states_store_configured", lambda: True)
     states_store = FakeStatesStore()
     service = StatesService(store=states_store)  # type: ignore[arg-type]
     monkeypatch.setattr(instance.app._serving_core, "_states_service", service)
+    monkeypatch.setattr(states_ownership, "PostgresStatesStore", lambda: states_store)
+    kinds = OwnershipRegistry()
+    kinds.register(states_ownership.state_registration())
+    kinds.register(states_ownership.state_template_registration())
+    monkeypatch.setattr(instance.app._serving_core, "_ownership_registry", kinds)
     monkeypatch.setattr(jq_library, "_provider", instance.app._jq_library)
     referees = fresh_referees(monkeypatch)
     for referee in PLATFORM_TEMPLATE_DELETE_REFEREES:
@@ -118,14 +130,23 @@ def template_sections(
     section's, keyed relative to the library's place. ``programs`` are the rendered texts of the templates whose
     programs are not all inline.
     """
-    library = {f"files/{key}": text for key, text in (files or {}).items()}
+    library: dict[str, str | dict[str, Any]] = {f"files/{key}": text for key, text in (files or {}).items()}
     library.update({f"state-templates/{document['name']}.jq": jq for document, jq in templates if jq is not None})
     return {
-        "jq_library": {"version": 3, "files": library},
+        "jq_library": archived_library(library),
         "states": {
-            "version": 3,
+            "version": 4,
             "template_programs": archived_programs(document for document, _jq in templates) | (programs or {}),
-            "templates": [{"kind": "state-template", **document} for document, _jq in templates],
+            "templates": [
+                {
+                    "kind": "state-template",
+                    **document,
+                    "id": document["name"],
+                    "jq_source": jq,
+                    "ownership": {"owner": "deployment"},
+                }
+                for document, jq in templates
+            ],
             "declarations": [],
             "attachments": [],
             "aliases": [],

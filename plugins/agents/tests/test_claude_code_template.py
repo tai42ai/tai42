@@ -53,6 +53,7 @@ def test_a_template_that_says_nothing():
         ("thinking", {"type": "disabled"}),
         ("max_turns", 1),
         ("max_budget_usd", 0.01),
+        ("turn_timeout_seconds", 1),
         *(("permission_mode", mode) for mode in ("default", "acceptEdits", "plan")),
         ("engine_tools", ["Read", "Bash"]),
         ("engine_tools", {"type": "preset", "preset": "claude_code"}),
@@ -137,6 +138,10 @@ def test_a_value_a_field_takes(field: str, value: Any):
         *(
             ({"max_turns": turns}, "kind_settings.max_turns must be a positive integer")
             for turns in (0, -1, 1.5, "5", True)
+        ),
+        *(
+            ({"turn_timeout_seconds": seconds}, "kind_settings.turn_timeout_seconds must be a positive integer")
+            for seconds in (0, -1, 1.5, "5", True)
         ),
         *(
             ({"max_budget_usd": budget}, "kind_settings.max_budget_usd must be a positive number")
@@ -366,6 +371,11 @@ def test_a_bound_the_deployments_settings_cannot_give_is_no_refusal_of_the_templ
     )
 
 
+def test_the_turn_timeout_stands_directly_after_the_cost_limit():
+    fields = list(ClaudeCodeKindSettings.model_json_schema()["properties"])
+    assert fields[fields.index("max_budget_usd") + 1] == "turn_timeout_seconds"
+
+
 def test_each_fields_label_and_description():
     schema = ClaudeCodeKindSettings.model_json_schema()
     assert schema["additionalProperties"] is False
@@ -396,6 +406,10 @@ def test_each_fields_label_and_description():
             "The most one run of Claude Code may spend before it stops. Claude Code counts it itself, over every reply "
             "that run serves, which are many where the session keeps it running between turns. Past the limit, the "
             "next reply with no background work open starts a new run and a new count.",
+        ),
+        "turn_timeout_seconds": (
+            "Turn timeout (seconds)",
+            "The longest Claude Code runs in one turn before it is stopped. Leave empty for the deployment's default.",
         ),
         "permission_mode": (
             "Permission mode",

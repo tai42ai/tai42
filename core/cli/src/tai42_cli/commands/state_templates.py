@@ -5,7 +5,8 @@ attach-time declarations and trace switch — the platform half of a template do
 attached onto a state through ``tai states attach``. The document is read from a JSON
 ``--data`` string, a ``--file`` path, or stdin; ``put --jq`` sends the template's jq file
 beside it, the defs its jq programs call by name, and ``put --migration`` the program that
-rewrites the records of the states the template is attached to.
+rewrites the records of the states the template is attached to. ``share`` lets others attach it
+on their states.
 """
 
 from __future__ import annotations
@@ -18,12 +19,14 @@ import typer
 from tai42_cli.commands._common import (
     app_context,
     covers,
+    emit_records,
     emit_result,
     read_json_document,
     read_migration,
     read_text_file,
     seg,
 )
+from tai42_cli.commands._sharing import register_sharing_commands
 
 app = typer.Typer(name="state-templates", help="Manage platform state-template documents.", no_args_is_help=True)
 
@@ -31,10 +34,11 @@ app = typer.Typer(name="state-templates", help="Manage platform state-template d
 @app.command("list")
 @covers(("GET", "/api/state-templates"))
 def list_state_templates(ctx: typer.Context) -> None:
-    """List every platform state-template document."""
+    """List the state templates in your reach."""
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
-        emit_result(ctx_obj, client.get("/api/state-templates"))
+        data = client.get("/api/state-templates")
+    emit_records(ctx_obj, data, route=("GET", "/api/state-templates"))
 
 
 @app.command("get")
@@ -92,3 +96,12 @@ def delete_state_template(ctx: typer.Context, name: Annotated[str, typer.Argumen
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
         emit_result(ctx_obj, client.delete(f"/api/state-templates/{seg(name)}"))
+
+
+register_sharing_commands(
+    app,
+    group="state-templates",
+    noun_with_article="a state template",
+    path="/api/state-templates/{name}",
+    argument_help="The template name.",
+)

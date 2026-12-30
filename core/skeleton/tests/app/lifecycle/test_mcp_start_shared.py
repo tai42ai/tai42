@@ -41,7 +41,7 @@ def test_a_reload_door_joins_the_start_a_starting_record_waits_on_and_the_server
         poll_until_blocking(lambda: any("probe outcome not applied" in r.getMessage() for r in caplog.records))
     assert (server.started, server.max_live) == (1, 1)
     assert "svc" not in m._failed_mcps
-    assert m._mcp_bound_tools["svc"] == {"svc_t"}
+    assert m._mcp_bound_tools["svc"] == {"svc__t"}
     assert [r.getMessage() for r in caplog.records if "probe outcome not applied" in r.getMessage()] == [
         "MCP server 'svc': probe outcome not applied — the server is not recorded failed"
     ]
@@ -61,7 +61,7 @@ def test_a_read_during_a_rebuilds_start_answers_starting_and_a_retry_after_it_bo
         assert caught.value.cause == "starting"
         poll_until_blocking(lambda: "svc" not in m._failed_mcps)
         rows = on_loop(loop, m._advertised_mcp_tools("svc"))
-    assert [row["name"] for row in rows] == ["svc_t"]
+    assert [row["name"] for row in rows] == ["svc__t"]
     assert server.started == 1
 
 
@@ -70,7 +70,7 @@ def test_a_read_during_a_rebuilds_start_answers_starting_and_a_retry_after_it_bo
     [
         pytest.param(
             {},
-            "MCP server 'svc' start ended but its outcome was not applied: removed from the manifest while probed",
+            "MCP server 'svc' start ended but its outcome was not applied: removed while probed",
             id="title removed",
         ),
         pytest.param(
@@ -112,7 +112,7 @@ def test_a_start_whose_outcome_is_not_applied_for_an_edited_config_is_re_probed_
         results = on_loop(loop, m._reload_failed_mcps())
     assert [(r["title"], r["status"]) for r in results] == [("svc", "ok")]
     assert "svc" not in m._failed_mcps
-    assert m._mcp_bound_tools["svc"] == {"svc_t"}
+    assert m._mcp_bound_tools["svc"] == {"svc__t"}
 
 
 def test_a_late_outcome_for_a_record_that_waits_on_no_start_says_so(short_reload_wait, monkeypatch, caplog):

@@ -6,12 +6,11 @@ import asyncio
 import contextlib
 import time
 from collections.abc import AsyncIterator
-from types import SimpleNamespace
-from typing import Any, Protocol
+from typing import Protocol
 
 import pytest
 from tai42_contract.channels import ChannelDeliveryError
-from tai42_contract.conversations import channel_door
+from tai42_contract.conversations import ConversationRoute, channel_door
 from tai42_kit.time_testing import park_until
 
 from tai42_skeleton.app import instance as instance_module
@@ -21,7 +20,7 @@ from tai42_skeleton.conversations.models import ANSWERLESS_STATUSES, Conversatio
 from tai42_skeleton.conversations.turn import completion_delivery
 from tai42_skeleton.conversations.turn.errors import CompletionDeliveryError
 
-from .conftest import durable_manager
+from .conftest import _channel_route, durable_manager
 
 LOGGER = "tai42_skeleton.conversations.working_signal"
 REAL_SLEEP = asyncio.sleep
@@ -31,6 +30,8 @@ OUR_IDENTITY = "+15550001111"
 USER_ADDRESS = "+15550002222"
 OTHER_ADDRESS = "+15550003333"
 TARGET = (CHANNEL, OUR_IDENTITY, USER_ADDRESS)
+#: The route the turns run on: it sets no value of its own.
+ROUTE = _channel_route(channel=CHANNEL, our_identity=OUR_IDENTITY)
 
 
 def record(
@@ -209,15 +210,16 @@ def install_store(monkeypatch, store) -> None:
     monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
 
 
-def install_run_target(monkeypatch, *, gate: asyncio.Event | None = None, fail: bool = False) -> None:
-    """Resolve every participant to ``USER_ADDRESS``, after ``gate`` is set when one is given."""
+def install_run_target(
+    monkeypatch, *, gate: asyncio.Event | None = None, fail: bool = False, route: ConversationRoute = ROUTE
+) -> None:
+    """Resolve every participant to ``USER_ADDRESS`` on ``route``, after ``gate`` is set when one is given."""
 
     async def _resolve(route_name: str, client_address: str):
         if gate is not None:
             await park_until(gate)
         if fail:
             raise CompletionDeliveryError(f"no route {route_name}")
-        route: Any = SimpleNamespace(door=channel_door(CHANNEL), our_identity=OUR_IDENTITY)
         return completion_delivery.CompletionTarget(route, USER_ADDRESS)
 
     monkeypatch.setattr(completion_delivery, "resolve_completion_target", _resolve)

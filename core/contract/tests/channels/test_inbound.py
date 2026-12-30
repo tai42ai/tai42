@@ -95,3 +95,19 @@ def test_inbound_bridge_requires_reply_to_medium_message_id():
     assert InboundBridge(**_inbound_bridge_kwargs()).reply_to_medium_message_id is None
     quoting = InboundBridge(**_inbound_bridge_kwargs(reply_to_medium_message_id="41"))
     assert quoting.reply_to_medium_message_id == "41"
+
+
+def test_an_answer_claim_carries_only_what_its_outcome_has():
+    from tai42_contract.channels import AnswerClaim, AnswerClaimOutcome
+
+    answered = AnswerClaim(AnswerClaimOutcome.ANSWERED)
+    assert (answered.reason, answered.field, answered.errors, answered.retry_in_place) == (None, None, None, True)
+    refused = AnswerClaim(AnswerClaimOutcome.REFUSED, reason="too long", field="note", retry_in_place=False)
+    assert (refused.reason, refused.field, refused.retry_in_place) == ("too long", "note", False)
+
+
+def test_a_reaction_claim_tells_an_empty_update_from_none():
+    from tai42_contract.channels import ReactionClaim
+
+    assert ReactionClaim(update={}) != ReactionClaim(gone=True)
+    assert ReactionClaim(refused="no such field").update is None

@@ -65,7 +65,7 @@ def list_verifiers(ctx: typer.Context) -> None:
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
         data = client.get("/api/hooks/verifiers")
-    emit_result(ctx_obj, data)
+    emit_records(ctx_obj, data, route=("GET", "/api/hooks/verifiers"))
 
 
 @app.command("register")
@@ -88,7 +88,7 @@ def register_hook(
         ),
     ] = None,
 ) -> None:
-    """Register a hook from a ``HookRegister`` JSON body.
+    r"""Register a hook from a ``HookRegister`` JSON body.
 
     Exactly one of ``--params`` or ``--params-file`` is required. The body holds the whole hook:
     ``target_kind`` and ``target_name`` name what each fire reaches — a ``tool`` gets a run, a
@@ -109,7 +109,8 @@ def register_hook(
     on a tool target ``tool_kwargs``, ``cancel_expr``, ``resume_expr`` and ``extras_expr`` act on
     the run's arguments, its parked interactions and its extras.
 
-    Example: ``tai hooks register --params '{"name":"h1","topic":"gh","target_kind":"tool","target_name":"notify"}'
+    Example: ``tai hooks register --params \
+    '{"name":"h1","topic":"gh","target_kind":"tool","target_name":"notify"}' \
     --runs-as svc``
     """
     ctx_obj = app_context(ctx)
@@ -197,7 +198,7 @@ def create_trigger_link(
     ] = None,
     params_file: Annotated[str | None, typer.Option("--params-file", help=_PARAMS_FILE_HELP)] = None,
 ) -> None:
-    """Mint a trigger link — a PUBLIC URL that fires the topic's hooks.
+    r"""Mint a trigger link — a PUBLIC URL that fires the topic's hooks.
 
     ``--runs-as`` names the api key the link's DISPATCH runs as — required with access
     control on, refused with it off — so revoking or disabling that key kills the link
@@ -214,7 +215,8 @@ def create_trigger_link(
     shown ONCE, in the printed absolute URL; the link is MULTI-use and revocable by name
     (``tai hooks delete-trigger-link NAME``). Regenerate = revoke + create.
 
-    Example: ``tai hooks create-trigger-link events --runs-as svc --ttl 3600 --params '{"p":"hi"}'``
+    Example: ``tai hooks create-trigger-link events --runs-as svc --ttl 3600 \
+    --params '{"p":"hi"}'``
     """
     ctx_obj = app_context(ctx)
     if ttl is None and not permanent:

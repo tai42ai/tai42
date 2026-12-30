@@ -1,6 +1,9 @@
-"""A session turn's row in the runs index: its id, and the account it stores the turn acts as."""
+"""A session turn's row in the runs index: its id, and what it stores of the turn's start."""
 
 from __future__ import annotations
+
+from datetime import datetime
+from typing import NamedTuple
 
 from tai42_skeleton.runs.store import get_run_index_store
 
@@ -10,13 +13,20 @@ def turn_run_id(session_id: str, number: int) -> str:
     return f"turn-{session_id}-{number}"
 
 
-async def turn_account(session_id: str, number: int) -> str:
-    """The account turn ``number`` was started as, as its row stores it; one whose row stores none raises."""
+class TurnStart(NamedTuple):
+    """What a turn's row stores of its start: the account the turn acts as, and when it started."""
+
+    account: str
+    started_at: datetime
+
+
+async def turn_start(session_id: str, number: int) -> TurnStart:
+    """The start of turn ``number`` as its row stores it; a turn whose row stores no account raises."""
     run_id = turn_run_id(session_id, number)
     row = await get_run_index_store().get(run_id)
     if row is None or row.principal is None:
         raise LookupError(f"the runs index stores no account of run {run_id}")
-    return row.principal
+    return TurnStart(row.principal, datetime.fromisoformat(row.started_at))
 
 
-__all__ = ["turn_account", "turn_run_id"]
+__all__ = ["TurnStart", "turn_run_id", "turn_start"]

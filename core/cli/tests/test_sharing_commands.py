@@ -28,6 +28,23 @@ _VERBS = [
         ["storage", "unshare", "docs/report.pdf"],
         "/api/storage/resources/docs/report.pdf",
     ),
+    (
+        ["sandbox", "profiles", "share", "small"],
+        ["sandbox", "profiles", "unshare", "small"],
+        "/api/sandbox/profiles/small",
+    ),
+    (["variables", "share", "REPORT_TOKEN"], ["variables", "unshare", "REPORT_TOKEN"], "/api/variables/REPORT_TOKEN"),
+    (["states", "share", "status"], ["states", "unshare", "status"], "/api/states/status"),
+    (
+        ["state-templates", "share", "counters"],
+        ["state-templates", "unshare", "counters"],
+        "/api/state-templates/counters",
+    ),
+    (
+        ["jq-library", "share", "util/strings.jq"],
+        ["jq-library", "unshare", "util/strings.jq"],
+        "/api/jq-library/files/util/strings.jq",
+    ),
 ]
 
 
@@ -48,27 +65,12 @@ def test_share_posts_the_principals_named_and_unshare_posts_no_body(
     assert (unshare_method, unshare_path, unshare_body) == ("POST", f"{path}/unshare", b"")
 
 
-def test_everyone_shares_with_the_whole_deployment(monkeypatch: pytest.MonkeyPatch) -> None:
-    bodies: list[object] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        bodies.append(json.loads(request.content))
-        return data_response({"name": "h1", "visibility": "shared", "shared_with": "*"})
-
-    assert run_cli(monkeypatch, handler, ["hooks", "share", "h1", "--everyone"]).exit_code == 0
-    assert bodies == [{"with": "*"}]
-
-
-@pytest.mark.parametrize("extra", [[], ["--with", "alice", "--everyone"]])
-def test_share_takes_principals_or_everyone_and_not_both_nor_neither(
-    monkeypatch: pytest.MonkeyPatch, extra: list[str]
-) -> None:
+@pytest.mark.parametrize("extra", [[], ["--everyone"], ["--with", "alice", "--everyone"]])
+def test_share_takes_named_principals_alone(monkeypatch: pytest.MonkeyPatch, extra: list[str]) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise AssertionError("a refused share sends nothing")
 
-    result = run_cli(monkeypatch, handler, ["hooks", "share", "h1", *extra])
-    assert result.exit_code != 0
-    assert "--everyone" in result.output
+    assert run_cli(monkeypatch, handler, ["hooks", "share", "h1", *extra]).exit_code == 2
 
 
 @pytest.mark.parametrize(
@@ -81,13 +83,18 @@ def test_share_takes_principals_or_everyone_and_not_both_nor_neither(
         ("conversations", "share", "unshare", "a conversation route"),
         ("presets", "share", "unshare", "a preset"),
         ("storage", "share", "unshare", "a stored file"),
+        ("sandbox profiles", "share", "unshare", "a sandbox profile"),
+        ("variables", "share", "unshare", "a variable"),
+        ("states", "share", "unshare", "a state"),
+        ("state-templates", "share", "unshare", "a state template"),
+        ("jq-library", "share", "unshare", "a jq library file"),
     ],
 )
 def test_share_and_unshare_help_names_the_record_with_its_article(
     group: str, share: str, unshare: str, record: str
 ) -> None:
-    noun = cast(click.Group, app_module.app.commands[group])
-    assert (noun.commands[share].help or "").split("\n\n")[0] == (
-        f"Share {record} with everyone or with named principals."
-    )
+    noun = app_module.app
+    for part in group.split():
+        noun = cast(click.Group, noun.commands[part])
+    assert (noun.commands[share].help or "").split("\n\n")[0] == f"Share {record} with named principals."
     assert (noun.commands[unshare].help or "").split("\n\n")[0] == f"Stop sharing {record}."

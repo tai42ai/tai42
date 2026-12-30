@@ -13,7 +13,8 @@ storage resource id), ``interactions`` (the ``ask`` human-in-the-loop tool and
 reads the turn of an input it sent a session its principal owns), ``connections``
 (``connection_request`` — a session's engine asks its owner to connect a service),
 ``get_pairing_code`` (mint a single-use pair code for a channel conversation),
-``conversation_language`` (a run states the language its conversation is held in), and ``doors``
+``conversation_language`` (a run states the language its conversation is held in),
+``working_signal`` (a run shows or stops its conversation's working-on-it indicator), and ``doors``
 (``send_conversation_message`` / ``send_conversation_event`` — self-call the
 message/event conversation doors under the run's identity).
 

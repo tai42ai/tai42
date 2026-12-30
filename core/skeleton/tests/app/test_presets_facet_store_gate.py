@@ -12,7 +12,7 @@ import pytest
 
 import tai42_skeleton.versioning.store as store_module
 from tai42_skeleton.app import instance, template_detach_referees
-from tai42_skeleton.states import consumers as consumers_mod
+from tai42_skeleton.states import consumers
 
 from .._fakes.client_ctx import client_ctx_raising
 
@@ -38,16 +38,9 @@ async def test_population_reads_answer_empty_with_no_skeleton_database(no_skelet
     assert await instance.app.presets.list_active_bodies() == {}
 
 
-async def test_population_readers_answer_empty_with_no_skeleton_database(
-    no_skeleton_database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def declared(_state: str) -> set[str]:
-        return {"thread"}
-
-    monkeypatch.setattr(consumers_mod, "_declared_subject_kinds", declared)
-    assert await consumers_mod.presets_lister("status") == []
+async def test_population_readers_answer_empty_with_no_skeleton_database(no_skeleton_database) -> None:
+    assert await consumers.preset_holders(frozenset({"status"})) == {}
     assert await template_detach_referees._preset_detach_referee("status", "t1") == []
-    assert await instance.app.preset_manager.stored_preset_names() == frozenset()
 
 
 async def test_rehydrate_handler_logs_the_off_line_and_registers_nothing(

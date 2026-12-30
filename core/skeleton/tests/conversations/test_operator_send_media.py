@@ -18,7 +18,7 @@ from tai42_skeleton.conversations.record_write import RecordWriteMixin
 from tai42_skeleton.conversations.settings import conversations_settings
 from tai42_skeleton.conversations.turn.message_media import ROUTE_RECORD_MEDIA_KIND
 from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.settings.media_ingest import media_ingest_settings
+from tai42_skeleton.settings.media_ingest import media_retention_settings
 
 from .._deployment_settings import set_public_base_url
 from .conftest import (
@@ -32,7 +32,17 @@ from .conftest import (
     _wire_tool,
     echo,
 )
-from .fetched_media import PICTURE, FetchingChannel, Uploads, image, media_id, served, stored_ask_image, uploads_of
+from .fetched_media import (
+    PICTURE,
+    FetchingChannel,
+    Uploads,
+    configured_media_store,
+    image,
+    media_id,
+    served,
+    stored_ask_image,
+    uploads_of,
+)
 
 _BASE = "https://box.example/tai"
 _ADDRESS = "+15550002222"
@@ -62,8 +72,9 @@ class _Line:
 
 
 @pytest.fixture
-async def line(conversations_env: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Line]:
+async def line(conversations_env: Any, monkeypatch: pytest.MonkeyPatch, fake_client_ctx: Any) -> AsyncIterator[_Line]:
     set_public_base_url(monkeypatch, _BASE)
+    configured_media_store(monkeypatch, fake_client_ctx)
     for name in ("tool-line", "line"):
         conversations_env.seed_route(name)
     channel = FetchingChannel()
@@ -94,8 +105,8 @@ async def test_a_sent_upload_is_the_sent_record_s_and_lives_past_the_pending_hor
 
     message_id = await line.send(media=[served(picture)], header=served(banner), options=[ReplyOption(text="Ok")])
 
-    pending_ends = time.time() + media_ingest_settings().pending_ttl_seconds
-    assert conversations_settings().answer_retention_ttl_seconds > media_ingest_settings().pending_ttl_seconds
+    pending_ends = time.time() + media_retention_settings().pending_ttl_seconds
+    assert conversations_settings().answer_retention_ttl_seconds > media_retention_settings().pending_ttl_seconds
     for named in (picture, banner):
         assert await line.uploads.owner(named) == (False, ROUTE_RECORD_MEDIA_KIND, message_id)
         horizon = await line.manager.media_meta.score(named)

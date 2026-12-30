@@ -27,6 +27,7 @@ from tai42_agents.claude_code.engine.protocol import (
     InterruptFrame,
     ShutdownFrame,
     ShutdownResultFrame,
+    ToolPermission,
     TurnDoneFrame,
     TurnOpenedFrame,
 )
@@ -164,7 +165,8 @@ async def test_a_turns_permission_question_gets_the_persons_decision() -> None:
         asking = asyncio.create_task(life.claude.ask_permission("Bash", {"command": "ls"}, tool_use_id="u"))
         asked = await holder.next(AskFrame)
         assert (asked.turn, asked.work_id) == (1, ABSENT)
-        assert asked.question.startswith("Bash\n")
+        assert isinstance(asked.question, ToolPermission)
+        assert (asked.question.tool_name, asked.question.tool_input) == ("Bash", {"command": "ls"})
         holder.send(
             AskRaisedFrame(seq=asked.seq, ask_id="ask-1"),
             AnswerFrame(id="a-1", ask_id="ask-1", outcome="answered", answer={"decision": "deny"}),

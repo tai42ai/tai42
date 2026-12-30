@@ -5,7 +5,8 @@ The env writes of :class:`~tai42_skeleton.config.service.ConfigService` are read
 and a profile's apply; the marketplace's own write and its undo, and the apply of ``@previous``, are
 not. The settings of each named database, FastMCP's and the checkpoint store's default connection are
 read as the registered groups are. The check is change-aware: a group that could not be read before a
-write refuses only what it names of the settings the write changes.
+write refuses only what it names of the settings the write changes. The apply of ``@previous`` also
+puts back key material the stored env no longer holds, which every other write is refused.
 """
 
 from __future__ import annotations
@@ -588,9 +589,9 @@ async def test_a_stored_bad_value_of_a_database_or_fastmcp_blocks_no_other_write
     assert await _saved({name: ""}, stored=stored) == {}
 
 
-@pytest.mark.parametrize(("judged", "readings"), [(True, 3), (False, 0)], ids=["judged", "put back"])
+@pytest.mark.parametrize(("put_back", "readings"), [(False, 3), (True, 0)], ids=["judged", "put back"])
 async def test_each_validation_of_a_profile_s_apply_reads_the_groups_or_none_does(
-    monkeypatch: pytest.MonkeyPatch, judged: bool, readings: int
+    monkeypatch: pytest.MonkeyPatch, put_back: bool, readings: int
 ) -> None:
     """The validations: the first, the one run again when its inputs moved, and the one right before the build."""
     service, _admin, _bus = _service(FakeConfigStore(manifest={"mcp": []}, env={}))
@@ -615,7 +616,7 @@ async def test_each_validation_of_a_profile_s_apply_reads_the_groups_or_none_doe
     monkeypatch.setattr(service, "_refuse_held_unpicks", moved)
 
     await service.apply_replace_env(
-        {"NEUTRAL_SIZE_LIMIT": "3"}, save_previous=moved_again, build_and_swap=_swapped, judge_setting_values=judged
+        {"NEUTRAL_SIZE_LIMIT": "3"}, save_previous=moved_again, build_and_swap=_swapped, puts_back_what_stood=put_back
     )
 
     assert (done.count("validation"), done.count("reading")) == (3, readings)
@@ -660,6 +661,46 @@ async def test_the_previous_env_is_put_back_with_a_value_its_setting_refuses(
     await _applied(monkeypatch, store, "@previous")
 
     assert store.env == before
+
+
+async def test_the_previous_env_is_put_back_with_the_key_material_the_applied_profile_dropped(
+    monkeypatch: pytest.MonkeyPatch, profiles: SettingsProfileStoreView
+) -> None:
+    before = {"CONNECTORS_KEK": "provisioned", "KEPT": "1"}
+    await profiles.create_profile("p", SettingsProfileBody(env={"KEPT": "2"}, secret_keys=[]))
+    store = FakeConfigStore(manifest={"mcp": []}, env=dict(before))
+
+    await _applied(monkeypatch, store, "p")
+    assert store.env == {"KEPT": "2"}
+    await _applied(monkeypatch, store, "@previous")
+
+    assert store.env == before
+
+
+async def test_the_previous_env_does_not_replace_key_material_stored_since(
+    monkeypatch: pytest.MonkeyPatch, profiles: SettingsProfileStoreView
+) -> None:
+    await profiles.create_profile("p", SettingsProfileBody(env={"KEPT": "2"}, secret_keys=[]))
+    store = FakeConfigStore(manifest={"mcp": []}, env={"CONNECTORS_KEK": "provisioned"})
+    await _applied(monkeypatch, store, "p")
+    store.env["CONNECTORS_KEK"] = "provisioned-since"
+
+    with pytest.raises(BadRequestError, match=r"CHANGES key-material keys.*CONNECTORS_KEK"):
+        await _applied(monkeypatch, store, "@previous")
+
+    assert store.env == {"KEPT": "2", "CONNECTORS_KEK": "provisioned-since"}
+
+
+async def test_another_profile_setting_key_material_the_store_does_not_hold_is_not_applied(
+    monkeypatch: pytest.MonkeyPatch, profiles: SettingsProfileStoreView
+) -> None:
+    await profiles.create_profile("p", SettingsProfileBody(env={"CONNECTORS_KEK": "new"}, secret_keys=[]))
+    store = FakeConfigStore(manifest={"mcp": []}, env={"KEPT": "1"})
+
+    with pytest.raises(BadRequestError, match=r"CHANGES key-material keys.*CONNECTORS_KEK"):
+        await _applied(monkeypatch, store, "p")
+
+    assert store.env == {"KEPT": "1"}
 
 
 async def test_another_profile_holding_a_value_its_setting_refuses_is_not_applied(

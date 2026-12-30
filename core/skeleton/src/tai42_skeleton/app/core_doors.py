@@ -14,6 +14,7 @@ from tai42_kit.doors import register_door
 from tai42_skeleton.app.lifecycle.lifespan import SYSTEM_DOOR
 from tai42_skeleton.app.serving_core import MCP_DOOR
 from tai42_skeleton.app.sub_mcp_app import SUB_MCP_DOOR
+from tai42_skeleton.connectors.command_server.platform_calls import CODE_DOOR
 from tai42_skeleton.hooks.managers.base_hooks_manager import HOOK_DOOR
 from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR
 from tai42_skeleton.operations.model_call.operation import API_MODEL_CALL_DOOR
@@ -34,6 +35,7 @@ CORE_DOORS = (
     API_AGENTS_DOOR,
     API_SESSIONS_DOOR,
     ENGINE_DOOR,
+    CODE_DOOR,
     SYSTEM_DOOR,
 )
 

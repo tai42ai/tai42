@@ -222,8 +222,9 @@ refused on create, update and import.
 
 The `schedule` field's stored format is the typed cadence. A hash written in the
 earlier format makes the schedule tools (list, export, get, update) raise
-`ScheduleStoreFormatError` naming the schedule; arq keeps firing such a hash from
-its `cron_or_interval` field. Reset the store and re-create the schedules:
+`ScheduleStoreFormatError` naming the schedule. Such a schedule does nothing: its
+next run fails with the same error before its tool starts, and no run is queued
+after it. It stays so until you reset the store and re-create the schedules:
 
 ```bash
 redis-cli --scan --pattern 'arq:schedule:*' | xargs redis-cli del
@@ -244,8 +245,14 @@ label; see below), and `callback_kwargs` — a
 callback schema chained via a `callback_job` that runs over the primary job's
 result (jq condition gate, jq expression transform, optional follow-up tool).
 The callback job is chained only when the job succeeds; a callback job that
-finds its predecessor failed, aborted or still unfinished raises.
+finds its predecessor failed, aborted or still unfinished raises. A job that
+pauses to ask runs its callback once the paused run ends well, over that end,
+as a job of its own.
 `schedule_task` registers a recurring schedule (see above).
+
+The worker's log names each job by its id. The line of a tool job's start reads
+`→ <job id>:tool_execution([secret])`: the job's arguments, the tool's name among them,
+are hidden whole. The line of its end shows the result, cut at 80 characters.
 
 `queue` sends the job to the worker started with `--queue <label>`: a label of
 letters, digits, `_` and `-` derives the queue `<ARQ_QUEUE_NAME>.<label>`, and

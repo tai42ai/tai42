@@ -11,14 +11,18 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
+from celery.backends.cache import CacheBackend
+from pydantic import TypeAdapter
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import ScheduleOwnership
+from tai42_contract.secrets import SecretText
 from tai42_kit.backend.fork_safety_testing import unshared_compute_pool
 from tai42_kit.backend.testing import (
     RecordingFireInteractions,
@@ -85,10 +89,24 @@ class _StubAdmin:
         return self._record("list_failed_mcps")
 
 
+class _WorkerTools(RecordingWorkerTools):
+    """The recording facet, over the tools a test puts in ``held`` by name, each with its input schema."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.held: dict[str, SimpleNamespace] = {}
+
+    async def has_tool(self, key: str) -> bool:
+        return key in self.held
+
+    async def get_tool(self, key: str) -> SimpleNamespace:
+        return self.held[key]
+
+
 class _StubApp:
     def __init__(self) -> None:
         self.ownership = AccessOffOwnership()
-        self.tools = RecordingWorkerTools()
+        self.tools = _WorkerTools()
         self.extensions = RecordingExtensions()
         self.backends = RecordingBackends()
         self.clients = ClientsYieldingOne()
@@ -149,6 +167,30 @@ from ._live_redis_worker import live_broker, run_worker  # noqa: E402,F401
 @pytest.fixture
 def stub_app() -> _StubApp:
     return stub_app_instance
+
+
+def keep_secret(n: str, value: SecretText) -> None:
+    """A tool whose ``value`` is a secret."""
+
+
+@pytest.fixture
+def secret_tool(stub_app: _StubApp) -> str:
+    """The name of a tool the app holds, whose argument ``value`` is a secret and ``n`` is none."""
+    stub_app.tools.held[keep_secret.__name__] = SimpleNamespace(
+        parameters=TypeAdapter(cast("Any", keep_secret)).json_schema()
+    )
+    return keep_secret.__name__
+
+
+def echo(n: str, x: int = 0) -> None:
+    """A tool none of whose arguments is a secret."""
+
+
+@pytest.fixture
+def plain_tool(stub_app: _StubApp) -> str:
+    """The name of a tool the app holds, none of whose arguments is a secret."""
+    stub_app.tools.held[echo.__name__] = SimpleNamespace(parameters=TypeAdapter(cast("Any", echo)).json_schema())
+    return echo.__name__
 
 
 @pytest.fixture
@@ -221,6 +263,17 @@ def _unshared_compute_pool() -> Iterator[None]:
 
 
 @pytest.fixture
+def result_backend(monkeypatch: pytest.MonkeyPatch) -> CacheBackend:
+    """An in-memory result backend for the plugin's tasks, which a task run in the test process reads its state from."""
+    from tai42_backend_celery.core.app import celery_app
+    from tai42_backend_celery.core.tasks import AsyncTask
+
+    backend = CacheBackend(app=celery_app, url="memory://")
+    monkeypatch.setattr(AsyncTask, "backend", backend)
+    return backend
+
+
+@pytest.fixture
 def host_loop() -> Iterator[asyncio.AbstractEventLoop]:
     """A loop the host runs on a thread of its own, as it runs its loop on a green pool's main green thread."""
     with host_loop_on_thread() as loop:
@@ -241,6 +294,7 @@ def _no_compute_pool_left_running() -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _reset_stub_state() -> Any:
     """Per-test isolation for the mutable parts of the process-wide stub."""
+    stub_app_instance.tools.held.clear()
     stub_app_instance.tools.run_calls.clear()
     stub_app_instance.tools.run_result = None
     stub_app_instance.tools.detached_seen.clear()
@@ -294,6 +348,17 @@ class FakePipeline:
         self._commands.append(("hget", (key, field)))
         return self
 
+    async def hmget(self, key: str, *fields: str) -> list[Any]:
+        """Answered at once, as a watching pipeline answers its reads."""
+        return [await self._redis.hget(key, field) for field in fields]
+
+    def multi(self) -> None:
+        """Start the transaction: every command after it is buffered, as each of this pipeline's is."""
+
+    def hdel(self, key: str, field: str) -> FakePipeline:
+        self._commands.append(("hdel", (key, field)))
+        return self
+
     def zscore(self, zset: str, member: str) -> FakePipeline:
         self._commands.append(("zscore", (zset, member)))
         return self
@@ -341,6 +406,15 @@ class FakeRedis:
 
     def pipeline(self, transaction: bool = True) -> FakePipeline:
         return FakePipeline(self)
+
+    async def transaction(
+        self, func: Callable[[FakePipeline], Awaitable[Any]], *watches: str, value_from_callable: bool = False
+    ) -> Any:
+        """One attempt: no other writer's change is watched for."""
+        pipe = self.pipeline()
+        value = await func(pipe)
+        replies = await pipe.execute()
+        return value if value_from_callable else replies
 
     def on_pipeline_execute(self, commands: list[tuple[str, tuple[Any, ...]]]) -> None:
         """Hook for tests: a concurrent write landing just before a pipeline

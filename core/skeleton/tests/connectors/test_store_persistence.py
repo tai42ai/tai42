@@ -1,16 +1,18 @@
-"""Single decrypt-and-parse path for ConnectionRecord blobs."""
+"""A connection's record sealed for the store and opened from it."""
 
 from __future__ import annotations
 
 import json
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
-from pydantic import ValidationError
-from tai42_contract.connectors.errors import MalformedConnectionIdError
+from pydantic import SecretStr, ValidationError
+from tai42_contract.connectors.errors import ConnectionSealMismatchError
 from tai42_contract.connectors.models import ConnectionRecord
-from tai42_contract.connectors.store import LiveConnection
+from tai42_contract.connectors.store import StoredConnection
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.connectors.oauth import crypto
@@ -18,342 +20,175 @@ from tai42_skeleton.connectors.oauth.crypto import ConnectorBlobUnreadableError,
 from tai42_skeleton.connectors.store import persistence
 from tai42_skeleton.connectors.store.persistence import (
     ConnectionNotFoundError,
-    ServedRecord,
-    load_all_records,
     load_record,
     load_record_with_blob,
-    load_served_record_or_none,
-    session_expires_at_for,
+    open_record,
+    open_record_or_none,
+    sealed_connection,
 )
 
-from .._log_assertions import assert_one_error_logged
-from .conftest import CID, CID2, OWNER, make_oauth_record
+from ._connections_pg import FakePg, wire_store
+from .conftest import CID, install, make_form_record, make_oauth_descriptor, make_oauth_record
 
-
-@pytest.fixture(autouse=True)
-def _connector_store_configured(monkeypatch):
-    # the connector surface answers OFF with no store configured. These tests
-    # exercise the ON feature (a fake DB stands in), so satisfy the presence gate.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "x")
-
-
-class _FakeStore:
-    def __init__(self, blob: bytes | None, *, expired: bool = False) -> None:
-        self._blob = blob
-        # When ``expired`` the record exists but reads as missing unless the
-        # caller opts into ``include_expired`` — models the real store's
-        # ``session_expires_at`` filter (serving reads hide it, cleanup sees it).
-        self._expired = expired
-
-    async def get(self, connection_id: str, *, include_expired: bool = False) -> bytes | None:
-        if self._expired and not include_expired:
-            return None
-        return self._blob
-
-
-class _FakeListingStore(_FakeStore):
-    """The store as the list read and the record read read it: live rows, each with its slot's ``single``.
-
-    ``rows`` maps each live connection id to its ``(single, blob)``.
-    """
-
-    def __init__(self, rows: dict[str, tuple[bool, bytes]]) -> None:
-        super().__init__(None)
-        self._rows = rows
-        self.reads = 0
-
-    def _live(self, connection_id: str) -> LiveConnection:
-        single, blob = self._rows[connection_id]
-        return LiveConnection(connection_id=connection_id, owner=OWNER, visibility="private", single=single, blob=blob)
-
-    async def live_connections(self) -> list[LiveConnection]:
-        self.reads += 1
-        return [self._live(connection_id) for connection_id in sorted(self._rows)]
-
-    async def live_connection(self, connection_id: str) -> LiveConnection | None:
-        self.reads += 1
-        return self._live(connection_id) if connection_id in self._rows else None
+TOKEN = "tok-never-to-be-logged"
 
 
 @pytest.fixture
-def install_served(monkeypatch):
-    def _install(blob: bytes | None):
-        rows = {} if blob is None else {CID: (True, blob)}
-        monkeypatch.setattr(persistence, "token_store", lambda: _FakeListingStore(rows))
-
-    return _install
+def pg(monkeypatch: pytest.MonkeyPatch) -> FakePg:
+    return wire_store(monkeypatch)[1]
 
 
-@pytest.fixture
-def install_store(monkeypatch):
-    def _install(blob: bytes | None, *, expired: bool = False):
-        monkeypatch.setattr(persistence, "token_store", lambda: _FakeStore(blob, expired=expired))
-
-    return _install
+def _sealing(record: ConnectionRecord, sealed: dict[str, Any]) -> StoredConnection:
+    """``record`` stored with ``sealed`` in place of its secrets."""
+    blob = crypto.encrypt(json.dumps(sealed).encode("utf-8"), aad=record.connection_id)
+    return replace(sealed_connection(record), blob=blob)
 
 
-def _encrypted_record() -> tuple[bytes, ConnectionRecord]:
+def _not_parsing() -> StoredConnection:
+    """A connection whose secrets decrypt but do not parse, a token among them."""
+    sealed = json.loads(make_oauth_record().to_sealed_json())
+    return _sealing(make_oauth_record(), {**sealed, "access_token": [TOKEN], "refresh_token": {"value": TOKEN}})
+
+
+def _moved() -> StoredConnection:
+    """A connection whose readable owner is not the one its secrets were sealed for."""
     record = make_oauth_record()
-    blob = crypto.encrypt(record.to_storage_json().encode("utf-8"), aad=CID)
-    return blob, record
+    record.access_token = SecretStr(TOKEN)
+    connection = sealed_connection(record)
+    return replace(connection, facts=connection.facts.model_copy(update={"owner": "user:mallory"}))
 
 
-def _encrypted_shape_drift() -> bytes:
-    """A blob that decrypts cleanly but whose plaintext is no longer a
-    ``ConnectionRecord``: the stored JSON with the required ``kind`` field dropped."""
-    stored = json.loads(make_oauth_record().to_storage_json())
-    del stored["kind"]
-    return crypto.encrypt(json.dumps(stored).encode("utf-8"), aad=CID)
+UNREADABLE = [
+    (lambda: replace(_moved(), blob=b"\x01" + b"\x00" * 39), ConnectorBlobUnreadableError),
+    (_not_parsing, ValidationError),
+    (_moved, ConnectionSealMismatchError),
+    (lambda: replace(_moved(), blob=b""), ConnectionSealMismatchError),
+]
+unreadable = pytest.mark.parametrize(
+    ("make", "cause"), UNREADABLE, ids=["no key opens it", "does not parse", "sealed for another", "emptied"]
+)
 
 
-def _assert_warned_server_side(caplog: pytest.LogCaptureFixture, *details: str) -> None:
-    """Exactly one WARNING record from the persistence logger, carrying the caught
-    exception, with every ``details`` entry present in the formatted log. Formatting the
-    record renders its own message and appends the attached traceback, so each detail is
-    pinned to THAT record rather than to anything else the capture happens to hold."""
-    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and r.name == persistence.logger.name]
-    assert len(warnings) == 1
-    assert warnings[0].exc_info is not None
-    formatted = logging.Formatter().format(warnings[0])
-    for detail in details:
-        assert detail in formatted
+def _said(caplog: pytest.LogCaptureFixture, level: int) -> str:
+    """The one record of ``level`` as a handler writes it, which carries no trace."""
+    (record,) = [r for r in caplog.records if r.name == persistence.logger.name]
+    assert (record.levelno, record.exc_info) == (level, None)
+    return logging.Formatter().format(record)
 
 
-def test_session_expires_at_for_caps_with_ttl(monkeypatch):
-    # Inject a known TTL rather than depend on the ambient prod default.
-    from tai42_kit.settings import reset_all_settings
+# -- sealing -------------------------------------------------------------------
 
-    monkeypatch.setenv("CONNECTORS_MAX_SESSION_TTL", "3600")  # 1 hour, in seconds
+
+@pytest.mark.parametrize("make", [make_oauth_record, make_form_record, lambda: make_oauth_record(state="revoked")])
+def test_a_sealed_record_opens_as_it_was(make: Any) -> None:
+    record = make()
+    connection = sealed_connection(record)
+    assert connection.facts == record.facts()
+    assert open_record(connection) == record
+
+
+def test_the_stored_facts_hold_no_secret() -> None:
+    record = make_oauth_record()
+    record.access_token = SecretStr(TOKEN)
+    connection = sealed_connection(record)
+    assert TOKEN not in connection.facts.model_dump_json()
+    assert TOKEN.encode() not in connection.blob
+
+
+@pytest.mark.usefixtures("fresh_connectors")
+def test_each_write_starts_the_session_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CONNECTORS_MAX_SESSION_TTL", "3600")
     reset_all_settings()
-    record = make_oauth_record()
     before = datetime.now(UTC)
-    out = session_expires_at_for(record)
-    delta = out - before
-    assert timedelta(seconds=3600) <= delta <= timedelta(seconds=3605)
+    ends = sealed_connection(make_oauth_record()).session_expires_at
+    assert ends is not None
+    assert before + timedelta(hours=1) <= ends <= datetime.now(UTC) + timedelta(hours=1)
 
 
-async def test_load_record_round_trip(install_store):
-    blob, record = _encrypted_record()
-    install_store(blob)
-    loaded = await load_record(CID)
-    assert loaded.connection_id == record.connection_id
-    assert loaded.access_token is not None
-    assert loaded.access_token.get_secret_value() == "access-tok"
+@pytest.mark.usefixtures("fresh_connectors")
+def test_a_sealed_record_s_session_lives_as_long_as_its_connector_declares() -> None:
+    install(make_oauth_descriptor().model_copy(update={"session_ttl": timedelta(hours=1)}))
+    before = datetime.now(UTC)
+    ends = sealed_connection(make_oauth_record()).session_expires_at
+    assert ends is not None
+    assert before + timedelta(hours=1) <= ends <= datetime.now(UTC) + timedelta(hours=1)
 
 
-async def test_load_record_with_blob_returns_record_and_ciphertext(install_store):
-    blob, record = _encrypted_record()
-    install_store(blob)
-    loaded, raw = await load_record_with_blob(CID)
-    assert loaded.connection_id == record.connection_id
-    # the raw ciphertext is returned verbatim — it is the compare-and-set handle
-    assert raw == blob
+def test_an_ended_connection_opens_without_its_secrets() -> None:
+    ended = replace(sealed_connection(make_oauth_record(state="revoked")), blob=b"")
+    record = open_record(ended)
+    assert (record.state, record.access_token, record.refresh_token) == ("revoked", None, None)
 
 
-async def test_load_record_with_blob_missing_raises(install_store):
-    install_store(None)
+# -- the readings of one ---------------------------------------------------------
+
+
+async def test_a_record_is_loaded_with_the_blob_it_was_opened_from(pg: FakePg) -> None:
+    record = make_oauth_record()
+    connection = sealed_connection(record)
+    pg.keep(connection)
+    assert await load_record_with_blob(CID) == (record, connection.blob)
+    assert await load_record(CID) == record
+
+
+@pytest.mark.parametrize("connection_id", [CID, "not-a-uuid"])
+async def test_a_missing_and_a_malformed_id_are_the_same_answer(pg: FakePg, connection_id: str) -> None:
     with pytest.raises(ConnectionNotFoundError):
-        await load_record_with_blob(CID)
+        await load_record(connection_id)
+    with pytest.raises(ConnectionNotFoundError):
+        await load_record_with_blob(connection_id, include_expired=True)
 
 
-async def test_load_record_missing_raises(install_store):
-    install_store(None)
+async def test_a_lapsed_record_is_loaded_where_the_reader_asks(pg: FakePg) -> None:
+    record = make_oauth_record()
+    pg.keep(replace(sealed_connection(record), session_expires_at=datetime.now(UTC) - timedelta(hours=1)))
     with pytest.raises(ConnectionNotFoundError):
         await load_record(CID)
+    assert await load_record(CID, include_expired=True) == record
 
 
-async def test_load_record_expired_missing_by_default_but_loadable_for_cleanup(install_store):
-    # An expired connection reads as missing on the default (serving) path, but
-    # the cleanup load (include_expired=True) still returns it so disconnect can
-    # purge it. This is the whole point of the flag: an expired session must not
-    # be served, yet must remain disconnectable.
-    blob, record = _encrypted_record()
-    install_store(blob, expired=True)
+async def test_a_durable_reading_goes_past_the_cache(pg: FakePg) -> None:
+    pg.keep(sealed_connection(make_oauth_record()))
+    await load_record(CID)
+    expired = make_oauth_record(state="expired")
+    pg.keep(sealed_connection(expired))
+    assert (await load_record(CID)).state == "connected"
+    assert await load_record(CID, durable=True) == expired
 
-    with pytest.raises(ConnectionNotFoundError):
+
+@unreadable
+async def test_an_unreadable_connection_raises_and_is_logged_by_its_id_and_cause(
+    pg: FakePg, caplog: pytest.LogCaptureFixture, make: Any, cause: type[Exception]
+) -> None:
+    pg.keep(make())
+    with pytest.raises(cause):
         await load_record(CID)
-
-    loaded = await load_record(CID, include_expired=True)
-    assert loaded.connection_id == record.connection_id
-    loaded_with_blob, raw = await load_record_with_blob(CID, include_expired=True)
-    assert loaded_with_blob.connection_id == record.connection_id
-    assert raw == blob
+    said = _said(caplog, logging.ERROR)
+    assert CID in said
+    assert cause.__name__ in said
+    assert TOKEN not in said
 
 
-async def test_load_record_decrypt_failure_reraises(install_store, caplog):
-    # A valid 0x01 format version, then a garbage nonce+ciphertext: past the
-    # length guard, a real tag mismatch — surfaced loudly as an unreadable blob, and recorded
-    # server-side first: one ERROR naming the connection, with the traceback attached, so
-    # a wrong CONNECTORS_KEK or a corrupted blob is an operator-visible incident and not
-    # only an exception in the caller's face.
-    install_store(b"\x01" + b"\x00" * 39)
-    with caplog.at_level(logging.ERROR, logger=persistence.logger.name), pytest.raises(ConnectorBlobUnreadableError):
-        await load_record(CID)
-    # The log call uses %r, so the record carries the id's repr.
-    assert_one_error_logged(caplog, persistence.logger.name, repr(CID))
+@unreadable
+def test_an_unreadable_connection_among_many_is_none_and_logged_by_its_id_and_cause(
+    caplog: pytest.LogCaptureFixture, make: Any, cause: type[Exception]
+) -> None:
+    assert open_record_or_none(make()) is None
+    said = _said(caplog, logging.WARNING)
+    assert CID in said
+    assert cause.__name__ in said
+    assert TOKEN not in said
 
 
-async def test_load_record_shape_drift_raises(install_store):
-    # The blob decrypts cleanly and only the PARSE fails, because the stored JSON no
-    # longer matches the current ``ConnectionRecord`` shape. The list projection skips
-    # such a row; the single-record path must not — it raises so the caller sees the
-    # drift instead of being handed a record that could not be rebuilt.
-    install_store(_encrypted_shape_drift())
-    with pytest.raises(ValidationError):
-        await load_record(CID)
-
-
-async def test_load_record_broken_kek_config_raises_unlogged(install_store, monkeypatch, caplog):
-    # A missing CONNECTORS_KEK fails EVERY blob, so it is a deployment fault and not this
-    # blob's. It propagates — and, unlike a decrypt failure, files no per-blob ERROR, so
-    # the incident is not misattributed to whichever connection was read first.
-    blob, _ = _encrypted_record()
-    install_store(blob)
+async def test_a_missing_key_fails_every_reading(
+    pg: FakePg, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    connection = sealed_connection(make_oauth_record())
+    pg.keep(connection)
     monkeypatch.delenv("CONNECTORS_KEK", raising=False)
     reset_all_settings()
-
-    with (
-        caplog.at_level(logging.ERROR, logger=persistence.logger.name),
-        pytest.raises(ConnectorEncryptionConfigError),
-    ):
-        await load_record(CID)
-
-    assert [r for r in caplog.records if r.name == persistence.logger.name] == []
-
-
-async def test_load_served_record_or_none_missing(install_served):
-    install_served(None)
-    assert await load_served_record_or_none(CID) is None
-
-
-async def test_load_served_record_or_none_round_trip(install_served):
-    blob, _ = _encrypted_record()
-    install_served(blob)
-    served = await load_served_record_or_none(CID)
-    assert served is not None
-    assert served.record.connection_id == CID
-
-
-async def test_load_served_record_or_none_unreadable_returns_none(install_served):
-    install_served(b"\x00" * 40)
-    assert await load_served_record_or_none(CID) is None
-
-
-async def test_load_served_record_or_none_shape_drift_returns_none(install_served, caplog):
-    # Shape drift: the blob decrypts cleanly and only the PARSE fails, because the stored
-    # JSON no longer matches the current ``ConnectionRecord`` shape. That is one bad row,
-    # not a deployment fault, so the projection skips it instead of poisoning the whole
-    # list — and the skip is recorded server-side as one WARNING naming the connection,
-    # with the validation error attached, so the drift is visible rather than a silent gap.
-    install_served(_encrypted_shape_drift())
-    with caplog.at_level(logging.WARNING, logger=persistence.logger.name):
-        assert await load_served_record_or_none(CID) is None
-    # The log call uses %r, so the record carries the id's repr; the attached traceback
-    # names the field the stored JSON dropped.
-    _assert_warned_server_side(caplog, repr(CID), "kind")
-
-
-async def test_load_served_record_or_none_broken_kek_config_raises(install_served, monkeypatch, caplog):
-    # A missing CONNECTORS_KEK is not a property of this blob — it fails EVERY row.
-    # Tolerated per row, a list projection would answer "no connections" behind one
-    # warning per row and pass a deployment fault off as empty data, so the config
-    # error propagates and nothing is logged as an unreadable row.
-    blob, _ = _encrypted_record()
-    install_served(blob)
-    monkeypatch.delenv("CONNECTORS_KEK", raising=False)
-    reset_all_settings()
-
-    with (
-        caplog.at_level(logging.WARNING, logger=persistence.logger.name),
-        pytest.raises(ConnectorEncryptionConfigError),
-    ):
-        await load_served_record_or_none(CID)
-
-    assert [r for r in caplog.records if r.name == persistence.logger.name] == []
-
-
-# -- a malformed (non-UUID) connection_id maps to not-found, no shape oracle --
-
-
-class _MalformedIdStore:
-    """Models the real store: a non-UUID id raises MalformedConnectionIdError from
-    ``get`` (its ``_as_uuid`` gate) before any record could exist."""
-
-    async def get(self, connection_id: str, *, include_expired: bool = False) -> bytes:
-        raise MalformedConnectionIdError(f"connection_id is not a valid UUID: {connection_id!r}")
-
-    async def live_connection(self, connection_id: str) -> LiveConnection:
-        raise MalformedConnectionIdError(f"connection_id is not a valid UUID: {connection_id!r}")
-
-
-@pytest.fixture
-def install_malformed_store(monkeypatch):
-    monkeypatch.setattr(persistence, "token_store", lambda: _MalformedIdStore())
-
-
-async def test_load_served_record_or_none_malformed_id_returns_none(install_malformed_store):
-    # A malformed id keys no record — the projection path returns None, byte-identical
-    # to a genuine miss (no format oracle).
-    assert await load_served_record_or_none("not-a-uuid") is None
-
-
-async def test_load_record_malformed_id_is_not_found(install_malformed_store):
-    # The single-record path raises the same ConnectionNotFoundError an absent id does,
-    # so the door answers 404, never a 500 from an escaped malformed-id error.
-    with pytest.raises(ConnectionNotFoundError):
-        await load_record("not-a-uuid")
-
-
-async def test_load_record_with_blob_malformed_id_is_not_found(install_malformed_store):
-    with pytest.raises(ConnectionNotFoundError):
-        await load_record_with_blob("not-a-uuid", include_expired=True)
-
-
-async def test_list_connections_projection_raises_on_broken_kek_config(monkeypatch):
-    # The projection the tolerance exists for: with the KEK gone it must fail loudly
-    # rather than render an empty connection list over a deployment that has two.
-    from tai42_skeleton.operations import connections as conn_ops
-
-    blob, _ = _encrypted_record()
-    listing = _FakeListingStore({CID: (True, blob), CID2: (True, blob)})
-    monkeypatch.setattr(persistence, "token_store", lambda: listing)
-    monkeypatch.delenv("CONNECTORS_KEK", raising=False)
-    reset_all_settings()
-
     with pytest.raises(ConnectorEncryptionConfigError):
-        await conn_ops.list_connections()
-
-
-def _encrypted(connection_id: str) -> tuple[bytes, ConnectionRecord]:
-    record = make_oauth_record(connection_id=connection_id)
-    return crypto.encrypt(record.to_storage_json().encode("utf-8"), aad=connection_id), record
-
-
-async def test_the_list_read_opens_every_live_row_beside_its_slot_in_one_store_read(monkeypatch):
-    held, held_record = _encrypted(CID)
-    beside, beside_record = _encrypted(CID2)
-    listing = _FakeListingStore({CID: (True, held), CID2: (False, beside)})
-    monkeypatch.setattr(persistence, "token_store", lambda: listing)
-    assert await load_all_records() == [
-        ServedRecord(record=held_record, single=True),
-        ServedRecord(record=beside_record, single=False),
-    ]
-    assert listing.reads == 1
-
-
-async def test_the_list_read_leaves_out_an_unreadable_row(monkeypatch, caplog):
-    held, held_record = _encrypted(CID)
-    listing = _FakeListingStore({CID: (True, held), CID2: (True, b"garbage")})
-    monkeypatch.setattr(persistence, "token_store", lambda: listing)
-    with caplog.at_level(logging.WARNING, logger=persistence.logger.name):
-        assert await load_all_records() == [ServedRecord(record=held_record, single=True)]
-    _assert_warned_server_side(caplog, CID2)
-
-
-async def test_the_record_read_opens_the_row_beside_its_slot_in_one_store_read(monkeypatch):
-    beside, beside_record = _encrypted(CID2)
-    listing = _FakeListingStore({CID2: (False, beside)})
-    monkeypatch.setattr(persistence, "token_store", lambda: listing)
-    assert await load_served_record_or_none(CID2) == ServedRecord(record=beside_record, single=False)
-    assert listing.reads == 1
-    assert await load_served_record_or_none(CID) is None
+        await load_record(CID)
+    with pytest.raises(ConnectorEncryptionConfigError):
+        open_record_or_none(connection)
+    assert [r for r in caplog.records if r.name == persistence.logger.name] == []

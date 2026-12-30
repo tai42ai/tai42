@@ -24,8 +24,8 @@ set is refused.
   values and declarations against the template,
   :func:`~tai42_kit.states.templates.attach_rules.validate_reconcile_input` the close input of a
   declarations update against the template's ``reconcile.input``;
-  :func:`~tai42_kit.states.templates.attach_rules.effective_parameters` is the parameter map an
-  attach stores.
+  :func:`~tai42_kit.states.templates.attach_rules.effective_parameters` fills the template's
+  defaults into the parameter values an attach supplied, at each read of them.
 - :func:`~tai42_kit.states.templates.compose.compose_effective_schema` places each attachment's
   substituted (and, when the template traces, ``_trace``-stamped by
   :func:`~tai42_kit.states.templates.trace.inject_trace`) fragment into a base schema: the state's

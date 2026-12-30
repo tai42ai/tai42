@@ -64,7 +64,7 @@ class _StubChannel(StubAddressing):
     supports_form_delivery = True
 
     async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:
-        return self._outcome(delivery, [])
+        return await self._outcome(delivery, [])
 
     async def notify(self, notification: ChannelNotification) -> SendOutcome:
         raise NotImplementedError
@@ -98,7 +98,7 @@ class _CountingWorkingSignalChannel(StubAddressing):
         self.working_signal_expiry_seconds = working_signal_expiry_seconds
 
     async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:
-        outcome = self._outcome(delivery, [])
+        outcome = await self._outcome(delivery, [])
         entry = Correlation(
             callback_url=delivery.callback_url,
             interaction_id=delivery.interaction_id,
@@ -111,7 +111,7 @@ class _CountingWorkingSignalChannel(StubAddressing):
         return outcome
 
     async def notify(self, notification: ChannelNotification) -> SendOutcome:
-        return self._outcome(notification, [uuid4().hex])
+        return await self._outcome(notification, [uuid4().hex])
 
     async def signal_working(
         self,

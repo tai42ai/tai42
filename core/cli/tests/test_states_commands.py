@@ -33,6 +33,21 @@ def test_list_gets_the_collection(monkeypatch: pytest.MonkeyPatch) -> None:
     assert json.loads(result.output) == [{"name": "status"}]
 
 
+def test_list_prints_one_row_per_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = [
+        {"owner": "usr-1", "owner_display_name": "Alice", "enabled": True, "name": "status"},
+        {"owner": "usr-2", "owner_display_name": "Bob", "enabled": False, "name": "alerts"},
+    ]
+    result = run_cli(monkeypatch, lambda _request: data_response(rows), ["states", "list"])
+    assert result.exit_code == 0, result.output
+    header, _separator, *printed = result.output.splitlines()
+    assert header.split()[:2] == ["owner", "owner_display_name"]
+    assert [row.split() for row in printed] == [
+        ["usr-1", "Alice", "true", "status"],
+        ["usr-2", "Bob", "false", "alerts"],
+    ]
+
+
 def test_get_reads_one_state(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
@@ -100,6 +115,15 @@ def test_migrations_lists_the_history(monkeypatch: pytest.MonkeyPatch) -> None:
     assert json.loads(result.output)[0]["records"] == 2
 
 
+def test_migrations_prints_one_row_per_migration(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = [{"from_version": 3, "to_version": 4, "records": 2}, {"from_version": 1, "to_version": 2, "records": 7}]
+    result = run_cli(monkeypatch, lambda _request: data_response(rows), ["states", "migrations", "status"])
+    assert result.exit_code == 0, result.output
+    header, _separator, *printed = result.output.splitlines()
+    assert header.split()[:2] == ["from_version", "to_version"]
+    assert [row.split() for row in printed] == [["3", "4", "2"], ["1", "2", "7"]]
+
+
 def test_put_rejects_both_data_and_file(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     doc = tmp_path / "decl.json"
     doc.write_text("{}")
@@ -154,6 +178,21 @@ def test_attachments_lists_the_templates(monkeypatch: pytest.MonkeyPatch) -> Non
     result = run_cli(monkeypatch, handler, ["states", "attachments", "status"], json_output=True)
     assert result.exit_code == 0, result.output
     assert json.loads(result.output) == [{"template": "counters", "path": "/c"}]
+
+
+def test_attachments_prints_one_row_per_attachment(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = [
+        {"state": "status", "template": "counters", "path": ["c"], "parameters": {}, "declarations": {}},
+        {"state": "status", "template": "labels", "path": [], "parameters": {}, "declarations": {}},
+    ]
+    result = run_cli(monkeypatch, lambda _request: data_response(rows), ["states", "attachments", "status"])
+    assert result.exit_code == 0, result.output
+    header, _separator, *printed = result.output.splitlines()
+    assert header.split()[:3] == ["state", "template", "path"]
+    assert [row.split() for row in printed] == [
+        ["status", "counters", '["c"]', "{}", "{}"],
+        ["status", "labels", "[]", "{}", "{}"],
+    ]
 
 
 def test_get_attachment_reads_one_attachment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -244,6 +283,54 @@ def test_attach_refuses_a_migration_beside_a_body_that_is_no_object(monkeypatch:
     argv = ["states", "attach", "status", "counters", "--data", "[]", "--migration", str(program)]
     result = run_cli(monkeypatch, handler, argv)
     assert result.exit_code == 2
+
+
+def test_check_attach_posts_the_attach_body_and_prints_the_verdict(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    program = tmp_path / "seed.jq"
+    program.write_text(".counters = {}")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert request.url.path == "/api/states/status/attachments/counters/check"
+        assert json.loads(request.content) == {"path": ["c"], "migration": {"program": ".counters = {}"}}
+        return data_response({"state": "status", "template": "counters", "admitted": True})
+
+    result = run_cli(
+        monkeypatch,
+        handler,
+        ["states", "check-attach", "status", "counters", "--data", '{"path": ["c"]}', "--migration", str(program)],
+        json_output=True,
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == {"state": "status", "template": "counters", "admitted": True}
+
+
+def test_check_attach_reads_the_body_from_a_file(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    body = tmp_path / "attach.json"
+    body.write_text('{"path": []}')
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert json.loads(request.content) == {"path": []}
+        return data_response({"state": "status", "template": "counters", "admitted": True})
+
+    result = run_cli(monkeypatch, handler, ["states", "check-attach", "status", "counters", "--file", str(body)])
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize(
+    ("text", "status"),
+    [
+        ("attach path 'c' overlaps template 'labels'", 422),
+        ("state template counters cannot be attached on state status: 1 state(s) of others refuse it", 409),
+    ],
+)
+def test_check_attach_surfaces_the_attachs_refusal(monkeypatch: pytest.MonkeyPatch, text: str, status: int) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return error_response(text, status)
+
+    result = run_cli(monkeypatch, handler, ["states", "check-attach", "status", "counters", "--data", "{}"])
+    assert result.exit_code != 0
+    assert text in visible(result.output)
 
 
 def test_update_attachment_patches_the_declarations(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -349,6 +436,58 @@ def test_a_subjects_page_with_more_after_it_ends_with_the_next_page_flag(monkeyp
     result = run_cli(monkeypatch, handler, ["states", "subjects", "status", "--page-size", "1"])
     assert result.exit_code == 0, result.output
     assert result.output.rstrip().endswith("Next page: --cursor TOKEN123")
+
+
+_SUBJECT = {"target_kind": "agent", "target_name": "relay", "kind": "person", "key": "alice"}
+_PAGE_COMMANDS = [
+    (["states", "subjects", "status"], "subjects"),
+    (["states", "search", "status", "--filters", '{"tier": "gold"}'], "matches"),
+]
+
+
+@pytest.mark.parametrize(("command", "items_key"), _PAGE_COMMANDS, ids=["subjects", "search"])
+def test_a_page_of_subjects_prints_its_rows_then_the_held_saves(
+    monkeypatch: pytest.MonkeyPatch, command: list[str], items_key: str
+) -> None:
+    page = {
+        items_key: [{"subject": _SUBJECT, "updated_at": 12.5}],
+        "next_cursor": None,
+        "held": [
+            {"save_id": "8", "held_by": "7", "subjects": [_SUBJECT]},
+            {"save_id": "7", "held_by": "7", "subjects": []},
+        ],
+    }
+    result = run_cli(monkeypatch, lambda _request: data_response(page), command)
+    assert result.exit_code == 0, result.output
+    lines = result.output.splitlines()
+    assert lines[0].split() == ["subject", "updated_at"]
+    assert lines[2].split() == [*json.dumps(_SUBJECT).split(), "12.5"]
+    assert lines[3] == "Held saves:"
+    assert lines[4].split() == ["save_id", "held_by", "subjects"]
+    assert [line.rstrip().split(None, 2) for line in lines[6:]] == [
+        ["8", "7", json.dumps([_SUBJECT])],
+        ["7", "7", "[]"],
+    ]
+
+
+@pytest.mark.parametrize(("command", "items_key"), _PAGE_COMMANDS, ids=["subjects", "search"])
+def test_a_page_of_subjects_with_no_held_save_prints_its_rows_alone(
+    monkeypatch: pytest.MonkeyPatch, command: list[str], items_key: str
+) -> None:
+    page = {items_key: [{"subject": _SUBJECT, "updated_at": 12.5}], "next_cursor": None, "held": []}
+    result = run_cli(monkeypatch, lambda _request: data_response(page), command)
+    assert result.exit_code == 0, result.output
+    assert len(result.output.splitlines()) == 3
+
+
+@pytest.mark.parametrize(("command", "items_key"), _PAGE_COMMANDS, ids=["subjects", "search"])
+def test_a_page_of_subjects_under_json_is_the_raw_page(
+    monkeypatch: pytest.MonkeyPatch, command: list[str], items_key: str
+) -> None:
+    page = {items_key: [], "next_cursor": None, "held": [{"save_id": "7", "held_by": "7", "subjects": []}]}
+    result = run_cli(monkeypatch, lambda _request: data_response(page), command, json_output=True)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == page
 
 
 def test_subjects_omits_absent_params(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -814,14 +953,53 @@ def test_writes_omits_absent_params(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result.exit_code == 0, result.output
 
 
-def test_consumers_lists_the_binders(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_writes_prints_one_row_per_write_then_the_next_page_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    page = {
+        "items": [{"seq": 2, "at": 9.5, "origin": "api", "paths": ["a"]}, {"seq": 1, "at": 8.5, "origin": "api"}],
+        "next_cursor": "c4",
+    }
+    subject = ["--target-kind", "agent", "--target-name", "relay", "--kind", "person", "--key", "alice"]
+    result = run_cli(monkeypatch, lambda _request: data_response(page), ["states", "writes", "status", *subject])
+    assert result.exit_code == 0, result.output
+    header, _separator, *printed, flag = result.output.splitlines()
+    assert header.split() == ["seq", "at", "origin", "paths"]
+    assert [row.split() for row in printed] == [["2", "9.5", "api", '["a"]'], ["1", "8.5", "api"]]
+    assert flag == "Next page: --cursor c4"
+
+
+def test_consumers_prints_one_row_per_holder(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
         assert request.url.path == "/api/states/status/consumers"
-        return data_response([{"kind": "hook", "name": "nightly", "detail": "binds thread"}])
+        return data_response(
+            [
+                {
+                    "kind": "hook",
+                    "tag": "hooks",
+                    "name": "nightly",
+                    "locator": {},
+                    "summary": "hook 'nightly'",
+                    "owned_kind": "hooks",
+                },
+                {
+                    "kind": "schedule",
+                    "tag": "schedules",
+                    "name": "schedules",
+                    "locator": {"count": 2},
+                    "summary": "2 schedules",
+                    "owned_kind": None,
+                },
+            ]
+        )
 
     result = run_cli(monkeypatch, handler, ["states", "consumers", "status"])
     assert result.exit_code == 0, result.output
+    header, _separator, *printed = result.output.splitlines()
+    assert header.split() == ["kind", "tag", "name", "locator", "summary", "owned_kind"]
+    assert [row.split() for row in printed] == [
+        ["hook", "hooks", "nightly", "{}", "hook", "'nightly'", "hooks"],
+        ["schedule", "schedules", "schedules", '{"count":', "2}", "2", "schedules"],
+    ]
 
 
 def test_prune_posts_to_the_retention_door(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -938,6 +1116,21 @@ def test_pending_saves_list_passes_its_filters(monkeypatch: pytest.MonkeyPatch) 
     )
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)["failed"] == 1
+
+
+def test_pending_saves_list_prints_one_row_per_save_then_the_next_page_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    page = {
+        "items": [{"id": "9", "status": "failed"}, {"id": "8", "status": "parked"}],
+        "next_cursor": "8",
+        "outstanding": 2,
+        "failed": 1,
+    }
+    result = run_cli(monkeypatch, lambda _request: data_response(page), ["states", "pending-saves", "list"])
+    assert result.exit_code == 0, result.output
+    header, _separator, *printed, flag = result.output.splitlines()
+    assert header.split()[:2] == ["id", "status"]
+    assert [row.split() for row in printed] == [["9", "failed"], ["8", "parked"]]
+    assert flag == "Next page: --cursor 8"
 
 
 def test_pending_saves_retry_posts_to_the_save(monkeypatch: pytest.MonkeyPatch) -> None:

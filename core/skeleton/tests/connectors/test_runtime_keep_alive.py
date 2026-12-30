@@ -1,77 +1,78 @@
-"""Use keeps a connection alive: a record served without a write gets its session expiry moved, at most once
-per interval, by putting back the SAME sealed blob through the compare-and-set — never re-encrypting, so no
-other writer loses its compare-and-set."""
+"""Use keeps a connection alive: a record served without a write gets its session end moved to a life from the
+use, by putting back the SAME sealed blob through the compare-and-set — never re-encrypting, so no other
+writer loses its compare-and-set."""
 
 from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from pydantic import SecretStr
 from tai42_contract.connectors.models import ConnectionRecord
-from tai42_kit.settings import reset_all_settings
+from tai42_contract.connectors.providers import ConnectorDescriptor
 
 import tai42_skeleton.connectors.runtime.refresh as refresh_mod
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.connectors.oauth import client as oauth_client
-from tai42_skeleton.connectors.oauth import crypto
 from tai42_skeleton.connectors.oauth.client import TokenResponse
 from tai42_skeleton.connectors.runtime.refresh import serve_record
 
-from .conftest import CID, install, make_form_stdio_descriptor, make_oauth_descriptor, make_oauth_record
+from .conftest import (
+    CID,
+    install,
+    make_form_record,
+    make_form_stdio_descriptor,
+    make_oauth_descriptor,
+    make_oauth_record,
+)
+from .credential_path import SealedStore
 
-pytestmark = pytest.mark.usefixtures("fresh_keep_alive_state")
+pytestmark = pytest.mark.usefixtures("fresh_refresh_owner", "fresh_connectors")
 
 
-class _Store:
-    """Compare-and-set over the sealed blob, recording every put and its session expiry."""
+_LIFE = timedelta(days=180)
+_LIVES = [timedelta(hours=1), timedelta(hours=24), _LIFE]
 
-    def __init__(self, record: ConnectionRecord) -> None:
-        self.blob = crypto.encrypt(record.to_storage_json().encode(), aad=record.connection_id)
-        self.puts: list[tuple[bytes, bytes | None, datetime | None]] = []
-        self.committed = 0
-        self.error: Exception | None = None
 
-    def record(self) -> ConnectionRecord:
-        return ConnectionRecord.model_validate_json(crypto.decrypt(self.blob, aad=CID))
-
-    async def put(self, connection_id, blob, *, create_only=False, expected_blob=None, session_expires_at=None):
-        self.puts.append((blob, expected_blob, session_expires_at))
-        if self.error is not None:
-            raise self.error
-        if expected_blob is not None and expected_blob != self.blob:
-            return False
-        self.blob = blob
-        self.committed += 1
-        return True
+def _descriptors() -> list[ConnectorDescriptor]:
+    return [make_oauth_descriptor(), make_form_stdio_descriptor()]
 
 
 class _Wiring:
     def __init__(self) -> None:
-        self.store: _Store | None = None
-        self.markers: set[str] = set()
+        self.store: SealedStore | None = None
+        self.now = datetime.now(UTC)
+
+    def holds(self, record: ConnectionRecord, *, ends_in: timedelta | None = _LIFE) -> SealedStore:
+        """The store holding ``record``, its session expiry ``ends_in`` from now."""
+        self.store = SealedStore(record)
+        self.store.session_expires_at = None if ends_in is None else self.now + ends_in
+        return self.store
+
+    def declare(self, life: timedelta) -> None:
+        """The connector declares ``life`` for its sessions."""
+        install(*(made.model_copy(update={"session_ttl": life}) for made in _descriptors()))
+
+    def lapsed(self) -> bool:
+        assert self.store is not None
+        end = self.store.session_expires_at
+        return end is not None and end <= self.now
 
 
 @pytest.fixture
 def wiring(monkeypatch: pytest.MonkeyPatch, vendor_app) -> _Wiring:
     w = _Wiring()
-    install(make_oauth_descriptor(), make_form_stdio_descriptor())
+    install(*_descriptors())
 
-    async def _load(connection_id):
+    async def _load(connection_id, *, durable=False):
         assert w.store is not None
-        return w.store.record(), w.store.blob
+        return w.store.record(), w.store.connection()
 
     @asynccontextmanager
     async def _lock(connection_id):
         yield
-
-    async def _claim(cid, seconds):
-        if cid in w.markers:
-            return False
-        w.markers.add(cid)
-        return True
 
     async def _none(cid):
         return None
@@ -79,10 +80,10 @@ def wiring(monkeypatch: pytest.MonkeyPatch, vendor_app) -> _Wiring:
     async def _false(cid):
         return False
 
-    monkeypatch.setattr(refresh_mod, "load_record_with_blob", _load)
+    monkeypatch.setattr(refresh_mod, "load_as_stored", _load)
     monkeypatch.setattr(refresh_mod, "connection_lock", _lock)
     monkeypatch.setattr(refresh_mod, "token_store", lambda: w.store)
-    monkeypatch.setattr(refresh_mod, "claim_keep_alive", _claim)
+    monkeypatch.setattr(refresh_mod, "session_end", lambda life: w.now + life)
     monkeypatch.setattr(refresh_mod, "refresh_cooldown_active", _false)
     monkeypatch.setattr(refresh_mod, "open_refresh_cooldown", _none)
     monkeypatch.setattr(refresh_mod, "clear_refresh_cooldown", _none)
@@ -97,121 +98,134 @@ def _oauth(*, refresh: bool = True, expires_in: int | None = 3600) -> Connection
     return record
 
 
-def _noauth() -> ConnectionRecord:
-    return ConnectionRecord(
-        connection_id=CID,
-        connector_id="widgets",
-        kind="form",
-        way="key",
-        owner=DEPLOYMENT_PRINCIPAL,
-        enabled_sub_services=["search"],
-        config_values={"api_key": SecretStr("k")},
-        state="connected",
-        created_at=datetime.now(UTC),
-    )
-
-
 @pytest.mark.parametrize("kind", ["no-auth", "no-refresh-token", "long-lived"])
-async def test_a_record_served_twice_within_the_interval_is_written_once_with_a_later_expiry(
-    wiring: _Wiring, kind: str
-):
+async def test_a_use_puts_the_same_blob_back_with_an_end_a_life_from_it(wiring: _Wiring, kind: str):
     if kind == "no-auth":
-        record = _noauth()
+        record = make_form_record()
     elif kind == "no-refresh-token":
         record = _oauth(refresh=False, expires_in=None)
     else:
         record = _oauth(expires_in=30 * 24 * 3600)
-    store = wiring.store = _Store(record)
+    store = wiring.holds(record, ends_in=_LIFE - timedelta(days=1))
     original = store.blob
-    before = datetime.now(UTC)
     await serve_record(CID)
-    await serve_record(CID)
-    assert len(store.puts) == 1
-    blob, expected, expires = store.puts[0]
+    ((kept, expected),) = store.puts
     # The same sealed blob, byte for byte, as both the value and the compare-and-set handle.
-    assert blob == original
-    assert expected == original
-    assert store.blob == original
-    assert expires is not None
-    assert expires > before + timedelta(days=179)
+    assert kept.blob == expected == store.blob == original
+    assert kept.session_expires_at == wiring.now + _LIFE
+
+
+async def test_a_record_with_no_expiry_gets_one(wiring: _Wiring):
+    store = wiring.holds(make_form_record(), ends_in=None)
+    await serve_record(CID)
+    assert store.session_expires_at == wiring.now + _LIFE
 
 
 async def test_the_read_only_mode_never_writes(wiring: _Wiring):
-    store = wiring.store = _Store(_oauth())
+    store = wiring.holds(_oauth(), ends_in=timedelta(days=1))
     assert await serve_record(CID, allow_refresh=False) is not None
-    store_noauth = wiring.store = _Store(_noauth())
+    store_noauth = wiring.holds(make_form_record(), ends_in=timedelta(days=1))
     await serve_record(CID, allow_refresh=False)
     assert store.puts == []
     assert store_noauth.puts == []
 
 
-async def test_a_record_this_process_refreshed_within_the_interval_is_not_written_again(
-    wiring: _Wiring, monkeypatch: pytest.MonkeyPatch
+async def _use_every(wiring: _Wiring, step: timedelta, *, during: timedelta) -> None:
+    """Use the connection every ``step`` for ``during``; it never lapses."""
+    until = wiring.now + during
+    while wiring.now < until:
+        assert not wiring.lapsed()
+        assert await serve_record(CID) is not None
+        wiring.now += step
+
+
+@pytest.mark.parametrize("life", _LIVES)
+async def test_a_day_of_use_every_five_minutes_writes_every_use(wiring: _Wiring, life: timedelta):
+    wiring.declare(life)
+    store = wiring.holds(make_form_record(), ends_in=life)
+    await _use_every(wiring, timedelta(minutes=5), during=timedelta(days=1))
+    assert store.writes == 288
+
+
+@pytest.mark.parametrize("life", _LIVES)
+async def test_a_connection_lasts_its_whole_life_from_its_last_use(wiring: _Wiring, life: timedelta):
+    wiring.declare(life)
+    wiring.holds(make_form_record(), ends_in=life)
+    wiring.now += life / 4 - timedelta(minutes=1)
+    assert await serve_record(CID) is not None
+    used = wiring.now
+    wiring.now = used + life
+    assert wiring.lapsed()
+    wiring.now = used + life - timedelta(seconds=1)
+    assert not wiring.lapsed()
+    assert await serve_record(CID) is not None
+
+
+async def test_a_connection_used_once_in_the_afternoon_is_served_the_next_morning(wiring: _Wiring):
+    life = timedelta(hours=24)
+    wiring.declare(life)
+    wiring.now = datetime(2030, 1, 1, 9, 0, tzinfo=UTC)
+    wiring.holds(make_form_record(), ends_in=life)
+    wiring.now = datetime(2030, 1, 1, 14, 0, tzinfo=UTC)
+    assert await serve_record(CID) is not None
+    wiring.now = datetime(2030, 1, 2, 14, 0, tzinfo=UTC)
+    assert wiring.lapsed()
+    wiring.now = datetime(2030, 1, 2, 9, 30, tzinfo=UTC)
+    assert not wiring.lapsed()
+    assert await serve_record(CID) is not None
+
+
+@pytest.mark.parametrize("saved", [False, True], ids=["not saved between", "saved between"])
+@pytest.mark.parametrize(
+    ("life", "changed"),
+    [(timedelta(hours=1), timedelta(days=30)), (timedelta(days=30), timedelta(hours=1))],
+    ids=["raised", "lowered"],
+)
+async def test_a_connection_in_use_never_lapses_where_the_life_changes(
+    wiring: _Wiring, life: timedelta, changed: timedelta, saved: bool
 ):
-    store = wiring.store = _Store(_oauth(expires_in=10))
-
-    async def _refresh(**kwargs):
-        return TokenResponse(
-            access_token="fresh",
-            refresh_token="rt2",
-            expires_at=datetime.now(UTC) + timedelta(hours=1),
-            granted_scopes=[],
-            raw={},
-        )
-
-    monkeypatch.setattr(oauth_client, "refresh", _refresh)
-    await serve_record(CID)  # refreshes: one write
-    await serve_record(CID)  # fresh now: no keep-alive write
-    assert store.committed == 1
-    assert len(store.puts) == 1
+    wiring.declare(life)
+    store = wiring.holds(make_form_record(), ends_in=life)
+    await _use_every(wiring, timedelta(minutes=5), during=timedelta(minutes=20))
+    wiring.declare(changed)
+    if saved:
+        store.session_expires_at = wiring.now + changed
+    step = timedelta(minutes=5)
+    await _use_every(wiring, step, during=timedelta(hours=3))
+    last_use = wiring.now - step
+    assert store.session_expires_at == last_use + changed
 
 
-async def test_the_interval_is_half_the_session_cap_up_to_a_day(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("CONNECTORS_MAX_SESSION_TTL", str(8 * 3600))
-    reset_all_settings()
-    assert refresh_mod._keep_alive_interval() == timedelta(hours=4)
-    monkeypatch.setenv("CONNECTORS_MAX_SESSION_TTL", str(30 * 24 * 3600))
-    reset_all_settings()
-    assert refresh_mod._keep_alive_interval() == timedelta(hours=24)
-
-
-async def test_two_processes_serving_the_same_record_cause_one_put(wiring: _Wiring):
-    store = wiring.store = _Store(_oauth())
-    await serve_record(CID)
-    refresh_mod.reset_keep_alive_stamps()  # a second process: its own map, the same marker
-    await serve_record(CID)
-    assert len(store.puts) == 1
-
-
-async def test_after_the_interval_the_record_is_written_again(wiring: _Wiring, monkeypatch: pytest.MonkeyPatch):
-    store = wiring.store = _Store(_oauth())
-    clock = [1000.0]
-    monkeypatch.setattr(refresh_mod, "_monotonic", lambda: clock[0])
-    await serve_record(CID)
-    clock[0] += refresh_mod._keep_alive_interval().total_seconds() + 1
-    wiring.markers.clear()  # the marker lives exactly the interval
-    await serve_record(CID)
-    assert len(store.puts) == 2
+@pytest.mark.parametrize("life", [timedelta(hours=1), timedelta(days=30)], ids=["as it was", "raised"])
+async def test_a_connection_in_use_outlives_a_write_that_fails(wiring: _Wiring, life: timedelta):
+    """The use after one whose write failed moves the end, whatever life is declared."""
+    wiring.declare(life)
+    store = wiring.holds(make_form_record(), ends_in=timedelta(minutes=45))
+    store.unreachable = True
+    assert await serve_record(CID) is not None
+    store.unreachable = False
+    assert store.writes == 0
+    await _use_every(wiring, timedelta(minutes=1), during=timedelta(hours=2))
+    assert store.writes > 0
 
 
 async def test_a_put_that_finds_the_blob_changed_raises_nothing(wiring: _Wiring, monkeypatch: pytest.MonkeyPatch):
-    store = wiring.store = _Store(_oauth())
-    loaded = store.blob
+    store = wiring.holds(_oauth(), ends_in=timedelta(days=1))
+    record, loaded = store.record(), store.connection()
 
-    async def _load(connection_id):
-        record = store.record()
+    async def _load(connection_id, *, durable=False):
         store.blob = b"changed-meanwhile"
         return record, loaded
 
-    monkeypatch.setattr(refresh_mod, "load_record_with_blob", _load)
+    monkeypatch.setattr(refresh_mod, "load_as_stored", _load)
     auth = await serve_record(CID)
     assert auth is not None
-    assert store.committed == 0
+    assert store.writes == 0
 
 
 async def test_a_store_error_on_the_put_is_logged_and_the_credential_is_served(wiring: _Wiring, caplog):
-    store = wiring.store = _Store(_oauth())
-    store.error = RuntimeError("store down")
+    store = wiring.holds(_oauth(), ends_in=timedelta(days=1))
+    store.unreachable = True
     with caplog.at_level(logging.WARNING, logger=refresh_mod.__name__):
         auth = await serve_record(CID)
     assert auth is not None
@@ -220,27 +234,15 @@ async def test_a_store_error_on_the_put_is_logged_and_the_credential_is_served(w
     assert any("keep-alive write" in record.message for record in caplog.records)
 
 
-async def test_a_redis_error_on_the_marker_still_writes(wiring: _Wiring, monkeypatch: pytest.MonkeyPatch):
-    store = wiring.store = _Store(_oauth())
-
-    async def _claim_after_error(cid, seconds):
-        return True  # the marker's Redis error path claims the write (logged in the lock module)
-
-    monkeypatch.setattr(refresh_mod, "claim_keep_alive", _claim_after_error)
-    await serve_record(CID)
-    assert len(store.puts) == 1
-
-
 async def test_a_refresh_that_loaded_before_a_keep_alive_still_commits_after_it(
     wiring: _Wiring, monkeypatch: pytest.MonkeyPatch
 ):
-    store = wiring.store = _Store(_oauth(expires_in=10))
+    store = wiring.holds(_oauth(expires_in=10))
 
     async def _refresh_while_a_peer_keeps_alive(**kwargs):
         # Another caller serves the record (a keep-alive) while this refresh is in flight.
-        refresh_mod.reset_keep_alive_stamps()
-        record, blob = store.record(), store.blob
-        await refresh_mod._keep_alive(CID, record, blob)
+        stored = replace(store.connection(), session_expires_at=wiring.now + timedelta(days=1))
+        await refresh_mod._keep_alive(store.record(), stored)
         return TokenResponse(
             access_token="rotated-at",
             refresh_token="rotated-rt",
@@ -258,4 +260,4 @@ async def test_a_refresh_that_loaded_before_a_keep_alive_still_commits_after_it(
     assert stored.refresh_token is not None
     assert stored.refresh_token.get_secret_value() == "rotated-rt"
     assert len(store.puts) == 2  # the keep-alive, then the refresh's write-back — both committed
-    assert store.committed == 2
+    assert store.writes == 2

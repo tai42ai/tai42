@@ -1,9 +1,13 @@
-"""The one check that every name a write stores resolves on the live registries and the store.
+"""The one check that every name a write stores resolves in the reach of the person who writes.
 
 Every write door hands its references here; a miss is one 400 naming every unresolved
 reference, one line each, in the order the door gave them. A ``template`` reference is a
 stored template id, resolved by the storage provider; an ``agent`` reference is an agent
 template's name, resolved by the template store.
+
+A tool or an agent is read with the acting principal's own right, whatever records are in flight,
+and one out of that reach is refused as one that does not exist. Where no principal acts, every
+one there is resolves.
 """
 
 from __future__ import annotations
@@ -11,14 +15,17 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, assert_never
 
+from tai42_contract.access_control import acting_principal
 from tai42_contract.tools import TemplateRef
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations.errors import BadRequestError
+from tai42_skeleton.sessions.template_reach import templates_in_reach
 from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.storage.references import template_fault_lines
+from tai42_skeleton.tools.dispatch_gate import own_view
 
 
 @dataclass(frozen=True)
@@ -46,43 +53,47 @@ def reference_refusal(missing: Sequence[RegistryReference]) -> str:
     return "\n".join(_refusal_line(ref) for ref in missing)
 
 
-async def _agent_template_names() -> set[str]:
-    """The names of the agent templates the store holds."""
-    return set(await agent_template_store().list_active())
+async def tools_a_write_may_name(names: Iterable[str]) -> set[str]:
+    """The tools among ``names`` a write may store: bound, and in the acting principal's own view where one acts.
+
+    Each distinct name is looked up once. A tool only an administrator may run is among them.
+    """
+    distinct = list(dict.fromkeys(names))
+    bound = await asyncio.gather(*(instance.app.tools.has_tool(name) for name in distinct))
+    served = {name for name, is_bound in zip(distinct, bound, strict=True) if is_bound}
+    return served if acting_principal() is None else await own_view(instance.app, served)
+
+
+async def _agents_a_write_may_name(names: Iterable[str]) -> set[str]:
+    """The agent templates among ``names`` a write may store: stored, and read by the acting principal where one acts.
+
+    A disabled one its owner names is among them; its use is what is refused.
+    """
+    ownership = await agent_template_store().ownership_named(set(names))
+    return {name for name, _ in ownership} if acting_principal() is None else await templates_in_reach(ownership)
+
+
+async def _names_a_write_may_store(registry: Literal["tool", "agent", "channel"], names: Iterable[str]) -> set[str]:
+    match registry:
+        case "tool":
+            return await tools_a_write_may_name(names)
+        case "agent":
+            return await _agents_a_write_may_name(names)
+        case "channel":
+            return set(instance.app.channels.names())
+        case _:
+            assert_never(registry)
 
 
 async def _unresolved_names(refs: list[RegistryReference]) -> set[RegistryReference]:
-    """The tool, agent and channel refs the live registries and the template store do not serve.
-
-    A tool is looked up by its name, each distinct name once; the agent templates' names and the
-    channel registry are read whole, at most once each.
-    """
-    tool_names = list(dict.fromkeys(ref.name for ref in refs if ref.registry == "tool"))
-    served_tools = dict(
-        zip(
-            tool_names,
-            await asyncio.gather(*(instance.app.tools.has_tool(name) for name in tool_names)),
-            strict=True,
-        )
-    )
-    agents: set[str] | None = None
-    channels: set[str] | None = None
+    """The tool, agent and channel refs a write may not store; each registry is read once, and only where named."""
     missing: set[RegistryReference] = set()
-    for ref in refs:
-        if ref.registry == "tool":
-            served = served_tools[ref.name]
-        elif ref.registry == "agent":
-            if agents is None:
-                agents = await _agent_template_names()
-            served = ref.name in agents
-        elif ref.registry == "channel":
-            if channels is None:
-                channels = set(instance.app.channels.names())
-            served = ref.name in channels
-        else:
-            continue
-        if not served:
-            missing.add(ref)
+    registries: tuple[Literal["tool", "agent", "channel"], ...] = ("tool", "agent", "channel")
+    for registry in registries:
+        named = [ref for ref in refs if ref.registry == registry]
+        if named:
+            storable = await _names_a_write_may_store(registry, (ref.name for ref in named))
+            missing.update(ref for ref in named if ref.name not in storable)
     return missing
 
 
@@ -122,4 +133,5 @@ __all__ = [
     "assert_references_resolve",
     "reference_fault_lines",
     "reference_refusal",
+    "tools_a_write_may_name",
 ]

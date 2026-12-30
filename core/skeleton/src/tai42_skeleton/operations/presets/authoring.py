@@ -11,15 +11,23 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
 from tai42_contract.manifest import ExtensionElement
+from tai42_contract.ownership import RecordDisabledError, RecordOutOfReachError
 from tai42_contract.presets import PresetBody
 from tai42_contract.states.errors import StatesError
 from tai42_contract.template import TemplatedText
+from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations._authority import require_admin
 from tai42_skeleton.operations.definition_door import definition_door
+from tai42_skeleton.operations.reference_graph import (
+    RegistryReference,
+    assert_blob_references_resolve,
+    base_reference,
+)
 from tai42_skeleton.presets.definition import (
     PresetDefinitionError,
     check_preset_body,
@@ -28,7 +36,8 @@ from tai42_skeleton.presets.definition import (
     preset_maps_body_error,
 )
 from tai42_skeleton.presets.manager import branch_input_schema_error, output_schema_extension_clash
-from tai42_skeleton.runs.recorded_values import error_text
+from tai42_skeleton.presets.owner_view import texts_owner
+from tai42_skeleton.tools.binding.branch import refuse_ambiguous_branches
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 from tai42_skeleton.tools.binding_save import is_binding_refusal
 
@@ -39,17 +48,18 @@ from tai42_skeleton.tools.binding_save import is_binding_refusal
 _pkg = sys.modules["tai42_skeleton.operations.presets"]
 
 
-def _combo_registry_error(extensions: Sequence[Sequence[ExtensionElement]]) -> str | None:
-    """The first extension combo that fails the LIVE registry, as a 400 message, or ``None`` if all are valid.
+def _combo_error(name: str, extensions: Sequence[Sequence[ExtensionElement]]) -> str | None:
+    """The first refusal of the extension combos of the preset ``name``, as a 400 message, or ``None``.
 
-    A failure is an unknown name or a non-stackable-kind clash. Shared by
-    create/save-version/rollback, via the public ``app.extensions.validate_combo`` accessor.
+    A combo fails the LIVE registry on an unknown name or a non-stackable-kind clash; two combos are
+    refused where they make different branches of one name.
     """
-    for combo in extensions:
-        try:
+    try:
+        for combo in extensions:
             instance.app.extensions.validate_combo(combo)
-        except TaiValidationError as exc:
-            return str(exc)
+        refuse_ambiguous_branches(name, extensions)
+    except TaiValidationError as exc:
+        return str(exc)
     return None
 
 
@@ -140,11 +150,11 @@ async def _dry_run_bind_error(
 async def _assert_body_binds(body: PresetBody, *, name: str) -> None:
     """Raise the mapped 400 unless ``body`` stored under ``name`` can bind against the live registry.
 
-    In order: the extension combos are registered, the output schema fits the base and the
-    extensions, the map rules pass and the extensions can present the input schema, and the
-    dry-run bake succeeds.
+    In order: the extension combos are registered and make no two branches of one name, the output
+    schema fits the base and the extensions, the map rules pass and the extensions can present the
+    input schema, and the dry-run bake succeeds.
     """
-    combo_error = _combo_registry_error(body.extensions)
+    combo_error = _combo_error(name, body.extensions)
     if combo_error is not None:
         raise BadRequestError(combo_error)
     schema_error = await _output_schema_error(body.output_schema, body.extensions)
@@ -179,15 +189,43 @@ async def _write_validator_error(name: str, body: PresetBody) -> str | None:
 
     A 400 message joining its blocking issues (one per line), or ``None`` when the base tool
     has no registered validator or it passes. Any exception the validator raises propagates
-    loudly — never swallowed, never treated as a pass.
+    loudly — never swallowed, never treated as a pass. The body's programs are the preset's owner's:
+    it judges them in that principal's view of the jq library.
     """
     validator = instance.app.presets.write_validator(body.base_tool)
     if validator is None:
         return None
-    issues = await validator(name, body)
+    async with bound_view(await texts_owner(name)()):
+        issues = await validator(name, body)
     if issues:
         return "\n".join(issues)
     return None
+
+
+async def _assert_body_accepted(
+    body: PresetBody, *, name: str, judge_input_schema: bool = True, enforce_tier: bool = True
+) -> list[RegistryReference]:
+    """Raise unless ``body`` may be stored under ``name``: the live registry's rules, once its names resolve.
+
+    In order: the body binds, its base tool takes an ``input_schema`` (``judge_input_schema``), its base
+    tool's write validator passes it, every name its ``fixed_kwargs`` compose resolves, and the caller
+    clears its base tool's authoring tier (``enforce_tier``). A refusal is the mapped 400, the tier's a 403.
+    Answers the references of ``fixed_kwargs``.
+    """
+    await _assert_body_binds(body, name=name)
+    if judge_input_schema:
+        input_schema_error = _input_schema_authoring_error(body)
+        if input_schema_error is not None:
+            raise BadRequestError(input_schema_error)
+    write_validator_error = await _write_validator_error(name, body)
+    if write_validator_error is not None:
+        raise BadRequestError(write_validator_error)
+    composed = await assert_blob_references_resolve(
+        base_reference(body.base_tool), body.base_tool, body.fixed_kwargs, "fixed_kwargs", body_root=True
+    )
+    if enforce_tier:
+        await _enforce_registration_tier(body.base_tool)
+    return composed
 
 
 @asynccontextmanager
@@ -222,6 +260,8 @@ async def _dry_run_body_error(body: PresetBody, *, name: str, description_given:
     except PresetDefinitionError as exc:
         return str(exc)
     except ValueError as exc:
+        return f"invalid state_binding: {exc}"
+    except (RecordOutOfReachError, RecordDisabledError) as exc:
         return f"invalid state_binding: {exc}"
     except StatesError as exc:
         if not is_binding_refusal(exc):

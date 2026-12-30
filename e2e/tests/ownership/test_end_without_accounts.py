@@ -8,7 +8,7 @@ access control off:
   recorded;
 - with access control off the acting principal is ``deployment``, an administrator bound to receive an end: a
   disable and a removal of a principal holding a preset each pass the preset to ``deployment``, its record done and
-  naming it the receiving administrator.
+  naming it the receiving administrator, the removal's choice to keep what the principal owns.
 """
 
 from __future__ import annotations
@@ -105,7 +105,7 @@ async def test_an_end_with_access_control_off_passes_what_it_holds_to_the_deploy
 
     with _access_control_off(stack):
         await disable_principal(stack.api(), held["disabled"][0])
-        await remove_principal(stack.api(), held["removed"][0])
+        await remove_principal(stack.api(), held["removed"][0], owned="keep")
 
         presets = await PRESETS.listed(stack.api())
         for act, (principal, preset) in held.items():

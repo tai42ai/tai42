@@ -29,7 +29,7 @@ from ._asking_platform import AskingPlatform, ask_call, asking_platform, step, t
 from ._rig import DURABLE
 from ._worker_death import WorkerDiedError, dies_once_written
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "access_control_off")
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "every_preset_has_an_owner", "access_control_off")
 
 
 @pytest.fixture

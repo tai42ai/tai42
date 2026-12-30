@@ -80,7 +80,7 @@ from tai42_skeleton.interactions.reaction import (
     enforce_submitted_check,
 )
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
-from tai42_skeleton.interactions.store import InteractionStore, response_json
+from tai42_skeleton.interactions.store import InteractionStore, park_subject_candidates, response_json
 from tai42_skeleton.runs.chokepoint import note_resumed_interaction
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.states.outbox.drain import run_entry_drain
@@ -108,6 +108,7 @@ async def visit(
     start: Callable[[Mapping[str, Any]], Awaitable[Any]] | None,
     extras: Mapping[str, Any],
     state_binding: StateBinding | None = None,
+    binding_owner: str | None = None,
     receives_outcome: bool = True,
     on_act: Callable[[VisitAct], Awaitable[None]] | None = None,
 ) -> VisitOutcome:
@@ -163,7 +164,7 @@ async def visit(
         if start is not None:
             if on_act is not None:
                 await on_act(VisitAct(action="start", interaction_ids=(), phase="before"))
-            started = await _run_start(target_name, start, extras, state_binding)
+            started = await _run_start(target_name, start, extras, state_binding, binding_owner)
             kind, value, asks, suspended = await _normalise(store, candidates, started)
             return VisitOutcome(
                 action="started", cancelled=cancelled, kind=kind, result=value, asks=asks, suspended=suspended
@@ -441,11 +442,7 @@ async def _resume_one(
             await on_act(VisitAct(action="resume", interaction_ids=(item.id,), phase="committed"))
         fingerprint = await store.continuation_fingerprint(r, item.id)
 
-    park_candidates = (
-        request.continuation_state_context.addressed_subjects()
-        if request.continuation_state_context is not None
-        else candidates
-    )
+    park_candidates = park_subject_candidates(request) if request.continuation_state_context is not None else candidates
     resumer_landing: AbstractContextManager[None] = (
         declare_holder_caller_ask_landing(current_caller_ask_landing()) if receives_outcome else nullcontext()
     )
@@ -472,6 +469,8 @@ async def _resume_one(
             receives_outcome=receives_outcome,
             deferred_binding=request.deferred_binding,
             output_stages=request.deferred_output_stages,
+            record_frames=request.record_frames,
+            follow_up=request.follow_up,
             session=request.session,
         )
 
@@ -536,6 +535,7 @@ async def _run_start(
     start: Callable[[Mapping[str, Any]], Awaitable[Any]],
     extras: Mapping[str, Any],
     state_binding: StateBinding | None,
+    binding_owner: str | None,
 ) -> Any:
     """Run ``start(extras)`` under the door's ``state_binding``, deposited ONLY here.
 
@@ -545,7 +545,9 @@ async def _run_start(
     """
     if state_binding is None:
         return await start(extras)
-    token = set_current_tool_invocation(ToolInvocation(tool_name=target_name, state_binding=state_binding))
+    token = set_current_tool_invocation(
+        ToolInvocation(tool_name=target_name, state_binding=state_binding, binding_owner=binding_owner)
+    )
     try:
         return await start(extras)
     finally:

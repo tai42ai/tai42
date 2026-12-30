@@ -94,7 +94,11 @@ branch. Recurring schedules carry no queue: `beat` puts them on
 
 A callback runs only when its job succeeds: the callback job is queued on the
 job's success, and a callback job that finds its predecessor failed or still
-unfinished raises.
+unfinished raises. The result of a job with a callback is kept until the
+callback has read it, however long the callback waits for a worker, and from
+then on for the worker's result TTL (`--results-ttl`). A job that pauses to ask
+runs its callback once the paused run ends well, over that end, as a job of its
+own.
 
 A job does not wait for another job: it chains the next one with
 `callback_kwargs`. `sync_task` and `backend_task_result` (given a `timeout`) are
@@ -110,7 +114,9 @@ works anywhere.
   — runs an RQ worker. `prefork` (default) forks a monitored work-horse per
   job; `solo` runs jobs in-process; `gevent` runs jobs in-process too, one at a
   time, with blocking I/O made cooperative so the greenlets a job spawns overlap
-  their I/O. `--results-ttl` sets the worker's default result TTL. The worker
+  their I/O. `--results-ttl` sets the worker's default result TTL. At `INFO` the
+  worker logs each job's call as it starts and as it succeeds, an argument the
+  tool marks a secret shown as `[secret]`. The worker
   serves one queue: `RQ_QUEUE_NAME`, or with `--queue <label>` the queue
   `<RQ_QUEUE_NAME>.<label>` alone (one label, letters, digits, `_` or `-`; any
   other value is refused before the worker starts); its `countdown` / `eta` jobs
@@ -308,7 +314,12 @@ before then. A job that ends before the stop lands is reported with the status
 it reached, and a stop not confirmed within the task timeout says so),
 `backend_active_tasks` (keyed by worker name; each running job carries its `id`,
 `description`, `origin` queue, `status`, `enqueued_at` and `started_at` from
-RQ's job record),
+RQ's job record; the `description` is the job's call with its arguments, one the
+tool marks a secret shown as `[secret]`, and every one where the server did not
+hold the tool as the description was written: a schedule's is written with the
+schedule and its fires carry it, so one restored before its tool is loaded shows
+no argument until it is created or restored again; a new cadence keeps the
+description),
 `backend_reserved_tasks` (keyed by queue name — RQ reserves work per queue),
 `backend_scheduled_tasks` (each job deferred by an `eta` or `countdown`, keyed
 by job id, each carrying its due time as `next_run_at_ts` and `next_run_at_iso`;
@@ -369,8 +380,7 @@ from them.
 ## Development
 
 ```bash
-uv venv --python 3.13
-uv pip install --no-sources --group dev --editable .
+uv sync --locked
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .
 uv run --no-sync pyright

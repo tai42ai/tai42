@@ -39,6 +39,8 @@ import redis
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_ids import RouteThreadId, parse_thread_id
 
+from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, WHATSAPP_INBOUND_PATH, post_inbound
+from tai42_e2e.echo_routes import ECHO_START, ECHO_TOOL
 from tai42_e2e.manifests import (
     BRIDGE_TWILIO_CLIENT,
     BRIDGE_TWILIO_FROM,
@@ -49,17 +51,12 @@ from tai42_e2e.tai_cli import run_tai
 from tai42_e2e.waiting import wait_for_async
 
 from ._bridge_support import (
-    ECHO_START,
-    ECHO_TOOL,
     LINK_REPLY_PREFIX,
     LINKED_TEXT,
     SEND_KEY_FAMILIES,
-    TWILIO_INBOUND_PATH,
     UNLINKED_TEXT,
-    WHATSAPP_INBOUND_PATH,
     BridgeHarness,
     extract_pair_code,
-    post_inbound,
     post_twilio_text,
     post_whatsapp_text,
     redis_keys_naming,
@@ -290,7 +287,7 @@ class _Linked:
         """The thread's records once none is still sending; ``[]`` for a thread that reads the 404.
 
         A route-keyed thread is read under its own route. A person thread is read under the twilio
-        route, so its aggregate spans the routes of the person's addresses.
+        route, so its aggregate spans the routes the thread is listed on.
         """
         parsed = parse_thread_id(thread_id)
         route_name = parsed.route_name if isinstance(parsed, RouteThreadId) else self.route_tw
@@ -307,11 +304,7 @@ class _Linked:
         return items
 
     def indexed(self, thread_id: str) -> set[str]:
-        """The record ids both routes' indexes of ``thread_id`` hold, read from the stack's Redis.
-
-        A person thread's records on a route none of its addresses names any more are in that
-        route's index but out of the transcript, which spans the addresses' routes only.
-        """
+        """The record ids both routes' indexes of ``thread_id`` hold, read from the stack's Redis."""
         settings = ConversationsSettings(prefix=self.bridge.stack.config.env["CONVERSATIONS_PREFIX"])
         client = redis.Redis.from_url(self.bridge.stack.resources.redis_url, decode_responses=True)
         try:
@@ -359,6 +352,7 @@ def _needles(items: list[dict[str, Any]]) -> list[str]:
     ]
 
 
+@pytest.mark.usefixtures("bridge_default_accounts")
 async def test_erasing_a_person_clears_the_person_it_absorbed(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:

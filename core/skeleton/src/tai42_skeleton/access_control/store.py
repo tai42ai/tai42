@@ -23,14 +23,16 @@ containing ``:``/``@``/unicode is a plain bound value. Scope membership is DERIV
 (``WHERE scope_id = %s``), with no reverse index to keep consistent, so a scope-strip
 cascade is one ``UPDATE ... array_remove`` and can never corrupt an index.
 
-The grant-vs-remove interleave (grant a scope while its last route is being removed)
-is closed by ROW-LOCK COUPLING: a grant locks the granted scopes' route rows
-``FOR SHARE`` while it validates and writes the
-policy, and a removal deletes those route rows (an exclusive row lock) BEFORE it
+A change of the route table that takes a scope's last url strips the scope from every
+policy in the same transaction, whichever write it is: a url mapped to another scope, pinned
+public or unmapped, or the scope removed. A map, a pin and an unmap first take the one lock over
+the route table's writers, so of two that together take a scope's last urls the second sees what
+the first committed. The interleave with a grant of that scope is closed
+by ROW-LOCK COUPLING: a grant locks the granted scopes' route rows ``FOR SHARE`` while it
+validates and writes the policy, and a route write takes its rows' exclusive lock BEFORE it
 strips policies. The two lock modes conflict, so the operations serialize — a grant
-either commits before the removal (which then strips the freshly-granted scope) or
-runs after it and fails validation because the scope has no live route. A durable
-policy therefore never holds a scope with no backing route.
+either commits before the route write (which then strips the freshly-granted scope) or
+runs after it and fails validation because the scope has no live route.
 
 The version-aware caches stay in the verifier/enforcer on top of the
 RAW reads this store exposes; the store does no caching of its own.
@@ -38,8 +40,10 @@ RAW reads this store exposes; the store does no caching of its own.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from contextlib import AbstractAsyncContextManager
-from typing import Any, Final
+from dataclasses import dataclass, field
+from typing import Any, Final, NamedTuple
 
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
@@ -79,6 +83,57 @@ def _canonical_url(url: str) -> str:
     ``MalformedPathError`` (a ``ValueError``).
     """
     return canonicalize_path(url)
+
+
+class RouteRow(NamedTuple):
+    """One row of the route table: a canonical url, the scope id or public marker it holds, its pattern."""
+
+    url: str
+    scope_id: str
+    pattern: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class RouteChange:
+    """What a change of the route table did beside its rows.
+
+    ``emptied_scopes`` are the scopes it took a url from and left with none, by name, whether or not
+    a policy listed them. ``rewritten`` is the committed body of each policy they were stripped from,
+    by user id.
+    """
+
+    emptied_scopes: tuple[str, ...] = ()
+    rewritten: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+def scope_route(scope_id: str, url: str, pattern: str | None = None) -> RouteRow:
+    """The row mapping ``url`` to ``scope_id``, the url in its canonical form and the ``pattern`` verbatim.
+
+    The universal grant ``"*"`` is not a route scope: removing such a route's last url would cascade
+    ``"*"`` out of every admin's grant, so it raises ``ValueError``.
+    """
+    if scope_id == UNIVERSAL_SCOPE:
+        raise ValueError(f"{scope_id!r} is the universal grant, not a route scope")
+    return RouteRow(_canonical_url(url), scope_id, pattern)
+
+
+def public_route(url: str, pattern: str | None = None) -> RouteRow:
+    """The row pinning ``url`` public, the url in its canonical form and the ``pattern`` verbatim.
+
+    Raises ``ValueError`` when ``url`` falls under a reserved management prefix
+    (``reserved_public_pin_prefixes``): the access-control control plane must not be
+    pinnable public. The verifier also drops the public marker for a reserved-prefix path at
+    resolution, so the invariant holds even against a pattern or a direct write that
+    is not made of this row — this loud reject is the operator-facing half.
+    """
+    settings = access_control_settings()
+    url = _canonical_url(url)
+    for prefix in settings.reserved_public_pin_prefixes:
+        if under_prefix(url, prefix):
+            raise ValueError(
+                f"{url!r} is under the reserved access-control management prefix {prefix!r} and cannot be pinned public"
+            )
+    return RouteRow(url, settings.public_resource_id, pattern)
 
 
 class PostgresAccessControlStore(PrincipalsStoreMixin):
@@ -178,68 +233,79 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
 
     # -- route / scope mutations ---------------------------------------------
 
-    async def add_url_to_scope(self, scope_id: str, url: str, pattern: str | None = None) -> None:
-        """Map ``url`` to ``scope_id``, optionally registering a dynamic route ``pattern``.
+    async def place_routes(self, routes: Sequence[RouteRow]) -> RouteChange:
+        """Write ``routes``, each url once, as one change of the route table, committed whole or not at all.
 
-        The verifier matches request paths against ``pattern``. When ``scope_id`` is
-        the public marker the url is mapped public (the marker is an ordinary column
-        value, not a scope). Any prior binding for ``url`` — its scope AND its
-        pattern — is replaced by the upsert, so a re-point, a pattern change, and a
-        pattern drop all leave exactly what this call writes. The url is stored in its
-        canonical form; the ``pattern`` regex is stored verbatim. The universal grant
-        ``"*"`` is not a route scope: removing such a route's last url would cascade
-        ``"*"`` out of every admin's grant, so mapping a url to it raises ``ValueError``
-        with nothing written.
+        Any prior binding of a url — its scope AND its pattern — is replaced, so a re-point, a
+        pattern change and a pattern drop all leave exactly the row given. A scope the whole change
+        leaves with no url is stripped from every policy that lists it.
         """
-        if scope_id == UNIVERSAL_SCOPE:
-            raise ValueError(f"{scope_id!r} is the universal grant, not a route scope")
-        url = _canonical_url(url)
         async with (
             client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
             pool.connection() as conn,
+            conn.transaction(),
             conn.cursor() as cur,
         ):
+            left = await self._lock_routes(cur, [route.url for route in routes])
             await cur.execute(
-                "INSERT INTO access_control_routes (url, scope_id, pattern) VALUES (%s, %s, %s) "
+                "INSERT INTO access_control_routes (url, scope_id, pattern) "
+                "SELECT * FROM unnest(%s::text[], %s::text[], %s::text[]) "
                 "ON CONFLICT (url) DO UPDATE SET scope_id = EXCLUDED.scope_id, pattern = EXCLUDED.pattern",
-                (url, scope_id, pattern),
+                (
+                    [route.url for route in routes],
+                    [route.scope_id for route in routes],
+                    [route.pattern for route in routes],
+                ),
             )
+            return await self._strip_emptied_scopes(cur, left)
 
-    async def remove_url_from_scope(self, url: str) -> tuple[bool, list[tuple[str, dict[str, Any]]]]:
-        """Unmap ``url``.
+    async def remove_url_from_scope(self, url: str) -> RouteChange | None:
+        """Unmap ``url``; ``None``, with nothing written, where it is not mapped.
 
-        If its scope has no urls left afterwards, cascade the scope out of every token policy that references it.
-
-        Returns ``(existed, [(user_id, committed_body), …])`` — whether ``url`` was
-        mapped at all (so the caller can 404 a typo'd unmap) and, for each token the
-        cascade rewrote, the exact policy body committed so the caller records it as
-        a new durable policy version. Empty list when no cascade fired. A url mapped
-        to the public marker owns no scope, so its removal skips the cascade. The
-        delete, the emptiness check, and the cascade all commit in one transaction.
+        Where that was its scope's last url, the scope is stripped from every policy that lists it,
+        in the same transaction. A url mapped to the public marker owns no scope, so its removal
+        strips nothing.
         """
         url = _canonical_url(url)
-        public = self._settings().public_resource_id
         async with (
             client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
             pool.connection() as conn,
+            conn.transaction(),
+            conn.cursor() as cur,
         ):
-            async with conn.transaction(), conn.cursor() as cur:
-                await cur.execute("SELECT scope_id FROM access_control_routes WHERE url = %s", (url,))
-                row = await cur.fetchone()
-                if row is None:
-                    return False, []
-                scope_id = row[0]
-                await cur.execute("DELETE FROM access_control_routes WHERE url = %s", (url,))
+            left = await self._lock_routes(cur, [url])
+            if not left:
+                return None
+            await cur.execute("DELETE FROM access_control_routes WHERE url = %s", (url,))
+            return await self._strip_emptied_scopes(cur, left)
 
-                affected: list[tuple[str, dict[str, Any]]] = []
-                if scope_id != public:
-                    await cur.execute(
-                        "SELECT 1 FROM access_control_routes WHERE scope_id = %s LIMIT 1",
-                        (scope_id,),
-                    )
-                    if await cur.fetchone() is None:
-                        affected = await self._strip_scope_from_policies(cur, scope_id)
-            return True, affected
+    async def _lock_routes(self, cur: Any, urls: list[str]) -> set[str]:
+        """Lock the route table against every other writer and return the values the rows of ``urls`` hold.
+
+        The mode conflicts with itself and with any insert, update or delete of a route, and with no
+        read, a grant's ``FOR SHARE`` among them. It is a statement of its own: each later one reads
+        what every earlier writer committed. A writer that took a row lock before it would deadlock
+        with the holder's write of that row.
+        """
+        await cur.execute("LOCK TABLE access_control_routes IN SHARE ROW EXCLUSIVE MODE")
+        await cur.execute("SELECT DISTINCT scope_id FROM access_control_routes WHERE url = ANY(%s)", (urls,))
+        return {row[0] for row in await cur.fetchall()}
+
+    async def _strip_emptied_scopes(self, cur: Any, left: set[str]) -> RouteChange:
+        """Strip from every policy each of the scopes ``left`` that no route maps to any more."""
+        scopes = sorted(left - {self._settings().public_resource_id})
+        if not scopes:
+            return RouteChange()
+        await cur.execute(
+            "SELECT DISTINCT scope_id FROM access_control_routes WHERE scope_id = ANY(%s)",
+            (scopes,),
+        )
+        backed = {row[0] for row in await cur.fetchall()}
+        emptied = tuple(scope for scope in scopes if scope not in backed)
+        rewritten: dict[str, dict[str, Any]] = {}
+        for scope in emptied:
+            rewritten |= await self._strip_scope_from_policies(cur, scope)
+        return RouteChange(emptied_scopes=emptied, rewritten=rewritten)
 
     # -- public route pins ---------------------------------------------------
 
@@ -261,45 +327,6 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
             rows = await cur.fetchall()
         return [row[0] for row in rows]
 
-    async def pin_route_public(self, url: str, pattern: str | None = None) -> None:
-        """Pin ``url`` public: set its route value to the public marker.
-
-        This replaces any prior scope binding AND any prior dynamic pattern in one upsert. The marker is
-        an ordinary column value, not a scope, so NO scope-membership row is written;
-        re-pointing a previously scope-mapped url OFF its scope keeps a later
-        ``remove_scope`` on that scope from blind-deleting the now-public route. When
-        ``pattern`` is given the dynamic-pattern pair is registered exactly as
-        ``add_url_to_scope`` does; without it any prior pattern is cleared. The url is
-        stored in its canonical form. Committed in one transaction.
-
-        Raises ``ValueError`` when ``url`` falls under a reserved management prefix
-        (``reserved_public_pin_prefixes``): the access-control control plane must not be
-        pinnable public, so the sole public-pin writer refuses to de-authenticate it.
-        The verifier also drops the public marker for a reserved-prefix path at
-        resolution, so the invariant holds even against a pattern or a direct write that
-        does not pass through this door — this loud reject is the operator-facing half.
-        """
-        settings = self._settings()
-        url = _canonical_url(url)
-        for prefix in settings.reserved_public_pin_prefixes:
-            if under_prefix(url, prefix):
-                raise ValueError(
-                    f"{url!r} is under the reserved access-control management prefix "
-                    f"{prefix!r} and cannot be pinned public"
-                )
-        public = settings.public_resource_id
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            pool.connection() as conn,
-            conn.transaction(),
-            conn.cursor() as cur,
-        ):
-            await cur.execute(
-                "INSERT INTO access_control_routes (url, scope_id, pattern) VALUES (%s, %s, %s) "
-                "ON CONFLICT (url) DO UPDATE SET scope_id = EXCLUDED.scope_id, pattern = EXCLUDED.pattern",
-                (url, public, pattern),
-            )
-
     async def unpin_public_route(self, url: str) -> bool:
         """Unpin ``url`` only when its value is EXACTLY the public marker.
 
@@ -307,30 +334,26 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         Returns ``False`` — writing nothing — for an absent or scope-mapped url (those are not unpinnable through
         this path; the router 404s). Never touches scope rows. Committed in one transaction.
 
-        The row is locked ``FOR UPDATE`` before the marker check so a concurrent
-        re-point of the same url cannot commit between the check and the delete: the
-        stricter "only when public" contract holds even under a racing writer.
+        The check and the delete are one statement, so a concurrent re-point of the same url
+        cannot commit between them: the stricter "only when public" contract holds even under
+        a racing writer.
         """
         url = _canonical_url(url)
         public = self._settings().public_resource_id
         async with (
             client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
             pool.connection() as conn,
+            conn.cursor() as cur,
         ):
-            async with conn.transaction(), conn.cursor() as cur:
-                await cur.execute("SELECT scope_id FROM access_control_routes WHERE url = %s FOR UPDATE", (url,))
-                row = await cur.fetchone()
-                if row is None or row[0] != public:
-                    return False
-                await cur.execute("DELETE FROM access_control_routes WHERE url = %s", (url,))
-            return True
+            await cur.execute("DELETE FROM access_control_routes WHERE url = %s AND scope_id = %s", (url, public))
+            return cur.rowcount > 0
 
-    async def remove_scope(self, scope_id: str) -> tuple[int, list[tuple[str, dict[str, Any]]]]:
+    async def remove_scope(self, scope_id: str) -> tuple[int, dict[str, dict[str, Any]]]:
         """Delete a scope: strip it from every token policy and delete every route that maps to it.
 
         Their dynamic patterns go with the deleted rows.
 
-        Returns ``(deleted_count, [(user_id, committed_body), …])`` — the count of
+        Returns ``(deleted_count, {user_id: committed_body})`` — the count of
         route rows deleted PLUS token policies stripped (0 = the scope was truly
         absent, so the caller 404s; a scope with token references but no url mapping
         still strips those references, so the count is non-zero and the caller treats
@@ -360,10 +383,10 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
                 affected = await self._strip_scope_from_policies(cur, scope_id)
             return routes_deleted + len(affected), affected
 
-    async def _strip_scope_from_policies(self, cur: Any, scope_id: str) -> list[tuple[str, dict[str, Any]]]:
+    async def _strip_scope_from_policies(self, cur: Any, scope_id: str) -> dict[str, dict[str, Any]]:
         """Strip ``scope_id`` from every policy that lists it in one ``UPDATE ... array_remove ... RETURNING``.
 
-        Returns ``[(user_id, committed_body), …]`` — the exact rows the strip changed, each the caller
+        Returns ``{user_id: committed_body}`` — the exact rows the strip changed, each the caller
         records as a new version. Deriving the affected set from the UPDATE's own
         RETURNING (not a prior SELECT) keeps the recorded history in lockstep with the
         rows the strip actually committed, even under a concurrent grant.
@@ -374,7 +397,7 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
             (scope_id, scope_id),
         )
         rows = await cur.fetchall()
-        return [(user_id, policy_body_from_row(tuple(policy_cols))) for user_id, *policy_cols in rows]
+        return {user_id: policy_body_from_row(tuple(policy_cols)) for user_id, *policy_cols in rows}
 
     # -- policy reads / writes -----------------------------------------------
 
@@ -440,7 +463,11 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         return [(row[0], policy_body_from_row(row[1:])) for row in rows]
 
     async def list_conditioned_policies(self) -> list[tuple[str, dict[str, Any]]]:
-        """Every policy row whose ``condition`` names a stored template id, as ``(user_id, body)`` by ``user_id``."""
+        """Every policy row with a ``condition``, given by id or inline, as ``(user_id, body)`` by ``user_id``.
+
+        A policy written with no condition holds a JSON ``null``, a row inserted without the column an
+        SQL ``NULL``; ``jsonb_typeof`` leaves both out.
+        """
         async with (
             client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
             read_connection(pool) as conn,
@@ -448,7 +475,7 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         ):
             await cur.execute(
                 f"SELECT user_id, {POLICY_COLUMNS} FROM access_control_policies "  # noqa: S608 query built from constant, code-defined identifiers, not user input
-                "WHERE condition ->> 'id' IS NOT NULL ORDER BY user_id"
+                "WHERE jsonb_typeof(condition) <> 'null' ORDER BY user_id"
             )
             rows = await cur.fetchall()
         return [(row[0], policy_body_from_row(row[1:])) for row in rows]
@@ -606,12 +633,12 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         ``"*"`` (the route-level mint rules are).
 
         The ``FOR SHARE`` lock is what closes the grant-vs-remove race: it conflicts
-        with the exclusive lock a concurrent ``remove_scope``/``remove_url_from_scope``
-        takes when it deletes those route rows, so the grant and the removal
-        serialize instead of interleaving. A grant that runs after a removal sees no
-        route for the scope and raises here; a grant that commits first is caught by
-        the removal's post-delete cascade. Callers run this inside their own
-        transaction so the lock is held until the policy write commits.
+        with the exclusive lock a concurrent ``remove_scope`` or route write takes on
+        those route rows, so the grant and the write serialize instead of interleaving.
+        A grant that runs after the scope lost its last route sees none and raises here;
+        a grant that commits first is caught by the strip that follows the write's lock.
+        Callers run this inside their own transaction so the lock is held until the policy
+        write commits.
         """
         public = self._settings().public_resource_id
         concrete = [scope for scope in scopes if scope != UNIVERSAL_SCOPE]

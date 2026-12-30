@@ -1,13 +1,13 @@
 """Slack channel settings.
 
-Two env groups under the ``CHANNEL_SLACK_`` prefix: channel credentials and
-recipient policy (``SlackSettings``) and the correlation-store connection
-(``SlackRedisSettings``). Both are reached through ``settings_cache`` accessors,
-so a settings reset drops them and a rotated token/secret is picked up on the
-next call. A caller-requested recipient must be on ``allowed_recipients`` (unlisted
-refused loudly, fail closed) else ``default_recipient``. Fields default unset so
-importing never demands config; the kit's ``require``/``require_secret`` raise
-loudly at use, naming the missing env var.
+Two env groups under the ``CHANNEL_SLACK_`` prefix: the vendor app's signing secret, the
+default connection and the recipient policy (``SlackSettings``), and the correlation-store
+connection (``SlackRedisSettings``). A workspace's bot token is its connection's, never a
+setting. Both groups are reached through ``settings_cache`` accessors, so a settings reset drops
+them and a rotated secret is picked up on the next call. A caller-requested recipient must be on
+``allowed_recipients`` (unlisted refused loudly, fail closed) else ``default_recipient``. Fields
+default unset so importing never demands config; one that is needed and unset is refused loudly at
+use, naming the missing env var.
 """
 
 from __future__ import annotations
@@ -26,21 +26,14 @@ class SlackSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="CHANNEL_SLACK_")
 
-    bot_token: SecretStr | None = Field(
-        default=None,
-        description=(
-            "Slack bot token (xoxb-…) with the chat:write scope, used to send messages, and the users:read scope, "
-            "used to read a person's time zone."
-        ),
-    )
     signing_secret: SecretStr | None = Field(
         default=None, description="Slack signing secret that verifies incoming Events API requests."
     )
-    bot_user_id: str | None = Field(
+    default_connection: str | None = Field(
         default=None,
         description=(
-            "The Slack app's own bot user id (U…), used to ignore its own messages. Required only when a bridge route "
-            "targets Slack."
+            "Id of the Slack bot connection a message goes out from when it names no workspace, as `tai connections "
+            "list` prints it. Unset, such a message fails to send."
         ),
     )
     allowed_recipients: Annotated[list[str], NoDecode] = Field(

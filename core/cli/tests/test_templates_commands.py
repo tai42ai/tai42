@@ -88,11 +88,13 @@ def test_templates_render_by_id(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_templates_list(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/templates"
-        return data_response({"templates": ["prompts/greeting.md"]})
+        return data_response(["prompts/farewell.md", "prompts/greeting.md"])
 
     result = run_cli(monkeypatch, handler, ["templates", "list"])
     assert result.exit_code == 0, result.output
-    assert "greeting" in result.output
+    header, _separator, *printed = result.output.splitlines()
+    assert header.strip() == "value"
+    assert [row.strip() for row in printed] == ["prompts/farewell.md", "prompts/greeting.md"]
 
 
 FILES_INSTALL_LINE = (

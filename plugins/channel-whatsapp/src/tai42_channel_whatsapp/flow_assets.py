@@ -1,10 +1,9 @@
 """The Graph wrappers for a WABA's Flow assets.
 
 :func:`list_flows`, :func:`create_flow`, :func:`publish_flow` and :func:`delete_flow` manage the
-Flows under a WhatsApp Business Account; :func:`set_business_public_key` registers the key Meta
-encrypts data-endpoint payloads with. Each is a pure Graph wrapper over
-:func:`~tai42_channel_whatsapp.graph.send_request` (auth, transport, error policy) on the graph
-object endpoints: it returns what Meta answered and decides nothing.
+Flows under the messaging account (WABA) of a sending number, with the number's token;
+:func:`set_business_public_key` registers the key Meta encrypts data-endpoint payloads with. Each is
+a pure Graph wrapper on the graph object endpoints: it returns what Meta answered and decides nothing.
 """
 
 from __future__ import annotations
@@ -12,8 +11,10 @@ from __future__ import annotations
 import json
 from typing import Any, NamedTuple
 
+from pydantic import SecretStr
 from tai42_contract.channels import ChannelDeliveryError
 
+from tai42_channel_whatsapp.connection import SendingNumber, graph_call
 from tai42_channel_whatsapp.graph import parse_json, send_request
 from tai42_channel_whatsapp.settings import whatsapp_settings
 
@@ -62,8 +63,8 @@ def _flow_list_page(body: Any) -> tuple[list[FlowSummary], str | None]:
     return flows, after
 
 
-async def list_flows(waba_id: str) -> list[FlowSummary]:
-    """Every Flow under ``waba_id``: GET ``{api}/{waba_id}/flows``, walked page by page.
+async def list_flows(number: SendingNumber) -> list[FlowSummary]:
+    """Every Flow under ``number``'s messaging account: GET ``{api}/{waba_id}/flows``, walked page by page.
 
     Each following page is requested on this same URL with ``after=<paging.cursors.after>``,
     never by following the vendor-supplied ``paging.next`` URL, so the Bearer token only
@@ -72,17 +73,17 @@ async def list_flows(waba_id: str) -> list[FlowSummary]:
     ``ChannelDeliveryError`` on the ``send_request`` failure modes, an unreadable page, or a walk
     past ``_MAX_FLOW_LIST_PAGES`` pages.
     """
-    url = f"{whatsapp_settings().api_base_url}/{waba_id}/flows"
+    url = f"{whatsapp_settings().api_base_url}/{number.waba_id}/flows"
     flows: list[FlowSummary] = []
     params: dict[str, str] | None = None
     for _ in range(_MAX_FLOW_LIST_PAGES):
-        response = await send_request(url, method="get", params=params)
+        response = await graph_call(number, url, method="get", params=params)
         page, after = _flow_list_page(parse_json(response))
         flows.extend(page)
         if after is None:
             return flows
         params = {"after": after}
-    raise ChannelDeliveryError(f"WhatsApp's flow list for WABA {waba_id} runs past {_MAX_FLOW_LIST_PAGES} pages")
+    raise ChannelDeliveryError(f"WhatsApp's flow list for WABA {number.waba_id} runs past {_MAX_FLOW_LIST_PAGES} pages")
 
 
 class FlowCreateResult(NamedTuple):
@@ -99,9 +100,9 @@ class FlowCreateResult(NamedTuple):
 
 
 async def create_flow(
-    waba_id: str, name: str, flow_json: dict[str, Any], endpoint_uri: str | None = None
+    number: SendingNumber, name: str, flow_json: dict[str, Any], endpoint_uri: str | None = None
 ) -> FlowCreateResult:
-    """Create a Flow under ``waba_id`` from ``flow_json``; return its create result.
+    """Create a Flow under ``number``'s messaging account from ``flow_json``; return its create result.
 
     POSTs ``{name, categories: ["OTHER"], flow_json: <json string>}`` to
     ``{api}/{waba_id}/flows``. An ``endpoint_uri`` is included for an ENDPOINT-DRIVEN
@@ -110,11 +111,11 @@ async def create_flow(
     the send path). A pure Graph wrapper: it returns both handles Meta returned (the draft id
     and any ``validation_errors``); the lifecycle owner acts on them.
     """
-    url = f"{whatsapp_settings().api_base_url}/{waba_id}/flows"
+    url = f"{whatsapp_settings().api_base_url}/{number.waba_id}/flows"
     payload: dict[str, object] = {"name": name, "categories": ["OTHER"], "flow_json": json.dumps(flow_json)}
     if endpoint_uri is not None:
         payload["endpoint_uri"] = endpoint_uri
-    response = await send_request(url, payload)
+    response = await graph_call(number, url, payload)
     body = response.json()
     flow_id = body.get("id")
     if not flow_id:
@@ -122,25 +123,25 @@ async def create_flow(
     return FlowCreateResult(flow_id=flow_id, validation_errors=body.get("validation_errors") or [])
 
 
-async def set_business_public_key(phone_number_id: str, public_key_pem: str) -> None:
+async def set_business_public_key(phone_number_id: str, public_key_pem: str, *, access_token: SecretStr) -> None:
     """Register the business PUBLIC key for ``phone_number_id`` so Meta can encrypt data-endpoint payloads.
 
     POSTs ``{business_public_key: <PEM>}`` to ``{api}/{phone_number_id}/whatsapp_business_encryption``
-    (the key the data endpoint's private key decrypts). Idempotent operator provisioning — run
-    once per sending number, or after a key rotation. Raises ``ChannelDeliveryError`` on the
-    ``send_request`` failure modes.
+    (the key the data endpoint's private key decrypts). Idempotent. A step of connecting the number,
+    whose connection is not written yet, so the token is an argument and a refusal of it is written
+    nowhere. Raises ``ChannelDeliveryError`` on the ``send_request`` failure modes.
     """
     url = f"{whatsapp_settings().api_base_url}/{phone_number_id}/whatsapp_business_encryption"
-    await send_request(url, {"business_public_key": public_key_pem})
+    await send_request(url, {"business_public_key": public_key_pem}, access_token=access_token)
 
 
-async def publish_flow(flow_id: str) -> None:
+async def publish_flow(number: SendingNumber, flow_id: str) -> None:
     """Publish a draft Flow so it can be sent; POST ``{api}/{flow_id}/publish``."""
     url = f"{whatsapp_settings().api_base_url}/{flow_id}/publish"
-    await send_request(url, {})
+    await graph_call(number, url, {})
 
 
-async def delete_flow(flow_id: str) -> None:
+async def delete_flow(number: SendingNumber, flow_id: str) -> None:
     """Delete a draft Flow; DELETE ``{api}/{flow_id}``.
 
     Cleans up a draft stranded when a publish or cache write fails after create, and
@@ -149,4 +150,4 @@ async def delete_flow(flow_id: str) -> None:
     every builder; the caller decides what the failure means for its step.
     """
     url = f"{whatsapp_settings().api_base_url}/{flow_id}"
-    await send_request(url, method="delete")
+    await graph_call(number, url, method="delete")

@@ -66,7 +66,7 @@ def set_config(
         str | None,
         typer.Option(
             "--greeting-template",
-            help="First-contact greeting; may reference the {pairing_code} placeholder.",
+            help="First-contact greeting, sent with --multichannel on; may reference the {pairing_code} placeholder.",
         ),
     ] = None,
     clear_greeting_template: Annotated[
@@ -87,11 +87,11 @@ def set_config(
     ``--state-binding`` (or ``--state-binding-file``) is the binding the route applies
     around each turn of its target, whatever the target's kind.
 
-    Example: ``tai conversations config-set agent assistant --multichannel \\
+    Example: ``tai conversations config-set agent assistant --multichannel \
     --greeting-template 'Hi! Pair another channel with {pairing_code}'``
 
-    Example: ``tai conversations config-set tool relay \\
-    --state-binding '{"states": [{"state": "status", "updates": [{"template_jq": "status.record"}]}]}'``
+    Example: ``tai conversations config-set tool relay --state-binding \
+    '{"states":[{"state":"status","updates":[{"template_jq":"status.set"}]}]}'``
     """
     changed = ConfigFieldOptions(
         multichannel=multichannel,

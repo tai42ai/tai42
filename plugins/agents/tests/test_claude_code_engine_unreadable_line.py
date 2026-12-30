@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 import pytest
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, CLIJSONDecodeError
-from tai42_kit.interactions import MediaIngestCapSettings
+from tai42_kit.interactions import MediaIngestSettings
 
 from tai42_agents.claude_code.engine.bridge_names import BRIDGE_SERVER_NAME
 from tai42_agents.claude_code.engine.commands import WORKSPACE_VARIABLE
@@ -119,7 +119,7 @@ async def test_a_line_past_the_buffer_as_a_turn_connects_fails_that_turn(
 
 @asynchronous
 async def test_a_line_with_the_largest_image_the_platform_takes_is_read(tmp_path: Path) -> None:
-    image_bytes = MediaIngestCapSettings.model_fields["max_image_bytes"].default
+    image_bytes = MediaIngestSettings.model_fields["max_image_bytes"].default
     make_client, log = claude_process(
         tmp_path,
         writes_long_line_at="turn",

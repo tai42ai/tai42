@@ -7,7 +7,7 @@ from typing import Any, ClassVar, Final, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, OwnershipLevel
-from tai42_contract.sandbox.models import PreparedEnvironmentPackages, SandboxNetwork
+from tai42_contract.sandbox.models import PreparedEnvironmentPackages
 from tai42_contract.sessions.stored_folder import StoredFolder
 
 #: The versioned-document store's kind of a template.
@@ -50,8 +50,10 @@ class AgentTemplateBody(BaseModel):
     ``kind_settings`` is the kind's, opaque to the platform; ``kind_folders`` are the stored folders
     its kind reads by ``name``.
 
-    ``tools`` absent is the deployment default; ``network`` absent is the opener's reach. The rules
-    each field's value meets past its type are the platform's refusals at a save, not this model's.
+    ``tools`` absent is the deployment default; ``sandbox_profile``, a profile's name, absent
+    is the deployment's default profile; ``retention_seconds``, how long an ended session stays before it
+    is removed, absent is the deployment's. The rules each field's value meets past its type and bound
+    are the platform's refusals at a save, not this model's.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -62,8 +64,9 @@ class AgentTemplateBody(BaseModel):
     skills: list[StoredFolder] = Field(default_factory=list[StoredFolder])
     kind_folders: list[StoredFolder] = Field(default_factory=list[StoredFolder])
     tools: TemplateTools | None = None
-    network: SandboxNetwork | None = None
+    sandbox_profile: str | None = None
     keep_running: bool = False
+    retention_seconds: int | None = Field(default=None, gt=0)
     kind_settings: dict[str, Any] = Field(default_factory=dict[str, Any])
 
 

@@ -1,4 +1,4 @@
-"""``TAI_OWNERSHIP_VIEW_*`` and ``TAI_OWNERSHIP_COMPLETE_*``: the view's page, the completer's interval and lock."""
+"""``TAI_OWNERSHIP_VIEW_*`` and ``TAI_OWNERSHIP_COMPLETE_*``: a view's page, the completer's interval and lock."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from tai42_kit.settings import TaiBaseSettings, settings_cache
 
 
 class OwnershipViewSettings(TaiBaseSettings):
-    """``TAI_OWNERSHIP_VIEW_*``: the rows one page of the existence view answers."""
+    """``TAI_OWNERSHIP_VIEW_*``: the rows one page of an ownership view answers."""
 
     model_config = SettingsConfigDict(env_prefix="TAI_OWNERSHIP_VIEW_")
 

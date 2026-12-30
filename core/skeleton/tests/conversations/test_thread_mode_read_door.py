@@ -13,8 +13,10 @@ from tai42_contract.conversations import Person
 from tai42_contract.ownership import RecordDisabledError, RecordOutOfReachError
 from tai42_kit.clients.testing import client_ctx_yielding
 
+from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import mode as mode_module
 from tai42_skeleton.conversations import persons as persons_module
+from tai42_skeleton.conversations import target_config as target_config_module
 from tai42_skeleton.conversations.thread_ids import person_thread_id
 from tai42_skeleton.operations import conversations as ops
 
@@ -33,6 +35,8 @@ _SECRET = READ_ROUTE.model_copy(update={"route_name": "secret", "initial_mode": 
 def _open_and_secret(routed_record_redis, monkeypatch):
     monkeypatch.setattr(persons_module, "client_ctx", client_ctx_yielding(routed_record_redis))
     monkeypatch.setattr(mode_module, "client_ctx", client_ctx_yielding(routed_record_redis))
+    monkeypatch.setattr(target_config_module, "client_ctx", client_ctx_yielding(routed_record_redis))
+    monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: ops.get_conversations_manager())
     serve_read_routes(monkeypatch, _OPEN, _SECRET)
 
 
@@ -46,7 +50,7 @@ async def test_a_route_out_of_reach_is_the_same_404_as_an_unknown_route(monkeypa
 async def test_a_sharee_of_an_enabled_route_reads_the_mode(monkeypatch):
     with reading_as(monkeypatch, "bob"):
         mode = await ops.get_conversation_thread_mode("open", "bridge:open:+15550002222")
-    assert mode == {"mode": "agent", "source": "route"}
+    assert mode == {"thread_id": "bridge:open:+15550002222", "mode": "agent", "source": "route"}
 
 
 async def test_a_sharee_of_a_disabled_route_is_refused_and_its_owner_reads(monkeypatch):
@@ -55,7 +59,7 @@ async def test_a_sharee_of_a_disabled_route_is_refused_and_its_owner_reads(monke
         await ops.get_conversation_thread_mode("open", "bridge:open:+15550002222")
     with reading_as(monkeypatch, "svc"):
         mode = await ops.get_conversation_thread_mode("open", "bridge:open:+15550002222")
-    assert mode == {"mode": "agent", "source": "route"}
+    assert mode == {"thread_id": "bridge:open:+15550002222", "mode": "agent", "source": "route"}
 
 
 async def test_a_person_thread_read_through_a_route_the_caller_reads_gets_the_mode_in_force(
@@ -75,4 +79,4 @@ async def test_a_person_thread_read_through_a_route_the_caller_reads_gets_the_mo
     )
     with reading_as(monkeypatch, "bob"):
         mode = await ops.get_conversation_thread_mode("open", person_thread_id(_PERSON_ID))
-    assert mode == {"mode": "manual", "source": "route"}
+    assert mode == {"thread_id": person_thread_id(_PERSON_ID), "mode": "manual", "source": "route"}

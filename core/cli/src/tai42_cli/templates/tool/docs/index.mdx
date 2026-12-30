@@ -21,5 +21,5 @@ tai marketplace install acme/__PLUGIN_NAME__
 When the item declares a connector, each user connects their own account under
 Connections, and every call of the tool receives the calling user's connection
 (`call_connection()`), never a token from the deployment's settings. An OAuth
-connector signs in through the connector's vendor app, which an administrator sets
-in the marketplace once the plugin is installed.
+connector signs in through the connector's vendor app, which an administrator stores
+with `tai connectors vendor-app set` once the plugin is installed.

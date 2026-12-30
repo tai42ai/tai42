@@ -86,10 +86,11 @@ class EnvironmentUseOutcome(StrEnum):
 
 @dataclass(frozen=True)
 class EnvironmentUse:
-    """A use's outcome and, where the environment is ``ready``, what its prepare made."""
+    """A use's outcome and, where the environment is ``ready``, what its prepare made and the last use it wrote."""
 
     outcome: EnvironmentUseOutcome
     environment: ReadyEnvironment | None
+    last_used_at: str | None
 
 
 @dataclass(frozen=True)
@@ -140,9 +141,12 @@ class EnvironmentLedger:
 
     async def use(self, cache_key: str) -> EnvironmentUse:
         """Move the last use of a ``ready`` environment and return what made it; in any other state write nothing."""
-        outcome, ref = await self._store.eval(_USE_SCRIPT, [self._row_key(cache_key)], [self._now().isoformat()])
+        used_at = self._now().isoformat()
+        outcome, ref = await self._store.eval(_USE_SCRIPT, [self._row_key(cache_key)], [used_at])
         found = EnvironmentUseOutcome(outcome)
-        return EnvironmentUse(found, _decoded(ref) if found is EnvironmentUseOutcome.READY else None)
+        if found is not EnvironmentUseOutcome.READY:
+            return EnvironmentUse(found, environment=None, last_used_at=None)
+        return EnvironmentUse(found, environment=_decoded(ref), last_used_at=used_at)
 
     async def take_free(self, cache_key: str, claim: Claim) -> bool:
         """Take ``cache_key`` where it has no row or its claim lapsed, leaving its row ``preparing``.

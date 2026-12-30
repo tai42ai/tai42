@@ -6,7 +6,7 @@ the addressee the write clamp resolves, normalized ``schema``) before any state 
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
@@ -32,6 +32,7 @@ from tai42_skeleton.channels.registry import resolve_channel
 from tai42_skeleton.interactions.form_schema import (
     check_channel_form,
     check_form_time_zone,
+    option_fields_of,
     validate_form_answer_schema,
 )
 from tai42_skeleton.interactions.form_shapes import prefilled_shape_errors
@@ -114,7 +115,7 @@ async def validate_ask_arguments(
         raise ValueError("audience must be a non-empty identity")
     if session is None:
         channel_obj, schema = _validate_channel_args(
-            channel, link, verifier, fmt, schema, question, recipient, reaction_tool, time_zone
+            channel, link, verifier, fmt, schema, question, recipient, reaction_tool, time_zone, data
         )
         if channel is None:
             schema = _answerable_form_schema(fmt, schema, reactions)
@@ -195,6 +196,7 @@ def _validate_channel_args(
     recipient: str | None,
     reaction_tool: str | None,
     time_zone: str | None = None,
+    data: Any = None,
 ) -> tuple[Channel | None, type[BaseModel] | dict[str, Any] | None]:
     """Resolve and validate a caller-set ``channel`` (loud, up front).
 
@@ -217,11 +219,10 @@ def _validate_channel_args(
         # The channel owns the delivery surface for every format.
         raise ValueError("link is forbidden when a channel is set (the channel owns delivery)")
     if verifier is not None:
-        # A channel's forward to the callback door is unsigned, so a bound verifier
-        # would 401 every reply — the question could never be answered.
-        raise ValueError("verifier is forbidden when a channel is set (the channel forward is unsigned)")
+        # A verifier checks the provider's signature on a request, and no channel's reply carries one.
+        raise ValueError("verifier is forbidden when a channel is set (a channel's reply carries no signature)")
     if fmt is AnswerFormat.FORM:
-        schema = _validate_channel_form(channel, channel_obj, schema, question, reaction_tool, time_zone)
+        schema = _validate_channel_form(channel, channel_obj, schema, question, reaction_tool, time_zone, data)
     if recipient is not None and (not isinstance(recipient, str) or not recipient.strip()):
         # Rejected up-front as a clean ValueError — never a post-persist pydantic
         # error from the delivery frame's own recipient validator.
@@ -269,15 +270,21 @@ def _validate_channel_form(
     question: str,
     reaction_tool: str | None,
     time_zone: str | None = None,
+    data: Any = None,
 ) -> type[BaseModel] | dict[str, Any] | None:
     """Validate a channel-delivered form by the one check of a channel form; returns the normalized schema.
 
-    A channel form is answered on the server-rendered callback page, so its schema is normalized once (pydantic model
-    -> JSON schema) and carried forward so nothing re-normalizes it.
+    The schema is normalized once (pydantic model -> JSON schema) and carried forward so nothing re-normalizes it.
     """
     normalized = None if schema is None else normalize_schema(schema)
     refuse_unrenderable_channel_form(
-        channel, channel_obj, normalized, question, reacting=reaction_tool is not None, time_zone=time_zone
+        channel,
+        channel_obj,
+        normalized,
+        question,
+        option_fields=option_fields_of(None if data is None else FormData.model_validate(data)),
+        reacting=reaction_tool is not None,
+        time_zone=time_zone,
     )
     return normalized
 
@@ -288,6 +295,7 @@ def refuse_unrenderable_channel_form(
     schema: dict[str, Any] | None,
     question: str,
     *,
+    option_fields: Collection[str],
     reacting: bool,
     time_zone: str | None = None,
 ) -> None:
@@ -296,15 +304,15 @@ def refuse_unrenderable_channel_form(
     The channel must advertise ``supports_form_delivery``; a REACTING form must ALSO advertise
     ``supports_form_reaction`` — a medium that cannot route a reaction's triggers back draws the form inert; and a
     given ``schema`` must fall in the channel-renderable subset plus the channel's own optional ``validate_form_schema``
-    limits, and hold no date and time the channel would read without a zone (``time_zone`` is the
-    ask's). Raises ``ValueError`` naming why.
+    limits, read with the ``option_fields`` whose choices come with the send, and hold no date and time the channel
+    would read without a zone (``time_zone`` is the ask's). Raises ``ValueError`` naming why.
     """
     if not getattr(channel_obj, "supports_form_delivery", False):
         raise ValueError(f"channel {channel!r} does not deliver form questions")
     if reacting and not getattr(channel_obj, "supports_form_reaction", False):
         raise ValueError(f"channel {channel!r} does not support reacting forms (supports_form_reaction)")
     if schema is not None:
-        check_channel_form(channel_obj, schema, question, time_zone)
+        check_channel_form(channel_obj, schema, question, option_fields, time_zone)
         check_form_time_zone(channel, channel_obj, schema, time_zone)
 
 

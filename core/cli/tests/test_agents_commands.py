@@ -111,7 +111,7 @@ _DOCUMENT_VERBS = [
     (["validate"], "/api/agents/validate"),
 ]
 
-_FIELDS = {"kind": "neutral", "instructions": "Be brief.", "tools": ["docs_*"]}
+_FIELDS = {"kind": "neutral", "instructions": "Be brief.", "tools": ["docs_*"], "retention_seconds": 60}
 
 
 @pytest.mark.parametrize(("verb", "path"), _DOCUMENT_VERBS)
@@ -243,7 +243,6 @@ def test_a_refused_document_s_text_is_printed_as_the_server_words_it(
         (["rollback", "assistant", "2"], "POST", "/api/agents/assistant/rollback", {"version": 2}),
         (["rename", "assistant", "helper"], "POST", "/api/agents/assistant/rename", {"new_name": "helper"}),
         (["delete", "assistant"], "DELETE", "/api/agents/assistant", None),
-        (["share", "assistant", "--everyone"], "POST", "/api/agents/assistant/share", {"with": "*"}),
         (["share", "assistant", "--with", "bob"], "POST", "/api/agents/assistant/share", {"with": ["bob"]}),
         (["unshare", "assistant"], "POST", "/api/agents/assistant/unshare", None),
         (["defaults"], "GET", "/api/agent-defaults", None),
@@ -360,7 +359,7 @@ def test_agents_skills_prints_each_installed_skill_s_name_version_and_descriptio
         ("delete", "Delete an agent that has no open session."),
         ("set-version-tags", "Set the tags of one version of an agent."),
         ("validate", "Validate a template document without saving it."),
-        ("share", "Share an agent with everyone or with named principals."),
+        ("share", "Share an agent with named principals."),
         ("unshare", "Stop sharing an agent."),
         ("defaults", "Show the deployment's default tools for an agent."),
         ("kinds", "List the installed agent kinds."),
@@ -370,3 +369,12 @@ def test_agents_skills_prints_each_installed_skill_s_name_version_and_descriptio
 def test_each_agents_verb_s_help_opens_with_what_it_does(verb: str, words: str) -> None:
     noun = cast(click.Group, app_module.app.commands["agents"])
     assert (noun.commands[verb].help or "").split("\n\n")[0] == words
+
+
+@pytest.mark.parametrize("verb", ["create", "save-version", "validate"])
+def test_the_body_help_names_the_optional_members(verb: str) -> None:
+    noun = cast(click.Group, app_module.app.commands["agents"])
+    (body,) = [each for each in noun.commands[verb].params if each.name == "body"]
+    assert "tools, sandbox_profile, keep_running, retention_seconds and kind_settings" in (
+        cast(click.Option, body).help or ""
+    )

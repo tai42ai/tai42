@@ -57,10 +57,10 @@ from typing import Any
 from tai42_contract.errors import ErrorKind, error_kind
 from tai42_contract.monitoring import MonitoringLevel, Span, SpanKind
 from tai42_contract.tools import DEFAULT_RETRYABLE_KINDS, NEVER_RETRYABLE_KINDS, ToolRetryPolicy
+from tai42_kit.utils.error_text import error_text
 from tai42_kit.utils.run_bound import run_bound
 
 from tai42_skeleton.monitoring.span_metadata import _declared_retry_after, _explicit_retry_verdict, error_span_metadata
-from tai42_skeleton.runs.recorded_values import error_text
 
 logger = logging.getLogger(__name__)
 

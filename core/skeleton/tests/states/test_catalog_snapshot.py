@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.states.errors import ValueValidationError
 from tai42_contract.states.models import AttachBody, StateDeclaration, StateSubject, StateTemplateDocument, WriteOrigin
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until_blocking
@@ -25,8 +26,9 @@ from tai42_skeleton.states.store import PostgresStatesStore
 
 from .conftest import FakeStatesPg
 from .fake_service_store import _FakeApp
+from .owned_rows import STATE_OWNERSHIP
 
-pytestmark = pytest.mark.usefixtures("door_context")
+pytestmark = pytest.mark.usefixtures("door_context", "acting_deployment")
 
 _ORIGIN = WriteOrigin(consumer="probe")
 _SUBJECT = StateSubject(target_kind="agent", target_name="a", kind="thread", key="t1")
@@ -69,9 +71,9 @@ async def test_a_hit_serves_from_one_version_probe(
 async def test_a_remote_write_is_seen_on_the_next_call(services: tuple[StatesService, StatesService]) -> None:
     a, b = services
     await a.put_declaration(_decl("first"))
-    assert (await a.get_declaration("alerts")).description == "first"  # type: ignore[union-attr]
+    assert (await a.get_declaration("alerts")).description == "first"
     await b.put_declaration(_decl("second"))
-    assert (await a.get_declaration("alerts")).description == "second"  # type: ignore[union-attr]
+    assert (await a.get_declaration("alerts")).description == "second"
 
 
 async def test_a_remote_attach_is_seen_by_the_write_path(services: tuple[StatesService, StatesService]) -> None:
@@ -97,7 +99,8 @@ async def test_a_delete_drops_the_entry(services: tuple[StatesService, StatesSer
     await a.put_declaration(_decl())
     assert await a.get_declaration("alerts") is not None
     await b.delete_declaration("alerts")
-    assert await a.get_declaration("alerts") is None
+    with pytest.raises(RecordOutOfReachError):
+        await a.get_declaration("alerts")
     assert a._catalog.entry_counts()[0] == 0
 
 
@@ -260,7 +263,7 @@ async def test_one_validator_per_version(
     # A catalog read at the same version keeps the write path's validator.
     await a.get_declaration("alerts")
     assert catalog.state_at("alerts", version).validator is first.validator  # type: ignore[union-attr]
-    await store.upsert_declaration("alerts", "", _SCHEMA, ["thread"], "thread", None)
+    await store.upsert_declaration("alerts", "", _SCHEMA, ["thread"], "thread", None, ownership=STATE_OWNERSHIP)
     await a.replace("alerts", _SUBJECT, {"n": 3}, origin=_ORIGIN)
     bumped = catalog.state_at("alerts", states_pg.declarations["alerts"]["version"])
     assert bumped is not None
@@ -315,8 +318,8 @@ async def test_the_higher_version_wins_on_insert(
     a, _b = services
     await a.put_declaration(_decl())
     catalog = a._catalog
-    newer = catalog_mod.build_state_entry(5, _SCHEMA, [], None)
-    older = catalog_mod.build_state_entry(4, _SCHEMA, [], None)
+    newer = catalog_mod.build_state_entry(5, STATE_OWNERSHIP, _SCHEMA, [], None)
+    older = catalog_mod.build_state_entry(4, STATE_OWNERSHIP, _SCHEMA, [], None)
     catalog.insert_state("alerts", newer)
     catalog.insert_state("alerts", older)
     assert catalog.state_at("alerts", 5) is newer
@@ -355,7 +358,9 @@ async def test_a_record_read_takes_one_narrow_declaration_row(
     mark = len(states_pg.executed)
     await a.read("alerts", _SUBJECT)
     decl_reads = [sql for sql in _statements(states_pg, mark) if "FROM state_declarations" in sql]
-    assert decl_reads == ["SELECT version, subject_kinds, default_subject_kind FROM state_declarations WHERE name = %s"]
+    assert decl_reads == [
+        "SELECT version, subject_kinds, default_subject_kind, ownership FROM state_declarations WHERE name = %s"
+    ]
 
 
 async def test_a_write_under_a_decimal_limit_is_judged_by_the_numbers_text(

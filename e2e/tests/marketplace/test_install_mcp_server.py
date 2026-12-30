@@ -66,6 +66,7 @@ from tai42_e2e.fixture_catalog import (
     XI_VERSION,
     FixtureArtifacts,
 )
+from tai42_e2e.manifests.manifest_mcp import served_tool_name
 from tai42_e2e.marketplace import MarketplaceService
 from tai42_e2e.marketplace_installed import installed_refs
 from tai42_e2e.pkgsource import FixturePackageIndex
@@ -97,7 +98,7 @@ from ._market_support import (
 _IMAGE_PYTHON_TITLE = "e2e_image_python"
 _IMAGE_PYTHON_MODULE = "tai42_e2e_fixtures.misbehaving_mcp_server"
 # The entry's liveness tool, bound under the entry's title prefix.
-_IMAGE_PYTHON_TOOL = f"{_IMAGE_PYTHON_TITLE}_ok"
+_IMAGE_PYTHON_TOOL = served_tool_name(_IMAGE_PYTHON_TITLE, "ok")
 
 # The table eta's one-file schema chain creates.
 _ETA_TABLE = "tai_e2e_market_eta_marks"

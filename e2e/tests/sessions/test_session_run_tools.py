@@ -337,7 +337,7 @@ async def test_the_read_waits_through_a_connect_ask_and_hands_the_confirm_ask_be
     asked = [entry["data"] for entry in await events_named(api, session_id, "ask")]
     (connect,) = [data for data in asked if data["answer_format"] == "external"]
     assert connect["question"] == f"Connect {SIGNIN_KIND}"
-    assert connect["url"] == f"{PUBLIC_BASE_URL}/connections/connect/{SIGNIN_CONNECTOR}?ask={connect['ask_id']}"
+    assert connect["url"] == f"{PUBLIC_BASE_URL}/connectors/{SIGNIN_CONNECTOR}?connect=1&ask={connect['ask_id']}"
 
     confirm = (await run_result(api, "session_wait", {"session_id": session_id, "input_id": accepted["input_id"]}))[
         "ask"

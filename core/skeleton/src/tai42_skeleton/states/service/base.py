@@ -12,18 +12,17 @@ from contextlib import AbstractAsyncContextManager
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Collection, Sequence
 
     from psycopg import AsyncConnection
-    from tai42_contract.states.consumer_seams import AttachReconciler
+    from tai42_contract.ownership import OwnershipAct, PrincipalId
+    from tai42_contract.states.consumer_seams import AttachReconcileContext
     from tai42_contract.states.migration import StateMigration
     from tai42_contract.states.models import (
         ApplyResult,
         CompletedOrigin,
-        ConsumerRow,
         StateBatchWrite,
         StateContext,
-        StateDeclaration,
         StateRecord,
         StateSubject,
         StateTemplateDocument,
@@ -32,17 +31,19 @@ if TYPE_CHECKING:
     )
     from tai42_contract.states.pending import HeldPendingSave, RecordCheckPage
     from tai42_contract.states.validation import RecordValidation
-    from tai42_contract.template import TemplatedText
+    from tai42_contract.tools import ReferenceHolder
     from tai42_kit.states.schema_change_rules import SchemaChange
     from tai42_kit.states.templates import StateTemplate
 
     from tai42_skeleton.states.seeds import StateTemplateSeedRegistry
     from tai42_skeleton.states.store import PostgresStatesStore
+    from tai42_skeleton.states.store.declarations import DeclarationScalars
     from tai42_skeleton.states.store.schema_change import ChangedDeclaration, WriteRow
     from tai42_skeleton.states.store.writes import DerivedOps
 
-    from .catalog import CatalogSnapshot, StateEntry, TemplateEntry
-    from .functions import AttachedPrograms
+    from .catalog import CatalogSnapshot, StateEntry, StoredTemplate
+    from .functions import AttachedPrograms, StoredAttachedPrograms
+    from .gate import GatedEntries
     from .migration import ProgramBinding
     from .registries import (
         StatesAttachReconcilerRegistry,
@@ -81,7 +82,7 @@ class _StatesServiceBase:
         self,
         change: SchemaChange,
         *,
-        write_row: WriteRow,
+        write_row: WriteRow | None = None,
         held_saves: list[HeldPendingSave],
         migration: StateMigration | None = None,
         binding: ProgramBinding = ...,
@@ -91,9 +92,7 @@ class _StatesServiceBase:
         conn: AsyncConnection[Any] | None = None,
     ) -> ChangedDeclaration: ...
 
-    async def _admit_subject(
-        self, state: str, subject: StateSubject, *, admit_erasing: bool = False
-    ) -> tuple[int, list[str], str]: ...
+    async def _admit_subject(self, state: str, subject: StateSubject) -> DeclarationScalars: ...
 
     async def _validate_subject_admitted(
         self, subject_kinds: list[str], state_name: str, subject: StateSubject, *, admit_erasing: bool = False
@@ -113,42 +112,44 @@ class _StatesServiceBase:
 
     async def _refuse_erasing_persons(self, subjects: list[StateSubject]) -> None: ...
 
-    async def _require_declaration(self, state: str) -> dict[str, Any]: ...
+    async def _require_declaration(self, state: str) -> StateEntry: ...
 
-    async def _require_declaration_decl(self, state: str) -> StateDeclaration: ...
-
-    async def _get_template_or_raise(self, name: str) -> StateTemplate: ...
-
-    async def _resolve_template_body(self, name: str, body: dict[str, Any]) -> tuple[dict[str, Any], bool]: ...
-
-    async def _template_entry(self, name: str) -> TemplateEntry | None: ...
-
-    async def _template_at(
-        self, name: str, version: int, body: dict[str, Any], programs: dict[str, str]
-    ) -> StateTemplate: ...
-
-    async def _rendered(self, template: StateTemplate, programs: Mapping[str, str], version: int) -> RenderedEntry: ...
-
-    async def _validated_template_write(self, doc: StateTemplateDocument) -> TemplateWrite: ...
-
-    async def attached_programs(self) -> list[AttachedPrograms]: ...
-
-    async def _refuse_shared_functions(
-        self, written: Sequence[AttachedPrograms], *, replaced: Collection[str] = ()
-    ) -> None: ...
-
-    async def _load_state_attachments(
-        self, state: str, *, override: dict[str, StateTemplate] | None = None
-    ) -> list[tuple[StateTemplate, list[str], dict[str, Any], dict[str, Any]]]: ...
+    async def _resolve_base_schema(self, entry: StateEntry) -> dict[str, Any]: ...
 
     async def _entry_attachments(
         self, entry: StateEntry, *, override: dict[str, StateTemplate] | None = None
     ) -> list[tuple[StateTemplate, list[str], dict[str, Any], dict[str, Any]]]: ...
 
-    async def _compose_effective(self, state: str, base_schema: TemplatedText | dict[str, Any]) -> dict[str, Any]: ...
+    async def _asked_scalars(
+        self, state: str, act: OwnershipAct, *, principal: PrincipalId | None = None
+    ) -> DeclarationScalars: ...
+
+    async def _used_scalars(self, state: str, principals: Sequence[PrincipalId | None]) -> DeclarationScalars: ...
+
+    async def _asked_entry(self, state: str, act: OwnershipAct) -> StateEntry: ...
+
+    async def _resolve_template_body(
+        self, name: str, body: dict[str, Any], owner: str
+    ) -> tuple[dict[str, Any], bool]: ...
+
+    async def _stored_template(self, name: str) -> StoredTemplate | None: ...
+
+    async def _template_at(self, name: str, stored: StoredTemplate) -> StateTemplate: ...
+
+    async def _rendered(self, template: StateTemplate, stored: StoredTemplate) -> RenderedEntry: ...
+
+    async def _validated_template_write(self, doc: StateTemplateDocument, owner: str) -> TemplateWrite: ...
+
+    async def attached_programs(self) -> list[StoredAttachedPrograms]: ...
+
+    async def _refuse_shared_functions(
+        self, written: Sequence[AttachedPrograms], *, replaced: str | None = None
+    ) -> None: ...
+
+    async def _compose_effective(self, state: str, base_schema: dict[str, Any]) -> dict[str, Any]: ...
 
     async def _validate_attach_values(
-        self, template: StateTemplate, parameters: dict[str, Any], declarations: dict[str, Any]
+        self, template: StateTemplate, parameters: dict[str, Any], declarations: dict[str, Any], owner: str
     ) -> None: ...
 
     async def _run_attach_validators(
@@ -160,13 +161,15 @@ class _StatesServiceBase:
         effective: dict[str, Any],
     ) -> None: ...
 
+    async def _reconcile_template_records(self, context: AttachReconcileContext, owner: str) -> None: ...
+
     async def _run_attach_reconcilers(
         self,
-        reconcilers: list[AttachReconciler],
         state: str,
         template_doc: StateTemplateDocument,
         operation: Literal["attach", "update_declarations"],
         *,
+        owner: str,
         path: list[str],
         parameters: dict[str, Any],
         previous_declarations: dict[str, Any] | None,
@@ -176,7 +179,12 @@ class _StatesServiceBase:
     ) -> None: ...
 
     async def read(
-        self, state: str, subject: StateSubject, *, conn: AsyncConnection[Any] | None = None
+        self,
+        state: str,
+        subject: StateSubject,
+        *,
+        principal: PrincipalId | None = None,
+        conn: AsyncConnection[Any] | None = None,
     ) -> StateRecord | None: ...
 
     async def replace(
@@ -218,9 +226,19 @@ class _StatesServiceBase:
         self,
         writes: Sequence[StateBatchWrite | StagedReplace],
         *,
-        staged: Sequence[StagedItemRecord] | None = None,
-        conn: AsyncConnection[Any] | None = None,
+        staged: Sequence[StagedItemRecord],
+        conn: AsyncConnection[Any],
     ) -> list[ApplyResult]: ...
+
+    async def _commit_batch(self, writes: Sequence[StateBatchWrite]) -> list[ApplyResult]: ...
+
+    async def _after_pending_saves[T](
+        self,
+        keys: list[str],
+        write: Callable[[AsyncConnection[Any]], Awaitable[T]],
+        *,
+        asked: Sequence[tuple[str, PrincipalId | None]],
+    ) -> T: ...
 
     async def _replace_completed(
         self,
@@ -232,6 +250,7 @@ class _StatesServiceBase:
         conn: AsyncConnection[Any],
         validate: bool = True,
         admit_erasing: bool = False,
+        entries: GatedEntries | None = None,
     ) -> StateRecord: ...
 
     async def _apply_completed(
@@ -245,6 +264,7 @@ class _StatesServiceBase:
         conn: AsyncConnection[Any] | None = None,
         validate: bool = True,
         admit_erasing: bool = False,
+        entries: GatedEntries | None = None,
     ) -> ApplyResult: ...
 
     async def _apply_template_jq_completed(
@@ -259,6 +279,7 @@ class _StatesServiceBase:
         conn: AsyncConnection[Any] | None = None,
         validate: bool = True,
         admit_erasing: bool = False,
+        entries: GatedEntries | None = None,
     ) -> TemplateJqApplyResult: ...
 
     async def _resolve_template_jq(
@@ -299,4 +320,6 @@ class _StatesServiceBase:
 
     async def clear_subject(self, target_kind: str, target_name: str, subject_kind: str, subject_key: str) -> int: ...
 
-    async def consumers(self, state: str) -> list[ConsumerRow]: ...
+    async def holders_of(self, states: frozenset[str]) -> dict[str, list[ReferenceHolder]]: ...
+
+    async def consumers(self, state: str) -> list[ReferenceHolder]: ...

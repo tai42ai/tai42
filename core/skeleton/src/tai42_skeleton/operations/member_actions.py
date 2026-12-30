@@ -149,6 +149,7 @@ async def list_member_actions() -> MemberActionCatalog:
                     provider_name=provider_name,
                     scope=action.scope,
                     destructive=action.destructive,
+                    ends_account=action.ends_account,
                     input_schema=action.input_model.model_json_schema(),
                     result_schema=action.result_model.model_json_schema(),
                 )

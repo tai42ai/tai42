@@ -10,12 +10,13 @@ tool surface without an explicit ``api_tools.include``.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 from tai42_contract.errors import OperationError
 from tai42_contract.ownership import OwnedKindRegistration, OwnershipAct, RecordOutOfReachError, created_ownership
-from tai42_kit.ownership import whole_store_registration
+from tai42_kit.ownership import records_to_remove, whole_store_registration
 
 from tai42_skeleton.hooks import trigger_links
 from tai42_skeleton.hooks.trigger_links import TRIGGER_LINK_KIND, TriggerLinkError, TriggerLinkRecord
@@ -94,8 +95,25 @@ def trigger_link_registration() -> OwnedKindRegistration:
     async def read_all() -> list[tuple[str, TriggerLinkRecord]]:
         return [(link.name, link) for link in await trigger_links.held_trigger_links()]
 
+    async def remove_with_owner(owner: str, names: Sequence[str]) -> list[str]:
+        leaving = records_to_remove(owner, names, await read_all())
+        for name, link in leaving.items():
+            if link is None:
+                continue
+            try:
+                await trigger_links.revoke_trigger_link(name)
+            except TriggerLinkError as exc:
+                # A link that expired since it was read is gone, as the removal leaves it.
+                if exc.status != 404:
+                    raise _map_trigger_error(exc) from exc
+        return list(leaving)
+
     return whole_store_registration(
-        TRIGGER_LINK_KIND, read_all=read_all, rewrite=lambda _name, _as_read, link: _rewrite_trigger_link(link)
+        TRIGGER_LINK_KIND,
+        read_all=read_all,
+        rewrite=lambda _name, _as_read, link: _rewrite_trigger_link(link),
+        remove_with_owner=remove_with_owner,
+        share_route="/api/hooks/trigger-links/{name}/share",
     )
 
 

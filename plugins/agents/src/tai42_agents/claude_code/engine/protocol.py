@@ -383,14 +383,30 @@ class EventFrame(KeptUpFrame):
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
+class ToolPermission:
+    """The tool call a permission question is about, its input as given: the holder writes the question's text.
+
+    ``tool_name`` is the engine's name of the tool, ``platform_tool`` the platform's own, ``None`` where the tool is
+    none of the bridge's. ``reason`` and ``blocked_path`` are why it is asked about and
+    the path it was stopped at, each ``None`` where the engine names none.
+    """
+
+    tool_name: str
+    platform_tool: str | None
+    tool_input: dict[str, Any]
+    reason: str | None
+    blocked_path: str | None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
 class AskFrame(KeptUpFrame):
-    """A question to the session's person; acknowledged by ``ask_raised``."""
+    """A question to the session's person, its text or the tool call it asks about; acknowledged by ``ask_raised``."""
 
     type: ClassVar[str] = "ask"
 
     turn: int
     work_id: str | Absent = ABSENT
-    question: str
+    question: str | ToolPermission
     answer_format: str
     options: list[str] | Absent = ABSENT
     schema: dict[str, Any] | Absent = ABSENT

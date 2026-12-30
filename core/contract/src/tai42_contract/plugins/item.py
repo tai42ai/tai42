@@ -2,11 +2,24 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    ValidatorFunctionWrapHandler,
+    field_validator,
+    model_validator,
+)
 
-from tai42_contract.connectors.providers import SLUG_RE, ConnectorDescriptor, connector_ways_refusal
+from tai42_contract.connectors.providers import (
+    SLUG_RE,
+    ConnectorDescriptor,
+    item_connector_refusal,
+    read_item_connector,
+)
 from tai42_contract.manifest import MCPConfig
 from tai42_contract.plugins.bindings import DATA_BLOCK_BY_KIND, KIND_MARKS, KindMark, PluginItemKind
 from tai42_contract.plugins.field_validation import (
@@ -133,6 +146,13 @@ class PluginItem(BaseModel):
     def _check_item_tags(cls, value: list[str]) -> list[str]:
         return check_tags(value)
 
+    @field_validator("connector", mode="wrap")
+    @classmethod
+    def _name_the_item(
+        cls, value: Any, handler: ValidatorFunctionWrapHandler, info: ValidationInfo
+    ) -> ConnectorDescriptor | None:
+        return read_item_connector(info.data.get("name"), value, handler)
+
     @field_validator("uses_connector")
     @classmethod
     def _check_uses_connector(cls, value: str | None) -> str | None:
@@ -191,7 +211,7 @@ class PluginItem(BaseModel):
             raise ValueError(f"kind {self.kind.value!r} 'mcp' must declare a transport (url/uds/command)")
 
     def _check_connector_forms(self) -> None:
-        # One connector, in one of two forms, on no infrastructure kind; its ways sound.
+        # One connector, in one of two forms, on no infrastructure kind; its ids and ways sound.
         if self.connector is not None and self.uses_connector is not None:
             raise ValueError(f"plugin item {self.name}: ships a connector and uses one; an item declares one connector")
         if (self.connector is not None or self.uses_connector is not None) and KIND_MARKS[
@@ -201,10 +221,11 @@ class PluginItem(BaseModel):
                 f"plugin item {self.name}: kind {self.kind.value!r} is infrastructure and carries no connector"
             )
         if self.connector is not None:
-            refusal = connector_ways_refusal(self.name, self.connector)
+            refusal = item_connector_refusal(self.name, self.connector)
             if refusal is not None:
                 raise ValueError(refusal)
             self._check_way_hosts_owner(self.connector)
+            self._check_way_settings(self.connector)
 
     def _check_way_hosts_owner(self, connector: ConnectorDescriptor) -> None:
         # A way's hosts are reached by an agent kind's sessions: only its sign-in connector declares them.
@@ -215,6 +236,15 @@ class PluginItem(BaseModel):
                 raise ValueError(
                     f"plugin item {self.name}: connector {connector.id} way {way.id} declares hosts, "
                     "which only an agent kind's sign-in connector declares"
+                )
+
+    def _check_way_settings(self, connector: ConnectorDescriptor) -> None:
+        declared = {setting.key for setting in self.settings}
+        for way in connector.ways:
+            if way.setting is not None and way.setting not in declared:
+                raise ValueError(
+                    f"plugin item {self.name}: connector {connector.id} way {way.id} names setting {way.setting}, "
+                    "which the item does not declare"
                 )
 
     def _check_signin_fallback_owner(self) -> None:

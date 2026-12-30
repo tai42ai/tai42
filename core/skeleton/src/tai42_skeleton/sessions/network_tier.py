@@ -1,14 +1,12 @@
-"""A session's network tier: the tier an open computes from its template and its opener's reach, and its refusals.
+"""A sandbox's network tier: the tier an asked network and a person's network reach give, and its refusals.
 
-The open's route and the fork's holder read a tier's refusals here against the deployment ceiling and
-the opener's reach as they are now; a template's validation reads the ceiling's alone.
+Both are read against the deployment ceiling as it is now.
 """
 
 from __future__ import annotations
 
 from tai42_contract.sandbox.models import SandboxNetwork
 from tai42_contract.sandbox.policy import network_openness
-from tai42_contract.sessions import AgentTemplate
 
 from tai42_skeleton.app import instance
 
@@ -25,18 +23,22 @@ def ceiling_refusal(network: SandboxNetwork) -> str | None:
     return None
 
 
-def network_refusal(agent: str, network: SandboxNetwork, reach: str) -> str | None:
-    """Why a session of ``agent`` on ``network`` is refused to an opener of ``reach``, or ``None`` where it opens."""
+def network_refusal(network: SandboxNetwork, reach: str, *, asker: str, person: str) -> str | None:
+    """Why ``network`` is refused to a person of ``reach``, or ``None`` where it is allowed.
+
+    ``asker`` names what asks for the network (``agent <name>``) and ``person`` whose reach it is, as a possessive
+    (``your``).
+    """
     refusal = ceiling_refusal(network)
     if refusal is None and reach == "tools-only" and network != "none":
-        return f"your network reach is platform tools only; agent {agent} asks for network {network}"
+        return f"{person} network reach is platform tools only; {asker} asks for network {network}"
     return refusal
 
 
-def opened_network(template: AgentTemplate, reach: str) -> SandboxNetwork:
-    """The tier an open of ``template`` computes under ``reach``: the template's, else the reach's own tier."""
-    if template.network is not None:
-        return template.network
+def opened_network(network: SandboxNetwork | None, reach: str) -> SandboxNetwork:
+    """The tier ``network`` opens on under ``reach``: itself, else the most the reach allows."""
+    if network is not None:
+        return network
     return "none" if reach == "tools-only" else _ceiling()
 
 

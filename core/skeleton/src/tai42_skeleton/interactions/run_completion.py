@@ -47,7 +47,7 @@ async def apply_deferred_binding(deferred: DeferredBinding | None, output: Any) 
 
     await apply_binding_updates(
         build_app(),
-        deferred.binding,
+        deferred.attaches,
         dict(deferred.run_input),
         output,
         deferred.door_id,

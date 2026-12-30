@@ -369,6 +369,10 @@ class PostgresClient(PooledClient[_CancelSurfacingPool]):
     deadlock) reaches the caller as the driver's own error, and the pool stays.
     """
 
+    def _per_scope(self, **kwargs) -> bool:
+        # The pool's own workers open its connections.
+        return False
+
     def _identity(self, **kwargs) -> dict:
         return {"dsn": kwargs["dsn"]}
 

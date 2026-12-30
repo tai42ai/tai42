@@ -1,10 +1,11 @@
 """The prepared environments: prepared once per ``cache_key``, cached, and kept while used.
 
 Their rows and the claim on a key are :mod:`~tai42_kit.sandbox.environment_ledger`'s. A prepare of a
-``ready`` key returns its name without work and moves its last use; one that meets a live claim waits
-and reads again; a key read with no row, or whose claim lapsed, is prepared, unless its definition fetches
-packages under an allow-list the provider cannot enforce, or one of whose entries did not build: that is
-refused before any write. A prepare that fails, or whose take loses its answer, removes its row and raises.
+``ready`` key whose object stands returns its name without work and moves its last use; one that meets a live
+claim waits and reads again; a key read with no row, whose claim lapsed, or whose ``ready`` object no longer
+stands on the provider, is prepared, unless its definition fetches packages under an allow-list the provider
+cannot enforce, or one of whose entries did not build: that is refused before any write. A prepare that fails,
+or whose take loses its answer, removes its row and raises.
 
 Every provider names a key's object from the key alone, so only the holder of the key's claim
 removes it: the retention, of an environment past it that no session row names, and the recovery, of
@@ -69,20 +70,23 @@ class PreparedEnvironments:
         settings = sandbox.sandbox_settings()
         while True:
             used = await self._ledger.use(cache_key)
-            if used.environment is not None:
+            if used.environment is not None and await sandbox._environment_stands(cache_key, used.environment):
                 return PreparedEnvironmentRef(cache_key=cache_key)
-            if used.outcome is EnvironmentUseOutcome.FREE:
+            if used.outcome is not EnvironmentUseOutcome.CLAIMED:
                 reach = reach_in_force()
                 check_prepare_offered(environment, capabilities, egress_allow_list=reach.public_reach.is_list)
                 check_prepare_reach(environment, reach)
                 claim = Claim.new(settings.prepare_timeout_seconds)
-                if await self._take_free(cache_key, claim):
+                if await self._take(cache_key, claim, last_used_at=used.last_used_at):
                     await self._build(sandbox, environment, claim, isolation=isolation)
                     return PreparedEnvironmentRef(cache_key=cache_key)
             await asyncio.sleep(settings.prepare_poll_seconds)
 
-    async def _take_free(self, cache_key: str, claim: Claim) -> bool:
+    async def _take(self, cache_key: str, claim: Claim, *, last_used_at: str | None) -> bool:
         """Take the key for a prepare; its row is removed where the take's answer is lost or a cancellation met it.
+
+        ``last_used_at`` is the last use of a ``ready`` key, taken only where nobody used it since; ``None`` takes a
+        free one.
 
         The ledger's client sends a take whose answer it lost again: the second finds the first's row and takes
         nothing, so a take that took nothing removes a row of its own claim.
@@ -93,9 +97,12 @@ class PreparedEnvironments:
         def give_back() -> Awaitable[bool]:
             return self._ledger.remove_claimed(cache_key, claim)
 
-        taken, cancelled = await take_or_give_back(
-            self._ledger.take_free(cache_key, claim), give_back=give_back, timeout_seconds=bound, what=what
+        taking = (
+            self._ledger.take_free(cache_key, claim)
+            if last_used_at is None
+            else self._ledger.take_unused(cache_key, claim, last_used_at=last_used_at)
         )
+        taken, cancelled = await take_or_give_back(taking, give_back=give_back, timeout_seconds=bound, what=what)
         if cancelled is not None:
             await finish_after_failure(give_back(), cancelled, timeout_seconds=bound, what=f"the end of {what}")
         if not taken:

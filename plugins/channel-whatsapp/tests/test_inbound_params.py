@@ -1,10 +1,4 @@
-"""Inbound entry-params vocabulary (bridge-path only).
-
-Every param below rides ONLY on the conversation-bridge path (a fresh turn via
-``conversations.accept``); the correlated-answer path forwards ``{"answer": …}`` to
-the callback door — a seam that carries no params — so a tap/button that ANSWERS a
-pending question surfaces none.
-"""
+"""Inbound entry-params vocabulary: on a bridged turn, and beside an answer to a pending question."""
 
 from __future__ import annotations
 
@@ -21,6 +15,7 @@ from .conftest import (
     FakeHttpx,
     FakeRedis,
     _params_envelope,
+    _seed_pending,
     _seed_pending_select,
     interactive_payload,
     signed_request,
@@ -71,14 +66,14 @@ async def test_button_message_type_bridges_text_and_payload(
         "id": _WAMID,
         "from": WA_ID,
         "type": "button",
-        "button": {"text": "Confirm appointment", "payload": "CONFIRM_APPT_42"},
+        "button": {"text": "Confirm event", "payload": "CONFIRM_EVENT_42"},
     }
     result = await handler(signed_request(_params_envelope(message)))
 
     assert result.status_code == 200
     (call,) = stub_app.conversations.accept_calls
-    assert call["text"] == "Confirm appointment"
-    assert call["params"] == {"button_payload": "CONFIRM_APPT_42"}
+    assert call["text"] == "Confirm event"
+    assert call["params"] == {"button_payload": "CONFIRM_EVENT_42"}
     assert _SEEN_KEY in fake_redis.store
 
 
@@ -86,7 +81,7 @@ async def test_button_message_type_answers_pending_like_text(
     handler, stub_app, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # A ``button`` quick-reply while a question is pending answers with its visible text,
-    # mirroring a typed reply — the ask path, no bridge, no params seam.
+    # mirroring a typed reply — the ask path, no bridge — its payload beside the answer.
     await _seed_pending_select(options=["Confirm", "Cancel"])
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
 
@@ -94,12 +89,13 @@ async def test_button_message_type_answers_pending_like_text(
         "id": _WAMID,
         "from": WA_ID,
         "type": "button",
-        "button": {"text": "Confirm", "payload": "CONFIRM_APPT_42"},
+        "button": {"text": "Confirm", "payload": "CONFIRM_EVENT_42"},
     }
     result = await handler(signed_request(_params_envelope(message)))
 
     assert result.status_code == 200
     assert channels.inbound_calls[0].answer == "Confirm"  # answered as a typed reply would
+    assert channels.inbound_calls[0].bridge.params == {"button_payload": "CONFIRM_EVENT_42"}
     assert stub_app.conversations.accept_calls == []  # the ask path, not the bridge
 
 
@@ -202,6 +198,68 @@ async def test_an_over_bound_params_set_bridges_without_params_and_is_counted(
     (call,) = stub_app.conversations.accept_calls
     assert call["text"] == "hi"
     assert call["params"] is None
+    assert _dropped("set") == before + 1
+    assert [r for r in caplog.records if "channel:whatsapp entry params dropped" in r.getMessage()]
+
+
+async def test_a_tap_while_a_question_is_open_hands_the_ladder_what_was_tapped(
+    handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
+    # The ladder carries the params on whichever arm it takes: beside the answer, or on the turn it
+    # bridges where the question takes no answer any more.
+    await _seed_pending_select(options=["staging", "production"])
+    channels.inbound_outcome = InboundAnswerOutcome.BRIDGED
+
+    await handler(
+        signed_request(
+            interactive_payload(reply_type="list_reply", reply_id="int-1:1", title="production", description="live")
+        )
+    )
+
+    (call,) = channels.inbound_calls
+    assert call.answer == "production"
+    assert call.bridge.params == {"reply_id": "int-1:1", "reply_description": "live"}
+
+
+async def test_an_ad_message_while_a_question_is_open_hands_the_ladder_the_ads_details(
+    handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
+    await _seed_pending()
+    channels.inbound_outcome = InboundAnswerOutcome.BRIDGED
+    message = {
+        "id": _WAMID,
+        "from": WA_ID,
+        "type": "text",
+        "text": {"body": "hi from the ad"},
+        "referral": {"source_id": "ad-123", "source_type": "ad"},
+    }
+
+    await handler(signed_request(_params_envelope(message)))
+
+    (call,) = channels.inbound_calls
+    assert call.bridge.params == {"referral_source_id": "ad-123", "referral_source_type": "ad"}
+
+
+async def test_an_over_bound_params_set_is_left_off_an_answer_and_the_answer_still_goes(
+    handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx, caplog: pytest.LogCaptureFixture
+):
+    await _seed_pending()
+    channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
+    message = {
+        "id": _WAMID,
+        "from": WA_ID,
+        "type": "text",
+        "text": {"body": "the answer"},
+        "referral": dict.fromkeys(("source_url", "source_id", "source_type", "headline", "body"), "y" * 500),
+    }
+    before = _dropped("set")
+    with caplog.at_level("WARNING"):
+        result = await handler(signed_request(_params_envelope(message)))
+
+    assert result.status_code == 200
+    (call,) = channels.inbound_calls
+    assert call.answer == "the answer"
+    assert call.bridge.params is None
     assert _dropped("set") == before + 1
     assert [r for r in caplog.records if "channel:whatsapp entry params dropped" in r.getMessage()]
 

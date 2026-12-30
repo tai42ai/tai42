@@ -52,11 +52,10 @@ def test_question_union_accepts_kit_dumps_and_rejects_malformed():
 
 
 def test_vendor_constructor_rejects_unknown_keyword():
-    # The vendor ctor is ``extra="forbid"``: a key outside its declared fields,
-    # forwarded through the factory, is rejected loudly at construction rather than
-    # silently dropped.
+    # The vendor ctor is ``extra="forbid"``: a key outside its declared fields is refused at
+    # construction, and the factory's refusal names the setting and holds no value.
     classifier._cached_classifier.cache_clear()
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValueError, match=r"^typesafe: not_a_field: Extra inputs are not permitted$"):
         get_classifier("typesafe", api_key="sk-test", not_a_field="x")
 
 

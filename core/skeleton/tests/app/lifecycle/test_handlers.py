@@ -4,8 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
+
+from tai42_skeleton.app.lifecycle import handlers as handlers_module
+from tai42_skeleton.app.lifecycle.errors import UnknownToolKindError
 
 from ._doubles import _Mixin
 
@@ -78,5 +83,17 @@ def test_run_tool_reload_unknown_kind_and_bad_action_raise():
     m = _Mixin()
     with pytest.raises(ValueError, match="delete"):
         asyncio.run(m._run_tool_reload("plugin_consumer", "delete", "x"))
-    with pytest.raises(RuntimeError, match="no_such_kind"):
+    m._tool_reloader("plugin_consumer")(lambda action, name: None)
+    with pytest.raises(UnknownToolKindError, match=r"'no_such_kind'; the kinds are: plugin_consumer$"):
         asyncio.run(m._run_tool_reload("no_such_kind", "reload", "x"))
+
+
+async def test_a_periodic_loop_is_the_serving_generations_and_ends_with_it(monkeypatch):
+    m = _Mixin()
+    epoch = SimpleNamespace(register_periodic_loop=MagicMock())
+    monkeypatch.setattr(handlers_module, "current_epoch", lambda: epoch)
+
+    async def cancel() -> None: ...
+
+    m._register_periodic_loop(cancel)
+    epoch.register_periodic_loop.assert_called_once_with(cancel)

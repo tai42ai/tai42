@@ -13,8 +13,10 @@ from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.caps import get_turn_caps
 from tai42_skeleton.conversations.delivery import spawn_delivery
 from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations.pair_code_mask import masked_text
 from tai42_skeleton.conversations.turn.message_media import claimed_message_media, named_media_ids, parts_media
 from tai42_skeleton.conversations.turn.record import _answer_fields, _new_record
+from tai42_skeleton.conversations.turn.routing import _multichannel_context
 
 
 async def operator_send(
@@ -54,11 +56,11 @@ async def operator_send(
     channel that does not advertise the matching ``supports_*_notifications`` flag never
     receives the part, and the record fails loudly instead of the field silently dropping.
     With none set the record stays a plain single-message answer (byte-parity with the
-    pre-rich operator send). A contract-invalid value (an empty list/dict, an over-cap value,
-    or a combination the shared composition matrix refuses — options XOR sections, schema
-    excludes both, header/footer require a choice surface, template standalone) raises before
-    any state is
-    written.
+    pre-rich operator send), but for a text carrying a pairing code on a target with multichannel on:
+    it is stored masked, as a part under the part's own message cap. A contract-invalid value (an
+    empty list/dict, an over-cap value, or a combination the shared composition matrix refuses —
+    options XOR sections, schema excludes both, header/footer require a choice surface, template
+    standalone) raises before any state is written.
 
     A ``media`` or ``header`` naming a media of this platform by its served reference is claimed for the record,
     settled before the delivery starts, so the channel that fetches it is served it: a pending upload of
@@ -82,7 +84,11 @@ async def operator_send(
     # :class:`AnswerPart`
     # carrying the text plus its rich fields — the shape the delivery machine sends as a rich
     # part. A plain send keeps ``answer=text`` with no parts (and unbounded by the part
-    # message cap, which only governs a rich part's text).
+    # message cap, which only governs a part's text), unless it carries a pairing code to mask,
+    # which only a part keeps for its delivery.
+    multichannel = (
+        await _multichannel_context(route, address=client_address, accountable=operator_principal) is not None
+    )
     if (
         media is None
         and template is None
@@ -93,6 +99,7 @@ async def operator_send(
         and footer is None
         and schema is None
         and time_zone is None
+        and not (multichannel and masked_text(text) != text)
     ):
         answer: str = text
         answer_parts: list[AnswerPart] | None = None
@@ -111,7 +118,8 @@ async def operator_send(
                     schema=schema,
                     time_zone=time_zone,
                 )
-            ]
+            ],
+            multichannel=multichannel,
         )
     message_id = str(uuid4())
     caps = get_turn_caps()
@@ -131,6 +139,7 @@ async def operator_send(
             answer_parts=answer_parts,
             origin="operator",
             operator_send=True,
+            multichannel=multichannel,
         )
         media_ids = named_media_ids(parts_media(answer_parts))
         async with claimed_message_media(media_ids, message_id=message_id, principal=operator_principal):

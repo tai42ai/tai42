@@ -28,13 +28,13 @@ _TAI_PROCESS = Path(__file__).parent / "_tai_process.py"
 
 _CORE_DOORS = {
     "api:agents", "api:auth", "api:backend", "api:backup", "api:channels", "api:checkpoints", "api:config",
-    "api:connections", "api:conversations", "api:conversations-messages", "api:doors", "api:extensions",
-    "api:hooks", "api:interactions", "api:jq-library", "api:keys", "api:login", "api:manifest", "api:marketplace",
-    "api:member-actions", "api:members", "api:notifications", "api:observability", "api:plugins", "api:presets",
-    "api:principals", "api:resources", "api:runs", "api:sandbox", "api:schedules", "api:setup", "api:states",
-    "api:storage", "api:sub-mcp", "api:system-kinds", "api:templates", "api:tool-extensions", "api:tool-meta",
-    "api:tools", "api:trigger-links", "client-identity", "continuation", "health", "hook", "mcp", "metrics",
-    "schedule", "studio", "sub-mcp", "system", "trigger-link", "well-known",
+    "api:connections", "api:connectors", "api:conversations", "api:conversations-messages", "api:doors",
+    "api:extensions", "api:hooks", "api:interactions", "api:jq-library", "api:keys", "api:login", "api:manifest",
+    "api:marketplace", "api:member-actions", "api:members", "api:notifications", "api:observability", "api:plugins",
+    "api:presets", "api:principals", "api:resources", "api:runs", "api:sandbox", "api:schedules", "api:setup",
+    "api:states", "api:storage", "api:sub-mcp", "api:system-kinds", "api:templates", "api:tool-extensions",
+    "api:tool-meta", "api:tools", "api:trigger-links", "api:variables", "client-identity", "code", "continuation",
+    "health", "hook", "mcp", "metrics", "schedule", "studio", "sub-mcp", "system", "trigger-link", "well-known",
 }  # fmt: skip
 
 _ROUTES_MODULE = """\

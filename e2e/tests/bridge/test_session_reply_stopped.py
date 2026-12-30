@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from tai42_e2e.channel_doors import WHATSAPP_INBOUND_PATH, post_inbound
 from tai42_e2e.manifests import BRIDGE_WHATSAPP_PHONE_ID_C
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT
@@ -22,10 +23,8 @@ from tai42_e2e.session_log import events_named
 from tai42_e2e.waiting import wait_for_async
 
 from ._bridge_support import (
-    WHATSAPP_INBOUND_PATH,
     BridgeHarness,
     drive_status_to_failed,
-    post_inbound,
     post_twilio_text,
     wait_channel_send_count,
     wait_record_status,

@@ -10,10 +10,13 @@ validators, and the public predicate/query signatures are the contract.
 
 from __future__ import annotations
 
+import re
+from datetime import date
 from typing import Annotated, Any, Literal, cast
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
+from tai42_contract.chosen_name import chosen_name_refusal
 from tai42_contract.connectors.installed import InstalledConnector
 from tai42_contract.connectors.models import ConnectorRef
 
@@ -40,11 +43,69 @@ class BaseConfig(BaseModel):
     # ``extra="forbid"`` (inherited by every block built on this base): an unknown
     # key inside a manifest block is a misconfig — fail loudly naming the key
     # rather than silently dropping it and leaving the meant field at its default.
-    model_config = ConfigDict(extra="forbid")
+    # An error shows no input: a row can hold a credential, in a header or an env value.
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     title: str
     include: list[str] = Field(default_factory=list)
     exclude: list[str] = Field(default_factory=list)
+
+
+# The characters an HTTP client sends in a header value: visible ASCII, space and tab.
+_HEADER_VALUE = re.compile(r"[\t\x20-\x7e]*")
+
+
+def clean_header_value(value: str, source: str) -> str:
+    """``value`` as an HTTP header value: the spaces, tabs and line breaks at its edges dropped.
+
+    A value that is still no legal header value raises ``ValueError`` naming ``source``, the header
+    or field it stands in, and never the value.
+    """
+    cleaned = value.strip(" \t\r\n")
+    if _HEADER_VALUE.fullmatch(cleaned) is None:
+        raise ValueError(
+            f"{source} is not a legal header value: it holds a line break, a control character or a character "
+            "outside ASCII"
+        )
+    return cleaned
+
+
+class _RefusedHeader(str):
+    """Stands in for a refused header value, so the refusal's input is this text and not the value."""
+
+    __slots__ = ("reason",)
+
+    def __new__(cls, reason: str) -> _RefusedHeader:
+        refused = super().__new__(cls, "<hidden>")
+        refused.reason = reason
+        return refused
+
+
+def _value_text(key: object, value: object) -> str:
+    """The text of ``value``, held under ``key``, a boolean as YAML writes it.
+
+    ``None`` and a value that is no single text, number, boolean or date raise ``ValueError`` naming the key.
+    """
+    if value is None:
+        raise ValueError(f"value for key {key!r} must not be None")
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if not isinstance(value, (str, int, float, date)):
+        raise ValueError(f"value for key {key!r} must be a text, a number, a boolean or a date")  # noqa: TRY004 raised type is intentional: pydantic turns a ValueError alone into a refusal
+    return value if isinstance(value, str) else str(value)
+
+
+def _header_value(name: object, value: object) -> str:
+    try:
+        return clean_header_value(_value_text(name, value), f"header {name!r}")
+    except ValueError as exc:
+        return _RefusedHeader(str(exc))
+
+
+def _refuse_header(value: object) -> object:
+    if isinstance(value, _RefusedHeader):
+        raise ValueError(value.reason)  # noqa: TRY004 raised type is intentional: the value is at fault, not its type
+    return value
 
 
 class MCPConfig(BaseModel):
@@ -66,7 +127,7 @@ class MCPConfig(BaseModel):
     # A validator guarantees non-None for these three (None normalizes to the
     # empty container), so the annotations drop ``| None`` and stay honest.
     args: list[str] = Field(default_factory=list)
-    headers: dict[str, str] = Field(default_factory=dict)
+    headers: dict[str, Annotated[str, BeforeValidator(_refuse_header)]] = Field(default_factory=dict)
     env: dict[str, str] = Field(default_factory=dict)
 
     @field_validator("url", "uds", "command", mode="before")
@@ -92,22 +153,24 @@ class MCPConfig(BaseModel):
     @field_validator("headers", "env", mode="before")
     @classmethod
     def normalize_dict_values(cls, value: object) -> dict[str, str]:
-        """Coerce ``None`` to an empty dict and stringify values, failing loudly on a ``None`` value."""
+        """Coerce ``None`` to an empty dict and each value to its text, a ``None`` or nested one refused by its key."""
         if value is None:
             return {}
         if not isinstance(value, dict):
             raise ValueError(f"Expected a dictionary, got {type(value).__name__}")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
 
         # Keys pass through as-is; pydantic validates them against the field's
-        # dict[str, str] annotation after this hook. A None value is a malformed
-        # entry and fails loud (naming the key) rather than being dropped.
-        items = cast("dict[str, object]", value)
-        result: dict[str, str] = {}
-        for key, item in items.items():
-            if item is None:
-                raise ValueError(f"value for key {key!r} must not be None")
-            result[key] = str(item)
-        return result
+        # dict[str, str] annotation after this hook.
+        return {key: _value_text(key, item) for key, item in cast("dict[str, object]", value).items()}
+
+    # The last before-validator runs first: a refused value is replaced before any other check can echo it.
+    @field_validator("headers", mode="before")
+    @classmethod
+    def _clean_headers(cls, value: object) -> object:
+        """Put each header value under :func:`clean_header_value`, a refused one as its :class:`_RefusedHeader`."""
+        if not isinstance(value, dict):
+            return value
+        return {name: _header_value(name, item) for name, item in cast("dict[object, object]", value).items()}
 
     @model_validator(mode="after")
     def _exactly_one_transport(self):
@@ -152,9 +215,7 @@ class MCPConfig(BaseModel):
             if transport != "command":
                 if self.args:
                     raise ValueError(
-                        f"MCPConfig: ``args`` is launcher-only and "
-                        f"requires ``command``; got transport={transport!r} "
-                        f"with args={self.args!r}",
+                        f"MCPConfig: ``args`` is launcher-only and requires ``command``; got transport={transport!r}",
                     )
                 if self.env:
                     raise ValueError(
@@ -315,11 +376,51 @@ class AgentsConfig(BaseConfig):
     module: str
 
 
-class TaiMCPConfig(BaseConfig, ExtensionsConfigMixin):
-    """An MCP block: a transport ``config`` plus optional managed-connector binding."""
+class MCPServerOwnSettings(BaseModel):
+    """The values one MCP server may set over the installation's; ``None`` leaves the installation's."""
+
+    call_timeout_seconds: float | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Seconds one call to a tool of this server may take before it fails. Empty: the installation's value."
+        ),
+    )
+    probe_timeout_seconds: float | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Seconds this server's start (connect and list its tools) may take before it is stopped and the server is "
+            "marked unavailable; a call that connects afresh is cut by MCP_CLIENT_CONNECT_TIMEOUT_SECONDS, a sandboxed "
+            "command server's excepted. Empty: the installation's value."
+        ),
+    )
+    schema_max_depth: int | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Deepest nesting accepted in the input or output schema of this server's tools; a tool with a deeper "
+            "schema is skipped. Empty: the installation's value."
+        ),
+    )
+
+
+class TaiMCPConfig(MCPServerOwnSettings, BaseConfig, ExtensionsConfigMixin):
+    """An MCP block: a transport ``config``, and in ``managed`` the connector whose connection its calls resolve.
+
+    ``title`` is the prefix the server's tools are served under, so it is a chosen name.
+    """
 
     config: MCPConfig
     managed: ConnectorRef | None = None
+
+    @field_validator("title")
+    @classmethod
+    def _check_title(cls, value: str) -> str:
+        refusal = chosen_name_refusal("manifest entry", value)
+        if refusal is not None:
+            raise ValueError(refusal)
+        return value
 
     @property
     def is_managed(self) -> bool:
@@ -371,7 +472,8 @@ class Manifest(BaseModel):
 
     # ``extra="forbid"``: an unknown top-level manifest key is a misconfig — fail
     # loudly naming the key rather than silently dropping it.
-    model_config = ConfigDict(extra="forbid")
+    # An error shows no input: a row can hold a credential, in a header or an env value.
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     # Non-optional: default_factory guarantees a list; an explicit null is
     # rejected at validation instead of crashing the map build.
@@ -433,9 +535,9 @@ class Manifest(BaseModel):
     # appears in ``live_manifest`` output for the Studio-plugin registry to read.
     studio_plugins: list[str] = Field(default_factory=list)
 
-    # Curates which built-in tools the end user is offered in the authoring
-    # surfaces. A NORMAL serialized field (no exclude): it must survive
-    # ``model_dump`` so it appears in ``live_manifest`` output.
+    # A list of tool names that is kept and shown, and keeps no tool from anyone. A
+    # NORMAL serialized field (no exclude): it must survive ``model_dump`` so it
+    # appears in ``live_manifest`` output.
     user_tools: set[str] = Field(default_factory=set)
 
     # Curates the MCP tool surface projected from the operations layer. A NORMAL
@@ -532,6 +634,7 @@ __all__ = [
     "ExtensionElement",
     "ExtensionsConfigMixin",
     "MCPConfig",
+    "MCPServerOwnSettings",
     "MCPTransport",
     "Manifest",
     "SkillEntry",

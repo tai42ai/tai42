@@ -3,18 +3,17 @@
 A :class:`DockerSandboxSession` implements the kit's runtime primitives, execs, file and directory transfers and
 the directory listing, against ONE engine container.
 
-Every ``timeout_seconds`` is enforced HOST-SIDE (an ``asyncio`` deadline around the
-attach/drain), never by trusting the engine: on expiry the exec's command is killed
-and a :class:`SandboxExecTimeoutError` is raised carrying the partial-output LENGTHS
-only. Every exec runs under the provider's exec wrapper, which runs the command in a
-process group of its own and records it, so a sibling exec can
+Every ``timeout_seconds`` is enforced HOST-SIDE (one ``asyncio`` deadline from the call on,
+around the exec's creation and its attach/drain), never by trusting the engine: on expiry the
+exec's command, where it was created, is killed and a :class:`SandboxExecTimeoutError` is raised
+carrying the partial-output LENGTHS only. Every exec runs under the provider's exec wrapper,
+which runs the command in a process group of its own and records it, so a sibling exec can
 kill that group. The engine is asked to run every exec under the container's own environment;
 what else a command runs under is the kit's, through the exec's own channels.
 """
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import contextlib
 import functools
@@ -22,6 +21,7 @@ import io
 import json
 import posixpath
 import tarfile
+import time
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from enum import Enum, auto
@@ -42,6 +42,7 @@ from tai42_contract.sandbox import (
 from tai42_kit.sandbox import ExecDeadline, ManagedSandboxSession, read_while_feeding
 from tai42_kit.sandbox.dir_listing import list_dir_command, listed_entries
 from tai42_kit.sandbox.exec_bounds import OneShotOutput
+from tai42_kit.sandbox.exec_deadline import starting_within
 from tai42_kit.sandbox.exec_kill import KillResult, kill_on_failure
 from tai42_kit.sandbox.session import PathEntry, PathEntryKind
 from tai42_kit.sandbox.sibling_kill_handle import SiblingKillExecHandle
@@ -109,13 +110,13 @@ class DockerSandboxExecHandle(SiblingKillExecHandle):
         exec_obj: Any,
         exec_id: str,
         attachment: ExecAttachment,
-        deadline: ExecDeadline,
+        deadline: ExecDeadline | None,
         retype: EngineErrorMapper,
         attach: ExecAttacher,
     ) -> None:
         """Bind the handle to the started exec ``exec_id``'s ``attachment`` on ``container``.
 
-        The exec is bounded by its ``deadline``; ``retype`` re-types every engine error the handle
+        The exec is bounded by its ``deadline``, ``None`` by none; ``retype`` re-types every engine error the handle
         meets, and ``attach`` opens the stream of its sibling kill.
         """
         super().__init__(exec_id=exec_id, deadline=deadline)
@@ -214,7 +215,7 @@ class DockerSandboxSession(ManagedSandboxSession):
 
     @property
     def private_dir_path(self) -> str:
-        """The container's own ``/tmp``."""
+        """The container's own ``tmpfs``, which dies with it."""
         return PRIVATE_DIR_PATH
 
     async def _exec(
@@ -258,12 +259,13 @@ class DockerSandboxSession(ManagedSandboxSession):
         max_output_bytes: int,
     ) -> tuple[int, OneShotOutput]:
         """Run ``argv`` to completion; returns its exit code and its output's bytes."""
-        exec_id, exec_obj = await self._make_exec(argv, cwd=cwd, stdin=stdin is not None)
+        deadline = ExecDeadline.from_now(timeout_seconds)
+        exec_id, exec_obj = await self._make_exec(argv, cwd=cwd, stdin=stdin is not None, deadline=deadline)
         output = OneShotOutput(max_bytes=max_output_bytes)
         exit_code = await run_one_shot(
             self._drain(exec_obj, stdin, output),
             output,
-            timeout_seconds=timeout_seconds,
+            timeout_seconds=deadline.left(),
             kill=lambda: kill_exec_group(
                 self._container, exec_obj, exec_id, self._engine.engine_error, self._engine.attach_exec
             ),
@@ -275,38 +277,29 @@ class DockerSandboxSession(ManagedSandboxSession):
         )
         return exit_code, output
 
-    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float) -> DockerSandboxExecHandle:
+    async def _exec_start(
+        self, argv: Sequence[str], *, cwd: str, timeout_seconds: float | None
+    ) -> DockerSandboxExecHandle:
         """Start ``argv`` as a live interactive exec and return its :class:`DockerSandboxExecHandle`.
 
         Attaching starts the exec, so an attach that fails or is cancelled kills it, aborts the
         attach connection and propagates its own error, an engine error as :class:`SandboxError`.
-        The exec's one deadline runs from the attach: an attach still unanswered when it passes
-        kills the exec and raises :class:`SandboxExecTimeoutError`, and the handle's output
-        is bounded by what is left of it. A kill that fails, or finds a process still holding the exec's output, then is
-        logged and noted on the raised error.
+        The exec's one deadline runs from the call: a creation or an attach still unanswered when it
+        passes raises :class:`SandboxExecTimeoutError`, the attach's exec killed, and the handle's output
+        is bounded by what is left of it. ``None`` is no deadline: nothing bounds the start or the output.
+        A kill that fails, or finds a process still holding the exec's output, then is logged and noted on
+        the raised error.
         """
-        exec_id, exec_obj = await self._make_exec(argv, cwd=cwd, stdin=True)
-        # Attaching starts the exec, so it runs, and its deadline with it, from here on.
-        deadline = ExecDeadline.from_now(timeout_seconds)
-
-        def failure_of(exc: BaseException) -> BaseException:
-            # The only TimeoutError the block can raise is the passed deadline's: attach_exec
-            # re-types every error of the attach, a TimeoutError (an OSError) included, as
-            # SandboxError. A caller's cancel landing in the deadline's own tick leaves the
-            # deadline's scope as the CancelledError it is, so it stays the caller's cancellation.
-            if isinstance(exc, TimeoutError):
-                return SandboxExecTimeoutError(timeout_seconds=timeout_seconds, stdout_len=0, stderr_len=0)
-            return exc
-
+        deadline = None if timeout_seconds is None else ExecDeadline.from_now(timeout_seconds)
+        exec_id, exec_obj = await self._make_exec(argv, cwd=cwd, stdin=True, deadline=deadline)
         async with (
             kill_on_failure(
                 lambda: kill_exec_group(
                     self._container, exec_obj, exec_id, self._engine.engine_error, self._engine.attach_exec
                 ),
                 exec_id,
-                failure_of=failure_of,
             ),
-            asyncio.timeout_at(deadline.at),
+            starting_within(deadline),
         ):
             attachment = await self._engine.attach_exec(exec_obj.id)
         return DockerSandboxExecHandle(
@@ -476,18 +469,25 @@ class DockerSandboxSession(ManagedSandboxSession):
                 raise _a_link_again(target)
             return await response.read()
 
-    async def _make_exec(self, argv: Sequence[str], *, cwd: str, stdin: bool) -> tuple[str, Any]:
-        """Create the engine exec running ``argv`` in ``cwd`` under the exec wrapper; returns its id and the exec."""
+    async def _make_exec(
+        self, argv: Sequence[str], *, cwd: str, stdin: bool, deadline: ExecDeadline | None
+    ) -> tuple[str, Any]:
+        """Create the engine exec running ``argv`` in ``cwd`` under the exec wrapper; returns its id and the exec.
+
+        A creation still unanswered at ``deadline`` raises :class:`SandboxExecTimeoutError`: an exec never
+        attached to never starts, so there is nothing to kill.
+        """
         exec_id = uuid.uuid4().hex
         try:
-            exec_obj = await self._container.exec(
-                cmd=wrap_command(exec_id, argv),
-                stdin=stdin,
-                stdout=True,
-                stderr=True,
-                tty=False,
-                workdir=cwd,
-            )
+            async with starting_within(deadline):
+                exec_obj = await self._container.exec(
+                    cmd=wrap_command(exec_id, argv),
+                    stdin=stdin,
+                    stdout=True,
+                    stderr=True,
+                    tty=False,
+                    workdir=cwd,
+                )
         except DockerError as exc:
             raise self._engine.engine_error(exc) from exc
         return exec_id, exec_obj
@@ -581,25 +581,31 @@ def _utf8_link_target(target: bytes, path: str) -> str:
 
 
 def _tar_single_member(name: str, data: bytes) -> bytes:
-    """A tar of the regular file ``name`` holding ``data``, after an entry for each directory on its way."""
+    """A tar of the regular file ``name`` holding ``data``, after an entry for each directory on its way, all of now."""
     buffer = io.BytesIO()
+    now = int(time.time())
     with tarfile.open(fileobj=buffer, mode="w") as tar:
-        _add_directories(tar, posixpath.dirname(name))
+        _add_directories(tar, posixpath.dirname(name), modified_at=now)
         info = tarfile.TarInfo(name=name)
         info.size = len(data)
         info.mode = 0o644
+        info.mtime = now
         tar.addfile(info, io.BytesIO(data))
     return buffer.getvalue()
 
 
 def _tar_directories(name: str, own_entry: tarfile.TarInfo | None) -> bytes:
-    """A tar of the directory ``name`` after an entry for each directory on its way, ``name`` made as ``own_entry``."""
+    """A tar of the directory ``name`` after an entry for each directory on its way, ``name`` made as ``own_entry``.
+
+    Every other entry is of now.
+    """
     buffer = io.BytesIO()
+    now = int(time.time())
     with tarfile.open(fileobj=buffer, mode="w") as tar:
         if own_entry is None:
-            _add_directories(tar, name)
+            _add_directories(tar, name, modified_at=now)
         else:
-            _add_directories(tar, posixpath.dirname(name))
+            _add_directories(tar, posixpath.dirname(name), modified_at=now)
             tar.addfile(own_entry.replace(name=f"{name}/"))
     return buffer.getvalue()
 
@@ -613,8 +619,11 @@ def _own_directory_entry(tar_stream: bytes) -> tarfile.TarInfo | None:
     return None
 
 
-def _add_directories(tar: tarfile.TarFile, name: str) -> None:
-    """Add an entry for each directory of the relative path ``name``, outermost first, so the engine makes each."""
+def _add_directories(tar: tarfile.TarFile, name: str, *, modified_at: int) -> None:
+    """Add an entry for each directory of the relative path ``name``, outermost first, so the engine makes each.
+
+    ``modified_at`` is each one's modified time, in seconds since the epoch.
+    """
     prefix = ""
     for part in name.split("/"):
         if not part:
@@ -623,4 +632,5 @@ def _add_directories(tar: tarfile.TarFile, name: str) -> None:
         directory = tarfile.TarInfo(name=prefix)
         directory.type = tarfile.DIRTYPE
         directory.mode = 0o755
+        directory.mtime = modified_at
         tar.addfile(directory)

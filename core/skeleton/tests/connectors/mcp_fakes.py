@@ -62,17 +62,19 @@ class Seen:
 
 
 class FakeMcpServer:
-    """The running server: set ``policy``; read ``seen`` / ``initializes``."""
+    """The running server: set ``policy`` and, for a tool call alone, ``refused_calls``; read ``seen``."""
 
     def __init__(self, port: int) -> None:
         self.url = f"http://127.0.0.1:{port}/mcp"
         self.policy: Policy = anonymous
+        self.refused_calls: Refusal | None = None
         self.seen: list[Seen] = []
         self._lock = threading.Lock()
 
     def reset(self, policy: Policy = anonymous) -> None:
         with self._lock:
             self.policy = policy
+            self.refused_calls = None
             self.seen.clear()
 
     @property
@@ -124,8 +126,9 @@ def _build_app(server_ref: dict[str, FakeMcpServer]) -> Any:
         headers = {k.decode().lower(): v.decode() for k, v in scope["headers"]}
         authorization = headers.get("authorization")
         token = authorization.removeprefix("Bearer ").strip() if authorization else None
-        policy = server_ref["server"].record(Seen(scope["method"], rpc_method, authorization))
-        refusal = policy(token)
+        server = server_ref["server"]
+        policy = server.record(Seen(scope["method"], rpc_method, authorization))
+        refusal = policy(token) or (server.refused_calls if rpc_method == "tools/call" else None)
         if refusal is not None:
             await Response(status_code=refusal.status, headers={"WWW-Authenticate": refusal.challenge})(
                 scope, receive, send

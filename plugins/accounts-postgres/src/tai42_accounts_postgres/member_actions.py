@@ -23,9 +23,8 @@ import logging
 from functools import partial
 from typing import TYPE_CHECKING, cast
 
-from pydantic import BaseModel, Field
-from tai42_contract.access_control import get_current_user_id
-from tai42_contract.accounts import MemberAction
+from pydantic import BaseModel, Field, field_validator
+from tai42_contract.accounts import MemberAction, OwnedChoice
 from tai42_contract.accounts.errors import (
     LastAdminError,
     MemberActionBadRequestError,
@@ -50,12 +49,15 @@ INVITE_USER = "invite_user"
 RESEND_INVITE = "resend_invite"
 CANCEL_INVITE = "cancel_invite"
 UPDATE_MEMBER = "update_member"
+SEND_LOGIN_LINK = "send_login_link"
 REMOVE_MEMBER = "remove_member"
 
 # Which of this provider's actions apply to each kind of row, reported per row by
-# ``list_members``. A member row offers a role/access change and removal; an invitation
-# offers a fresh login link and cancellation.
+# ``list_members``. A member row offers a role/access change and removal, and a login link
+# where the person has no password and no open invitation; an invitation offers a fresh
+# login link and cancellation.
 MEMBER_ROW_ACTIONS = (UPDATE_MEMBER, REMOVE_MEMBER)
+NO_PASSWORD_ROW_ACTIONS = (UPDATE_MEMBER, SEND_LOGIN_LINK, REMOVE_MEMBER)
 INVITE_ROW_ACTIONS = (RESEND_INVITE, CANCEL_INVITE)
 
 
@@ -65,12 +67,26 @@ class InviteUserInput(BaseModel):
     email: str = Field(min_length=1)
     role: str = Field(min_length=1)
 
+    @field_validator("email")
+    @classmethod
+    def _stored_form(cls, value: str) -> str:
+        return service.new_account_email(value)
+
 
 class UpdateMemberInput(BaseModel):
     """The input for changing a member: an optional new ``role`` and/or ``disabled`` state."""
 
     role: str | None = None
     disabled: bool | None = None
+
+
+class RemoveMemberInput(BaseModel):
+    """The input for removing a member: ``owned``, whether what the member owns is kept or deleted.
+
+    ``None`` says no choice was made, which the platform refuses for a member owning things.
+    """
+
+    owned: OwnedChoice | None = None
 
 
 class InviteLinkResult(BaseModel):
@@ -130,11 +146,20 @@ def declare_member_actions() -> list[MemberAction]:
             result_model=NoResult,
         ),
         MemberAction(
+            id=SEND_LOGIN_LINK,
+            label=TemplatedText(content="Send a new login link"),
+            scope="member_row",
+            destructive=False,
+            input_model=NoInput,
+            result_model=InviteLinkResult,
+        ),
+        MemberAction(
             id=REMOVE_MEMBER,
             label=TemplatedText(content="Remove user"),
             scope="member_row",
             destructive=True,
-            input_model=NoInput,
+            ends_account="member",
+            input_model=RemoveMemberInput,
             result_model=NoResult,
         ),
     ]
@@ -150,14 +175,14 @@ async def invoke(
     """
     if action_id == INVITE_USER:
         return await _invite_user(settings, cast("InviteUserInput", payload))
-    if action_id == RESEND_INVITE:
-        return await _resend_invite(target)
+    if action_id in (RESEND_INVITE, SEND_LOGIN_LINK):
+        return await _send_login_link(target)
     if action_id == CANCEL_INVITE:
         return await _cancel_invite(settings, target)
     if action_id == UPDATE_MEMBER:
         return await _update_member(settings, target, cast("UpdateMemberInput", payload))
     if action_id == REMOVE_MEMBER:
-        return await _remove_user(settings, target)
+        return await _remove_user(settings, target, cast("RemoveMemberInput", payload).owned)
     raise MemberActionNotFoundError(f"unknown member action {action_id!r}")
 
 
@@ -170,7 +195,7 @@ async def _invite_user(settings: AccountsProviderSettings, payload: InviteUserIn
     principal removed — so an invite stays re-runnable and leaves no login-less account. An undo that
     fails raises, what it did not reach standing.
     """
-    email = service.normalize_email(payload.email)
+    email = payload.email
     admin = settings.admin
     user_id = service.new_user_id()
 
@@ -179,7 +204,7 @@ async def _invite_user(settings: AccountsProviderSettings, payload: InviteUserIn
         await service.users_store().delete(user_id)
         # remove_policy deletes the principal row and its policy (and revokes owned keys).
         try:
-            await admin.remove_policy(user_id)
+            await admin.remove_policy(user_id, None)
         except CompletionOwedError as exc:
             # The principal is gone, so the undo holds without what the platform still owes of it.
             logger.warning("accounts-postgres: the invite of %s was undone; %s", user_id, exc)
@@ -189,7 +214,7 @@ async def _invite_user(settings: AccountsProviderSettings, payload: InviteUserIn
             user_id,
             kind="human",
             display_name=email,
-            created_by=get_current_user_id(),
+            created_by=admin.acting_principal(),
             role=payload.role,
         )
     except KeyError as exc:
@@ -212,14 +237,14 @@ async def _invite_user(settings: AccountsProviderSettings, payload: InviteUserIn
     return InviteLinkResult(invite_token=raw_invite, login_path=service.invite_login_path(raw_invite))
 
 
-async def _resend_invite(target: str | None) -> InviteLinkResult:
-    """Replace the live invite for a member who has not set a password yet.
+async def _send_login_link(target: str | None) -> InviteLinkResult:
+    """Mint the invite of a person who has not set a password yet, replacing any live one.
 
     A conflict once a password is set — a set password rotates through the self-service
     password route, not an admin invite.
     """
     if target is None:
-        raise MemberActionBadRequestError("sending a login link requires a target invitation")
+        raise MemberActionBadRequestError("sending a login link requires a target person")
     await _require_no_password(target)
     raw_invite = await service.mint_invite(target)
     return InviteLinkResult(invite_token=raw_invite, login_path=service.invite_login_path(raw_invite))
@@ -230,7 +255,7 @@ async def _cancel_invite(settings: AccountsProviderSettings, target: str | None)
     if target is None:
         raise MemberActionBadRequestError("cancelling an invitation requires a target invitation")
     await _require_no_password(target)
-    return await _remove_user(settings, target)
+    return await _remove_user(settings, target, None)
 
 
 async def _require_no_password(user_id: str) -> None:
@@ -314,12 +339,12 @@ async def _require_principal(admin: AccountsAdminServices, user_id: str) -> None
         raise MemberActionConflictError("this user's principal is gone, so there is nothing to change; remove the user")
 
 
-async def _remove_user(settings: AccountsProviderSettings, target: str | None) -> NoResult:
-    """Delete a person, member or invited.
+async def _remove_user(settings: AccountsProviderSettings, target: str | None, owned: OwnedChoice | None) -> NoResult:
+    """Delete a person, member or invited, ``owned`` the choice over what they own.
 
     The principal's policy goes first through the admin services (revoking owned keys),
-    which refuse the last enabled admin and an end that holds things nobody can receive (each a
-    conflict, nothing removed); then the person's
+    which refuse the last enabled admin, an end that holds things nobody can receive and one of an
+    owner of things with no choice made (each a conflict, nothing removed); then the person's
     per-person settings override, the sessions, the invites and the row. These steps run whether
     the platform's removal completed or still owes its completion, which is raised again after
     them. A mid-way failure leaves a re-deletable user, never an orphaned live credential: a re-run
@@ -336,7 +361,7 @@ async def _remove_user(settings: AccountsProviderSettings, target: str | None) -
     # failed on a later step; the re-run goes on with the steps that did not complete.
     if target in await admin.principal_roles([target]):
         try:
-            await admin.remove_policy(target)
+            await admin.remove_policy(target, owned)
         except (LastAdminError, PrincipalEndRefusedError) as exc:
             raise MemberActionConflictError(str(exc)) from exc
         except CompletionOwedError:

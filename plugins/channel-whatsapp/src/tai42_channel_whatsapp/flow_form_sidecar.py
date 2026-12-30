@@ -1,4 +1,4 @@
-"""The ask-less form sidecar: each ``(waba_id, schema_hash)`` mapped to what decodes and checks its replies.
+"""The ask-less form sidecar: each schema hash mapped to what decodes and checks its replies.
 
 An ask-less form notification's reply carries only the schema hash (inside its flow token) and no
 reservation, so this sidecar keeps the answer schema itself PLUS the reverse of its schema-key →
@@ -21,13 +21,13 @@ from tai42_channel_whatsapp.redis_connection import whatsapp_redis
 logger = logging.getLogger(__name__)
 
 
-def _flow_schema_key(waba_id: str, schema_hash: str) -> str:
-    return f"channel:whatsapp:flow-schema:{waba_id}:{schema_hash}"
+def _flow_schema_key(schema_hash: str) -> str:
+    return f"channel:whatsapp:flow-schema:{schema_hash}"
 
 
 @dataclass(frozen=True)
 class CachedFlowForm:
-    """An ask-less form's durable sidecar, keyed by ``(waba_id, schema_hash)``.
+    """An ask-less form's durable sidecar, keyed by its schema hash.
 
     ``schema`` and ``names`` (each completion-payload label back to its schema key) decode a reply;
     ``pages``, ``option_fields`` (the per-send option-bearing fields, which fold into the
@@ -44,7 +44,6 @@ class CachedFlowForm:
 
 
 async def cache_flow_form(
-    waba_id: str,
     schema_hash: str,
     schema: dict[str, Any],
     names: dict[str, str],
@@ -52,7 +51,7 @@ async def cache_flow_form(
     option_fields: list[str],
     date_bounds: dict[str, list[str]],
 ) -> None:
-    """Store an ask-less form's sidecar under ``(waba_id, schema_hash)``, with no TTL.
+    """Store an ask-less form's sidecar under ``schema_hash``, with no TTL.
 
     Beside the published-flow id it renders as. ``names`` maps each completion-payload key
     (the field's human-readable label) back to its schema key, so the notify reply (keyed by
@@ -78,11 +77,11 @@ async def cache_flow_form(
         }
     )
     async with whatsapp_redis() as redis:
-        await redis.set(_flow_schema_key(waba_id, schema_hash), value)
+        await redis.set(_flow_schema_key(schema_hash), value)
 
 
-async def get_cached_flow_form(waba_id: str, schema_hash: str) -> CachedFlowForm | None:
-    """Return the :class:`CachedFlowForm` cached under ``(waba_id, schema_hash)``, or ``None``.
+async def get_cached_flow_form(schema_hash: str) -> CachedFlowForm | None:
+    """Return the :class:`CachedFlowForm` cached under ``schema_hash``, or ``None``.
 
     A miss means a reply for that schema cannot be decoded/coerced and lands with its raw
     values (see :func:`cache_flow_form`). A stored value that is not a JSON object carrying an
@@ -90,7 +89,7 @@ async def get_cached_flow_form(waba_id: str, schema_hash: str) -> CachedFlowForm
     an object ``date_bounds`` of lists is treated as a miss (never a crash on the webhook path).
     """
     async with whatsapp_redis() as redis:
-        raw = await redis.get(_flow_schema_key(waba_id, schema_hash))
+        raw = await redis.get(_flow_schema_key(schema_hash))
     if raw is None:
         return None
     try:

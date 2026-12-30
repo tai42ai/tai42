@@ -8,9 +8,10 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.ownership import tells
-from tai42_skeleton.ownership.end_rows import EndRow, KindNames, RevokedConnection, WorksOn
+from tai42_skeleton.ownership.end_rows import EndRow, KindNames, RevokedConnection, ThingHolders, WorksOn
 from tai42_skeleton.ownership.transfer_rows import TransferRow
 
 AT = datetime(2026, 12, 4, 10, 0, tzinfo=UTC)
@@ -29,6 +30,7 @@ def _transfer(**fields: Any) -> TransferRow:
         transferred_by="p-admin",
         transferred_by_name="Ada",
         transferred_at=AT,
+        landed_at=AT,
     )
     return dataclasses.replace(base, **fields)
 
@@ -46,17 +48,23 @@ def _end(**fields: Any) -> EndRow:
         administrator_kind="human",
         kind="disabled",
         works_on=WorksOn(),
+        holders=[],
         expired=[],
         revoked=[],
         removed_with_account=[],
         passed=[],
         needs_key=[],
+        released=[],
         written_at=AT,
         done_at=AT,
         administrator_told_at=None,
         owner_told_at=None,
     )
     return dataclasses.replace(base, **fields)
+
+
+def _holder(summary: str) -> ReferenceHolder:
+    return ReferenceHolder(kind="hook", tag="hooks", name="a-hook", summary=summary)
 
 
 def test_a_person_reads_the_transfer_of_their_thing() -> None:
@@ -92,6 +100,10 @@ def test_the_administrator_reads_every_clause_with_something_in_it() -> None:
             KindNames(kind="connections", noun="connections", names=["c-1", "c-2", "c-3"]),
             KindNames(kind="gizmos", noun="gizmos", names=["g-1"]),
         ],
+        holders=[
+            ThingHolders(kind="gizmos", noun="gizmo", name="g-1", holders=[_holder("hook 'on-push' names 'g-1'")]),
+            ThingHolders(kind="gizmos", noun="gizmo", name="g-kept", holders=[_holder("hook 'other' names 'g-kept'")]),
+        ],
         passed=[
             KindNames(kind="presets", noun="presets", names=["weekly", "daily"]),
             KindNames(kind="hooks", noun="hooks", names=["on-push"]),
@@ -102,6 +114,7 @@ def test_the_administrator_reads_every_clause_with_something_in_it() -> None:
         "Bob's account was removed. Expired: 2 sessions. Revoked: 3 connections (c-1, c-2, c-3). "
         "Not revoked at the vendor, revoke there: c-2. "
         "Removed with the account: 3 connections (c-1, c-2, c-3), 1 gizmos (g-1). "
+        "Used by others, whose uses fail from now on: gizmo g-1 (hook 'on-push' names 'g-1'). "
         "Passed to you: 2 presets, 1 hooks (weekly, daily, on-push). "
         "Need a key of yours to run as: on-push (a route targeting a session, a session of yours too; one naming a "
         "connection, a connection of yours or the deployment's shared one too)."

@@ -18,6 +18,10 @@ to the real Postgres semantics the store leans on:
   nothing and returns no row;
 * the FK ``ON DELETE CASCADE`` removes a document's version rows with its row.
 
+Served beside the tool-metadata fake (``tool_meta``), the two are one database, as the stores
+have it: a statement over the overlay's tables made on this fake's connection runs there, in the
+same transaction.
+
 An injectable ``fault`` forces a chosen statement to raise, driving the
 partial-failure rollback paths.
 """
@@ -36,6 +40,7 @@ from tai42_kit.clients.impl.postgres import Json
 import tai42_skeleton.versioning.store as store_module
 
 from .._fakes.client_ctx import serve_fake_postgres
+from ..tool_meta.conftest import FakeToolMetaPg
 from ._backup_pg import FakeVersioningBackupPg, serve_fake_versioning_backup_pg
 
 _ACTIVE_NAME_UNIQUE_INDEX = "versioned_documents_active_name_unique"
@@ -74,10 +79,14 @@ class _FakeTxn:
         self._pg = pg
         self._conn = conn
         self._snapshot: tuple[list[dict], list[dict]] | None = None
+        self._tool_meta_txn: Any = None
 
     async def __aenter__(self) -> _FakeTxn:
         self._snapshot = (copy.deepcopy(self._pg.documents), copy.deepcopy(self._pg.versions))
         self._conn.in_transaction = True
+        if self._conn.tool_meta is not None:
+            self._tool_meta_txn = self._conn.tool_meta.transaction()
+            await self._tool_meta_txn.__aenter__()
         return self
 
     async def __aexit__(self, exc_type, exc, tb) -> bool:
@@ -85,6 +94,8 @@ class _FakeTxn:
             self._pg.documents, self._pg.versions = self._snapshot
         self._conn.in_transaction = False
         self._conn.aborted = False
+        if self._tool_meta_txn is not None:
+            await self._tool_meta_txn.__aexit__(exc_type, exc, tb)
         return False
 
 
@@ -124,7 +135,11 @@ class _FakeCursor:
         self._all = []
         self.rowcount = 0
 
-        if norm.startswith("INSERT INTO versioned_documents"):
+        if self._conn.tool_meta is not None and ("tool_meta" in norm or "tool_folders" in norm):
+            async with self._conn.tool_meta.cursor() as overlay:
+                await overlay.execute(sql, params)
+                self._one, self._all = await overlay.fetchone(), await overlay.fetchall()
+        elif norm.startswith("INSERT INTO versioned_documents"):
             kind, name, ownership = params
             if any(d["kind"] == kind and d["name"] == name and d["is_active"] for d in pg.documents):
                 # ``ON CONFLICT ... DO NOTHING`` absorbs the live duplicate (nothing
@@ -185,8 +200,8 @@ class _FakeCursor:
                     raise _ActiveNameViolation()
                 doc["name"] = new_name
                 self.rowcount = 1
-                if "RETURNING active_version, created_at, ownership" in norm:
-                    self._one = (doc["active_version"], doc["created_at"], doc["ownership"])
+                if "RETURNING id, active_version, created_at, ownership" in norm:
+                    self._one = (doc["id"], doc["active_version"], doc["created_at"], doc["ownership"])
         elif norm.startswith("UPDATE versioned_documents SET ownership"):
             ownership, kind, name = params
             doc = pg.active_doc(kind, name)
@@ -214,30 +229,29 @@ class _FakeCursor:
                 self.rowcount = 1
         elif norm.startswith("SELECT id, active_version FROM versioned_documents"):
             self._one = self._active_doc_tuple(params, ("id", "active_version"))
-        elif norm.startswith("SELECT id, created_at, ownership FROM versioned_documents"):
-            self._one = self._active_doc_tuple(params, ("id", "created_at", "ownership"))
         elif norm.startswith("SELECT id FROM versioned_documents"):
             self._one = self._active_doc_tuple(params, ("id",))
-        elif norm.startswith("SELECT active_version, created_at, ownership FROM versioned_documents"):
-            self._one = self._active_doc_tuple(params, ("active_version", "created_at", "ownership"))
+        elif norm.startswith("SELECT id, active_version, created_at, ownership FROM versioned_documents"):
+            self._one = self._active_doc_tuple(params, ("id", "active_version", "created_at", "ownership"))
         elif norm.startswith(
-            "SELECT kind, name, active_version, is_active, created_at, ownership FROM versioned_documents"
+            "SELECT id, kind, name, active_version, is_active, created_at, ownership FROM versioned_documents"
         ):
-            (kind,) = params
+            kind, *named = params
+            assert bool(named) == ("AND name = ANY(%s)" in norm)
             self._all = [
-                (d["kind"], d["name"], d["active_version"], d["is_active"], d["created_at"], d["ownership"])
+                (d["id"], d["kind"], d["name"], d["active_version"], d["is_active"], d["created_at"], d["ownership"])
                 for d in sorted(pg.documents, key=lambda d: d["name"])
-                if d["kind"] == kind and d["is_active"]
+                if d["kind"] == kind and d["is_active"] and all(d["name"] in names for names in named)
             ]
-        elif norm.startswith("SELECT d.name, d.active_version, v.body FROM versioned_documents d"):
+        elif norm.startswith("SELECT d.name, d.id, d.active_version, v.body FROM versioned_documents d"):
             (kind,) = params
-            versioned_rows: list[tuple[str, int, Any]] = []
+            versioned_rows: list[tuple[str, int, int, Any]] = []
             for doc in sorted(pg.documents, key=lambda d: d["name"]):
                 if doc["kind"] != kind or not doc["is_active"]:
                     continue
                 ver = pg.version_row(doc["id"], doc["active_version"])
                 if ver is not None:
-                    versioned_rows.append((doc["name"], doc["active_version"], ver["body"]))
+                    versioned_rows.append((doc["name"], doc["id"], doc["active_version"], ver["body"]))
             self._all = versioned_rows
         elif norm.startswith("SELECT COUNT(*) FROM versioned_documents WHERE kind = %s AND is_active AND ownership"):
             kind, owners = params
@@ -270,13 +284,22 @@ class _FakeCursor:
                 if ver is not None:
                     rows.append((doc["name"], ver["body"]))
             self._all = rows
-        elif norm.startswith("SELECT d.active_version, v.body FROM versioned_documents d"):
+        elif norm.startswith("SELECT d.id, d.active_version, v.body FROM versioned_documents d"):
             kind, name = params
             doc = pg.active_doc(kind, name)
             if doc is not None:
                 ver = pg.version_row(doc["id"], doc["active_version"])
                 if ver is not None:
-                    self._one = (doc["active_version"], ver["body"])
+                    self._one = (doc["id"], doc["active_version"], ver["body"])
+        elif norm.startswith("SELECT v.body FROM versioned_documents d") and "NOT d.is_active" in norm:
+            kind, name, version = params
+            deleted = [
+                ver["body"]
+                for d in pg.documents
+                if (d["kind"], d["name"], d["is_active"]) == (kind, name, False)
+                and (ver := pg.version_row(d["id"], version)) is not None
+            ]
+            self._one = (deleted[-1],) if deleted else None
         elif norm.startswith("SELECT v.body FROM versioned_documents d"):
             kind, name = params
             doc = pg.active_doc(kind, name)
@@ -327,6 +350,7 @@ class _FakeConn:
         # ``aborted`` is set by an erroring statement inside an open block.
         self.in_transaction = False
         self.aborted = False
+        self.tool_meta = None if pg.tool_meta is None else pg.tool_meta.new_connection()
 
     async def __aenter__(self) -> _FakeConn:
         return self
@@ -354,6 +378,7 @@ class FakeVersioningPg:
         self.versions: list[dict] = []
         self.executed: list[str] = []
         self.fault: tuple[str, Exception] | None = None
+        self.tool_meta: FakeToolMetaPg | None = None
         self._doc_seq = 0
         self._ver_seq = 0
         self._time_seq = 0
@@ -385,6 +410,13 @@ def serve_fake_versioning_pg(monkeypatch: pytest.MonkeyPatch) -> FakeVersioningP
     fake = FakeVersioningPg()
     serve_fake_postgres(monkeypatch, store_module, fake)
     return fake
+
+
+def serve_backup_over(pg: FakeVersioningPg, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Serve the versioned-document backup's Postgres over the same in-memory tables the store's ``pg`` holds."""
+    fake = serve_fake_versioning_backup_pg(monkeypatch)
+    fake.documents = pg.documents
+    fake.versions = pg.versions
 
 
 @pytest.fixture

@@ -78,7 +78,8 @@ async def test_a_pooled_client_closes_at_once_and_the_release_ends_its_server(
 async def test_a_connect_past_its_budget_raises_at_once_and_the_release_ends_its_server(
     server: _Server, monkeypatch: pytest.MonkeyPatch
 ):
-    connect = asyncio.create_task(FastMCPClient()._create(config=server.config("silent", "ignore-term")))
+    connecting = client_ctx(FastMCPClient, fresh=True, config=server.config("silent", "ignore-term"))
+    connect = asyncio.create_task(connecting.__aenter__())
     await server.started()
     # The budget passes at once, on the loop's clock, once the server is up: no host speed decides which comes first.
     loop = asyncio.get_running_loop()

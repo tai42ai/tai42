@@ -51,12 +51,14 @@ from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.errors import ErrorKind
 
 from tai42_skeleton.access_control.policy import PolicyEnforcer, policy_enforcer, policy_is_empty
+from tai42_skeleton.access_control.policy_rows import ACCOUNT_ANCHOR_PREFIX
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.standing import (
     Standing,
     StandingDenied,
     StandingDenyReason,
     _fingerprint_matches,
+    account_anchor,
     resolve_standing,
 )
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
@@ -122,7 +124,7 @@ class IdentityAuthorityError(PermissionDeniedError):
     The refusal :func:`assert_identity_carries_authority` raises. A door composes its own refusal
     from three facts: ``principal``, whose defect it is (the key or account, or its owner);
     ``defect``, the phrase naming it ("is disabled"); and ``noun``, what the bound identity is, a
-    minted ``key`` or a fingerprint-less account's ``principal``, the word the message names it by.
+    minted ``key`` or an account's ``principal``, the word the message names it by.
     ``defect`` and ``noun`` carry NO principal id, so a door answering an untrusted caller can
     compose a refusal naming only the party that caller may read.
     """
@@ -170,8 +172,8 @@ class MissingJobIdentityError(RuntimeError):
 
 
 def _bound_noun(bound_fingerprint: str) -> str:
-    """What a binding to ``bound_fingerprint`` names: a minted key, or an account, which binds ``""``."""
-    return "key" if bound_fingerprint else "principal"
+    """What a binding to ``bound_fingerprint`` names: a minted key, or an account, which binds its anchor or ``""``."""
+    return "principal" if not bound_fingerprint or bound_fingerprint.startswith(ACCOUNT_ANCHOR_PREFIX) else "key"
 
 
 def _bind_refusal(door: str, key: str, refusal: IdentityAuthorityError) -> IdentityBindError:
@@ -222,11 +224,12 @@ async def assert_identity_carries_authority(
     """Assert the bound identity ``key``, a minted key or an account, can carry authority at all; answer its standing.
 
     Also asserts it is still the SAME identity the binding named: ``bound_fingerprint`` is a minted
-    key's per-mint fingerprint, ``""`` for an account. Raises :class:`IdentityAuthorityError` for an
-    identity with no stored policy, a disabled one, an owner that is disabled or has no policy, or
-    a live fingerprint that is not ``bound_fingerprint``. The ONE spelling of that refusal set:
-    write doors run it so no record names an identity every fire would refuse, and a
-    capability-tool dispatch runs it to re-assert liveness the per-call decision never re-reads.
+    key's per-mint fingerprint or an account's anchor (``""`` for one with none). Raises
+    :class:`IdentityAuthorityError` for an identity with no stored policy, a disabled one, an owner
+    that is disabled or has no policy, or a live fingerprint that is not ``bound_fingerprint``. The
+    ONE spelling of that refusal set: write doors run it so no record names an identity every fire
+    would refuse, and a capability-tool dispatch runs it to re-assert liveness the per-call decision
+    never re-reads.
 
     Identity and owner grants are read against ONE store version, ``version`` where the caller
     read it, so both answer from the same cache generation; the owner is the one the identity's
@@ -315,7 +318,7 @@ async def bind_execution_identity(
 
     With access control off the deployment's own identity is bound, whatever ``runs_as``
     names. With it on, the identity built from the key's current grants is bound, anchored to
-    ``bound_fingerprint``, the record's captured per-mint key identity (``""`` for an account).
+    ``bound_fingerprint``, the captured per-mint key identity or account anchor (``""`` for an account with none).
     ``owner`` is the record's owner as it is at the fire, for a record door: the write's rule
     (:func:`held_key_policy`) is read again first, so a key ``owner`` does not hold, another
     principal's or one with no policy, is refused as such whatever its standing. A door whose
@@ -394,13 +397,11 @@ async def rebuild_execution_identity(key: str) -> CallerIdentity | None:
     principal. Shared by the crash-resume re-drive and the HTTP guard's per-request
     bind — every consumer rebuilds the SAME way, at the same trust level.
 
-    A MINTED key rebuilds anchored to its live per-mint fingerprint. A
-    FINGERPRINT-LESS principal (an account user — a session-authenticated human,
-    never minted) rebuilds with the empty fingerprint the whole seam treats as
-    "no mint identity to anchor": the bind, the mid-turn re-assert, and the
-    continuation rebind all match it against a policy that carries none, while
-    the surrounding authority checks (policy exists, not disabled) keep refusing
-    a deleted or disabled principal.
+    A MINTED key rebuilds anchored to its live per-mint fingerprint, an account (a
+    session-authenticated human, never minted) to its live per-create anchor, ``""`` for one
+    with none: the bind, the mid-turn re-assert, and the continuation rebind all match it
+    against the policy's own, while the surrounding authority checks (policy exists, not
+    disabled) keep refusing a deleted or disabled principal.
 
     With access control off the deployment's own identity is rebuilt, whatever key is given.
     """
@@ -426,9 +427,9 @@ async def _live_fingerprint(key: str) -> str:
     version = await enforcer.current_policy_version()
     policy = await enforcer.get_policy_at(key, version)
     fingerprint = policy.policy_data.get(KEY_FINGERPRINT_CLAIM)
-    # Rebuilt against the seam-wide fingerprint-less spelling: a policy carrying no
-    # fingerprint binds as an account principal, one carrying a non-string value
-    # matches nothing and is refused as a fingerprint mismatch.
+    if fingerprint is None:
+        return account_anchor(policy)
+    # A non-string fingerprint matches nothing and is refused as a fingerprint mismatch.
     return fingerprint if isinstance(fingerprint, str) else ""
 
 
@@ -484,9 +485,10 @@ class RunsAsScan:
     Applies the write rule (:func:`runs_as_to_bind`) to each record, then reads each distinct
     key exactly once and asks two of the single-record write door's key questions — can carry
     a fire at all, and is token-free-evaluable. Not asked: whether the key is the record's
-    owner's (a transferred record keeps its former owner's key, which its fire's bind refuses)
-    and pass-role (the restore route is admin-fenced). Batching gives every record naming a key
-    ONE verdict, rather than two store states either side of a mid-batch policy edit.
+    owner's (its fire's bind asks that) and pass-role (the restore route is admin-fenced). A
+    record that was moved names no key, which the write rule refuses with access control on.
+    Batching gives every record naming a key ONE verdict, rather than two store states either side
+    of a mid-batch policy edit.
     """
 
     def __init__(self) -> None:
@@ -574,7 +576,7 @@ async def authorize_execution_tool_call(
         user_id = external_caller_id(identity)
         if identity.key_fingerprint is None:
             # An invariant breach: a gate-on execution identity always carries one — ""
-            # for a fingerprint-less ACCOUNT principal (resolved by the ONE equality),
+            # for an ACCOUNT principal with no anchor (resolved by the ONE equality),
             # None never. Refuse rather than re-read with no anchor at all.
             raise PermissionDeniedError("access denied: bound execution identity carries no key fingerprint")
         await assert_identity_carries_authority(

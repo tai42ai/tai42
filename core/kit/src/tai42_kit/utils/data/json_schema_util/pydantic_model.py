@@ -2,26 +2,31 @@
 
 Turns a JSON-Schema fragment (objects, arrays, refs, ``anyOf``/``allOf``/
 ``oneOf``, enums/consts, nullable unions) into a dynamically built pydantic model
-or plain annotation. Value constraints ride along as ``Annotated`` metadata;
-recursion is bounded by ``max_depth``.
+or plain annotation. Value constraints and the mark of a secret ride along as
+``Annotated`` metadata; recursion is bounded by ``max_depth``.
 
 Structural ceiling. A Python signature cannot express every JSON-Schema
 construct: ``oneOf`` collapses to a plain ``Union`` (its exactly-one/XOR meaning
 is lost), and ``not`` / conditional (``if``/``then``/``else``) subschemas fall
-back to ``Any``. The faithful validator enforces those keywords directly.
+back to ``Any``. The faithful validator enforces those keywords directly. A type
+that stands for schemas it cannot express is marked a secret where one of them marks one.
 """
 
 import builtins
 import keyword
 import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from functools import cached_property
 from types import SimpleNamespace
-from typing import Annotated, Any, ForwardRef, Literal, TypeAliasType, Union, get_args, get_type_hints
+from typing import Annotated, Any, ForwardRef, Literal, TypeAliasType, Union, get_args, get_origin, get_type_hints
 
 from pydantic import MISSING, BaseModel, ConfigDict, Field, TypeAdapter, create_model
 from pydantic.fields import FieldInfo
 from pydantic_core import ValidationError
+from tai42_contract.secrets import SECRET_MARK
 
+from tai42_kit.utils.data.argument_schema import ArgumentSchema, secret_mark
 from tai42_kit.utils.data.json_schema_util.constraints import (
     _constrained,
     _literal,
@@ -33,7 +38,7 @@ from tai42_kit.utils.data.json_schema_util.object_shape import (
     _merged_object,
     _properties_with_alternatives,
 )
-from tai42_kit.utils.data.json_schema_util.schema_places import _referenced_place, iter_schema_nodes
+from tai42_kit.utils.data.json_schema_util.schema_places import iter_schema_nodes, referenced_place
 
 reserved_words = set(keyword.kwlist) | set(dir(builtins))
 # Pydantic BaseModel attributes/methods a field name must not shadow: a field named one of
@@ -73,12 +78,19 @@ class _Conversion:
     # The type of each of those names, once every place is converted.
     namespace: dict[str, Any] = field(default_factory=dict)
 
+    @cached_property
+    def _reader(self) -> ArgumentSchema:
+        return ArgumentSchema(self.root)
+
+    def standing_for(self, annotation: Any, schemas: Iterable[Any]) -> Any:
+        """``annotation`` for values of ``schemas`` it does not express: a secret where one marks any place."""
+        marks = any(self._reader.marks_a_secret(self._reader.at(schema)) for schema in schemas)
+        return _marked(annotation, SECRET_MARK if marks else {})
+
     def place(self, ref: str) -> Any:
-        """The schema ``ref`` names, the root by its title or its model's name included, or ``None``."""
-        place = _referenced_place(self.root, ref)
-        if place is None and ref.split("/")[-1] in (self.root.get("title"), self.root_name):
-            return self.root
-        return place
+        """The schema ``ref`` names, the root by its model's name included, or ``None``."""
+        place = referenced_place(self.root, ref)
+        return self.root if place is None and ref.split("/")[-1] == self.root_name else place
 
     def forward_reference(self, place: dict[str, Any], name: str) -> ForwardRef:
         """A reference to a place not converted yet; :attr:`namespace` resolves it once it is."""
@@ -124,6 +136,11 @@ class _Conversion:
             hints = get_type_hints(model, localns=self.namespace, include_extras=True)
             model.__annotations__ = {name: hints[name] for name in model.__annotations__}
         return self.resolved(converted)
+
+
+def _marked(annotation: Any, mark: Mapping[str, Any]) -> Any:
+    """``annotation`` with the keywords of ``mark`` in the JSON schema of its values."""
+    return Annotated[annotation, Field(json_schema_extra=dict(mark))] if mark else annotation
 
 
 def _forward_names_in(annotation: Any) -> set[str]:
@@ -255,7 +272,9 @@ def _handle_allof_schema(
     """One model with the fields of every ``allOf`` member, and of the ``own`` model of the properties beside it."""
     members = [_base_type(s, f"{model_name}_all{i}", conversion, depth) for i, s in enumerate(schema["allOf"])]
     base_models: list[type[BaseModel]] = []
-    for member in (own, *members):
+    # What a member that is no plain model says of the value has no field to stand in.
+    unexpressed = [s for s, member in zip(schema["allOf"], members, strict=True) if not isinstance(member, type)]
+    for member in (own, *(get_args(member)[0] if get_origin(member) is Annotated else member for member in members)):
         # A class listed beside one that extends it adds nothing and has no place in the bases' order.
         if (
             isinstance(member, type)
@@ -264,12 +283,13 @@ def _handle_allof_schema(
         ):
             base_models = [base for base in base_models if not issubclass(member, base)] + [member]
     if not base_models:
-        return Any
+        return conversion.standing_for(Any, schema["allOf"])
 
     # A branch that refuses undeclared keys refuses them for the merged object too.
     forbids = any(m.model_config.get("extra") == "forbid" for m in base_models)
     fields = _fields_required_beside(base_models, _merged_object(conversion.root, schema).required)
-    return _make_model(schema, model_name, conversion, "forbid" if forbids else "allow", tuple(base_models), fields)
+    model = _make_model(schema, model_name, conversion, "forbid" if forbids else "allow", tuple(base_models), fields)
+    return conversion.standing_for(model, unexpressed)
 
 
 def _fields_required_beside(base_models: list[type[BaseModel]], required: set[str]) -> dict[str, Any]:
@@ -332,12 +352,13 @@ def _undeclared_keys(schema: dict[str, Any], model_name: str, conversion: _Conve
     undeclared value; anything else takes any, an absent keyword included (JSON Schema's default).
     """
     additional = schema.get("additionalProperties")
-    if additional is not False:
-        if not isinstance(additional, dict):
-            return dict[str, Any]
-        return dict[str, _convert(additional, f"{model_name}_Value", conversion, depth + 1)]
     # A pattern whose schema is ``false`` declares no key.
     patterns = {pattern: s for pattern, s in schema.get("patternProperties", {}).items() if s is not False}
+    if additional is not False:
+        value: Any = Any
+        if isinstance(additional, dict):
+            value = _convert(additional, f"{model_name}_Value", conversion, depth + 1)
+        return dict[str, conversion.standing_for(value, patterns.values())]
     if not patterns:
         return None
     # Dynamic runtime Unions over a tuple of types; PEP-604 `|` has no
@@ -412,9 +433,9 @@ def _build_property_field(
     alias = prop_name if sanitized_name != prop_name else None
 
     # ``format`` has no validation semantics — carry it as json_schema_extra
-    # so it survives into the re-derived schema.
+    # so it survives into the re-derived schema. A field given none keeps that of its type.
     fmt = prop_schema.get("format")
-    json_schema_extra = {"format": fmt} if fmt is not None else None
+    carried: dict[str, Any] = {"json_schema_extra": {"format": fmt}} if fmt is not None else {}
 
     return (
         prop_model,
@@ -423,7 +444,7 @@ def _build_property_field(
             title=prop_schema.get("title"),
             description=prop_schema.get("description"),
             alias=alias,
-            json_schema_extra=json_schema_extra,
+            **carried,
         ),
     )
 
@@ -468,10 +489,11 @@ def _handle_object_schema(schema: dict[str, Any], model_name: str, conversion: _
 
 def _handle_array_schema(schema: dict[str, Any], model_name: str, conversion: _Conversion, depth: int) -> Any:
     item_schema = schema.get("items")
-    if not isinstance(item_schema, dict) or not item_schema:
-        return list[Any]
-    # A signature cannot say which type stands at which place, so an element may be of the type of any.
     places = schema.get("prefixItems", [])
+    if not isinstance(item_schema, dict) or not item_schema:
+        by_place = item_schema if isinstance(item_schema, list) else []
+        return list[conversion.standing_for(Any, (*places, *by_place))]
+    # A signature cannot say which type stands at which place, so an element may be of the type of any.
     # Dynamic runtime Union over a tuple of types; PEP-604 `|` has no
     # dynamic-tuple form, so the typing.Union subscript is required here.
     element = Union[
@@ -514,7 +536,7 @@ def _convert(schema: dict[str, Any] | bool, model_name: str, conversion: _Conver
         return conversion.types[key][1]
     outermost = key not in conversion.building
     conversion.building.add(key)
-    converted = _convert_node(schema, model_name, conversion, depth)
+    converted = _marked(_convert_node(schema, model_name, conversion, depth), secret_mark(schema))
     if outermost:
         conversion.building.discard(key)
     conversion.types[key] = (schema, converted)

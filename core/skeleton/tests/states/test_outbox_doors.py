@@ -156,10 +156,9 @@ def test_a_call_naming_no_subject_drains_nothing(monkeypatch: pytest.MonkeyPatch
 
 
 def test_a_deferred_calls_own_dispatch_skips_its_saves_subjects(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tai42_skeleton.authz import execution
     from tai42_skeleton.tools.deferred import ToolCallKind
 
-    _stub_identity_binds(monkeypatch, execution)
+    _stub_identity_binds(monkeypatch, continuation_frame)
     spy = spy_on_drains(monkeypatch)
     ctx = StateContext(
         door="api:tools",
@@ -175,6 +174,7 @@ def test_a_deferred_calls_own_dispatch_skips_its_saves_subjects(monkeypatch: pyt
                 "arguments": {},
                 "identity": None,
                 "state_context": ctx.model_dump(mode="json"),
+                "record_frames": [],
             }
             with outbox_apply_scope(9, frozenset({_KEY}), "me"):
                 await ToolCallKind().apply(payload, idempotency_key="9:0")
@@ -286,7 +286,7 @@ def test_a_detached_continuation_and_a_form_reaction_drain_at_dispatch_scope(mon
                 return {}
 
             async with continuation_frame.continuation_scope(
-                "svc-key", "fp", "i-1", ctx, None, (), receives_outcome=False
+                "svc-key", "fp", "i-1", ctx, None, (), (), receives_outcome=False
             ):
                 await continuation._run_continuation(
                     "probe_resume", "i-1", "yes", answered_by="alice", reply_to_medium_message_id=None, params=None
@@ -297,6 +297,7 @@ def test_a_detached_continuation_and_a_form_reaction_drain_at_dispatch_scope(mon
                 fingerprint="fp",
                 state_ctx=ctx,
                 asked_by=[],
+                record_frames=(),
                 interaction_id="i-1",
                 event={},
                 values={},
@@ -349,7 +350,13 @@ def test_a_schedule_fire_drains_its_subject_once_at_its_visit(monkeypatch: pytes
         async with app.app_context(Manifest.model_validate({})):
             _register_probe_tools(inner)
             await fire_schedule_door(
-                "probe_door", {}, subject=_SUBJECT, state_binding=None, contract=None, receives_outcome=True
+                "probe_door",
+                {},
+                subject=_SUBJECT,
+                state_binding=None,
+                binding_owner=None,
+                contract=None,
+                receives_outcome=True,
             )
 
     asyncio.run(run())

@@ -11,10 +11,11 @@ import tai42_skeleton.operations.api_keys as _pkg
 from tai42_skeleton.access_control import management
 from tai42_skeleton.access_control.role_gate import role_reach
 from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, OperationFailedError, operation
-from tai42_skeleton.operations.response_models.api_keys import RouteMappingList, UrlAck
+from tai42_skeleton.operations.response_models.api_keys import RouteMappingList, RouteWriteAck, UrlAck
 from tai42_skeleton.operations.response_models.shared import StringList
 
 from .models import _DISABLED_CODE, _DISABLED_MESSAGE, PublicRoutePin, PublicRouteUnpin
+from .scopes import recorded_route_change, route_write_refusal
 
 
 def _served_routes() -> list[Any]:
@@ -130,21 +131,25 @@ async def list_public_routes() -> list[str]:
     destructive=True,
     errors=[BadRequestError, NotSupportedError],
     request_model=PublicRoutePin,
-    response_model=UrlAck,
+    response_model=RouteWriteAck,
 )
-async def pin_public_route(url: str, pattern: str | None) -> dict[str, str]:
-    """Pin ``url`` public (optionally with a dynamic match ``pattern``)."""
+async def pin_public_route(url: str, pattern: str | None) -> dict[str, Any]:
+    """Pin ``url`` public (optionally with a dynamic match ``pattern``).
+
+    A url pinned public leaves its scope; a scope left with no url is removed from every key that
+    holds it.
+    """
     # OFF: access control disabled → refuse the pin with a named, machine-readable
     # reason rather than operate the AC store under the synthetic admin.
     if not _pkg.access_control_settings().enable:
         raise NotSupportedError(_DISABLED_MESSAGE, extra={"code": _DISABLED_CODE})
     try:
-        await management.pin_route_public(url, pattern)
+        change = await management.pin_route_public(url, pattern)
     except ValueError as exc:
         # A url under a reserved management prefix cannot be pinned public — the
         # control plane must not be usable to de-authenticate itself.
-        raise BadRequestError(str(exc)) from exc
-    return {"url": url}
+        raise route_write_refusal(exc) from exc
+    return {"url": url, **await recorded_route_change(change)}
 
 
 @operation(

@@ -66,3 +66,26 @@ def test_does_not_over_match_other_base_tools():
     # foo_bar's branch belongs to a different base and survives untouched.
     assert reg._extend_tools.get("foo_bar_ext") == "foo_bar"
     assert reg._extend_tools.get("foobar") == "foobar"
+
+
+def test_the_combos_attached_to_a_name_extend_its_next_bind():
+    reg = ToolRegistry({"foo"}, {"foo": [["ext1"]]})
+    _bind(reg, "foo", "foo_ext1")
+    reg.unregister_tool_base("foo")
+    assert list(reg.tool_extensions_iterator("foo")) == [["ext1"]]
+    assert reg.missing_tools == frozenset()
+
+
+def test_the_combos_a_tool_was_registered_with_go_with_it():
+    reg = ToolRegistry(set(), {})
+    reg.register_tool("made", [["ext1"]])
+    _bind(reg, "made", "made_ext1")
+    reg.unregister_tool_base("made")
+    assert list(reg.tool_extensions_iterator("made")) == []
+
+
+def test_attaching_again_replaces_the_combos():
+    reg = ToolRegistry(set(), {})
+    reg.attach("foo", [["ext1"]])
+    reg.attach("foo", [])
+    assert list(reg.tool_extensions_iterator("foo")) == []

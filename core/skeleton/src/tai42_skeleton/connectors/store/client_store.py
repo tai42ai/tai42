@@ -1,7 +1,7 @@
 """The sealed OAuth client store: the clients of the connectors' sign-ins.
 
 Postgres only (table ``connector_oauth_clients``, defined in the skeleton baseline SQL). A row is a
-MANUAL client — the connector's vendor app, which an administrator registered at the vendor (at most
+MANUAL client — the connector's own credentials, registered at the vendor by a person (at most
 one per connector) — or a DYNAMIC client
 the engine registered with an authorization server. Every row is bound to the issuer that issued
 it and is never used with another; issuers are compared with the engine's one issuer comparison.
@@ -22,11 +22,13 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import AsyncIterator, Iterable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, LiteralString, cast, get_args
 
+from psycopg import AsyncConnection, AsyncCursor
 from tai42_contract.connectors.errors import ConnectorError
 from tai42_contract.errors import ErrorKind
 from tai42_kit.clients import client_ctx
@@ -105,8 +107,8 @@ def client_aad(client_row_id: str) -> str:
 
 
 def seal_credentials(client_row_id: str, client_secret: str | None, auth_method: ClientAuthMethod) -> bytes:
-    """Seal a client's secret and authentication method to the row ``client_row_id``."""
-    plaintext = json.dumps({"client_secret": client_secret, "token_endpoint_auth_method": auth_method})
+    """Seal a client's secret and authentication method to the row ``client_row_id``; an empty secret is none."""
+    plaintext = json.dumps({"client_secret": client_secret or None, "token_endpoint_auth_method": auth_method})
     return crypto.encrypt(plaintext.encode("utf-8"), aad=client_aad(client_row_id))
 
 
@@ -134,28 +136,40 @@ def open_row(row: StoredClientRow) -> StoredClient:
 
 
 def select_for_flow(
-    rows: Iterable[StoredClientRow], *, issuer: str, redirect_uri: str, now: datetime
+    rows: Iterable[StoredClientRow],
+    *,
+    issuer: str,
+    redirect_uri: str,
+    now: datetime,
+    held_client_id: str | None = None,
 ) -> StoredClientRow | None:
     """The row a new flow uses among one connector's ``rows`` (newest first), or ``None``.
 
-    The connector's manual row for ``issuer`` when it has one; else the newest dynamic row for
-    ``issuer`` that is not dead, whose secret has not expired and that was registered with exactly
-    ``redirect_uri``. Another issuer's rows are never chosen.
+    Of the usable rows for ``issuer`` — the manual one, and each dynamic one that is not dead, whose
+    secret has not expired and that was registered with exactly ``redirect_uri`` — the client
+    ``held_client_id``, which the grant being renewed was issued to; else the manual row; else the
+    newest dynamic one. Another issuer's rows are never chosen.
     """
-    dynamic: StoredClientRow | None = None
-    for row in rows:
-        if not same_issuer(row.issuer, issuer):
-            continue
-        if row.source == "manual":
-            return row
-        usable = (
-            not row.dead
-            and (row.secret_expires_at is None or row.secret_expires_at > now)
-            and row.redirect_uri == redirect_uri
+    usable = [
+        row
+        for row in rows
+        if same_issuer(row.issuer, issuer)
+        and (
+            row.source == "manual"
+            or (
+                not row.dead
+                and (row.secret_expires_at is None or row.secret_expires_at > now)
+                and row.redirect_uri == redirect_uri
+            )
         )
-        if usable and dynamic is None:
-            dynamic = row
-    return dynamic
+    ]
+    return min(usable, key=lambda row: (row.client_id != held_client_id, row.source != "manual"), default=None)
+
+
+def client_of(rows: Iterable[StoredClientRow], issuer: str, client_id: str) -> StoredClient | None:
+    """The client ``client_id`` of ``issuer`` among one connector's ``rows``, opened, dead ones included."""
+    found = next((row for row in rows if row.client_id == client_id and same_issuer(row.issuer, issuer)), None)
+    return None if found is None else open_row(found)
 
 
 def _row(values: Sequence[Any]) -> StoredClientRow:
@@ -178,7 +192,11 @@ def _row(values: Sequence[Any]) -> StoredClientRow:
 
 
 class ConnectorClientStore:
-    """The Postgres-backed store of manual and dynamic OAuth clients."""
+    """The Postgres-backed store of manual and dynamic OAuth clients.
+
+    A write that takes ``conn`` joins the transaction of the act that hands it its connection;
+    without one it commits by itself.
+    """
 
     @staticmethod
     def _require_configured() -> None:
@@ -188,6 +206,17 @@ class ConnectorClientStore:
     @staticmethod
     def _pool() -> Any:
         return client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT))
+
+    @asynccontextmanager
+    async def _write_cursor(self, conn: AsyncConnection[Any] | None = None) -> AsyncIterator[AsyncCursor[Any]]:
+        """A cursor on the caller's connection, else on one of the pool whose transaction ends with the block."""
+        self._require_configured()
+        if conn is not None:
+            async with conn.cursor() as cur:
+                yield cur
+            return
+        async with self._pool() as pool, pool.connection() as own, own.transaction(), own.cursor() as cur:
+            yield cur
 
     async def _select(self, where: LiteralString, params: Sequence[Any]) -> list[StoredClientRow]:
         self._require_configured()
@@ -201,48 +230,54 @@ class ConnectorClientStore:
 
     # -- the engine's reads -------------------------------------------------------------------
 
-    async def find_for_flow(self, connector_id: str, issuer: str, redirect_uri: str) -> StoredClient | None:
+    async def find_for_flow(
+        self, connector_id: str, issuer: str, redirect_uri: str, *, held_client_id: str | None = None
+    ) -> StoredClient | None:
         """The client a new flow of ``connector_id`` at ``issuer`` uses (see :func:`select_for_flow`), or ``None``."""
-        rows = await self._select("connector_id = %s", (connector_id,))
-        row = select_for_flow(rows, issuer=issuer, redirect_uri=redirect_uri, now=datetime.now(UTC))
+        row = select_for_flow(
+            await self.of_connector(connector_id),
+            issuer=issuer,
+            redirect_uri=redirect_uri,
+            now=datetime.now(UTC),
+            held_client_id=held_client_id,
+        )
         return None if row is None else open_row(row)
 
     async def get(self, connector_id: str, issuer: str, client_id: str) -> StoredClient | None:
         """The client a grant was issued to, dead rows included, or ``None``."""
         rows = await self._select("connector_id = %s AND client_id = %s", (connector_id, client_id))
-        for row in rows:
-            if same_issuer(row.issuer, issuer):
-                return open_row(row)
-        return None
+        return client_of(rows, issuer, client_id)
+
+    async def of_connector(self, connector_id: str) -> list[StoredClientRow]:
+        """Every client row of ``connector_id``, newest first, still sealed."""
+        return await self._select("connector_id = %s", (connector_id,))
+
+    async def _manual_row(self, connector_id: str) -> StoredClientRow | None:
+        rows = await self._select("connector_id = %s AND source = 'manual'", (connector_id,))
+        return rows[0] if rows else None
 
     async def manual_issuer(self, connector_id: str) -> str | None:
-        """The issuer of the connector's manual client (its vendor app), or ``None`` when it has none."""
-        manual = await self.manual(connector_id)
-        return None if manual is None else manual.issuer
+        """The issuer of the connector's manual client, or ``None`` when it has none; the row stays sealed."""
+        row = await self._manual_row(connector_id)
+        return None if row is None else row.issuer
 
     async def manual(self, connector_id: str) -> StoredClient | None:
-        """The connector's manual client (its vendor app), opened, or ``None`` when it has none."""
-        rows = await self._select("connector_id = %s AND source = 'manual'", (connector_id,))
-        return open_row(rows[0]) if rows else None
+        """The connector's manual client, opened, or ``None`` when it has none."""
+        row = await self._manual_row(connector_id)
+        return None if row is None else open_row(row)
 
-    async def delete_manual(self, connector_id: str) -> bool:
-        """Delete the connector's manual client (its vendor app); returns whether one was deleted."""
-        self._require_configured()
-        async with self._pool() as pool, pool.connection() as conn, conn.cursor() as cur:
+    async def delete_manual(
+        self, connector_id: str, *, conn: AsyncConnection[Any] | None = None
+    ) -> StoredClientRow | None:
+        """Delete the connector's manual client; returns the row deleted, still sealed, or ``None`` when none was."""
+        async with self._write_cursor(conn) as cur:
             await cur.execute(
-                "DELETE FROM connector_oauth_clients WHERE connector_id = %s AND source = 'manual'", (connector_id,)
+                "DELETE FROM connector_oauth_clients WHERE connector_id = %s AND source = 'manual' "  # noqa: S608 constant fragment
+                f"RETURNING {_COLUMNS}",
+                (connector_id,),
             )
-            return cur.rowcount > 0
-
-    async def has_rows(self, connector_id: str) -> bool:
-        """Whether any client row (live, expired or dead) is stored for ``connector_id``."""
-        self._require_configured()
-        async with self._pool() as pool, read_connection(pool) as conn, conn.cursor() as cur:
-            await cur.execute(
-                "SELECT EXISTS (SELECT 1 FROM connector_oauth_clients WHERE connector_id = %s)", (connector_id,)
-            )
-            found = await cur.fetchone()
-        return bool(found and found[0])
+            values = await cur.fetchone()
+        return None if values is None else _row(values)
 
     async def sources(self, connector_ids: Sequence[str]) -> dict[str, StoredClientSource]:
         """For each of ``connector_ids`` that holds a usable stored client, which kind it holds.
@@ -276,27 +311,34 @@ class ConnectorClientStore:
         client_id: str,
         client_secret: str | None,
         auth_method: ClientAuthMethod,
+        *,
+        conn: AsyncConnection[Any] | None = None,
     ) -> StoredClient:
-        """Store the connector's manual client (its vendor app), replacing the one it holds, in one statement.
+        """Store the connector's manual client, replacing the one it holds.
 
-        The row takes a new ``client_row_id`` (its blob is sealed to it).
+        The row takes a new ``client_row_id`` (its blob is sealed to it), and the place of a dynamic
+        row of the same client.
         """
         self._require_configured()
         if auth_method not in CLIENT_AUTH_METHODS:
             raise ValueError(f"unknown token endpoint authentication method {auth_method!r}")
         row_id = str(uuid.uuid4())
         blob = seal_credentials(row_id, client_secret, auth_method)
-        async with self._pool() as pool, pool.connection() as conn, conn.cursor() as cur:
+        async with self._write_cursor(conn) as cur:
             await cur.execute(
-                "INSERT INTO connector_oauth_clients "
+                "DELETE FROM connector_oauth_clients "
+                "WHERE connector_id = %s AND issuer = %s AND client_id = %s AND source = 'dynamic'",
+                (connector_id, issuer, client_id),
+            )
+            await cur.execute(
+                "INSERT INTO connector_oauth_clients "  # noqa: S608 constant fragment
                 "(client_row_id, connector_id, issuer, client_id, source, encrypted_blob) "
                 "VALUES (%s, %s, %s, %s, 'manual', %s) "
                 "ON CONFLICT (connector_id) WHERE source = 'manual' DO UPDATE "
                 "SET client_row_id = EXCLUDED.client_row_id, issuer = EXCLUDED.issuer, "
                 "    client_id = EXCLUDED.client_id, redirect_uri = NULL, secret_expires_at = NULL, "
                 "    dead = false, encrypted_blob = EXCLUDED.encrypted_blob, created_at = now(), updated_at = now() "
-                "RETURNING client_row_id, connector_id, issuer, client_id, source, redirect_uri, secret_expires_at, "
-                "dead, encrypted_blob, created_at, updated_at",
+                f"RETURNING {_COLUMNS}",
                 (uuid.UUID(row_id), connector_id, issuer, client_id, blob),
             )
             values = await cur.fetchone()
@@ -305,18 +347,22 @@ class ConnectorClientStore:
         return open_row(_row(values))
 
     async def add_dynamic(self, connector_id: str, issuer: str, registered: RegisteredClient) -> StoredClient:
-        """Insert a dynamically registered client; dynamic rows are never overwritten."""
+        """Store a dynamically registered client; the row of a client id the server gave before is renewed whole."""
         self._require_configured()
         row_id = str(uuid.uuid4())
         blob = seal_credentials(row_id, registered.client_secret, registered.auth_method)
-        async with self._pool() as pool, pool.connection() as conn, conn.cursor() as cur:
+        async with self._write_cursor() as cur:
             await cur.execute(
-                "INSERT INTO connector_oauth_clients "
+                "INSERT INTO connector_oauth_clients "  # noqa: S608 constant fragment
                 "(client_row_id, connector_id, issuer, client_id, source, redirect_uri, secret_expires_at, "
                 " encrypted_blob) "
                 "VALUES (%s, %s, %s, %s, 'dynamic', %s, %s, %s) "
-                "RETURNING client_row_id, connector_id, issuer, client_id, source, redirect_uri, secret_expires_at, "
-                "dead, encrypted_blob, created_at, updated_at",
+                "ON CONFLICT ON CONSTRAINT connector_oauth_clients_natural_key DO UPDATE "
+                "SET client_row_id = EXCLUDED.client_row_id, redirect_uri = EXCLUDED.redirect_uri, "
+                "    secret_expires_at = EXCLUDED.secret_expires_at, dead = false, "
+                "    encrypted_blob = EXCLUDED.encrypted_blob, created_at = now(), updated_at = now() "
+                "WHERE connector_oauth_clients.source = 'dynamic' "
+                f"RETURNING {_COLUMNS}",
                 (
                     uuid.UUID(row_id),
                     connector_id,
@@ -329,7 +375,9 @@ class ConnectorClientStore:
             )
             values = await cur.fetchone()
         if values is None:
-            raise ConnectorError(f"storing a dynamic client of connector {connector_id!r} returned no row")
+            raise ConnectorError(
+                f"the client {registered.client_id!r} registered for connector {connector_id!r} is the one set by hand"
+            )
         return open_row(_row(values))
 
     async def mark_dead(self, client_row_id: str) -> bool:
@@ -337,8 +385,7 @@ class ConnectorClientStore:
 
         Returns whether a row was marked (``False``: no such dynamic row).
         """
-        self._require_configured()
-        async with self._pool() as pool, pool.connection() as conn, conn.cursor() as cur:
+        async with self._write_cursor() as cur:
             await cur.execute(
                 "UPDATE connector_oauth_clients SET dead = true, updated_at = now() "
                 "WHERE client_row_id = %s AND source = 'dynamic' RETURNING client_row_id",
@@ -347,10 +394,9 @@ class ConnectorClientStore:
             marked = await cur.fetchone()
         return marked is not None
 
-    async def delete_for_connector(self, connector_id: str) -> int:
+    async def delete_for_connector(self, connector_id: str, *, conn: AsyncConnection[Any] | None = None) -> int:
         """Delete every client row of ``connector_id``; returns how many were deleted."""
-        self._require_configured()
-        async with self._pool() as pool, pool.connection() as conn, conn.cursor() as cur:
+        async with self._write_cursor(conn) as cur:
             await cur.execute("DELETE FROM connector_oauth_clients WHERE connector_id = %s", (connector_id,))
             return cur.rowcount
 
@@ -370,8 +416,7 @@ class ConnectorClientStore:
 
     async def rewrite_blob(self, client_row_id: str, new_blob: bytes, *, expected_blob: bytes) -> bool:
         """Compare-and-set a row's sealed blob; ``False`` when the row changed or is gone."""
-        self._require_configured()
-        async with self._pool() as pool, pool.connection() as conn, conn.cursor() as cur:
+        async with self._write_cursor() as cur:
             await cur.execute(
                 "UPDATE connector_oauth_clients SET encrypted_blob = %s, updated_at = now() "
                 "WHERE client_row_id = %s AND encrypted_blob = %s RETURNING client_row_id",
@@ -381,58 +426,55 @@ class ConnectorClientStore:
         return written is not None
 
     async def restore(self, rows: Sequence[StoredClientRow], *, overwrite: bool) -> list[RestoreClientRowResult]:
-        """Write each row whole, its ``client_row_id`` kept (its blob is sealed to it), one savepoint per row.
+        """Write each row whole, its ``client_row_id`` kept (its blob is sealed to it), in one transaction.
 
         A row conflicts with the stored rows that share its natural key (``connector_id``,
         ``issuer``, ``client_id``) or its ``client_row_id``, and, for a manual row, with the
         connector's other manual row. Without ``overwrite`` a conflicting row is ``skipped_existing``
         and nothing is touched; with it the conflicting rows are replaced by the imported one
-        (``replaced``). Any database error aborts the restore.
+        (``replaced``). Any database error aborts the restore, and no row of it stands.
         """
         self._require_configured()
         results: list[RestoreClientRowResult] = []
-        async with self._pool() as pool, pool.connection() as conn, conn.cursor() as cur:
+        async with self._pool() as pool, pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             for row in rows:
                 row_uuid = uuid.UUID(row.client_row_id)
-                async with conn.transaction():
-                    await cur.execute(
-                        "SELECT client_row_id FROM connector_oauth_clients "
-                        "WHERE client_row_id = %s OR (connector_id = %s AND issuer = %s AND client_id = %s) "
-                        "OR (%s AND connector_id = %s AND source = 'manual')",
-                        (
-                            row_uuid,
-                            row.connector_id,
-                            row.issuer,
-                            row.client_id,
-                            row.source == "manual",
-                            row.connector_id,
-                        ),
-                    )
-                    conflicts = [values[0] for values in await cur.fetchall()]
-                    if conflicts and not overwrite:
-                        results.append(RestoreClientRowResult(str(row_uuid), "skipped_existing"))
-                        continue
-                    if conflicts:
-                        await cur.execute(
-                            "DELETE FROM connector_oauth_clients WHERE client_row_id = ANY(%s)", (conflicts,)
-                        )
-                    await cur.execute(
-                        f"INSERT INTO connector_oauth_clients ({_COLUMNS}) "  # noqa: S608 constant fragment
-                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                        (
-                            row_uuid,
-                            row.connector_id,
-                            row.issuer,
-                            row.client_id,
-                            row.source,
-                            row.redirect_uri,
-                            row.secret_expires_at,
-                            row.dead,
-                            row.encrypted_blob,
-                            row.created_at,
-                            row.updated_at,
-                        ),
-                    )
+                await cur.execute(
+                    "SELECT client_row_id FROM connector_oauth_clients "
+                    "WHERE client_row_id = %s OR (connector_id = %s AND issuer = %s AND client_id = %s) "
+                    "OR (%s AND connector_id = %s AND source = 'manual')",
+                    (
+                        row_uuid,
+                        row.connector_id,
+                        row.issuer,
+                        row.client_id,
+                        row.source == "manual",
+                        row.connector_id,
+                    ),
+                )
+                conflicts = [values[0] for values in await cur.fetchall()]
+                if conflicts and not overwrite:
+                    results.append(RestoreClientRowResult(str(row_uuid), "skipped_existing"))
+                    continue
+                if conflicts:
+                    await cur.execute("DELETE FROM connector_oauth_clients WHERE client_row_id = ANY(%s)", (conflicts,))
+                await cur.execute(
+                    f"INSERT INTO connector_oauth_clients ({_COLUMNS}) "  # noqa: S608 constant fragment
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    (
+                        row_uuid,
+                        row.connector_id,
+                        row.issuer,
+                        row.client_id,
+                        row.source,
+                        row.redirect_uri,
+                        row.secret_expires_at,
+                        row.dead,
+                        row.encrypted_blob,
+                        row.created_at,
+                        row.updated_at,
+                    ),
+                )
                 results.append(RestoreClientRowResult(str(row_uuid), "replaced" if conflicts else "created"))
         return results
 

@@ -35,6 +35,7 @@ pytestmark = pytest.mark.usefixtures(
 
 
 _TOOLS = "tests.app._fixtures.pause_tools"
+_RUN_KINDS = "tests.app._fixtures.run_kind_tools"
 _EXTENSIONS = "tests.app._fixtures.pause_extensions"
 _REFUSAL = (
     "tool {!r} returned a park signal but does not declare that it can pause; "
@@ -213,6 +214,28 @@ def test_pauses_answers_for_tools_presets_and_branches():
         "echo": False,
         "no_such_tool": False,
     }
+
+
+def test_a_preset_made_again_over_another_tool_answers_as_that_tool():
+    manifest = Manifest.model_validate(
+        {"tools": [{"title": "pauses", "module": _TOOLS}, {"title": "kinds", "module": _RUN_KINDS}]}
+    )
+
+    async def run() -> None:
+        async with app.app_context(manifest):
+            await app.preset_manager.register("p_park", "declared_park", {}, [], "d")
+            await app.preset_manager.register("p_model", "model_job", {}, [], "d")
+            assert await app.tools.pauses("p_park")
+            assert await app.tools.run_kind("p_model") == "model-call"
+
+            for name in ("p_park", "p_model"):
+                await app.preset_manager.remove(name)
+                await app.preset_manager.register(name, "echo", {}, [], "d")
+
+            assert not await app.tools.pauses("p_park")
+            assert await app.tools.run_kind("p_model") == "tool"
+
+    asyncio.run(run())
 
 
 def test_the_registry_is_empty_after_a_boot_reset():

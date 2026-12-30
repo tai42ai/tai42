@@ -28,6 +28,7 @@ from typing import Any
 
 import pytest
 
+from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, post_inbound
 from tai42_e2e.manifests import (
     BRIDGE_STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS,
     BRIDGE_TWILIO_CLIENT,
@@ -39,7 +40,7 @@ from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.state_records import declare_state
 from tai42_e2e.waiting import wait_absent_async, wait_for_async
 
-from ._bridge_support import TWILIO_INBOUND_PATH, TWILIO_STATUS_PATH, BridgeHarness, answer_record, post_inbound
+from ._bridge_support import TWILIO_STATUS_PATH, BridgeHarness, answer_record
 
 pytestmark = [
     pytest.mark.needs(
@@ -63,9 +64,9 @@ def _injection(field: str) -> dict[str, Any]:
     return {"jq": {"content": rf'"\(.m.note // "none")|\($input.{field})"'}, "into": field}
 
 
-# The ``mark`` program writes ``<label>:<status>``; ``status`` is handed in when the reply lands.
 # The longest the stub holds a send: past the drain bound, below the channel's own send timeout.
 _HOLD_CEILING_SECONDS = 25.0
+# The ``mark`` program writes ``<label>:<status>``; ``status`` is handed in when the reply lands.
 _MARK_JQ = '[{op: "set", path: ["note"], value: ($input.label + ":" + $input.status)}]'
 
 

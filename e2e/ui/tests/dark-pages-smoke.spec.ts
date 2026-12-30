@@ -5,7 +5,8 @@
  * studio stack now serves the REAL default surface (`build_studio_stack` runs
  * `default_routers="all"`), so each Studio nav page is reachable — this walks the
  * grouped nav, opens every feature page FROM the nav, and asserts it RENDERS:
- * its own page heading is present AND no loud failure surface is shown.
+ * its own page heading is present AND no loud failure surface is shown. The Settings
+ * page's Sandbox profiles tab, which reads a router of its own, is opened too.
  *
  * "Renders" = the real page heading is visible and NEITHER loud failure surface is
  * present: the app/route error boundary and the reused inline `ErrorState` both
@@ -46,9 +47,11 @@ test.describe('', { tag: needs('setting:default-routers-all') }, () => {
     { navLabel: 'Agents', heading: 'Agents' },
     { navLabel: 'Sessions', heading: 'Sessions' },
     { navLabel: 'Presets', heading: 'Presets' },
+    { navLabel: 'Variables', heading: 'Variables' },
+    { navLabel: 'My things', heading: 'My things' },
     // Connections. The MCP config editor lives on the Manifest screen (its secret-ref flow is
     // covered by mcp-secret-ref.spec.ts); sub-MCP is the Served endpoints page.
-    { navLabel: 'Connections', heading: 'Connections' },
+    { navLabel: 'Connectors', heading: 'Connectors' },
     // Doors: the Doors page, then the pages the door registry names.
     { navLabel: 'Doors', heading: 'Doors' },
     { navLabel: 'Conversations', heading: 'Conversations' },
@@ -124,4 +127,12 @@ test.describe('', { tag: needs('setting:default-routers-all') }, () => {
       await assertPageRenders(page, heading);
     });
   }
+
+  test('the Settings page opens its Sandbox profiles tab and renders', async ({ page }) => {
+    await seedCredential(page);
+    await page.goto('/settings');
+    await page.getByRole('tab', { name: 'Sandbox profiles', exact: true }).click();
+    await expect(page.getByRole('rowheader', { name: 'default', exact: true })).toBeVisible();
+    await assertPageRenders(page, 'Settings');
+  });
 });

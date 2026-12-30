@@ -24,9 +24,11 @@ from tai42_sandbox_local.holder import (
     HolderPlan,
     serve,
 )
-from tai42_sandbox_local.session_root import PRIVATE_TMP_MOUNT
+from tai42_sandbox_local.session_root import PRIVATE_DIR_MOUNT, PRIVATE_TMP_MOUNT
 
 _CLONE_NEWUSER = 0x10000000
+
+_PRIVATE_MOUNTS = {PRIVATE_TMP_MOUNT: "tmp", PRIVATE_DIR_MOUNT: "platform"}
 
 
 def main(bin_directory: Path, plan: HolderPlan) -> int:
@@ -43,9 +45,12 @@ def main(bin_directory: Path, plan: HolderPlan) -> int:
     if report.exists():
         print(report.read_text().strip(), flush=True)
         return 1
-    private_tmp = compute / "fake-private-tmp"
-    private_tmp.mkdir()
-    paths = {disk.target: disk.source for disk in plan.root.disks} | {PRIVATE_TMP_MOUNT: str(private_tmp)}
+    private = {mount: compute / f"fake-private-{name}" for mount, name in _PRIVATE_MOUNTS.items()}
+    for directory in private.values():
+        directory.mkdir()
+    paths = {disk.target: disk.source for disk in plan.root.disks} | {
+        mount: str(directory) for mount, directory in private.items()
+    }
     if ctypes.CDLL(None, use_errno=True).unshare(_CLONE_NEWUSER) != 0:
         print(f"make the namespaces: errno {ctypes.get_errno()}", flush=True)
         return 1

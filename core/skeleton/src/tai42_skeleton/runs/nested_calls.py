@@ -13,7 +13,9 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-from tai42_skeleton.runs.recorded_values import RowJson, error_text, json_value, recordable, row_json
+from tai42_kit.utils.error_text import error_text
+
+from tai42_skeleton.runs.recorded_values import RowJson, json_value, recordable, row_json
 
 # One shared list: a task created inside the armed block runs on a copy of the context and adds to the same list.
 _nested_calls: ContextVar[list[dict[str, Any]] | None] = ContextVar("tai42_nested_calls", default=None)
@@ -62,7 +64,7 @@ def taking_engine_call_id() -> Iterator[str | None]:
 
 
 def arguments_digest(arguments: Mapping[str, Any]) -> str:
-    """The digest a call's entry names its arguments by."""
+    """The digest a call's entry names its ``arguments`` by, as the call's records hold them."""
     return hashlib.sha256(json.dumps(json_value(arguments), sort_keys=True).encode()).hexdigest()
 
 
@@ -71,7 +73,7 @@ def _called(name: str) -> str:
 
 
 def recorded_digest(name: str, arguments: Mapping[str, Any]) -> str | None:
-    """The digest of nested call ``name``'s ``arguments``; ``None``, and logged, where they cannot be encoded."""
+    """The digest of ``name``'s recorded ``arguments``; ``None``, and logged, where they cannot be encoded."""
     return recordable(_called(name), "arguments_digest", arguments_digest, arguments).get("arguments_digest")
 
 
@@ -97,14 +99,16 @@ def nested_call_entry(
     attempts: list[dict[str, Any]],
     cost_usd: float | None,
     connection: dict[str, Any] | None,
+    principal: str | None = None,
 ) -> dict[str, Any]:
     """The entry of one nested call on its run's row.
 
     ``call_id`` is the engine's own id of the call, ``None`` where no engine made it; ``outcome`` its ``ok`` beside
     its ``result`` or its ``error``; ``cost_usd`` what the call cost, the calls inside it included; ``connection``
-    the one it used itself.
+    the one it used itself; ``principal`` the display name of whom it ran as, given, and held, only where that is
+    not the row's principal.
     """
-    return {
+    entry = {
         "call_id": call_id,
         "name": name,
         "arguments_digest": arguments_digest,
@@ -113,6 +117,7 @@ def nested_call_entry(
         "cost_usd": cost_usd,
         "connection": connection,
     }
+    return entry if principal is None else {**entry, "principal": principal}
 
 
 def _part_json(part: Any) -> bytes:

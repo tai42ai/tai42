@@ -2,7 +2,7 @@
 
 A session is idle when no turn runs or waits and nothing opens or closes (``idle``, ``failed`` or
 ``expired``), no work is open, no command is queued but a sleep or a remove (the ones that ask), and
-the latest of its turn, work and files clocks is more than its ``idle_shutdown_seconds`` ago.
+the latest of its turn, work and files clocks is more than its ``idle_seconds`` ago.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ def idle_by_record(record: SessionRecord, now: datetime) -> bool:
     """The record's half of the definition: its state, its open work and its clocks."""
     if record.state not in _IDLE_STATES or record.open_work:
         return False
-    return now - last_activity(record) > timedelta(seconds=record.idle_shutdown_seconds)
+    return now - last_activity(record) > timedelta(seconds=record.idle_seconds)
 
 
 async def is_idle(write: SessionWrite, record: SessionRecord, now: datetime) -> bool:

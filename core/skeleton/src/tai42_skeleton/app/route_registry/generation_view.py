@@ -18,7 +18,10 @@ __all__ = ["GenerationView"]
 
 
 class GenerationView[T]:
-    """A value ``build`` derives from the committed generation's routes, memoized against the registry version."""
+    """A value ``build`` derives from the committed generation's routes, memoized against the registry version.
+
+    ``build`` is given the routes in serving order (:meth:`RouteRegistry.serving_routes`).
+    """
 
     def __init__(self, registry: RouteRegistry, build: Callable[[list[RouteMetadata]], T]) -> None:
         """Derive the value from ``registry``'s committed generation through ``build``."""
@@ -34,7 +37,7 @@ class GenerationView[T]:
             # read rebuilds. Reading it after would stamp the value with a version whose routes it
             # does not hold.
             version = self._registry.version
-            self._held = (version, self._build(self._registry.live_routes()))
+            self._held = (version, self._build(self._registry.serving_routes()))
         return self._held[1]
 
     def reset(self) -> None:

@@ -1,4 +1,4 @@
-"""The two mid-form reaction routes — the unauthenticated channel-callback sibling (under the
+"""The two mid-form reaction routes — the unauthenticated callback sibling (under the
 ticket) and the authenticated in-app sibling (under the answer door's correlation) — both route
 every reaction through the ONE ``react`` chokepoint with the caps/correlation of the answer
 route each is a sibling of, adding nothing."""
@@ -6,7 +6,6 @@ route each is a sibling of, adding nothing."""
 from __future__ import annotations
 
 import json
-import sys
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -17,8 +16,8 @@ from tai42_contract.interactions import (
     InteractionResponse,
 )
 
+from tai42_skeleton.interactions import callback_claim, reaction_failed
 from tai42_skeleton.interactions import reaction as reaction_module
-from tai42_skeleton.interactions import reaction_failed
 from tai42_skeleton.interactions.withdrawal import ask_withdrawn_text
 from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.operations.errors import ConflictError, ForbiddenError, UpstreamError
@@ -26,11 +25,6 @@ from tai42_skeleton.routers import interactions as router
 
 from ..._http_responses import response_data, response_error, response_json
 from ._harness import _identity, _seed_reacting_form, make_request
-
-# The callback door reads ``enforce_submitted_check`` as its OWN module global; resolve the submodule
-# through ``sys.modules`` (the package attribute ``callback`` is the route function, not the module) so
-# a test can stub the check on it.
-callback_module = sys.modules["tai42_skeleton.routers.interactions.callback"]
 
 
 def _reacting_req(
@@ -205,9 +199,9 @@ async def test_react_operation_logs_an_invalid_update_once_without_its_text(wire
     ]
 
 
-# === the server-side submitted check on the channel-callback answer door ====
+# === the server-side submitted check on the callback answer door ====
 #
-# The channel-typed callback answer door (``_claim_channel_typed``) runs the form's
+# The callback answer door runs the form's
 # ``submitted`` handler, after the schema check and before the record, via
 # ``enforce_submitted_check``. The answer is POSTed DIRECTLY under the ticket with NO prior
 # reaction call; a handler returning per-field errors refuses the answer as a 400 carrying
@@ -276,13 +270,13 @@ async def test_callback_answer_submitted_clean_records_the_answer(wired, fake_cl
 async def _end_before_the_submit_check(wired, fake_client_ctx, end) -> None:
     """Run the door's submit check only after ``end`` resolved the form: the race between its read and its check."""
     _wire_submitted(wired, fake_client_ctx, returns={}, captured={})
-    real_check = callback_module.enforce_submitted_check
+    real_check = callback_claim.enforce_submitted_check
 
     async def _check(interaction_id, *args):
         await end(interaction_id)
         await real_check(interaction_id, *args)
 
-    wired.monkeypatch.setattr(callback_module, "enforce_submitted_check", _check)
+    wired.monkeypatch.setattr(callback_claim, "enforce_submitted_check", _check)
 
 
 async def test_callback_answer_whose_form_was_answered_before_its_submit_check_is_already_answered(
@@ -307,7 +301,7 @@ async def test_callback_answer_whose_form_was_answered_before_its_submit_check_i
 
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=body))
 
-    # The reply a channel's answer door settles its card from: someone else's answer won.
+    # Someone else's answer won.
     assert resp.status_code == 200
     assert response_json(resp) == {"data": {"status": "already_answered"}}
 

@@ -8,6 +8,7 @@ from contextlib import nullcontext
 import pytest
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
 
+from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import NoStorageProviderError, ResourceManager
 
@@ -23,6 +24,7 @@ async def test_dead_by_default_raises_loudly() -> None:
         StorageRegistry().provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )  # provider is None
 
@@ -43,6 +45,7 @@ async def test_render_by_id_with_registered_provider() -> None:
         registry.provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
 
@@ -56,6 +59,7 @@ async def test_render_by_content_needs_no_provider() -> None:
         StorageRegistry().provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
 
@@ -72,6 +76,7 @@ async def test_upload_then_render() -> None:
         registry.provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
 
@@ -95,6 +100,7 @@ async def test_load_rejects_traversal_id() -> None:
         registry.provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
 
@@ -114,6 +120,7 @@ async def test_load_accepts_clean_id() -> None:
         registry.provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
     data, _mime = await manager.load("clean/name.j2", with_mime=False)
@@ -135,6 +142,7 @@ async def test_load_and_fetch_refuse_a_non_canonical_key_with_the_guard_message(
         registry.provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
     message = f"non-canonical store key {key!r}: a key is '/'-separated names with no empty, '.' or '..' segment"
@@ -157,6 +165,7 @@ async def test_resolve_image_rejects_traversal_id() -> None:
         registry.provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
 
@@ -185,6 +194,7 @@ async def test_render_and_fetch_by_id_reject_traversal() -> None:
         registry.provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
 
@@ -220,6 +230,7 @@ async def test_delete_template_missing_is_noop_at_the_store_seam() -> None:
         registry.provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
 
@@ -232,12 +243,14 @@ def test_every_manager_carries_a_new_epoch() -> None:
         None,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
     second = ResourceManager(
         None,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
     assert second.epoch > first.epoch
@@ -257,6 +270,7 @@ def test_each_local_eviction_seam_bumps_the_generation_once(evict) -> None:
         None,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
     evict(rm)
@@ -275,6 +289,7 @@ def test_cache_enabled_reads_the_settings(monkeypatch: pytest.MonkeyPatch) -> No
             None,
             on_evicted=lambda _eviction: None,
             held_templates=app_held_templates,
+            held_alone=agent_holders_of,
             stored_uses=EveryStoredIdUsable,
         ).cache_enabled
         is False
@@ -285,6 +300,7 @@ def test_cache_enabled_reads_the_settings(monkeypatch: pytest.MonkeyPatch) -> No
             None,
             on_evicted=lambda _eviction: None,
             held_templates=app_held_templates,
+            held_alone=agent_holders_of,
             stored_uses=EveryStoredIdUsable,
         ).cache_enabled
         is True

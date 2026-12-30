@@ -1,7 +1,7 @@
-"""What a caller reads of the consumers that bind a state.
+"""What a caller reads of a state's holders.
 
-A consumer that is an owned record is named to a caller that may open the record; the others of its
-kind read as one count. The delete's guard and the listing's count read every consumer, whoever asks.
+A holder that is an owned record is named to a caller that may open the record; the others of its
+kind read as one count holder. The delete's guard and the listing's count read every holder, whoever asks.
 """
 
 from __future__ import annotations
@@ -10,13 +10,15 @@ from typing import Any
 
 import pytest
 from tai42_contract.states.errors import DeclarationInUseError
-from tai42_contract.states.models import ConsumerLink, ConsumerRow
+from tai42_contract.states.ownership import StateOwnership
+from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.operations import states as states_ops
 from tai42_skeleton.states.service import StatesService
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.caller_reach import CALLER, bound_caller
+from .._fakes.live_principals import every_owner_live
 from .._fakes.owned_records import FixtureRecord, registered_records
 from .fake_service_store import _STATE
 
@@ -27,28 +29,37 @@ _SHARED = FixtureRecord(owner="someone-else", visibility="shared", shared_with=[
 _READS = {"presets": "read", "hooks": "read"}
 
 
-def _row(kind: str, name: str, owned_kind: str | None) -> ConsumerRow:
-    return ConsumerRow(
-        kind=kind, name=name, detail=f"binds {name}", link=ConsumerLink(token="presets"), owned_kind=owned_kind
-    )
+@pytest.fixture(autouse=True)
+def _one_principal_and_no_library(monkeypatch: pytest.MonkeyPatch, empty_jq_library: None) -> None:
+    """Each principal is its own and live."""
+    every_owner_live(monkeypatch)
 
 
-def _count(kind: str, count: int, why: str) -> ConsumerRow:
-    return ConsumerRow(kind=kind, detail=f"{count} {why}", withheld=count)
+def _row(kind: str, name: str, tag: str, *, owned: bool = True) -> ReferenceHolder:
+    return ReferenceHolder(kind=kind, tag=tag, name=name, summary=_line(kind, name), owned_kind=tag if owned else None)
 
 
-async def _bound_state(monkeypatch: pytest.MonkeyPatch, svc: StatesService, rows: list[ConsumerRow]) -> None:
-    async def lister(_state: str) -> list[ConsumerRow]:
-        return rows
+def _line(kind: str, name: str) -> str:
+    return f"{kind} {name!r} binds state 'alerts'"
+
+
+def _count(kind: str, tag: str, count: int, why: str) -> ReferenceHolder:
+    return ReferenceHolder(kind=kind, tag=tag, name=tag, locator={"count": count}, summary=f"{kind}: {count} {why}")
+
+
+async def _bound_state(monkeypatch: pytest.MonkeyPatch, svc: StatesService, rows: list[ReferenceHolder]) -> None:
+    async def lister(_states: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
+        return {"alerts": rows}
 
     monkeypatch.setattr(states_ops, "states_facet", lambda: svc)
     await svc.put_declaration(_STATE)
+    svc._store.own_state("alerts", StateOwnership(owner=CALLER))  # type: ignore[attr-defined]
     svc.register_consumer_lister("fixture", lister)
 
 
-async def _read() -> list[ConsumerRow]:
+async def _read() -> list[ReferenceHolder]:
     served: list[dict[str, Any]] = await states_ops.state_consumers("alerts")
-    return [ConsumerRow.model_validate(row) for row in served]
+    return [ReferenceHolder.model_validate(row) for row in served]
 
 
 async def test_two_people_read_each_their_own_preset_and_the_other_s_as_a_count(
@@ -58,10 +69,10 @@ async def test_two_people_read_each_their_own_preset_and_the_other_s_as_a_count(
     await _bound_state(monkeypatch, unbound_svc, rows)
     registered_records(monkeypatch, {"presets": {"greeter": _OWN, "ledger": _OTHERS}})
     with bound_caller(monkeypatch, _READS):
-        assert await _read() == [rows[0], _count("preset", 1, "you may not read")]
+        assert await _read() == [rows[0], _count("preset", "presets", 1, "you may not read")]
     registered_records(monkeypatch, {"presets": {"greeter": _OTHERS, "ledger": _OWN}})
     with bound_caller(monkeypatch, _READS):
-        assert await _read() == [_count("preset", 1, "you may not read"), rows[1]]
+        assert await _read() == [_count("preset", "presets", 1, "you may not read"), rows[1]]
 
 
 async def test_a_shared_record_is_named_while_the_role_reads_its_kind_s_feature(
@@ -73,29 +84,26 @@ async def test_a_shared_record_is_named_while_the_role_reads_its_kind_s_feature(
     with bound_caller(monkeypatch, _READS):
         assert await _read() == rows
     with bound_caller(monkeypatch, {"states": "write", "hooks": "read"}):
-        assert await _read() == [_count("relay", 1, "not readable with your role")]
+        assert await _read() == [_count("relay", "presets", 1, "not readable with your role")]
 
 
-async def test_each_kind_reads_as_one_count_and_a_row_that_is_no_record_as_it_is(
+async def test_each_kind_reads_as_one_count_and_a_holder_of_no_owned_kind_as_it_is(
     monkeypatch: pytest.MonkeyPatch, unbound_svc: StatesService
 ) -> None:
-    plain = _row("relay", "main", None)
-    muted = ConsumerRow(kind="schedule", unavailable="no scheduling backend")
+    plain = _row("relay", "main", "hooks", owned=False)
     rows = [
         _row("hook", "nightly", "hooks"),
         plain,
         _row("preset", "greeter", "presets"),
-        muted,
         _row("hook", "hourly", "hooks"),
     ]
     await _bound_state(monkeypatch, unbound_svc, rows)
     registered_records(monkeypatch, {"presets": {"greeter": _OTHERS}, "hooks": {"nightly": _OTHERS, "hourly": _OTHERS}})
     with bound_caller(monkeypatch, _READS):
         assert await _read() == [
-            _count("hook", 2, "you may not read"),
+            _count("hook", "hooks", 2, "you may not read"),
             plain,
-            _count("preset", 1, "you may not read"),
-            muted,
+            _count("preset", "presets", 1, "you may not read"),
         ]
 
 
@@ -135,9 +143,14 @@ async def test_the_delete_s_refusal_names_what_the_caller_may_open_and_counts_th
     with bound_caller(monkeypatch, _READS), pytest.raises(DeclarationInUseError) as refused:
         await unbound_svc.delete_declaration("alerts")
     assert str(refused.value) == (
-        "state 'alerts' is still bound by hook:nightly, preset: 2 you may not read, preset:digest"
-        " — remove the binding(s) first; the others need their owners"
+        "state 'alerts' cannot be deleted — held by:\n"
+        "- preset: 2 you may not read\n"
+        "- hook 'nightly' binds state 'alerts'\n"
+        "- preset 'digest' binds state 'alerts'\n"
+        "remove those references first; the others need their owners"
     )
+    told = [_count("preset", "presets", 2, "you may not read"), rows[2], rows[3]]
+    assert refused.value.extra == {"holders": [holder.model_dump() for holder in told]}
 
 
 async def test_a_consumer_the_caller_may_not_open_blocks_the_delete_and_is_counted(
@@ -151,5 +164,7 @@ async def test_a_consumer_the_caller_may_not_open_blocks_the_delete_and_is_count
         assert (await unbound_svc.stats("alerts"))["consumers"] == 1
         assert await unbound_svc.get_declaration("alerts") is not None
     assert str(refused.value) == (
-        "state 'alerts' is still bound by preset: 1 you may not read — ask their owners to remove the binding(s) first"
+        "state 'alerts' cannot be deleted — held by:\n"
+        "- preset: 1 you may not read\n"
+        "ask their owners to remove those references first"
     )

@@ -69,7 +69,10 @@ class HooksSettings(TaiBaseSettings):
     # again to settle their jobs. Twice this grace is part of the drain a leaving worker
     # announces to a fleet restart.
     run_max_attempts: int = Field(
-        default=5, ge=1, description="Attempts in all a hook run gets when it fails before its hook acts."
+        default=5,
+        ge=1,
+        description="Attempts in all a hook run gets when it fails before its hook acts.",
+        json_schema_extra={"own_of": "hook"},
     )
     run_retry_base_seconds: float = Field(
         default=10.0,

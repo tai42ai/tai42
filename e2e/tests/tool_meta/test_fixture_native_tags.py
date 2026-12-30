@@ -25,6 +25,7 @@ _FIXTURE_TOOLS = frozenset(
         "e2e_settings_snapshot",
         "e2e_record",
         "e2e_sleep",
+        "e2e_sleep_own_timeout",
         "e2e_slow_task",
         "e2e_hold_until_released",
         "e2e_drain_probe",

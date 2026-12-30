@@ -10,7 +10,7 @@ One namespace holds, on one Redis:
 Every change is one server-side script conditional on the facts it names. A ``creating`` row is
 its claimant's (:mod:`~tai42_kit.sandbox.claims`): each write of the claimant compares the claim's
 token, and only a lapsed claim is taken from it. A row with no claim is written on the row as read:
-its state unwritten since, or its TTL for a touch.
+its state unwritten since, its TTL for a touch, or its expiry too for an end that goes by it.
 
 Each end in flight of a ``running`` row's compute, a verb's or the create's that wrote the row, holds
 its own entry on the row, ``ending:<token>``, until its instant of the Redis server's clock: a write
@@ -153,21 +153,23 @@ return 1
 """
 )
 
+# Both instants are ISO texts of UTC, whose order as texts is their order in time.
 _TOUCH_SCRIPT: Final[str] = """
-local ttl = redis.call('hget', KEYS[1], 'ttl_seconds')
-if not ttl then return 'gone' end
-if ttl ~= ARGV[1] then return 'changed' end
-redis.call('hset', KEYS[1], 'expires_at', ARGV[2])
+local row = redis.call('hmget', KEYS[1], 'ttl_seconds', 'expires_at')
+if not row[1] then return 'gone' end
+if row[1] ~= ARGV[1] then return 'changed' end
+if row[2] < ARGV[2] then redis.call('hset', KEYS[1], 'expires_at', ARGV[2]) end
 return 'written'
 """
 
 _BEGIN_END_SCRIPT: Final[str] = (
     CLAIM_LUA
     + """
-local row = redis.call('hmget', KEYS[1], 'state', 'updated_at')
+local row = redis.call('hmget', KEYS[1], 'state', 'updated_at', 'expires_at')
 if not row[1] then return 'gone' end
 if row[1] ~= 'running' then return row[1] end
 if row[2] ~= ARGV[1] then return 'changed' end
+if ARGV[4] == '1' and row[3] ~= ARGV[5] then return 'changed' end
 redis.call('hset', KEYS[1], 'ending:' .. ARGV[3], string.format('%.0f', now_ms() + tonumber(ARGV[2])))
 return 'written'
 """
@@ -271,8 +273,8 @@ class ActOutcome(StrEnum):
     # The row's state is not one the act writes on; nothing was written.
     ASLEEP = "asleep"
     CREATING = "creating"
-    # What the write goes by was written again since the act read the row: its state or, for a touch,
-    # its TTL; nothing was written.
+    # What the write goes by was written again since the act read the row: its state, for a touch its
+    # TTL or, for an end that goes by it, its expiry; nothing was written.
     CHANGED = "changed"
     # An end of the row's compute is in flight; nothing was written.
     ENDING = "ending"
@@ -582,22 +584,34 @@ class SessionLedger:
     # -- the writes on a row with no claim -----------------------------------
 
     async def touch(self, row: SessionRow, *, expires_at: str) -> ActOutcome:
-        """Write the expiry of ``row``, which has a TTL, in any state, where its TTL is still the one read."""
+        """Move the expiry of ``row``, which has a TTL, to ``expires_at``, a later one left as it stands.
+
+        Written in any state, where the row's TTL is still the one read.
+        """
         return ActOutcome(
             await self._store.eval(_TOUCH_SCRIPT, [self._row_key(row.id)], [str(row.ttl_seconds), expires_at])
         )
 
-    async def begin_end(self, row: SessionRow, *, token: str, timeout_seconds: float) -> ActOutcome:
+    async def begin_end(
+        self, row: SessionRow, *, token: str, timeout_seconds: float, unless_moved: bool = False
+    ) -> ActOutcome:
         """Write the entry ``token`` of an end of the ``running`` ``row``'s compute, live for ``timeout_seconds``.
 
-        Written where the row's state is unwritten since ``row`` was read. The caller makes ``token``
-        before the write, so it can end its entry though the write's answer is lost.
+        Written where the row's state is unwritten since ``row`` was read and, with ``unless_moved``,
+        its expiry too. The caller makes ``token`` before the write, so it can end its entry though
+        the write's answer is lost.
         """
         return ActOutcome(
             await self._store.eval(
                 _BEGIN_END_SCRIPT,
                 [self._row_key(row.id)],
-                [str(row.updated_at), str(int(timeout_seconds * 1000)), token],
+                [
+                    str(row.updated_at),
+                    str(int(timeout_seconds * 1000)),
+                    token,
+                    "1" if unless_moved else "0",
+                    row.expires_at or "",
+                ],
             )
         )
 

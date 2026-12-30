@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from tai42_e2e.manifests.core import build_async_park_stack
 from tai42_e2e.manifests.feature_env import PUBLIC_BASE_URL, STUB_CHANNEL_MODULE, _base_env
-from tai42_e2e.manifests.neutral_accounts import with_neutral_accounts
+from tai42_e2e.manifests.neutral_accounts import with_accounts_sign_in, with_neutral_accounts
 from tai42_e2e.manifests.tool_entries import (
     _CORE_ROUTERS,
     _EXTENSION_MODULES,
@@ -103,35 +103,11 @@ def build_owned_keys_stack(res: StackResources, variants: Variants) -> StackConf
     self-owned keys from below (subset-checked), and the seeded admin mints keys owned
     by a service principal. Both need the accounts provider (password login, opaque
     ``tai-sess-`` sessions, invites) and the principals door alongside the identity
-    provider that answers ``sk-`` keys, so this builder adds the accounts lifecycle
-    module, the principals + accounts login/users routers, and orders the accounts
-    provider ahead of the identity provider in the resolution chain. The generic member-admin
+    provider that answers ``sk-`` keys. The generic member-admin
     doors (members directory + member-actions catalog/invoke) ride alongside so the suite
     provisions owners through the same seam the accounts suite uses. Every other axis is the
     shared auth profile, so ``auth_stack`` stays untouched for its own suites."""
-    manifest = _auth_manifest(variants)
-    manifest["lifecycle_modules"] = [variants.identity.lifecycle_module, "tai42_accounts_postgres"]
-    manifest["routers_modules"] = [
-        *manifest["routers_modules"],
-        "tai42_skeleton.routers.principals",
-        "tai42_skeleton.routers.members",
-        "tai42_skeleton.routers.member_actions",
-        "tai42_accounts_postgres.routes_login",
-        "tai42_accounts_postgres.routes_users",
-    ]
-    env = _auth_env(res, variants)
-    # Ordered resolution: the accounts provider claims its own session tokens, the
-    # identity provider claims sk- keys; a non-matching provider is a MISS, not an error.
-    env["ACCESS_CONTROL_AUTH_PROVIDERS"] = json.dumps(["accounts-postgres", variants.identity.name])
-    return StackConfig(
-        name="owned-keys",
-        topology=Topology.REPLICAS,
-        manifest=manifest,
-        env=env,
-        run_backend=True,
-        run_metrics=True,
-        auth=True,
-    )
+    return with_accounts_sign_in(replace(build_auth_stack(res, variants), name="owned-keys"))
 
 
 def build_runs_scope_stack(res: StackResources, variants: Variants) -> StackConfig:
@@ -255,20 +231,14 @@ def build_accounts_stack(res: StackResources, variants: Variants) -> StackConfig
     fresh owner-through-setup spec uses ``build_accounts_fresh_stack`` instead."""
     manifest = {
         "default_routers": "none",
-        "lifecycle_modules": ["tai42_identity_redis", "tai42_accounts_postgres"],
+        "lifecycle_modules": ["tai42_identity_redis"],
         "routers_modules": [
             *_CORE_ROUTERS,
             "tai42_skeleton.routers.api_keys",
-            "tai42_skeleton.routers.login",
             "tai42_skeleton.routers.setup",
-            "tai42_skeleton.routers.principals",
-            "tai42_skeleton.routers.members",
-            "tai42_skeleton.routers.member_actions",
             "tai42_skeleton.routers.system_kinds",
             "tai42_skeleton.routers.doors",
             "tai42_skeleton.routers.backup",
-            "tai42_accounts_postgres.routes_login",
-            "tai42_accounts_postgres.routes_users",
         ],
         "extensions_modules": _EXTENSION_MODULES,
         "backend_module": variants.backend.module,
@@ -282,9 +252,7 @@ def build_accounts_stack(res: StackResources, variants: Variants) -> StackConfig
     }
     env = _base_env(res, variants)
     env["ACCESS_CONTROL_ENABLE"] = "true"
-    # Ordered resolution: the accounts provider claims its own session tokens, the
-    # redis provider claims sk- keys; a non-matching provider is a MISS, not an error.
-    env["ACCESS_CONTROL_AUTH_PROVIDERS"] = json.dumps(["accounts-postgres", "redis"])
+    env["ACCESS_CONTROL_AUTH_PROVIDERS"] = json.dumps(["redis"])
     # The access-control policy store binds to the ``default`` database (skeleton
     # component); the accounts plugin binds to the SAME clone (its component's binding
     # also defaults to ``default``), the template carrying both schemas — both resolve
@@ -295,7 +263,7 @@ def build_accounts_stack(res: StackResources, variants: Variants) -> StackConfig
     # reads ACCESS_CONTROL_REDIS_URL — all pointed at this stack's e2e Redis by
     # _redis_feature_env; sessions live in Postgres. /api/login needs no path/pattern env —
     # its always-public prefix makes the login namespace public code-side.
-    return StackConfig(
+    config = StackConfig(
         name="accounts",
         topology=Topology.REPLICAS,
         manifest=manifest,
@@ -304,6 +272,7 @@ def build_accounts_stack(res: StackResources, variants: Variants) -> StackConfig
         run_metrics=True,
         auth=True,
     )
+    return with_accounts_sign_in(config)
 
 
 def build_accounts_fresh_stack(res: StackResources, variants: Variants) -> StackConfig:
@@ -317,18 +286,12 @@ def build_accounts_fresh_stack(res: StackResources, variants: Variants) -> Stack
     setup + login-attach + login on a real fresh accounts deployment."""
     manifest = {
         "default_routers": "none",
-        "lifecycle_modules": ["tai42_identity_redis", "tai42_accounts_postgres"],
+        "lifecycle_modules": ["tai42_identity_redis"],
         "routers_modules": [
             *_CORE_ROUTERS,
             "tai42_skeleton.routers.api_keys",
-            "tai42_skeleton.routers.login",
             "tai42_skeleton.routers.setup",
-            "tai42_skeleton.routers.principals",
-            "tai42_skeleton.routers.members",
-            "tai42_skeleton.routers.member_actions",
             "tai42_skeleton.routers.system_kinds",
-            "tai42_accounts_postgres.routes_login",
-            "tai42_accounts_postgres.routes_users",
         ],
         "extensions_modules": _EXTENSION_MODULES,
         "tools": [*_builtin_entries()],
@@ -337,9 +300,9 @@ def build_accounts_fresh_stack(res: StackResources, variants: Variants) -> Stack
     }
     env = _base_env(res, variants)
     env["ACCESS_CONTROL_ENABLE"] = "true"
-    env["ACCESS_CONTROL_AUTH_PROVIDERS"] = json.dumps(["accounts-postgres", "redis"])
+    env["ACCESS_CONTROL_AUTH_PROVIDERS"] = json.dumps(["redis"])
     env["TAI_SETUP_TOKEN"] = _SETUP_TOKEN
-    return StackConfig(
+    config = StackConfig(
         name="accounts-fresh",
         topology=Topology.MULTIWORKER,
         manifest=manifest,
@@ -349,6 +312,7 @@ def build_accounts_fresh_stack(res: StackResources, variants: Variants) -> Stack
         run_metrics=False,
         auth=True,
     )
+    return with_accounts_sign_in(config)
 
 
 def _busless_auth_manifest(variants: Variants) -> dict:

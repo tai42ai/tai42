@@ -46,6 +46,7 @@ from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import park_until, poll_until, wait_reached
 
 from tai42_skeleton.app.media_claiming_kinds import register_platform_claiming_kinds
+from tai42_skeleton.app.platform_owned_kinds import register_platform_owned_kinds
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.authz.execution import IdentityBindError, execution_identity_scope
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
@@ -61,6 +62,7 @@ from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations.sessions import input_seam
 from tai42_skeleton.operations.sessions.doors import API_SESSIONS_DOOR
+from tai42_skeleton.ownership import OwnershipRegistry
 from tai42_skeleton.runs.models import RunRow
 from tai42_skeleton.runs.store import get_run_index_store
 from tai42_skeleton.sandbox.policy import resolve_sandbox_policy
@@ -91,6 +93,7 @@ from tai42_skeleton.states.context import state_context
 
 from .._env_gated_tiers import require_real_pg, require_real_redis
 from .._platform_chains import apply_platform_chains
+from .._store_sql import execute_store_sql
 from ..operations.sessions._kinds import kind_item
 from ..sandbox.in_memory_provider import InMemorySandbox, InMemorySession
 from ._scripted_kind import ScriptedKind
@@ -138,8 +141,8 @@ DESTROY_FAILURE = "the provider failed the destroy after its compute ended"
 
 
 class PreparingSandbox(InMemorySandbox):
-    """The in-memory provider with prepared environments, directory verbs, disk classes where a test offers them, and
-    destroys that fail after the compute ended where a test sets them."""
+    """The in-memory provider with prepared environments, directory verbs, disk classes and resource caps where a test
+    offers them, and destroys that fail after the compute ended where a test sets them."""
 
     session_cls: ClassVar[type[InMemorySession]] = TarringSession
 
@@ -148,11 +151,16 @@ class PreparingSandbox(InMemorySandbox):
         self.prepared: list[str] = []
         self.failing_destroys = 0
         self.offers_disk_classes = False
+        self.offers_caps = False
 
     async def capabilities(self) -> ProviderCapabilities:
         environment = SandboxEnvironmentCapability(form="directory", custom_image=True)
         return (await super().capabilities()).model_copy(
-            update={"environment": environment, "disk_classes": self.offers_disk_classes}
+            update={
+                "environment": environment,
+                "disk_classes": self.offers_disk_classes,
+                "caps": self.offers_caps,
+            }
         )
 
     async def _prepare_environment(
@@ -160,6 +168,9 @@ class PreparingSandbox(InMemorySandbox):
     ) -> ReadyEnvironment:
         self.prepared.append(cache_key)
         return ReadyEnvironment(mount=None, provider_ref={"prepared": cache_key})
+
+    async def _environment_stands(self, cache_key: str, environment: ReadyEnvironment) -> bool:
+        return cache_key in self.prepared
 
     async def _remove_environment(self, cache_key: str) -> None:
         return None
@@ -277,6 +288,8 @@ class SessionWorld:
     sandbox: PreparingSandbox
     agent: str
     route_turns: RecordedRouteTurns = field(default_factory=RecordedRouteTurns)
+    naming_agents: list[str] = field(default_factory=list[str])
+    profiles: list[str] = field(default_factory=list[str])
 
     @property
     def runtime(self) -> SessionRuntime:
@@ -313,12 +326,50 @@ class SessionWorld:
         await self.until_event(view["id"], "session.opened")
         return str(view["id"])
 
+    async def agent_naming(self, *tools: str) -> str:
+        """A template of the world's kind naming ``tools``, its sessions deleted with the world's; its name."""
+        return await self._agent(tools=list(tools))
+
+    async def agent_under(self, profile: str) -> str:
+        """A template of the world's kind under the sandbox ``profile``, deleted as :meth:`agent_naming`'s; its name."""
+        return await self._agent(sandbox_profile=profile)
+
+    async def sandbox_profile(self, **limits: Any) -> str:
+        """A profile of the deployment's holding ``limits``, idle after ten minutes unless they say, deleted as
+        :meth:`agent_naming`'s; its name."""
+        values = {"network": None, "cpu": None, "memory_mb": None, "disk_class": None, "idle_seconds": 600, **limits}
+        name = f"profile-{uuid.uuid4().hex[:8]}"
+        await execute_store_sql(
+            "INSERT INTO sandbox_profiles (name, network, cpu, memory_mb, disk_class, idle_seconds, ownership) "
+            'VALUES (%s, %s, %s, %s, %s, %s, \'{"owner": "deployment"}\')',
+            (name, *values.values()),
+        )
+        self.profiles.append(name)
+        return name
+
+    async def _agent(self, **fields: Any) -> str:
+        name = f"naming-{uuid.uuid4().hex[:8]}"
+        await agent_template_store().create(
+            name,
+            AgentTemplateBody(kind=self.kind.name, instructions="be brief", **fields),
+            AgentTemplateOwnership(owner=DEPLOYMENT_IDENTITY.principal or "deployment"),
+        )
+        self.naming_agents.append(name)
+        return name
+
     async def send(self, session_id: str, text: str) -> dict[str, Any]:
         """An input sent through the ``api:sessions`` door."""
         from tai42_skeleton.operations.sessions import send_session_input
 
         with state_context(SESSIONS_DOOR):
             return await send_session_input(session_id, text=text)
+
+    async def kept_reach(self, session_id: str) -> list[str] | None:
+        """The tool reach kept on ``session_id``'s row."""
+        async with skeleton_transaction() as conn:
+            cursor = await conn.execute("SELECT tool_reach FROM sessions WHERE id = %s", (session_id,))
+            (reach,) = await cursor.fetchone()
+        return reach
 
     async def released(self, session_id: str) -> None:
         """Wait for this worker's holder of ``session_id`` to release it."""
@@ -398,6 +449,19 @@ class SessionWorld:
         await self.send(session_id, "hi")
         await self.until_event(session_id, "turn.ended")
         await self.idle(session_id)
+        return session_id
+
+    async def kept_running_then_failed(self) -> str:
+        """A released ``keep_running`` session that ran one turn and then failed, its compute ended; from here on no
+        engine starts."""
+        session_id = await self.opened(keep_running=True)
+        await self.send(session_id, "hi")
+        await self.until_event(session_id, "turn.ended")
+        await self.idle(session_id)
+        await listener_fails(self)
+        await self.until_destroyed(session_id)
+        await self.released(session_id)
+        self.kind.start_raises = "engine down"
         return session_id
 
     async def opened_with_an_engine_turn(self) -> tuple[str, TurnRuntime]:
@@ -567,9 +631,15 @@ def resolved_connection(*, shared: bool, expires_at: datetime | None = None) -> 
     return ResolvedConnection(
         id="conn-1",
         connector_id="acme",
-        shared=shared,
+        connector_display_name="Acme",
         way="oauth",
+        kind="oauth",
+        owner="alice",
+        shared=shared,
         enabled_sub_services=[],
+        single=True,
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        credential_written_at=datetime(2026, 1, 1, tzinfo=UTC),
         expires_at=expires_at,
         credential=ConnectionCredential(),
     )
@@ -806,12 +876,12 @@ async def until_commands_done(world: SessionWorld, session_id: str, kind: str, *
     await poll_until(done)
 
 
-async def interaction_status(interaction_id: str) -> tuple[str, str | None] | None:
-    """The machinery's status of ``interaction_id`` and its withdrawal's cause; ``None`` where its state is gone."""
+async def interaction_status(interaction_id: str) -> tuple[str | None, str | None]:
+    """The status of ``interaction_id``'s held state and the cause of its withdrawn mark, each ``None`` where gone."""
     store = InteractionStore(interactions_settings().key_prefix)
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
         state = await store.get_state(r, interaction_id)
-    return None if state is None else (state.status, state.withdrawn_cause)
+        return None if state is None else state.status, await store.withdrawn_mark(r, interaction_id)
 
 
 async def asks_stored(world: SessionWorld, session_id: str, *, count: int = 1) -> list[LoggedEvent]:
@@ -822,7 +892,7 @@ async def asks_stored(world: SessionWorld, session_id: str, *, count: int = 1) -
     asked = await world.until_event(session_id, "ask", count=count)
 
     async def stored() -> bool:
-        return all([await interaction_status(str(ask.data["ask_id"])) is not None for ask in asked])
+        return all([await interaction_status(str(ask.data["ask_id"])) != (None, None) for ask in asked])
 
     await poll_until(stored)
     return asked
@@ -1180,6 +1250,8 @@ async def world(
     app = process_app_with_empty_manifest
     # The world is a serving worker: its holders run on the test's loop, as a serving process's do on its serving loop.
     app.bind_serving_loop()
+    monkeypatch.setattr(app._serving_core, "_ownership_registry", OwnershipRegistry())
+    register_platform_owned_kinds()
     try:
         sandbox = PreparingSandbox()
         sandbox.bind_policy(resolve_sandbox_policy())
@@ -1205,11 +1277,13 @@ async def world(
         with execution_identity_scope(DEPLOYMENT_IDENTITY):
             yield world
         await stop_holders()
+        agents = [agent, *world.naming_agents]
         async with skeleton_transaction() as conn:
             await conn.execute(
-                "DELETE FROM run_index WHERE session_id IN (SELECT id FROM sessions WHERE agent = %s)", (agent,)
+                "DELETE FROM run_index WHERE session_id IN (SELECT id FROM sessions WHERE agent = ANY(%s))", (agents,)
             )
-            await conn.execute("DELETE FROM sessions WHERE agent = %s", (agent,))
+            await conn.execute("DELETE FROM sessions WHERE agent = ANY(%s)", (agents,))
+            await conn.execute("DELETE FROM sandbox_profiles WHERE name = ANY(%s)", (world.profiles,))
     finally:
         app.unbind_serving_loop()
     reset_kind_registry()

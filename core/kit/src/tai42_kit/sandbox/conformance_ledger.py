@@ -92,12 +92,13 @@ async def check_one_ledger_across_workers(sandbox: ManagedSandbox, config: Sandb
         await expect_file_as_put(session, "theirs.txt", b"theirs", shared)
         await session.put_file("ours.txt", b"ours")
         await expect_file_as_put(theirs, "ours.txt", b"ours", shared)
-        if info.expires_at is None:
+        before = (await session.info()).expires_at
+        if before is None:
             raise AssertionError("a session with a TTL has no expires_at")
-        with moved_clock(peer, info.expires_at):
+        with moved_clock(peer, before):
             await theirs.touch()
         touched = (await session.info()).expires_at
-        if touched is None or touched <= info.expires_at:
+        if touched is None or touched <= before:
             raise AssertionError("a second worker's touch did not move the session's expires_at")
     finally:
         await session.destroy()

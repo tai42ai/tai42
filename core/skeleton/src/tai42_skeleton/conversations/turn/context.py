@@ -9,7 +9,8 @@ import json
 from typing import TYPE_CHECKING, Any
 
 from tai42_contract.channels import ReplyWindow
-from tai42_contract.conversations import ConversationRoute, Person, door_channel
+from tai42_contract.conversations import ConversationRoute, Person, ReplyTo, door_channel
+from tai42_contract.interactions import LocationElement, MediaItem
 from tai42_contract.monitoring import RunAttribution
 from tai42_contract.states import PERSON_KIND, StateContext, SubjectCandidates
 
@@ -51,23 +52,42 @@ def _participant_text(record: ConversationRecord) -> str:
     return record.inbound_text
 
 
-def _record_inbound_fields(record: ConversationRecord) -> dict[str, object]:
-    """The structured inbound a record carried beside its text, each key present only when carried.
-
-    ``form``, ``form_tag``, ``attachments``, ``location`` and ``reply_to``, as the record stores them.
-    """
+def _inbound_fields(
+    *,
+    params: dict[str, str] | None,
+    form: dict[str, Any] | None,
+    form_tag: str | None,
+    attachments: list[MediaItem] | None,
+    location: LocationElement | None,
+    reply_to: ReplyTo | None,
+) -> dict[str, object]:
+    """The structured inbound a message carried beside its text, each key present only when carried."""
     fields: dict[str, object] = {}
-    if record.inbound_form is not None:
-        fields["form"] = record.inbound_form
-    if record.inbound_form_tag is not None:
-        fields["form_tag"] = record.inbound_form_tag
-    if record.inbound_attachments is not None:
-        fields["attachments"] = [a.model_dump(mode="json") for a in record.inbound_attachments]
-    if record.inbound_location is not None:
-        fields["location"] = record.inbound_location.model_dump(mode="json")
-    if record.inbound_reply_to is not None:
-        fields["reply_to"] = record.inbound_reply_to.model_dump(mode="json")
+    if params:
+        fields["params"] = params
+    if form is not None:
+        fields["form"] = form
+    if form_tag is not None:
+        fields["form_tag"] = form_tag
+    if attachments is not None:
+        fields["attachments"] = [a.model_dump(mode="json") for a in attachments]
+    if location is not None:
+        fields["location"] = location.model_dump(mode="json")
+    if reply_to is not None:
+        fields["reply_to"] = reply_to.model_dump(mode="json")
     return fields
+
+
+def _record_inbound_fields(record: ConversationRecord) -> dict[str, object]:
+    """The :func:`_inbound_fields` of ``record``'s message, as the record stores them."""
+    return _inbound_fields(
+        params=record.inbound_params,
+        form=record.inbound_form,
+        form_tag=record.inbound_form_tag,
+        attachments=record.inbound_attachments,
+        location=record.inbound_location,
+        reply_to=record.inbound_reply_to,
+    )
 
 
 def _turn_block(

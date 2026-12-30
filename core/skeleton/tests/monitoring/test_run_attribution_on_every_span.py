@@ -79,8 +79,7 @@ async def _register_preset(name: str, base_tool: str, fixed_kwargs: dict) -> Non
         extensions=[],
         ownership=DEPLOYMENT_PRESET,
     )
-    body = await app.presets.store.get_active_body(name)
-    await app.preset_manager.register(name, body.base_tool, body.fixed_kwargs, body.extensions, body.description)
+    await app.preset_manager.reload(name)
 
 
 def _payload(tool: str, arguments: dict) -> dict:
@@ -89,6 +88,7 @@ def _payload(tool: str, arguments: dict) -> dict:
         "arguments": arguments,
         "attribution": _ATTRIBUTION.model_dump(mode="json"),
         "state_context": None,
+        "record_frames": [],
         "identity": [DEPLOYMENT_PRINCIPAL, ""],
         "trace_id": _TRACE,
         "parent_span_id": _PARENT,

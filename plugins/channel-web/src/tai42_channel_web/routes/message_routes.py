@@ -12,9 +12,9 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 from tai42_contract.app import DeclaredRouteMetadata, tai42_app
-from tai42_contract.conversations import BlankInboundTextError, ThreadQueueOverflowError
+from tai42_contract.conversations import BlankInboundTextError, ThreadQueueOverflowError, validate_bounded_object
 from tai42_contract.interactions import (
     IngestedMedia,
     MediaNotFoundError,
@@ -31,15 +31,12 @@ from tai42_channel_web.routes.dtos import (
     FormSubmissionBody,
     MessageAcceptedResponse,
     MessageBody,
-    _object_refusal,
 )
 from tai42_channel_web.routes.envelope import _body_refusal, _error, _json_body, _ok
 from tai42_channel_web.routes.limits import CHAT_RATE_LIMIT_BUDGET, CHAT_RATE_LIMIT_FAMILY
 from tai42_channel_web.routes.session_access import (
     _CROSS_ORIGIN,
     _CROSS_ORIGIN_CODE,
-    _SESSION_MISSING,
-    _SESSION_MISSING_CODE,
     _client_bucket,
     _serves,
     _session,
@@ -295,10 +292,6 @@ async def web_messages(request: Request) -> Response:
     if off is not None:
         return off
     settings = web_settings()
-    registration = await _session(request, settings)
-    if registration is None:
-        return _error(_SESSION_MISSING, 401, _SESSION_MISSING_CODE)
-
     raw, refusal = await _json_body(request, settings)
     if refusal is not None:
         return refusal
@@ -315,8 +308,9 @@ async def web_messages(request: Request) -> Response:
             f"{settings.max_attachments_per_message} attachments",
             422,
         )
-    if not _serves(registration, body.identity):
-        return _error(_SESSION_MISSING, 401, _SESSION_MISSING_CODE)
+    registration = await _session(request, settings, body.identity)
+    if isinstance(registration, JSONResponse):
+        return registration
     address = registration.visitor_id
     # The captured link params plus a tapped reply option's id (params.reply_id) ride the
     # turn; an over-count/over-size merge is a clean 422 rather than an opaque accept 500.
@@ -382,11 +376,6 @@ async def web_form_submit(request: Request) -> Response:
     if off is not None:
         return off
     settings = web_settings()
-    registration = await _session(request, settings)
-    if registration is None:
-        return _error(_SESSION_MISSING, 401, _SESSION_MISSING_CODE)
-    token = request.path_params["token"]
-
     raw, refusal = await _json_body(request, settings)
     if refusal is not None:
         return refusal
@@ -394,11 +383,15 @@ async def web_form_submit(request: Request) -> Response:
         body = FormSubmissionBody.model_validate(raw)
     except ValidationError as exc:
         return _error(_body_refusal(FormSubmissionBody, exc), 422)
-    bad_values = _object_refusal(body.values, "values object")
-    if bad_values is not None:
-        return _error(bad_values, 422)
+    try:
+        validate_bounded_object(body.values, what="values")
+    except ValueError as exc:
+        return _error(str(exc), 422)
+    registration = await _session(request, settings, body.identity)
+    if isinstance(registration, JSONResponse):
+        return registration
 
-    record = await read_form_record(token)
+    record = await read_form_record(request.path_params["token"])
     if record is None or not _serves(registration, record.identity) or record.address != registration.visitor_id:
         return _error(_FORM_NOT_FOUND, 404)
     address = registration.visitor_id

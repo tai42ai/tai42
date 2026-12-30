@@ -87,7 +87,7 @@ def probe_routes():
 def fenced_template_route():
     """The admin-only templated route the path-argument tests dispatch at, plus the
     grantable route shadowing one instantiation of it."""
-    with _recorded_routes((FENCED_TEMPLATE_ROUTE,), "fenced"), _recorded_routes((SHADOW_ROUTE,), "write"):
+    with _recorded_routes((SHADOW_ROUTE,), "write"), _recorded_routes((FENCED_TEMPLATE_ROUTE,), "fenced"):
         yield
 
 

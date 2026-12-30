@@ -1,6 +1,6 @@
 """A holder whose hold has ended acts on no compute: the compute's doors and the engine's shutdown refuse first,
-and a hold ended on a failure drops the exec handle at its end. The compute's create carries the record's disk
-class."""
+and a hold ended on a failure drops the exec handle at its end. The compute's create carries the record's
+limits."""
 
 from __future__ import annotations
 
@@ -75,9 +75,15 @@ class _CreatingSandbox:
         return SimpleNamespace(id="sbx-1")
 
 
-@pytest.mark.parametrize("disk_class", ["fast-block", None])
-async def test_the_compute_s_create_carries_the_record_s_disk_class(
-    disk_class: str | None, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "limits",
+    [
+        {"network": "none", "cpu": None, "memory_mb": None, "disk_class": None},
+        {"network": "internal", "cpu": 0.5, "memory_mb": 512, "disk_class": "fast-block"},
+    ],
+)
+async def test_the_compute_s_create_carries_the_record_s_limits(
+    limits: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sandbox = _CreatingSandbox()
     monkeypatch.setattr(
@@ -90,14 +96,15 @@ async def test_the_compute_s_create_carries_the_record_s_disk_class(
 
     monkeypatch.setattr(compute, "session_way_hosts", no_way_hosts)
     kind = SimpleNamespace(environment=lambda template: SimpleNamespace(home_path="/home/agent"))
-    record = SimpleNamespace(owner="user:alice", network="none", disk_class=disk_class)
+    record = SimpleNamespace(owner="user:alice", **limits)
     held = held_session(Hold("t-1"), kind=kind, record=record)
     try:
         assert await bring_compute_up(held, failure_code="open_failed") == "sbx-1"
     finally:
         drop_handle("s-1")
     (spec,) = sandbox.specs
-    assert spec.disk_class == disk_class
+    assert spec.model_dump(include=set(limits)) == limits
+    assert spec.ttl_seconds is None
 
 
 async def _brought_up(held: HeldSession) -> None:

@@ -43,7 +43,7 @@ def client_ctx[T](
 @asynccontextmanager
 async def _fresh_client[T](client_cls: type[PooledClient[T]], kw: dict) -> AsyncIterator[T]:
     inst = client_cls()
-    client = await inst._create(**kw)
+    client = await inst._create_in_bound(**kw)
     try:
         yield client
     finally:

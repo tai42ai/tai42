@@ -24,6 +24,7 @@ __all__ = [
     "CarryRoll",
     "CarryRollReply",
     "ClearTemplateCache",
+    "ConnectorChanged",
     "DeploymentKeysChanged",
     "DeregisterMcp",
     "EvictTemplate",
@@ -116,6 +117,14 @@ class BindListedMcps(_FleetOp):
 
     op: Literal["bind_listed_mcps"]
     titles: list[str]
+    effects: ClassVar[frozenset[FleetOpEffect]] = _REGISTRY
+
+
+class ConnectorChanged(_FleetOp):
+    """Re-read one connector by id and mount, re-mount or unmount its servers."""
+
+    op: Literal["connector_changed"]
+    connector_id: str
     effects: ClassVar[frozenset[FleetOpEffect]] = _REGISTRY
 
 
@@ -326,6 +335,7 @@ FleetOp = Annotated[
     | RemoveTool
     | ReloadFailedMcps
     | BindListedMcps
+    | ConnectorChanged
     | ListFailedMcps
     | EvictTemplate
     | ClearTemplateCache

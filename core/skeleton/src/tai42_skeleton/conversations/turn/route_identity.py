@@ -8,6 +8,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 
 from tai42_contract.conversations import ConversationRoute
 from tai42_contract.ownership import OwnershipAct, RecordDisabledError, RecordOutOfReachError
+from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
@@ -16,7 +17,6 @@ from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.conversations.turn.outcome import _FailedOutcome, _tool_error, _ToolOutcome
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.ownership import check_act
-from tai42_skeleton.runs.recorded_values import error_text
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
 

@@ -1,4 +1,4 @@
-"""Registration: importing the register module fires the channel + route side-effects;
+"""Registration: importing the register module registers the channel, its routes, its connector's steps and its probe;
 importing the bare package registers nothing (library-safe)."""
 
 from __future__ import annotations
@@ -8,10 +8,16 @@ import os
 import subprocess
 import sys
 
+import pytest
+from pydantic import ValidationError
 from tai42_contract.channels import Channel
+from tai42_kit.plugins.testing import RecordingLifecycle
 
 import tai42_channel_twilio
 from tai42_channel_twilio import TwilioChannel
+from tai42_channel_twilio.connection import TwilioConnectionOwn
+from tai42_channel_twilio.connection_steps import TWILIO_CONNECTION_STEPS
+from tai42_channel_twilio.probe import start_probe
 
 
 def _import_register_module(stub_app) -> None:
@@ -30,7 +36,7 @@ def test_importing_register_registers_channel_and_route(stub_app):
     assert list(stub_app.channels.registered) == ["twilio"]
     assert isinstance(stub_app.channels.registered["twilio"], TwilioChannel)
     paths = {route.path for route in stub_app.http.routes}
-    assert paths == {"/inbound", "/status"}
+    assert paths == {"/inbound", "/status/{identity}"}
     assert len(stub_app.http.routes) == 2
     assert all(route.methods == ["POST"] and route.authed is None for route in stub_app.http.routes)
 
@@ -41,20 +47,18 @@ def test_both_routes_register_under_the_channel_door(stub_app):
     # The inbound messages and the delivery-status callback are both called by Twilio itself.
     assert {route.path: route.door for route in stub_app.http.routes} == {
         "/inbound": "channel:twilio",
-        "/status": "channel:twilio",
+        "/status/{identity}": "channel:twilio",
     }
     assert stub_app.channels.declared_doors == [("twilio", "tai42_channel_twilio.inbound")]
 
 
-def test_the_registered_channel_declares_an_identity_hint(stub_app):
-    sys.modules.pop("tai42_channel_twilio.register", None)
-    stub_app.channels.registered.clear()
+def test_the_connectors_steps_and_the_probe_register(stub_app, connectors, monkeypatch):
+    monkeypatch.setattr(stub_app, "lifecycle", RecordingLifecycle())
 
-    importlib.import_module("tai42_channel_twilio.register")
+    _import_register_module(stub_app)
 
-    hint = getattr(stub_app.channels.registered["twilio"], "identity_hint", None)
-    assert isinstance(hint, str)
-    assert hint.strip()
+    assert connectors.steps == {TwilioChannel.connector_id: TWILIO_CONNECTION_STEPS}
+    assert stub_app.lifecycle.post_swap_hooks == [start_probe]
 
 
 def test_bare_package_import_does_not_register():
@@ -68,10 +72,32 @@ def test_bare_package_import_does_not_register():
 
 
 def test_twilio_channel_satisfies_the_channel_protocol():
-    assert isinstance(TwilioChannel(), Channel)
+    assert isinstance(TwilioChannel(mount_base="/api/channels/twilio"), Channel)
 
 
 def test_package_exports():
     assert tai42_channel_twilio.__all__ == ["TwilioChannel", "TwilioSettings", "twilio_settings"]
     for name in tai42_channel_twilio.__all__:
         assert getattr(tai42_channel_twilio, name) is not None
+
+
+def test_the_connector_declares_the_media_a_connection_sets_for_itself():
+    shape = TWILIO_CONNECTION_STEPS.connection_settings
+    check = TWILIO_CONNECTION_STEPS.check_connection_settings
+    assert shape is TwilioConnectionOwn
+    assert check is not None
+
+    assert set(shape.model_fields) == {"media"}
+    check(shape.model_validate({"media": {"max_image_bytes": 5, "image_mime_allowlist": ["image/png"]}}))
+    check(shape.model_validate({"media": {"document_mime_allowlist": ["application/pdf"]}}))
+    check(shape())
+    with pytest.raises(ValidationError, match="extra_forbidden"):
+        shape.model_validate({"max_image_bytes": 5})
+
+
+def test_media_settings_that_break_a_rule_with_the_installations_are_refused_in_its_words():
+    check = TWILIO_CONNECTION_STEPS.check_connection_settings
+    assert check is not None
+
+    with pytest.raises(ValueError, match="must be on the document allowlist"):
+        check(TwilioConnectionOwn.model_validate({"media": {"document_none_sniff_mime_allowlist": ["text/markdown"]}}))

@@ -82,7 +82,7 @@ describe('the could-not-update line', () => {
     const user = userEvent.setup();
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue(doorError(502, 'the reaction was refused', null)),
+      vi.fn().mockResolvedValue(doorError(413, 'request body is too large', null)),
     );
     const wording = formWording({ updateFailed: 'No update.{reason}' });
     renderCard(formQuestion(QTY, null, null, REACTS, wording));

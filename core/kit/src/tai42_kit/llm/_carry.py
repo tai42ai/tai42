@@ -24,6 +24,10 @@ type Forwardable = frozenset[str] | Callable[[type[BaseModel], dict[str, Any], d
 # Sent as the key of a call that sets its own channel and no key; a key-less server ignores it.
 NO_KEY = "no-key"
 
+# Set by the kit alone, among the settings of a call that sets its own channel: the build takes it out and keeps the
+# custom headers, the organization and the project the host's environment sets off the model's clients.
+OWN_CHANNEL = "own_channel"
+
 
 def _field_names(name: str, info: FieldInfo) -> frozenset[str]:
     """The names one field is accepted by: its own and its aliases."""

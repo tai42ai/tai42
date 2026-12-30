@@ -36,7 +36,10 @@ async def get_pairing_code(channel: str, our_identity: str, sender: str) -> dict
 
     Returns:
         ``{"code": <the raw pair code>, "expires_at": <ISO-8601 UTC expiry>}`` and nothing
-        else. The raw code is returned once here and never stored recoverably.
+        else. The raw code is returned once here and is never a key or a value of the code's
+        store. The text that carries it to its recipient is kept in the conversation for that
+        delivery and read there by nothing else; a message ``notify_user`` sends stands whole in
+        the notifications feed.
 
     Raises:
         ValueError: A blank-string ``channel``, ``our_identity``, or ``sender`` (``""`` or

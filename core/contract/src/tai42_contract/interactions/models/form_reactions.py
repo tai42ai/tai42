@@ -42,6 +42,14 @@ class FormReactions(BaseModel):
     page_advanced: list[str] = []
     submitted: bool = False
     choices: list[str] = []
+    deadline_seconds: float | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Seconds one live reaction of this form (its reaction tool call) may take; unset, the deployment's own "
+            "deadline applies."
+        ),
+    )
 
     def has_trigger(self) -> bool:
         """Whether this declares at least one reaction trigger (a field change, a page advance, or submit)."""

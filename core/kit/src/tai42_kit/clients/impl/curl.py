@@ -40,6 +40,10 @@ class CurlClient(PooledClient[requests.AsyncSession]):
     ``share_key`` and equal ``session_params`` share one pooled session.
     """
 
+    def _per_scope(self, **kwargs) -> bool:
+        # libcurl opens the connections natively, each transfer from an empty context.
+        return False
+
     async def _create(self, **kwargs) -> requests.AsyncSession:
         reject_unknown_connection_kwargs("Curl client", kwargs, _ALLOWED_KWARGS)
         session_params = dict(kwargs.get("session_params", {}))

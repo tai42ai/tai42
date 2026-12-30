@@ -315,7 +315,7 @@ def test_notify_with_no_surface_refuses_every_member():
 
 
 def test_text_options_gated_members_need_suggested_options():
-    for path in ("choice.reply_hint", "lines.options"):
+    for path in ("choice.label", "choice.reply_hint", "lines.options"):
         wording = _one(path)
         check_wording_for_ask(wording, "text", has_options=True, has_pages=False)
         with pytest.raises(

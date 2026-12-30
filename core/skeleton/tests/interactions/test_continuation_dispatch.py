@@ -686,7 +686,7 @@ async def test_a_resumed_driver_is_told_whether_its_drive_is_redelivered(monkeyp
     monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=_Tools()))
 
     async with continuation_frame.continuation_scope(
-        "id-1", None, "iid-1", None, None, (), receives_outcome=receives_outcome
+        "id-1", None, "iid-1", None, None, (), (), receives_outcome=receives_outcome
     ):
         await continuation_module._run_continuation(
             "resume_tool", "iid-1", {"a": 1}, answered_by="alice", reply_to_medium_message_id=None, params=None

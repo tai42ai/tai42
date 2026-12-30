@@ -5,8 +5,8 @@ description: "Set up the GitHub App, toolsets, and credentials for the GitHub MC
 
 Registers the `github` connector: each user's own OAuth connection against GitHub's
 hosted MCP server at `https://api.githubcopilot.com/mcp/`. The plugin is
-descriptor-only and ships no package; each sub-service selects one GitHub MCP
-**toolset** through the `X-MCP-Toolsets` header. The runtime's connector engine
+descriptor-only and ships no package; each sub-service selects its GitHub MCP
+**toolsets** through the `X-MCP-Toolsets` header. The runtime's connector engine
 runs the OAuth flow, seals the tokens, and reaches the MCP server over HTTP.
 
 ## Install
@@ -50,11 +50,16 @@ resources only where it is installed. An App whose visibility is **Only on this 
 installed on the account that owns it alone.
 
 Then give the platform this app as the connector's **vendor app**: once the plugin is installed, an
-administrator sets its client id and secret in the marketplace on the installed item
-(`tai marketplace connector vendor-app set github github --client-id <id> --client-secret-file <path|->`). The
+administrator sets its client id and secret on the connector
+(`tai connectors vendor-app set github --client-id <id> --client-secret-file <path|->`). The
 secret is stored sealed and never shown again; the platform's own callback above is the one
 redirect URI every connection uses. Each user then connects their own account under Connections
-(`tai connections connect github`).
+(`tai connections connect github --way signin`).
+
+Each sub-service's tools are served as `github_<sub-service>__<tool>`, such as `github_repos__<tool>`,
+`<tool>` being GitHub's own name for the tool. They are listed once
+someone has connected; see
+[The tools a connection mounts](/concepts/connectors#the-tools-a-connection-mounts).
 
 The engine-wide `CONNECTORS_*` settings — the key-encryption key
 (`CONNECTORS_KEK`), the state HMAC key (`CONNECTORS_STATE_HMAC_KEY`), and the
@@ -65,11 +70,12 @@ https for anything but a local host.
 
 ## Toolsets and scopes
 
-Each sub-service is one GitHub MCP toolset, selected by the `X-MCP-Toolsets`
-header. The scope list names the OAuth-App scope each toolset needs; for a GitHub
-App map each to the equivalent App permission.
+Each sub-service selects the GitHub MCP toolset of its name through the
+`X-MCP-Toolsets` header; `orgs` selects `context` too, which holds the tools for teams
+and team members and `get_me`. The scope list names the OAuth-App scope each sub-service
+needs; for a GitHub App map each to the equivalent App permission.
 
-| Toolset | Scopes |
+| Sub-service | Scopes |
 | --- | --- |
 | `repos` | `repo` |
 | `issues` | `repo` |

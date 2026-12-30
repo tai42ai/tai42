@@ -347,6 +347,8 @@ def test_prefork_does_not_hold_the_span_across_the_horses_whole_run(monkeypatch)
     monkeypatch.setattr(worker_pools.Worker, "set_state", lambda self, state, pipeline=None: None)
     worker = cast("Any", object.__new__(worker_pools.CustomRQWorker))
 
+    worker.default_result_ttl = 500
+
     # rq's own execute_job runs unwrapped: only the fork instant inside it is gated.
     worker.execute_job(SimpleNamespace(id="job", timeout=None), "queue")
     assert during_monitor == [0], "the gate is still held while the horse runs"
@@ -1036,6 +1038,7 @@ def test_the_worker_applies_the_current_job_budget_to_every_job_it_runs(
     class Base:
         def __init__(self, queues: Any, *args: Any, **kwargs: Any) -> None:
             self.name = kwargs["name"]
+            self.default_result_ttl = 500
 
         def prepare_execution(self, job: Any) -> Any:
             prepared.append(job.timeout)

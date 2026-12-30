@@ -16,25 +16,30 @@ from tai42_contract.interactions import (
     DeferredBinding,
     DeliveryAddress,
     RunDoor,
+    RunFollowUp,
     chained_door,
     chained_holder_landing,
     current_deferred_binding,
+    current_follow_up,
     current_run_door,
     declare_caller_ask_landing,
     declare_holder_caller_ask_landing,
     deferred_binding_scope,
+    follow_up_scope,
     reset_chained_resume,
     set_chained_resume,
     set_resume_continuation_tool,
 )
-from tai42_contract.states import StateAttach, StateBinding, StateContext
+from tai42_contract.ownership import RecordFrame
+from tai42_contract.states import SettledAttach, StateContext, StateSubject
 from tai42_contract.states.context import current_state_context, state_context
-from tai42_contract.template import TemplatedText
 from tai42_contract.tools import RunDelivery, run_delivery
 
 _ADDRESS = DeliveryAddress(tool="tell", context={"at": "there"})
 _ABOUT = StateContext(door="chat", candidates=None, thread="th", actor="alice")
 _LANDS = CallerAskLanding(can_land=True, label="chat")
+_FRAMES = (RecordFrame(kind="presets", name="summary"),)
+_FOLLOW_UP = RunFollowUp(tool="next", context={"to": "there"})
 _ROUTING = ChainedResume(delivery_tool="deliver", chain_key="tai42:chained-park:k", asked_by=())
 
 
@@ -42,15 +47,15 @@ _ROUTING = ChainedResume(delivery_tool="deliver", chain_key="tai42:chained-park:
 def identity() -> Iterator[list[tuple[str, str] | None]]:
     """The execution identity the app says is bound, the last of the list."""
     bound: list[tuple[str, str] | None] = [("alice", "fp")]
-    with tai42_app.bound(SimpleNamespace(interactions=SimpleNamespace(current_fire_identity=lambda: bound[-1]))):
+    interactions = SimpleNamespace(current_fire_identity=lambda: bound[-1], run_record_frames=lambda: _FRAMES)
+    with tai42_app.bound(SimpleNamespace(interactions=interactions)):
         yield bound
 
 
 def _binding(run_input: dict[str, Any]) -> DeferredBinding:
-    attach = StateAttach(state="status", subject_expr=TemplatedText(content=".c"))
-    return DeferredBinding(
-        run_delivery_id="run", door_id="chat", binding=StateBinding(states=[attach]), run_input=run_input
-    )
+    subject = StateSubject(target_kind="agent", target_name="a", kind="thread", key="t1")
+    attach = SettledAttach(state="status", subject=subject, updates=[])
+    return DeferredBinding(run_delivery_id="run", door_id="chat", attaches=[attach], run_input=run_input)
 
 
 def test_outside_any_run_there_is_no_door() -> None:
@@ -70,6 +75,8 @@ def test_a_run_with_nothing_but_its_id_has_a_door_with_nothing_else(identity: li
             deferred_binding=None,
             state_context=None,
             caller_ask_landing=None,
+            record_frames=_FRAMES,
+            follow_up=None,
         )
 
 
@@ -82,6 +89,7 @@ def test_the_door_is_the_runs_own_and_takes_its_binding_with_a_copy_of_the_input
         declare_caller_ask_landing(_LANDS),
         declare_holder_caller_ask_landing(refused),
         deferred_binding_scope(_binding(live)) as in_force,
+        follow_up_scope(_FOLLOW_UP),
     ):
         door = current_run_door()
     live["a"] = 2
@@ -96,6 +104,8 @@ def test_the_door_is_the_runs_own_and_takes_its_binding_with_a_copy_of_the_input
         deferred_binding=_binding({"a": 1}),
         state_context=_ABOUT,
         caller_ask_landing=_LANDS,
+        record_frames=_FRAMES,
+        follow_up=_FOLLOW_UP.model_copy(update={"run_delivery_id": "run"}),
     )
     assert RunDoor.model_validate(door.model_dump(mode="json")) == door
 
@@ -154,3 +164,15 @@ def test_a_dispatch_nothing_waits_on_and_one_of_no_run_carry_no_door() -> None:
         assert chained_door() is None
     finally:
         reset_chained_resume(token)
+
+
+def test_a_follow_up_names_its_run_whoever_goes_on_with_it() -> None:
+    assert current_follow_up() is None
+    with run_delivery(RunDelivery("run", None)), follow_up_scope(_FOLLOW_UP):
+        kept = current_follow_up()
+    assert kept == RunFollowUp(tool="next", context={"to": "there"}, run_delivery_id="run")
+    with run_delivery(RunDelivery("answering", None)), follow_up_scope(kept):
+        assert current_follow_up() == kept
+        with follow_up_scope(None):
+            assert current_follow_up() is None
+    assert current_follow_up() is None

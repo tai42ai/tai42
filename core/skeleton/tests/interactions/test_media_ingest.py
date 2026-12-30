@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import inspect
 import io
+import logging
 import sys
 import time
 import zipfile
@@ -27,7 +28,7 @@ from tai42_contract.interactions.models.media_errors import (
     MediaTypeNotAllowedError,
 )
 from tai42_kit.conversations.inbound_media import build_inbound_media_params
-from tai42_kit.interactions import media_ingest_cap_settings
+from tai42_kit.interactions import MediaIngestOwn, media_ingest_settings
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.conversations import media_meta as meta_module
@@ -41,7 +42,6 @@ from tai42_skeleton.interactions.media_ingest import (
     bind_media,
     ingest_media,
 )
-from tai42_skeleton.settings.media_ingest import media_ingest_settings
 from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
 
 from .._fakes.memory_storage import InMemoryBytesStorage
@@ -110,7 +110,6 @@ async def _gen(data: bytes, chunk: int = 4096) -> AsyncIterator[bytes]:
 def _env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     media_ingest_settings.cache_clear()
-    media_ingest_cap_settings.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -338,7 +337,7 @@ async def test_declared_size_over_cap_raises_before_read(provider, monkeypatch):
 
 async def test_streamed_body_over_cap_raises_not_truncates(provider, monkeypatch):
     monkeypatch.setenv("MEDIA_INGEST_MAX_IMAGE_BYTES", "10000")
-    media_ingest_cap_settings.cache_clear()
+    media_ingest_settings.cache_clear()
     body = _PNG + b"\x00" * 20000
     with pytest.raises(MediaTooLargeError):
         await ingest_media(
@@ -355,7 +354,7 @@ async def test_streamed_body_over_cap_raises_not_truncates(provider, monkeypatch
 async def test_an_over_cap_body_closes_the_ingest_reader_before_the_raise(provider, monkeypatch):
     """The cap raise leaves the ingest with every reader it opened already closed."""
     monkeypatch.setenv("MEDIA_INGEST_MAX_IMAGE_BYTES", "10000")
-    media_ingest_cap_settings.cache_clear()
+    media_ingest_settings.cache_clear()
     source = _gen(_PNG + b"\x00" * 20000)
     opened: list[AsyncGenerator[Any]] = []
     firstiter, finalizer = sys.get_asyncgen_hooks()
@@ -387,7 +386,7 @@ async def test_sniffed_kind_cap_applies_after_early_sniff(provider, monkeypatch)
     # A web door (kind_hint None) sees the largest cap up front; after the early sniff derives IMAGE
     # the tighter image cap is applied to the remainder.
     monkeypatch.setenv("MEDIA_INGEST_MAX_IMAGE_BYTES", "10000")
-    media_ingest_cap_settings.cache_clear()
+    media_ingest_settings.cache_clear()
     body = _PNG + b"\x00" * 20000
     with pytest.raises(MediaTooLargeError):
         await ingest_media(
@@ -399,6 +398,104 @@ async def test_sniffed_kind_cap_applies_after_early_sniff(provider, monkeypatch)
             origin=_origin(),
         )
     assert provider.items == {}
+
+
+# -- the caps and allowlists of the connection or chat a media came in on ------
+
+
+async def test_an_own_cap_refuses_what_the_installation_accepts(provider):
+    with pytest.raises(media_ingest.MediaOverCapError) as over:
+        await ingest_media(
+            source=_gen(_PNG + b"\x00" * 20000),
+            kind_hint="image",
+            declared_mime="image/png",
+            filename=None,
+            declared_size=None,
+            origin=_origin(),
+            own=MediaIngestOwn.model_validate({"max_image_bytes": 10000}),
+        )
+    assert over.value.cap == 10000
+    assert provider.items == {}
+
+
+@pytest.mark.parametrize("kind_hint", ["image", None])
+async def test_an_own_cap_accepts_what_the_installation_refuses(provider, monkeypatch, kind_hint):
+    for kind in ("IMAGE", "AUDIO", "VIDEO", "DOCUMENT"):
+        monkeypatch.setenv(f"MEDIA_INGEST_MAX_{kind}_BYTES", "10000")
+    media_ingest_settings.cache_clear()
+    body = _PNG + b"\x00" * 20000
+
+    async def _ingest(own: MediaIngestOwn | None):
+        return await ingest_media(
+            source=_gen(body),
+            kind_hint=kind_hint,
+            declared_mime="image/png",
+            filename=None,
+            declared_size=len(body),
+            origin=_origin(),
+            own=own,
+        )
+
+    with pytest.raises(media_ingest.MediaOverCapError):
+        await _ingest(None)
+    ingested = await _ingest(MediaIngestOwn.model_validate({"max_image_bytes": 30000}))
+    assert ingested.size == len(body)
+
+
+async def test_an_own_allowlist_replaces_the_installation_s(provider):
+    async def _ingest(content: bytes, mime: str):
+        return await ingest_media(
+            source=_gen(content),
+            kind_hint="image",
+            declared_mime=mime,
+            filename=None,
+            declared_size=None,
+            origin=_origin(),
+            own=MediaIngestOwn.model_validate({"image_mime_allowlist": ["image/tiff"]}),
+        )
+
+    assert (await _ingest(_TIFF, "image/tiff")).mime == "image/tiff"
+    with pytest.raises(MediaTypeRefusedError):
+        await _ingest(_PNG, "image/png")
+
+
+async def test_an_own_none_sniff_list_admits_its_text_type(provider):
+    ingested = await ingest_media(
+        source=_gen(_TXT),
+        kind_hint="document",
+        declared_mime="text/markdown",
+        filename=None,
+        declared_size=None,
+        origin=_origin(),
+        own=MediaIngestOwn.model_validate(
+            {"document_mime_allowlist": ["text/markdown"], "document_none_sniff_mime_allowlist": ["text/markdown"]}
+        ),
+    )
+    assert ingested.mime == "text/markdown"
+
+
+async def test_an_own_list_the_installation_no_longer_fits_takes_what_both_lists_admit(provider, monkeypatch, caplog):
+    monkeypatch.setenv("MEDIA_INGEST_DOCUMENT_MIME_ALLOWLIST", '["text/plain"]')
+    monkeypatch.setenv("MEDIA_INGEST_DOCUMENT_NONE_SNIFF_MIME_ALLOWLIST", '["text/plain"]')
+    media_ingest_settings.cache_clear()
+
+    async def _ingest(content: bytes, mime: str, unidentified: list[str]):
+        return await ingest_media(
+            source=_gen(content),
+            kind_hint=None,
+            declared_mime=mime,
+            filename=None,
+            declared_size=None,
+            origin=_origin(),
+            own=MediaIngestOwn.model_validate({"document_none_sniff_mime_allowlist": unidentified}),
+        )
+
+    with caplog.at_level(logging.ERROR):
+        assert (await _ingest(_PNG, "image/png", ["text/csv"])).mime == "image/png"
+        assert (await _ingest(_TXT, "text/plain", ["text/csv", "text/plain"])).mime == "text/plain"
+        with pytest.raises(MediaTypeNotAllowedError, match="'text/csv' is not on the document allowlist"):
+            await _ingest(_CSV, "text/csv", ["text/csv"])
+    assert caplog.records == []
 
 
 # -- sniff policy -------------------------------------------------------------
@@ -946,7 +1043,7 @@ async def test_the_refusals_carry_the_cap_and_the_refused_type(provider):
         await media_ingest.ingest_principal_media(
             source=_gen(_PNG), declared_mime="image/png", filename=None, declared_size=10**12, principal="alice"
         )
-    assert over.value.cap == media_ingest_cap_settings().max_cap
+    assert over.value.cap == media_ingest_settings().max_cap
     with pytest.raises(media_ingest.MediaTypeRefusedError) as refused:
         await media_ingest.ingest_principal_media(
             source=_gen(_HTML), declared_mime="text/html", filename=None, declared_size=None, principal="alice"

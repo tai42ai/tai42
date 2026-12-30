@@ -12,7 +12,7 @@ import pytest
 import yaml
 from tai42_contract.errors import UnavailableError
 from tai42_contract.plugins import PluginItemKind, PluginSpec
-from tai42_kit.interactions import MediaIngestCapSettings
+from tai42_kit.interactions import MediaIngestSettings
 from tai42_kit.settings import registered_settings
 
 from tai42_agents.claude_code.settings import (
@@ -60,7 +60,7 @@ def test_the_defaults():
 
 
 def test_a_line_of_the_engine_holds_the_largest_image_the_platform_takes():
-    encoded = 4 * math.ceil(MediaIngestCapSettings.model_fields["max_image_bytes"].default / 3)
+    encoded = 4 * math.ceil(MediaIngestSettings.model_fields["max_image_bytes"].default / 3)
     message = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": ""}}
     assert claude_code_settings().sdk_buffer_bytes > encoded + len(json.dumps(message))
 

@@ -1,10 +1,10 @@
 """The reply-correlation and conversation-bridge seam shared by the text door and the media path.
 
-Both an inbound text message and an inbound media member route the same way: a ForceReply
-reply from a configured recipient chat whose ask is still pending resolves that ask through
-the ONE shared ladder; every other message bridges as a fresh turn keyed by this bot's numeric
-id and the chat id. That routing, the opaque entry-params it carries, the sender-locale hint,
-and the fail-closed identity/ack helpers live here so both callers share one implementation.
+Both an inbound text message and an inbound media member route the same way: a reply quoting
+the message of a pending ask resolves that ask through the ONE shared ladder; every other
+message bridges as a fresh turn keyed by the bot's id and the chat id. That routing, the opaque
+entry-params it carries, the sender-locale hint, and the ack helper live here so both callers
+share one implementation.
 """
 
 from __future__ import annotations
@@ -17,23 +17,21 @@ from tai42_contract.channels import InboundAnswerOutcome, InboundBridge
 from tai42_contract.interactions import MediaItem
 from tai42_contract.locale import InvalidLocaleError, normalize_optional_locale
 from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entry_params, put_entry_param
-from tai42_kit.settings import NotConfiguredError, require_secret
 
 from tai42_channel_telegram.channel_door import CHANNEL_DOOR_NAME
+from tai42_channel_telegram.connections import Bot
 from tai42_channel_telegram.correlation import (
     StoredOption,
     scoped_correlation_key,
     telegram_correlation_store,
 )
-from tai42_channel_telegram.settings import TelegramSettings, bot_numeric_id
+from tai42_channel_telegram.webhook import ignored
 
 logger = logging.getLogger(__name__)
 
 # Inbound entry-params vocabulary — the channel's PUBLIC contract for the opaque
-# ``payload["params"]`` a channel-agnostic tool consumer reads. Params ride ONLY on the
-# BRIDGE path (a tap that is not, or is no longer, an answer to a pending ask): a tap that
-# ANSWERS forwards ``{"answer": …}`` to the callback door alongside these params, and the
-# tap's token is already consumed there to select the option. The keys:
+# ``payload["params"]`` a channel-agnostic tool consumer reads. They ride a bridged tap onto
+# its turn, and a tap that answers a pending ask beside the claimed answer. The keys:
 #
 #   reply_id           — the AUTHOR-SET id of the tapped reply option / list row, echoed
 #                        back so a consumer sees WHICH option was tapped, not just its label.
@@ -61,21 +59,9 @@ _ACK_STATUS = {
 }
 
 
-def _misconfigured(env_name: str) -> JSONResponse:
-    logger.error("telegram inbound: %s is unset or malformed; failing closed", env_name)
-    return JSONResponse({"error": "channel misconfigured"}, status_code=500)
-
-
-def _our_identity(settings: TelegramSettings) -> str | JSONResponse:
-    """This bot's numeric id (the digits before the ``:`` in the token), or a loud 500.
-
-    A malformed/unset token yields the misconfigured 500 — the same fail-closed response
-    every door path returns when the identity it must reply from cannot be resolved.
-    """
-    try:
-        return bot_numeric_id(require_secret(settings.bot_token, "the telegram channel", "CHANNEL_TELEGRAM_BOT_TOKEN"))
-    except (NotConfiguredError, ValueError):
-        return _misconfigured("CHANNEL_TELEGRAM_BOT_TOKEN")
+def _provider_message_id(bot: Bot, update: dict[str, object]) -> str:
+    """The update's id on the platform, ``<bot id>:<update_id>``: two bots number their updates alike."""
+    return f"{bot.id}:{update['update_id']}"
 
 
 def _message_medium_id(message: dict[str, object]) -> str | None:
@@ -109,7 +95,7 @@ def _no_message_id() -> JSONResponse:
 
 def _ignored(reason: str) -> JSONResponse:
     logger.info("telegram inbound: update ignored: %s", reason)
-    return JSONResponse({"data": {"status": "ignored"}}, status_code=200)
+    return ignored()
 
 
 def _reply_params(option: StoredOption) -> dict[str, str] | None:
@@ -150,20 +136,8 @@ def _inbound_locale(update: dict[str, object]) -> str | None:
         return None
 
 
-def _is_recipient_chat(chat: dict[str, object], settings: TelegramSettings) -> bool:
-    """Whether ``chat`` is a configured recipient — matched by numeric id or ``@username``.
-
-    Only these chats may ANSWER an ask question.
-    """
-    recipient_chats = set(settings.allowed_recipients)
-    if settings.default_recipient is not None:
-        recipient_chats.add(settings.default_recipient)
-    username = chat.get("username")
-    return str(chat.get("id")) in recipient_chats or (isinstance(username, str) and f"@{username}" in recipient_chats)
-
-
 async def _resolve_answer(
-    settings: TelegramSettings,
+    bot: Bot,
     replied_id: int,
     chat_id: int,
     text: str,
@@ -173,50 +147,40 @@ async def _resolve_answer(
     reply_to_medium_message_id: str | None,
     params: dict[str, str] | None = None,
 ) -> Response | None:
-    """Resolve a ForceReply answer against its pending ask via the ONE shared ladder.
+    """Resolve a reply or a tap against its pending ask via the ONE shared ladder.
 
-    The correlation key is the anchor message scoped by its chat (a Telegram
-    ``message_id`` is unique only per chat, so ``{chat_id}:{message_id}`` is what keeps
-    chat B's reply from resolving chat A's same-id ask); the answer is the reply text
-    verbatim. The ladder forwards to the door and interprets the outcome (release /
-    keep-and-notify / bridge) over the plugin's :class:`CorrelationStore` — the plugin
-    keeps only its transport ack. Returns the webhook ack for a resolved/kept/bridged
-    outcome, or ``None`` on a correlation miss so the caller bridges the reply as a
-    fresh turn (the ladder never bridges on a miss; the caller does). An
-    :class:`AnswerForwardError` (401/413/5xx / transport fault) propagates
-    to a 500 so Telegram redelivers and re-runs the ladder.
+    The correlation key is the anchor message scoped by the bot and its chat (a Telegram
+    ``message_id`` is unique only per chat, and one person's chats with two bots share the
+    chat id); the answer is the reply text verbatim. The ladder claims the answer in-process
+    and acts on how the claim ended (release / keep-and-notify / bridge) over the plugin's
+    :class:`CorrelationStore` — the plugin keeps only its transport ack. Returns the webhook
+    ack for a resolved/kept/bridged outcome, or ``None`` on a correlation miss so the caller
+    bridges the reply as a fresh turn (the ladder never bridges on a miss; the caller does). An
+    :class:`AnswerForwardError` (the question's own submit check failed) or a store fault
+    propagates to a 500 so Telegram redelivers and re-runs the ladder.
 
-    ``update_id`` is the bridge's idempotency key and ``our_identity`` the bot's
-    numeric id (a malformed token is a loud 500), both resolved up front so the
-    :class:`InboundBridge` a 404/hard-mismatch bridge needs is ready before the call.
     ``medium_message_id`` is the end user's own ``message_id`` a quote names, ``None``
     for a button tap (no message of theirs). ``reply_to_medium_message_id`` is the
     ``message_id`` of the message the reply quotes (for a button tap, the message holding
     the keyboard), ``None`` when it quotes none; the bridge carries it on both arms.
     """
-    update_id = update["update_id"]
-    our_identity = _our_identity(settings)
-    if isinstance(our_identity, JSONResponse):
-        return our_identity
-
     result = await tai42_app.channels.handle_inbound_answer(
         channel_id="telegram",
-        correlation_key=scoped_correlation_key(str(chat_id), str(replied_id)),
+        correlation_key=scoped_correlation_key(bot.id, str(chat_id), str(replied_id)),
         answer=text,
         store=telegram_correlation_store,
         bridge=InboundBridge(
             channel_id="telegram",
-            our_identity=our_identity,
+            our_identity=bot.id,
             client_address=str(chat_id),
             # The provider attests the chat id, so it is both the conversation identity
             # and the party the turn cap holds accountable.
             cap_key=str(chat_id),
-            provider_message_id=str(update_id),
+            provider_message_id=_provider_message_id(bot, update),
             medium_message_id=medium_message_id,
             reply_to_medium_message_id=reply_to_medium_message_id,
             bridge_text=text,
-            # Opaque tap enrichment (reply_id / reply_description); the ladder threads it to
-            # the callback door on a forward and onto the bridged turn when the reply digresses.
+            # Opaque enrichment; the ladder hands it to the claim and onto a bridged turn.
             params=bound_entry_params(params, mode=OverBoundParamsMode.DROP, door=CHANNEL_DOOR_NAME),
         ),
     )
@@ -226,7 +190,7 @@ async def _resolve_answer(
 
 
 async def _bridge(
-    settings: TelegramSettings,
+    bot: Bot,
     chat_id: int,
     text: str,
     update: dict[str, object],
@@ -238,10 +202,8 @@ async def _bridge(
 ) -> Response:
     """Hand an uncorrelated user message to the conversation bridge.
 
-    ``our_identity`` is this bot's numeric id (malformed token -> loud 500);
-    ``client_address`` is the numeric chat id; ``provider_message_id`` is the
-    update id; ``medium_message_id`` is the end user's own ``message_id`` a quote
-    names, ``None`` for a button tap; ``reply_to_medium_message_id`` is the ``message_id``
+    ``client_address`` is the numeric chat id; ``medium_message_id`` is the end user's own
+    ``message_id`` a quote names, ``None`` for a button tap; ``reply_to_medium_message_id`` is the ``message_id``
     the message quotes (the keyboard's message for a tap), ``None`` when it quotes none.
     ``params`` are the channel's opaque tap enrichment (reply_id /
     reply_description — see the module's vocabulary block) plus the parity ``media_*``
@@ -251,21 +213,16 @@ async def _bridge(
     non-blank: every caller has read it from the update first. No route bound -> ack + log; a
     transient failure propagates (500).
     """
-    update_id = update["update_id"]
-    our_identity = _our_identity(settings)
-    if isinstance(our_identity, JSONResponse):
-        return our_identity
-
     try:
         await tai42_app.conversations.accept(
             channel="telegram",
-            our_identity=our_identity,
+            our_identity=bot.id,
             client_address=str(chat_id),
             # The provider attests the chat id, so it is both the conversation identity
             # and the party the turn cap holds accountable.
             cap_key=str(chat_id),
             text=text,
-            provider_message_id=str(update_id),
+            provider_message_id=_provider_message_id(bot, update),
             medium_message_id=medium_message_id,
             reply_to_medium_message_id=reply_to_medium_message_id,
             # Telegram redelivers a 5xx forever: an over-bound set is dropped (logged and
@@ -284,8 +241,7 @@ async def _bridge(
 
 
 async def _resolve_or_bridge(
-    settings: TelegramSettings,
-    chat: dict[str, object],
+    bot: Bot,
     chat_id: int,
     text: str,
     message: dict[str, object],
@@ -295,14 +251,12 @@ async def _resolve_or_bridge(
     *,
     reply_to_medium_message_id: str | None,
 ) -> Response:
-    """Resolve a recipient's reply against a pending ask, or bridge the message as a fresh turn.
+    """Resolve a reply against a pending ask, or bridge the message as a fresh turn.
 
     The ONE reply-correlation shared by the text and media paths: a ForceReply reply is recognised
-    by ``reply_to_message.message_id`` (the pending ask's anchor, scoped by its chat). When the
-    reply comes from a recipient chat and the anchor is still pending, the shared ladder resolves
-    the ask with ``text`` + ``params``; a correlation miss (expired/never-ours), a non-reply, or a
-    non-recipient chat falls through to the bridge — the ladder returns NO_CORRELATION and the
-    caller bridges.
+    by ``reply_to_message.message_id`` (the pending ask's anchor, scoped by the bot and its chat).
+    While the anchor is pending, the shared ladder resolves the ask with ``text`` + ``params``; a
+    correlation miss (over/never-ours) or a non-reply falls through to the bridge.
 
     The ask's answer is text + ``params`` by contract: the answer ladder carries no typed
     attachments, so a correlated media reply resolves the ask with the caption/placeholder text and
@@ -317,9 +271,9 @@ async def _resolve_or_bridge(
         return _no_message_id()
     reply_to = message.get("reply_to_message")
     replied_id = reply_to.get("message_id") if isinstance(reply_to, dict) else None
-    if isinstance(replied_id, int) and _is_recipient_chat(chat, settings):
+    if isinstance(replied_id, int):
         resolved = await _resolve_answer(
-            settings,
+            bot,
             replied_id,
             chat_id,
             text,
@@ -331,7 +285,7 @@ async def _resolve_or_bridge(
         if resolved is not None:
             return resolved
     return await _bridge(
-        settings,
+        bot,
         chat_id,
         text,
         update,

@@ -4,7 +4,8 @@ A session's ask always reaches its channel. A ``form`` the channel cannot render
 schema lies outside the channel's subset or limits, or the form reacts and the channel routes no reactions —
 goes out as the link frame: the ask's text form and the address of the session's page, where the question
 card answers it. A ``form`` the channel can render goes out rendered, with the link frame behind it for a
-typed refusal at its send. Every other format is its one frame.
+typed refusal at its send. A ``free`` ask goes out as a ``text`` ask, the reply's text its answer. Every other format
+is its one frame.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from tai42_contract.interactions import AnswerFormat
 
 from tai42_skeleton.interactions.ask.delivery import DeliveryFrames
 from tai42_skeleton.interactions.ask.validate import refuse_unrenderable_channel_form
+from tai42_skeleton.interactions.form_schema import option_fields_of
 from tai42_skeleton.plugins.settings import hosted_ui_settings
 from tai42_skeleton.settings.public_base_url import public_base_url_settings
 
@@ -60,6 +62,7 @@ def _renders_form(channel: str, channel_obj: Channel, frame: ChannelDelivery) ->
             channel_obj,
             frame.schema,
             frame.question,
+            option_fields=option_fields_of(frame.data),
             reacting=frame.reactions is not None,
             time_zone=frame.time_zone,
         )
@@ -74,6 +77,8 @@ def _renders_form(channel: str, channel_obj: Channel, frame: ChannelDelivery) ->
 
 def session_ask_frames(channel: str, channel_obj: Channel, frame: ChannelDelivery, session_id: str) -> DeliveryFrames:
     """The frames session ``session_id``'s ask, rendered as ``frame``, is delivered on over ``channel_obj``."""
+    if frame.answer_format == AnswerFormat.FREE:
+        frame = frame.model_copy(update={"answer_format": AnswerFormat.TEXT.value})
     if frame.answer_format != AnswerFormat.FORM:
         return DeliveryFrames(first=frame, fallback=None)
     link = link_frame(frame, question_card_url(session_id))

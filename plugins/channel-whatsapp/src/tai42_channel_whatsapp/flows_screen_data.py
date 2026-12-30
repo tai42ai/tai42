@@ -23,8 +23,8 @@ from tai42_channel_whatsapp.flows_components import (
     compared_value_decl,
     field_data_decls,
     forward_field_data,
-    number_compared_fields,
     number_keypads,
+    number_read_fields,
     range_value_type_decl,
     value_type_decl,
 )
@@ -162,12 +162,10 @@ def screen_data_model(
             data_model[f"{spec.names[name]}__err"] = _range_error_decl() if name in merged_starts else _error_decl()
     compared = compared_values((name for name in rendered if name not in merged_ends), spec.properties, spec.names)
     fields_by_screen = [field_names_of(page["elements"]) for page in pages]
-    number_compared = number_compared_fields(
-        fields_by_screen, spec.properties, spec.number_keypads, endpoint=spec.endpoint
-    )
+    number_read = number_read_fields(this_fields, spec.number_keypads, endpoint=spec.endpoint)
     data_model.update(
         {
-            key: compared_value_decl(named.value, spec.properties[named.controller], named.field in number_compared)
+            key: compared_value_decl(named.value, spec.properties[named.controller], named.controller in number_read)
             for key, named in compared.items()
         }
     )

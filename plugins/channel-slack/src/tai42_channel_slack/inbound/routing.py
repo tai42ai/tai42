@@ -2,7 +2,7 @@
 
 The correlated-answer ladder (a threaded reply or option tap resolved against its
 pending ask) and the conversation bridge (any uncorrelated human message entering
-as a fresh turn), plus the recipient allowlist both doors gate against.
+as a fresh turn), plus the notice for content a door cannot pass on.
 """
 
 from __future__ import annotations
@@ -13,11 +13,12 @@ from typing import TYPE_CHECKING
 from starlette.responses import JSONResponse, Response
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import InboundAnswerOutcome, InboundBridge
+from tai42_contract.conversations import InboundRejectionReason
 from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entry_params
 
 from tai42_channel_slack.channel_door import CHANNEL_DOOR_NAME
-from tai42_channel_slack.correlation import slack_thread_correlation_store
-from tai42_channel_slack.settings import SlackSettings
+from tai42_channel_slack.connection import SlackBot
+from tai42_channel_slack.correlation import claim_delivery, settle_delivery, slack_thread_correlation_store
 
 if TYPE_CHECKING:
     from tai42_contract.interactions.models import MediaItem
@@ -35,19 +36,30 @@ _EVENTS_ACK = {
 }
 
 
-def recipient_channels(settings: SlackSettings) -> set[str]:
-    """The channels a threaded reply or option tap may answer an ask from.
+async def refuse_content(
+    bot: SlackBot, channel: str, delivery_id: str, *, kind: str, reason: InboundRejectionReason
+) -> None:
+    """Tell the conversation, once, that a message's content cannot become a turn.
 
-    The configured allowlist plus the default recipient when one is set.
+    ``delivery_id`` names the refused part of the event, claimed on its own: a redelivery that another part
+    of the message drives never repeats the notice. A fault of the notice step frees the claim and raises,
+    so Slack's retry runs it again; a failed send of the notice itself is logged by that step.
     """
-    recipients = set(settings.allowed_recipients)
-    if settings.default_recipient is not None:
-        recipients.add(settings.default_recipient)
-    return recipients
+    claim = await claim_delivery(delivery_id)
+    if claim is None:
+        return
+    async with settle_delivery(claim):
+        await tai42_app.conversations.notify_inbound_rejected(
+            channel_id="slack",
+            recipient=channel,
+            sender_identity=bot.workspace_id,
+            kind=kind,
+            reason=reason,
+        )
 
 
 async def bridge_message(
-    our_identity: str | None,
+    bot: SlackBot,
     channel: str,
     text: str,
     event_id: str,
@@ -60,8 +72,7 @@ async def bridge_message(
 ) -> Response:
     """Hand one uncorrelated human message to the conversation bridge.
 
-    ``our_identity`` (the bot user id) is required here — a bridge route with it
-    unset is operator misconfig, raised loudly. ``text`` is the message's words: the message
+    The conversation's route is the one of ``bot``'s workspace. ``text`` is the message's words: the message
     door refuses a blank message before it routes, while the option-tap door passes the tapped
     option's value, refusing only an empty one. ``params`` is the
     optional opaque channel enrichment the turn carries (e.g. ``reply_id`` from a tapped
@@ -77,15 +88,13 @@ async def bridge_message(
     ``None`` when it quotes none. No route bound acks with a debug log; an
     infrastructure failure propagates so Slack redelivers.
     """
-    if our_identity is None:
-        raise ValueError("the slack channel bridge is not configured: set CHANNEL_SLACK_BOT_USER_ID")
     # Slack redelivers a 5xx, so an over-bound params set is dropped (logged and counted) and the
     # participant's message still bridges.
     params = bound_entry_params(params, mode=OverBoundParamsMode.DROP, door=CHANNEL_DOOR_NAME)
     try:
         await tai42_app.conversations.accept(
             channel="slack",
-            our_identity=our_identity,
+            our_identity=bot.workspace_id,
             client_address=channel,
             # The provider attests the channel id, so it is both the conversation identity
             # and the party the turn cap holds accountable.
@@ -104,9 +113,9 @@ async def bridge_message(
 
 
 async def resolve_answer(
-    thread_ts: str,
+    bot: SlackBot,
+    key: str,
     text: str,
-    our_identity: str | None,
     channel: str,
     event_id: str,
     *,
@@ -116,22 +125,23 @@ async def resolve_answer(
 ) -> Response:
     """Resolve a correlated threaded reply against its pending ask via the ONE shared ladder, or bridge on a miss.
 
-    ``text`` is the reply's words: the message door refuses a blank message before it routes,
-    while the option-tap door passes the tapped option's value, refusing only an empty one.
+    ``key`` is the thread's :func:`~tai42_channel_slack.correlation.thread_key`. ``text`` is the
+    reply's words: the message door refuses a blank message before it routes, while the
+    option-tap door passes the tapped option's value, refusing only an empty one.
     The ask is peeked first (channel-side): a thread reply with no pending ask bridges. A live
     ask hands the text to the ladder (a threaded reply is re-answerable in place, so the
     ladder owns the retry notice, ``owns_retry_notice=False``). ``event_id`` is the
     bridge's dedupe key at the conversation seam and ``medium_message_id`` the reply's
     quotable id, as ``bridge_message`` takes them; ``reply_to_medium_message_id`` is the ``ts`` the
-    reply quotes, carried on every arm. An ``AnswerForwardError`` (401/5xx /
-    transport fault) propagates so the outer guard frees the dedupe claim and Slack's
+    reply quotes, carried on every arm. An ``AnswerForwardError`` (the question's submit check
+    raised or missed its deadline) propagates so the outer guard frees the dedupe claim and Slack's
     retry re-runs the ladder.
     """
-    entry = await slack_thread_correlation_store.get_correlation(thread_ts)
+    entry = await slack_thread_correlation_store.get_correlation(key)
     if entry is None:
         # No pending ask on this thread (expired / never ours) — bridge like any message.
         return await bridge_message(
-            our_identity,
+            bot,
             channel,
             text,
             event_id,
@@ -139,19 +149,16 @@ async def resolve_answer(
             reply_to_medium_message_id=reply_to_medium_message_id,
             params=params,
         )
-    # The forward path needs no bot user id — it rides only into the bridge context the
-    # ladder uses ONLY on a terminal 404 (BRIDGED). An unset id there degrades that rare
-    # bridge, never the common forward; the NO_CORRELATION bridge path still requires it.
     # A threaded reply is re-answered in place, so the ladder owns the retry notice and
     # the door reason it carries back is ignored here.
     result = await tai42_app.channels.handle_inbound_answer(
         channel_id="slack",
-        correlation_key=thread_ts,
+        correlation_key=key,
         answer=text,
         store=slack_thread_correlation_store,
         bridge=InboundBridge(
             channel_id="slack",
-            our_identity=our_identity or "",
+            our_identity=bot.workspace_id,
             client_address=channel,
             # The provider attests the channel id, so it is both the conversation
             # identity and the party the turn cap holds accountable.
@@ -169,7 +176,7 @@ async def resolve_answer(
     )
     if result.outcome is InboundAnswerOutcome.NO_CORRELATION:
         return await bridge_message(
-            our_identity,
+            bot,
             channel,
             text,
             event_id,

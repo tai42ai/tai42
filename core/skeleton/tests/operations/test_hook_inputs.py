@@ -25,7 +25,7 @@ pytestmark = pytest.mark.usefixtures("access_control_off")
 
 @pytest.fixture
 def media(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    state = SimpleNamespace(checked=[], claimed=[], dropped=[], settled=[], released=[])
+    state = SimpleNamespace(checked=[], claimed=[], dropped=[], settled=[], marked=[], kept=[], released=[])
 
     async def checked(target_kind: str, target_name: str, *, owner: str) -> str:
         state.checked.append((target_kind, target_name, owner))
@@ -44,6 +44,12 @@ def media(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def settled(kind: str, record_id: str, claims: RecordClaims) -> None:
         state.settled.append((kind, record_id, list(claims.settles)))
 
+    async def marked(media_id: str, *, kind: str, record_id: str) -> None:
+        state.marked.append((kind, record_id, media_id))
+
+    async def kept(media_id: str) -> None:
+        state.kept.append(media_id)
+
     async def released(media_id: str, *, kind: str, record_id: str) -> None:
         state.released.append((kind, record_id, media_id))
 
@@ -52,6 +58,8 @@ def media(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(record_target, "claim_record_media", claimed)
     monkeypatch.setattr(record_target, "drop_record_claims", dropped)
     monkeypatch.setattr(record_target, "settle_record_claims", settled)
+    monkeypatch.setattr(record_target, "let_go_owned_media", marked)
+    monkeypatch.setattr(record_target, "keep_named_media", kept)
     monkeypatch.setattr(record_target, "release_owned_media", released)
     return state
 
@@ -112,6 +120,65 @@ async def test_an_edit_releases_what_the_previous_input_held_and_the_unregister_
 
     await hooks_ops.unregister_hook(name="beacon")
     assert media.released == [("hook", "beacon", "m-old"), ("hook", "beacon", "m-kept")]
+
+
+async def test_a_landed_edit_or_unregister_is_answered_as_landed_whatever_the_release_of_its_files_does(
+    hooks_manager: InMemoryHooksManager, media: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, caplog
+) -> None:
+    async def unreachable(media_id: str, *, kind: str, record_id: str) -> None:
+        raise ConnectionError("the media store is gone")
+
+    monkeypatch.setattr(record_target, "release_owned_media", unreachable)
+    await _register("session", "s-1", input=SessionInput(text="hi", attachments=["m-old", "m-kept"]))
+
+    edited = await _register("session", "s-1", input=SessionInput(text="hi", attachments=["m-kept"]))
+    assert edited == {"registered": True, "name": "beacon"}
+    assert await hooks_ops.unregister_hook(name="beacon") == {"removed": True, "name": "beacon"}
+
+    assert await hooks_manager.list_hooks() == {}
+    assert media.marked == [("hook", "beacon", "m-old"), ("hook", "beacon", "m-kept")]
+    assert media.kept == []
+    assert "media: the hook beacon let media m-old go; making it due now failed" in caplog.text
+
+
+async def test_a_file_whose_mark_fails_leaves_the_hook_as_it_stood(
+    hooks_manager: InMemoryHooksManager, media: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def unreachable(media_id: str, *, kind: str, record_id: str) -> None:
+        raise ConnectionError("the media store is gone")
+
+    await _register("session", "s-1", input=SessionInput(text="hi", attachments=["m1"]))
+    monkeypatch.setattr(record_target, "let_go_owned_media", unreachable)
+    with pytest.raises(ConnectionError, match=r"^the media store is gone$"):
+        await hooks_ops.unregister_hook(name="beacon")
+    assert set(await hooks_manager.list_hooks()) == {"beacon"}
+    assert media.released == []
+
+
+async def test_a_refused_edit_takes_back_the_marks_it_made(
+    hooks_manager: InMemoryHooksManager, media: SimpleNamespace
+) -> None:
+    await _register("agent", "helper", input=SessionInput(text="hi", attachments=["m1"]))
+    with pytest.raises(BadRequestError, match="start_expr is refused"):
+        await _register("agent", "helper", input=SessionInput(text="hi"), start_expr={"content": "{text: ((("})
+    assert (media.marked, media.kept, media.released) == ([("hook", "beacon", "m1")], ["m1"], [])
+
+
+async def test_the_registration_removes_its_owner_s_hooks_and_lets_their_files_go(
+    hooks_manager: InMemoryHooksManager, media: SimpleNamespace
+) -> None:
+    await _register("agent", "helper", input=SessionInput(text="hi", attachments=["m1"]))
+    await hooks_manager.register(
+        (await hooks_manager.list_hooks())["beacon"].model_copy(update={"name": "other", "owner": "bob"})
+    )
+    remove = hooks_ops.hook_registration().remove_with_owner
+    assert remove is not None
+
+    assert await remove("deployment", ["beacon", "other"]) == ["beacon"]
+
+    assert set(await hooks_manager.list_hooks()) == {"other"}
+    assert media.marked == media.released == [("hook", "beacon", "m1")]
+    assert await remove("deployment", ["beacon", "other"]) == ["beacon"]
 
 
 async def test_a_register_refused_after_the_claim_drops_the_claims_it_made(

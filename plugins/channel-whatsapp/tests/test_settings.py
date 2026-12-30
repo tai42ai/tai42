@@ -16,23 +16,22 @@ from tai42_channel_whatsapp.settings import (
     whatsapp_settings,
 )
 
+from .conftest import CONNECTION_ID
+
 
 def test_env_round_trip(whatsapp_env):
     settings = WhatsAppSettings()
-    assert settings.access_token is not None
-    assert settings.access_token.get_secret_value() == "test-access-token"
     assert settings.app_secret is not None
     assert settings.app_secret.get_secret_value() == "test-app-secret"
     assert settings.verify_token is not None
     assert settings.verify_token.get_secret_value() == "test-verify-token"
-    assert settings.default_phone_number_id == "10000000000001"
+    assert settings.default_connection == CONNECTION_ID
     assert settings.allowed_recipients == ["15551230001", "15551230002"]
 
 
 def test_secrets_never_surface_in_repr_or_dump(whatsapp_env):
     settings = WhatsAppSettings()
     for exposed in (repr(settings), str(settings.model_dump())):
-        assert "test-access-token" not in exposed
         assert "test-app-secret" not in exposed
         assert "test-verify-token" not in exposed
 
@@ -41,18 +40,27 @@ def test_no_env_constructs_cleanly_all_none(no_whatsapp_env):
     # A library import never demands configuration: every credential/target
     # field defaults None / empty.
     settings = WhatsAppSettings()
-    assert settings.access_token is None
+    assert settings.app_id is None
     assert settings.app_secret is None
     assert settings.verify_token is None
-    assert settings.default_phone_number_id is None
-    assert settings.waba_id is None
+    assert settings.signup_config_id is None
+    assert settings.default_connection is None
     assert settings.allowed_recipients == []
 
 
-def test_waba_id_reads_from_env(no_whatsapp_env, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("CHANNEL_WHATSAPP_WABA_ID", "WABA-100")
+def test_the_vendor_apps_ids_read_from_env(no_whatsapp_env, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("CHANNEL_WHATSAPP_APP_ID", "app-1")
+    monkeypatch.setenv("CHANNEL_WHATSAPP_SIGNUP_CONFIG_ID", "config-1")
     reset_all_settings()
-    assert WhatsAppSettings().waba_id == "WABA-100"
+    settings = WhatsAppSettings()
+    assert (settings.app_id, settings.signup_config_id) == ("app-1", "config-1")
+
+
+def test_the_recipient_lists_text_says_it_fences_template_sends_alone():
+    assert WhatsAppSettings.model_fields["allowed_recipients"].description == (
+        "WhatsApp ids a template send may reach when the recipient is not a known contact of the sending number; "
+        "comma-separated or a JSON list. Questions and replies are not fenced by it."
+    )
 
 
 def test_allowed_recipients_comma_string_splits_strips_and_drops_empties(no_whatsapp_env, monkeypatch):
@@ -98,31 +106,31 @@ def test_allowed_recipients_other_type_raises(no_whatsapp_env):
 
 
 def test_require_delivery_setting_raises_delivery_error_naming_env_var():
-    with pytest.raises(ChannelDeliveryError, match="set CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID"):
-        require_delivery_setting(None, "CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID")
+    with pytest.raises(ChannelDeliveryError, match="set CHANNEL_WHATSAPP_DEFAULT_CONNECTION"):
+        require_delivery_setting(None, "CHANNEL_WHATSAPP_DEFAULT_CONNECTION")
 
 
 def test_require_delivery_setting_empty_raises_delivery_error():
-    with pytest.raises(ChannelDeliveryError, match="set CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID"):
-        require_delivery_setting("", "CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID")
+    with pytest.raises(ChannelDeliveryError, match="set CHANNEL_WHATSAPP_DEFAULT_CONNECTION"):
+        require_delivery_setting("", "CHANNEL_WHATSAPP_DEFAULT_CONNECTION")
 
 
 def test_require_delivery_setting_passes_value_through():
-    assert require_delivery_setting("10000000000001", "CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID") == ("10000000000001")
+    assert require_delivery_setting(CONNECTION_ID, "CHANNEL_WHATSAPP_DEFAULT_CONNECTION") == CONNECTION_ID
 
 
 def test_require_delivery_secret_unset_raises_delivery_error_naming_env_var():
-    with pytest.raises(ChannelDeliveryError, match="set CHANNEL_WHATSAPP_ACCESS_TOKEN"):
-        require_delivery_secret(None, "CHANNEL_WHATSAPP_ACCESS_TOKEN")
+    with pytest.raises(ChannelDeliveryError, match="set CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY"):
+        require_delivery_secret(None, "CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY")
 
 
 def test_require_delivery_secret_empty_raises_delivery_error():
-    with pytest.raises(ChannelDeliveryError, match="set CHANNEL_WHATSAPP_ACCESS_TOKEN"):
-        require_delivery_secret(SecretStr(""), "CHANNEL_WHATSAPP_ACCESS_TOKEN")
+    with pytest.raises(ChannelDeliveryError, match="set CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY"):
+        require_delivery_secret(SecretStr(""), "CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY")
 
 
 def test_require_delivery_secret_returns_plaintext():
-    assert require_delivery_secret(SecretStr("tok"), "CHANNEL_WHATSAPP_ACCESS_TOKEN") == "tok"
+    assert require_delivery_secret(SecretStr("tok"), "CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY") == "tok"
 
 
 def test_empty_env_secret_is_treated_as_missing(no_whatsapp_env, monkeypatch: pytest.MonkeyPatch):
@@ -173,6 +181,15 @@ def test_template_contact_window_days_default_and_override(no_whatsapp_env, monk
     assert WhatsAppSettings().template_contact_window_days == 7
 
 
+def test_the_contact_window_is_marked_as_a_connections_own():
+    marked = {
+        name: field.json_schema_extra
+        for name, field in WhatsAppSettings.model_fields.items()
+        if field.json_schema_extra is not None
+    }
+    assert marked == {"template_contact_window_days": {"own_of": "channel connection"}}
+
+
 def test_template_contact_window_days_zero_is_allowed(no_whatsapp_env, monkeypatch: pytest.MonkeyPatch):
     # 0 is the allowlist-only sentinel (known-contact tracking off), not a bug.
     monkeypatch.setenv("CHANNEL_WHATSAPP_TEMPLATE_CONTACT_WINDOW_DAYS", "0")
@@ -199,8 +216,8 @@ def test_cached_accessors_reset_with_settings_cache(whatsapp_env, monkeypatch: p
     assert whatsapp_settings() is whatsapp_settings()
     assert whatsapp_redis_settings() is whatsapp_redis_settings()
     before = whatsapp_settings()
-    monkeypatch.setenv("CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID", "20000000000002")
+    monkeypatch.setenv("CHANNEL_WHATSAPP_DEFAULT_CONNECTION", "another-connection")
     reset_all_settings()
     after = whatsapp_settings()
     assert after is not before
-    assert after.default_phone_number_id == "20000000000002"
+    assert after.default_connection == "another-connection"

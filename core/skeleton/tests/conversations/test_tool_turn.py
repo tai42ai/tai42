@@ -624,6 +624,34 @@ async def test_tool_target_start_expr_multi_emit_is_an_error(conversations_env, 
     assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
 
 
+async def test_a_door_program_s_failure_is_logged_with_no_word_of_the_message(conversations_env, monkeypatch, caplog):
+    route = _tool_channel_route(start_expr=".message | tonumber")
+    _wire(monkeypatch, FakeManager(route), FakeChannel())
+    _wire_tool(monkeypatch, lambda kw: "unreachable")
+
+    message_id = await turn_module.accept(
+        "twilio",
+        "+15550001111",
+        "+15550002222",
+        "+15550002222",
+        "my secret words",
+        "PID1",
+        medium_message_id=None,
+        reply_to_medium_message_id=None,
+    )
+    await _settle()
+
+    record = await _store().get_record(message_id)
+    assert record is not None
+    assert record.error is not None
+    failure_class = record.error.removeprefix("door contract error (").removesuffix(")")
+    [logged] = [entry for entry in caplog.records if "door contract" in entry.getMessage()]
+    assert (logged.levelname, logged.exc_info) == ("ERROR", None)
+    assert repr(route.route_name) in logged.getMessage()
+    assert failure_class in logged.getMessage()
+    assert "secret words" not in caplog.text
+
+
 async def test_tool_target_start_expr_non_object_is_an_error(conversations_env, monkeypatch):
     channel = FakeChannel()
     route = _tool_channel_route(start_expr=".message")  # emits a string, not an object
@@ -916,6 +944,7 @@ async def test_tool_turn_deposits_the_route_state_binding_on_the_ambient_invocat
         async def run_tool(self, key, arguments, *, offload_sync=False, extras=None):
             inv = current_tool_invocation()
             seen["binding"] = inv.state_binding if inv is not None else None
+            seen["owner"] = inv.binding_owner if inv is not None else None
             return "ok"
 
     monkeypatch.setattr(accessors_module, "_tools", lambda: _RecordingTools())
@@ -942,6 +971,7 @@ async def test_tool_turn_deposits_the_route_state_binding_on_the_ambient_invocat
         unseen=NO_UNSEEN,
     )
     assert seen["binding"] == binding
+    assert seen["owner"] == route.owner
 
 
 async def test_a_tool_target_turn_drains_its_subjects_once_at_its_visit(conversations_env, monkeypatch):

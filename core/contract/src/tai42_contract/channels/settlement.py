@@ -1,4 +1,4 @@
-"""``ChannelSettlement``: a delivered question that ended by a path other than the channel's own forwarded reply."""
+"""``ChannelSettlement``: a delivered question that ended before its deadline."""
 
 from __future__ import annotations
 

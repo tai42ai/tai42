@@ -8,6 +8,7 @@ import fcntl
 import json
 import logging
 import os
+import signal
 from ipaddress import ip_network
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ from tai42_contract.sandbox import (
     SandboxNetwork,
     SandboxRefusedError,
     SandboxResourceReading,
+    SandboxStreamExit,
 )
 from tai42_kit.process_testing import process_has_ended
 from tai42_kit.sandbox import (
@@ -29,6 +31,7 @@ from tai42_kit.sandbox import (
     SandboxDiskGoneError,
     compute_directory_of,
     holder_start,
+    host_compute_record,
     put_reach_in_force,
     write_compute_record,
 )
@@ -499,7 +502,7 @@ async def test_another_worker_s_session_of_a_compute_enters_its_holder_on_its_wo
     assert (compute_directory_of(ref) / "scratch" / "workspace" / "a.txt").read_bytes() == b"a"
     result = await theirs._exec(["cat", "/workspace/a.txt"], cwd="/workspace", timeout_seconds=30, max_output_bytes=10)
     assert result.stdout == "a"
-    assert (theirs.workspace_path, theirs.home_path, theirs.private_dir_path) == ("/workspace", "/home/user", "/tmp")
+    assert (theirs.workspace_path, theirs.home_path, theirs.private_dir_path) == ("/workspace", "/home/user", "/.tai42")
     await sandbox._destroy_compute(ref)
 
 
@@ -552,6 +555,36 @@ async def test_the_listing_names_each_held_compute_and_removes_a_dead_one(
     assert _computes_left(local_root) == [compute_directory_of(ref).name]
     assert any("ws-2" in message for message in caplog.messages)
     await sandbox._destroy_compute(ref)
+
+
+async def test_a_dead_compute_the_listing_cannot_remove_is_listed_with_the_failure_and_this_worker_s_execs_in_it_end(
+    sandbox: LocalSandbox, local_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kept = await create_compute(sandbox)
+    row = session_row("ws-2")
+    dead = await create_compute(sandbox, row)
+    runtime = await sandbox._session(dead, row)
+    handle = await runtime._exec_start(["sleep", "60"], cwd=runtime.workspace_path, timeout_seconds=60)
+    pid = dead["holder_pid"]
+    assert isinstance(pid, int)
+    os.kill(pid, 9)
+    await poll_until(lambda: process_has_ended(pid))
+
+    def _busy(*_: object, **__: object) -> None:
+        raise OSError("busy")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(host_compute_record, "remove_host_tree", _busy)
+        listed = await sandbox._list_objects()
+
+    failures = {obj.workspace_key: obj.removal_failure for obj in listed if isinstance(obj, ListedCompute)}
+    assert failures["ws"] is None
+    assert str(failures["ws-2"]) == f"the compute directory {compute_directory_of(dead)} cannot be removed: busy"
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        assert [item async for item in handle.output] == [SandboxStreamExit(exit_code=-signal.SIGKILL)]
+    assert [obj.provider_ref for obj in await sandbox._list_objects() if isinstance(obj, ListedCompute)] == [kept]
+    assert _computes_left(local_root) == [compute_directory_of(kept).name]
+    await sandbox._destroy_compute(kept)
 
 
 async def test_the_listing_is_empty_with_no_root(sandbox: LocalSandbox, local_root: Path) -> None:

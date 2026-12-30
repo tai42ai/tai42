@@ -336,6 +336,19 @@ def test_tools_extensions_add_posts_add_side(monkeypatch: pytest.MonkeyPatch) ->
     assert result.exit_code == 0, result.output
 
 
+@pytest.mark.parametrize("act", ["reload", "remove"])
+def test_tools_reload_and_remove_help_names_a_kind_that_works(monkeypatch: pytest.MonkeyPatch, act: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == f"/api/tools/{act}"
+        assert json.loads(request.content) == {"kind": "preset", "name": "my_tool", "targets": None}
+        return data_response({"results": []})
+
+    shown = visible(run_cli(monkeypatch, handler, ["tools", act, "--help"]).output)
+    assert f"tai tools {act} preset my_tool" in shown
+    result = run_cli(monkeypatch, handler, ["tools", act, "preset", "my_tool"])
+    assert result.exit_code == 0, result.output
+
+
 def test_tools_extensions_remove_posts_remove_side(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/tools/my_tool/extensions/combos"
@@ -448,6 +461,7 @@ def test_tools_tags_renders(monkeypatch: pytest.MonkeyPatch) -> None:
                     "hidden": False,
                     "badges": [],
                     "schedulable": False,
+                    "owner": None,
                 }
             ]
         )

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pydantic import BaseModel, ConfigDict
 
 from tai42_skeleton.operations.limits.defaults import (
+    SHARE_WITH_EVERYONE_DEFAULT,
     EnvironmentReach,
     NetworkReach,
     PersonSettingsDefaults,
@@ -17,17 +18,16 @@ from tai42_skeleton.operations.limits.store import PersonLimitsOverride, person_
 
 
 class LimitValues(BaseModel):
-    """A value for each of the seven per-person settings."""
+    """A value for each per-person setting."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     max_open_sessions: int
     max_agents: int
     max_lifetime_seconds: int
-    idle_shutdown_seconds: int
     network_reach: NetworkReach
     environment_reach: EnvironmentReach
-    disk_class: str | None
+    share_with_everyone: bool
 
 
 def values_in_effect(override: PersonLimitsOverride, defaults: PersonSettingsDefaults) -> LimitValues:
@@ -40,10 +40,9 @@ def values_in_effect(override: PersonLimitsOverride, defaults: PersonSettingsDef
         max_open_sessions=pick(override.max_open_sessions, defaults.sessions_max_open_per_person),
         max_agents=pick(override.max_agents, defaults.agents_max_per_person),
         max_lifetime_seconds=pick(override.max_lifetime_seconds, defaults.sessions_max_lifetime_seconds),
-        idle_shutdown_seconds=pick(override.idle_shutdown_seconds, defaults.sessions_idle_shutdown_seconds),
         network_reach=pick(override.network_reach, defaults.sessions_network_reach),
         environment_reach=pick(override.environment_reach, defaults.agents_environment_reach),
-        disk_class=pick(override.disk_class, defaults.sessions_disk_class),
+        share_with_everyone=pick(override.share_with_everyone, SHARE_WITH_EVERYONE_DEFAULT),
     )
 
 

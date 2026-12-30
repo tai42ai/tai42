@@ -21,8 +21,9 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 
+from tai42_kit.utils.error_text import named_error_text
+
 from tai42_skeleton.app.reload_gate import hold_recorded, hold_recorded_blocking
-from tai42_skeleton.runs.recorded_values import named_error_text
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator

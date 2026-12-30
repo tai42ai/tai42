@@ -74,6 +74,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from tai42_contract.app import tai42_app
 from tai42_contract.config.manager import CONFIG_DIR_ENV
 from tai42_contract.interactions import reset_resume_continuation_tool, set_resume_continuation_tool
+from tai42_contract.presets import PresetOwnership
 from tai42_contract.states import StateContext
 from tai42_contract.tools import tool_call_frame
 from tai42_kit.clients.base import advance_client_epoch
@@ -84,10 +85,11 @@ from tai42_kit.sandbox.conformance_harness import ledger_on
 from tai42_kit.sandbox.open_reach_testing import open_reach_in_force
 from tai42_kit.sandbox.reach_in_force import put_reach_in_force
 from tai42_kit.settings import reset_all_settings, unbind_respawn_class_env
-from tai42_kit.utils.data.jq_library import NO_LIBRARY, JqLibrary, bind_library_provider
+from tai42_kit.utils.data.jq_library import NO_LIBRARY, JqLibrary, bind_library_provider, pinned
 
 import tai42_skeleton.access_control.policy_version as policy_version
 import tai42_skeleton.channels.notifications_sink as notifications_sink
+import tai42_skeleton.connectors.custom.store as custom_connector_store
 import tai42_skeleton.connectors.store.catalog_store as catalog_store
 import tai42_skeleton.db.boot_gate as boot_gate
 import tai42_skeleton.db.locks as db_locks
@@ -110,6 +112,7 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.monitoring import init_monitoring, reset_monitoring
 from tai42_skeleton.operations.model_call import thread_lease as model_call_thread_lease
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
+from tai42_skeleton.presets.store import PresetStoreView
 from tai42_skeleton.runs.chokepoint import RunRecord
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.tools import dispatch_scope as dispatch_scope_module
@@ -124,9 +127,11 @@ from ._fakes.caller_identity import bound_caller_identity, deployment_caller
 from ._fakes.fork_gate_exclusive import ExclusiveForkGateHolder
 from ._fakes.hook_runs import HookRunsHarness, fresh_runtime
 from ._fakes.interactions_redis import FakeRedis
+from ._fakes.jq_library_rows import install_library_rows
 from ._fakes.otel_monitoring import OtelSpanCapture, OtelWriterMonitoring
-from ._fakes.ownership_check import admit_every_use, every_registered_preset, set_ownership_gate
+from ._fakes.ownership_check import admit_every_use, every_registered_preset, held_by_no_record, set_ownership_gate
 from ._fakes.person_limits import MemoryPersonLimits, install_person_limits
+from ._fakes.preset_ownership import DEPLOYMENT_PRESET
 from ._fakes.recording_monitoring import RecordingMonitoring
 from ._identity_provider import DEFAULT_IDENTITY_PROVIDER, keep_identity_provider_registered
 from ._integration_loop_release import integration_test_releases_its_loop, loop_resources_released
@@ -252,9 +257,11 @@ def bound_app() -> Iterator[Any]:
 
 
 @pytest.fixture
-def versioning_pg(monkeypatch: pytest.MonkeyPatch) -> FakeVersioningPg:
-    """The versioning store over a fresh in-memory Postgres."""
-    return serve_fake_versioning_pg(monkeypatch)
+def versioning_pg(monkeypatch: pytest.MonkeyPatch, _offline_tool_meta_store: FakeToolMetaPg) -> FakeVersioningPg:
+    """The versioning store over a fresh in-memory Postgres, the tool overlay's tables in the same database."""
+    fake = serve_fake_versioning_pg(monkeypatch)
+    fake.tool_meta = _offline_tool_meta_store
+    return fake
 
 
 @pytest.fixture
@@ -274,7 +281,9 @@ def states_pg(monkeypatch: pytest.MonkeyPatch) -> FakeStatesPg:
 
 
 @pytest.fixture
-async def probe_state_facet(states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch) -> StatesFacet:
+async def probe_state_facet(
+    states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch, acting_deployment: None, ownership_gate_off: None
+) -> StatesFacet:
     """The states facet serving ``probe-state`` over the in-memory states store."""
     return await declare_probe_state(monkeypatch)
 
@@ -303,6 +312,17 @@ def preset_use_admitted(monkeypatch: pytest.MonkeyPatch) -> None:
     """A preset dispatched or listed with no record its caller may use: the use check is not what the test proves."""
     monkeypatch.setattr("tai42_skeleton.operations.presets.ownership.assert_dispatch_usable", admit_every_use)
     monkeypatch.setattr("tai42_skeleton.operations.presets.ownership.usable_preset_names", every_registered_preset)
+    monkeypatch.setattr("tai42_skeleton.tools.held_names.HeldNames.owner_holding", held_by_no_record)
+
+
+@pytest.fixture
+def every_preset_has_an_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A preset bound from no stored record is the deployment's: the owner its own state binding is read with."""
+
+    async def owned(_store: PresetStoreView, _name: str) -> PresetOwnership:
+        return DEPLOYMENT_PRESET
+
+    monkeypatch.setattr(PresetStoreView, "preset_ownership", owned)
 
 
 @pytest.fixture
@@ -361,11 +381,11 @@ def serving(monkeypatch: pytest.MonkeyPatch) -> Iterator[asyncio.AbstractEventLo
 
 @pytest.fixture
 async def serving_here(monkeypatch: pytest.MonkeyPatch) -> asyncio.AbstractEventLoop:
-    """The test's own loop, bound as the serving loop by the built app."""
+    """The test's own loop, bound as the serving loop by the built app, which holds no mounted server."""
     from tai42_skeleton.app import instance
 
     loop = asyncio.get_running_loop()
-    monkeypatch.setattr(instance, "_app", SimpleNamespace(serving_loop=lambda: loop))
+    monkeypatch.setattr(instance, "_app", SimpleNamespace(serving_loop=lambda: loop, _mounted_servers={}))
     return loop
 
 
@@ -650,6 +670,16 @@ def _preserve_generation_globals() -> Iterator[None]:
         yield
 
 
+@pytest.fixture
+def monkeypatch(_preserve_generation_globals: None, monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    """pytest's ``monkeypatch``, set up after the generation snapshot so that its undo runs before the restore.
+
+    The restore removes every attribute the snapshot does not hold. Run first, it would take a
+    method patched on a staged registry, and the undo would find nothing to remove.
+    """
+    return monkeypatch
+
+
 # ``app_context`` as the app defines it: it joins the bus the boot manifest read built.
 _APP_CONTEXT_REQUIRING_THE_BOOT_READ = LifespanMixin.app_context
 
@@ -682,6 +712,18 @@ def _bus_built_as_the_boot_read_does(monkeypatch: pytest.MonkeyPatch) -> None:
 def app_context_requiring_the_boot_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """``app_context`` as the app defines it: entering without the bus the boot manifest read builds raises."""
     monkeypatch.setattr(LifespanMixin, "app_context", _APP_CONTEXT_REQUIRING_THE_BOOT_READ)
+
+
+@pytest.fixture(autouse=True)
+def _app_storage_in_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give every generation of an app an empty in-memory storage, as a stored file needs a provider.
+
+    A test of an app without a storage, or with a provider of its own, installs that.
+    """
+    from tests._fakes.app_storage import install_app_storage
+    from tests._fakes.memory_storage import InMemoryBytesStorage
+
+    install_app_storage(monkeypatch, InMemoryBytesStorage())
 
 
 @pytest.fixture(autouse=True)
@@ -761,19 +803,6 @@ def _process_app_methods_read_from_their_classes() -> None:
 
 
 @pytest.fixture(autouse=True)
-def _process_app_resolved_through_build_app() -> Iterator[None]:
-    """Leave ``instance.app`` resolving through ``build_app`` after each test.
-
-    ``instance.app`` is computed by the module's ``__getattr__``. ``monkeypatch.setattr(instance,
-    "app", ...)`` reads the old value through it, which builds the process app, and its undo stores
-    that app as a plain module attribute; every later ``instance.app`` would then return it and
-    bypass a ``build_app`` a test patches.
-    """
-    yield
-    app_instance.__dict__.pop("app", None)
-
-
-@pytest.fixture(autouse=True)
 def _respawn_class_env_unbound() -> Iterator[None]:
     """Leave the kit's bound respawn-class env unbound after each test.
 
@@ -788,7 +817,7 @@ def _respawn_class_env_unbound() -> Iterator[None]:
 class _NoLibraryProvider:
     """A jq library provider of no library, held by the kit while a fixture reads the provider it replaces."""
 
-    async def current(self) -> JqLibrary:
+    async def view_of(self, owner: str | None) -> JqLibrary:
         return NO_LIBRARY
 
     def note_reads(self, files: Iterable[str]) -> None:
@@ -807,6 +836,14 @@ def _jq_library_provider_restored() -> Iterator[None]:
     bind_library_provider(before)
     yield
     bind_library_provider(before)
+
+
+@pytest.fixture
+def empty_jq_library(_jq_library_provider_restored: None) -> Iterator[None]:
+    """The empty jq library bound around the test and every principal's view, for programs calling no function of it."""
+    bind_library_provider(_NoLibraryProvider())
+    with pinned(NO_LIBRARY):
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -954,6 +991,17 @@ def _offline_boot_verification(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _offline_custom_connectors(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every epoch build reads the custom connectors' records whenever the skeleton database is
+    configured. An offline app-boot test that sets the database password (to turn a feature ON) would
+    otherwise have it reach a Postgres it never provided. Report the database as unconfigured to that
+    store, so no custom connector is held; a real-Postgres test keeps the genuine seam, and a test of a
+    custom connector re-patches the read it drives."""
+    if request.node.get_closest_marker("integration") is None:
+        monkeypatch.setattr(custom_connector_store, "component_store_configured", lambda component: False)
+
+
+@pytest.fixture(autouse=True)
 def _offline_versioned_store(monkeypatch: pytest.MonkeyPatch) -> None:
     """The versioned-document store's boot handlers (role seeding, preset
     rehydration) open Postgres through the store's own pooled ``client_ctx`` whenever
@@ -987,7 +1035,7 @@ def _offline_advisory_locks(monkeypatch: pytest.MonkeyPatch) -> FakeAdvisoryLock
 
 
 @pytest.fixture(autouse=True)
-def _offline_tool_meta_store(monkeypatch: pytest.MonkeyPatch) -> None:
+def _offline_tool_meta_store(monkeypatch: pytest.MonkeyPatch) -> FakeToolMetaPg:
     """The preset create/delete/rename ops each touch the tool-metadata overlay store
     (a stale-row clear on create, a delete on delete, a re-key on rename) through the
     store's own pooled ``client_ctx``, so an offline test that drives a preset op would
@@ -995,7 +1043,9 @@ def _offline_tool_meta_store(monkeypatch: pytest.MonkeyPatch) -> None:
     Fake the store's seam with the stateful in-memory ``FakeToolMetaPg`` so the real
     overlay-store code runs against it and returns instantly. The tool-meta store's own
     suite re-patches this seam with its own fresh fake to assert the overlay behavior."""
-    monkeypatch.setattr(tool_meta_store, "client_ctx", make_pg_ctx(FakeToolMetaPg()))
+    fake = FakeToolMetaPg()
+    monkeypatch.setattr(tool_meta_store, "client_ctx", make_pg_ctx(fake))
+    return fake
 
 
 @pytest.fixture(autouse=True)
@@ -1010,6 +1060,16 @@ def _offline_states_store(monkeypatch: pytest.MonkeyPatch) -> None:
     if real_pg_given():
         return
     serve_empty_states_store(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+def _offline_jq_library_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No jq library file is uploaded: the first jq program an app runs would otherwise read the files' rows
+    through a real Postgres whenever the skeleton database is configured. A suite that stores one installs rows
+    of its own. Under the live Postgres ``TAI42_SKELETON_REAL_PG`` gives this stands down."""
+    if real_pg_given():
+        return
+    install_library_rows(monkeypatch)
 
 
 @pytest.fixture(autouse=True)
@@ -1110,6 +1170,17 @@ def _identity_probe_offline(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def fastmcp_followed_by_no_later_reset():
+    """After a test that registers a CLI process's state, no settings reset sets fastmcp's process-wide settings."""
+    from tai42_kit.settings import cache_registry
+
+    from tai42_skeleton.app.fastmcp_settings import follow_applied_env
+
+    yield
+    cache_registry._RESET_HOOKS.pop(cache_registry._key(follow_applied_env), None)
+
+
+@pytest.fixture
 def preset_manager_restored():
     """Snapshot and restore the process-global preset manager around a test.
 
@@ -1120,13 +1191,13 @@ def preset_manager_restored():
     test that registers a preset takes this."""
     from tai42_skeleton.app.instance import app
 
-    specs = dict(app.preset_manager._specs)
-    quarantine = dict(app.preset_manager._quarantine)
+    bound = dict(app.preset_manager._bound)
+    conflicts = dict(app.preset_manager._conflicted._conflicts)
     try:
         yield app.preset_manager
     finally:
-        app.preset_manager._specs = specs
-        app.preset_manager._quarantine = quarantine
+        app.preset_manager._bound = bound
+        app.preset_manager._conflicted._conflicts = conflicts
 
 
 @pytest.fixture

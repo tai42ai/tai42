@@ -15,10 +15,17 @@ from fastmcp.exceptions import ToolError
 from tai42_contract.manifest import ApiToolsConfig
 
 from tai42_skeleton.app.reload_gate import reload_gate
+from tai42_skeleton.manifest.curated_operation import CuratedOperation, KeptOut
 from tai42_skeleton.operations import OperationRegistry, operation
 from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import ConflictError
-from tai42_skeleton.operations.projection import is_tier1, is_tier2, project_operations, refuse_curation_naming_no_face
+from tai42_skeleton.operations.projection import (
+    curated_operation,
+    is_tier1,
+    is_tier2,
+    project_operations,
+    refuse_curation_naming_no_face,
+)
 
 from .._fakes.projected_tools import ProjectedToolsRecorder
 from .._fakes.served_routes import routes_serving, routes_serving_every_operation_of
@@ -65,47 +72,122 @@ def test_exclude_suppresses_op():
 
 def test_include_of_unknown_op_raises_loudly():
     reg = _reg_with(("alpha", {}))
-    with pytest.raises(ValueError, match=r"names no operation face: \[.ghost.\]"):
+    with pytest.raises(ValueError, match=r"^api_tools\.include\.0: no operation face has this name"):
         _project(reg, ApiToolsConfig(include=["ghost"]))
 
 
 def test_exclude_of_unknown_op_raises_loudly():
     reg = _reg_with(("alpha", {}))
-    with pytest.raises(ValueError, match=r"^api_tools\.exclude names no operation face: \['ghost'\]"):
+    with pytest.raises(ValueError, match=r"^api_tools\.exclude\.0: no operation face has this name"):
         _project(reg, ApiToolsConfig(exclude=["ghost"]))
 
 
 def test_disabled_include_of_unknown_op_raises_loudly():
     reg = _reg_with(("alpha", {}))
-    with pytest.raises(ValueError, match=r"^api_tools\.include names no operation face: \['ghost'\]"):
+    with pytest.raises(ValueError, match=r"^api_tools\.include\.0: no operation face has this name"):
         _project(reg, ApiToolsConfig(enabled=False, include=["ghost"]))
 
 
 def test_disabled_exclude_of_unknown_op_raises_loudly():
     reg = _reg_with(("alpha", {}))
-    with pytest.raises(ValueError, match=r"^api_tools\.exclude names no operation face: \['ghost'\]"):
+    with pytest.raises(ValueError, match=r"^api_tools\.exclude\.0: no operation face has this name"):
         _project(reg, ApiToolsConfig(enabled=False, exclude=["ghost"]))
 
 
 def test_the_curation_rule_refuses_an_include_naming_no_face():
-    expected = "api_tools.include names no operation face: ['ghost']; the operations' faces are ['alpha', 'beta']"
+    expected = "api_tools.include.0: no operation face has this name; the operations' faces are ['alpha', 'beta']"
     with pytest.raises(ValueError, match=rf"^{re.escape(expected)}$"):
         refuse_curation_naming_no_face(ApiToolsConfig(include=["ghost", "alpha"]), frozenset({"beta", "alpha"}))
 
 
 def test_the_curation_rule_refuses_an_exclude_naming_no_face():
-    expected = "api_tools.exclude names no operation face: ['ghost']; the operations' faces are ['alpha']"
+    expected = "api_tools.exclude.0: no operation face has this name; the operations' faces are ['alpha']"
     with pytest.raises(ValueError, match=rf"^{re.escape(expected)}$"):
         refuse_curation_naming_no_face(ApiToolsConfig(exclude=["ghost"]), frozenset({"alpha"}))
 
 
 def test_the_curation_rule_names_the_include_first_when_both_name_no_face():
-    with pytest.raises(ValueError, match=r"^api_tools\.include names no operation face: \['ghost_in'\]"):
+    with pytest.raises(ValueError, match=r"^api_tools\.include\.0: no operation face has this name"):
         refuse_curation_naming_no_face(ApiToolsConfig(include=["ghost_in"], exclude=["ghost_ex"]), frozenset({"alpha"}))
 
 
 def test_the_curation_rule_passes_a_curation_naming_known_faces():
     refuse_curation_naming_no_face(ApiToolsConfig(include=["alpha"], exclude=["beta"]), frozenset({"alpha", "beta"}))
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        ApiToolsConfig(),
+        ApiToolsConfig(include=["mint"], exclude=["alpha"]),
+        ApiToolsConfig(include=["wipe"], expose_destructive=False),
+        ApiToolsConfig(expose_destructive=False),
+        ApiToolsConfig(include=["meta"], enabled=False),
+    ],
+)
+def test_the_faces_that_may_be_projected_are_the_ones_projected_where_every_route_is_served(config: ApiToolsConfig):
+    reg = _reg_with(
+        ("alpha", {}),
+        ("wipe", {"destructive": True}),
+        ("mint", {"authority_changing": True}),
+        ("meta", {"meta_executor": True}),
+    )
+    _, names = _project(reg, config)
+    assert sorted(names) == sorted(
+        name for name in reg.face_names() if curated_operation(name, config, reg) == CuratedOperation()
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "config", "kept_out"),
+    [
+        ("alpha", ApiToolsConfig(), None),
+        ("mint", ApiToolsConfig(include=["mint"]), None),
+        ("wipe", ApiToolsConfig(include=["wipe"], expose_destructive=False), None),
+        (
+            "alpha",
+            ApiToolsConfig(exclude=["alpha"]),
+            KeptOut("the tool is on the exclude list of api_tools", "take it off that list"),
+        ),
+        (
+            "alpha",
+            ApiToolsConfig(enabled=False, include=["alpha"]),
+            KeptOut("the tool is an operation's and api_tools.enabled is false", "set api_tools.enabled to true"),
+        ),
+        (
+            "mint",
+            ApiToolsConfig(),
+            KeptOut(
+                "the tool is authority-changing (tier 2) and is off the default surface", "add it to api_tools.include"
+            ),
+        ),
+        (
+            "wipe",
+            ApiToolsConfig(expose_destructive=False),
+            KeptOut(
+                "the tool is destructive and api_tools.expose_destructive is false",
+                "set api_tools.expose_destructive to true, add it to api_tools.include",
+            ),
+        ),
+        (
+            "meta",
+            ApiToolsConfig(include=["meta"]),
+            KeptOut("the tool is a hardcode-blocked meta-executor (tier 1)", None),
+        ),
+    ],
+)
+def test_what_a_curation_makes_of_an_operation(name: str, config: ApiToolsConfig, kept_out: KeptOut | None):
+    reg = _reg_with(
+        ("alpha", {}),
+        ("wipe", {"destructive": True}),
+        ("mint", {"authority_changing": True}),
+        ("meta", {"meta_executor": True}),
+    )
+    assert curated_operation(name, config, reg) == CuratedOperation(kept_out)
+
+
+def test_a_name_no_operation_has_is_none_under_every_curation():
+    assert curated_operation("ghost", ApiToolsConfig(enabled=False), _reg_with(("alpha", {}))) is None
 
 
 def test_tier1_meta_executor_never_projected_even_when_included():
@@ -302,14 +384,14 @@ def test_an_exclude_naming_the_declared_face_drops_that_face():
 
 
 def test_an_exclude_names_a_face_and_an_operation_name_behind_one_is_no_face():
-    with pytest.raises(ValueError, match=r"^api_tools\.exclude names no operation face: \['send_message'\]"):
+    with pytest.raises(ValueError, match=r"^api_tools\.exclude\.0: no operation face has this name"):
         _project(_reg_with_a_face(), ApiToolsConfig(exclude=["send_message"]))
 
 
 def test_an_include_names_a_face_and_an_operation_name_behind_one_is_no_face():
     _, names = _project(_reg_with_a_face(), ApiToolsConfig(include=["send"]))
     assert names == ["send"]
-    with pytest.raises(ValueError, match=r"names no operation face: \['send_message'\]"):
+    with pytest.raises(ValueError, match=r"^api_tools\.include\.0: no operation face has this name"):
         _project(_reg_with_a_face(), ApiToolsConfig(include=["send_message"]))
 
 

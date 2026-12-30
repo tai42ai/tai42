@@ -12,7 +12,7 @@ from tai42_contract.access_control.models import PrincipalKind, reads_its_own_fe
 
 from tai42_skeleton.access_control.write_audience import Addressee
 from tai42_skeleton.channels.notifications_sink import notification_id, record_notification
-from tai42_skeleton.ownership.end_rows import EndRow, KindNames
+from tai42_skeleton.ownership.end_rows import EndRow, KindNames, ThingHolders
 from tai42_skeleton.ownership.transfer_rows import TransferRow
 
 _NEEDS_KEY_TAIL = (
@@ -34,6 +34,10 @@ def _groups(groups: list[KindNames]) -> list[KindNames]:
     return [group for group in groups if group.names]
 
 
+def _dependents(thing: ThingHolders) -> str:
+    return f"{thing.noun} {thing.name} ({', '.join(holder.summary for holder in thing.holders)})"
+
+
 def administrator_text(row: EndRow) -> str:
     """The administrator's notification of the end ``row``; a clause with nothing in it is left out."""
     clauses = [f"{row.principal_name}'s account was {row.kind}."]
@@ -49,6 +53,10 @@ def administrator_text(row: EndRow) -> str:
     if removed:
         listed = ", ".join(f"{len(group.names)} {group.noun} ({', '.join(group.names)})" for group in removed)
         clauses.append(f"Removed with the account: {listed}.")
+    gone = {(group.kind, name) for group in removed for name in group.names}
+    depended_on = [_dependents(thing) for thing in row.holders if (thing.kind, thing.name) in gone]
+    if depended_on:
+        clauses.append(f"Used by others, whose uses fail from now on: {'; '.join(depended_on)}.")
     passed = _groups(row.passed)
     if passed:
         counts = ", ".join(f"{len(group.names)} {group.noun}" for group in passed)

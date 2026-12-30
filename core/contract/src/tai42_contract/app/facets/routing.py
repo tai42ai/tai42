@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel
@@ -40,6 +40,10 @@ class DeclaredRouteMetadata:
 
     ``additional_success_statuses`` names further 2xx codes one method may answer
     besides ``success_status``; each is emitted as its own success response.
+
+    ``error_models`` names the body of each refusal the route answers with a model of its own in
+    place of the plain ``{"error": …}`` envelope, by status; such a status is not among
+    ``error_statuses``. The body is wrapped as the route's success body is.
     """
 
     reload_gated: bool
@@ -47,6 +51,7 @@ class DeclaredRouteMetadata:
     error_statuses: tuple[int, ...]
     success_status: int
     additional_success_statuses: tuple[int, ...] = ()
+    error_models: Mapping[int, type[BaseModel]] = field(default_factory=dict[int, type[BaseModel]])
     #: A per-route override of the app-wide request body cap
     #: (``TAI_BODY_LIMIT_MAX_BODY_BYTES``): the app's request-body limit honours THIS bound for the
     #: matched route (both its up-front Content-Length reject and its running-total guard) instead of

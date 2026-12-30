@@ -40,3 +40,18 @@ async def test_set_locale_overrides_and_clears(monkeypatch):
 async def test_set_locale_missing_person_returns_none(monkeypatch):
     store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationPersonStore)
     assert await store.set_locale("nope", "he") is None
+
+
+@pytest.mark.parametrize(
+    ("survivor", "absorbed", "kept"),
+    [("he", None, "he"), (None, "fr", "fr"), ("he", "fr", "he"), (None, None, None)],
+    ids=["the-survivor-s", "the-absorbed-one-s", "both", "neither"],
+)
+async def test_a_merge_keeps_the_survivor_s_locale_or_takes_the_absorbed_one_s(lua_env, survivor, absorbed, kept):
+    store = lua_env.manager.persons
+    older, _ = await store.ensure_provisional(_TARGET, person_address("+15550002222"), locale=survivor)
+    newer, _ = await store.ensure_provisional(_TARGET, person_address("+15550003333"), locale=absorbed)
+
+    merged = await store.merge(newer.person_id, older.person_id)
+    assert (merged.person_id, merged.locale) == (older.person_id, kept)
+    assert await store.get_by_id(older.person_id) == merged

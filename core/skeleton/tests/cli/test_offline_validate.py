@@ -331,6 +331,30 @@ def test_validate_manifest_file_rejects_invalid_manifest_shape(tmp_path) -> None
         validate_manifest_file(str(invalid))
 
 
+def test_validate_manifest_file_names_a_row_s_faults_without_its_header_s_value(tmp_path) -> None:
+    from tai42_skeleton.cli.offline import validate_manifest_file
+
+    row = {"config": {"url": "https://x", "headers": {"Authorization": "Bearer a\ns3cret"}}}
+    path = tmp_path / "manifest.yml"
+    path.write_text(json.dumps({"mcp": [row]}), encoding="utf-8")
+    with pytest.raises(typer.BadParameter) as refusal:
+        validate_manifest_file(str(path))
+    assert "mcp.0.title: Field required" in refusal.value.message
+    assert "header 'Authorization' is not a legal header value" in refusal.value.message
+    assert "s3cret" not in refusal.value.message
+
+
+@pytest.mark.parametrize("command", [["manifest", "validate"], ["config", "lint"]])
+def test_start_arguments_beside_a_url_are_refused_without_their_values(command: list[str], tmp_path) -> None:
+    row = {"title": "srv", "config": {"url": "https://x", "args": ["--key", "s3cret"]}}
+    path = tmp_path / "manifest.yml"
+    path.write_text(json.dumps({"mcp": [row]}), encoding="utf-8")
+    result = CliRunner().invoke(app_module.app, [*command, str(path)])
+    assert result.exit_code != 0
+    assert "launcher-only" in result.output
+    assert "s3cret" not in result.output
+
+
 def test_config_lint_treats_an_empty_manifest_path_as_unset(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     # The settings layer's empty-is-absent rule: an exported empty TAI_MANIFEST_PATH names no file.
     monkeypatch.chdir(tmp_path)
@@ -342,7 +366,7 @@ def test_config_lint_treats_an_empty_manifest_path_as_unset(monkeypatch: pytest.
 
 _DISCOVERED_CONNECTOR = {
     "item": "remote",
-    "cardinality": "one",
+    "plugin": "remote-tools",
     "display_name": "Remote",
     "connector": {
         "id": "remote",
@@ -385,7 +409,7 @@ def test_validate_manifest_file_refuses_a_row_of_a_connector_item_without_its_co
     with pytest.raises(typer.BadParameter) as excinfo:
         validate_manifest_file(str(path))
 
-    assert excinfo.value.message == probe.missing_connector_refusal("Chainprobe")
+    assert excinfo.value.message == probe.MISSING_CONNECTOR_REFUSAL
     assert probe.TOP_LEVEL not in sys.modules
 
 
@@ -421,4 +445,4 @@ def test_validate_manifest_file_reads_an_editable_installs_spec_import_free(
     finally:
         _hook_editable.forget_modules()
 
-    assert excinfo.value.message == probe.missing_connector_refusal("H", _hook_editable.TOOLS_MODULE)
+    assert excinfo.value.message == probe.MISSING_CONNECTOR_REFUSAL

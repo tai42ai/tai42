@@ -33,7 +33,7 @@ from tai42_kit.sandbox.session import PathEntry
 
 from tai42_sandbox_local.execs import ComputeExecs
 from tai42_sandbox_local.namespace_entry import NamespaceEntry
-from tai42_sandbox_local.session_root import PRIVATE_TMP_MOUNT, WORKSPACE_MOUNT
+from tai42_sandbox_local.session_root import PRIVATE_DIR_MOUNT, WORKSPACE_MOUNT
 
 if TYPE_CHECKING:
     from tai42_sandbox_local.provider import LocalSandbox
@@ -80,8 +80,8 @@ class LocalSandboxSession(ManagedSandboxSession):
 
     @property
     def private_dir_path(self) -> str:
-        """The session root's own ``tmpfs``, which dies with the holder's mount namespace."""
-        return PRIVATE_TMP_MOUNT
+        """A ``tmpfs`` of the session's root apart from its ``/tmp``, which dies with the holder's mount namespace."""
+        return PRIVATE_DIR_MOUNT
 
     def _host_path(self, path: str) -> str:
         """The host path of the workspace path ``path``, as the kit resolved it."""
@@ -122,13 +122,14 @@ class LocalSandboxSession(ManagedSandboxSession):
 
         return await self._execs.run(_run)
 
-    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float) -> SandboxExecHandle:
+    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float | None) -> SandboxExecHandle:
         """Start ``argv`` as a live interactive subprocess and return its :class:`SandboxExecHandle`.
 
         The exec's ``timeout_seconds`` deadline is fixed as it is spawned, so the handle's output
-        is bounded by what is left of it whenever the caller first reads.
+        is bounded by what is left of it whenever the caller first reads. With ``None`` it runs until
+        it exits, is killed or the compute ends.
         """
-        deadline = ExecDeadline.from_now(timeout_seconds)
+        deadline = None if timeout_seconds is None else ExecDeadline.from_now(timeout_seconds)
 
         async def _launch() -> HostExecHandle:
             process = await self._spawn(argv, cwd=cwd, stdin=True)

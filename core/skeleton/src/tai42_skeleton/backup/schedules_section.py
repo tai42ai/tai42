@@ -17,6 +17,7 @@ from tai42_contract.backend import (
     SCHEDULE_KIND,
     ScheduleImportError,
     ScheduleImportReport,
+    ScheduleOwnership,
     ScheduleRecord,
 )
 from tai42_contract.backup import BackupSectionReport
@@ -70,8 +71,9 @@ async def _schedule_definition_refusal(
 
     ``save`` is the restore's open binding save region, ``None`` exactly when no row carries a
     binding. A binding or contract that breaks its model is named by its field paths and rules,
-    never its values; a stored id the records lack and a binding the states store refuses are
-    named by their own text. Any other error propagates.
+    never its values, as is the archived ownership of a row with a binding, whose programs compile as its
+    owner's; a stored id the records lack and a binding the states store refuses are named by their own
+    text. Any other error propagates.
     """
     raw = _row_binding(row)
     raw_contract = kwargs.get(SCHEDULE_CONTRACT_ARG)
@@ -85,9 +87,15 @@ async def _schedule_definition_refusal(
         contract = ParkableDoorMixin.model_validate(raw_contract) if raw_contract is not None else None
     except ValidationError as exc:
         return refusals_text(ParkableDoorMixin, exc)
+    try:
+        owner = ScheduleOwnership.model_validate(row.get("ownership")).owner if binding is not None else None
+    except ValidationError as exc:
+        return refusals_text(ScheduleOwnership, exc)
     name = row.get("name")
     try:
-        await check_restored_schedule_definition(save, binding, contract, name=name if isinstance(name, str) else None)
+        await check_restored_schedule_definition(
+            save, binding, contract, name=name if isinstance(name, str) else None, owner=owner
+        )
     except ValueError as exc:
         return str(exc)
     except StatesError as exc:
@@ -160,7 +168,7 @@ async def _import_schedules(payload: Any) -> BackupSectionReport:
     process's import-mode context); the backend validates each row as a ``ScheduleRecord``. A row
     written over a stored schedule releases the media that one held; a check or a backend write that
     raises returns every media the rows bound to pending. Once the backend has written, the report is
-    kept: a release that fails leaves it standing with the rows. A document that is not a row list carries
+    kept: a claim that fails to settle leaves it standing with the rows. A document that is not a row list carries
     no binding the platform can read and is forwarded unchanged for the backend to judge.
     """
     from tai42_skeleton.app import instance

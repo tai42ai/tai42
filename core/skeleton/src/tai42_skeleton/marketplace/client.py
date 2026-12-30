@@ -23,6 +23,7 @@ from urllib.parse import quote
 import httpx
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.http import HttpxClient
+from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.marketplace.compat import running_contract_version
 from tai42_skeleton.marketplace.errors import (
@@ -32,7 +33,6 @@ from tai42_skeleton.marketplace.errors import (
     VersionRefusedError,
 )
 from tai42_skeleton.marketplace.settings import marketplace_settings
-from tai42_skeleton.runs.recorded_values import error_text
 
 
 class RegistryClient:

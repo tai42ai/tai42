@@ -3,9 +3,8 @@
 A route's shape is its sequence of segments with the literal text erased from
 every template position, so two routes that can match the SAME concrete request
 have overlapping shapes. The registry indexes every handler route by shape to
-answer two questions with one algebra: does a newly registered route COLLIDE
-with an existing one of a different owner (at registration), and which registered
-route OWNS a concrete request path (in the verifier's declared-public tier).
+answer whether a newly registered route COLLIDES with an existing one of a
+different owner.
 
 Three segment kinds:
 
@@ -82,16 +81,6 @@ def is_fallback_shape(shape: Shape) -> bool:
     the ownership index; the gate's fallback tier governs it.
     """
     return len(shape) == 1 and isinstance(shape[0], PathParam)
-
-
-def parse_concrete(path: str) -> Shape:
-    """The shape of a CONCRETE request path — every segment a :class:`Literal`.
-
-    A concrete request path carries no route templates, so a ``{name}`` (or a
-    percent-decoded ``{name:path}``) segment is a literal, never a template
-    position. ``path`` is ``/``-prefixed; the root path ``/`` is the empty shape.
-    """
-    return tuple(Literal(raw) for raw in path.split("/") if raw != "")
 
 
 def overlap(a: Shape, b: Shape) -> bool:

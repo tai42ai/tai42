@@ -334,7 +334,7 @@ async def test_a_minted_thread_is_not_finished_while_its_resumed_run_pauses_agai
 
 @pytest.fixture
 def mark_fails(monkeypatch: pytest.MonkeyPatch, rig: Rig) -> None:
-    async def _down(names: list[str], *, provider: str) -> None:
+    async def _down(names: list[str], *, retention: Any, provider: str) -> None:
         raise ConnectionError("ledger down")
 
     monkeypatch.setattr(thread_store, "mark_threads_finished", _down)
@@ -405,7 +405,7 @@ async def test_a_cancel_while_the_minted_thread_is_marked_ends_the_call(
 ) -> None:
     marking = asyncio.Event()
 
-    async def _held(names: list[str], *, provider: str) -> None:
+    async def _held(names: list[str], *, retention: Any, provider: str) -> None:
         marking.set()
         await asyncio.Event().wait()
 

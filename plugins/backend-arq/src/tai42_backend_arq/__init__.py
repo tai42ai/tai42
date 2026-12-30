@@ -8,7 +8,12 @@ same store and :class:`ArqInspection`. The host names this package in its
 manifest's ``backend_module`` field and imports it at startup.
 """
 
-from tai42_kit.backend import register_inspection_tools, register_schedule_tools, register_task_branches
+from tai42_kit.backend import (
+    register_follow_up,
+    register_inspection_tools,
+    register_schedule_tools,
+    register_task_branches,
+)
 
 from tai42_backend_arq.backend import ArqBackend
 from tai42_backend_arq.inspection import ArqInspection
@@ -17,7 +22,9 @@ from tai42_backend_arq.settings import TaskFailedError, arq_settings
 from tai42_backend_arq.task_door import ArqTaskDoor
 
 _store = ArqScheduleStore()
-register_task_branches(ArqTaskDoor(), _store, arq_settings, ArqBackend.label)
+_door = ArqTaskDoor()
+register_task_branches(_door, _store, arq_settings, ArqBackend.label)
+register_follow_up(_door, arq_settings, __name__)
 register_schedule_tools(_store, arq_settings, ArqBackend.label, __name__)
 register_inspection_tools(ArqInspection(ArqBackend.label), __name__)
 

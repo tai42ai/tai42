@@ -283,6 +283,7 @@ class Platform:
             redelivery_horizon_seconds=lambda: REDELIVERY_HORIZON_SECONDS,
             chain_keys_admitted=self.chain_keys_admitted,
             current_fire_identity=lambda: ("alice", "fp"),
+            run_record_frames=lambda: (),
             record_waiter=self.record_waiter,
             keep_waiter=self.keep_waiter,
             forget_waiter=self.forget_waiter,

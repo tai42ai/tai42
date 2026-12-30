@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import pytest
 from pydantic import SecretStr
 from tai42_contract.connectors.models import ConnectionCredential, ResolvedConnection
@@ -17,9 +19,15 @@ def _connection(token: str | None) -> ResolvedConnection:
     return ResolvedConnection(
         id="c1",
         connector_id="acme",
-        shared=False,
+        connector_display_name="Acme",
         way="oauth",
+        kind="oauth",
+        owner="alice",
+        shared=False,
         enabled_sub_services=[],
+        single=True,
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        credential_written_at=datetime(2026, 1, 1, tzinfo=UTC),
         credential=ConnectionCredential(access_token=None if token is None else SecretStr(token)),
     )
 

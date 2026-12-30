@@ -12,6 +12,7 @@ from __future__ import annotations
 import html
 
 from tai42_contract.interactions.models import Wording
+from tai42_kit.page_style import CENTERED_PAGE_STYLE
 
 # no-store + nosniff ride EVERY callback response: capability-bearing URLs must
 # never be cached, and the schema-mismatch 400 reflects attacker-influenced
@@ -60,9 +61,6 @@ def _answer_page_copy(wording: Wording | None, page: str) -> tuple[str | None, s
     return copy.heading, copy.text
 
 
-_PAGE_STYLE = "<style>body{font-family:system-ui,sans-serif;margin:3rem;text-align:center}"
-
-
 def _render_confirm_page(wording: Wording | None) -> str:
     """The confirm page served on GET for a ``confirm``/``external`` ask.
 
@@ -81,7 +79,7 @@ def _render_confirm_page(wording: Wording | None) -> str:
     return (
         "<!doctype html>\n"
         f'<html><head><meta charset="utf-8"><title>{title}</title>\n'
-        f"{_PAGE_STYLE}"
+        f"<style>{CENTERED_PAGE_STYLE}"
         "button{font-size:1rem;padding:.6rem 1.4rem}</style></head><body>\n"
         f'<h1 dir="auto">{title}</h1>\n'
         f'<p dir="auto">{sentence}</p>\n'
@@ -102,7 +100,7 @@ def _render_done_page(wording: Wording | None) -> str:
     return (
         "<!doctype html>\n"
         f'<html><head><meta charset="utf-8"><title>{title}</title>\n'
-        f"{_PAGE_STYLE}</style></head><body>\n"
+        f"<style>{CENTERED_PAGE_STYLE}</style></head><body>\n"
         f'<h1 dir="auto">{title}</h1>\n'
         f'<p dir="auto">{sentence}</p>\n'
         "</body></html>\n"
@@ -125,7 +123,7 @@ def _render_awaiting_page(wording: Wording | None) -> str:
     return (
         "<!doctype html>\n"
         f'<html><head><meta charset="utf-8"><title>{title}</title>\n'
-        f"{_PAGE_STYLE}</style></head><body>\n"
+        f"<style>{CENTERED_PAGE_STYLE}</style></head><body>\n"
         f'<h1 dir="auto">{h1}</h1>\n'
         f'<p dir="auto">{sentence}</p>\n'
         "</body></html>\n"

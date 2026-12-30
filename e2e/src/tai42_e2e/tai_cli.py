@@ -146,6 +146,16 @@ def cli_refusal(result: subprocess.CompletedProcess[str], status: int) -> str:
     return result.stderr.removeprefix(head).rstrip("\n")
 
 
+def cli_declined(result: subprocess.CompletedProcess[str]) -> str:
+    """What a command answered no at its question printed on stderr, once it exits 1 with no data on stdout.
+
+    The prompt writes the space that ends its question on stdout, whichever stream the question goes to.
+    """
+    assert result.returncode == 1, f"exit {result.returncode}; stderr:\n{result.stderr}\nstdout:\n{result.stdout}"
+    assert result.stdout.strip() == "", result.stdout
+    return result.stderr
+
+
 def table_rows(printed: str) -> list[dict[str, str]]:
     """The rows of a printed table, each its cells by column in the order the header names them.
 
@@ -161,4 +171,14 @@ def table_fields(printed: str) -> dict[str, str]:
     return {row["field"]: row["value"] for row in table_rows(printed)}
 
 
-__all__ = ["RunningTai", "cli_json", "cli_refusal", "cli_text", "run_tai", "running_tai", "table_fields", "table_rows"]
+__all__ = [
+    "RunningTai",
+    "cli_declined",
+    "cli_json",
+    "cli_refusal",
+    "cli_text",
+    "run_tai",
+    "running_tai",
+    "table_fields",
+    "table_rows",
+]

@@ -4,44 +4,43 @@ loaded the record before a keep-alive put still commit after it (no ConcurrentCo
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from tai42_contract.connectors.service import FlowOperation
 
 import tai42_skeleton.connectors.runtime.refresh as refresh_mod
 from tai42_skeleton.connectors.oauth import client as oauth_client
-from tai42_skeleton.connectors.oauth import crypto
 from tai42_skeleton.connectors.service.connection_service import complete_connect, patch_sub_services
+from tai42_skeleton.connectors.store.persistence import sealed_connection
 
 from ..conftest import CID, make_oauth_record
 from .conftest import ORIGIN, _flow, _token_response
 
-pytestmark = pytest.mark.usefixtures("fresh_keep_alive_state")
+pytestmark = pytest.mark.usefixtures("fresh_refresh_owner")
 
 
 def _share_the_store_with_the_resolver(harness, monkeypatch) -> None:
-    """Point the resolver at the harness's records and compare-and-set store, with a sealed blob."""
+    """Point the resolver at the harness's records and compare-and-set store, the connection's life half over."""
     cs_mod, records, store, _, _, _ = harness
-    record = records[CID]
-    store.blobs[CID] = crypto.encrypt(record.to_storage_json().encode(), aad=CID)
+    store.blobs[CID] = sealed_connection(records[CID]).blob
 
-    async def _load(connection_id):
-        return records[connection_id], store.blobs[connection_id]
+    async def _load(connection_id, *, durable=False):
+        ends = datetime.now(UTC) + timedelta(days=90)
+        stored = replace(sealed_connection(records[connection_id]), session_expires_at=ends)
+        return records[connection_id], replace(stored, blob=store.blobs[connection_id])
 
     @asynccontextmanager
     async def _lock(connection_id):
         yield
 
-    async def _claim(cid, seconds):
-        return True
-
     async def _none(cid):
         return None
 
-    monkeypatch.setattr(refresh_mod, "load_record_with_blob", _load)
+    monkeypatch.setattr(refresh_mod, "load_as_stored", _load)
     monkeypatch.setattr(refresh_mod, "connection_lock", _lock)
     monkeypatch.setattr(refresh_mod, "token_store", lambda: store)
-    monkeypatch.setattr(refresh_mod, "claim_keep_alive", _claim)
     monkeypatch.setattr(cs_mod, "clear_refresh_cooldown", _none)
 
     original_load = cs_mod.load_record_with_blob

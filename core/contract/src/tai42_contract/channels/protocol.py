@@ -15,8 +15,9 @@ class Channel(Protocol):
     A channel plugin registers an instance under a name
     (``tai42_app.channels.register``); ``ask`` resolves it by name and calls
     ``deliver`` after the interaction is persisted and its callback ticket is
-    minted. A channel never reaches the interactions store directly: the
-    human's reply travels back through the delivery's public ``callback_url``.
+    minted. A channel never reaches the interactions store directly: it claims the
+    human's reply through ``tai42_app.channels`` (``handle_inbound_answer`` or
+    ``claim_answer``) by the delivery's ``callback_url``, or sends the human that URL.
 
     A channel MAY advertise richer support with eight OPTIONAL, class-level
     capability flags — ``supports_media_notifications``,
@@ -65,8 +66,10 @@ class Channel(Protocol):
     check. ``ask`` reads it defensively with
     ``getattr(channel, "validate_form_schema", None)`` right after the generic
     channel-deliverable subset check and, when present, calls
-    ``channel.validate_form_schema(schema, question)`` at ask-time, BEFORE any
-    state is written. It enforces the channel's OWN ask-time-knowable form limits
+    ``channel.validate_form_schema(schema, question, option_fields)`` at ask-time, BEFORE any
+    state is written. ``option_fields`` (``Collection[str]``) names the fields whose choice list
+    comes with the send, in the form's ``data.options``, so a field the schema gives no choices is
+    checked as it will be drawn. It enforces the channel's OWN ask-time-knowable form limits
     (reserved property names, per-medium Block Kit / Flow caps, question-text caps)
     over the schema AND the question text — limits the generic subset does not
     know — raising ``ValueError`` naming the offending property/limit on a
@@ -75,7 +78,7 @@ class Channel(Protocol):
     that omits it advertises no extra ask-time limits; its delivery path still
     refuses an unrenderable question or schema (a permanent
     :class:`ChannelInputError`). The SAME hook is reused for a form notification:
-    the notify helper calls ``channel.validate_form_schema(schema, message)`` with
+    the notify helper calls ``channel.validate_form_schema(schema, message, option_fields)`` with
     the notification's ``message`` as the ``question`` argument before the send, so
     one declared method covers both the ask and the notify form surfaces. A
     conversation's send admission runs the same hook once per form part, with the
@@ -118,6 +121,22 @@ class Channel(Protocol):
     gave: two sends that address one participant in two different forms are two sequences and are
     not ordered against each other.
 
+    A channel MAY also declare an OPTIONAL ``ClassVar fetches_media_from_this_deployment: bool``
+    (the same documented-member convention, NOT a Protocol member, read with ``getattr(channel,
+    "fetches_media_from_this_deployment", False)``). ``True`` states that what shows the channel's
+    messages is a page this deployment serves, which fetches a served media reference from the
+    deployment itself: the channel is handed the reference as the platform keeps it. Absent or
+    ``False`` states that the reader is off this deployment (a vendor's servers, the person's own
+    device): the reference is made absolute against the deployment's public address, and with none
+    set a send carrying a platform-held media is refused with :class:`ChannelInputError`.
+
+    A channel whose accounts are connections of a connector MAY also declare an OPTIONAL
+    ``ClassVar connector_id: str | None`` naming that connector (the same documented-member
+    convention, NOT a Protocol member, read with ``getattr(channel, "connector_id", None)``). A
+    conversation route on such a channel names its connection and takes ``our_identity`` from it.
+    Absent or ``None`` means the channel has no connector: a route on it is given its
+    ``our_identity``.
+
     A channel MAY also declare an OPTIONAL ``ClassVar identity_hint: str`` — one plain sentence
     telling an operator what to enter as a conversation route's ``our_identity`` on this channel
     (which address of the medium clients message). The same documented-member convention, NOT a
@@ -157,29 +176,30 @@ class Channel(Protocol):
     MAY also declare one OPTIONAL method, ``async def settle(self, settlement: ChannelSettlement) ->
     None`` — the same documented-member convention, NOT a Protocol method, read defensively with
     ``getattr(channel, "settle", None)``. The platform calls it for every end of a delivered
-    question before the question's ``timeout_at`` that is not the channel's own forwarded reply — an
-    answer at another door or at the question's own page, a cancel, a withdrawal, an erase of the
-    question's thread, route or person — with ``settlement.end`` naming the end, ``answered`` or
-    ``withdrawn``, and ``settlement.timeout_at`` the question's deadline, the clock everything the
-    channel keeps or writes for the question lapses with. The platform records what it owes in the
+    question before the question's ``timeout_at`` — an answer, the channel's own claimed reply
+    included, a cancel, a withdrawal, an erase of the question's thread, route or person — with
+    ``settlement.end`` naming the end, ``answered`` or ``withdrawn``, and
+    ``settlement.timeout_at`` the question's deadline, the clock everything the channel keeps or
+    writes for the question lapses with. The platform records what it owes in the
     write that ends the question and, once the delivery that reserved it has returned, calls until
     the channel accepted the call or the deadline passed, so the call MUST be idempotent and a no-op
-    when nothing is held (already forwarded, settled, never reserved). A delivery that never returns
+    when nothing is held (already claimed, settled, never reserved). A delivery that never returns
     — its worker lost inside the send — is never settled: what it reserved lapses with the
     question's ``timeout_at``. The channel releases EVERYTHING it reserved or cached for
     ``settlement.interaction_id`` at delivery — the per-address pending correlation, any
-    per-interaction sidecar or record — resolving the address from ``settlement.recipient`` and
-    ``settlement.sender_identity`` exactly as its ``deliver`` resolved ``delivery.recipient`` and
-    ``delivery.sender_identity``, and settles what its medium shows of the
-    question. It MUST compare the stored interaction id and never drop a hold another ask now has on
-    the same address. What a channel keeps for a delivered question lapses with the question's
-    ``timeout_at``, within the second (a hold is reserved for the whole seconds left, rounded up),
-    so an expiry is each side's own clock: at or past the deadline nothing is owed and nothing is
-    called. It touches no message already sent on the medium: the question sent stays where it is,
-    and a late reply to it takes the inbound answer ladder's no-longer-pending path. It raises
-    :class:`ChannelDeliveryError` (``retryable=True`` for a transient store fault) only on a fault,
-    never for "nothing to release". A channel that keeps nothing and shows nothing of a question
-    omits the member.
+    per-interaction sidecar or record — found under the question's id where the channel keeps it
+    there, else by the address of ``settlement.recipient`` and ``settlement.sender_identity``,
+    resolved exactly as its ``deliver`` resolved ``delivery.recipient`` and
+    ``delivery.sender_identity`` — and settles what its medium shows of the question. It uses no
+    connection's credential and calls no vendor. It MUST compare the stored interaction id and never
+    drop a hold another ask now has on the same address. What a channel keeps for a delivered
+    question lapses with the question's ``timeout_at``, within the second (a hold is reserved for
+    the whole seconds left, rounded up), so an expiry is each side's own clock: at or past the
+    deadline nothing is owed and nothing is called. It touches no message already sent on the
+    medium: the question sent stays where it is, and a late reply to it takes the inbound answer
+    ladder's no-longer-pending path. It raises :class:`ChannelDeliveryError` (``retryable=True`` for
+    a transient store fault) only on a fault, never for "nothing to release". A channel that keeps
+    nothing and shows nothing of a question omits the member.
 
     A channel whose medium allows a free-form reply only within a window after the client's
     last message MAY also declare one OPTIONAL method, ``async def reply_window(self, *,
@@ -195,19 +215,21 @@ class Channel(Protocol):
     ``none``. The medium's own rejection of a send outside its window stays the final check.
     """
 
-    def resolve_address(self, recipient: str | None, sender_identity: str | None) -> ChannelAddress:
+    async def resolve_address(self, recipient: str | None, sender_identity: str | None) -> ChannelAddress:
         """The identity and participant address this channel would send to, known before sending.
 
-        Synchronous, no I/O. ``recipient`` and ``sender_identity`` are the send's own values
+        It sends nothing. ``recipient`` and ``sender_identity`` are the send's own values
         (``None`` = the channel's default), resolved exactly as ``notify`` / ``deliver`` resolve
-        them. The identity is the one the send goes from, and a completed send's
-        :class:`SendOutcome` reports the same identity. The address may not be the canonical
-        one: a medium that resolves a handle only when it sends returns the handle here. The
-        platform uses this address only to place a send that never reported an outcome (it
-        raised, it timed out, it was cancelled, or the process stopped); a completed send is
+        them. A channel with a connector reads the connection of ``sender_identity`` (its default
+        connection for ``None``) and answers that connection's account identity. The identity is the
+        one the send goes from, and a completed send's :class:`SendOutcome` reports the same
+        identity. The address may not be the canonical one: a medium that resolves a handle only
+        when it sends returns the handle here. The platform uses this address to tell whether a
+        send goes into a running conversation, and to place a send that never reported an outcome
+        (it raised, it timed out, it was cancelled, or the process stopped); a completed send is
         placed by its :class:`SendOutcome`. Raises :class:`ChannelAddressError` when the target
         cannot be resolved (a recipient off the operator allowlist, no recipient and no
-        configured default).
+        configured default, a connection refused — with the refusal's own text).
         """
         ...
 
@@ -219,7 +241,7 @@ class Channel(Protocol):
         plugin's operator allowlist, or the plugin's operator-configured default
         when unset; the identity from ``delivery.sender_identity`` when set, else
         the plugin's own — and arrange for
-        the reply to reach ``delivery.callback_url`` — either a tappable link
+        the reply to answer the question ``delivery.callback_url`` names — either a tappable link
         carrying the URL, or an inbound-route correlation the plugin stores.
         Any delivery failure — an unreachable or rejecting medium, a recipient
         outside the operator allowlist, a required credential or recipient not

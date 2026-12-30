@@ -2,7 +2,7 @@
  * The chat page's HTTP seam onto its own public routes under this deployment's
  * web-channel mount.
  *
- * There is NO credential to attach: the visitor's `tai_web_session` cookie is
+ * There is NO credential to attach: the visitor's session cookie for this chat is
  * `HttpOnly` and rides every same-origin request on its own, so these calls send
  * no auth header and read no token. Responses use the platform envelope —
  * `{"data": …}` on success, `{"error": …}` (plus a `"code"` on the refusals the
@@ -35,6 +35,26 @@ function apiBase(): string {
     );
   }
   return base;
+}
+
+/**
+ * The path this deployment is served under, read from the shell's `data-deployment-root`:
+ * empty at the host's root. A missing attribute is a loud throw, as a missing base is.
+ */
+function deploymentRoot(): string {
+  const root = document.getElementById('root')?.dataset.deploymentRoot;
+  if (root === undefined) {
+    throw new Error(
+      'the chat page shell carries no data-deployment-root — a served picture has no address',
+    );
+  }
+  return root;
+}
+
+/** The address a media source is fetched from: the platform's root-relative served
+ * reference under this deployment's root, any other source as it is. */
+export function servedMediaSrc(source: string): string {
+  return source.startsWith('/') ? `${deploymentRoot()}${source}` : source;
 }
 
 /** The door signals "your cookie resolves to no session on this web route" with
@@ -232,6 +252,18 @@ async function failure(response: Response, door: Door): Promise<ChatApiError> {
   );
 }
 
+/** POST `body` as JSON to `door` at `url` and resolve with its answer; a non-2xx is thrown
+ * as a {@link ChatApiError}. */
+async function postJson(url: string, body: unknown, door: Door): Promise<Response> {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { accept: 'application/json', 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) throw await failure(response, door);
+  return response;
+}
+
 async function readData<T>(response: Response, what: string): Promise<T> {
   const text = await response.text();
   let envelope: Envelope<T>;
@@ -283,12 +315,7 @@ export async function sendMessage(
   // Omitted from the body when empty, so a message with no attachment is
   // byte-identical to one sent before this field existed.
   if (attachmentIds.length > 0) body.attachment_ids = [...attachmentIds];
-  const response = await fetch(`${apiBase()}/messages`, {
-    method: 'POST',
-    headers: { accept: 'application/json', 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  if (!response.ok) throw await failure(response, MESSAGE_DOOR);
+  const response = await postJson(`${apiBase()}/messages`, body, MESSAGE_DOOR);
   const data = await readData<{ message_id?: unknown }>(response, 'sending a message');
   if (typeof data.message_id !== 'string')
     throw new Error('the message door returned no message_id');
@@ -329,7 +356,7 @@ function uploadString(data: UploadResponseData, key: 'media_id' | 'kind' | 'mime
 /**
  * Upload one file to the visitor's PENDING media store and resolve with the door's
  * typed record. The file rides as a multipart part alongside the `identity` field
- * the door serves the session on; there is NO credential header — the `tai_web_session`
+ * the door serves the session on; there is NO credential header — the chat's session
  * cookie rides the same-origin request on its own, exactly as {@link sendMessage}.
  *
  * `signal` aborts the in-flight request (the compose tray's cancel), which rejects
@@ -369,8 +396,8 @@ export async function uploadAttachment(
  * `{interaction_id}` template the page door writes onto `#root` as
  * `data-reaction-endpoint`. That is the per-interaction react sibling of this plugin's own
  * answer door, so a web-chat form reacts through this plugin's session door (the door holds
- * the ticket server-side and forwards the reaction on). A missing template is a loud throw —
- * never a silent fall back to a guessed path.
+ * the ticket server-side). A missing template is a loud throw — never a silent fall back to a
+ * guessed path.
  */
 function reactionEndpoint(interactionId: string): string {
   const template = document.getElementById('root')?.dataset.reactionEndpoint;
@@ -384,9 +411,9 @@ function reactionEndpoint(interactionId: string): string {
 
 /**
  * Round-trip one mid-form reaction and resolve with the validated form update to apply.
- * `{event, values}` is POSTed same-origin to this plugin's own reaction door (the
- * `tai_web_session` cookie rides it on its own, exactly as every other call here); the door
- * forwards it server-side to the interaction's ticket react door and returns the update.
+ * `{identity, event, values}` is POSTed same-origin to this plugin's own reaction door (the
+ * chat's session cookie, which `identity` names, rides it on its own, exactly as every other
+ * call here); the door returns the update.
  *
  * `imageSlots` names the form's image slots, whose values the update parser vets as an
  * image source. A non-2xx becomes a {@link ChatApiError}; a 2xx whose body is not a
@@ -395,17 +422,17 @@ function reactionEndpoint(interactionId: string): string {
  * open rather than accepting an unvetted change.
  */
 export async function reactToForm(
+  identity: string,
   interactionId: string,
   event: ReactionEvent,
   values: Record<string, unknown>,
   imageSlots: ReadonlySet<string>,
 ): Promise<FormUpdate> {
-  const response = await fetch(reactionEndpoint(interactionId), {
-    method: 'POST',
-    headers: { accept: 'application/json', 'content-type': 'application/json' },
-    body: JSON.stringify({ event, values }),
-  });
-  if (!response.ok) throw await failure(response, REACTION_DOOR);
+  const response = await postJson(
+    reactionEndpoint(interactionId),
+    { identity, event, values },
+    REACTION_DOOR,
+  );
   const data = await readData<unknown>(response, 'updating a form');
   const update = formUpdateOf(data, imageSlots);
   if (update === undefined) {
@@ -417,18 +444,18 @@ export async function reactToForm(
   return update;
 }
 
-/** Answer one pending question. The door verifies the record belongs to this
- * visitor's own conversation before forwarding. */
-export async function answerQuestion(interactionId: string, answer: unknown): Promise<void> {
-  const response = await fetch(
+/** Answer one pending question of the chat `identity` names. The door verifies the record
+ * belongs to this visitor's own conversation before it takes the answer. */
+export async function answerQuestion(
+  identity: string,
+  interactionId: string,
+  answer: unknown,
+): Promise<void> {
+  await postJson(
     `${apiBase()}/questions/${encodeURIComponent(interactionId)}/answer`,
-    {
-      method: 'POST',
-      headers: { accept: 'application/json', 'content-type': 'application/json' },
-      body: JSON.stringify({ answer }),
-    },
+    { identity, answer },
+    QUESTION_DOOR,
   );
-  if (!response.ok) throw await failure(response, QUESTION_DOOR);
 }
 
 /** True when a form submission failed because the form's token no longer resolves
@@ -440,15 +467,18 @@ export function isFormGone(error: unknown): boolean {
 }
 
 /** Submit one ask-less form card's values through its token door. The door renders
- * the transcript text from the schema it stored server-side; only the values
- * travel. Resubmission is allowed — every call is its own participant message. */
-export async function submitForm(token: string, values: Record<string, unknown>): Promise<void> {
-  const response = await fetch(`${apiBase()}/forms/${encodeURIComponent(token)}`, {
-    method: 'POST',
-    headers: { accept: 'application/json', 'content-type': 'application/json' },
-    body: JSON.stringify({ values }),
-  });
-  if (!response.ok) throw await failure(response, FORM_DOOR);
+ * the transcript text from the schema it stored server-side; only the chat's name and the
+ * values travel. Resubmission is allowed — every call is its own participant message. */
+export async function submitForm(
+  identity: string,
+  token: string,
+  values: Record<string, unknown>,
+): Promise<void> {
+  await postJson(
+    `${apiBase()}/forms/${encodeURIComponent(token)}`,
+    { identity, values },
+    FORM_DOOR,
+  );
 }
 
 /** Mint a fresh session for this web route — the visitor's "new conversation". A
@@ -465,12 +495,7 @@ export async function rotateSession(
 ): Promise<void> {
   const body: { identity: string; entry_code?: string } =
     entryCode === null ? { identity } : { identity, entry_code: entryCode };
-  const response = await fetch(`${apiBase()}/session/rotate`, {
-    method: 'POST',
-    headers: { accept: 'application/json', 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  if (!response.ok) throw await failure(response, ROTATE_DOOR);
+  await postJson(`${apiBase()}/session/rotate`, body, ROTATE_DOOR);
 }
 
 /**

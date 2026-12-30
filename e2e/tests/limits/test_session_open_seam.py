@@ -1,9 +1,9 @@
 """The per-person settings at the session's open seam: the count under the person's lock — an expired session among
-it until it is closed —, the tier from the reach, the disk class carried onto the session's compute, and the deadline
-from the lifetime, past which an input is refused at the route and one queued before it is dropped ``expired`` by the
-holder's own expire.
+it until it is closed —, the tier from the template's sandbox profile and the reach, the profile's disk class carried
+onto the session's compute, and the deadline from the lifetime, past which an input is refused at the route and one
+queued before it is dropped ``expired`` by the holder's own expire.
 
-Each case sets an override on the neutral member ``e2e-lim-one`` and clears it after.
+Each case acts as the neutral member ``e2e-lim-one`` and clears after it every override it sets on them.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import pytest
 from tai42_e2e.httpapi import ApiClient, refusal_of
 from tai42_e2e.manifests import LIMITS_NEUTRAL_MEMBERS
 from tai42_e2e.principals import ensure_human
+from tai42_e2e.sandbox_profiles import create_sandbox_profile
 from tai42_e2e.session_log import event, events
 from tai42_e2e.session_rows import state
 from tai42_e2e.session_setup import close, opened, template
@@ -29,6 +30,7 @@ from ._limits_support import key_of
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
 
 _MEMBER = "e2e-lim-one"
+(_PRINCIPAL,) = LIMITS_NEUTRAL_MEMBERS[_MEMBER]
 
 #: A lifetime a session reaches within a case once it is open.
 _SHORT_LIFETIME_SECONDS = 8
@@ -40,19 +42,19 @@ _QUEUEING_LIFETIME_SECONDS = 15
 _EXPIRY_DEADLINE = 40.0
 
 #: Every override these cases set, cleared.
-_CLEARED: dict[str, Any] = {"max_open_sessions": None, "max_lifetime_seconds": None, "idle_shutdown_seconds": None}
-
-
-def _lifetime(seconds: int) -> dict[str, int]:
-    """A lifetime override, its idle bound brought within it: an idle bound past the lifetime is refused."""
-    return {"max_lifetime_seconds": seconds, "idle_shutdown_seconds": seconds}
+_CLEARED: dict[str, Any] = {"max_open_sessions": None, "max_lifetime_seconds": None}
 
 
 async def _person(stack: TaiStack, uniq: Callable[[str], str]) -> tuple[ApiClient, ApiClient]:
     root = stack.api(port=stack.port_a)
-    (principal,) = LIMITS_NEUTRAL_MEMBERS[_MEMBER]
-    await ensure_human(root, principal)
-    return root, await key_of(stack, root, uniq, principal)
+    await ensure_human(root, _PRINCIPAL)
+    return root, await key_of(stack, root, uniq, _PRINCIPAL)
+
+
+async def _template_under(root: ApiClient, api: ApiClient, uniq: Callable[[str], str], **limits: Any) -> str:
+    """A template of the person's naming a sandbox profile of ``limits`` shared with them; its name."""
+    profile = await create_sandbox_profile(root, uniq, shared_with=[_PRINCIPAL], **limits)
+    return await template(api, uniq, sandbox_profile=profile)
 
 
 async def _open_count(api: ApiClient) -> int:
@@ -93,8 +95,8 @@ async def test_the_network_reach_decides_the_tier_at_the_open(
     limits_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     root, api = await _person(limits_stack, uniq)
-    asks_internal = await template(api, uniq, network="internal")
-    asks_none = await template(api, uniq, network="none")
+    asks_internal = await _template_under(root, api, uniq, network="internal")
+    asks_none = await _template_under(root, api, uniq, network="none")
     opened = await api.post("/api/sessions", json={"agent": asks_internal})
     assert opened["network"] == "internal"
     await root.put(f"/api/limits/{_MEMBER}", json={"network_reach": "tools-only"})
@@ -113,17 +115,14 @@ async def test_the_network_reach_decides_the_tier_at_the_open(
         await _close_all(api)
 
 
-async def test_the_disk_class_at_the_open_is_the_session_s_and_reaches_its_compute(
+async def test_the_disk_class_of_the_template_s_profile_is_the_session_s_and_reaches_its_compute(
     limits_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     root, api = await _person(limits_stack, uniq)
-    agent = await template(api, uniq)
     sandbox_root = limits_stack.config.env[ROOT_SETTING]
-    await root.put(f"/api/limits/{_MEMBER}", json={"disk_class": "fast-ssd"})
     try:
-        classed = await opened(api, agent)
-        await root.put(f"/api/limits/{_MEMBER}", json={"disk_class": None})
-        plain = await opened(api, agent)
+        classed = await opened(api, await _template_under(root, api, uniq, disk_class="fast-ssd"))
+        plain = await opened(api, await template(api, uniq))
         assert (
             (await api.get(f"/api/sessions/{classed}"))["disk_class"],
             (await api.get(f"/api/sessions/{plain}"))["disk_class"],
@@ -132,7 +131,6 @@ async def test_the_disk_class_at_the_open_is_the_session_s_and_reaches_its_compu
         (plain_compute,) = compute_records(sandbox_root, plain)
         assert (classed_compute.fields[DISK_CLASS_FIELD], plain_compute.fields[DISK_CLASS_FIELD]) == ("fast-ssd", None)
     finally:
-        await root.put(f"/api/limits/{_MEMBER}", json={"disk_class": None})
         await _close_all(api)
 
 
@@ -142,7 +140,7 @@ async def test_an_expired_session_counts_toward_the_open_sessions_limit_until_it
     root, api = await _person(limits_stack, uniq)
     agent = await template(api, uniq)
     used = await _open_count(api)
-    limits = {"max_open_sessions": used + 1, **_lifetime(_SHORT_LIFETIME_SECONDS)}
+    limits = {"max_open_sessions": used + 1, "max_lifetime_seconds": _SHORT_LIFETIME_SECONDS}
     await root.put(f"/api/limits/{_MEMBER}", json=limits)
     try:
         session_id = await opened(api, agent)
@@ -164,7 +162,7 @@ async def test_an_input_past_the_deadline_is_refused_and_one_queued_before_it_is
 ) -> None:
     root, api = await _person(limits_stack, uniq)
     agent = await template(api, uniq, kind_settings={"hold": True})
-    await root.put(f"/api/limits/{_MEMBER}", json={**_CLEARED, **_lifetime(_QUEUEING_LIFETIME_SECONDS)})
+    await root.put(f"/api/limits/{_MEMBER}", json={**_CLEARED, "max_lifetime_seconds": _QUEUEING_LIFETIME_SECONDS})
     try:
         session_id = await opened(api, agent)
         await api.post(f"/api/sessions/{session_id}/input", json={"text": "one"})

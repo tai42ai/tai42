@@ -242,7 +242,7 @@ def event_client(monkeypatch, bound_app) -> TestClient:
 
 def _send_event(client: TestClient, key: str | None = None):
     headers = {"X-API-Key": key} if key is not None else {}
-    body = {"address": "u-7", "event": {"event_id": "evt-1", "kind": "provider.update"}}
+    body = {"address": "alice/u-7", "event": {"event_id": "evt-1", "kind": "provider.update"}}
     return client.post(_EVENT_PATH, json=body, headers=headers)
 
 

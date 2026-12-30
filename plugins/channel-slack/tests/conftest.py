@@ -1,7 +1,7 @@
 """Bind a light stub app before the plugin is imported, and provide the shared
 fakes/helpers.
 
-``inbound`` registers its route and ``register`` registers the channel on
+``inbound`` registers its route and ``register`` the channel and its connector's steps on
 ``tai42_app`` at import time, and outbound calls reach clients via
 ``tai42_app.clients.client_ctx``; a stub bound here (at collection, before any
 test imports the plugin) satisfies all three. Tests wire clients per class: an
@@ -16,18 +16,27 @@ import hmac
 import json
 import secrets
 import time
-from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping
+from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping, MutableMapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlencode
 
+import fakeredis
 import httpx
 import pytest
+from pydantic import SecretStr
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDelivery, Correlation
+from tai42_contract.connectors.models import (
+    ConnectionCredential,
+    ConnectionFacts,
+    ConnectionRefusal,
+    ResolvedConnection,
+)
+from tai42_contract.connectors.steps import ConnectionSteps
 from tai42_contract.interactions import AnswerFormat, FormReactionEvent, FormShapeError, QuestionFormat
 from tai42_contract.interactions.models import (
     MEDIA_ROUTE_PREFIX,
@@ -40,21 +49,24 @@ from tai42_kit.clients.impl.http import HttpxClient
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.clients.testing import ClientsByClass
 from tai42_kit.conversations.pending_reply import encode_correlation_record
-from tai42_kit.conversations.testing import StubChannels, StubConversations, run_inbound_delivery_script
+from tai42_kit.conversations.testing import StubChannels, StubConversations
 from tai42_kit.plugins.testing import RecordingLifecycle
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.settings.testing import settings_env_cleared
+
+from tai42_channel_slack.connection import SlackBot
 
 TEST_SIGNING_SECRET = "test-signing-secret"
 TEST_BOT_TOKEN = "xoxb-test-token"
 TEST_DEFAULT_RECIPIENT = "C0TESTCHAN"
 TEST_ALLOWED_RECIPIENT = "C0ALLOWED1"
 TEST_BOT_USER_ID = "U0BOTSELF"
+TEST_WORKSPACE_ID = "T0WORKSPACE"
+TEST_CONNECTION_ID = "00000000-0000-4000-8000-000000000001"
 
 _ENV_VARS = (
-    "CHANNEL_SLACK_BOT_TOKEN",
     "CHANNEL_SLACK_SIGNING_SECRET",
-    "CHANNEL_SLACK_BOT_USER_ID",
+    "CHANNEL_SLACK_DEFAULT_CONNECTION",
     "CHANNEL_SLACK_ALLOWED_RECIPIENTS",
     "CHANNEL_SLACK_DEFAULT_RECIPIENT",
     "CHANNEL_SLACK_API_BASE_URL",
@@ -201,6 +213,7 @@ class _StubMedia:
         filename: str | None,
         declared_size: int | None,
         origin: MediaOrigin,
+        own: Any = None,
     ) -> IngestedMedia:
         chunks = [chunk async for chunk in source]
         self.ingest_calls.append(
@@ -211,6 +224,7 @@ class _StubMedia:
                 filename=filename,
                 declared_size=declared_size,
                 origin=origin,
+                own=own,
             )
         )
         if self.ingest_results:
@@ -223,8 +237,113 @@ class _StubMedia:
         raise AssertionError("no ingest result configured for this call")
 
 
+def make_connection(
+    connection_id: str = TEST_CONNECTION_ID,
+    workspace_id: str = TEST_WORKSPACE_ID,
+    bot_user_id: str = TEST_BOT_USER_ID,
+    token: str = TEST_BOT_TOKEN,
+    settings: dict[str, Any] | None = None,
+) -> ResolvedConnection:
+    """A workspace's served connection."""
+    made_at = datetime(2026, 1, 1, tzinfo=UTC)
+    return ResolvedConnection(
+        id=connection_id,
+        connector_id="slack_bot",
+        connector_display_name="Slack bot",
+        way="paste",
+        kind="form",
+        owner="alice",
+        shared=False,
+        account_identity=workspace_id,
+        details={"bot_user_id": bot_user_id, "team_name": "Acme"},
+        settings=settings or {},
+        enabled_sub_services=[],
+        single=None,
+        created_at=made_at,
+        credential_written_at=made_at,
+        credential=ConnectionCredential(fields={"bot_token": SecretStr(token)}),
+    )
+
+
+def make_bot() -> SlackBot:
+    """The bot of :func:`make_connection`'s default connection."""
+    return SlackBot(
+        connection_id=TEST_CONNECTION_ID,
+        workspace_id=TEST_WORKSPACE_ID,
+        bot_user_id=TEST_BOT_USER_ID,
+        token=SecretStr(TEST_BOT_TOKEN),
+    )
+
+
+class _StubConnectors:
+    """Stands in for ``app.connectors``: the registered steps, the connections' reads and the error writer.
+
+    ``connections`` holds what each connection id answers, one served workspace after a reset; a refusal
+    stands under the workspace ``refused_workspaces`` gives its id. ``errors`` records each write, which
+    raises ``write_failure`` when a test sets it."""
+
+    def __init__(self) -> None:
+        self.steps: dict[str, ConnectionSteps] = {}
+        self.connections: dict[str, ResolvedConnection | ConnectionRefusal] = {}
+        self.refused_workspaces: dict[str, str] = {}
+        self.errors: list[tuple[str, str]] = []
+        self.write_failure: Exception | None = None
+        self.reset()
+
+    def reset(self) -> None:
+        self.connections = {TEST_CONNECTION_ID: make_connection()}
+        self.refused_workspaces = {}
+        self.errors.clear()
+        self.write_failure = None
+
+    def refuse(self, text: str) -> None:
+        """Answer the default workspace's reads with the resolver's refusal ``text``."""
+        self.connections[TEST_CONNECTION_ID] = ConnectionRefusal(text)
+        self.refused_workspaces[TEST_CONNECTION_ID] = TEST_WORKSPACE_ID
+
+    def register_connection_steps(self, connector_id: str, steps: ConnectionSteps) -> None:
+        if connector_id in self.steps:
+            raise ValueError(f"the connection steps of connector {connector_id!r} are already registered")
+        self.steps[connector_id] = steps
+
+    async def resolve_by_account(
+        self, connector_id: str, account_identity: str
+    ) -> ResolvedConnection | ConnectionRefusal | None:
+        assert connector_id == "slack_bot"
+        for connection_id, connection in self.connections.items():
+            workspace_id = (
+                self.refused_workspaces.get(connection_id)
+                if isinstance(connection, ConnectionRefusal)
+                else connection.account_identity
+            )
+            if workspace_id == account_identity:
+                return connection
+        return None
+
+    async def resolve_by_id(self, connection_id: str) -> ResolvedConnection | ConnectionRefusal | None:
+        return self.connections.get(connection_id)
+
+    async def list_connections(self, connector_id: str) -> list[ConnectionFacts]:
+        assert connector_id == "slack_bot"
+        names = ConnectionFacts.model_fields
+        return [
+            ConnectionFacts(
+                connection_id=connection.id,
+                **{name: value for name, value in connection if name in names},
+            )
+            for connection in self.connections.values()
+            if isinstance(connection, ResolvedConnection)
+        ]
+
+    async def write_error(self, connection_id: str, text: str) -> None:
+        self.errors.append((connection_id, text))
+        if self.write_failure is not None:
+            raise self.write_failure
+
+
 class _StubApp:
     def __init__(self) -> None:
+        self.connectors = _StubConnectors()
         self.channels = StubChannels()
         self.http = _StubHttp()
         self.clients = ClientsByClass()
@@ -240,31 +359,72 @@ _stub_app = _StubApp()
 tai42_app.bind(_stub_app)
 
 
-class FakeRedis:
-    """get/set/delete with NX + EX recording and the kit scripts — just enough redis for the store."""
+class _Values(MutableMapping[str, Any]):
+    """Each key's value: a string's text, a hash's fields, a set's members, a list's items."""
+
+    def __init__(self, redis: Any) -> None:
+        self._redis = redis
+
+    def __getitem__(self, key: str) -> Any:
+        reads: dict[str, Callable[[], Any]] = {
+            "string": lambda: self._redis.get(key),
+            "hash": lambda: self._redis.hgetall(key),
+            "set": lambda: self._redis.smembers(key),
+            "list": lambda: self._redis.lrange(key, 0, -1),
+        }
+        kind = self._redis.type(key)
+        if kind == "none":
+            raise KeyError(key)
+        return reads[kind]()
+
+    def __setitem__(self, key: str, value: str) -> None:
+        self._redis.set(key, value)
+
+    def __delitem__(self, key: str) -> None:
+        if not self._redis.delete(key):
+            raise KeyError(key)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(sorted(self._redis.keys()))
+
+    def __len__(self) -> int:
+        return self._redis.dbsize()
+
+
+class _Lifetimes(MutableMapping[str, int]):
+    """The seconds each key that lapses still has."""
+
+    def __init__(self, redis: Any) -> None:
+        self._redis = redis
+
+    def __getitem__(self, key: str) -> int:
+        seconds = self._redis.ttl(key)
+        if seconds < 0:
+            raise KeyError(key)
+        return seconds
+
+    def __setitem__(self, key: str, seconds: int) -> None:
+        self._redis.expire(key, seconds)
+
+    def __delitem__(self, key: str) -> None:
+        self._redis.persist(key)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter([key for key in sorted(self._redis.keys()) if self._redis.ttl(key) >= 0])
+
+    def __len__(self) -> int:
+        return sum(1 for _ in self)
+
+
+class FakeRedis(fakeredis.FakeAsyncRedis):
+    """An in-process Redis that runs the stores' scripts, its keys read and seeded by ``store`` and ``ttls``."""
 
     def __init__(self) -> None:
-        self.store: dict[str, str] = {}
-        self.ttls: dict[str, int | None] = {}
-
-    async def set(self, key: str, value: str, ex: int | None = None, nx: bool = False) -> bool | None:
-        if nx and key in self.store:
-            return None
-        self.store[key] = value
-        self.ttls[key] = ex
-        return True
-
-    async def get(self, key: str) -> str | None:
-        return self.store.get(key)
-
-    async def delete(self, key: str) -> int:
-        self.ttls.pop(key, None)
-        return int(self.store.pop(key, None) is not None)
-
-    async def eval(self, script: str, numkeys: int, *keys_and_args: Any) -> int:
-        """Run the kit's inbound-delivery scripts in Python; refuse any other script."""
-        (key,), args = keys_and_args[:numkeys], keys_and_args[numkeys:]
-        return run_inbound_delivery_script(script, self.store, self.ttls, key, args)
+        server = fakeredis.FakeServer()
+        super().__init__(server=server, decode_responses=True)
+        keys = fakeredis.FakeRedis(server=server, decode_responses=True)
+        self.store = _Values(keys)
+        self.ttls = _Lifetimes(keys)
 
 
 class ScriptedHttp:
@@ -330,6 +490,17 @@ def channels() -> Iterator[StubChannels]:
 
 
 @pytest.fixture
+def connectors() -> Iterator[_StubConnectors]:
+    """The connections stub on ``app.connectors``, one workspace served, its state reset around each test."""
+    stub = _stub_app.connectors
+    stub.reset()
+    try:
+        yield stub
+    finally:
+        stub.reset()
+
+
+@pytest.fixture
 def interactions() -> Iterator[_StubInteractions]:
     """The reaction-chokepoint stub on ``app.interactions``, state reset around each
     test so react-call/result assertions never leak."""
@@ -377,12 +548,11 @@ async def http_script() -> AsyncIterator[ScriptedHttp]:
 
 @pytest.fixture
 def slack_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """The ``CHANNEL_SLACK_*`` env vars set (credentials, one allowlisted
-    recipient, a default recipient, the store URL), settings caches reset
+    """The ``CHANNEL_SLACK_*`` env vars set (the signing secret, the default connection, one
+    allowlisted recipient, a default recipient, the store URL), settings caches reset
     before and after — cached settings never leak across tests."""
-    monkeypatch.setenv("CHANNEL_SLACK_BOT_TOKEN", TEST_BOT_TOKEN)
     monkeypatch.setenv("CHANNEL_SLACK_SIGNING_SECRET", TEST_SIGNING_SECRET)
-    monkeypatch.setenv("CHANNEL_SLACK_BOT_USER_ID", TEST_BOT_USER_ID)
+    monkeypatch.setenv("CHANNEL_SLACK_DEFAULT_CONNECTION", TEST_CONNECTION_ID)
     monkeypatch.setenv("CHANNEL_SLACK_ALLOWED_RECIPIENTS", TEST_ALLOWED_RECIPIENT)
     monkeypatch.setenv("CHANNEL_SLACK_DEFAULT_RECIPIENT", TEST_DEFAULT_RECIPIENT)
     monkeypatch.setenv("CHANNEL_SLACK_REDIS_URL", "redis://correlation-store:6379/0")
@@ -557,7 +727,7 @@ def fake_open_media_stream(
     error: BaseException | None = None,
     calls: list[SimpleNamespace] | None = None,
 ) -> Any:
-    """A stand-in for ``events.open_media_stream`` (patch it at that import site).
+    """A stand-in for ``files.open_media_stream`` (patch it at that import site).
 
     Records each open into ``calls`` (url, headers, auth, follow_redirects), then raises
     ``error`` at open when set, else yields ``stream``.

@@ -4062,18 +4062,6 @@ memory = [
 ]
 
 [[package]]
-name = "pyaml-env"
-version = "1.2.2"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "pyyaml" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/35/3d/4d0f51a61208535af89aed36710661a3aa52c4764766db36c974e921d9a1/pyaml_env-1.2.2.tar.gz", hash = "sha256:f83502516b6f1561ba7c2db9ced939a7a9933a66702d8071e98ad07da49a4bb4", size = 12909, upload-time = "2025-01-13T07:45:17.004Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/0e/2d/a9f47c921da9aea3755f6fd72f5d267625334ab567fff7e12498ddc1292a/pyaml_env-1.2.2-py3-none-any.whl", hash = "sha256:1c1c852a805a3ac9f9b57ef995520fdeea1c1a7a1edda6471cdf1b7c2ebb13c9", size = 9073, upload-time = "2025-01-13T07:45:14.869Z" },
-]
-
-[[package]]
 name = "pyasn1"
 version = "0.6.5"
 source = { registry = "https://pypi.org/simple" }
@@ -4317,7 +4305,7 @@ wheels = [
 
 [[package]]
 name = "pytest"
-version = "9.1.1"
+version = "9.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "colorama", marker = "sys_platform == 'win32'" },
@@ -4326,9 +4314,9 @@ dependencies = [
     { name = "pluggy" },
     { name = "pygments" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e4/47/b9efed96c114afcfa3c9d3fe98a76a1d14c74a9e266d397cf6eb64be5e01/pytest-9.1.1.tar.gz", hash = "sha256:1088fbde8f2b49d95a549a195707afa7a76a3ce9bcadc26b6d71f0ffda5fe313", size = 1636369, upload-time = "2026-06-19T10:58:32.857Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/79/42/bb4641652e58dedeac2ec51abc1f8cae4fee4ec63899a0999016229a0f2a/pytest-9.2.0.tar.gz", hash = "sha256:97c4f3b1f3c7414aa36465e09b8220f1d03627993bd51b1282e193753c80557b", size = 1797555, upload-time = "2026-10-27T21:30:20.728Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/24/25/1de2678b631f5a49215c6c96fff41ba892b0a34df68d6d80292b1b48aa7f/pytest-9.1.1-py3-none-any.whl", hash = "sha256:37a86b45efb9a47a61a36449063e8e18d0cab3161329fc099eb21783169c4f0c", size = 386536, upload-time = "2026-06-19T10:58:31.347Z" },
+    { url = "https://files.pythonhosted.org/packages/51/39/1f5d8c8877a0fa327db959c19341d4be61660de1ab6b7391f9eb805bcd67/pytest-9.2.0-py3-none-any.whl", hash = "sha256:07acdcf88ec174f907dc01af70bf52d49b014bbab03faeeade31c96b18c2e588", size = 411776, upload-time = "2026-10-27T21:30:19.131Z" },
 ]
 
 [[package]]
@@ -5436,6 +5424,7 @@ dependencies = [
     { name = "httpx" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
+    { name = "regex" },
     { name = "starlette" },
     { name = "tai42-contract" },
     { name = "tai42-kit", extra = ["redis"] },
@@ -5443,6 +5432,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "fakeredis", extra = ["lua"] },
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -5457,6 +5447,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
     { name = "pydantic", specifier = ">=2.12" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
+    { name = "regex", specifier = ">=2026.7.19" },
     { name = "starlette", specifier = ">=0.40" },
     { name = "tai42-contract", editable = "core/contract" },
     { name = "tai42-kit", extras = ["redis"], editable = "core/kit" },
@@ -5464,6 +5455,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "fakeredis", extras = ["lua"], specifier = ">=2.21" },
     { name = "pyright", specifier = ">=1.1.389" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
@@ -5568,7 +5560,6 @@ name = "tai42-channel-web"
 version = "23.2.0"
 source = { editable = "plugins/channel-web" }
 dependencies = [
-    { name = "httpx" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "starlette" },
@@ -5589,7 +5580,6 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "httpx", specifier = ">=0.28" },
     { name = "pydantic", specifier = ">=2.12" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
     { name = "starlette", specifier = ">=0.40" },
@@ -5783,6 +5773,8 @@ dependencies = [
     { name = "tai42-storage-s3" },
     { name = "tai42-toolbox", extra = ["chain", "classifier", "embeddings", "http", "prometheus", "proxy"] },
     { name = "tai42-tools-stripe" },
+    { name = "tai42-tools-twilio" },
+    { name = "tai42-tools-whatsapp" },
     { name = "tai42-webhook-verifier-github" },
     { name = "tai42-webhook-verifier-stripe" },
     { name = "uvicorn" },
@@ -5844,6 +5836,8 @@ requires-dist = [
     { name = "tai42-storage-s3", editable = "plugins/storage-s3" },
     { name = "tai42-toolbox", extras = ["http", "prometheus", "chain", "embeddings", "proxy", "classifier"], editable = "plugins/toolbox" },
     { name = "tai42-tools-stripe", editable = "plugins/tools-stripe" },
+    { name = "tai42-tools-twilio", editable = "plugins/tools-twilio" },
+    { name = "tai42-tools-whatsapp", editable = "plugins/tools-whatsapp" },
     { name = "tai42-webhook-verifier-github", editable = "plugins/webhook-verifier-github" },
     { name = "tai42-webhook-verifier-stripe", editable = "plugins/webhook-verifier-stripe" },
     { name = "uvicorn", specifier = ">=0.52.4" },
@@ -5905,6 +5899,7 @@ dependencies = [
     { name = "cachetools" },
     { name = "click" },
     { name = "fastmcp" },
+    { name = "filetype" },
     { name = "httpcore" },
     { name = "httpx" },
     { name = "jinja2" },
@@ -5914,7 +5909,6 @@ dependencies = [
     { name = "mcp" },
     { name = "pebble" },
     { name = "prometheus-client" },
-    { name = "pyaml-env" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "python-dotenv" },
@@ -6093,6 +6087,7 @@ requires-dist = [
     { name = "eventlet", marker = "extra == 'dev'", specifier = "~=0.41.3" },
     { name = "fakeredis", extras = ["lua"], marker = "extra == 'dev'", specifier = ">=2.21" },
     { name = "fastmcp", specifier = ">=3.4.7,<4" },
+    { name = "filetype", specifier = ">=1.2,<2" },
     { name = "gevent", marker = "extra == 'dev'", specifier = "~=26.8.0" },
     { name = "httpcore", specifier = ">=1" },
     { name = "httpcore2", marker = "extra == 'dev'", specifier = ">=2.13" },
@@ -6132,7 +6127,6 @@ requires-dist = [
     { name = "prometheus-client", specifier = ">=0.24" },
     { name = "psycopg", extras = ["binary", "pool"], marker = "extra == 'postgres'", specifier = ">=3.3.7" },
     { name = "psycopg", extras = ["pool"], marker = "extra == 'langgraph-checkpoint-postgres'", specifier = ">=3.3.7" },
-    { name = "pyaml-env", specifier = ">=1.2" },
     { name = "pydantic", specifier = ">=2.14" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
     { name = "pyright", marker = "extra == 'dev'", specifier = ">=1.1.389" },
@@ -6346,7 +6340,6 @@ dependencies = [
     { name = "packaging" },
     { name = "pip" },
     { name = "prometheus-client" },
-    { name = "pyaml-env" },
     { name = "pydantic" },
     { name = "pydantic-core" },
     { name = "pydantic-settings" },
@@ -6444,13 +6437,12 @@ requires-dist = [
     { name = "pandas", marker = "extra == 'files'", specifier = ">=3.1.0" },
     { name = "pip", specifier = ">=26.3" },
     { name = "prometheus-client", specifier = ">=0.24" },
-    { name = "pyaml-env", specifier = ">=1.2" },
     { name = "pydantic", specifier = ">=2.14" },
     { name = "pydantic-core", specifier = ">=2" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
     { name = "pypdf", marker = "extra == 'files'", specifier = ">=6.21.2" },
     { name = "pyright", marker = "extra == 'dev'", specifier = ">=1.1.389" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.2" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1.3" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
     { name = "pytest-split", marker = "extra == 'dev'", specifier = ">=0.10" },
@@ -6637,6 +6629,8 @@ classifier = [
     { name = "tai42-kit", extra = ["typesafe"] },
 ]
 dev = [
+    { name = "httpx" },
+    { name = "mcp" },
     { name = "prometheus-client" },
     { name = "pyright" },
     { name = "pysocks" },
@@ -6644,9 +6638,11 @@ dev = [
     { name = "pytest-cov" },
     { name = "pytest-timeout" },
     { name = "pyyaml" },
+    { name = "requests" },
     { name = "ruff" },
     { name = "tai42-kit", extra = ["curl", "jq", "llm", "typesafe"] },
     { name = "trustme" },
+    { name = "uvloop", marker = "sys_platform != 'win32'" },
 ]
 embeddings = [
     { name = "tai42-kit", extra = ["llm"] },
@@ -6670,7 +6666,9 @@ docs = [
 [package.metadata]
 requires-dist = [
     { name = "fastmcp", specifier = ">=3.4.7,<4" },
+    { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.28" },
     { name = "makefun", specifier = ">=1.15" },
+    { name = "mcp", marker = "extra == 'dev'", specifier = ">=1" },
     { name = "prometheus-client", marker = "extra == 'prometheus'", specifier = ">=0.24" },
     { name = "pydantic", specifier = ">=2.12" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
@@ -6680,6 +6678,7 @@ requires-dist = [
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
     { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6" },
+    { name = "requests", marker = "extra == 'dev'", specifier = ">=2.32" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
     { name = "tai42-contract", editable = "core/contract" },
     { name = "tai42-kit", editable = "core/kit" },
@@ -6689,6 +6688,7 @@ requires-dist = [
     { name = "tai42-kit", extras = ["typesafe"], marker = "extra == 'classifier'", editable = "core/kit" },
     { name = "tai42-toolbox", extras = ["http", "prometheus", "chain", "embeddings", "classifier", "proxy"], marker = "extra == 'dev'" },
     { name = "trustme", marker = "extra == 'dev'", specifier = ">=1.1" },
+    { name = "uvloop", marker = "sys_platform != 'win32' and extra == 'dev'", specifier = ">=0.22" },
 ]
 provides-extras = ["http", "prometheus", "chain", "embeddings", "classifier", "proxy", "dev"]
 

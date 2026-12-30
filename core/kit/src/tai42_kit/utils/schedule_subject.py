@@ -23,7 +23,9 @@ from typing import Any, get_args
 
 from tai42_contract.backend.scheduling import SCHEDULE_NAME_KEY
 from tai42_contract.conversation_target import ConversationTargetKind
+from tai42_contract.interactions import RunFollowUp
 from tai42_contract.interactions.door_contract import ParkableDoorMixin
+from tai42_contract.ownership import RecordFrame
 from tai42_contract.sessions import SessionInput
 from tai42_contract.states import StateBinding, StateContext, StateSubject, SubjectCandidates
 
@@ -50,14 +52,20 @@ class ReservedScheduleKeyError(ValueError):
     """
 
 
+def is_reserved_schedule_key(key: str) -> bool:
+    """Whether ``key`` is a job kwarg the platform alone stamps, never a tool's argument.
+
+    The contract's ``SCHEDULE_NAME_KEY`` rides the reserved prefix but is the caller's own input.
+    """
+    return key.startswith(RESERVED_SCHEDULE_PREFIX) and key != SCHEDULE_NAME_KEY
+
+
 def assert_no_reserved_schedule_keys(kwargs: dict[str, Any]) -> None:
     """Refuse any caller-supplied reserved schedule-door key in ``kwargs``, raising loudly if one is present.
 
-    Every reserved door kwarg — any :data:`RESERVED_SCHEDULE_PREFIX`-prefixed key, plus the plain
+    Every reserved door kwarg — any :func:`is_reserved_schedule_key`, plus the plain
     :data:`SCHEDULE_STATE_BINDING_REQUEST_KEY` — is STAMPED by the platform from a validated field. A
-    caller one could forge the fire's subject, identity, binding or contract, so it is refused. The
-    single exemption is the contract's ``SCHEDULE_NAME_KEY``, the caller's own schedule name (it rides
-    the reserved prefix but is the caller's input); the exact
+    caller one could forge the fire's subject, identity, binding or contract, so it is refused. The exact
     ``backend_schedule`` cadence key does not match the door prefix and so is never a reserved key.
 
     The one refusal rule for every door that enqueues a backend job: the create door calls it before
@@ -65,7 +73,7 @@ def assert_no_reserved_schedule_keys(kwargs: dict[str, Any]) -> None:
     ambient fire — so a forged key can never survive to the worker's ``backend_fire`` pop.
     """
     for key in kwargs:
-        if key.startswith(RESERVED_SCHEDULE_PREFIX) and key != SCHEDULE_NAME_KEY:
+        if is_reserved_schedule_key(key):
             raise ReservedScheduleKeyError(
                 f"{key!r} is a reserved schedule door key stamped by the platform, not a tool kwarg"
             )
@@ -146,7 +154,7 @@ SCHEDULE_CONTRACT_ARG = "backend_schedule_contract"
 # The reserved job kwarg every scheduled job carries, the plain one's included: the schedule door's
 # signal, the schedule's name. Stamped by the schedule writer from the record it stores
 # (:func:`~tai42_kit.backend.schedule_writes.fired_kwargs`), so the worker's fire deposits the
-# ``schedule`` door on a job that carries no other door signal and records a refused fire on the
+# ``schedule`` door on a job that carries no other door signal and records a failed fire on the
 # schedule it names.
 SCHEDULE_DOOR_ARG = "backend_schedule_door"
 
@@ -164,19 +172,31 @@ SCHEDULE_INPUT_ARG = "backend_schedule_input"
 # the reserved namespace, so a caller's forged one is refused at enqueue.
 FORWARDED_STATE_CONTEXT_ARG = "backend_schedule_forwarded_context"
 
+# The reserved job kwarg a background task's job, and the callback after it, carries the record frames its
+# submitter ran under, outermost first: the worker runs the job under the same records.
+FORWARDED_RECORD_FRAMES_ARG = "backend_schedule_forwarded_record_frames"
+
+# The reserved job kwarg a background task's job with a callback carries what follows its run where the run
+# pauses: the callback chained to the job reads the job's own result, and a paused run's end is not one.
+FOLLOW_UP_ARG = "backend_schedule_follow_up"
+
+# The reserved job kwarg of the job that runs the callback of a paused run: the callback and the run's end.
+FOLLOWED_END_ARG = "backend_schedule_followed_end"
+
 # The reserved schedule-door kwargs the CREATE door stamps onto a recurring fire's arguments before
-# it dispatches ``<tool>_schedule_task`` (the subject, the firing identity pair and the door contract).
+# it dispatches ``<tool>_schedule_task`` (the subject, the firing identity pair, the door contract and
+# the state binding, which rides its plain request key and is re-stamped INSIDE the branch).
 # They reach the branch as validated dispatch kwargs, so every backend's schedule branch must widen its
 # signature to accept them (each optional, defaulting absent) or the tool binding refuses them as
 # unexpected — the worker's ``backend_fire`` pop reads them back off the stored job. One kit
 # definition the three backends compose beside their own ``*_SCHEDULE_OPTS`` so the reserved set is
-# never hand-copied per backend. The state binding is the exception: it rides the create door's plain
-# request key and is re-stamped INSIDE the branch (after validation), so it is not listed here.
+# never hand-copied per backend.
 SCHEDULE_STAMPED_DOOR_OPTS: dict[str, Any] = {
     SCHEDULE_SUBJECT_ARG: dict[str, Any] | None,
     SCHEDULE_RUNS_AS_ARG: str | None,
     SCHEDULE_RUNS_AS_FINGERPRINT_ARG: str | None,
     SCHEDULE_CONTRACT_ARG: dict[str, Any] | None,
+    SCHEDULE_STATE_BINDING_REQUEST_KEY: dict[str, Any] | None,
 }
 
 
@@ -298,6 +318,24 @@ def pop_forwarded_state_context(kwargs: dict[str, Any]) -> StateContext | None:
     if isinstance(raw, StateContext):
         return raw
     return StateContext.model_validate(raw)
+
+
+def pop_forwarded_record_frames(kwargs: dict[str, Any]) -> tuple[RecordFrame, ...]:
+    """Strip :data:`FORWARDED_RECORD_FRAMES_ARG` from ``kwargs`` and parse it into the frames, outermost first.
+
+    Returns an empty tuple when the job carries none. Mutates ``kwargs`` in place so the reserved kwarg never
+    reaches the tool. A malformed value raises loudly.
+    """
+    return tuple(RecordFrame.model_validate(frame) for frame in kwargs.pop(FORWARDED_RECORD_FRAMES_ARG, ()))
+
+
+def pop_follow_up(kwargs: dict[str, Any]) -> RunFollowUp | None:
+    """Strip :data:`FOLLOW_UP_ARG` from ``kwargs`` and parse it into a :class:`RunFollowUp`, ``None`` for none.
+
+    Mutates ``kwargs`` in place so the reserved kwarg never reaches the tool. A malformed value raises loudly.
+    """
+    raw = kwargs.pop(FOLLOW_UP_ARG, None)
+    return None if raw is None else RunFollowUp.model_validate(raw)
 
 
 #: The registry name of the schedule door.

@@ -25,6 +25,8 @@ from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStat
 from tai42_skeleton.conversations.persons import ConversationPersonStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_ids import route_thread_id
+from tai42_skeleton.operations import operation_metadata_of
+from tai42_skeleton.operations.conversations import get_conversation_thread_mode
 
 from .._fakes.access_control_gate import set_access_control
 from .conftest import RecordingSaver, ResolvedCaller, conversations_router, create_record, standing_person
@@ -68,6 +70,7 @@ def client(monkeypatch) -> TestClient:
     routes = [
         Route("/api/conversations/{route_name}/threads", router.list_conversation_threads, methods=["GET"]),
         Route("/api/conversations/{route_name}/transcript", router.get_conversation_thread, methods=["GET"]),
+        Route("/api/conversations/{route_name}/thread/mode", router.get_conversation_thread_mode, methods=["GET"]),
         Route(
             "/api/conversations/{route_name}/messages/search",
             router.search_conversation_messages,
@@ -136,6 +139,24 @@ async def test_a_transcript_query_its_model_refuses_is_a_422_naming_the_member(c
 
     assert response.status_code == 422
     assert response.json() == {"error": "invalid query parameters", "fields": [{"loc": [member], "type": refusal}]}
+
+
+@pytest.mark.parametrize(
+    ("query", "refusal"),
+    [({}, "missing"), ({"thread_id": ""}, "string_too_short"), ({"thread_id": " "}, "string_pattern_mismatch")],
+)
+async def test_a_mode_read_naming_no_thread_is_a_422_naming_the_member(client, query, refusal):
+    response = client.get("/api/conversations/chat/thread/mode", params=query)
+
+    assert response.status_code == 422
+    assert response.json() == {"error": "invalid query parameters", "fields": [{"loc": ["thread_id"], "type": refusal}]}
+
+
+def test_the_mode_read_declares_the_thread_it_requires():
+    declared = operation_metadata_of(get_conversation_thread_mode).query_model
+
+    assert declared is not None
+    assert declared.model_json_schema()["required"] == ["thread_id"]
 
 
 async def test_the_thread_listing_answers_the_envelope(client):

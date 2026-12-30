@@ -12,6 +12,7 @@ import time
 import pytest
 from tai42_kit.time_testing import poll_until
 
+from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import delivery_sweep as delivery_sweep_module
 from tai42_skeleton.conversations import records as records_module
@@ -20,12 +21,7 @@ from tai42_skeleton.conversations.models import ConversationsIndexLayoutError, D
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
-from .conftest import (
-    FakeManager,
-    _FakeApp,
-    create_record,
-    sent,
-)
+from .conftest import RETENTION, FakeManager, _channel_route, _FakeApp, create_record, sent
 from .delivery_harness import (
     ScriptedSendChannel,
     answered_channel_record,
@@ -57,6 +53,8 @@ def store(delivery_redis: FakeRecordRedis) -> ConversationRecordStore:
 
 
 def _wire_channel(monkeypatch, channel) -> None:
+    manager = FakeManager(_channel_route())
+    monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
     monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(channel))
 
 
@@ -147,7 +145,7 @@ async def test_sweep_confirms_a_provisional_record_past_its_grace(monkeypatch, d
     await create_record(store, answered_channel_record("m-prov", "the answer"))
     # Sent a whole grace window (and a second) ago, so its grace has run out.
     sent_at = time.time() - ConversationsSettings().delivery_grace_seconds - 1
-    await store.mark_provisional("m-prov", sent("out-1"), 1, sent_at, "tok")
+    await store.mark_provisional("m-prov", sent("out-1"), 1, sent_at, "tok", retention_ttl_seconds=RETENTION)
 
     await delivery_module.sweep_stalled_deliveries()
     await drain_spawned_deliveries()
@@ -158,7 +156,7 @@ async def test_sweep_confirms_a_provisional_record_past_its_grace(monkeypatch, d
 async def test_sweep_does_not_confirm_a_provisional_record_still_within_grace(monkeypatch, delivery_redis, store):
     _wire_channel(monkeypatch, ScriptedSendChannel())
     await create_record(store, answered_channel_record("m-young", "the answer"))
-    await store.mark_provisional("m-young", sent("out-1"), 1, time.time(), "tok")
+    await store.mark_provisional("m-young", sent("out-1"), 1, time.time(), "tok", retention_ttl_seconds=RETENTION)
 
     await delivery_module.sweep_stalled_deliveries()
     await drain_spawned_deliveries()
@@ -320,7 +318,7 @@ async def test_sweep_moves_unrecoverable_row_to_failed(monkeypatch, delivery_red
 
 async def _provisional(store: ConversationRecordStore, message_id: str, sent_at: float) -> None:
     await create_record(store, answered_channel_record(message_id, "the answer"))
-    await store.mark_provisional(message_id, sent("out-1"), 1, sent_at, "tok")
+    await store.mark_provisional(message_id, sent("out-1"), 1, sent_at, "tok", retention_ttl_seconds=RETENTION)
 
 
 def _count_row_reads(delivery_redis: FakeRecordRedis) -> list[str]:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
@@ -12,6 +13,7 @@ from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations.pair_code_mask import PAIR_CODE_MASK
 from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import keys as keys_module
 
@@ -35,6 +37,7 @@ from .conftest import (
     echo,
     serve_tool,
 )
+from .pairing_harness import LINK_CODE_RE, seed_target_config
 from .read_doors_harness import reading_as
 
 
@@ -149,6 +152,22 @@ async def test_api_slow_wait_returns_202_then_posts_the_callback(conversations_e
     record = await _store().get_record(result.message_id)
     assert record is not None
     assert record.delivery_status is DeliveryStatus.DELIVERED
+
+
+async def test_the_sync_wait_ends_at_the_route_s_own_max(conversations_env, monkeypatch):
+    _wire(monkeypatch, FakeManager(_api_route(target_kind="tool", sync_wait_max_seconds=1)))
+    release = asyncio.Event()
+    serve_tool(monkeypatch, _SlowTool(release))
+    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        result = await turn_module.submit_api_message(
+            "chat", "user-7", "hello", "alice", wait_seconds=99999, client_connected=_connected
+        )
+
+    assert result.answer is None
+    release.set()
+    await _settle()
 
 
 async def test_api_no_callback_slow_wait_202_then_readable_by_poll_and_no_callback(conversations_env, monkeypatch):
@@ -665,3 +684,30 @@ async def test_api_callback_signature_verifies_under_the_row_secret(conversation
     assert hmac.compare_digest(signature, expected)
     forged = "sha256=" + hmac.new(b"wrong-secret", body, hashlib.sha256).hexdigest()
     assert not hmac.compare_digest(signature, forged)
+
+
+async def test_a_pairing_code_is_stored_masked_and_answered_inline(conversations_env, monkeypatch):
+    seed_target_config(conversations_env, target_name="echo")
+    _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
+    _wire_tool(monkeypatch, echo)
+
+    async def _submitted(text: str):
+        result = await turn_module.submit_api_message(
+            "chat", "user-7", text, "alice", wait_seconds=WAIT_TIMEOUT_S, client_connected=_connected
+        )
+        await _settle()
+        record = await _store().get_record(result.message_id)
+        assert result.answer is not None
+        assert record is not None
+        return result.answer, record
+
+    answer, record = await _submitted("/link")
+    minted = LINK_CODE_RE.search(answer.answer or "")
+    assert minted is not None
+    assert answer.parts is None
+    assert "delivery_text" not in answer.model_dump_json()
+    assert record.answer == (answer.answer or "").replace(minted.group(0), PAIR_CODE_MASK)
+    assert minted.group(0) not in json.dumps(record.view())
+
+    _, sent_back = await _submitted("it is LINK-ABCD1234")
+    assert (sent_back.inbound_text, sent_back.pairing) == (f"it is {PAIR_CODE_MASK}", True)

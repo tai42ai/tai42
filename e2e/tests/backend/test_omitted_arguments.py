@@ -27,7 +27,7 @@ _PRESET_SERVED_DEADLINE = 15.0
 
 def _not_yet_served(exc: ToolError, tool: str) -> bool:
     """A sibling API worker whose own reload has not bound ``tool`` yet."""
-    return f"Unknown tool: '{tool}'" in str(exc)
+    return f"unknown tool: {tool}" in str(exc)
 
 
 async def _call(stack: TaiStack, tool: str, arguments: dict[str, Any]) -> str:

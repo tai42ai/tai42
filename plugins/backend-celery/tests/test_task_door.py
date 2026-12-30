@@ -47,11 +47,15 @@ def fake_task(monkeypatch: pytest.MonkeyPatch) -> _FakeTask:
     return task
 
 
-async def test_submit_sends_the_tool_kwargs_to_the_settings_queue(fake_task: _FakeTask) -> None:
-    handle = await CeleryTaskDoor().submit(("a",), {"x": 1}, {}, None)
+async def test_submit_sends_the_tool_kwargs_to_the_settings_queue(fake_task: _FakeTask, plain_tool: str) -> None:
+    kwargs = {"backend_tool_name": plain_tool, "x": 1}
+
+    handle = await CeleryTaskDoor().submit(("a",), kwargs, {}, None)
 
     assert handle == "task-123"
-    assert fake_task.calls == [{"args": ("a",), "kwargs": {"x": 1}, "opts": {"queue": "celery"}}]
+    assert fake_task.calls == [
+        {"args": ("a",), "kwargs": kwargs, "opts": {"queue": "celery", "kwargsrepr": str(kwargs)}}
+    ]
 
 
 async def test_a_sent_task_s_result_object_is_released_on_the_sending_thread(fake_task: _FakeTask) -> None:
@@ -65,7 +69,7 @@ async def test_a_queue_label_sends_to_the_derived_queue(fake_task: _FakeTask) ->
     await CeleryTaskDoor().submit((), {}, {"queue": "q1", "priority": 3}, None)
 
     [call] = fake_task.calls
-    assert call["opts"] == {"queue": "celery.q1", "priority": 3}
+    assert call["opts"] == {"queue": "celery.q1", "priority": 3, "kwargsrepr": "{}"}
 
 
 def test_the_offered_options_leave_where_a_task_goes_to_the_queue_label() -> None:
@@ -278,3 +282,15 @@ async def test_an_expires_given_as_text_seconds_sends_an_expiry_that_many_second
     [message] = sent.messages
     expiry = datetime.fromisoformat(message.headers["expires"])
     assert timedelta(seconds=89) <= expiry - before <= timedelta(seconds=91)
+
+
+async def test_a_message_shows_the_placeholder_for_a_secret_argument_and_carries_its_value(
+    sent: _SentMessages, secret_tool: str
+) -> None:
+    kwargs = {"backend_tool_name": secret_tool, "n": "job", "value": "s3cr3t"}
+
+    await CeleryTaskDoor().submit((), kwargs, {}, None)
+
+    [message] = sent.messages
+    assert message.headers["kwargsrepr"] == "{'backend_tool_name': 'keep_secret', 'n': 'job', 'value': '[secret]'}"
+    assert message.body[1] == kwargs == {"backend_tool_name": secret_tool, "n": "job", "value": "s3cr3t"}

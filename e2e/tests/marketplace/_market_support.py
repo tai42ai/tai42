@@ -120,13 +120,13 @@ class MarketInstaller:
     is gone, and the session ``_image_state_guard`` asserts no install ever reached the image."""
 
     def __init__(self) -> None:
-        self._installed: list[tuple[TaiStack, str, str]] = []
+        self._installed: list[tuple[TaiStack, str, str | None]] = []
 
     async def install(
         self,
         stack: TaiStack,
         ref: str,
-        package: str,
+        package: str | None,
         *,
         version: str | None = None,
         accept_public_routes: bool = False,
@@ -134,7 +134,7 @@ class MarketInstaller:
         timeout: float | None = None,
     ) -> dict[str, Any]:
         """Install ``ref`` on ``stack`` with the install-time ``env``, ledgered for teardown, and return
-        the install receipt."""
+        the install receipt. ``package`` is ``None`` for a descriptor-only listing, which ships none."""
         body: dict[str, Any] = {"ref": ref}
         if version is not None:
             body["version"] = version

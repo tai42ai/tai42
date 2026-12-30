@@ -6,11 +6,12 @@ runtime and the save validation make, and records every attach, detach and batch
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, nullcontext
 from types import SimpleNamespace
 from typing import Any, Literal
 
+from tai42_contract.ownership import OwnershipAct, PrincipalId, RecordOutOfReachError
 from tai42_contract.states import (
     ApplyResult,
     ResolvedTemplateJq,
@@ -33,10 +34,12 @@ from tai42_contract.states import (
     WriteOrigin,
 )
 from tai42_contract.states.errors import AttachConflictError, StateNotFoundError, ValueValidationError
+from tai42_contract.states.ownership import STATE_KIND, StateOwnership
 from tai42_contract.template import TemplatedText
 from tai42_kit.states.template_jq import select_template_jq
 
 from tai42_skeleton.states.service.subjects import _SubjectMixin
+from tai42_skeleton.states.store.declarations import DeclarationScalars
 
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.states_set_unit import FakeSetUnit
@@ -50,10 +53,12 @@ DECL = StateDeclaration(
 class _ScalarStore:
     """The one store read the platform subject resolver makes: the declaration's scalars."""
 
-    async def declaration_scalars(self, name: str) -> tuple[int, list[str], str] | None:
+    async def declaration_scalars(self, name: str) -> DeclarationScalars | None:
         if name != DECL.name:
             return None
-        return 1, list(DECL.subject_kinds), DECL.default_subject_kind
+        return DeclarationScalars(
+            1, list(DECL.subject_kinds), DECL.default_subject_kind, StateOwnership(owner="user-a")
+        )
 
 
 class FakeStates(_SubjectMixin):
@@ -84,6 +89,9 @@ class FakeStates(_SubjectMixin):
         self.enqueue_batch_calls: list[list[StateBatchWrite]] = []
         self._recorded_sets: set[str] = set()
         self.read_calls: list[tuple[str, StateSubject]] = []
+        # Whom each state was asked of, in order: ``None`` is the acting principal.
+        self.asked: list[tuple[str, str, PrincipalId | None]] = []
+        self.usable_asks: list[list[str]] = []
         self.attached_now: list[tuple[str, str, list[str]]] = []
         self.detached_now: list[tuple[str, str]] = []
         self.resolve_tjq_batches: list[list[tuple[str, str, str, list[str]]]] = []
@@ -92,6 +100,27 @@ class FakeStates(_SubjectMixin):
     @staticmethod
     def _ensure_available() -> None:
         return None
+
+    async def _asked_scalars(
+        self, state: str, act: OwnershipAct, *, principal: PrincipalId | None = None
+    ) -> DeclarationScalars:
+        """The declaration's scalars, whoever asks: the fake owns no state."""
+        scalars = await self._store.declaration_scalars(state)
+        if scalars is None:
+            raise RecordOutOfReachError(STATE_KIND, state)
+        return scalars
+
+    async def resolve_subject(
+        self, state: str, ref: str | Mapping[str, Any] | None, *, principal: PrincipalId | None = None
+    ) -> StateSubject:
+        self.asked.append(("resolve_subject", state, principal))
+        return await super().resolve_subject(state, ref, principal=principal)
+
+    async def assert_usable(self, states: Iterable[str]) -> None:
+        self.usable_asks.append(list(states))
+
+    async def assert_templates_usable(self, state: str, templates: Iterable[str]) -> None:
+        """The fake owns no template."""
 
     def context(self) -> StateContext | None:
         return self._ctx
@@ -132,8 +161,11 @@ class FakeStates(_SubjectMixin):
     async def get_declaration(self, state: str) -> StateDeclaration | None:
         return DECL if state == "status" else None
 
-    async def read(self, state: str, subject: StateSubject) -> StateRecord | None:
+    async def read(
+        self, state: str, subject: StateSubject, *, principal: PrincipalId | None = None
+    ) -> StateRecord | None:
         self.read_calls.append((state, subject))
+        self.asked.append(("read", state, principal))
         if self._record is None:
             return None
         return StateRecord(state=state, subject=subject, data=self._record, seq=1.0, canonical_subject=subject)
@@ -141,6 +173,7 @@ class FakeStates(_SubjectMixin):
     async def eval_template_jq_batch(
         self, state: str, subject: StateSubject, calls: Sequence[TemplateJqCall]
     ) -> list[TemplateJqResult]:
+        self.asked.extend(("eval_template_jq_batch", state, call.principal) for call in calls)
         self.eval_batches.append([(state, subject, call.name, call.args) for call in calls])
         self.eval_calls.extend((state, subject, call.name, call.args) for call in calls)
         return [TemplateJqResult(name=call.name, value={"evaluated": call.name}) for call in calls]
@@ -171,6 +204,7 @@ class FakeStates(_SubjectMixin):
         if on_outcome:
             raise NotImplementedError("this facet holds nothing for a reply")
         self.enqueue_batch_calls.append(list(writes))
+        self.asked.extend(("write", write.state, write.principal) for write in writes)
         order = sorted(
             range(len(writes)),
             key=lambda i: (

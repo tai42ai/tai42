@@ -16,7 +16,7 @@ from tai42_skeleton.operations.adapter import read_json_object, validate_body
 _RICH_FIELD_SPECS: tuple[tuple[str, type, str], ...] = (
     ("media", list, "media must be a list of media items or absent"),
     ("template", dict, "template must be a template object or absent"),
-    ("options", list, "options must be a list of strings or absent"),
+    ("options", list, "options must be a list of option objects or absent"),
     ("schema", dict, "schema must be a form answer-schema object or absent"),
     ("location", dict, "location must be a map-pin object or absent"),
     ("sections", list, "sections must be a list of option sections or absent"),
@@ -99,19 +99,6 @@ async def _extract_thread_message(request: Request) -> dict:
     for field, expected, message in _RICH_FIELD_SPECS:
         result[field] = _optional_typed(body, field, expected, message)
     return result
-
-
-async def _extract_thread_mode_query(request: Request) -> dict:
-    """The mode read door's ``?thread_id=``.
-
-    Rides the query for the same reason the transcript door's does — the id carries a
-    percent-encoded principal. A missing one is a loud 400 here; a blank one is the
-    operation's own 400.
-    """
-    thread_id = request.query_params.get("thread_id")
-    if thread_id is None:
-        raise BadRequestError("thread_id is required: GET /api/conversations/{route_name}/thread/mode?thread_id=...")
-    return {"thread_id": thread_id}
 
 
 async def _extract_thread_mode_body(request: Request) -> dict:

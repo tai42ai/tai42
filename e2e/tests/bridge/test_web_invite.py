@@ -27,6 +27,7 @@ from collections.abc import Awaitable, Callable
 import pytest
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
+from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, post_inbound
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT, BRIDGE_TWILIO_CLIENT_B, BRIDGE_TWILIO_FROM, BRIDGE_TWILIO_FROM_B
 from tai42_e2e.webchat import WebChatClient
 
@@ -35,10 +36,8 @@ from ._bridge_support import (
     LINK_REPLY_PREFIX,
     LINKED_TEXT,
     PAIR_CODE_RE,
-    TWILIO_INBOUND_PATH,
     BridgeHarness,
     extract_pair_code,
-    post_inbound,
     wait_send_to,
 )
 

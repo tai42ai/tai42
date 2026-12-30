@@ -37,7 +37,7 @@ from tai42_skeleton.operations import BadRequestError, ForbiddenError, NotFoundE
 from tai42_skeleton.operations import tool_runs as ops
 from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import PermissionDeniedError
-from tai42_skeleton.operations.tool_runs import ToolRunStore
+from tai42_skeleton.operations.tool_runs import ToolRunStore, doors
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
 from tai42_skeleton.runs.chokepoint import note_resumed_interaction, record_outermost_run
@@ -791,6 +791,26 @@ async def test_submit_unknown_tool_raises_not_found_before_any_record(wired):
     with pytest.raises(NotFoundError, match="unknown tool: nope"):
         await ops.submit_run("nope", {})
     assert list(ops._SUPERVISORS) == []
+
+
+async def test_a_submit_of_a_tool_out_of_the_caller_s_view_is_answered_as_an_unknown_one(wired):
+    # Refused in the one answer before the tool's authorization is asked, so nothing says that the name exists.
+    wired.install(registered={"alpha", "hers"})
+    asked: list[str] = []
+
+    async def _asked(tool_name, _arguments):
+        asked.append(tool_name)
+
+    async def _own_view(_app, names):
+        return set(names) - {"hers"}
+
+    wired.monkeypatch.setattr(ops, "authorize_submitted_tool", _asked)
+    wired.monkeypatch.setattr(doors, "own_view", _own_view)
+    with pytest.raises(NotFoundError, match=r"^unknown tool: hers$"):
+        await ops.submit_run("hers", {})
+    assert asked == []
+    assert list(ops._SUPERVISORS) == []
+    assert await ops.list_tool_runs("hers") == []
 
 
 async def test_submit_at_capacity_raises_unavailable(wired):

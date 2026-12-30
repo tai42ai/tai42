@@ -14,15 +14,15 @@ from __future__ import annotations
 import contextlib
 from collections.abc import AsyncIterator, Awaitable, Callable
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import pytest
+from pydantic import SecretStr
 from tai42_contract.connectors.models import ConnectionRecord
 from tai42_contract.connectors.service import FlowOperation
 from tai42_contract.ownership import OwnedRecord, OwnerEndedError, OwnershipAct, RecordOutOfReachError
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
-from tai42_skeleton.connectors.oauth.authorization import ResolvedAuthorization, ResolvedClient
 from tai42_skeleton.operations.ownership_acts import kept_ownership, share_record, upserted_ownership
 from tai42_skeleton.ownership import check as check_module
 from tai42_skeleton.ownership import owners_write, standing, team_thing_transfer, team_things
@@ -37,7 +37,6 @@ pytestmark = pytest.mark.integration
 
 __all__ = ["acts_world"]
 
-_FEATURE = "gadgets"
 _NAME = "g-private"
 _CID = "11111111-1111-4111-8111-111111111111"
 
@@ -210,18 +209,19 @@ def _completing(
     """
     from tai42_skeleton.connectors.providers import registry
     from tai42_skeleton.connectors.service import connection_service as service
-    from tai42_skeleton.connectors.service.connection_service import complete
+    from tai42_skeleton.connectors.service.connection_service import complete, making
 
     from ..connectors.conftest import installed, make_oauth_descriptor, make_oauth_record
     from ..connectors.service.conftest import _flow, _token_response
 
     registry.reset_registry()
     registry.register_connector(installed(make_oauth_descriptor()))
+    entry = registry.get_connector("acme")
     record = make_oauth_record(connection_id=_CID, owner=world.maker)
     world.links.records[_CID] = record
 
-    async def load(connection_id: str, **_kwargs: Any) -> OwnedRecord:
-        return world.links.records[connection_id]
+    async def load(connection_id: str, **_kwargs: Any) -> Any:
+        return SimpleNamespace(facts=_stored_connection(world).facts())
 
     async def load_with_blob(connection_id: str, **_kwargs: Any) -> tuple[OwnedRecord, bytes]:
         return world.links.records[connection_id], b"as-read"
@@ -230,7 +230,7 @@ def _completing(
     async def unlocked(_connection_id: str) -> AsyncIterator[None]:
         yield
 
-    async def persist(updated: OwnedRecord, **_kwargs: Any) -> None:
+    async def persist(updated: OwnedRecord, *_args: Any, **_kwargs: Any) -> None:
         world.links.records[_CID] = updated
 
     async def nothing(*_args: Any, **_kwargs: Any) -> None:
@@ -238,33 +238,30 @@ def _completing(
 
     fresh_grants_revoked: list[str] = []
 
-    async def revoke_fresh_grant(*_args: Any) -> None:
+    async def let_go_of_the_fresh_grant() -> None:
         fresh_grants_revoked.append(_CID)
 
-    monkeypatch.setattr(service, "load_record", load)
+    monkeypatch.setattr(service, "load_connection", load)
     monkeypatch.setattr(service, "load_record_with_blob", load_with_blob)
     monkeypatch.setattr(service, "connection_lock", unlocked)
     monkeypatch.setattr(service, "clear_refresh_cooldown", nothing)
     held = Held(persist, when=lambda *_args, **_kwargs: held_at_the_write)
-    monkeypatch.setattr(complete, "_persist", held)
-    monkeypatch.setattr(complete, "list_the_acts_entries", nothing)
-    monkeypatch.setattr(complete, "_revoke_fresh_grant", revoke_fresh_grant)
+    monkeypatch.setattr(making, "persist_claiming_its_slot", held)
     flow = _flow(operation=FlowOperation.RECONNECT, reconnect_cid=_CID).model_copy(update={"owner": world.maker})
-    assert record.grant is not None
-    grant = record.grant
+    answer = _token_response(access_token="fresh-at", refresh_token="fresh-rt")
+    credential = making.Credential(
+        way="signin",
+        kind="oauth",
+        access_token=SecretStr(answer.access_token),
+        refresh_token=SecretStr("fresh-rt"),
+        expires_at=answer.expires_at,
+        granted_scopes=answer.granted_scopes,
+        grant=record.grant,
+    )
 
     async def completion() -> Any:
         with acting_as(world.maker):
-            return await complete._complete_reconnect_or_toggle(
-                flow_state=flow,
-                item="acme-item",
-                descriptor=make_oauth_descriptor(),
-                # Read only where the answer carries no expiry, or to revoke at the vendor: neither here.
-                resolved=cast("ResolvedAuthorization", SimpleNamespace(guarded=False)),
-                client=cast("ResolvedClient", SimpleNamespace()),
-                token_resp=_token_response(access_token="fresh-at", refresh_token="fresh-rt"),
-                grant=grant,
-            )
+            return await complete._written(entry, flow, credential, let_go_of_the_fresh_grant)
 
     return completion, held, fresh_grants_revoked
 
@@ -288,8 +285,7 @@ async def test_a_disable_waiting_on_an_oauth_completion_revokes_the_connection_i
     assert world.revoked == [_CID]
     revoked = _stored_connection(world)
     assert revoked.state == "revoked"
-    assert revoked.refresh_token is not None
-    assert revoked.refresh_token.get_secret_value() == "fresh-rt"
+    assert revoked.credential_written_at == completed.credential_written_at
 
 
 async def test_an_oauth_completion_after_its_owner_s_disable_is_refused_and_the_connection_stays_revoked(
@@ -297,14 +293,14 @@ async def test_an_oauth_completion_after_its_owner_s_disable_is_refused_and_the_
 ) -> None:
     world = owners
     completion, _held, fresh_grants_revoked = _completing(world, monkeypatch)
+    held_before = _stored_connection(world)
     await disable_the_maker(world)
 
     with pytest.raises(OwnerEndedError):
         await completion()
 
-    assert fresh_grants_revoked == []
+    assert fresh_grants_revoked == [_CID]
     assert world.revoked == [_CID]
     revoked = _stored_connection(world)
     assert revoked.state == "revoked"
-    assert revoked.refresh_token is not None
-    assert revoked.refresh_token.get_secret_value() == "refresh-tok"
+    assert revoked.credential_written_at == held_before.credential_written_at

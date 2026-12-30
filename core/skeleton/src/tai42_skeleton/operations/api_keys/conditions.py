@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from tai42_contract.access_control import OWNER_USER_ID_CLAIM
+from tai42_contract.access_control import OWNER_USER_ID_CLAIM, acting_principal
 from tai42_contract.access_control.models import AccessCondition, JqAuthContext
 from tai42_contract.template import TemplateRenderError
 from tai42_kit.utils.data import JqProgramError, current_user_of_record
+from tai42_kit.utils.data.jq_library import bound_view
 from tai42_kit.utils.data.jq_util import compile_check
 
 from tai42_skeleton.access_control.policy import ConditionVerdict, PolicyEnforcer, render_condition
@@ -39,7 +40,8 @@ async def validate_condition(
     ``PolicyEnforcer.evaluate`` against a ``JqAuthContext``-shaped sample, so the
     validator's verdict is enforcement's by construction. This ONLY compiles/evaluates; it
     never writes any store. Returns ``{"ok": true, "result": <bool|null>}`` (``result`` is
-    ``null`` when no sample was evaluated).
+    ``null`` when no sample was evaluated). The condition composes in the jq library view of the
+    account the sample names, the one enforcement reads; with no sample, of the account asking.
     An AUTHOR error is a loud ``BadRequestError`` (400); a server-side fault (an
     unconfigured resource manager, a redis/storage outage rendering a stored condition
     ``id``) is NOT an author error and propagates as a loud 500.
@@ -48,16 +50,18 @@ async def validate_condition(
         rendered = await render_condition(condition)
         result: Any = None
         if rendered.text:
-            # Compile-validate the expression (the compile half of this endpoint):
-            # a broken expression raises here and lands in the verbatim-400 handler.
-            await compile_check(rendered.text)
-            if sample_context is not None:
-                # The sample result is enforcement's own verdict on the sample (ALLOW only
-                # when the jq emits exactly ``True``) — a clean ``bool | null``.
+            if sample_context is None:
+                async with bound_view(acting_principal()):
+                    await compile_check(rendered.text)
+            else:
                 context = validate_body(JqAuthContext, sample_context, "sample_context")
                 account = acting_account(context.sub, context.identity.get(OWNER_USER_ID_CLAIM))
-                with current_user_of_record(account):
-                    verdict = await PolicyEnforcer.evaluate(context.model_dump(), rendered)
+                async with bound_view(account):
+                    await compile_check(rendered.text)
+                    # The sample result is enforcement's own verdict on the sample (ALLOW only
+                    # when the jq emits exactly ``True``) — a clean ``bool | null``.
+                    with current_user_of_record(account):
+                        verdict = await PolicyEnforcer.evaluate(context.model_dump(), rendered)
                 result = verdict is ConditionVerdict.ALLOW
         elif rendered.configured:
             # A configured condition that renders to an EMPTY string denies at

@@ -1,6 +1,7 @@
 """A sub-MCP registered on replica A must serve on replica B, via the
 durable sub-MCP store + dispatch-time fallback (the SUB_MCP_REDIS_URL the
-replicas profile sets). B never saw the registration."""
+replicas profile sets), B never having seen the registration; deleted on B, it is served
+no more on A, with no reload between."""
 
 from __future__ import annotations
 
@@ -24,9 +25,9 @@ async def _serves(stack: TaiStack, port: int, slug: str) -> bool:
 
 # The module's only test boots its stack (120) + the register (10 gate poll + 60) + B's serve
 # poll (5) and call (15) + A's whole-fleet reload (60) + A's serve read (15) + B's serve poll (5)
-# + the delete poll (10) + the two listings (2 x 15) + A's second reload (60) + its poll (5).
-# Each reload over REST measured 20-42 s under load.
-@pytest.mark.timeout(400)
+# + the delete poll (10) + the two listings (2 x 15) + A's refusal (15).
+# The reload over REST measured 20-42 s under load.
+@pytest.mark.timeout(350)
 async def test_sub_mcp_registered_on_a_serves_on_b(replicas_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     slug = uniq("submcp").replace("_", "-")
     api_a = replicas_stack.api(port=replicas_stack.port_a)
@@ -65,14 +66,6 @@ async def test_sub_mcp_registered_on_a_serves_on_b(replicas_stack: TaiStack, uni
     assert slug not in listing_a
     assert slug not in listing_b
 
-    # A already BUILT the slug, so it may keep serving until its next reload.
-    await api_a.post("/api/config/env", json={"env": {}})
-    await wait_for_async(
-        lambda: _not_serving(replicas_stack, replicas_stack.port_a, slug),
-        deadline=5.0,
-        message="A kept serving the deleted slug after its reload",
-    )
-
-
-async def _not_serving(stack: TaiStack, port: int, slug: str) -> bool:
-    return not await _serves(stack, port, slug)
+    # A built and served the slug, and nothing reloads it: its next request already finds no route.
+    gone = await api_a.request_raw("POST", f"/app/{slug}")
+    assert (gone.status_code, gone.text) == (404, "Unknown Route")

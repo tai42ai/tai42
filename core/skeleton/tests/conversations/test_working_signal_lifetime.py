@@ -14,6 +14,7 @@ from tai42_skeleton.conversations.settings import conversations_settings
 
 from ._working_signal_support import (
     LOGGER,
+    ROUTE,
     actives,
     clears,
     install_run_target,
@@ -21,6 +22,7 @@ from ._working_signal_support import (
     record,
     settle,
 )
+from .conftest import _channel_route
 
 RUN = "run-1"
 
@@ -113,11 +115,37 @@ async def test_a_release_with_nothing_shown_clears_nothing(manual_clock_env):
     assert channel.calls == []
 
 
-async def test_the_kill_switch_holds_nothing(manual_clock_env, monkeypatch):
-    monkeypatch.setenv("CONVERSATIONS_WORKING_SIGNAL_MAX_SECONDS", "0")
+@pytest.mark.parametrize(("installation", "own"), [("0", None), ("60", 0)])
+async def test_a_held_run_on_a_route_with_the_indicator_off_shows_nothing(
+    manual_clock_env, monkeypatch, installation, own
+):
+    clock, channel, _ = manual_clock_env
+    monkeypatch.setenv("CONVERSATIONS_WORKING_SIGNAL_MAX_SECONDS", installation)
     conversations_settings.cache_clear()
-    with working_signal.hold(RUN, route_name="line", client_address="+15550002222"):
-        assert not working_signal.has_loop(RUN)
+    install_run_target(monkeypatch, route=_channel_route(working_signal_max_seconds=own))
+    held = _enter()
+    working_signal.resumed(RUN, "answered", pending=[])
+    await clock.advance(60.0)
+    assert not working_signal.has_loop(RUN)
+    _exit(held)
+    await settle()
+    assert channel.calls == []
+
+
+@pytest.mark.parametrize(("installation", "own"), [("60", 20), ("60", 100), ("0", 40)])
+async def test_a_held_run_shows_the_indicator_up_to_its_route_s_own_ceiling(
+    manual_clock_env, monkeypatch, installation, own
+):
+    clock, channel, _ = manual_clock_env
+    monkeypatch.setenv("CONVERSATIONS_WORKING_SIGNAL_MAX_SECONDS", installation)
+    conversations_settings.cache_clear()
+    install_run_target(monkeypatch, route=_channel_route(working_signal_max_seconds=own))
+    held = _enter()
+    await _assert_from_now()
+    await clock.advance(200.0)
+    assert len(actives(channel)) == own / 20
+    assert len(clears(channel)) == 1
+    _exit(held)
 
 
 async def test_a_target_resolution_failure_logs_one_error_and_evicts_the_loop(manual_clock_env, monkeypatch, caplog):
@@ -189,6 +217,40 @@ async def test_a_held_run_whose_record_left_flight_shows_nothing_and_its_loop_en
     _exit(held)
     await settle()
     assert channel.calls == []
+
+
+def _owed_by_a_session(status: DeliveryStatus, *, target_kind: str = "session", pending: bool = True):
+    """The run's record in ``status``, its reply a later record's of a ``target_kind`` target while ``pending``."""
+    owed = {"reply_pending": pending, "target_kind": target_kind, "target_name": "s-1"}
+    return record(RUN, status=status).model_copy(update=owed)
+
+
+@pytest.mark.parametrize("status", [DeliveryStatus.SILENT, DeliveryStatus.PROVISIONAL, DeliveryStatus.DELIVERED])
+async def test_a_record_whose_reply_a_session_owes_keeps_the_loop_until_the_session_s_turn_ended(
+    manual_clock_env, status
+):
+    clock, channel, store = manual_clock_env
+    store.records[RUN] = _owed_by_a_session(status)
+    working_signal.start_turn(store.records[RUN], ROUTE)
+    await clock.advance(20.0)
+    assert len(actives(channel)) == 2
+
+    store.records[RUN] = _owed_by_a_session(status, pending=False)
+    await clock.advance(20.0)
+
+    assert not working_signal.has_loop(RUN)
+    assert (len(actives(channel)), len(clears(channel))) == (2, 1)
+
+
+async def test_a_landed_record_whose_reply_a_parked_tool_owes_ends_the_loop(manual_clock_env):
+    clock, _, store = manual_clock_env
+    working_signal.start_turn(record(RUN), ROUTE)
+    await settle()
+    store.records[RUN] = _owed_by_a_session(DeliveryStatus.SILENT, target_kind="tool")
+
+    await clock.advance(20.0)
+
+    assert not working_signal.has_loop(RUN)
 
 
 async def test_stop_ends_a_held_loop_and_clears_once(manual_clock_env):

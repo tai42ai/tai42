@@ -94,7 +94,7 @@ async def state_read(state: str, subject: dict[str, Any] | None = None) -> Any:
     Raises:
         SubjectRefusedError: No subject is in scope, or the subject is undeclared,
             empty-keyed, or an unknown/target-mismatched person.
-        StateNotFoundError: No state is declared under ``state``.
+        RecordOutOfReachError: No state stands under ``state`` in the caller's reach.
         StatesNotConfiguredError: The states component's database is unbound.
     """
     resolved = await tai42_app.states.resolve_subject(state, subject)
@@ -118,7 +118,7 @@ async def state_replace(state: str, data: dict[str, Any], subject: dict[str, Any
     Raises:
         ValueValidationError: ``data`` is not a JSON object or fails the schema.
         SubjectRefusedError: No subject is in scope, or the subject is refused.
-        StateNotFoundError: No state is declared under ``state``.
+        RecordOutOfReachError: No state stands under ``state`` in the caller's reach.
         StatesNotConfiguredError: The states component's database is unbound.
     """
     resolved = await tai42_app.states.resolve_subject(state, subject)
@@ -143,7 +143,7 @@ async def state_merge(state: str, patch: dict[str, Any], subject: dict[str, Any]
         ValueValidationError: ``patch`` is not a JSON object or the result fails the
             schema.
         SubjectRefusedError: No subject is in scope, or the subject is refused.
-        StateNotFoundError: No state is declared under ``state``.
+        RecordOutOfReachError: No state stands under ``state`` in the caller's reach.
         StatesNotConfiguredError: The states component's database is unbound.
     """
     resolved = await tai42_app.states.resolve_subject(state, subject)
@@ -179,7 +179,7 @@ async def state_apply(
         RegimeViolationError: An op's shape violates an attached path's regime.
         ValueValidationError: The document fails the schema after the ops.
         SubjectRefusedError: No subject is in scope, or the subject is refused.
-        StateNotFoundError: No state is declared under ``state``.
+        RecordOutOfReachError: No state stands under ``state`` in the caller's reach.
         StatesNotConfiguredError: The states component's database is unbound.
     """
     resolved = await tai42_app.states.resolve_subject(state, subject)
@@ -216,8 +216,8 @@ async def state_apply_program(
         document when it applied and the guard-skipped ops otherwise.
 
     Raises:
-        StateNotFoundError: No state is declared under ``state``, or no attached template
-            declares ``program``.
+        RecordOutOfReachError: No state stands under ``state`` in the caller's reach.
+        StateNotFoundError: No attached template declares ``program``.
         ValueValidationError: ``program`` is ambiguous unqualified or has the ``input``
             purpose; ``input`` misses a declared key or carries an undeclared one; the program
             fails to evaluate, returns no op batch, or the document fails the schema after it.

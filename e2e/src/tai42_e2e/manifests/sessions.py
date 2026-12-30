@@ -1,10 +1,10 @@
 """The sessions' stacks: the sessions family mounted beside the fake kinds, over the fake sandbox provider.
 
-The clock stack runs every session on short limits and a fast walk, so a sleep, an expiry and a
-retried close are reached within a case; the take-over stack lets a holder's lease lapse within one, and bounds a
-worker's stop of its holders within seconds; the session-routes stack adds the conversation routes and the recording
-channels, with their split caps, to it, a lost worker's thread lease lapsing within a case; the retention stack removes
-an ended session within seconds of its end.
+The clock stack runs every session on a short lifetime and a fast walk, its default sandbox profile set to a short
+idle time once it is up, so a sleep, an expiry and a retried close are reached within a case; the take-over stack lets
+a holder's lease lapse within one, and bounds a worker's stop of its holders within seconds; the session-routes stack
+adds the conversation routes and the recording channels, with their split caps, to it, a lost worker's thread lease
+lapsing within a case; the retention stack removes an ended session within seconds of its end.
 """
 
 from __future__ import annotations
@@ -15,11 +15,16 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from tai42_e2e.manifests.agent_templates import agent_kind_row, build_agent_templates_stack
-from tai42_e2e.manifests.connectors import channel_installed_connector
+from tai42_e2e.manifests.connectors import (
+    _connector_rows,
+    channel_installed_connector,
+    connector_keys_env,
+    fake_item_connector,
+)
 from tai42_e2e.manifests.feature_env import STUB_CHANNEL_MODULE
 from tai42_e2e.manifests.tool_entries import _CONNECTIONS_TOOLS_ENTRY, _SESSIONS_TOOLS_ENTRY
 from tai42_e2e_fixtures.recording_channel_names import RECORDING_CHANNEL, RECORDING_PLAIN_CHANNEL
-from tai42_e2e_kinds.names import DECLARING_KINDS_MODULE, TRANSIENT_KIND_MODULE
+from tai42_e2e_kinds.names import DECLARING_KINDS_MODULE, LINE_CHANNEL, LINE_CHANNEL_MODULE, TRANSIENT_KIND_MODULE
 
 if TYPE_CHECKING:
     from tai42_e2e.topology import StackConfig, StackResources
@@ -62,8 +67,8 @@ SESSIONS_PUT_FILE_MAX_BYTES = 1024 * 1024
 #: The media door's bound of a document on the sessions stacks, so an upload past it is refused within a case.
 SESSIONS_MEDIA_DOCUMENT_MAX_BYTES = 64 * 1024
 
-#: The clock stack's limits and walk: a session sleeps after ``SESSIONS_CLOCK_IDLE_SECONDS`` idle and
-#: expires ``SESSIONS_CLOCK_LIFETIME_SECONDS`` after its open.
+#: The clock stack's times: a session sleeps after ``SESSIONS_CLOCK_IDLE_SECONDS`` idle, the default sandbox
+#: profile's, and expires ``SESSIONS_CLOCK_LIFETIME_SECONDS`` after its open.
 SESSIONS_CLOCK_IDLE_SECONDS = 3
 SESSIONS_CLOCK_LIFETIME_SECONDS = 25
 
@@ -107,7 +112,7 @@ def build_sessions_stack(res: StackResources, variants: Variants) -> StackConfig
     projected ``session_input`` is branched into
     ``session_input_schedule_task`` so a schedule's fire writes an input, and the builtin ``session_wait`` and
     ``connection_request`` load. The connections
-    and marketplace routers serve a kind's connections over the stack's connector keys, an ``oauth`` way's sign-in
+    and connectors routers serve a kind's connections over the stack's connector keys, an ``oauth`` way's sign-in
     through the stack's stub sign-in service where it has one; the fake connect-ask step is registered, and the
     platform's lookups answer the sign-in kind's way-host names. The conversations store, the media door's metadata
     among it, is on the stack's Redis."""
@@ -124,7 +129,7 @@ def build_sessions_stack(res: StackResources, variants: Variants) -> StackConfig
             "tai42_skeleton.routers.sessions",
             "tai42_skeleton.routers.media",
             "tai42_skeleton.routers.connections",
-            "tai42_skeleton.routers.marketplace",
+            "tai42_skeleton.routers.connectors",
             UNDECLARED_DOOR_INPUT_MODULE,
         ],
         "agents": [
@@ -154,10 +159,7 @@ def build_sessions_stack(res: StackResources, variants: Variants) -> StackConfig
         "CONVERSATIONS_REDIS_URL": res.redis_url,
         "CONVERSATIONS_PREFIX": f"{res.bus_namespace}:conversations",
     }
-    if res.connectors_kek is not None:
-        env["CONNECTORS_KEK"] = res.connectors_kek
-    if res.connectors_state_hmac_key is not None:
-        env["CONNECTORS_STATE_HMAC_KEY"] = res.connectors_state_hmac_key
+    env.update(connector_keys_env(res))
     # The OAuth connect flow validates the deployment origin against this allowlist fail-closed; the
     # ports are known only at boot, so the stack fills it with its replicas' origins.
     return replace(
@@ -184,16 +186,21 @@ def build_sessions_takeover_stack(res: StackResources, variants: Variants) -> St
 
 def build_session_routes_stack(res: StackResources, variants: Variants) -> StackConfig:
     """The take-over stack with the conversation routes mounted over its conversations store, the recording channels
-    loaded with their split caps and the fake channel item's ``many`` connector installed: a route-opened session's
-    home, its holder lost within a case, and the thread lease of a delivering worker lost with it lapsing within one."""
+    loaded with their split caps, the fake channel item's ``many`` connector installed, and the line channel loaded with
+    its own: a route-opened session's home, its holder lost within a case, and the thread lease of a delivering worker
+    lost with it lapsing within one."""
     base = build_sessions_takeover_stack(res, variants)
     manifest = {
         **base.manifest,
-        "channel_modules": [*base.manifest.get("channel_modules", []), RECORDING_CHANNEL_MODULE],
+        "channel_modules": [
+            *base.manifest.get("channel_modules", []),
+            RECORDING_CHANNEL_MODULE,
+            LINE_CHANNEL_MODULE,
+        ],
         "routers_modules": [*base.manifest["routers_modules"], "tai42_skeleton.routers.conversations"],
         "connectors": [
             *base.manifest.get("connectors", []),
-            channel_installed_connector().model_dump(mode="json", exclude_none=True),
+            *_connector_rows([channel_installed_connector(), fake_item_connector(LINE_CHANNEL)]),
         ],
     }
     # The asks' answers post to the interactions callback door, whose per-IP limiter buckets all
@@ -211,13 +218,9 @@ def build_session_routes_stack(res: StackResources, variants: Variants) -> Stack
 
 
 def build_sessions_clock_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """The take-over stack whose sessions sleep and expire within seconds."""
+    """The take-over stack whose sessions expire within seconds."""
     base = build_sessions_takeover_stack(res, variants)
-    env = {
-        **base.env,
-        "TAI_SESSIONS_IDLE_SHUTDOWN_SECONDS": str(SESSIONS_CLOCK_IDLE_SECONDS),
-        "TAI_SESSIONS_MAX_LIFETIME_SECONDS": str(SESSIONS_CLOCK_LIFETIME_SECONDS),
-    }
+    env = {**base.env, "TAI_SESSIONS_MAX_LIFETIME_SECONDS": str(SESSIONS_CLOCK_LIFETIME_SECONDS)}
     return replace(base, name="sessions-clock", env=env)
 
 

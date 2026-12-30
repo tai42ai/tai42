@@ -107,8 +107,11 @@ class _FakeAccounts(AccountsProvider):
 class _FakeLoginAttaching(LoginAttachingProvider):
     """An accounts provider that can attach an interactive login (so ``setup_login`` is non-null)."""
 
+    def __init__(self, methods: list[LoginMethod]) -> None:
+        self._methods = methods
+
     def login_methods(self) -> list[LoginMethod]:
-        return []
+        return self._methods
 
     async def validate_token(self, token: str) -> AuthIdentity | None:  # pragma: no cover - unused
         return None
@@ -207,10 +210,16 @@ async def test_methods_needs_setup_false_when_a_principal_exists(monkeypatch):
 
 
 async def test_methods_setup_login_reports_a_login_attaching_provider():
-    record_active_auth_provider("a", _FakeLoginAttaching())
+    record_active_auth_provider("a", _FakeLoginAttaching(methods=[_form_method("m1")]))
     resp = await login_router.login_methods(_request())
     data = response_data(resp)
     assert data["setup_login"] == {"kinds": ["password", "invite"]}
+
+
+async def test_methods_setup_login_is_null_when_the_login_attaching_provider_offers_no_login_method():
+    record_active_auth_provider("a", _FakeLoginAttaching(methods=[]))
+    resp = await login_router.login_methods(_request())
+    assert response_data(resp)["setup_login"] is None
 
 
 class _FakeLoginOwning(LoginOwningProvider):

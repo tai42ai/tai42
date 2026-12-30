@@ -33,11 +33,13 @@ async def record_input_fire(
     document: Any,
     contract: ParkableDoorMixin | None,
     state_binding: StateBinding | None,
+    binding_owner: str | None,
     context: StateContext | None,
 ) -> RecordInputFire | None:
     """The fire to hand over as the input ``input_id``; ``None`` where its start program built none.
 
-    ``document`` is what the start program reads; ``context`` the fire's state context, the binding's. A failed
+    ``document`` is what the start program reads; ``context`` the fire's state context, the binding's;
+    ``binding_owner`` the owner of the record that holds the binding, ``None`` where the caller gave it. A failed
     program raises :class:`~tai42_kit.interactions.start_program.StartProgramError`; any other failure of its run
     propagates as itself.
     """
@@ -56,6 +58,7 @@ async def record_input_fire(
         default_input=default_input,
         built=built,
         state_binding=state_binding,
+        binding_owner=binding_owner,
         state_context=context,
     )
 

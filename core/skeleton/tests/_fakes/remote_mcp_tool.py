@@ -18,6 +18,7 @@ from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 from tai42_kit.clients.impl.mcp import FastMCPClient
 
 from tai42_skeleton.app.instance import app
+from tai42_skeleton.tools.naming import normalized_name
 
 _CLIENT = "tai42_skeleton.tools.adapters.mcp_tool_to_func.FastMCPClient"
 
@@ -84,8 +85,8 @@ def bind_remote_tool(input_schema: dict[str, Any], output_schema: dict[str, Any]
     manifest = app._tool_binding._require_manifest()
     manifest.include_title_mcp_tools_map[SERVER_TITLE] = frozenset()
     manifest.exclude_title_mcp_tools_map[SERVER_TITLE] = frozenset()
-    app._tool_binding.mcp_tools(server_config(), [remote_tool(input_schema, output_schema)], frozenset())
-    return app._tool_binding.normalized_name(SERVER_TITLE, TOOL_NAME)
+    app._tool_binding.mcp_tools(server_config(), [remote_tool(input_schema, output_schema)])
+    return normalized_name(SERVER_TITLE, TOOL_NAME)
 
 
 @contextlib.asynccontextmanager

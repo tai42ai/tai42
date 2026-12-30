@@ -648,21 +648,14 @@ def number_keypads(properties: dict[str, Any], option_fields: set[str]) -> froze
     )
 
 
-def number_compared_fields(
-    fields_by_screen: list[list[str]], properties: dict[str, Any], keypads: frozenset[str], *, endpoint: bool
-) -> frozenset[str]:
-    """The fields whose ``visibleWhen`` reads a number keypad's own value, which Meta compares with a number only.
+def number_read_fields(screen_fields: list[str], keypads: frozenset[str], *, endpoint: bool) -> frozenset[str]:
+    """The fields whose value the screen of ``screen_fields`` reads as a number, which Meta compares with one only.
 
-    ``keypads`` are the form's :func:`number_keypads`. In an endpoint-driven form an earlier screen's value is
-    read from its carrier, a text the data endpoint fills.
+    ``keypads`` are the form's :func:`number_keypads`. A static form reads each in place on every screen. In an
+    endpoint-driven form a screen reads its own so, and an earlier screen's from its carrier, a text the data
+    endpoint fills.
     """
-    return frozenset(
-        name
-        for fields in fields_by_screen
-        for name in fields
-        if (controller := (properties[name].get("visibleWhen") or {}).get("field")) in keypads
-        and (controller in fields or not endpoint)
-    )
+    return keypads.intersection(screen_fields) if endpoint else keypads
 
 
 def compared_as_held(value: Any, prop: dict[str, Any], as_number: bool) -> Any:

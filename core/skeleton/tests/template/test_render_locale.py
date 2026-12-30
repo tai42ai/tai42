@@ -7,6 +7,7 @@ from __future__ import annotations
 import pytest
 from tai42_contract.template import TemplateBodyError, TemplatedText, TemplateNotFoundError
 
+from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 
@@ -27,6 +28,7 @@ def _manager(items: dict[str, str]) -> ResourceManager:
         registry.provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
 

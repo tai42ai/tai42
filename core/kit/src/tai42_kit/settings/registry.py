@@ -60,6 +60,9 @@ class SettingsFieldInfo(BaseModel):
     reload_class: ReloadClass = "hot"
     # True when the field carries key material (the ``KeyMaterial`` type).
     key_material: bool = False
+    # The kind of thing that may set its own value over this one (``json_schema_extra={"own_of": ...}``),
+    # or ``None`` for a value only the installation sets.
+    own_of: str | None = None
     # True when the field's type names a stored reference at any depth: a ``TemplatedText``, or tool
     # kwargs declared with the contract's ``ToolKwargsOf``.
     names_stored_refs: bool = False
@@ -208,6 +211,11 @@ def _is_key_material(field_info: FieldInfo) -> bool:
     True when flagged via ``json_schema_extra={"key_material": True}`` (the ``KeyMaterial`` type).
     """
     return any(extra.get("key_material") is True for extra in _extra_dicts(field_info))
+
+
+def _own_of(field_info: FieldInfo) -> str | None:
+    """The field's ``json_schema_extra={"own_of": ...}`` value, or ``None`` when it has none."""
+    return next((extra["own_of"] for extra in _extra_dicts(field_info) if "own_of" in extra), None)
 
 
 def _refuse_unread_position(name: str, annotation: Any) -> None:
@@ -445,6 +453,7 @@ def _extract(cls: type[BaseSettings]) -> SettingsClassInfo:
                     description=field_info.description,
                     nested_group=nested.__name__,
                     reload_class=class_reload,
+                    own_of=_own_of(field_info),
                     accepted_env_vars=_accepted_env_vars(name, field_info, cls.model_config),
                 )
             )
@@ -478,6 +487,7 @@ def _extract(cls: type[BaseSettings]) -> SettingsClassInfo:
             default_namespace_var=f"{TAI_DEFAULT_ENV_PREFIX}{default_key.upper()}" if default_key is not None else None,
             reload_class=field_reload,
             key_material=_is_key_material(field_info),
+            own_of=_own_of(field_info),
             names_stored_refs=names_refs,
             accepted_env_vars=_accepted_env_vars(name, field_info, cls.model_config),
         )

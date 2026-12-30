@@ -23,19 +23,38 @@ class MalformedConnectionIdError(ConnectorError):
     __tai_error_kind__ = ErrorKind.NOT_FOUND
 
 
-class ConnectorClientRequiredError(ConnectorError):
-    """A connector's sign-in needs a vendor app this deployment does not have.
+class ConnectionSealMismatchError(ConnectorError):
+    """A connection whose stored facts disagree with the secrets sealed beside them; it is never served."""
 
-    No vendor app is set and no client can be obtained from the connector's authorization server,
-    so an administrator registers an app at the vendor and sets it as the connector's vendor app.
+    def __init__(self, connection_id: str):
+        """Build the error naming the ``connection_id`` whose row is refused."""
+        super().__init__(f"connection {connection_id}: its stored facts disagree with its sealed secrets; refused")
+        self.connection_id = connection_id
+
+
+class ConnectorOutOfReachError(ConnectorError):
+    """The principal may not use the connector named: to them it is not there."""
+
+    __tai_error_kind__ = ErrorKind.NOT_FOUND
+
+    def __init__(self, connector_id: str):
+        """Refuse the connector ``connector_id``."""
+        super().__init__(f"connector {connector_id} is not yours or does not exist")
+        self.connector_id = connector_id
+
+
+class ConnectorClientRequiredError(ConnectorError):
+    """A connector's sign-in needs client credentials nobody has set and the sign-in service gives none.
+
+    ``who`` sets them on the connector: the words the text names them by.
     """
 
     # A capability this deployment cannot serve until configured.
     __tai_error_kind__ = ErrorKind.UNAVAILABLE
 
-    def __init__(self, connector_id: str, detail: str | None = None):
-        """Build the error naming the ``connector_id`` that has no usable client, with an optional ``detail``."""
-        message = f"connector {connector_id!r} has no vendor app: an administrator sets it on the connector"
+    def __init__(self, connector_id: str, *, issuer: str, who: str, detail: str | None = None):
+        """Build the error of ``connector_id``'s sign-in at ``issuer``, with an optional ``detail``."""
+        message = f"the sign-in at {issuer} needs client credentials: {who} sets them on the connector"
         super().__init__(f"{message} ({detail})" if detail else message)
         self.connector_id = connector_id
 

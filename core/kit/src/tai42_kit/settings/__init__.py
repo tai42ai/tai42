@@ -38,6 +38,8 @@ from tai42_kit.settings.env_names import (
     settings_field_env_value,
     settings_fields_set_by,
 )
+from tai42_kit.settings.judged_env import judged_settings_env, settings_env
+from tai42_kit.settings.own import OwnRules, own_model_of, own_over
 from tai42_kit.settings.owned_prefix import (
     KUBERNETES_SERVICE_LINK_SUFFIX_RE,
     UnknownOwnedSettingError,
@@ -90,6 +92,7 @@ __all__ = [
     "EnvReaderField",
     "KeyMaterial",
     "NotConfiguredError",
+    "OwnRules",
     "ReloadClass",
     "RespawnClassBindings",
     "SettingValueRefusal",
@@ -112,11 +115,14 @@ __all__ = [
     "env_readers",
     "fold_env_name",
     "is_kubernetes_service_link",
+    "judged_settings_env",
     "keyed_settings_cache",
     "kubernetes_service_link_names",
     "not_configured_message",
     "on_env_reader_described",
     "on_settings_registered",
+    "own_model_of",
+    "own_over",
     "owned_env_prefixes",
     "present_env_value",
     "refuse_unknown_owned_env",
@@ -131,6 +137,7 @@ __all__ = [
     "restore_respawn_class_bindings",
     "settings_birth_mark",
     "settings_cache",
+    "settings_env",
     "settings_field_env_value",
     "settings_fields_set_by",
     "settings_value_refusals",

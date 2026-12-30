@@ -1,8 +1,8 @@
 """The process-wide registry of the run kind an outermost dispatch of each bound tool name starts.
 
 Filled at bind time from a tool's ``TOOL_META_RUN_KIND`` declaration, for the tool and every in-process
-branch of it, and as ``tool`` for a branch whose stack relocates execution; reset on every ``start()``
-with the other per-tool registries so a reload re-registers cleanly.
+branch of it, and as ``tool`` for a branch whose stack relocates execution, and emptied of a name when its
+tool is removed; reset on every ``start()`` with the other per-tool registries so a reload re-registers cleanly.
 """
 
 from __future__ import annotations
@@ -23,6 +23,10 @@ class ToolRunKindRegistry:
     def register(self, name: str, kind: ToolRunKind) -> None:
         """Record that an outermost dispatch of bound tool ``name`` starts ``kind``."""
         self._kinds[name] = kind
+
+    def unregister(self, name: str) -> None:
+        """Forget ``name``, whose tool is no longer bound; a name not recorded is left as it is."""
+        self._kinds.pop(name, None)
 
     def get(self, name: str) -> ToolRunKind | None:
         """The run kind recorded for bound tool ``name``, ``None`` where none is."""

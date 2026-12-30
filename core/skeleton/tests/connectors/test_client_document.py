@@ -94,3 +94,21 @@ def test_own_client_document_is_recognised_while_served(allow):
     assert not doc.is_own_client_document(url)
     allow("https://elsewhere.example.com")
     assert not doc.is_own_client_document(url)
+
+
+@pytest.mark.parametrize(
+    ("registration", "document", "client"),
+    [(True, True, "document"), (False, True, "document"), (True, False, "dynamic"), (False, False, "none")],
+)
+def test_the_automatic_client_follows_what_the_service_offers(allow, registration, document, client):
+    allow("https://app.example.com")
+    assert doc.automatic_client(registration_published=registration, client_document_accepted=document) == client
+
+
+def test_a_deployment_that_presents_no_document_has_the_registered_client(allow, monkeypatch):
+    allow("http://localhost:5173")
+    assert doc.automatic_client(registration_published=True, client_document_accepted=True) == "dynamic"
+    allow("https://app.example.com")
+    monkeypatch.setenv("CONNECTORS_CLIENT_ID_DOCUMENT", "false")
+    reset_all_settings()
+    assert doc.automatic_client(registration_published=False, client_document_accepted=True) == "none"

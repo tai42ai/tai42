@@ -21,7 +21,7 @@ from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStat
 from tai42_skeleton.conversations.record_scripts import _F_DATA
 from tai42_skeleton.conversations.thread_ids import route_thread_id
 
-from .conftest import LuaEnv, create_record, sent
+from .conftest import RETENTION, LuaEnv, create_record, sent
 
 _ADDRESS = "+15550002222"
 _TOKEN = "worker-1"
@@ -69,6 +69,12 @@ def _api(message_id: str = "m-1", **update: Any) -> ConversationRecord:
 
 def _silent(**update: Any) -> ConversationRecord:
     return _channel(delivery_status=DeliveryStatus.SILENT, answer_status=None, answer=None, **update)
+
+
+def _session_took(status: DeliveryStatus, **update: Any) -> ConversationRecord:
+    """The record of a message a session took, the session's turn on it over; a greeting where it says one."""
+    greeting = {} if status is not DeliveryStatus.SILENT else {"answer_status": None, "answer": None}
+    return _channel(delivery_status=status, target_kind="session", target_name="s-1", **greeting, **update)
 
 
 def _completion(**update: Any) -> ConversationRecord:
@@ -174,6 +180,12 @@ def verbs(monkeypatch: pytest.MonkeyPatch) -> _Verbs:
             [("unmade", "m-1")],
         ),
         (_silent(reply_pending=True), [("park", "m-1")]),
+        (_first_landing(_session_took(DeliveryStatus.SILENT)), [("park", "m-1")]),
+        (_first_landing(_session_took(DeliveryStatus.DELIVERED)), [("park", "m-1")]),
+        (
+            _first_landing(_session_took(DeliveryStatus.DELIVERED, answer_status="error", error="boom")),
+            [("unmade", "m-1")],
+        ),
         (_channel(delivery_status=DeliveryStatus.SHED, answer_status=None, answer=None), []),
         (
             _channel(
@@ -200,6 +212,9 @@ def verbs(monkeypatch: pytest.MonkeyPatch) -> _Verbs:
         "merged-finishes-unmade",
         "superseded-finishes-unmade",
         "reply-pending-parks",
+        "a-session-s-message-landing-after-its-turn-parks",
+        "a-session-s-message-s-greeting-landing-after-its-turn-parks",
+        "a-session-s-refused-message-finishes-unmade",
         "shed-settles-nothing",
         "no-turn-settles-nothing",
     ],
@@ -271,6 +286,7 @@ async def test_a_failed_park_is_logged_at_error_and_never_raised(
         (_channel(delivery_status=DeliveryStatus.PENDING_DELIVERY), [("rearm", "m-1")]),
         (_completion(delivery_status=DeliveryStatus.PENDING_DELIVERY), [("rearm", "m-1")]),
         (_silent(reply_pending=True), []),
+        (_session_took(DeliveryStatus.PENDING_DELIVERY), []),
         (
             _channel(
                 message_id="s-1",
@@ -293,7 +309,14 @@ async def test_a_failed_park_is_logged_at_error_and_never_raised(
             [],
         ),
     ],
-    ids=["reply-arms", "completion-arms-the-parked-turn", "reply-pending-arms-nothing", "send-arms-nothing", "no-turn"],
+    ids=[
+        "reply-arms",
+        "completion-arms-the-parked-turn",
+        "reply-pending-arms-nothing",
+        "a-session-s-message-s-greeting-arms-nothing",
+        "send-arms-nothing",
+        "no-turn",
+    ],
 )
 async def test_the_completed_record_decides_what_is_armed(
     verbs: _Verbs, record: ConversationRecord, expected: list[tuple[str, ...]]
@@ -383,7 +406,12 @@ async def test_a_landing_settles_with_the_record_as_the_write_stored_it(
     await create_record(lua_env.store, record)
     assert await lua_env.store.claim_delivery("m-1", time.time(), _TOKEN, 60) == 1
     assert settled == []
-    assert await lua_env.store.mark_provisional("m-1", sent("w-1"), 1, time.time(), _TOKEN) == 1
+    assert (
+        await lua_env.store.mark_provisional(
+            "m-1", sent("w-1"), 1, time.time(), _TOKEN, retention_ttl_seconds=RETENTION
+        )
+        == 1
+    )
     assert [(r.message_id, r.delivery_status) for r in settled] == [("m-1", DeliveryStatus.PROVISIONAL)]
 
 
@@ -392,7 +420,12 @@ async def test_a_receipt_landing_after_provisional_carries_provisional_as_the_fi
 ) -> None:
     await create_record(lua_env.store, _channel(delivery_status=DeliveryStatus.PENDING_DELIVERY))
     assert await lua_env.store.claim_delivery("m-1", time.time(), _TOKEN, 60) == 1
-    assert await lua_env.store.mark_provisional("m-1", sent("w-1"), 1, time.time(), _TOKEN) == 1
+    assert (
+        await lua_env.store.mark_provisional(
+            "m-1", sent("w-1"), 1, time.time(), _TOKEN, retention_ttl_seconds=RETENTION
+        )
+        == 1
+    )
     assert await lua_env.store.ingest_receipt("m-1", "w-1", DeliveryReceipt.DELIVERED, time.time()) == 1
 
     assert [(r.delivery_status, r.first_announced_status) for r in settled] == [
@@ -407,7 +440,12 @@ async def test_the_status_a_receipt_taken_during_the_send_settles_is_the_first_a
     await create_record(lua_env.store, _channel(delivery_status=DeliveryStatus.PENDING_DELIVERY))
     assert await lua_env.store.claim_delivery("m-1", time.time(), _TOKEN, 60) == 1
     assert await lua_env.store.ingest_receipt("m-1", "w-1", DeliveryReceipt.DELIVERED, time.time()) == 2
-    assert await lua_env.store.mark_provisional("m-1", sent("w-1"), 1, time.time(), _TOKEN) == 2
+    assert (
+        await lua_env.store.mark_provisional(
+            "m-1", sent("w-1"), 1, time.time(), _TOKEN, retention_ttl_seconds=RETENTION
+        )
+        == 2
+    )
 
     assert [(r.delivery_status, r.first_announced_status) for r in settled] == [
         (DeliveryStatus.DELIVERED, DeliveryStatus.DELIVERED)

@@ -1,6 +1,6 @@
 """Structural body readers that raise the byte-stable 400 before any store write.
 
-They reject malformed schema / map / state-binding payloads; the extension readers settle the field's presence.
+They reject malformed schema / map / state-binding payloads; the extension reader settles the field's presence.
 """
 
 from __future__ import annotations
@@ -13,19 +13,6 @@ from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations.adapter import validate_body
-
-
-def read_create_extensions(present: bool, value: Any) -> Any:
-    """Create's extension combos, as sent; the preset body model judges their shape.
-
-    An absent field means no extensions; an explicit ``extensions: []`` is REJECTED (nothing to
-    clear on create).
-    """
-    if not present:
-        return []
-    if value == []:
-        raise BadRequestError("explicit empty 'extensions' is rejected; omit the field for no extensions")
-    return value
 
 
 def read_edit_extensions(present: bool, value: Any) -> Any:

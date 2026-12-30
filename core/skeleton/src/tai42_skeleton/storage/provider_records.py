@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
+from os.path import commonprefix
 from typing import Final
 
 from tai42_contract.storage import StoragePathConflictError
@@ -130,15 +131,21 @@ class ProviderStoredFileOwnership:
     async def read_under(self, prefix: str) -> list[tuple[str, StoredFileOwnership]]:
         """Every stored file whose key starts with ``prefix``: its ``resource_id`` and record, in ``resource_id`` order.
 
-        One listing of the records under the deepest directory ``prefix`` names; a record removed
-        between the listing and its read is no stored file.
+        A record removed between the listing and its read is no stored file.
         """
-        wanted = _record_key(prefix)
-        directory = wanted.rsplit("/", 1)[0]
-        keys = sorted(key for key in await require_storage_provider().list(directory) if key.startswith(wanted))
-        resource_ids = [key.removeprefix(STORED_FILE_RECORDS_PREFIX) for key in keys]
+        resource_ids = await self.ids_starting_with([prefix])
         found = await self.get_many(resource_ids)
         return [(resource_id, found[resource_id]) for resource_id in resource_ids if resource_id in found]
+
+    async def ids_starting_with(self, prefixes: Collection[str]) -> list[str]:
+        """The ``resource_id`` of every stored file whose key starts with one of ``prefixes``, in order.
+
+        One listing of the records under the deepest directory every one of ``prefixes`` names; no record is read.
+        """
+        wanted = tuple(_record_key(prefix) for prefix in prefixes)
+        directory = commonprefix(wanted).rsplit("/", 1)[0]
+        keys = sorted(key for key in await require_storage_provider().list(directory) if key.startswith(wanted))
+        return [key.removeprefix(STORED_FILE_RECORDS_PREFIX) for key in keys]
 
     @asynccontextmanager
     async def held(self, resource_ids: Collection[str]) -> AsyncIterator[HeldStoredFileRecords]:

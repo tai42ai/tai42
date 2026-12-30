@@ -99,10 +99,6 @@ async def _save(name: str, fixed_kwargs: dict[str, Any]) -> dict[str, Any]:
     return await preset_ops.save_version(
         name=name,
         fixed_kwargs=fixed_kwargs,
-        extensions=None,
-        output_schema=None,
-        output_schema_provided=False,
-        description=None,
     )
 
 
@@ -148,7 +144,7 @@ def test_save_version_and_validate_refuse_an_unresolved_composed_tool(versioning
                 await _save("p", _PLAN_MISSES)
             assert caught.value.message == _PLAN_MISS_TEXT
             assert [row["version"] for row in await preset_ops.list_versions(name="p")] == [1]
-            verdict = await preset_ops.validate_preset(name="p", fixed_kwargs=_PLAN_MISSES)
+            verdict = await preset_ops.validate_version(name="p", fixed_kwargs=_PLAN_MISSES)
             assert verdict == {"valid": False, "error": _PLAN_MISS_TEXT}
 
     asyncio.run(run())
@@ -621,13 +617,7 @@ def test_the_create_response_is_built_from_the_cross_references_handed_to_it(ver
         async with instance.app.app_context(_manifest()):
             view = _create_response(
                 "q",
-                "weather",
-                "d",
-                [],
-                None,
-                None,
-                input_map=None,
-                output_map=None,
+                PresetBody(base_tool="weather", description="d"),
                 active_version=1,
                 ownership=DEPLOYMENT_PRESET,
                 report=FleetResult(op="presets", reachable=True, results=[]),

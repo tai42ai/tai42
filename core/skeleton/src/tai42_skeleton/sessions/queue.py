@@ -56,6 +56,8 @@ _RELEASE_SQL: Final = (
     "AND taken_at IS NULL)"
 )
 
+_DROP_HOLD_SQL: Final = "UPDATE sessions SET holder = NULL, lease_until = NULL WHERE id = %(id)s AND holder = %(token)s"
+
 _PENDING_SQL: Final = (
     "SELECT id, kind, payload, written_at, taken_at, taken_by FROM session_commands "
     "WHERE session_id = %s AND done_at IS NULL ORDER BY id"
@@ -128,6 +130,12 @@ async def release_hold(write: SessionWrite, session_id: str, token: str) -> bool
     """
     cursor = await write.execute(_RELEASE_SQL, {"token": token, "id": session_id})
     return bool(cursor.rowcount == 1)
+
+
+async def drop_hold(session_id: str, token: str) -> None:
+    """End the hold of ``token``, whose holder never started; the commands waiting are the next taker's."""
+    async with skeleton_transaction() as conn:
+        await conn.execute(_DROP_HOLD_SQL, {"token": token, "id": session_id})
 
 
 def _command(session_id: str, row: Any) -> Command:

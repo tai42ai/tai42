@@ -1,18 +1,21 @@
 """The caller's session and the transcript-store gate.
 
-Resolve the cookie to its registration, decide whether it serves a route, mint a fresh
-one, and refuse when no store is configured.
+Read the chat a body names, resolve that chat's cookie to its registration, decide whether
+it serves a route, mint a fresh one, and refuse when no store is configured.
 """
 
 from __future__ import annotations
 
 import logging
+from typing import Any
 
+from pydantic import ValidationError
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_kit.utils.client_address import XFF_HEADER, client_bucket
 
-from tai42_channel_web.routes.envelope import _error
+from tai42_channel_web.routes.dtos import IdentityBody
+from tai42_channel_web.routes.envelope import _body_refusal, _error
 from tai42_channel_web.session import (
     mint_session_token,
     mint_visitor_id,
@@ -61,25 +64,46 @@ def _store_off() -> JSONResponse | None:
     return _error(_STORE_OFF, 501, _STORE_OFF_CODE)
 
 
-async def _session(request: Request, settings: WebSettings) -> SessionRegistration | None:
-    """The caller's session: the registration their cookie token stands for.
+def _session_missing() -> JSONResponse:
+    """The API doors' one refusal of a caller with no session on the chat they name."""
+    return _error(_SESSION_MISSING, 401, _SESSION_MISSING_CODE)
 
-    Carries the conversation address to use, and the web route it was minted on. ``None``
-    when there is no cookie, its value is not a minted token, or nothing is registered for
-    it — an invented or planted token is never adopted as a session.
+
+async def _session(request: Request, settings: WebSettings, identity: str) -> SessionRegistration | JSONResponse:
+    """The caller's session on the chat ``identity``, or the refusal.
+
+    The registration that chat's cookie token stands for carries the conversation address to
+    use. The refusal answers when there is no cookie for that chat, its value is not a minted
+    token, nothing is registered for it, or it was minted on another web route — an invented or
+    planted token is never adopted as a session.
     """
-    token = session_token(request, settings)
+    token = session_token(request, settings, identity)
     if token is None:
-        return None
+        return _session_missing()
     try:
-        return await resolve_session(token)
+        registration = await resolve_session(token)
     except SessionRecordError:
         # A stored record in any other shape fails loud in the decoder; the DOOR
         # re-mints. The session read already refreshed the record's TTL, so without
         # this catch the raise escapes as a 500 and the dead record never ages out.
         # Value-free: nothing of the record (or the token) is logged.
         logger.warning("web chat door ignored a session: its stored record was refused")
-        return None
+        return _session_missing()
+    if registration is None or not _serves(registration, identity):
+        return _session_missing()
+    return registration
+
+
+async def _named_session(request: Request, settings: WebSettings, raw: Any) -> SessionRegistration | JSONResponse:
+    """The caller's session on the chat a parsed body names, or the refusal.
+
+    A body that names no chat is a 422, no session on the one it names a 401.
+    """
+    try:
+        identity = IdentityBody.model_validate(raw).identity
+    except ValidationError as exc:
+        return _error(_body_refusal(IdentityBody, exc), 422)
+    return await _session(request, settings, identity)
 
 
 def _serves(registration: SessionRegistration | None, identity: str) -> bool:
@@ -95,12 +119,25 @@ def _serves(registration: SessionRegistration | None, identity: str) -> bool:
 def _mount_base(request: Request, route_path: str) -> str:
     """This deployment's absolute mount prefix for the web channel.
 
-    Read from the request path by dropping this route's own relative tail. A remapped base
+    Read from the request path as sent by dropping this route's own relative tail: a ``/`` in
+    a chat's name is still ``%2F`` there, so the tail has the route's own number of segments.
+    The decoded path stands in where the server supplies no raw one. A remapped base
     is followed rather than the default assumed — the served page's asset URLs and the
     session cookie's ``Path`` both derive from it.
     """
     depth = len(route_path.strip("/").split("/"))
-    return "/".join(request.url.path.split("/")[:-depth])
+    raw_path = request.scope.get("raw_path")
+    path = request.url.path if raw_path is None else raw_path.decode("ascii")
+    return "/".join(path.split("/")[:-depth])
+
+
+def _deployment_root(request_mount_base: str, served_mount_base: str) -> str:
+    """The path this deployment is mounted under, ``""`` at the host's root.
+
+    ``request_mount_base`` is the mount base as the request was sent (:func:`_mount_base`),
+    ``served_mount_base`` the one the deployment itself serves the channel at.
+    """
+    return request_mount_base.removesuffix(served_mount_base)
 
 
 async def _mint_session(
@@ -113,7 +150,7 @@ async def _mint_session(
     """
     token = mint_session_token()
     await register_session(token, mint_visitor_id(), identity, params)
-    set_session_cookie(response, token, settings, mount_base)
+    set_session_cookie(response, token, settings, mount_base, identity)
 
 
 def _client_bucket(request: Request) -> str:

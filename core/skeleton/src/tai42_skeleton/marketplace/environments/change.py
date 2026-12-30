@@ -21,6 +21,8 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from tai42_kit.utils.error_text import error_text
+
 from tai42_skeleton.marketplace.environments.build import Build, build_layer, build_server
 from tai42_skeleton.marketplace.environments.image import distributions_by_name
 from tai42_skeleton.marketplace.environments.layout import EnvironmentDir, layer_site_dirs
@@ -35,7 +37,6 @@ from tai42_skeleton.marketplace.environments.swap import (
 from tai42_skeleton.marketplace.environments.targets import PlacedPin, Targets, unnamed_server_dirs
 from tai42_skeleton.marketplace.errors import InstallUnwindError
 from tai42_skeleton.marketplace.pip import PipRunner
-from tai42_skeleton.runs.recorded_values import error_text
 
 logger = logging.getLogger(__name__)
 

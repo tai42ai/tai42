@@ -1,6 +1,6 @@
-"""The marketplace's provider door is for administrators only: each of its routes refuses an editor holding the
+"""The vendor app of a connector is for administrators only: each of its routes refuses an editor holding the
 seeded editor role, through the full authenticate flow, while the editor still reaches the connect door
-and a viewer still reads the connectors' directory."""
+and a viewer still reads the connectors."""
 
 from __future__ import annotations
 
@@ -10,9 +10,8 @@ from tai42_skeleton.access_control.backend import AuthorizationError
 
 from ._auth_backend import authenticate_and_decide, http_connection
 
-_VENDOR_APP = "/api/marketplace/items/acme/connectors/acme/vendor-app"
+_VENDOR_APP = "/api/connectors/acme/vendor-app"
 _DOOR = [
-    ("POST", "/api/marketplace/discover"),
     ("PUT", _VENDOR_APP),
     ("GET", _VENDOR_APP),
     ("DELETE", _VENDOR_APP),
@@ -47,6 +46,6 @@ async def test_an_editor_still_reaches_the_connect_door_and_a_viewer_the_catalog
     assert editor.is_authenticated
     _creds, viewer = await authenticate_and_decide(
         role_holders_auth_backend,
-        http_connection({"Authorization": "Bearer vw"}, path="/api/connections/connectors", method="GET"),
+        http_connection({"Authorization": "Bearer vw"}, path="/api/connectors", method="GET"),
     )
     assert viewer.is_authenticated

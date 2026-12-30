@@ -1,10 +1,14 @@
 ---
 title: Slack channel
-description: Configure the Slack channel — the CHANNEL_SLACK_ env group, the Events API Request URL, and the bot-user-id a bridge route needs.
+description: Connect the Slack bot of a workspace — the scopes and Request URLs the app needs, the CHANNEL_SLACK_ settings, routes, files and form questions.
 ---
 
 Bridge a Slack app to an agent, or deliver `ask` questions into Slack. A
 message runs an agent turn and the answer posts back in the same conversation.
+
+Each workspace's bot is a [connection](/concepts/connectors) of the connector `slack_bot`, shown
+as **Slack bot**, which this plugin ships. The plugin's settings describe the deployment and its
+Slack app; a bot's token and user id are its connection's and stand in no setting.
 
 ## Enable it
 
@@ -16,45 +20,120 @@ channel_modules:
 ## Configuration
 
 The `CHANNEL_SLACK_` env group. `CHANNEL_SLACK_REDIS_URL` (and the inherited
-connection-tuning fields) point the plugin-owned correlation store.
+connection-tuning fields) point the plugin-owned store.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `CHANNEL_SLACK_BOT_TOKEN` | unset | Bot token (`xoxb-…`, scopes `chat:write` and `users:read`); authorizes outbound posts and [reading a person's time zone](#dates-and-times-in-a-form). Secret. |
-| `CHANNEL_SLACK_SIGNING_SECRET` | unset | Events API signing secret keying the `v0` HMAC the inbound door verifies over the raw body. Secret. |
-| `CHANNEL_SLACK_BOT_USER_ID` | unset | **Required.** The app's own bot user id (`U…`); a bridge route's `our_identity` and the self-message filter. |
-| `CHANNEL_SLACK_ALLOWED_RECIPIENTS` | empty | Whitelist of conversation ids (`C…`/`D…`) a caller-requested recipient may name; unlisted is refused (fail closed). Comma-separated or JSON list. |
+| `CHANNEL_SLACK_SIGNING_SECRET` | unset | The Slack app's signing secret, keying the `v0` HMAC both inbound doors verify over the raw body. Unset, every request from Slack fails. Secret. |
+| `CHANNEL_SLACK_DEFAULT_CONNECTION` | unset | The connection that sends where no route names one: a `notify_user` that names a recipient, or a question asked outside any conversation. A connection id, as `tai connections list` prints it. Unset, such a send is refused. |
+| `CHANNEL_SLACK_ALLOWED_RECIPIENTS` | empty | Whitelist of conversation ids (`C…`/`D…`) a caller may ask to send to; unlisted is refused (fail closed). Comma-separated or JSON list. It bounds sends alone and checks no answer. |
 | `CHANNEL_SLACK_DEFAULT_RECIPIENT` | unset | Conversation a question without a caller-requested recipient goes to; not allowlist-checked. |
 | `CHANNEL_SLACK_API_BASE_URL` | `https://slack.com/api` | Slack Web API origin. Overridable so a test stub can stand in; production leaves the default. |
 | `CHANNEL_SLACK_HTTP_TIMEOUT_SECONDS` | `30` | Wall-clock budget for one outbound HTTP call. |
 | `CHANNEL_SLACK_DEDUPE_TTL` | `172800` | Seconds a handled `event_id` stays remembered (replay guard). |
-| `CHANNEL_SLACK_REDIS_URL` | unset | Connection for the correlation store. |
+| `CHANNEL_SLACK_REDIS_URL` | unset | Redis connection of the plugin's store: handled events, pending questions, open forms. Unset, the shared `TAI_DEFAULT_REDIS_URL` is used. |
 
-`CHANNEL_SLACK_BOT_USER_ID` is **required** whenever the channel is loaded. The
-inbound door bridges under the deployment's single bot identity, so the channel's
-startup hook refuses to boot without it, naming the variable — the bot never loops
-on its own posts and an inbound event never fails for want of an identity.
+`CHANNELS_PROBE_INTERVAL_SECONDS` (default `300`), a platform setting, is how often each bot's
+token is checked ([below](#when-slack-refuses-a-bots-token)).
 
-## Point the Events API at the deployment
+## Set up the Slack app
 
-The Request URL is not set at boot — the channel's only startup hook is the
-`CHANNEL_SLACK_BOT_USER_ID` check above. Set the **Request URL** once in your Slack app's Event
-Subscriptions to `{public base URL}/api/channels/slack/inbound` and subscribe to
-the message events the bot should hear. Slack verifies the URL against the
-signing secret.
+The Slack app is the deployment's, and these steps are done once, in the app's settings at Slack:
+
+1. **The signing secret.** Copy it into `CHANNEL_SLACK_SIGNING_SECRET` and start the deployment, so
+   that Slack's check of the addresses below succeeds.
+2. **The bot token's scopes**, under **OAuth & Permissions**:
+
+   | Scope | Needed for |
+   | --- | --- |
+   | `chat:write` | sending every message |
+   | `users:read` | [a person's time zone](#dates-and-times-in-a-form) in a form |
+   | `files:read` | receiving the files people share; without it every shared file is refused |
+   | `channels:history`, `groups:history`, `im:history`, `mpim:history` | reading the messages of public channels, private channels, direct messages and group direct messages: the ones the bot is to hear |
+
+3. **Event Subscriptions.** Set the Request URL to
+   `{public base URL}/api/channels/slack/inbound`, and subscribe to the bot events
+   `message.channels`, `message.groups`, `message.im` and `message.mpim` (those that match the
+   history scopes) and to `tokens_revoked`.
+4. **Interactivity & Shortcuts.** Turn it on and set its Request URL to
+   `{public base URL}/api/channels/slack/interactive`. This is a second address, and buttons and
+   forms need it: without it, a tap on an answer button or on **Fill form** never reaches the
+   deployment.
+5. **Install the app** to the workspace and copy its **Bot User OAuth Token** (`xoxb-…`): it is what
+   [connecting the bot](#connect-a-bot) takes. Install it again after adding a scope.
+6. **Invite the bot** to every channel it is to read or post in.
+
+## Connect a bot
+
+Connect **Slack bot** on the Studio's Connectors screen, or from the CLI, where the token is read
+from stdin:
+
+```bash
+tai connections connect slack_bot --way paste --field-file bot_token=-
+```
+
+There is one way, **Enter the values yourself**, with one field, the **Bot token**. The token is
+tried at Slack before anything is kept, and Slack's refusal is shown in Slack's own word. Slack
+names the workspace the token is installed in: its id is the connection's account, and the row
+shows the workspace's name and the bot's user id. A workspace is connected once on a deployment,
+and one deployment serves as many workspaces as it has connections.
+
+### A workspace's own media limits
+
+A workspace's connection may hold media limits of its own: the largest image, audio file, video and
+document it receives, and the file types it takes of each. Set them under **Settings** on the
+connection's card in Studio, or from the CLI:
+
+```bash
+tai connections settings <connection id> --settings '{"media": {"max_image_bytes": 2097152}}'
+```
+
+The members of `media` are the [`MEDIA_INGEST_*` settings](/reference/settings#mediaingestsettings)
+without the prefix, in lower case. One the connection leaves out is the installation's; a list
+replaces the installation's whole list. A connection that sets its `document_mime_allowlist` and leaves
+`document_none_sniff_mime_allowlist` unset has the installation's types of the second that are on
+its own list. A write replaces everything the connection held, so `{}`
+gives it back to the installation's values.
+
+### When Slack refuses a bot's token
+
+When Slack answers that the token itself no longer stands (`invalid_auth`, `token_revoked`,
+`account_inactive` or `token_expired`), the connection goes to the state `error` with Slack's word
+and its owner is told. That is found at a send, which fails with the same refusal, and at a check
+of every connected bot once per `CHANNELS_PROBE_INTERVAL_SECONDS`. A `tokens_revoked` event that
+names the bot does the same. Any other failure — a rate limit, a `5xx`, a refused recipient — says
+nothing about the token and changes nothing on the connection.
+
+The way back is **Reconnect** on the connection's row, or `tai connections reconnect <id>`.
+
+### Disconnect
+
+A disconnect revokes the token at Slack. Slack then deactivates the bot user and takes it out of its
+channels; the app stays installed. After connecting the workspace again, invite the bot to its
+channels again.
+
+## What the bot hears
+
+A message is read as the bot of the workspace the app is installed in, also in a channel shared
+with another workspace. A message for a workspace with no connection here, or whose connection
+cannot be used, is dropped and logged; Slack is answered as if it was accepted, so it does not send
+it again.
 
 A `me_message` (a `/me …` post) and a `thread_broadcast` (a threaded reply also sent
-to the channel) carry the participant's own text and bridge like a plain message — a
-threaded broadcast resolves a pending question when it lands in an allowlisted
-recipient. Other subtypes — edits (`message_changed` / `message_deleted`),
-joins/leaves, `bot_message`, pins and the `message_replied` container — carry no
-participant utterance and are acknowledged without bridging.
+to the channel) carry the participant's own text and bridge like a plain message; a
+threaded broadcast in a pending question's thread answers it. Other subtypes — edits
+(`message_changed` / `message_deleted`), joins/leaves, `bot_message`, pins and the
+`message_replied` container — carry no participant utterance and are acknowledged without
+bridging, as the bot's own posts are.
+
+The agent reads a message's text as the person typed it, not in Slack's encoding: `R&D` is `R&D`, a
+mention reads `@name`, a channel `#name`, a labelled link `label (url)`, an address as it was typed,
+and an emoji as the emoji itself. A workspace's own emoji stays its `:code:`.
 
 ## Inbound media
 
 A message that shares files (`subtype` `file_share`) bridges one turn per file, so
-a message with several files never drops any of them. Each file's bytes are fetched
-from Slack (the bot token authorizes the download and rides the request only) and
+a message with several files never drops any of them. Each file's bytes are fetched and
 ingested into the platform's served media: the turn carries a typed attachment whose
 `url` is the served `/api/interactions/media/<id>` reference, alongside the parity
 `media_*` entry-params (`media_kind`, `media_id` — the served id, `media_mime_type`,
@@ -63,6 +142,15 @@ resolves the kind (`image`/`video`/`audio`, `application`/`text` → `document`,
 other or missing type → `file`). The message text rides the first bridged file's turn;
 every other turn gets a `[kind]` placeholder, so a caption-less share is never
 dropped as empty.
+
+The bot token goes with the request for a file Slack hosts, and needs the scope `files:read`. A file
+kept on another service and only linked in Slack is fetched at that service's address with no
+credential. In a channel shared with another workspace, Slack sends a file without its name and
+address; the door asks Slack for them by the file's id and then receives it like any other.
+
+A file shared **in the thread of a pending question** enters the conversation first, as a turn of
+its own; the words written with it then answer the question. A file with no words answers nothing,
+and the question stays open.
 
 Entry params are bounded at the door (at most 16 keys, each value at most 512 characters,
 the whole set at most 2048 bytes). Because Slack redelivers a failed webhook, this door
@@ -77,32 +165,43 @@ delivery has finished or failed.
 
 A fetch that fails temporarily (a Slack 5xx, a timeout, a torn download) makes the
 door answer non-2xx so Slack redelivers and the turn is ingested on the retry. A
-permanent failure — a missing or unreachable body, a file over the operator's byte
-cap, a disallowed type, or no media store configured — bridges no turn: the
-participant gets a single notice (`unsupported type`, `too large`, or `could not
-receive`) and a platform event records it, while the message's other files still
-bridge.
+permanent failure — a missing or unreachable body, a file over the byte cap
+of its kind, a disallowed type, or no media store configured — bridges no turn: the
+participant gets a single notice (`unsupported type`, `too large`, or `could not receive`)
+and a platform event records it, while the message's other files still bridge. The caps and types are
+[the connection's own](#a-workspaces-own-media-limits), else the installation's.
 
 A message whose text is blank is not bridged: the participant gets the one `unreadable`
 notice ("That message could not be read. Please send it again.") and a platform event
 records it; a blank reply to a pending question leaves the question open. A file share
-with no text is not blank — its files are the message. A message shared with no comment
-(blank text carrying attachments) is not bridged either: the participant gets the one
-`unsupported_type` notice ("This content type is not supported here.") and a platform
-event records it with kind `attachments`.
+with no text is not blank — its files are the message.
+
+A message carrying `attachments`, such as a forwarded message, has content this channel does not
+pass on: the participant gets the one `unsupported_type` notice ("This content type is not supported
+here.") and a platform event records it with kind `attachments`. The comment written with it, and
+any files, still bridge.
 
 ## Create a bridge route
 
-The route's `our_identity` is the bot user id; `client_address` is the Slack
+A Slack route names the connection it answers from; `client_address` is the Slack
 conversation id:
 
 ```bash
 tai conversations create slack-chat \
   --door channel:slack --target-name chat --runs-as chat-bot \
-  --identity U0XXXXXXX
+  --connection <connection id>
 ```
 
-In Studio, pick slack as the route's Channel; the Our identity field then shows this hint.
+`tai connections list` prints the id. In Studio, pick slack as the route's Channel, then the bot
+under **Connection**. The connection is one of the route owner's own or one shared with everyone;
+any other is refused. The route's `our_identity` is the workspace id, written from the connection,
+so `--identity` is refused on this channel.
+
+One workspace answers through one route: a second route for the same workspace is refused, whoever
+owns the first. Every reply on the route goes out with its connection, read for the route's owner at
+each send; when that read is refused (the connection was disconnected, needs a reconnect, or is no
+longer shared) nothing goes out, and the message is listed among the failed ones. A message to a
+workspace that has no route is acknowledged to Slack, logged and dropped.
 
 ## Message ids and addresses
 
@@ -111,10 +210,22 @@ the ids and addresses it records:
 
 - An inbound message passes its `ts` as the medium message id. A message with several files is
   bridged as one record per file, and every record carries the same `ts`.
-- `resolve_address` returns `CHANNEL_SLACK_BOT_USER_ID` and the recipient as the caller names
-  it. For a user id that is not the direct-message conversation the message lands in: a
-  completed send reports the `channel` from the `chat.postMessage` response, the conversation
-  id the events door passes for that participant, and the message `ts`.
+- `resolve_address` returns the workspace id of the connection the send goes out with, and the
+  recipient as the caller names it. For a user id that is not the direct-message conversation the
+  message lands in: a completed send reports the `channel` from the `chat.postMessage` response, the
+  conversation id the events door passes for that participant, and the message `ts`.
+
+## Questions
+
+A question is answered from the conversation it was posted to, whoever there answers it and whether
+or not the conversation is on `CHANNEL_SLACK_ALLOWED_RECIPIENTS`: by a reply in the question's
+thread, by a tap on one of its buttons, or by its form. Any other message is a message of the
+conversation.
+
+Once a question has ended elsewhere, answered in the Studio inbox or withdrawn, or its deadline has
+passed, a reply in its thread is the conversation's next message. A tap on one of its answer buttons
+or on its **Fill form** button shows the person alone the line *This question is no longer
+available.*; for a form it is the caller's `wording.status.unavailable` when set.
 
 ## Replies
 
@@ -130,14 +241,29 @@ reply to the message holding the buttons. A form modal submission names no messa
 quotes none.
 
 When the reply answers a pending question, the asker receives the same `reply_to` beside the
-unchanged answer, and a tap's `reply_id` entry parameter as its `params`. A thread reply or a
-tap that finds no pending question bridges into the conversation with the same quoted id.
+unchanged answer, and a tap's `reply_id` entry parameter as its `params`. A thread reply that finds
+no pending question, or a tap on a notification's option, bridges into the conversation with the
+same quoted id.
 
 ## Working-on-it signal
 
 Slack shows no bot typing indicator: the Web API exposes none for a bot user (only
 the RTM/Socket `user_typing` frame this plugin does not use), so this channel emits
 no working-on-it signal while a turn runs. The answer posts back when it is ready.
+
+## What a message shows
+
+A message shows its text as it was written, with or without buttons: `R&D`, `List<String>` and
+`Dana <dana@example.com>` read as typed, and a typed `@here`, `@channel` or `#name` stays plain text
+and notifies nobody. Slack's own marks (`*bold*`, `` `code` ``) render. A web address in the text
+that starts with `http://` or `https://` is a link, up to the punctuation that ends its sentence. To
+give a link a label, or to mark where an address ends, write it as
+`<https://example.com/form|the form>` or `<https://example.com/form>`. An address inside a code span
+stays text.
+
+A text longer than the 3000 characters Slack takes in one section is drawn in several sections of
+the same message, with nothing cut. A notification's preview names its options, sections and place
+beside its text.
 
 ## Pictures
 
@@ -150,29 +276,44 @@ only when `TAI_PUBLIC_BASE_URL` is set.
 
 ## Form questions
 
-An `ask` with `answer_format: form` posts a **Fill form** button that opens a Block
-Kit modal. Schema properties map to controls — a short `enum` to a radio group and a
-longer one to a select, an array of strings to a checkbox group or multi-select, a
-date to a date picker, a boolean to a two-option radio (Yes/No, or the caller's words), a
-number to a number input — and the
-per-send layout drives display blocks, a review step, conditional fields and mid-form
-reactions; a modal draws its page's `elements` in list order, display blocks in their place
-among the fields. A string field may name an `inputMode` for the kind of text it collects:
-`email` draws an email text input and `url` a url text input; a `format: email` field
-draws the email text input too. A property may also name a `control`: `chips`,
-`dropdown` or `radio` on a choice, `textarea` on a `string`. Choices declared with names (a
-`oneOf` of `const` and `title` in place of `enum`) show the name and submit the value. A choice whose
-property declares no list takes the list each send brings (`data.options`); a send that brings none is refused.
+An `ask` with `answer_format: form` posts the question with its deadline and a **Fill form** button
+that opens a Block Kit modal. Schema properties map to controls — a short `enum` to a radio group
+and a longer one to a select, an array of strings to a checkbox group or multi-select, a date to a
+date picker, a boolean to a two-option radio (Yes/No, or the caller's words), a number to a number
+input — and the per-send layout drives display blocks, a review step, conditional fields and
+mid-form reactions; a modal draws its page's `elements` in list order, display blocks in their place
+among the fields. A string field may name an `inputMode` for the kind of text it collects: `email`
+draws an email text input and `url` a url text input; a `format: email` field draws the email text
+input too. A property may also name a `control`: `chips`, `dropdown` or `radio` on a choice,
+`textarea` on a `string`. Choices declared with names (a `oneOf` of `const` and `title` in place of
+`enum`) show the name and submit the value. A choice whose property declares no list takes the list
+each send brings (`data.options`); a send that brings none is refused.
 
 **A field's declared shape** is checked inside the modal: a number's inclusive
 `minimum`/`maximum` is drawn as the number input's `min_value`/`max_value` (an
 integer's rounded inward to whole numbers; bounds no value can meet are refused when
 the form is asked, on every channel), a text length bound as the text input's own (below), and every
 other shape (`pattern`, the email shape, an exclusive bound, a date bound or range,
-a selection count) by the answer door on submit — the modal never closes on a refusal: the door's plain
-sentence for the failing field (*Enter a valid email address*) is pinned under that
-field (wrapped by the caller's `wording.answer.rejected` when set), and the person
-corrects it in place.
+a selection count) by the platform on submit. A refused answer keeps the form open with what the
+person entered, and the reason stands under the failing field (*Enter a valid email address*, or the
+caller's `wording.answer.rejected` when set), so the person corrects it in place. A reason that
+names no field stands under the first one.
+
+### What happens at Submit
+
+- **A form without a review page** is submitted from its one view.
+- **A form with a review page** shows its fields first. Submit replaces them with the review: the
+  page's title and display blocks, and one line per answered field. Its **Back** button (the
+  caller's `wording.form.back` when set) returns to the fields with every entry kept; the review's
+  own Submit sends the answer.
+- **A form that runs a check on submit**, or one submitted while a change is still being worked on,
+  shows *Sending your answer…* at once (the caller's `wording.status.sending` when set), and then what
+  came of it: *Your answer was sent.*, the review page where it was not shown yet, the fields again
+  with what is wrong, or the line that the question is no longer available.
+- **A field that appears only at Submit**, because the submitted values meet its condition, brings
+  the form back with that field shown and every entry kept; the person fills it and submits again.
+
+Two people who open the same form each fill their own copy and never see each other's entries.
 
 ### Dates and times in a form
 
@@ -221,15 +362,13 @@ Slack-specific behaviour (the documented degrades):
   `maxLength` above Slack's 3000 limit is refused loudly at delivery, never truncated.
   Slack's `email`/`url` text elements accept no length bound, so a declared bound is not
   drawn on them — it stays enforced at the answer door.
-- **Buttons and title.** The open button reads `wording.form.open` (else *Fill form*,
-  cap 75); the modal's submit reads the **last** page's `button_label` (else — for a
-  form with no pages — the caller's `wording.form.submit`, else *Submit*) — a
-  non-terminal page's label is not drawn; the close reads `wording.form.cancel`
-  (else *Cancel*) and the title reads `wording.form.title` (else *Please respond*), each
-  capped at 24 characters and read off the record on open and every re-render.
-  `wording.form.back` draws nothing (one surface). A `wording.choice.label` and a non-form
-  ask's `wording.answer` controls draw nothing on Slack (inline choices, a text-link
-  Tier-1 ask).
+- **Buttons and title.** The open button reads `wording.form.open` (else *Fill form*, cap 75); the
+  modal's submit reads the **last** page's `button_label` (else — for a form with no pages — the
+  caller's `wording.form.submit`, else *Submit*) — a non-terminal page's label is not drawn; the
+  close reads `wording.form.cancel` (else *Cancel*) and the title reads `wording.form.title` (else
+  *Please respond*), each capped at 24 characters. The review's button back to the fields reads
+  `wording.form.back` (else *Back*, cap 75). A `wording.choice.label` and a non-form ask's
+  `wording.answer` controls draw nothing on Slack (inline choices, a text-link Tier-1 ask).
 - **Field placeholders.** A field's `wording.form.fields[name].choice_label` draws as the
   `placeholder` of that field's **select** (`static_select`/`multi_static_select`), capped
   at Slack's 150-character placeholder limit and refused loudly over it; a radio or checkbox
@@ -239,46 +378,45 @@ Slack-specific behaviour (the documented degrades):
   `wording.form.fields[name].true_label` and `false_label` (else *Yes* / *No*), each capped
   at Slack's 75-character option-text limit and refused loudly at send over it; the review
   readback shows the same words.
-- **Review line.** The review step's empty readback (before anything is filled) reads
-  `wording.form.review_empty` (else *No answers to review yet.*), capped at Slack's
-  3000-character section-text limit.
+- **Review line.** A review with nothing filled in reads `wording.form.review_empty` (else
+  *No answers to review yet.*).
 - **Message lines.** A Tier-1 ask's link line and deadline line read `wording.lines.answer_link`
-  (`{url}` filled with the callback URL) and `wording.lines.deadline` (`{deadline}` filled with
-  the date and time in each reader's own zone); a Tier-2 ask composes `wording.lines.reply` and the deadline line, and lists
-  its choices through `wording.lines.options` (`{options}` filled with the joined list). Each is
-  a plain substitution; absent, the platform's own line is used.
-- **Refusal sentence.** When the door rejects a modal submission in place, the modal's inline
-  error reads `wording.answer.rejected` (its optional `{reason}` token filled with the door's
-  reason, and left empty when the door gave none), else the door's reason, else a generic
-  correction line. The thread-reply rejection notice draws the same caller sentence through
-  the shared answer ladder.
-- **Form no longer available.** When the form's question is gone — its record expired before
-  the submit, or the door reports the ask gone — the modal's error reads
-  `wording.status.unavailable`, else *This question is no longer available; it has expired.*
-  The line rides the modal's own `private_metadata`, so it reaches the person even after the
-  record is gone; a line that pushes `private_metadata` past Slack's 3000-character limit is
-  refused at send.
+  (`{url}` filled with the callback URL) and `wording.lines.deadline` (`{deadline}` filled with the
+  date and time in each reader's own zone); a Tier-2 ask composes `wording.lines.reply` and the
+  deadline line, and, where its choices do not fit as buttons, lists them through
+  `wording.lines.options` (`{options}` filled with the joined list); a form's message carries the
+  deadline line alone. Each is a plain substitution; absent, the platform's own line is used.
+- **Refusal sentence.** The reason drawn under a refused field reads `wording.answer.rejected`
+  (its optional `{reason}` token filled with the platform's reason, and left empty when there is
+  none), else that reason, else a generic correction line. The thread-reply rejection notice draws
+  the same caller sentence.
+- **Form no longer available.** When the form's question has ended — answered elsewhere, withdrawn
+  or past its deadline — the open form is replaced by one line at the person's next act on it:
+  `wording.status.unavailable`, else *This question is no longer available.* The line travels with
+  the open button, so together with the question's id it must fit Slack's 2000 characters for a
+  button's value; a longer one is refused at send.
 - **Display and review.** A page's heading/body/image blocks render as
-  `header`/`section`/`image`; a review page is a final titled readback group, each pick by its name and each
-  date and time on the reader's own clock, in the single modal (Slack has no native multi-step, so no pushed confirmation view).
+  `header`/`section`/`image`. The review reads back each shown field's value, a pick by its name and
+  each date and time on the reader's own clock. The input pages are drawn as titled groups in one
+  view, since Slack has no page-by-page step.
   A picture Slack cannot load (see [Pictures](#pictures)) refuses the form at send, and a
   reaction that fills an image slot with one shows the update-failed line.
-- **Conditional fields** show/hide by the platform re-rendering the modal
-  (`views.update`) on the controlling field's change — platform logic, never a call
-  to the form's consumer; the predicate is also enforced on submit.
-- **Reacting forms** route a reacting field's change (and the submit check) through
-  the platform's reaction seam and apply the result with `views.update`. A submit
-  check that replaces a choice list drops a pick the new list no longer offers before
-  its own values are laid on, and the answer is checked again: a broken shape keeps the
-  modal open, redrawn with the new list and the field's sentence. A
-  page-advance trigger has no event on Slack's single-surface modal. When a reaction
-  fails, or returns an update the modal cannot draw, the person reads
-  `wording.form.update_failed` (as a banner on the re-rendered modal, or as the submit's
-  inline error), else *Sorry, this form could not be updated right now. Please try again.*
-  Its optional `{reason}` token takes the reason a reaction raised as `FormReactionError`,
-  and is left empty for any other failure. A reaction reason is at most 500 characters, so
-  the line with each token filled at that bound must fit Slack's 3000-character section-text
-  limit; a longer line is refused at send.
+- **Conditional fields** show or hide when the field they depend on changes: at once for a choice or
+  a picker, and on **Enter** for a one-line typed field, where Slack shows a hint saying so. Every
+  condition is applied again at Submit, which is when a multi-line field's counts. The platform
+  judges them, never the form's consumer. A field whose controlling field is hidden is hidden with
+  it, and a hidden field's value is left out of the answer.
+- **Reacting forms** run a reacting field's change (and the submit check) through the platform's
+  reaction seam and redraw the open form with the result. Changes made in quick succession are
+  worked one at a time, in order. Where the form sets or clears a field, its value replaces what the
+  person entered there; every other entry stays. A new choice list keeps the person's pick where
+  the list still offers it and clears it where it does not; when that leaves the answer incomplete
+  at Submit, nothing is sent and each failing field has its sentence
+  (`wording.form.fields[name].required` or `invalid` when set). A page-advance trigger has no event
+  on Slack. When a reaction fails, or returns an update the modal cannot draw, the form keeps its
+  entries and shows `wording.form.update_failed`, else *Sorry, this form could not be updated right
+  now. Please try again.* Its optional `{reason}` token takes the reason a reaction raised as
+  `FormReactionError`, and is left empty for any other failure.
 - **Field errors.** The modal shows errors per field and draws no `wording.form.error_line`;
   a missing required value is the Slack client's own check.
 

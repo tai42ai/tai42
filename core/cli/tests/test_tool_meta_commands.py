@@ -18,6 +18,15 @@ def test_tool_meta_list(monkeypatch: pytest.MonkeyPatch) -> None:
     assert run_cli(monkeypatch, handler, ["tool-meta", "list"]).exit_code == 0
 
 
+def test_tool_meta_list_help_says_whose_rows_it_shows(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - help never calls the API
+        raise AssertionError("help must not call the API")
+
+    result = run_cli(monkeypatch, handler, ["tool-meta", "list", "--help"])
+    assert result.exit_code == 0
+    assert "every tool in the caller's reach" in " ".join(result.output.split())
+
+
 def test_tool_meta_set_sends_only_passed_fields(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "PATCH"

@@ -64,7 +64,7 @@ async def test_create_ephemeral_session(fake_docker: FakeDocker) -> None:
     assert container.running
 
 
-async def test_the_session_s_env_is_written_over_stdin_into_the_container_s_tmp_and_is_in_no_engine_payload(
+async def test_the_session_s_env_is_written_over_stdin_into_the_private_directory_and_is_in_no_engine_payload(
     fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake_docker.seed_image("img:1")
@@ -80,7 +80,7 @@ async def test_the_session_s_env_is_written_over_stdin_into_the_container_s_tmp_
     session = await sandbox.create_session(session_spec(workspace_key="wsV", env={"TOKEN": SecretStr("s3cr3t")}))
     container = await _container_of(fake_docker, session)
     [write] = container.execs
-    assert write.cmd[4:] == base_env_write_command("/tmp/tai-env")
+    assert write.cmd[4:] == base_env_write_command("/run/tai42/tai-env")
     assert write.attachment is not None
     assert b"".join(write.attachment.written) == b"export HOME='/home/user'\nexport TOKEN='s3cr3t'\n"
     assert write.attachment.input_ended

@@ -75,6 +75,19 @@ class OwnedRecord(BaseModel):
             return False
         return self.shared_with == EVERYONE or principal in self.shared_with
 
+    def names_sharee(self, principal: str) -> bool:
+        """Whether the record is shared with ``principal`` by name."""
+        return isinstance(self.shared_with, list) and principal in self.shared_with
+
+    def without_sharee(self, principal: str) -> Self:
+        """This record with ``principal`` out of its named sharees, private where none is left.
+
+        One that does not name it is itself.
+        """
+        if not isinstance(self.shared_with, list) or principal not in self.shared_with:
+            return self
+        return self.reshared([sharee for sharee in self.shared_with if sharee != principal] or None)
+
     def rewritten(self, fields: Mapping[str, Any]) -> Self:
         """This record with ``fields`` replaced and validated again; a refused field raises ``ValidationError``."""
         return type(self).model_validate({**self.model_dump(), **fields})

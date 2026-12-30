@@ -179,6 +179,48 @@ def test_the_options_take_the_server_and_its_hook_on_its_own_tools_alone() -> No
     asyncio.run(run())
 
 
+# --- The engine's names of the tools --------------------------------------------------------
+
+
+def test_a_tool_is_known_by_the_engines_name_of_it_once_listed() -> None:
+    async def run() -> None:
+        daemon = Daemon()
+        daemon.turn.set_result(3)
+        dotted = ReachTool(name="srv__db.create", description="Create a row")
+        daemon.server.start_in_turn([STATUS, dotted])
+        async with connected(daemon) as engine:
+            tools = asyncio.create_task(engine.tools())
+            await daemon.sent(2)
+            daemon.server.take_describe_result(described(STATUS))
+            daemon.server.take_describe_result(described(dotted))
+            await tools
+            assert daemon.server.platform_tool("mcp__tai42__status") == "status"
+            assert daemon.server.platform_tool("mcp__tai42__srv__db_create") == "srv__db.create"
+            for other in ("status", "Bash", "mcp__other__status", "mcp__tai42__gone"):
+                assert daemon.server.platform_tool(other) is None
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("is_first_described", "name"), [(True, "db.create"), (False, "db_create")])
+def test_of_two_tools_the_engine_gives_one_name_the_first_listed_has_it(is_first_described: bool, name: str) -> None:
+    async def run() -> None:
+        daemon = Daemon()
+        daemon.turn.set_result(3)
+        first, second = (ReachTool(name=name, description="Create a row") for name in ("db.create", "db_create"))
+        daemon.server.start_in_turn([first, second])
+        async with connected(daemon) as engine:
+            tools = asyncio.create_task(engine.tools())
+            await daemon.sent(2)
+            refused = DescribeResultFrame(name=first.name, error="out of reach")
+            daemon.server.take_describe_result(described(first) if is_first_described else refused)
+            daemon.server.take_describe_result(described(second))
+            await tools
+            assert daemon.server.platform_tool("mcp__tai42__db_create") == name
+
+    asyncio.run(run())
+
+
 # --- The list -------------------------------------------------------------------------------
 
 

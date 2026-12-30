@@ -90,15 +90,15 @@ class _UnlockedRendezvousManager(FileConfigManager):
 
 
 class _ContendedEnvManager(_ContendedManager):
-    def read_env(self) -> dict[str, str]:
-        result = super().read_env()
+    def _read_env_text_if_present(self) -> str | None:
+        result = super()._read_env_text_if_present()
         self._traffic.wait_until_the_other_contends()
         return result
 
 
 class _UnlockedRendezvousEnvManager(_UnlockedRendezvousManager):
-    def read_env(self) -> dict[str, str]:
-        result = super().read_env()
+    def _read_env_text_if_present(self) -> str | None:
+        result = super()._read_env_text_if_present()
         self._rendezvous.wait(WAIT_TIMEOUT_S)
         return result
 

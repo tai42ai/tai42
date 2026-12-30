@@ -19,6 +19,8 @@ from tai42_contract.template import TemplatedText
 from tai42_kit.backend.testing import StoredTemplates
 from tai42_kit.interactions import DOOR_START_DEFAULT, evaluate_door_contract
 
+pytestmark = pytest.mark.usefixtures("empty_jq_library")
+
 
 @pytest.fixture
 def bound_app() -> Iterator[None]:

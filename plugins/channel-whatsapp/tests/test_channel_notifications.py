@@ -191,6 +191,84 @@ async def test_notify_interactive_header_and_footer_ride_the_message(fake_redis:
     assert interactive["footer"] == {"text": "Thanks for your feedback"}
 
 
+def _sent_types(fake_httpx: FakeHttpx) -> list[str]:
+    return [call["json"]["type"] for call in fake_httpx.calls]
+
+
+@pytest.mark.parametrize("kind", [MediaKind.IMAGE, MediaKind.VIDEO, MediaKind.DOCUMENT])
+async def test_notify_media_header_leads_a_list_as_its_own_message(
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx, kind: MediaKind
+):
+    # A list message takes a text header alone, so the media goes out before it.
+    fake_httpx.responses.extend([_accepted("wamid.HEAD"), _accepted("wamid.LIST")])
+    options: list[Option] = [ReplyOption(text=f"choice-{i}") for i in range(5)]
+
+    outcome = await WhatsAppChannel().notify(
+        ChannelNotification(
+            message="Pick one",
+            recipient=ALLOWED_A,
+            options=options,
+            header=MediaItem(kind=kind, url="https://cdn.example/banner"),
+            footer="Any time",
+        )
+    )
+
+    assert outcome.message_ids == ["wamid.HEAD", "wamid.LIST"]
+    assert _sent_types(fake_httpx) == [kind.value, "interactive"]
+    interactive = fake_httpx.calls[1]["json"]["interactive"]
+    assert interactive["type"] == "list"
+    assert "header" not in interactive
+    assert interactive["footer"] == {"text": "Any time"}
+    assert ("await_delivery", "wamid.HEAD") in fake_httpx.events
+
+
+async def test_notify_media_header_leads_a_sectioned_list_as_its_own_message(
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
+    fake_httpx.responses.extend([_accepted("wamid.HEAD"), _accepted("wamid.LIST")])
+
+    outcome = await WhatsAppChannel().notify(
+        ChannelNotification(
+            message="Pick",
+            recipient=ALLOWED_A,
+            sections=[OptionSection(title="First", rows=[ReplyOption(text="A")])],
+            header=MediaItem(kind=MediaKind.IMAGE, url="https://cdn.example/banner.jpg"),
+        )
+    )
+
+    assert outcome.message_ids == ["wamid.HEAD", "wamid.LIST"]
+    assert _sent_types(fake_httpx) == ["image", "interactive"]
+    assert "header" not in fake_httpx.calls[1]["json"]["interactive"]
+
+
+def _sections(*sizes: int) -> list[OptionSection]:
+    return [
+        OptionSection(title=f"S{index}", rows=[ReplyOption(text=f"r{index}-{row}") for row in range(size)])
+        for index, size in enumerate(sizes)
+    ]
+
+
+async def test_notify_sections_of_ten_rows_in_all_render_as_a_list(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+    fake_httpx.responses.append(_accepted())
+
+    await WhatsAppChannel().notify(ChannelNotification(message="Pick", recipient=ALLOWED_A, sections=_sections(6, 4)))
+
+    assert fake_httpx.calls[0]["json"]["interactive"]["type"] == "list"
+
+
+async def test_notify_sections_of_more_than_ten_rows_in_all_are_numbered_text(
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
+    fake_httpx.responses.append(_accepted())
+
+    await WhatsAppChannel().notify(ChannelNotification(message="Pick", recipient=ALLOWED_A, sections=_sections(6, 5)))
+
+    assert _sent_types(fake_httpx) == ["text"]
+    body = fake_httpx.calls[0]["json"]["text"]["body"]
+    assert body.startswith("Pick\nS0\n1. r0-0")
+    assert body.endswith("S1\n7. r1-0\n8. r1-1\n9. r1-2\n10. r1-3\n11. r1-4\nReply with the text of one option.")
+
+
 async def test_notify_audio_header_sent_ahead_of_interactive(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # An audio header has no interactive-header slot on WhatsApp: it is sent as its own audio
     # message BEFORE the interactive, which then carries no header key.

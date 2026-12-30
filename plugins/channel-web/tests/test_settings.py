@@ -18,7 +18,6 @@ from tai42_channel_web.settings import (
 def test_defaults_construct_cleanly(no_web_env):
     # A library import never demands configuration: every field carries a safe default.
     settings = WebSettings()
-    assert settings.http_timeout_seconds == 30.0
     assert settings.transcript_max_entries == 1000
     assert settings.transcript_ttl_seconds == 30 * 86400
     assert settings.blocking_grace_seconds == 5.0
@@ -42,7 +41,6 @@ def test_defaults_construct_cleanly(no_web_env):
 
 
 def test_env_override(no_web_env, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("CHANNEL_WEB_HTTP_TIMEOUT_SECONDS", "7.5")
     monkeypatch.setenv("CHANNEL_WEB_TRANSCRIPT_MAX_ENTRIES", "50")
     monkeypatch.setenv("CHANNEL_WEB_TRANSCRIPT_TTL_SECONDS", "3600")
     monkeypatch.setenv("CHANNEL_WEB_KEEPALIVE_SECONDS", "5")
@@ -58,7 +56,6 @@ def test_env_override(no_web_env, monkeypatch: pytest.MonkeyPatch):
     assert settings.max_body_bytes == 2048
     assert settings.max_streams_per_visitor == 2
     assert settings.max_streams_total == 7
-    assert settings.http_timeout_seconds == 7.5
     assert settings.transcript_max_entries == 50
     assert settings.transcript_ttl_seconds == 3600
     assert settings.keepalive_seconds == 5
@@ -84,7 +81,6 @@ def test_backlog_and_answer_env_override(no_web_env, monkeypatch: pytest.MonkeyP
 @pytest.mark.parametrize(
     ("env_var", "value"),
     [
-        ("CHANNEL_WEB_HTTP_TIMEOUT_SECONDS", "0"),
         ("CHANNEL_WEB_TRANSCRIPT_MAX_ENTRIES", "0"),
         ("CHANNEL_WEB_TRANSCRIPT_TTL_SECONDS", "0"),
         ("CHANNEL_WEB_BLOCKING_GRACE_SECONDS", "0"),

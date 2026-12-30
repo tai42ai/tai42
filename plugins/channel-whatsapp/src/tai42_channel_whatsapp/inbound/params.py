@@ -3,15 +3,12 @@
 The channel's PUBLIC contract for the opaque ``payload["params"]`` a
 channel-agnostic tool consumer reads. Every key below is forwarded VERBATIM as a
 string and carries NO platform interpretation; a consumer opts into whichever keys
-it understands. Params ride ONLY on the conversation-bridge path (a fresh turn via
-``conversations.accept``); the correlated-answer path forwards ``{"answer": …}`` to
-the callback door, a seam that carries no params, so a tap/button that ANSWERS a
-pending question does not surface these (its id is already consumed to select the
-option). Keys, and where each is set:
+it understands. Params ride on both ways a message takes: on the turn a bridged message
+becomes, and beside the answer where it ANSWERS a pending question, for the asking run
+to read. Keys, and where each is set:
 
   reply_id            — an interactive tap's ``button_reply.id`` / ``list_reply.id``
-                        (the question-bound wire id), bridged when the tap is NOT an
-                        answer (no/other pending ask).
+                        (for a question's own option, the question-bound wire id).
   reply_description   — a ``list_reply.description`` when the picked row carried one.
   flow_token          — a completed Flow's (``nfm_reply``) ``flow_token``, bridged when the
                         form is NOT an answer to a pending ask (no/other pending ask); the

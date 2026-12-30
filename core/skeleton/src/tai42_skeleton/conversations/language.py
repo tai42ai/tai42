@@ -63,8 +63,10 @@ async def conversation_thread(channel: str, recipient: str) -> str:
     from tai42_skeleton.conversations.send_media import send_route
     from tai42_skeleton.conversations.turn.routing import resolve_thread_id
 
-    sender_identity = await conversation_sender_identity(channel, recipient)
-    address = resolve_channel(channel).resolve_address(recipient, sender_identity)
+    sender = await conversation_sender_identity(channel, recipient)
+    address = await resolve_channel(channel).resolve_address(
+        recipient, None if sender is None else sender.sender_identity
+    )
     route = await send_route(channel, address.our_identity)
     if route is None:
         raise LookupError(

@@ -1,21 +1,29 @@
 """The app's ownership facet — the ``app.ownership`` namespace (``AppOwnership``).
 
 Forwards to the serving generation's :class:`~tai42_skeleton.ownership.registry.OwnershipRegistry`,
-to the one check, :func:`~tai42_skeleton.ownership.check.check_act`, and its list helper, to the
-owner's write of a named record, :mod:`~tai42_skeleton.ownership.owner_write`, and to the create's
+to the one check, :func:`~tai42_skeleton.ownership.check.check_act`, its list helper and the check
+of a sharing, :func:`~tai42_skeleton.ownership.check.check_share_with`, to the
+hold of a named record and the owner's write of it, :mod:`~tai42_skeleton.ownership.owner_write`, and to the create's
 owner-standing read, :func:`~tai42_skeleton.ownership.standing.owned_create`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterable
-from contextlib import AbstractAsyncContextManager
-from typing import TYPE_CHECKING
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from typing import TYPE_CHECKING, Literal
 
-from tai42_contract.ownership import OwnedKind, OwnedKindRegistration, OwnedRecord, OwnershipAct, UpsertDecision
+from tai42_contract.ownership import (
+    OwnedKind,
+    OwnedKindRegistration,
+    OwnedRecord,
+    OwnershipAct,
+    PrincipalId,
+    UpsertDecision,
+)
 
-from tai42_skeleton.ownership.check import check_act, records_in_reach
-from tai42_skeleton.ownership.owner_write import owners_upsert, owners_write
+from tai42_skeleton.ownership.check import check_act, check_share_with, records_in_reach
+from tai42_skeleton.ownership.owner_write import owners_upsert, owners_write, record_held
 from tai42_skeleton.ownership.standing import owned_create
 
 if TYPE_CHECKING:
@@ -48,9 +56,20 @@ class OwnershipFacet:
         self._app._ownership_registry.get(record.ownership_kind.key)
         await check_act(record, act, name=name)
 
+    async def check_share_with(self, share_with: Sequence[PrincipalId] | Literal["*"] | None) -> None:
+        """Assert the acting principal may share with ``share_with`` (:meth:`AppOwnership.check_share_with`)."""
+        await check_share_with(share_with)
+
     async def in_reach[K, R: OwnedRecord](self, keyed: Iterable[tuple[K, R]]) -> list[tuple[K, R]]:
         """The pairs among ``keyed`` whose record the principal reads in a list (:meth:`AppOwnership.in_reach`)."""
         return await records_in_reach(keyed)
+
+    @asynccontextmanager
+    async def record_held(self, kind: OwnedKind, name: str) -> AsyncIterator[None]:
+        """Hold ``kind``'s record ``name`` under its lock for the body (:meth:`AppOwnership.record_held`)."""
+        self._app._ownership_registry.get(kind.key)
+        async with record_held(kind, name):
+            yield
 
     def owners_write[R: OwnedRecord](
         self, kind: OwnedKind, name: str, act: OwnershipAct, *, read: Callable[[], Awaitable[R]]

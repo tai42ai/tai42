@@ -28,7 +28,7 @@ async def test_leaving_the_lifespan_ends_a_pooled_server_that_ignores_its_closed
 
     async with asgi.lifespan(asgi.create_app(manifest_path=str(manifest))):
         listed_by = stdio_servers.pids
-        assert app.tools.mcp_bound_names("srv") == {"srv_ping"}
+        assert app.tools.mcp_bound_names("srv") == {"srv__ping"}
         async with client_ctx(FastMCPClient, config=entry.model_dump()):
             pass
         (pooled,) = stdio_servers.pids - listed_by

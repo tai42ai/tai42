@@ -186,7 +186,8 @@ class PolicyEnforcer:
         """ALLOW when not configured or jq emits exactly True; DENY otherwise; RENDERED_EMPTY when configured and empty.
 
         jq/timeout errors propagate unwrapped. The evaluation runs in a compute worker under the
-        ``JQ_TIMEOUT_SECONDS`` budget, so a hostile/buggy expression cannot block the loop.
+        ``JQ_TIMEOUT_SECONDS`` budget, so a hostile/buggy expression cannot block the loop. The condition
+        composes in the jq library view the caller bound, its holder's.
         """
         if not rendered.text:
             return ConditionVerdict.RENDERED_EMPTY if rendered.configured else ConditionVerdict.ALLOW

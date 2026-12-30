@@ -177,7 +177,7 @@ async def disable_team_thing(caller: str, kind: str, name: str) -> TeamThingRow:
     async with records_locked_under_share(kind, (name,)):
         thing = await another_makers_team_thing(caller, kind, name)
         if thing.record.enabled:
-            await thing.registration.write_enabled(name, False)
+            await thing.registration.write_enabled(name, thing.record, False)
     return TeamThingRow(name=name, kind=kind, owner=thing.record.owner, enabled=False)
 
 
@@ -186,7 +186,7 @@ async def enable_team_thing(caller: str, kind: str, name: str) -> TeamThingRow:
     async with records_locked_under_share(kind, (name,)):
         thing = await listed_team_thing(caller, kind, name)
         if not thing.record.enabled:
-            await thing.registration.write_enabled(name, True)
+            await thing.registration.write_enabled(name, thing.record, True)
     return TeamThingRow(name=name, kind=kind, owner=thing.record.owner, enabled=True)
 
 

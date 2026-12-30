@@ -4,17 +4,18 @@ Every message turn reaches :func:`resolve_batch` after the FIFO lock is held and
 target runs (``schedule.py`` ``_run_turn``, under ``run_reserved``) — the ONE place the route's
 :class:`~tai42_contract.conversations.OverlapPolicy` is applied. It re-reads the lead, waits
 out the settle window, gathers the followers accepted since the lead, merges them under
-``deliver="all"``, and carries the superseded records whose successor rides this batch. A
+``deliver="all"``, and carries the records overtaken on the way to this batch. A
 ``running="cancel"`` tool turn additionally arms :func:`cancel_watch`, a task polling the shared
 per-thread cancel marker that cancels the running turn in favour of a newer message. A session's message
 is superseded only before its delivery (:func:`newer_message`); once delivered, a newer message
 (:func:`until_newer_message`) stops its input on the session, so no session holds a superseded record's
 message.
 
-The policy governs participant MESSAGE turns only (``origin="client"``,
-``inbound_kind="message"``); an event turn is excluded by kind at the gather and carries no
-marker. The default policy (``continue``/``one``/``0``) takes the fast path — a single-member
-batch with no gather, no marker, no watcher — so every path stays byte-identical.
+The policy governs participant MESSAGE turns only (:func:`is_message_turn`). An event turn is
+excluded by kind at the gather and carries no marker. A pairing message is a turn of its own: it ends
+the gather of the turn before it and carries no marker. The default policy
+(``continue``/``one``/``0``) takes the fast path — a single-member batch with no gather, no marker,
+no watcher — so every path stays byte-identical.
 """
 
 from __future__ import annotations
@@ -36,7 +37,6 @@ from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import record as record_module
-from tai42_skeleton.conversations.turn.unseen import _status
 from tai42_skeleton.utils.redis_typing import awaited
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
@@ -48,7 +48,7 @@ class Batch:
 
     ``lead`` is the message whose turn runs; ``members`` is the lead followed by the followers
     merged into it (just the lead under ``deliver="one"``), in acceptance order; ``superseded``
-    is the earlier records dropped in favour of this batch (empty under ``deliver="one"``), in
+    is the earlier records overtaken on the way to this batch (empty under ``deliver="one"``), in
     acceptance order. The whole batch is bounded by the thread's FIFO depth.
     """
 
@@ -69,12 +69,12 @@ class Batch:
 def is_message_turn(record: ConversationRecord) -> bool:
     """Whether the overlap policy governs this record — a participant message turn.
 
-    ``origin="client"`` and ``inbound_kind="message"``: an event turn and an operator send are
-    excluded, so neither is merged, superseded, nor a canceller. The single predicate every
-    overlap gate shares — the batch decision, the cancel marker and the cancel watcher — so no
-    door can arm the policy for a turn it does not govern.
+    ``origin="client"`` and ``inbound_kind="message"``, and no pairing message: an event turn, an
+    operator send and a pairing message are excluded, so none is merged, superseded, nor a canceller.
+    The single predicate every overlap gate shares — the batch decision, the cancel marker and the
+    cancel watcher — so no door can arm the policy for a turn it does not govern.
     """
-    return record.origin == "client" and record.inbound_kind == "message"
+    return record.origin == "client" and record.inbound_kind == "message" and not record.pairing
 
 
 async def resolve_batch(route: ConversationRoute, intake: ConversationRecord) -> Batch | None:
@@ -83,15 +83,15 @@ async def resolve_batch(route: ConversationRoute, intake: ConversationRecord) ->
     Applies the overlap decision: re-read the lead (``None`` when an earlier merge/supersede already
     moved it off ``accepted`` — its task exits without a turn), wait out the settle window from
     the lead's acceptance, gather the followers accepted after it, merge them under
-    ``deliver="all"`` (a follower already gone is skipped), and carry the superseded records
-    whose successor rides this batch. Under ``deliver="one"`` no follower is ever merged, so the
+    ``deliver="all"`` up to the first pairing message (a follower already gone is skipped), and carry
+    the records overtaken on the way to this batch. Under ``deliver="one"`` no follower is ever merged, so the
     lead is always still ``accepted`` and the batch is the lead alone.
     """
     policy = route.overlap
     store = cache.get_conversations_manager().records
     if not is_message_turn(intake):
-        # An event turn (and any non-message turn) runs as its own turn: never merged, never
-        # superseded, never a canceller. The single-member batch keeps the payload byte-identical.
+        # An event turn, a pairing message (and any non-message turn) runs as its own turn: never merged,
+        # never superseded, never a canceller. The single-member batch keeps the payload byte-identical.
         return Batch(lead=intake, members=[intake])
     if policy.deliver != "all":
         # No gather/merge/carry: the turn carries exactly the lead, and no follower is ever
@@ -106,6 +106,9 @@ async def resolve_batch(route: ConversationRoute, intake: ConversationRecord) ->
     followers = await store.accepted_after(lead.route_name, lead.thread_id, lead.created_at)
     members = [lead]
     for follower in followers:
+        if follower.pairing:
+            # What was accepted after a pairing message rides no turn begun before it.
+            break
         merged = record_module._merged_record(follower, lead.message_id)
         if await _persist_overlap(store, merged) == 1:
             members.append(follower)
@@ -119,7 +122,7 @@ async def delivered_batch(route: ConversationRoute, lead: ConversationRecord) ->
     """The batch ``lead``'s delivered turn carries, read back from the thread where the turn runs past its delivery.
 
     Under ``deliver="all"`` a message turn's members are ``lead`` and the followers merged into it, and its superseded
-    records those whose successor is a member, as :func:`resolve_batch` resolved them; otherwise the lead alone.
+    records those overtaken on the way to them, as :func:`resolve_batch` resolved them; otherwise the lead alone.
     """
     if route.overlap.deliver != "all" or not is_message_turn(lead):
         return Batch(lead=lead, members=[lead])
@@ -144,12 +147,32 @@ async def _settle(policy, lead: ConversationRecord) -> None:
 
 
 async def _gather_superseded(store, lead: ConversationRecord, member_ids: set[str]) -> list[ConversationRecord]:
-    """The thread's ``superseded`` records whose successor rides this batch, in acceptance order.
+    """The thread's records overtaken on the way to this batch, in acceptance order.
 
-    A record dropped by the cancel watcher names its successor; when that successor is a member
-    of this batch (the turn that took its place), it rides the payload's ``superseded`` so its
-    text is not lost; one whose message stands handed to its target is not carried, the target holding it already.
-    Read from the thread's own index, newest first, bounded by the FIFO depth.
+    A ``superseded`` or ``merged`` record names its successor; when that successor is a member of this
+    batch, or is itself carried by it, the record rides the payload's ``superseded`` so its text is not
+    lost. One whose message stands handed to its target is not carried, nor what was overtaken on the way
+    to it, the target holding them already. A completed turn's record names no successor, so what it
+    carried is carried by no later turn. Looked for among the thread's recent records.
+    """
+    overtaken: dict[str, list[ConversationRecord]] = {}
+    for record in await _recent_records(store, lead):
+        if record.successor_id is not None and record.message_id not in member_ids:
+            overtaken.setdefault(record.successor_id, []).append(record)
+    carried: list[ConversationRecord] = []
+    successors = list(member_ids)
+    while successors:
+        for record in overtaken.get(successors.pop(), []):
+            if not await store.turn_handed(record.message_id):
+                carried.append(record)
+                successors.append(record.message_id)
+    carried.sort(key=lambda r: (r.created_at, r.message_id))
+    return carried
+
+
+async def _recent_records(store, lead: ConversationRecord) -> list[ConversationRecord]:
+    """The records of ``lead``'s thread, send records left out, newest first, bounded by the FIFO depth.
+
     The bound counts only records that are not send records (an unreadable member counts): the
     index is read in batches of that depth until that many were read or the index ends, so the
     sends the thread holds never use up the bound.
@@ -172,18 +195,7 @@ async def _gather_superseded(store, lead: ConversationRecord, member_ids: set[st
         if page.next is None:
             break
         after = page.next
-    carried = [
-        r
-        for r in read
-        if _is_superseded(r) and r.successor_id in member_ids and not await store.turn_handed(r.message_id)
-    ]
-    carried.sort(key=lambda r: (r.created_at, r.message_id))
-    return carried
-
-
-def _is_superseded(record: ConversationRecord) -> bool:
-    """Whether ``record``'s overlap outcome is ``superseded`` on either door, at any delivery state of its marker."""
-    return _status(record) == "superseded"
+    return read
 
 
 async def _persist_overlap(store, record: ConversationRecord) -> int:
@@ -223,13 +235,14 @@ async def supersede_lead(lead: ConversationRecord, successor_id: str) -> Convers
 def turn_text(route: ConversationRoute, batch: Batch, lead_text: str) -> str:
     r"""The whole text this turn runs on.
 
-    Under ``deliver="one"`` it is the lead's own rendered text, one turn per message with the
-    payload unchanged. Under
+    Under ``deliver="one"``, and for a lead that is no message turn (a pairing message, whose stored
+    text is masked), it is the lead's own rendered text, one turn per message with the payload
+    unchanged. Under
     ``deliver="all"`` it is the superseded texts then the batch texts, in acceptance order,
     joined with a blank line — so an agent target and a no-``start_expr`` tool both see the
     whole turn with no new seam.
     """
-    if route.overlap.deliver != "all":
+    if route.overlap.deliver != "all" or not is_message_turn(batch.lead):
         return lead_text
     texts = [r.inbound_text for r in batch.superseded] + [r.inbound_text for r in batch.members]
     return "\n\n".join(text for text in texts if text.strip())

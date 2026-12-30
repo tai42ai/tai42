@@ -96,15 +96,17 @@ class StateUnit(Protocol):
         The batches are those staged since the unit was last saved, or all of them. Returns their
         provisional results; the save is applied after the caller returns, in
         per-subject order, and every later reader of its subjects waits for it. Validation already
-        ran at stage. A committed or discarded unit raises :class:`StateUnitClosedError`.
+        ran at stage. A state of the staging or of the held writes that was deleted since refuses the whole
+        commit with :class:`~tai42_contract.ownership.HeldNameGoneError`, nothing written. A committed or
+        discarded unit raises :class:`StateUnitClosedError`.
         """
         ...
 
     async def defer_call(self, tool: str, arguments: dict[str, Any]) -> None:
         """Stage a call of ``tool`` with ``arguments`` to run after the unit's pending save applies.
 
-        Captured with the caller's execution identity, state context and run attribution; dropped
-        with the unit on discard. Raises
+        Captured with the caller's execution identity, state context, run attribution and the records it
+        runs under; dropped with the unit on discard. Raises
         :class:`~tai42_contract.states.errors.DeferredCallRefusedError` when the tool is not
         registered or the arguments are not plain JSON.
         """

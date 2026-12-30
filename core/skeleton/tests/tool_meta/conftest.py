@@ -12,6 +12,8 @@ no live database. It is faithful to the Postgres semantics the store leans on:
   (root folders share the ``None`` parent, so duplicate root names collide too);
   the fake raises a real ``psycopg.errors.UniqueViolation`` on the offending
   INSERT/UPDATE, which the store maps to :class:`FolderNameConflictError`;
+* a folder id is a ``UUID`` column: any spelling of a UUID names its folder, and text that is
+  no UUID raises ``psycopg.errors.InvalidTextRepresentation``;
 * ``tool_meta`` is keyed by ``tool_name`` (a PK), and ``upsert_meta``'s
   ``ON CONFLICT (tool_name) DO UPDATE`` re-writes the mutable overlay columns;
 * ``transaction()`` snapshots both tables on enter and RESTORES them on an
@@ -35,14 +37,28 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any
 
 import pytest
-from psycopg.errors import InFailedSqlTransaction, UniqueViolation
+from fastmcp.tools import Tool
+from psycopg.errors import InFailedSqlTransaction, InvalidTextRepresentation, UniqueViolation
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.clients.testing import client_ctx_by_class
 
 import tai42_skeleton.tool_meta.store as store_module
+from tai42_skeleton.app import instance
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
+from tai42_skeleton.tools.binding.surface import add_surface_tool
 
 from .._fakes.client_ctx import serve_fake_postgres
+from .._fakes.mcp_surface import clean_server
+
+__all__ = ["clean_server"]
+
+
+def _uuid_param(value: str) -> str:
+    """``value`` as the ``UUID`` column reads it: its canonical text, or the cast error."""
+    try:
+        return str(uuid.UUID(value))
+    except ValueError as exc:
+        raise InvalidTextRepresentation(f"invalid input syntax for type uuid: {value!r}") from exc
 
 
 class _FakeTxn:
@@ -127,12 +143,20 @@ class _FakeCursor:
             self._all = [
                 (f["id"], f["name"], f["parent_id"]) for f in sorted(pg.folders.values(), key=lambda f: f["name"])
             ]
-        elif norm == "SELECT id, parent_id FROM tool_folders":
-            self._all = [(f["id"], f["parent_id"]) for f in pg.folders.values()]
-        elif norm == "SELECT name, parent_id FROM tool_folders WHERE id = %s":
+        elif norm == "SELECT id, name, parent_id FROM tool_folders WHERE id = %s FOR UPDATE":
             (folder_id,) = params
-            folder = pg.folders.get(folder_id)
-            self._one = None if folder is None else (folder["name"], folder["parent_id"])
+            folder = pg.folders.get(_uuid_param(folder_id))
+            self._one = None if folder is None else (folder["id"], folder["name"], folder["parent_id"])
+        elif norm.startswith("WITH RECURSIVE ancestors"):
+            start_id, sought_id = params
+            seen: set[str] = set()
+            cursor: str | None = _uuid_param(start_id)
+            while cursor is not None and cursor not in seen:
+                seen.add(cursor)
+                cursor = pg.folders[cursor]["parent_id"]
+            self._one = (1,) if _uuid_param(sought_id) in seen else None
+        elif norm == "SELECT pg_advisory_xact_lock(%s)":
+            self._one = (None,)
         elif norm == "SELECT 1 FROM tool_folders WHERE parent_id = %s LIMIT 1":
             (parent_id,) = params
             self._one = (1,) if any(f["parent_id"] == parent_id for f in pg.folders.values()) else None
@@ -257,6 +281,9 @@ class FakeToolMetaPg:
         self.folders: dict[str, dict[str, Any]] = {}
         self.meta: dict[str, dict[str, Any]] = {}
 
+    def new_connection(self) -> _FakeConn:
+        return _FakeConn(self)
+
     def new_folder_id(self) -> str:
         return str(uuid.uuid4())
 
@@ -305,3 +332,15 @@ def pg(monkeypatch: pytest.MonkeyPatch) -> FakeToolMetaPg:
 @pytest.fixture
 def store() -> PostgresToolMetaStore:
     return PostgresToolMetaStore()
+
+
+def _overlaid(text: str) -> str:
+    """Answer the text given."""
+    return text
+
+
+@pytest.fixture
+def weather_and_echo_bound(clean_server: None) -> None:
+    """The tools ``weather`` and ``echo`` bound on the process app, removed after the test."""
+    for name in ("weather", "echo"):
+        add_surface_tool(instance.app._fast_mcp, Tool.from_function(_overlaid, name=name))

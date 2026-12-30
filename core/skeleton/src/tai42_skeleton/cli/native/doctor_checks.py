@@ -74,7 +74,7 @@ def _redis_url_setting(url: str) -> str:
 
 def _splits_its_password(url: str) -> bool:
     """Whether an ``@`` stands after the authority, so the authority may be the start of an unescaped password."""
-    address = redact_url_userinfo(url).partition("://")[2]
+    address = url.partition("://")[2]
     end = next((index for index, char in enumerate(address) if char in "/?#"), len(address))
     return "@" in address[end:]
 

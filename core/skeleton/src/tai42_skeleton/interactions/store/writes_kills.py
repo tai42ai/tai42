@@ -171,7 +171,9 @@ class _StoreKillWrites(_StoreWaiterDoors):
                         await pipe.reset()
                         return "skipped", None
                     prune = (
-                        await self._read_prune_fields(pipe, state_key, group_id, count) if status == "pending" else None
+                        await self._read_prune_fields(pipe, interaction_id, group_id, count)
+                        if status == "pending"
+                        else None
                     )
                     pipe.multi()
                     if prune is not None:

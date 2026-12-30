@@ -23,10 +23,10 @@ from tai42_kit.llm._carry import (
     set_client_option,
 )
 from tai42_kit.llm._model_cache import ModelCache
+from tai42_kit.llm._ollama_client import ollama_client_options
 from tai42_kit.llm._provider_build import Connection, ProviderBuild, declared, provider_build
 from tai42_kit.llm._secret_kwargs import KwargsCacheKey, unwrap_secret_kwargs
 from tai42_kit.llm.models import (
-    _ollama_client_options,
     _renamed,
     google_connection,
     ollama_connection,
@@ -48,16 +48,18 @@ async def get_embedding_async(provider: str, **kwargs) -> Embeddings:
 def get_embedding(provider: str, **kwargs) -> Embeddings:
     """Build (or return the cached) ``Embeddings`` client for ``provider`` with the given kwargs.
 
-    A client is kept for the event loop it was asked for on.
+    A client is kept for the event loop and the connection scope it was asked for under.
     """
     return _cached_embedding.here()(provider, KwargsCacheKey(kwargs))
 
 
-@ModelCache
-def _cached_embedding(provider: str, kwargs_key: KwargsCacheKey) -> Embeddings:
+def _embedding_of(provider: str, kwargs_key: KwargsCacheKey) -> Embeddings:
     # The caller's original kwargs flow to the constructor untouched (no JSON
     # round trip); secrets are unwrapped only at this seam.
     return _build_embedding(provider, **unwrap_secret_kwargs(kwargs_key.kwargs))
+
+
+_cached_embedding = ModelCache(_embedding_of, connects=lambda provider: embedding_build(provider).connects)
 
 
 def _build_embedding(provider: str, **kwargs) -> Embeddings:
@@ -122,7 +124,7 @@ def _build_ollama_embedding(cls: type[Any], kwargs: dict[str, Any]) -> Embedding
     # ``timeout`` and ``api_key`` (a bearer ``authorization`` header) configure its HTTP client through
     # ``client_kwargs``; the client always sets its own user agent, so a flat ``user_agent`` is refused with the
     # other undeclared names.
-    _ollama_client_options("ollama", kwargs)
+    ollama_client_options("ollama", kwargs)
     return replay_embeddings_class(cls, shaped_by=(("dimensions",), ("num_ctx",)))(
         **carried("ollama", kwargs, cls, frozenset(), model=_MODEL)
     )
@@ -190,6 +192,14 @@ def _build_openai_embedding(cls: type[Any], kwargs: dict[str, Any]) -> Embedding
     )
 
 
+def _openai_sdk_clients(model: Any) -> list[tuple[Any, Any]]:
+    """The OpenAI clients an ``OpenAIEmbeddings`` has, each with the model's own headers.
+
+    A model whose key is an async function has no sync client.
+    """
+    return [(calls._client, model.default_headers) for calls in (model.client, model.async_client) if calls is not None]
+
+
 # The loader's own names are listed one by one: ``model_kwargs`` and the mappings inside it also carry the
 # hub token. ``tokenizer_kwargs`` is the loader's other name for ``processor_kwargs``.
 _HUGGINGFACE_SHAPE = (
@@ -252,11 +262,13 @@ def _user_agent_header(provider: str, kwargs: dict[str, Any], path: tuple[str, .
 
 
 _EMBEDDING_BUILDS: dict[str, ProviderBuild[Embeddings]] = {
-    "openai": ProviderBuild(_openai_class, openai_connection, _build_openai_embedding),
-    "mistral": ProviderBuild(_mistral_class, _mistral_connection, _build_mistral_embedding),
+    "openai": ProviderBuild(
+        _openai_class, openai_connection, _build_openai_embedding, header_reading_clients=_openai_sdk_clients
+    ),
+    "mistral": ProviderBuild(_mistral_class, _mistral_connection, _build_mistral_embedding, _MISTRAL_NAMES),
     "google": ProviderBuild(_google_class, google_connection, _build_google_embedding),
     "ollama": ProviderBuild(_ollama_class, ollama_connection, _build_ollama_embedding),
     "huggingface": ProviderBuild(
-        _huggingface_class, lambda _cls: _HUGGINGFACE_CONNECTION, _build_huggingface_embedding
+        _huggingface_class, lambda _cls: _HUGGINGFACE_CONNECTION, _build_huggingface_embedding, connects=False
     ),
 }

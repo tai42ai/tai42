@@ -1,16 +1,48 @@
-"""Tests for :class:`CacheStore`: the entry cap with LRU eviction, expired-entry
-reclamation on write, monotonic-clock TTLs, the non-positive-cap guard, and the
-env-configurable cap."""
+"""Tests for the call key, and for :class:`CacheStore`: the entry cap with LRU eviction,
+expired-entry reclamation on write, monotonic-clock TTLs, the non-positive-cap guard, the
+single-flight lock's life, and the env-configurable cap."""
 
 from __future__ import annotations
 
 import asyncio
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta, timezone
+from decimal import Decimal
+from typing import Any
 
 import pytest
+from pydantic import BaseModel, Field, Secret, SecretBytes, SecretStr
+from tai42_contract.secrets import SecretValue
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.utils.unset import UNSET
 
 import tai42_toolbox._internal.extensions.cache_store as cache_store_module
-from tai42_toolbox._internal.extensions.cache_store import MISS, CacheSettings, CacheStore, cache_settings
+from tai42_toolbox._internal.extensions.cache_store import (
+    MISS,
+    CacheSettings,
+    CacheStore,
+    Caller,
+    cache_settings,
+    call_key,
+)
+
+_NOBODY = Caller(user_id=None, thread=None, connection_id=None)
+
+
+class _Model(BaseModel):
+    shown: int = 1
+    hidden: str = Field(default="", repr=False, exclude=True)
+
+
+@dataclass
+class _Record:
+    shown: int
+    hidden: str = field(default="", repr=False)
+
+
+def _key(value: Any) -> Any:
+    return call_key(_NOBODY, (), {"value": value})
 
 
 class _Clock:
@@ -161,3 +193,75 @@ def test_cap_is_env_configurable(monkeypatch: pytest.MonkeyPatch) -> None:
         assert store.read("d") == 4
     finally:
         reset_all_settings()
+
+
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        (SecretStr("a"), SecretStr("b")),
+        (SecretBytes(b"a"), SecretBytes(b"b")),
+        (Secret({"token": "a"}), Secret({"token": "b"})),
+        (SecretValue("a"), SecretValue("b")),
+        ({"nested": [SecretStr("a")]}, {"nested": [SecretStr("b")]}),
+        (_Model(hidden="a"), _Model(hidden="b")),
+        (_Model(), _Model(shown=1)),
+        (_Record(1, "a"), _Record(1, "b")),
+        (1, True),
+        (1, 1.0),
+        (1, "1"),
+        ({1: "a"}, {"1": "a"}),
+        ([1], (1,)),
+        (b"a", "b'a'"),
+        (Decimal("1.0"), Decimal("1.00")),
+        (datetime(2030, 1, 1, tzinfo=UTC), "2030-01-01 00:00:00+00:00"),
+        (datetime(2030, 1, 1, tzinfo=UTC), datetime(2030, 1, 1, 1, tzinfo=timezone(timedelta(hours=1)))),
+    ],
+)
+def test_differing_arguments_have_differing_keys(one: Any, other: Any) -> None:
+    assert _key(one) != _key(other)
+
+
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        (SecretStr("a"), SecretStr("a")),
+        (Secret({"token": "a"}), Secret({"token": "a"})),
+        (SecretValue(["a"]), SecretValue(["a"])),
+        (_Model(hidden="a"), _Model(hidden="a")),
+        (_Record(1, "a"), _Record(1, "a")),
+        ({"a": 1, "b": [2]}, {"b": [2], "a": 1}),
+        ({1, 2}, {2, 1}),
+        (UNSET, UNSET),
+        (deque([1]), deque([1])),
+        (bytearray(b"a"), bytearray(b"a")),
+        (datetime(2030, 1, 1, tzinfo=UTC), datetime(2030, 1, 1, tzinfo=UTC)),
+        (None, None),
+    ],
+)
+def test_equal_arguments_have_equal_keys(one: Any, other: Any) -> None:
+    assert _key(one) == _key(other)
+    assert hash(_key(one)) == hash(_key(other))
+
+
+def test_an_argument_no_key_can_describe_equals_no_other() -> None:
+    class _Unhashable:
+        __hash__ = None  # type: ignore[assignment]
+
+    value = _Unhashable()
+    assert _key(value) != _key(value)
+
+
+def test_a_lock_lives_while_a_caller_holds_or_awaits_it() -> None:
+    async def scenario() -> None:
+        store = CacheStore(max_entries=1)
+        lock = store.key_lock("a")
+        assert store.key_lock("a") is lock
+        store.write("a", 1, None)
+        del lock
+
+        # Nobody holds "a"'s lock any more, so its entry is evicted for the next one.
+        store.write("b", 2, None)
+        assert store.read("a") is MISS
+        assert store.read("b") == 2
+
+    asyncio.run(scenario())

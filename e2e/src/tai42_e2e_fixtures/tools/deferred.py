@@ -67,3 +67,23 @@ async def e2e_defer_after_reply(target: str) -> dict[str, str]:
         await unit.defer_call(target, {})
         await unit.commit()
     return {"trace_id": trace_id, "span_id": span_id}
+
+
+@tai42_app.tools.tool(tags={"e2e"})
+async def e2e_write_then_defer(state: str, key: str, target: str) -> None:
+    """Set ``note`` on the thread ``key`` of agent ``a-42`` in ``state`` and defer ``target`` with no arguments.
+
+    Both are one pending save, which ``target``'s failure leaves failed.
+    """
+    from tai42_contract.states.models import THREAD_KIND, StateBatchWrite, StateSubject, WriteOrigin
+
+    write = StateBatchWrite(
+        state=state,
+        subject=StateSubject(target_kind="agent", target_name="a-42", kind=THREAD_KIND, key=key),
+        ops=[{"op": "set", "path": ["note"], "value": "deferred"}],
+        origin=WriteOrigin(consumer="e2e"),
+    )
+    async with tai42_app.states.open_unit() as unit:
+        await unit.stage([write])
+        await unit.defer_call(target, {})
+        await unit.commit()

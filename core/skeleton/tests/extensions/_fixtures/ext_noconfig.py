@@ -16,5 +16,4 @@ def noconfig(func: Callable[..., Any], name: str, description: str) -> Callable[
     async def wrapper(*args: Any, **kwargs: Any) -> Any:
         return await func(*args, **kwargs)
 
-    wrapper.__name__ = f"{name}_noconfig"
     return wrapper

@@ -72,9 +72,11 @@ async def test_a_connection_whose_client_is_dead_or_deleted_is_removed(
     else:
         assert await clients.delete_for_connector(connector_id) == 1
 
+    now = datetime.now(UTC)
     records[CID] = ConnectionRecord(
         connection_id=CID,
         connector_id=connector_id,
+        connector_display_name="Remote",
         kind="oauth",
         way="signin",
         owner=DEPLOYMENT_PRINCIPAL,
@@ -84,11 +86,13 @@ async def test_a_connection_whose_client_is_dead_or_deleted_is_removed(
         access_token=SecretStr("old-at"),
         refresh_token=SecretStr("old-rt"),
         state="connected",
+        single=True,
         grant=ConnectionGrant(issuer=issuer, client_id="dyn-1"),
-        created_at=datetime.now(UTC),
+        created_at=now,
+        credential_written_at=now,
     )
     result = await disconnect(connection_id=CID)
 
-    assert result.upstream_revoke_outcome == "failed"
+    assert result.vendor_revocation == "failed"
     assert fake.requests_to("/a/revoke") == []
     assert CID in store.deleted

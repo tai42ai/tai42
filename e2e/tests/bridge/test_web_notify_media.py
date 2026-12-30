@@ -14,12 +14,12 @@ is what the seam mints the absolute url from.
 from __future__ import annotations
 
 import base64
-import re
 from collections.abc import Callable
 
 import httpx
 import pytest
 
+from tai42_e2e.media_references import MEDIA_REFERENCE
 from tai42_e2e.webchat import WebChatClient
 
 from ._bridge_support import BridgeHarness
@@ -28,7 +28,6 @@ _PNG_BYTES = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
 )
 _DATA_IMAGE = "data:image/png;base64," + base64.b64encode(_PNG_BYTES).decode()
-_MEDIA_REF_RE = re.compile(r"/api/interactions/media/[A-Za-z0-9_-]{43}")
 
 
 def _base_url(bridge: BridgeHarness) -> str:
@@ -78,7 +77,7 @@ async def test_web_notify_data_image_stored_by_reference_and_served(
     # never the inline data: bytes.
     served_url = media_item["url"]
     assert served_url.startswith(_base_url(bridge) + "/api/interactions/media/"), served_url
-    assert _MEDIA_REF_RE.search(served_url), served_url
+    assert MEDIA_REFERENCE.search(served_url), served_url
 
     # The served-media door returns the exact bytes with the right mime (the id IS the
     # secret; no auth needed).

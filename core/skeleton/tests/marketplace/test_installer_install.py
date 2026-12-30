@@ -34,7 +34,7 @@ from tai42_skeleton.template import NoStorageProviderError
 from ._installer_fakes import (
     GH_ARTIFACT,
     Harness,
-    another_door_writes_during_the_row_record,
+    another_door_writes_and_the_reload_fails,
     assert_no_pip,
     fake_verified_fetch,
     image_without_the_plugin,
@@ -50,7 +50,7 @@ from ._skill_files_world import (
     skill_world,
     version_folder,
 )
-from ._specs import make_resolved, make_spec, mcp_server_item, skill_item
+from ._specs import connector_item, make_resolved, make_spec, mcp_server_item, skill_item
 
 # -- install: happy ----------------------------------------------------------
 
@@ -63,11 +63,11 @@ async def test_install_happy_step_order_manifest_response(monkeypatch: pytest.Mo
 
     result = await h.installer().install("tai42/toolbox")  # no version -> resolved pin
 
-    # Fleet lock wraps the whole operation; resolve/pip/write/reload/record order.
+    # Fleet lock wraps the whole operation; resolve/pip/record/write/reload order.
     assert h.events[0] == "lock:acquire"
     assert h.events[-1] == "lock:release"
     order = [e for e in h.events if e in ("registry:resolve", "pip", "cm:write", "reload", "store:record")]
-    assert order == ["registry:resolve", "pip", "cm:write", "reload", "store:record"]
+    assert order == ["registry:resolve", "pip", "store:record", "cm:write", "reload"]
     # The persisted manifest carries the patched tool entry.
     assert h.svc.writes[-1]["tools"] == [{"title": "pkg.tools.uuid", "module": "pkg.tools.uuid"}]
     # The response reports the RESOLVED version even though the caller passed None.
@@ -318,6 +318,43 @@ async def test_install_manifest_collision_preflight_refuses(monkeypatch: pytest.
     assert_no_pip(h)
 
 
+@pytest.mark.parametrize("step", ["preview", "install"])
+async def test_an_install_of_a_taken_connector_name_is_refused_before_pip(
+    monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
+    h = Harness()
+    h.holders["acme"] = "preset acme"
+    h.registry.resolved = make_resolved(
+        make_spec(contract=None, provides=[connector_item("acme")]), contract_range=None
+    )
+    with pytest.raises(ManifestCollisionError, match=r"^acme is taken by preset acme$"):
+        await getattr(h.installer(), step)("tai42/toolbox")
+    assert h.names_asked == [["acme"]]
+    assert_no_pip(h)
+
+
+async def test_a_name_taken_while_the_package_was_built_refuses_the_write_and_unwinds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
+    h = Harness()
+    h.registry.resolved = make_resolved(
+        make_spec(package=None, contract=None, provides=[connector_item("acme")]), contract_range=None
+    )
+    record = h.store.record
+
+    async def record_then_taken(*args: Any, **kwargs: Any) -> Any:
+        h.holders["acme"] = "preset acme"
+        return await record(*args, **kwargs)
+
+    monkeypatch.setattr(h.store, "record", record_then_taken)
+    with pytest.raises(ManifestCollisionError, match=r"^acme is taken by preset acme$"):
+        await h.installer().install("tai42/toolbox")
+    assert h.svc.writes == []
+    assert await h.store.get("tai42/toolbox") is None
+
+
 async def test_install_bad_ref_raises_malformed_ref_error() -> None:
     h = Harness()
     # A malformed ref is a typed MalformedRefError (mapped to a 400 at the
@@ -433,7 +470,9 @@ async def test_install_broadcast_failure_after_persist_restores_manifest_and_swa
     assert layer_inputs(h) is None
 
 
-async def test_install_store_failure_full_unwind(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_an_install_whose_row_write_fails_writes_no_manifest_and_unwinds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
     h = Harness()
     h.store.record_error = RuntimeError("pg down")
@@ -441,21 +480,20 @@ async def test_install_store_failure_full_unwind(monkeypatch: pytest.MonkeyPatch
     h.registry.resolved = make_resolved(spec)
     with pytest.raises(RuntimeError, match="pg down"):
         await h.installer().install("tai42/toolbox")
-    assert h.svc.writes[-1] == {}  # restored
-    assert h.svc.calls == 2  # restore apply (converge-back)
+    assert h.svc.writes == []
     assert layer_inputs(h) is None
 
 
 async def test_an_install_unwind_keeps_a_manifest_edit_another_door_landed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
     h = Harness()
-    h.store.record_error = RuntimeError("pg down")
     h.registry.resolved = make_resolved(make_spec())
     kept = {"title": "kept", "module": "kept_mod"}
-    another_door_writes_during_the_row_record(h, kept)
-    with pytest.raises(RuntimeError, match="pg down"):
+    another_door_writes_and_the_reload_fails(h, kept)
+    with pytest.raises(FleetBroadcastError, match="reload failed"):
         await h.installer().install("tai42/toolbox")
     assert h.cm._manifest == {"tools": [kept]}
+    assert h.store.rows == {}
 
 
 async def test_install_unwind_substep_failure_escalates(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -561,137 +599,6 @@ async def test_install_unwind_reload_back_failure_escalates(monkeypatch: pytest.
     # The layer build was the only pip call, and it was swapped back before the restore.
     assert [c[0] for c in h.pip.calls] == ["install"]
     assert layer_inputs(h) is None
-
-
-# -- install: forward-reload route-collision recovery ------------------------
-
-
-def _collision_forward(monkeypatch: pytest.MonkeyPatch, *, span_release_error: str | None = None):
-    """Stub the forward provides reload to fail with a cross-owner route collision.
-
-    Mirrors production: the manifest persisted, but the reload mounted the remapped item at
-    its declared base, so it raises ``FleetBroadcastError`` whose ``__cause__`` is a
-    ``CrossOwnerRouteCollisionError`` (``raise ... from`` sets the cause, as ConfigService does)."""
-    from tai42_skeleton.app.bus.models import FleetResult
-    from tai42_skeleton.app.route_registry import CrossOwnerRouteCollisionError
-    from tai42_skeleton.marketplace import env_apply
-
-    collision = CrossOwnerRouteCollisionError(
-        "route GET /api/x (owner a) collides with GET /api/x (owner b) — "
-        "one owner per route shape; remap the mount base to resolve"
-    )
-
-    async def _forward(svc: Any, _spec: Any, mutator: Any, **_kwargs: Any) -> Any:
-        await svc.apply_change(mutator)
-        raise FleetBroadcastError(
-            "reload_config",
-            FleetResult(op="reload_config", reachable=True),
-            collision,
-            span_release_error=span_release_error,
-        ) from collision
-
-    monkeypatch.setattr(env_apply, "apply_provides_change", _forward)
-
-
-def _route(base: str) -> Any:
-    from tai42_skeleton.marketplace.routes import ResolvedRoute
-
-    return ResolvedRoute(
-        item="r",
-        kind="router",
-        base=base,
-        default_base="clash",
-        path="/x",
-        full_path=f"/api/{base}/x",
-        methods=("GET",),
-        public=True,
-    )
-
-
-async def test_commit_install_recovers_a_remapped_route_collision(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The forward reload collides at the declared base; the recovery records the row (with the
-    # resolved mounts) and remounts authoritatively via reapply_manifest at the resolved base.
-    monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
-    h = Harness()
-    inst = h.installer()
-    spec = make_spec()
-    resolved = make_resolved(spec, version="1.0.0")
-    _collision_forward(monkeypatch)
-
-    result, environment_notes = await inst._commit_install(
-        "tai42/toolbox", "1.0.0", spec, "pypi", resolved, {"r": "remap"}, [_route("remap")], None, None, None
-    )
-
-    assert environment_notes == []
-    # The row was recorded with the resolved mounts, and the result is the remount's apply.
-    assert h.store.record_calls[-1][0] == "tai42/toolbox"
-    assert h.store.record_calls[-1][10] == {"r": "remap"}
-    assert result.local == {"reloaded": True}
-    assert "store:delete" not in h.events
-    # The failed forward reload ran no roll, so the recovery reload decides one from its own report.
-    assert h.svc.reapply_calls[-1] == {"continues": None}
-
-
-@pytest.mark.parametrize(
-    ("recovery_release_error", "expected"),
-    [
-        (None, "OSError: the forward release failed"),
-        (
-            "OSError: the recovery release failed",
-            "OSError: the forward release failed; OSError: the recovery release failed",
-        ),
-    ],
-)
-async def test_a_recovered_collision_keeps_the_forward_write_s_span_release_error(
-    monkeypatch: pytest.MonkeyPatch, recovery_release_error: str | None, expected: str
-) -> None:
-    import dataclasses
-
-    monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
-    h = Harness()
-    inst = h.installer()
-    spec = make_spec()
-    resolved = make_resolved(spec, version="1.0.0")
-    _collision_forward(monkeypatch, span_release_error="OSError: the forward release failed")
-    original = h.svc.reapply_manifest
-
-    async def _reapply(**continuation: Any) -> Any:
-        result = await original(**continuation)
-        return dataclasses.replace(result, span_release_error=recovery_release_error)
-
-    monkeypatch.setattr(h.svc, "reapply_manifest", _reapply)
-
-    result, _environment_notes = await inst._commit_install(
-        "tai42/toolbox", "1.0.0", spec, "pypi", resolved, {"r": "remap"}, [_route("remap")], None, None, None
-    )
-
-    assert result.span_release_error == expected
-
-
-async def test_commit_install_unwinds_when_the_recovery_remount_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    # If the recovery remount itself fails, the row is dropped, the manifest is unwound, and
-    # the error re-raised — no silent half-install.
-    monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
-    h = Harness()
-    inst = h.installer()
-    spec = make_spec()
-    resolved = make_resolved(spec, version="1.0.0")
-    _collision_forward(monkeypatch)
-
-    # The recovery remount raises; the unwind's reversal then lands.
-    async def _reapply(**_continuation: Any) -> Any:
-        raise RuntimeError("remount build failed")
-
-    monkeypatch.setattr(h.svc, "reapply_manifest", _reapply)
-
-    with pytest.raises(RuntimeError, match="remount build failed"):
-        await inst._commit_install(
-            "tai42/toolbox", "1.0.0", spec, "pypi", resolved, {"r": "remap"}, [_route("remap")], None, None, None
-        )
-
-    assert "store:delete" in h.events  # the row recorded before the failed remount is dropped
-    assert h.store.rows == {}
-    assert h.cm._manifest == {}  # the provides patch is reversed
 
 
 # -- install: a skill item's files --------------------------------------------

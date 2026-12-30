@@ -188,13 +188,14 @@ def test_assert_no_reserved_schedule_keys_names_the_offending_key() -> None:
 
 def test_stamped_door_opts_are_the_create_stamped_reserved_keys() -> None:
     # The opts a schedule branch widens its signature with are exactly the reserved keys the create
-    # door stamps (the subject, the firing identity pair and the door contract) — never the binding,
-    # which the branch re-stamps after validation.
+    # door stamps: the subject, the firing identity pair, the door contract, and the state binding under
+    # its plain request key.
     assert set(SCHEDULE_STAMPED_DOOR_OPTS) == {
         SCHEDULE_SUBJECT_ARG,
         SCHEDULE_RUNS_AS_ARG,
         SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
         SCHEDULE_CONTRACT_ARG,
+        SCHEDULE_STATE_BINDING_REQUEST_KEY,
     }
 
 

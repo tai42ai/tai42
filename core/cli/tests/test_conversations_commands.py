@@ -10,7 +10,7 @@ import httpx
 import pytest
 from tai42_contract.conversations.routes import ReplyTexts
 
-from .remote_harness import data_response, error_response, run_cli, visible
+from .remote_harness import data_response, error_response, printed_examples, run_cli, visible
 
 
 def test_create_carries_the_initial_mode(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -84,7 +84,7 @@ def test_mode_get_reads_the_mode(monkeypatch: pytest.MonkeyPatch) -> None:
         assert request.method == "GET"
         assert request.url.path == "/api/conversations/chat/thread/mode"
         assert request.url.params["thread_id"] == "bridge:chat:+1"
-        return data_response({"mode": "manual", "source": "thread"})
+        return data_response({"thread_id": "bridge:chat:+1", "mode": "manual", "source": "thread"})
 
     result = run_cli(monkeypatch, handler, ["conversations", "mode-get", "chat", "bridge:chat:+1"])
     assert result.exit_code == 0, result.output
@@ -154,6 +154,43 @@ def test_conversations_create_builds_full_body(monkeypatch: pytest.MonkeyPatch) 
         ],
     )
     assert result.exit_code == 0, result.output
+
+
+def test_conversations_create_sends_the_connection_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        assert body["connection_id"] == "conn-1"
+        assert "our_identity" not in body
+        return data_response({"created": True})
+
+    result = run_cli(
+        monkeypatch,
+        handler,
+        [
+            "conversations",
+            "create",
+            "chat",
+            "--door",
+            "channel:chat-line",
+            "--target-name",
+            "relay",
+            "--connection",
+            "conn-1",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+
+
+def test_conversations_list_shows_the_connection_beside_the_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        item = {"route_name": "chat", "connection_id": "conn-1", "our_identity": "+15550001111"}
+        return data_response({"items": [item], "total": 1, "unreadable": 0})
+
+    result = run_cli(monkeypatch, handler, ["conversations", "list"])
+    assert result.exit_code == 0, result.output
+    header = result.output.splitlines()[0].split()
+    assert header[header.index("connection_id") + 1] == "our_identity"
+    assert "conn-1" in result.output
 
 
 def test_conversations_create_with_tool_target_maps_exprs(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -307,6 +344,35 @@ _CHANNEL_ROUTE_ARGS = [
     "+15550001111",
 ]
 
+
+_OWN_SETTINGS = [
+    ("--answer-retention-ttl-seconds", "answer_retention_ttl_seconds", 86400),
+    ("--sync-wait-max-seconds", "sync_wait_max_seconds", 20),
+    ("--working-signal-max-seconds", "working_signal_max_seconds", 0),
+    ("--max-outbound-chunks", "max_outbound_chunks", 3),
+    ("--pair-code-ttl-seconds", "pair_code_ttl_seconds", 120),
+    ("--owed-greeting-ttl-seconds", "owed_greeting_ttl_seconds", 600),
+]
+
+
+@pytest.mark.parametrize("given", [[], *([own] for own in _OWN_SETTINGS), _OWN_SETTINGS])
+def test_conversations_create_sends_only_the_route_s_own_settings_given(
+    monkeypatch: pytest.MonkeyPatch, given: list[tuple[str, str, int]]
+) -> None:
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return data_response({"created": True})
+
+    options = [word for flag, _, value in given for word in (flag, str(value))]
+    result = run_cli(monkeypatch, handler, [*_CHANNEL_ROUTE_ARGS, *options])
+    assert result.exit_code == 0, result.output
+    (body,) = bodies
+    names = {name for _, name, _ in _OWN_SETTINGS}
+    assert {name: value for name, value in body.items() if name in names} == {name: value for _, name, value in given}
+
+
 _REPLY_FLAGS = [
     ("--reply-error", "error"),
     ("--reply-unavailable", "unavailable"),
@@ -315,6 +381,7 @@ _REPLY_FLAGS = [
     ("--reply-pairing-unlinked", "pairing_unlinked"),
     ("--reply-pairing-not-linked", "pairing_not_linked"),
     ("--reply-pairing-code-invalid", "pairing_code_invalid"),
+    ("--reply-pairing-code-own-conversation", "pairing_code_own_conversation"),
     ("--reply-pairing-code", "pairing_code"),
     ("--reply-pairing-link-unavailable", "pairing_link_unavailable"),
     ("--reply-pairing-unlink-unavailable", "pairing_unlink_unavailable"),
@@ -602,6 +669,30 @@ def test_conversations_create_prints_the_account_refusal_and_exits_1(monkeypatch
     assert result.output == f"Error (HTTP 400): {refusal}\n"
 
 
+def test_conversations_create_s_printed_example_runs_as_pasted(monkeypatch: pytest.MonkeyPatch) -> None:
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert (request.method, request.url.path) == ("POST", "/api/conversations/chat-line")
+        bodies.append(json.loads(request.content))
+        return data_response({"created": True})
+
+    [example] = printed_examples(monkeypatch, "conversations", "create")
+    result = run_cli(monkeypatch, handler, example)
+
+    assert result.exit_code == 0, result.output
+    assert bodies == [
+        {
+            "door": "channel:twilio",
+            "target_kind": "agent",
+            "target_name": "relay",
+            "runs_as": "svc",
+            "initial_mode": "agent",
+            "connection_id": "4f1c2a7e-0b5d-4c3a-9e61-2d8f7b6a5c10",
+        }
+    ]
+
+
 def test_conversations_create_help_lists_the_overlap_options(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - --help exits before any call
         raise AssertionError("--help must not reach the server")
@@ -720,8 +811,9 @@ def test_conversations_delete_thread_help_says_what_goes_and_what_stays(monkeypa
     result = run_cli(monkeypatch, handler, ["conversations", "delete-thread", "--help"])
     assert result.exit_code == 0, result.output
     assert (
-        "Delete one thread of a route. An agent's thread is closed with its session: the workspace is removed, "
-        "the history stays, and a running turn or open background work refuses the close unless --force. "
+        "Delete one thread of a route. The conversation's messages are deleted for good. "
+        "An agent's thread is closed with its session: the session's workspace is removed, its own history stays, "
+        "and a running turn or open background work refuses the close unless --force. "
         "Where the route names an existing session, the thread is forgotten and the session stays open. "
         "A tool's thread is forgotten; any other memory of the conversation may stay."
     ) in visible(result.output)
@@ -1066,3 +1158,37 @@ def test_config_set_help_says_the_binding_applies_whatever_the_target_s_kind(mon
 
     assert result.exit_code == 0, result.output
     assert "around each turn of its target, whatever the target's kind" in " ".join(visible(result.output).split())
+
+
+def test_config_set_help_says_when_the_greeting_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - --help exits before any call
+        raise AssertionError("--help must not reach the server")
+
+    result = run_cli(monkeypatch, handler, ["conversations", "config-set", "--help"])
+
+    assert result.exit_code == 0, result.output
+    assert (
+        "First-contact greeting, sent with --multichannel on; may reference the {pairing_code} placeholder."
+    ) in visible(result.output)
+
+
+def test_config_set_s_printed_examples_run_as_pasted(monkeypatch: pytest.MonkeyPatch) -> None:
+    puts: list[tuple[str, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return error_response("conversation config not found", 404)
+        puts.append((request.url.path, json.loads(request.content)))
+        return data_response({"created": True})
+
+    examples = printed_examples(monkeypatch, "conversations", "config-set")
+    for example in examples:
+        result = run_cli(monkeypatch, handler, example)
+        assert result.exit_code == 0, result.output
+
+    (agent_path, agent), (tool_path, tool) = puts
+    assert agent_path == "/api/conversation-configs/agent/assistant"
+    assert agent["multichannel"] is True
+    assert agent["greeting_template"] == "Hi! Pair another channel with {pairing_code}"
+    assert tool_path == "/api/conversation-configs/tool/relay"
+    assert tool["state_binding"] == {"states": [{"state": "status", "updates": [{"template_jq": "status.set"}]}]}

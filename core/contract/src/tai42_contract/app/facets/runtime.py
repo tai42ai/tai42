@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, AbstractContextManager
 from typing import Any, Protocol, runtime_checkable
 
@@ -54,7 +54,11 @@ class AppLifecycle(Protocol):
     """Startup, shutdown, reload, and post-swap lifecycle hook registration."""
 
     def on_startup(self, func: Callable[[], Any]) -> Callable[[], Any]:
-        """Register ``func`` to run at process startup (usable as a decorator)."""
+        """Register ``func`` to run at the process's start and again at every reload (usable as a decorator).
+
+        Each start and each reload builds the app anew, and ``func`` runs once in each build, before
+        that build serves: what it does must hold when done again. One that raises refuses the build.
+        """
         ...
 
     def on_shutdown(self, func: Callable[[], Any]) -> Callable[[], Any]:
@@ -62,9 +66,10 @@ class AppLifecycle(Protocol):
         ...
 
     def on_reload(self, func: Callable[[], Any]) -> Callable[[], Any]:
-        """Register a handler re-run after every in-place re-init (``reload_config``).
+        """Register ``func`` to run at every reload and never at the process's start (usable as a decorator).
 
-        For example, dynamic tool loaders that ``on_startup`` ran once.
+        It runs in the reload's build, after the ``on_startup`` handlers, which run there too; one
+        registered on both runs once. One that raises refuses the build.
         """
         ...
 
@@ -74,6 +79,14 @@ class AppLifecycle(Protocol):
         Run at boot and after every epoch swap: an act it awaits acts for the generation that
         serves, and a background loop it spawns (a periodic poll or sweep) attaches to the
         serving loop and retires with its generation.
+        """
+        ...
+
+    def register_periodic_loop(self, cancel: Callable[[], Awaitable[None]]) -> None:
+        """Hand the serving generation a background loop an ``on_post_swap`` handler started.
+
+        ``cancel`` ends the loop and returns once it has ended. It is awaited when a reload replaces
+        the generation, before the next generation's ``on_post_swap`` handlers run.
         """
         ...
 
@@ -126,6 +139,16 @@ class AppLifecycle(Protocol):
         """
         ...
 
+    def exempt_current_request_from_drain(self) -> None:
+        """Leave the current request out of its generation's retire drain from now on.
+
+        For a request that streams until its reader leaves: called before the stream's first frame, a
+        config reload neither waits its drain budget on the stream nor logs it as still in flight.
+        The stream goes on across the reload until its reader leaves. Off a served request nothing
+        happens.
+        """
+        ...
+
 
 @runtime_checkable
 class AppAdmin(Protocol):
@@ -165,7 +188,8 @@ class AppAdmin(Protocol):
         """List each managed entry of ``titles`` with connection ``connection_id`` as ``principal``; keep the answers.
 
         Returns the titles listed and kept. A failed listing fails that entry alone: it is logged, and
-        recorded failed on this worker where no listing of it is kept.
+        recorded failed on this worker where no listing of it is kept. One that outlasts the call's wait
+        goes on, and its answer is kept and bound when it arrives.
         """
         ...
 

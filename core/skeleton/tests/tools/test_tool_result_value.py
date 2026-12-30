@@ -175,9 +175,9 @@ def test_the_mcp_edge_reduces_once_and_its_client_reads_the_value_the_run_observ
     observed: list[Any] = []
     observe = DispatchScope.observe
 
-    def recording(scope: DispatchScope, result: object) -> None:
-        observed.append(result)
-        observe(scope, result)
+    def recording(scope: DispatchScope, returned: object, value: object) -> None:
+        observed.append(value)
+        observe(scope, returned, value)
 
     monkeypatch.setattr(DispatchScope, "observe", recording)
 

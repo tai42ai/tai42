@@ -16,6 +16,7 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.binding import UnknownToolError
 
 from .._fakes.otel_monitoring import OtelSpanCapture
+from .._fakes.preset_ownership import store_preset_body
 from ._manager_fixtures import _MANIFEST, FakeVersioningPg, _create_versioned, _live_tool_names, _manifest
 
 pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
@@ -210,6 +211,7 @@ def test_a_branch_of_an_input_map_preset_runs_the_map(versioning_pg: FakeVersion
 
     async def run():
         async with app.app_context(_manifest()):
+            await store_preset_body("mapped", "payload_echo", {"tag": "t1"})
             await app.preset_manager.register(
                 "mapped",
                 "payload_echo",

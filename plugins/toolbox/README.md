@@ -62,11 +62,11 @@ hint — never a silent skip; `classify` and `request` load, and a call fails.
 
 | Name | Kind | Extra | Description |
 |---|---|---|---|
-| `cache` | Wrapper | `—` | Memoizes the tool's results by call arguments and single-flights concurrent identical calls; adds an `exp` (seconds-to-live) control kwarg. |
+| `cache` | Wrapper | `—` | Keeps each result and gives it again to a call with the same arguments by the same person, in the same session and with the same connection; concurrent identical calls run the tool once; adds an `exp` (seconds-to-live) control kwarg. With no `exp`, or with zero or a negative number, a result is kept with no expiry. |
 | `proxy` | Wrapper | `proxy` | Routes the tool's connections through a SOCKS or HTTP/HTTPS proxy; adds a `proxies` pool control kwarg. The `proxy` extra (PySocks) is needed only for SOCKS; the HTTP/HTTPS path is stdlib-only. |
-| `prometheus_metrics` | Wrapper | `prometheus` | Records a call count, an error count, and a run-time histogram per invocation; presents the tool's input schema unchanged. |
-| `batch` | Transformer | `—` | Runs many instances of the tool from a list of parameter sets, sequentially or in parallel, returning results in input order. |
-| `chain` | Transformer | `chain` | Calls the tool, transforms its output with a jq expression, then calls a second named tool with the result. |
+| `prometheus_metrics` | Wrapper | `prometheus` | Records a call count, an error count, and a run-time histogram per invocation; presents the tool's input schema unchanged. The error count counts the calls that raise: a failure the tool hands back as an error result, as a connected MCP server's tool does, counts as a success. |
+| `batch` | Transformer | `—` | Runs many instances of the tool from a list of parameter sets, sequentially or in parallel, returning results in input order. When one item pauses, the call answers with that pause; once it is answered, the other items' results are not returned. |
+| `chain` | Transformer | `chain` | Calls the tool, transforms its output with a jq expression, then calls a second named tool with the result. When the first tool pauses, the call answers with that pause; once it is answered, the second tool is not called. |
 | `output_schema` | Transformer | `—` | Forces the tool's advertised output schema to a JSON Schema supplied in the combo's `config` (under a `schema` key) and validates each result against it, raising loudly on a mismatch. |
 
 ### Tools
@@ -129,10 +129,14 @@ returned as-is.
 tool's connections through a chosen proxy. Routing is dispatched on a contextvar,
 so it is **task-scoped**: only the routed call's own connections go through the
 proxy, and concurrent routed and unrouted calls run in parallel without affecting
-each other. The HTTP/HTTPS proxy verifies the proxy's own TLS certificate and
-sends the destination host to the proxy to resolve (no local DNS leak). A proxy
+each other. For an HTTPS proxy, the proxy's own TLS certificate is verified. A proxy
 that accepts TCP but never answers the handshake cannot wedge the call: the
 connect/negotiation runs under `PROXY_CONNECT_TIMEOUT`.
+
+An `http`, `https`, `socks5h` or `socks4a` proxy is given the site's name and resolves
+it, and the tool's client looks nothing up here. A `socks5` or `socks4` proxy is given
+an address resolved here. A tool that checks an address with the SSRF guard has the
+name looked up here for that check, whatever the proxy's kind.
 
 Configure the proxy pool and policy with `PROXY_`-prefixed settings:
 
@@ -160,9 +164,15 @@ would break a standard deploy and force an over-broad `TAI_URL_GUARD_ALLOW_CIDRS
 **Routing propagation boundary.** The route follows the asyncio task tree: child
 tasks and `asyncio.to_thread` inherit it, but `loop.run_in_executor` and a raw
 `threading.Thread` do not — a tool offloading network work that way silently
-escapes routing. The dispatcher is Python-level and cannot see sockets opened by a
-C-level network stack (a libcurl-class client); for the `request` tool, use its
-native `proxies` session param rather than this extension. The route is captured
+escapes routing, and so does another process it starts. The dispatcher is Python-level
+and routes the TCP connections of blocking and async clients alike; it cannot see
+sockets opened by a C-level network stack (a libcurl-class client); for the `request`
+tool, use its native `proxies` session param rather than this extension. UDP traffic is
+not routed, nor are the platform's own backend clients (Redis, Postgres, S3 storage),
+which connect from the server's own context. A client that looks its host up in Python
+and connects natively on the answer (psycopg) cannot connect by name under a proxy that
+is given names: give it the address (`hostaddr`, or an IP address as `host`); under a
+`socks5` or `socks4` proxy it connects directly. The route is captured
 when a socket is created, so a tool that reuses a keep-alive connection from a pool
 built outside the routed window is not re-routed. A tool that needs routing to bind
 reliably must open its connections inside the routed window (e.g. a per-call
@@ -178,8 +188,7 @@ body; the platform reads the marker and rejects the wrong order at bind time.
 ## Development
 
 ```bash
-uv venv --python 3.13
-uv pip install --no-sources --editable ".[dev,http,prometheus,chain,embeddings,proxy]"
+uv sync --locked --extra dev --extra http --extra prometheus --extra chain --extra embeddings --extra proxy
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .
 uv run --no-sync pyright

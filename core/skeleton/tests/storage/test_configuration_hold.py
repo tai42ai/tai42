@@ -36,6 +36,7 @@ from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyo
 from tai42_skeleton.tools import holder_kinds
 
 from .._deployment_env import recapture_deployment_env
+from .._deployment_settings import turn_default_database_on
 from .._fakes.bus import FakeBus
 from .._fakes.caller_reach import CALLER, bound_caller, level_route
 from .._fakes.configuration_race import Pause
@@ -43,9 +44,11 @@ from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_f
 from .._fakes.hanging_call import hang_signalling
 from .._fakes.owner_share import record_share_and_publish
 from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.stored_agents import serve_stored_agents
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
 from .._fakes.template_holders import fresh_referees, held_records_shared_with_everyone
 from .._fakes.templated_setting import PROMPT_ENV, prompted_settings_registered
+from ..access_control.conftest import FakeAccessControlPg, install_access_control_pg
 
 NAMED = "x/named"
 PRIVATE = "x/private"
@@ -84,6 +87,7 @@ def configurations(monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwner
         monkeypatch.setattr(template_delete_referees, "_skeleton_store_configured", lambda: True)
         monkeypatch.setattr(roles_module, "role_store", lambda: configured)
         monkeypatch.setattr(ac_store_module, "access_control_store", lambda: configured)
+        serve_stored_agents(monkeypatch, {})
         yield configured
 
 
@@ -199,6 +203,32 @@ async def test_a_principal_naming_the_file_refuses_its_lowering_until_it_no_long
     assert files.records[NAMED].shared_with == "*"
 
     configurations.policies = []
+    await lower()
+    assert files.records[NAMED].shared_with == left
+
+
+@_LOWERING
+@pytest.mark.usefixtures("admin")
+async def test_a_principal_whose_inline_condition_includes_the_file_refuses_its_lowering_until_it_no_longer_does(
+    monkeypatch: pytest.MonkeyPatch,
+    files: MemoryStoredFileOwnership,
+    configurations: _Configurations,
+    lower: Callable[[], Awaitable[Any]],
+    act: str,
+    left: list[str] | None,
+) -> None:
+    monkeypatch.setattr(ac_store_module, "access_control_store", ac_store_module.PostgresAccessControlStore)
+    turn_default_database_on(monkeypatch)
+    pg = install_access_control_pg(monkeypatch, FakeAccessControlPg())
+    condition = {"id": None, "content": f"{{% include '{NAMED}' %}}", "kwargs": {}}
+    pg.add_policy("alice", scopes=["*"], condition=condition)
+    pg.add_policy("bob", scopes=["*"])
+    with pytest.raises(ConflictError) as refused:
+        await lower()
+    assert str(refused.value) == _held(act, f"- principal 'alice' names '{NAMED}' at condition")
+    assert files.records[NAMED].shared_with == "*"
+
+    pg.policies.clear()
     await lower()
     assert files.records[NAMED].shared_with == left
 

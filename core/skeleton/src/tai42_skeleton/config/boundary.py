@@ -27,11 +27,12 @@ Key-material refusal (CHANGE-aware)
     X-band keys, key material CAN be legitimately PRESENT in the editable store (a stack that
     provisions a KEK), so — unlike the X refusal — this one compares the payload's value to
     the current stored value and refuses only a CHANGE: an unchanged carry (a read-modify-
-    write round-trip, or a profile snapshotted from the stored env) is allowed.
+    write round-trip, or a profile snapshotted from the stored env) is allowed. So is a
+    replace that puts back an env that stood before, for a key the store no longer holds.
 
 Dangling ``!ENV`` refusal
-    ``pyaml_env`` resolves a marker whose var is absent to the literal ``"N/A"``
-    silently (``raise_if_na=False``). A change that drops a key a manifest
+    A marker whose var is absent and has no ``:default`` resolves to the literal ``"N/A"``
+    silently. A change that drops a key a manifest
     ``!ENV ${VAR}`` marker references (with no ``:default``) would therefore run
     on a phantom value, so it is caught pre-persist and refused, naming the var
     and the manifest json-pointer — names only, never the marker's value.
@@ -59,7 +60,13 @@ import re
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
-from tai42_kit.settings import SettingsFieldRef, fold_env_name, registered_settings, settings_fields_set_by
+from tai42_kit.settings import (
+    SettingsFieldRef,
+    fold_env_name,
+    present_env_value,
+    registered_settings,
+    settings_fields_set_by,
+)
 from tai42_kit.utils.data.env_markers import scan_env_marker_refs
 
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
@@ -184,6 +191,10 @@ def refuse_unrecyclable_env_change(
     return hot
 
 
+# The name of a stored setting: one a shell takes as a variable's.
+ENV_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
 def refuse_x_band(written_keys: Iterable[str]) -> None:
     """Refuse an env write whose PAYLOAD carries any X-band key.
 
@@ -201,7 +212,9 @@ def refuse_x_band(written_keys: Iterable[str]) -> None:
         )
 
 
-def refuse_key_material(written: Mapping[str, str], current: Mapping[str, str]) -> None:
+def refuse_key_material(
+    written: Mapping[str, str], current: Mapping[str, str], *, puts_back_what_stood: bool = False
+) -> None:
     """Refuse an env write that CHANGES a key-material field to a new value.
 
     Key material (a KEK, a signing/HMAC key) is rotated through its own controlled path —
@@ -212,6 +225,8 @@ def refuse_key_material(written: Mapping[str, str], current: Mapping[str, str]) 
     env — so the refusal is CHANGE-AWARE: a key-material key is refused only when its written
     value DIFFERS from its ``current`` value (a new value, or a newly introduced key), never
     when it is carried unchanged. A key is key material by :meth:`EnvKeyClasses.key_material`.
+    ``puts_back_what_stood`` is for a write of an env that stood before: a key ``current`` sets
+    under no spelling then stands again, and one it holds with another value is still refused.
 
     ``current`` is the current stored env — the REAL values ``GET /api/config/env`` returns
     and the editor reads back — so a round-trip that re-sends the same value compares equal
@@ -221,7 +236,13 @@ def refuse_key_material(written: Mapping[str, str], current: Mapping[str, str]) 
     every offender and the rotation path (names only) — the operations layer maps it to 400.
     """
     classes = EnvKeyClasses()
-    offenders = sorted(key for key, value in written.items() if classes.key_material(key) and value != current.get(key))
+    offenders = sorted(
+        key
+        for key, value in written.items()
+        if classes.key_material(key)
+        and value != current.get(key)
+        and not (puts_back_what_stood and present_env_value(current, key) is None)
+    )
     if offenders:
         raise ValueError(
             "Refusing an env write that CHANGES key-material keys — rotate these out of band "

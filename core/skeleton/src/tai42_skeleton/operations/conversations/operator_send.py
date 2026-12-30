@@ -1,6 +1,6 @@
 """The operator send door.
 
-Resolve the send target on a route-keyed or linked-person thread, validate the optional
+Resolve the conversation and the send target of a thread the route lists, validate the optional
 rich-send parts, and deliver a by-hand message as the route identity.
 """
 
@@ -10,25 +10,20 @@ import sys
 from typing import TYPE_CHECKING, Any
 
 from tai42_contract.channels import ChannelTemplate, Option, OptionSection
-from tai42_contract.conversations import AnswerPart, ConversationRoute
+from tai42_contract.conversations import AnswerPart, ConversationRoute, Person
 from tai42_contract.errors import UnavailableError
 from tai42_contract.interactions import LocationElement, MediaItem
 
 from tai42_skeleton.conversations.address import canonical_address
-from tai42_skeleton.conversations.person_thread import newest_person_thread_record, person_routes
-from tai42_skeleton.conversations.thread_ids import (
-    PersonThreadId,
-    RouteThreadId,
-    ThreadIdError,
-    parse_thread_id,
-    route_thread_id,
-)
+from tai42_skeleton.conversations.person_thread import newest_person_thread_record
+from tai42_skeleton.conversations.thread_ids import RouteThreadId, parse_thread_id
 from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
 from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.operations.response_models.conversations import ThreadMessageAck
 
 from .backend import _require_backend, _require_route, _thread_not_found
+from .listed_thread import _conversation_of
 from .models import ThreadMessageSend
 from .routes import _validate_route_name
 
@@ -45,66 +40,41 @@ if TYPE_CHECKING:
 _pkg = sys.modules["tai42_skeleton.operations.conversations"]
 
 
-def _route_keyed_target(
-    named_route: ConversationRoute, thread_id: str, parsed: RouteThreadId | None, address: str | None
-) -> tuple[str, str]:
-    """The ``(route_name, client_address)`` a route-keyed thread's operator send targets.
+def _route_keyed_target(thread_id: str, client_address: str, address: str | None) -> str:
+    """The address an operator send into the route-keyed thread ``thread_id`` targets: the one its id embeds.
 
-    The one route it lives on and the address embedded in its id. The id MUST be a thread of the
-    named route (``parsed``, ``None`` for an id outside the grammar) — the sole guard against
-    reaching another route's thread; a mismatch is a loud 400. An explicit ``address`` must equal
-    that embedded address.
+    An explicit ``address`` must equal it.
     """
-    prefix = route_thread_id(named_route.route_name, "")
-    if parsed is None and thread_id == prefix:
-        raise BadRequestError(f"thread_id {thread_id!r} carries no address after its route prefix")
-    if parsed is None or parsed.route_name != named_route.route_name:
-        raise BadRequestError(
-            f"thread_id {thread_id!r} is not a thread of route {named_route.route_name!r}: "
-            f"it must start with {prefix!r}"
-        )
-    embedded = parsed.client_address
-    if not embedded.strip():
-        raise BadRequestError(f"thread_id {thread_id!r} carries no address after its route prefix")
-    if address is not None and address != canonical_address(embedded):
+    if address is not None and address != canonical_address(client_address):
         raise BadRequestError(f"address {address!r} is not the address of thread {thread_id!r}")
-    return named_route.route_name, embedded
+    return client_address
 
 
 async def _person_target(
     manager: _Manager,
     named_route: ConversationRoute,
-    thread_id: str,
-    person_id: str,
+    person: Person,
     address: str | None,
+    *thread_ids: str,
 ) -> tuple[str, str]:
-    """The ``(route_name, client_address)`` a LINKED person's aggregated-thread operator send targets.
+    """The ``(route_name, client_address)`` an operator send into ``person``'s own thread targets.
 
-    The named route must be one of the person's routes (else a uniform thread
-    not-found). An explicit ``address`` must be one of the person's addresses (else a loud
-    400), and its send route is the named route when the address wrote under it, else the
-    address's own first route. With no explicit address the target is the person's NEWEST
-    record that is not a send record — its route and client_address — so the reply returns
-    where they last wrote from; a thread with no such record offers none, which is a loud 400
-    asking for an explicit address.
+    An explicit ``address`` must be one of the person's addresses (else a loud 400), and it is written from the
+    named route when it wrote under it, else from the address's own first route. With no explicit address the target
+    is where the person last wrote from, by the first of ``thread_ids`` that shows it; where none does, a loud 400
+    asks for an explicit address.
     """
-    person = await manager.persons.get_by_id(person_id)
-    if (
-        person is None
-        or (named_route.target_kind, named_route.target_name) != (person.target_kind, person.target_name)
-        or named_route.route_name not in person_routes(person)
-    ):
-        raise _thread_not_found(thread_id)
     if address is not None:
-        match = next((row for row in person.addresses if row.address == address), None)
-        if match is None:
+        rows = [row for row in person.addresses if row.address == address]
+        if not rows:
             raise BadRequestError(f"address {address!r} is not one of the thread's person addresses")
-        route_name = named_route.route_name if named_route.route_name in match.routes else min(match.routes)
-        return route_name, match.address
-    record = await newest_person_thread_record(manager.records, person, thread_id)
+        if any(named_route.route_name in row.routes for row in rows):
+            return named_route.route_name, address
+        return min(rows[0].routes), address
+    record = await newest_person_thread_record(manager.records, person, *thread_ids)
     if record is None:
         raise BadRequestError(
-            f"thread {thread_id!r} holds no record to infer a send address from; pass an explicit address"
+            f"thread {thread_ids[-1]!r} holds no record to infer a send address from; pass an explicit address"
         )
     return record.route_name, record.client_address
 
@@ -114,28 +84,30 @@ async def _resolve_operator_target(
     named_route: ConversationRoute,
     thread_id: str,
     address: str | None,
-) -> tuple[ConversationRoute, str]:
-    """The ``(target route, client_address)`` an operator message is built and delivered against.
+) -> tuple[ConversationRoute, str, str]:
+    """The ``(target route, conversation thread, client_address)`` an operator message is built and delivered against.
 
-    A route-keyed thread targets its own route and embedded address; a person thread
-    targets the address's (or the newest non-send record's) route — looked up live, so a deleted route is a
-    loud 404 rather than a send with a stale identity. ``address``, when given, is already
+    The conversation is the one ``thread_id`` stands for now. A route-keyed one targets the named route and its
+    embedded address; a linked person's own the address's (or their last message's) route — looked up live, so a
+    deleted route is a loud 404 rather than a send with a stale identity. ``address``, when given, is already
     canonicalized by the caller — the only place a MALFORMED address maps to a 400 —
     so a ``ValueError`` from a store read here is server-side corruption, not a client error.
     """
-    try:
-        parsed: RouteThreadId | PersonThreadId | None = parse_thread_id(thread_id)
-    except ThreadIdError:
-        # Outside the grammar: the route-keyed check below refuses it with its 400.
-        parsed = None
-    if isinstance(parsed, PersonThreadId):
-        route_name, client_address = await _person_target(manager, named_route, thread_id, parsed.person_id, address)
-    else:
-        route_name, client_address = _route_keyed_target(named_route, thread_id, parsed, address)
+    conversation = await _conversation_of(named_route, thread_id)
+    written_in = parse_thread_id(conversation.thread_id)
+    if isinstance(written_in, RouteThreadId):
+        embedded = _route_keyed_target(conversation.thread_id, written_in.client_address, address)
+        return named_route, conversation.thread_id, embedded
+    person = conversation.person
+    if person is None or (named_route.target_kind, named_route.target_name) != (person.target_kind, person.target_name):
+        raise _thread_not_found(thread_id)
+    route_name, client_address = await _person_target(
+        manager, named_route, person, address, conversation.thread_id, thread_id
+    )
     target_route = named_route if route_name == named_route.route_name else await manager.get_route(route_name)
     if target_route is None:
         raise NotFoundError(f"conversation route not found: {route_name!r}")
-    return target_route, client_address
+    return target_route, conversation.thread_id, client_address
 
 
 @operation(
@@ -165,8 +137,12 @@ async def send_conversation_thread_message(
 ) -> dict[str, Any]:
     """Send a message BY HAND into ``thread_id`` on ``route_name`` as the route identity.
 
-    Returns ``{"message_id", "thread_id"}``. No turn runs: the message is stored already
-    ``answered`` and delivered through the same machine a produced answer takes.
+    ``thread_id`` is any thread the route lists, and the message lands in the conversation it stands
+    for now: the person's once a link gathered the thread's address into one, the survivor's once a
+    link absorbed its person, the one address's once an unlink left the person no other.
+
+    Returns ``{"message_id", "thread_id"}``, ``thread_id`` that conversation. No turn runs: the message
+    is stored already ``answered`` and delivered through the same machine a produced answer takes.
 
     ``media`` (a list of ``{"kind", "url", "caption"?, "filename"?}`` display items),
     ``location`` (a shared map pin ``{"latitude", "longitude", "name"?, "address"?}``),
@@ -195,13 +171,13 @@ async def send_conversation_thread_message(
     unknown, expired or another's pending upload is a 400 with nothing written or sent.
 
     Allowed in either mode and it never flips the mode. Blank ``text`` is a loud 400, and a
-    present-but-blank ``address`` is a 400. The thread-belongs-to-route guard is the thread
-    delete's: a route-keyed id must carry the route's ``bridge:{route_name}:`` prefix (400
-    otherwise), a person thread must be on the named route (404 otherwise). ``address`` picks
-    the send target on a LINKED person's aggregated thread — it must be one of the person's
-    addresses (400 otherwise); with no ``address`` the target is the thread's newest record
-    that is not a send record, and a person thread with no such record and no ``address`` is a
-    400. The send writes the transcript only: a tool target reads the message at its next turn,
+    present-but-blank ``address`` is a 400. A route-keyed id must carry the route's
+    ``bridge:{route_name}:`` prefix (400 otherwise), a person thread must be on the named route and
+    so must its conversation (404 otherwise). ``address`` picks the send target in a LINKED person's
+    conversation — it must be one of the person's addresses (400 otherwise), and the message leaves
+    from the named route whenever that address wrote on it, else from the address's own first route;
+    with no ``address`` the target is where the person last wrote from, and a conversation that does
+    not show it is a 400. The send writes the transcript only: a tool target reads the message at its next turn,
     in that turn's ``turn.unseen``; an agent or session target's session is handed it as an
     ``assistant`` line before its next turn on the thread, once.
     The send takes the thread's per-thread FIFO, so it waits behind an in-flight turn and
@@ -273,12 +249,14 @@ async def send_conversation_thread_message(
             address = canonical_address(address)
         except ValueError as exc:
             raise BadRequestError(f"invalid address: {exc}") from exc
-    target_route, client_address = await _resolve_operator_target(manager, named_route, thread_id, address)
+    target_route, conversation_thread_id, client_address = await _resolve_operator_target(
+        manager, named_route, thread_id, address
+    )
     from tai42_skeleton.conversations.turn import operator_send
 
     message_id = await operator_send(
         route=target_route,
-        thread_id=thread_id,
+        thread_id=conversation_thread_id,
         client_address=client_address,
         text=text,
         operator_principal=operator_principal,
@@ -292,4 +270,4 @@ async def send_conversation_thread_message(
         schema=schema,
         time_zone=time_zone,
     )
-    return {"message_id": message_id, "thread_id": thread_id}
+    return {"message_id": message_id, "thread_id": conversation_thread_id}

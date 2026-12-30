@@ -266,7 +266,7 @@ def set_profile(
         ),
     ] = False,
 ) -> None:
-    """Create or update a profile (whole-body replace).
+    r"""Create or update a profile (whole-body replace).
 
     The env band is the given KEY=VALUE entries; ``--secret-key`` marks which keys are secret. A reserved
     ``@``-prefixed name is rejected up front.
@@ -278,7 +278,8 @@ def set_profile(
     twice in one source) is an error — no silent precedence. Argv exposes a value
     via ``ps``/shell history, so a secret should ride ``--env-file`` or ``--stdin``.
 
-    Example: ``tai config profile set staging LOG_LEVEL=debug --env-file secrets.env --secret-key API_KEY``
+    Example: ``tai config profile set staging LOG_LEVEL=debug \
+    --env-file secrets.env --secret-key API_KEY``
     """
     ctx_obj = app_context(ctx)
     if name.startswith(RESERVED_PROFILE_PREFIX):

@@ -2,8 +2,9 @@
 
 The export carries every route mapping (public ones included), the dynamic-route
 patterns, every principal with its own policy row, and every provisioned key merged with
-its policy. The import restores the route mappings first (so every scope a policy names has
-its routes), then the principals (so a token's owner exists), then the tokens, through
+its policy. The import restores the route mappings first, as one change of the route table (so every
+scope a policy names has its routes, and a scope whose url the archive moves is stripped from no
+key), then the principals (so a token's owner exists), then the tokens, through
 :mod:`~tai42_skeleton.access_control.management` and (for the keys)
 :mod:`~tai42_skeleton.access_control.api_key_lifecycle`.
 The whole import runs inside :func:`~tai42_skeleton.access_control.policy_version.policy_write_batch`,
@@ -23,7 +24,8 @@ from tai42_contract.template import TemplatedText
 from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
-from tai42_skeleton.access_control.settings import access_control_settings
+from tai42_skeleton.access_control.policy_store import ac_policy_store
+from tai42_skeleton.access_control.store import RouteRow
 from tai42_skeleton.access_control.user import DEPLOYMENT_KIND, DeploymentPrincipalAdminError
 from tai42_skeleton.backup.registry import BackupMode, _empty_report
 
@@ -159,6 +161,45 @@ def _canonical_archive_urls(urls: Iterable[str]) -> dict[str, str]:
     return canonical
 
 
+async def _restore_routes(payload: dict[str, Any], mode: BackupMode, report: BackupSectionReport) -> None:
+    """Restore the route mappings, public pins among them, as one change of the route table.
+
+    They go before the principals and the tokens, which name scopes: a scope with no route is refused.
+    A mapping its writer refuses (a page under a reserved prefix, a route public by its own
+    declaration, the universal grant, a pattern that does not compile) is a loud per-url error; the
+    rest restores. ``details["rewritten_keys"]`` counts the policies a scope the change emptied was
+    stripped from, each recorded as a new policy version.
+    """
+    scopes = payload.get("scopes") or {}
+    if not scopes:
+        return
+    patterns = payload.get("patterns") or {}
+    canonical = _canonical_archive_urls(scopes)
+    existing_urls = (await management.get_all_route_mappings()).keys()
+    routes: list[RouteRow] = []
+    for url, value in scopes.items():
+        existed = canonical[url] in existing_urls
+        if existed and mode == "skip":
+            report.details["skipped_existing"] += 1
+            continue
+        try:
+            routes.append(management.checked_route(value, url, patterns.get(url)))
+        except ValueError as exc:
+            report.errors.append(f"route {url!r}: {exc}")
+            report.skipped += 1
+            continue
+        if existed:
+            report.updated += 1
+        else:
+            report.created += 1
+    if not routes:
+        return
+    change = await management.place_routes(routes)
+    for user_id, body in change.rewritten.items():
+        await ac_policy_store().write(user_id, body)
+    report.details["rewritten_keys"] = len(change.rewritten)
+
+
 async def import_access_control(payload: dict[str, Any], mode: BackupMode) -> BackupSectionReport:
     """Restore the section's export under ``mode`` and return its report.
 
@@ -167,42 +208,12 @@ async def import_access_control(payload: dict[str, Any], mode: BackupMode) -> Ba
     """
     report = _empty_report()
     report.details["new_api_keys"] = []
-    patterns = payload.get("patterns") or {}
-    scopes = payload.get("scopes") or {}
-    canonical = _canonical_archive_urls(scopes)
+    report.details["rewritten_keys"] = 0
 
     # Every write below records its change; the policy cache is invalidated once at the end,
     # and still when a write part-way raises.
     async with policy_version.policy_write_batch():
-        # The route -> scope mappings go first: the principals and the tokens name scopes, and a
-        # scope with no route is refused. Keyed by the canonical url the table holds:
-        # under ``skip`` an already-mapped url is left as it stands.
-        marker = access_control_settings().public_resource_id
-        # Read live mappings only when there are scopes to place; a token-only restore needs no store hit.
-        existing_urls = set((await management.get_all_route_mappings()).keys()) if scopes else set()
-        for url, scope_id in scopes.items():
-            existed = canonical[url] in existing_urls
-            if existed and mode == "skip":
-                report.details["skipped_existing"] += 1
-                continue
-            try:
-                if scope_id == marker:
-                    # The marker is a column value, not a scope: a public route restores through
-                    # the dedicated pin writer, never ``add_url_to_scope``.
-                    await management.pin_route_public(url, patterns.get(url))
-                else:
-                    await management.add_url_to_scope(scope_id, url, patterns.get(url))
-            except ValueError as exc:
-                # A mapping its writer refuses (a page under a reserved prefix, a route public by
-                # its own declaration, the universal grant) is a loud per-url error; the rest restores.
-                report.errors.append(f"route {url!r}: {exc}")
-                report.skipped += 1
-                continue
-            if existed:
-                report.updated += 1
-            else:
-                report.created += 1
-
+        await _restore_routes(payload, mode, report)
         await _restore_principals(payload, report)
         await _restore_tokens(payload, report)
     return report

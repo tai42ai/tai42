@@ -305,6 +305,28 @@ async def test_input_schema_rejects_invalid_caller_object_loudly_before_routing(
     assert out.structured_content == {"payload": {"a": 1}, "image": "pinned"}
 
 
+@pytest.mark.parametrize(
+    "authored",
+    [
+        {},
+        {"input_schema": {"type": "object"}},
+        {"input_schema": {"type": "object"}, "input_map": "{payload: .}"},
+        {"output_schema": TemplatedText(id="missing")},
+    ],
+    ids=["plain", "input-schema", "input-map", "before-the-bodies"],
+)
+async def test_a_fixed_name_the_base_does_not_take_is_refused_whatever_is_authored(authored: dict[str, Any]):
+    with tai42_app.bound(_ByIdApp()), pytest.raises(ValueError, match="names no argument") as caught:
+        await preset_bind(
+            _app(_payload_base_tool(), support=_Support("payload")),
+            "runner",
+            {"image": "pinned", "nope": "a-value"},
+            name="p",
+            **authored,
+        )
+    assert str(caught.value) == "fixed_kwargs names no argument of base tool 'runner': nope (it takes: image, payload)"
+
+
 async def test_input_schema_over_unsupported_base_is_loud():
     with pytest.raises(ValueError, match="does not accept a preset input_schema"):
         await preset_bind(
@@ -712,6 +734,47 @@ async def test_input_schema_baked_payload_default_carries_a_secret_leaf(monkeypa
         "payload": {"headers": {"auth": "[secret]"}, "body": "x"},
         "image": None,
     }
+
+
+_TOKEN_SCHEMA = {
+    "type": "object",
+    "properties": {"token": {"type": "string", "minLength": 8}, "n": {"type": "integer"}},
+}
+
+
+async def _token_preset(monkeypatch: pytest.MonkeyPatch, token: str) -> Tool:
+    monkeypatch.setenv("PRESET_PAYLOAD_TOKEN", token)
+    return await preset_bind(
+        _app(_payload_secret_base_tool(), support=_Support("payload")),
+        "runner",
+        {"payload": {"token": "!ENV ${PRESET_PAYLOAD_TOKEN}"}},
+        name="p",
+        input_schema=_TOKEN_SCHEMA,
+    )
+
+
+async def test_a_secret_in_a_baked_payload_is_judged_by_its_value_and_handed_on_wrapped(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    tool = await _token_preset(monkeypatch, "long-enough")
+    out = await edge_run(tool, {"n": 1})
+    assert out.structured_content == {"payload": {"token": "[secret]", "n": 1}, "image": None}
+
+
+async def test_a_refused_baked_payload_names_the_path_and_the_rule_and_shows_no_value(monkeypatch: pytest.MonkeyPatch):
+    from fastmcp.exceptions import ValidationError as FastMCPValidationError
+
+    tool = await _token_preset(monkeypatch, "s3cr3t")
+    with pytest.raises(FastMCPValidationError) as caught:
+        await edge_run(tool, {"n": 1})
+    text = str(caught.value)
+    assert "preset 'p'" in text
+    assert "$.token" in text
+    assert "'minLength' rule" in text
+    shown: BaseException | None = caught.value
+    while shown is not None:
+        assert "s3cr3t" not in f"{shown!s} {shown!r}"
+        shown = shown.__cause__ or shown.__context__
 
 
 def test_deep_merge_deep_copies_a_baked_only_list_subtree():

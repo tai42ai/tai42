@@ -4,11 +4,21 @@
  * input/output maps the detail then shows as body cards. Each write control on the detail
  * is gated on the caller's access: an editor session reaches every control on a preset it
  * owns, a viewer session reads a preset shared with it with the no-grant line in place of
- * "New version".
+ * "New version". A preset whose name a tool took shows why and is freed by its rename.
  */
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
-import { API_KEY, apiHeaders, createMemberSession, fillFixedKwargs, runTool, seedCredential, uniq } from './helpers';
+import {
+  API_KEY,
+  apiHeaders,
+  createMemberSession,
+  fillFixedKwargs,
+  postConfig,
+  runTool,
+  seedCredential,
+  uniq,
+  waitForReloadSettle,
+} from './helpers';
 import { test } from './test';
 import { pickTool } from './pickers';
 
@@ -176,6 +186,73 @@ test.describe('', { tag: needs('kind:versioning', 'probe-tools', 'mutable') }, (
     await expect(dialog).toBeHidden();
   });
 
+  test.describe('a preset whose name a tool took', () => {
+    /** The tool the fixture module `tai42_e2e_fixtures.fields_tool` binds; the stack boots without it. */
+    const TAKEN = 'e2e_fields';
+    const ENTRY = 'e2e-fields-late';
+    const renamed = uniq('preset');
+
+    test.afterEach(async ({ request }) => {
+      await waitForReloadSettle(request);
+      const removed = await request.delete(`/api/tools-config/entries/${ENTRY}`, { headers: apiHeaders() });
+      expect(removed.status(), await removed.text()).toBe(200);
+      await waitForReloadSettle(request);
+      const listed = await request.get('/api/presets', { headers: apiHeaders() });
+      expect(listed.status(), await listed.text()).toBe(200);
+      for (const { name } of ((await listed.json()) as { data: Array<{ name: string }> }).data) {
+        if (name !== TAKEN && name !== renamed) continue;
+        const deleted = await request.delete(`/api/presets/${name}`, { headers: apiHeaders() });
+        expect(deleted.status(), await deleted.text()).toBe(200);
+      }
+    });
+
+    test('shows why, offers Rename before Delete alone, and is live again under its new name', async ({
+      page,
+      request,
+    }) => {
+      const payload = uniq('payload');
+      const created = await request.post('/api/presets', {
+        headers: apiHeaders(),
+        data: {
+          name: TAKEN,
+          base_tool: 'e2e_echo',
+          description: `echo preset ${TAKEN}`,
+          fixed_kwargs: { payload },
+        },
+      });
+      expect(created.status(), await created.text()).toBe(200);
+      const added = await postConfig(request, '/api/tools-config/entries', {
+        entries: [{ title: ENTRY, module: 'tai42_e2e_fixtures.fields_tool' }],
+      });
+      expect(added.status(), await added.text()).toBe(200);
+      await waitForReloadSettle(request);
+
+      await seedCredential(page);
+      await page.goto(`/presets?preset=${TAKEN}`);
+      const reason = page.getByRole('alert').filter({ hasText: `its name '${TAKEN}' is taken` });
+      await expect(reason).toBeVisible();
+      await expect(page.getByRole('button', { name: new RegExp(` preset ${TAKEN}$`) })).toHaveText([
+        'Rename',
+        'Delete',
+      ]);
+      await expect(page.getByRole('button', { name: 'New version' })).toHaveCount(0);
+
+      await page.getByRole('button', { name: `Rename preset ${TAKEN}` }).click();
+      const dialog = page.getByRole('dialog', { name: `Rename preset — ${TAKEN}` });
+      await dialog.getByRole('textbox', { name: 'New name' }).fill(renamed);
+      await dialog.getByRole('button', { name: 'Rename', exact: true }).click();
+      await expect(dialog).toBeHidden();
+
+      // The pane follows the record to its new name, where it is a live preset again.
+      await expect(page.getByRole('heading', { level: 2, name: renamed })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'New version' })).toBeVisible();
+      await expect(reason).toHaveCount(0);
+      expect(await runTool(request, renamed, {})).toBe(payload);
+      // The name it left stays the tool's.
+      expect(await runTool(request, TAKEN, { text: 'kept' })).toBe('kept:3');
+    });
+  });
+
   const callerAccess = needs('kind:identity', 'kind:accounts', 'kind:tool_meta');
   test.describe('the preset write controls follow the caller\'s access', { tag: callerAccess }, () => {
     test('an editor reaches every write control with no read-only line', async ({ page, request }) => {
@@ -198,10 +275,11 @@ test.describe('', { tag: needs('kind:versioning', 'probe-tools', 'mutable') }, (
 
     test('a viewer reads the preset with the no-grant line and no write control', async ({ page, request }) => {
       const name = uniq('preset');
-      await createTwoVersionPreset(request, name);
-      // A preset is private until its owner shares it.
+      // A preset is private until its owner shares it, and only a signed-in member shares with everyone.
+      const owner = await createMemberSession(request, 'editor');
+      await createTwoVersionPreset(request, name, owner);
       const shared = await request.post(`/api/presets/${name}/share`, {
-        headers: apiHeaders(),
+        headers: apiHeaders(owner),
         data: { with: '*' },
       });
       expect(shared.status(), await shared.text()).toBe(200);

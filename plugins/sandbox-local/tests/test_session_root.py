@@ -23,7 +23,7 @@ class _TreeMounts:
         self.made: list[tuple[str, str]] = []
 
     def _cover(self, what: str, target: str) -> None:
-        self.made.append((what, "/" + os.path.relpath(target, self._mount_point).removeprefix(".")))
+        self.made.append((what, os.path.normpath(os.path.join("/", os.path.relpath(target, self._mount_point)))))
         self._covered += 1
         os.rename(target, self._mount_point.parent / f"covered-{self._covered}")
 
@@ -92,7 +92,7 @@ def test_the_hosts_entries_are_bound_and_the_sessions_own_stand_over_them(built:
 
     assert built.mounts.made[0][0] == "tmpfs 755"
     assert built.entries("/") == [
-        *("bin", "compute", "etc", "home", "proc", "srv", "swapfile", "tmp", "usr", "workspace"),
+        *(".tai42", "bin", "compute", "etc", "home", "proc", "srv", "swapfile", "tmp", "usr", "workspace"),
     ]
     assert os.readlink(built.root / "bin") == "usr/bin"
     assert (built.root / "usr/bin/tool").read_text() == "tool"
@@ -107,6 +107,13 @@ def test_the_hosts_entries_are_bound_and_the_sessions_own_stand_over_them(built:
     # The host's tree is what it was, the root built on its mount point aside.
     after = {path.relative_to(built.host) for path in built.host.rglob("*")}
     assert sorted(p for p in after if p.parts[0] != "compute") == [p for p in host_before if p.parts[0] != "compute"]
+
+
+def test_the_platform_s_private_directory_is_a_tmpfs_apart_from_the_temp_folder(built: _Built) -> None:
+    built.build("/home/alice")
+    own = [target for what, target in built.mounts.made if what == "tmpfs 1777"]
+    assert sorted(own) == ["/.tai42", "/tmp"]
+    assert built.entries("/.tai42") == []
 
 
 def test_a_root_of_one_writable_disk_at_its_own_path(built: _Built) -> None:

@@ -7,9 +7,10 @@ transport (shape, string keys, nesting depth, finite numbers, serialized size);
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping, Sequence
 from typing import Any, cast
+
+from tai42_contract.json_size import json_size_bytes
 
 # Inbound-form transport bounds. The platform carries a participant's structured submission (an
 # ask-less form's answers) to the turn as opaque, untrusted data; these bounds cap the
@@ -42,15 +43,16 @@ def _check_object_shape_and_depth(value: object, what: str) -> None:
 
 
 def _check_json_serializable_size(value: object, what: str) -> None:
-    # Every number is finite (``allow_nan=False`` — ``NaN``/``Infinity`` are not JSON) and every
-    # value JSON-serializable; the serialized form fits in ``INBOUND_FORM_MAX_BYTES`` UTF-8 bytes.
+    # Every number is finite (``NaN``/``Infinity`` are not JSON), every text has a UTF-8 form and every
+    # value is JSON-serializable; the serialized form fits in ``INBOUND_FORM_MAX_BYTES`` UTF-8 bytes.
     try:
-        serialized = json.dumps(value, allow_nan=False, separators=(",", ":"), sort_keys=True)
+        total_bytes = json_size_bytes(value)
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"{what} text must be valid Unicode") from exc
     except ValueError as exc:
         raise ValueError(f"{what} numbers must be finite (NaN and Infinity are not JSON)") from exc
     except TypeError as exc:
         raise ValueError(f"{what} must contain only JSON-serializable values") from exc
-    total_bytes = len(serialized.encode())
     if total_bytes > INBOUND_FORM_MAX_BYTES:
         raise ValueError(f"{what} serializes to {total_bytes} bytes, over the {INBOUND_FORM_MAX_BYTES} allowed")
 
@@ -64,10 +66,11 @@ def validate_bounded_object(value: object, *, what: str) -> dict[str, Any]:
     silently coerced by serialization, altering the object); nesting stays within
     ``INBOUND_FORM_MAX_DEPTH`` container levels — checked ITERATIVELY, so an arbitrarily deep
     (or self-referential) payload is a clean refusal, never a ``RecursionError`` from the
-    interpreter stack; every number is finite (``allow_nan=False`` — ``NaN``/``Infinity`` are
-    not JSON) and every value JSON-serializable; the serialized form fits in
-    ``INBOUND_FORM_MAX_BYTES`` UTF-8 bytes. Messages name the violated bound and NEVER a
-    submitted value — the contents are opaque data and must never surface in a log or an error.
+    interpreter stack; every number is finite (``NaN``/``Infinity`` are not JSON), every text valid
+    Unicode and every value JSON-serializable; the serialized form fits in
+    ``INBOUND_FORM_MAX_BYTES`` UTF-8 bytes, every letter counted as it is. Messages name the
+    violated bound and NEVER a submitted value — the contents are opaque data and must never
+    surface in a log or an error.
     """
     _check_object_shape_and_depth(value, what)
     _check_json_serializable_size(value, what)

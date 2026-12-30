@@ -1,4 +1,4 @@
-"""The existence view's routes: the view hands the operation its query, each act addresses a record by the key its
+"""The ownership routes: each view hands its operation the query, each act addresses a record by the key its
 kind's own routes address it by."""
 
 from __future__ import annotations
@@ -15,7 +15,8 @@ from tai42_contract.access_control.models import AccessPolicy
 from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.routers.ownership as router
-from tai42_skeleton.operations import operation_metadata_of
+from tai42_skeleton.app.route_registry import load_api_routes
+from tai42_skeleton.operations import my_things, operation_metadata_of
 from tai42_skeleton.operations import team_things as ops
 from tai42_skeleton.operations._authority import Caller
 from tai42_skeleton.ownership.owed_completion import FormerOwnerNotToldError
@@ -127,3 +128,30 @@ def test_a_view_query_the_query_model_refuses_is_a_422(gadgets: TeamKindStore, q
 
     assert answer.status_code == 422, answer.text
     assert answer.json()["error"] == "invalid query parameters"
+
+
+def _my_things_client() -> TestClient:
+    path = operation_metadata_of(my_things.list_my_things).route_template or ""
+    return TestClient(Starlette(routes=[Route(path, router.list_my_things, methods=["GET"])]))
+
+
+def test_the_caller_s_own_things_are_served_under_the_kind_and_after_the_cursor_asked(gadgets: TeamKindStore) -> None:
+    answer = _my_things_client().get(
+        "/api/ownership/my-things?kind=gadgets&after_kind=gadgets&after_name=g-own-disabled"
+    )
+
+    assert answer.status_code == 200, answer.text
+    data = answer.json()["data"]
+    assert [item["name"] for item in data["items"]] == ["g-own-enabled"]
+    assert data["next"] is None
+
+
+@pytest.mark.parametrize(("query", "status"), [("owner=usr-a", 422), ("kind=gizmos", 400), ("after_name=a", 400)])
+def test_a_my_things_query_it_cannot_serve_is_refused(gadgets: TeamKindStore, query: str, status: int) -> None:
+    assert _my_things_client().get(f"/api/ownership/my-things?{query}").status_code == status
+
+
+def test_every_signed_in_principal_reads_its_own_things() -> None:
+    route = next(meta for meta in load_api_routes() if meta.path == "/api/ownership/my-things")
+
+    assert (route.action, tuple(route.tags), route.self_service) == ("read", ("ownership",), True)

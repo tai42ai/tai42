@@ -27,7 +27,7 @@ from tai42_contract.tools import current_call_chain, tool_call_frame
 if TYPE_CHECKING:
     from tai42_skeleton.app.server import TaiMCP
 
-from tests._fakes.run_kind import declares_no_run_kind
+from tests._fakes.undeclared_tool import declares_no_run_kind, declares_no_turn_timeout
 
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
@@ -128,10 +128,18 @@ async def test_dispatch_scope_forwards_continues_chain_to_the_frame() -> None:
             preset_manager=SimpleNamespace(is_registered=lambda _key: False, active_version=lambda _key: None)
         ),
     )
-    async with dispatch_scope(fake_app, "resume_tool", run_kind=declares_no_run_kind, continues_chain=["main", "sub"]):
+    async with dispatch_scope(
+        fake_app,
+        "resume_tool",
+        run_kind=declares_no_run_kind,
+        declared_turn_timeout=declares_no_turn_timeout,
+        continues_chain=["main", "sub"],
+    ):
         assert current_call_chain() == ("main", "sub")
     # Without the keyword the frame PUSHES ``key``.
-    async with dispatch_scope(fake_app, "plain_tool", run_kind=declares_no_run_kind):
+    async with dispatch_scope(
+        fake_app, "plain_tool", run_kind=declares_no_run_kind, declared_turn_timeout=declares_no_turn_timeout
+    ):
         assert current_call_chain() == ("plain_tool",)
     assert current_call_chain() == ()
 

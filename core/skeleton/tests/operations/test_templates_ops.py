@@ -27,6 +27,7 @@ from tests._fakes.served_routes import routes_serving_every_operation_of
 import tai42_skeleton.operations.templates as templates_ops
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import LocalApplyResult, OpOutcome
+from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,
@@ -48,6 +49,7 @@ from tai42_skeleton.operations.templates import (
     render_template,
     upload_template,
 )
+from tai42_skeleton.storage.ownership import stored_ids_starting_with
 from tai42_skeleton.template import (
     HolderUnreadableError,
     NoStorageProviderError,
@@ -200,7 +202,9 @@ def entry_store(monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnershi
         provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        stored_ids_starting_with=stored_ids_starting_with,
     )
     monkeypatch.setattr(templates_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=tm)))
     return provider
@@ -490,7 +494,9 @@ async def test_delete_template_dir_partial_failure_still_broadcasts_evict(
             provider,
             on_evicted=evicted.append,
             held_templates=app_held_templates,
+            held_alone=agent_holders_of,
             stored_uses=EveryStoredIdUsable,
+            stored_ids_starting_with=stored_ids_starting_with,
         ),  # type: ignore[arg-type]
         FakeBus(remotes=["serve-w1"]),
     )
@@ -530,7 +536,9 @@ async def test_each_template_door_broadcasts_its_eviction_after_the_owner_share_
         provider,
         on_evicted=lambda _: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        stored_ids_starting_with=stored_ids_starting_with,
     )
     bus = _install(monkeypatch, manager, FakeBus(remotes=["serve-w1"]))  # type: ignore[arg-type]
     events = record_share_and_publish(monkeypatch, bus)
@@ -558,7 +566,9 @@ async def test_a_partial_template_directory_delete_broadcasts_after_the_owner_sh
         provider,
         on_evicted=lambda _: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        stored_ids_starting_with=stored_ids_starting_with,
     )
     bus = _install(monkeypatch, manager, FakeBus(remotes=["serve-w1"]))  # type: ignore[arg-type]
     events = record_share_and_publish(monkeypatch, bus)
@@ -586,7 +596,9 @@ def fork_child(monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership
             provider,
             on_evicted=lambda _: None,
             held_templates=app_held_templates,
+            held_alone=agent_holders_of,
             stored_uses=EveryStoredIdUsable,
+            stored_ids_starting_with=stored_ids_starting_with,
         ),  # type: ignore[arg-type]
         fork_child_bus(),
     )
@@ -656,7 +668,9 @@ def held_store(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             provider,
             on_evicted=evicted.append,
             held_templates=app_held_templates,
+            held_alone=agent_holders_of,
             stored_uses=EveryStoredIdUsable,
+            stored_ids_starting_with=stored_ids_starting_with,
         ),  # type: ignore[arg-type]
         FakeBus(remotes=["serve-w1"]),
     )
@@ -841,6 +855,7 @@ async def test_without_a_storage_provider_a_projected_template_tool_raises_the_s
         None,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
+        held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
     )
     _install(monkeypatch, tm)  # type: ignore[arg-type]

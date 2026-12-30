@@ -2,11 +2,11 @@
 
 A manifest value written ``!ENV ${VAR}`` (or ``!ENV ${VAR:default}``) is a
 marker string — :func:`~tai42_kit.utils.data.yaml_util.load_manifest` keeps it
-as ``"!ENV <expr>"`` rather than baking in a resolved value, and ``pyaml_env``
-materializes it from the process environment at parse time. A ref that carries
-NO ``:default`` resolves to the literal ``"N/A"`` when its var is absent
-(``raise_if_na=False``), so a bare ``${VAR}`` is a REQUIRED var: absent means a
-silent phantom value, not an error.
+as ``"!ENV <expr>"`` rather than baking in a resolved value, and
+:func:`~tai42_kit.utils.data.env_marker_resolution.resolve_markers` materializes it
+from an env at parse time. A ref that carries NO ``:default`` resolves to the literal
+``"N/A"`` when its var is absent, so a bare ``${VAR}`` is a REQUIRED var: absent means
+a silent phantom value, not an error.
 
 This module is the one place the marker grammar and the scalar-leaf walk are
 defined: a consumer that must scan a parsed config for marker refs — the
@@ -26,11 +26,10 @@ from typing import Any, Final
 # The prefix that makes a string scalar an ``!ENV`` marker: the tag and exactly one space.
 ENV_MARKER_PREFIX: Final = "!ENV "
 
-# ``pyaml_env``'s marker grammar (``parse_config`` with the default ``:``
-# separator): group 1 is the env var name, group 2 an optional ``:default``
-# suffix. A ref with no default (group 2 empty) resolves to ``"N/A"`` when the
+# Group 1 is the env var name, group 2 an optional ``:default`` suffix, the default
+# possibly empty (``${VAR:}``). A ref with no group 2 resolves to ``"N/A"`` when the
 # var is absent.
-ENV_REF = re.compile(r"\$\{([^}{:]+)(:[^}]+)?\}")
+ENV_REF = re.compile(r"\$\{([^}{:]+)(:[^}]*)?\}")
 
 
 @dataclass(frozen=True)
@@ -50,15 +49,15 @@ def format_env_marker(var: str, default: str | None = None) -> str:
     """The marker ``!ENV ${var}``, or ``!ENV ${var:default}`` when ``default`` is given.
 
     Raises ``ValueError`` when :func:`parse_env_marker` would not read the marker back as
-    ``(var, default)``: a name is non-empty and carries no ``{``, ``}`` or ``:``; a default is
-    non-empty and carries no ``}``.
+    ``(var, default)``: a name is non-empty and carries no ``{``, ``}`` or ``:``; a default
+    carries no ``}``.
     """
     suffix = "" if default is None else f":{default}"
     marker = f"{ENV_MARKER_PREFIX}${{{var}{suffix}}}"
     if parse_env_marker(marker) != EnvRef(var=var, default=default):
         raise ValueError(
             f"var {var!r} with default {default!r} cannot be written as an !ENV marker: a name is non-empty "
-            "without '{', '}' or ':', a default is non-empty without '}'"
+            "without '{', '}' or ':', a default is without '}'"
         )
     return marker
 
@@ -80,7 +79,7 @@ class EnvMarkerRef:
 
     ``default`` is ``None`` for a bare ref (no ``:default``) — a REQUIRED var
     that resolves to ``"N/A"`` when absent; otherwise it is the literal default
-    text with the leading ``:`` stripped. ``pointer`` is the RFC 6901 json-pointer
+    text, possibly empty, with the leading ``:`` stripped. ``pointer`` is the RFC 6901 json-pointer
     of the scalar leaf the ref was found in.
     """
 

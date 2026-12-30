@@ -139,7 +139,7 @@ class InMemorySession(ManagedSandboxSession):
             return ExecResult(exit_code=0, stdout="x" * int(cmd[1]), stderr="")
         return ExecResult(exit_code=0, stdout="", stderr="")
 
-    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float) -> SandboxExecHandle:
+    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float | None) -> SandboxExecHandle:
         raise NotImplementedError
 
     async def _stat(self, path: str) -> PathEntry | None:

@@ -12,6 +12,8 @@ from tai42_kit.utils.data.jq_errors import JqEvaluationError
 from tai42_kit.utils.data.jq_library import NO_LIBRARY
 from tai42_kit.utils.data.jq_worker import JqProgram, compile_and_evaluate_job, envelope
 
+pytestmark = pytest.mark.usefixtures("empty_jq_library")
+
 _JOB_MODULES = Path(__file__).parent / "jq_worker_modules"
 
 # Twenty programs, each run over its own ~1.7 MB envelope: a program that kept its input would

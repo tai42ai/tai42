@@ -11,7 +11,13 @@ from tests._route_door import TEST_ROUTES_DOOR
 from tai42_skeleton.access_control import verifier as verifier_module
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
-from tai42_skeleton.app.route_registry import CORE_OWNER, GenerationView, RouteOwner, RouteRegistry
+from tai42_skeleton.app.route_registry import (
+    CORE_OWNER,
+    GenerationView,
+    RouteOwner,
+    RouteRegistry,
+    method_to_action,
+)
 
 from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
 
@@ -37,7 +43,7 @@ def _record(
         summary="s",
         tags=["t"],
         authed=not public,
-        action=None if public else "write",
+        action=None if public else method_to_action(methods[0]),
         request_model=None,
         response_model=None,
         no_body_reason="test fixture: response body not under test",
@@ -66,6 +72,20 @@ async def test_declared_public_route_resolves_public_anonymously(monkeypatch) ->
     _wire(monkeypatch, _plugin_registry(), FakeAccessControlPg())
     ids = await v.resolve_resource_ids("/api/acme/one/chat/42", "GET")
     assert ids == [settings.public_resource_id]
+
+
+@pytest.mark.parametrize("public_first", [True, False], ids=["public-first", "signed-in-first"])
+async def test_a_public_page_answers_a_visitor_only_where_the_server_runs_it(monkeypatch, public_first: bool) -> None:
+    # Both routes match ``/login``; the server runs the one registered first.
+    settings = AccessControlSettings()
+    v = AccessControlVerifier(settings, providers=[])
+    registry = RouteRegistry()
+    pages = [("/api/acme/one/login", True), ("/api/acme/one/{id}", False)]
+    for path, public in pages if public_first else reversed(pages):
+        _record(registry, path, ["GET"], public=public)
+    _wire(monkeypatch, registry, FakeAccessControlPg())
+    resolved = await v.resolve_resource_ids("/api/acme/one/login", "GET")
+    assert (resolved == [settings.public_resource_id]) is public_first
 
 
 async def test_sibling_authed_method_is_not_opened_by_the_tier(monkeypatch) -> None:

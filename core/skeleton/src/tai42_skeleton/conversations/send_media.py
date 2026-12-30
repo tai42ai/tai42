@@ -8,7 +8,7 @@ refusal, with nothing of the send written.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -67,8 +67,20 @@ async def send_route(channel: str, our_identity: str) -> ConversationRoute | Non
         return None
 
 
+def resolved_address(address: ChannelAddress) -> Callable[[], Awaitable[ChannelAddress]]:
+    """The resolver :func:`open_send_claim` takes, for a send whose ``address`` is already resolved."""
+
+    async def resolve() -> ChannelAddress:
+        return address
+
+    return resolve
+
+
 async def open_send_claim(
-    media: Sequence[MediaItem], *, channel: str | None, resolve_address: Callable[[], ChannelAddress] | None
+    media: Sequence[MediaItem],
+    *,
+    channel: str | None,
+    resolve_address: Callable[[], Awaitable[ChannelAddress]] | None,
 ) -> SendClaim:
     """Take the media a send on ``channel`` names, as the principal acting; the claim of its record.
 
@@ -91,7 +103,7 @@ async def open_send_claim(
     target_refusal: Exception | None = None
     if channel is not None and resolve_address is not None:
         try:
-            address = resolve_address()
+            address = await resolve_address()
         except Exception as exc:
             target_refusal = exc
         else:
@@ -110,4 +122,4 @@ async def open_send_claim(
     return claim
 
 
-__all__ = ["SendClaim", "open_send_claim", "send_route"]
+__all__ = ["SendClaim", "open_send_claim", "resolved_address", "send_route"]

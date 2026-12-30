@@ -32,8 +32,8 @@ def _manager(tmp_path, monkeypatch) -> FileConfigManager:
 
 def test_read_manifest_tolerates_a_deferred_marker(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     # Boot/runtime read: an as-yet-unresolved required marker must NOT abort boot — the
-    # fleet import/convergence pattern supplies the env after boot. pyaml_env materializes
-    # the absent marker to its literal "N/A" default until the env write lands.
+    # fleet import/convergence pattern supplies the env after boot. The read materializes
+    # the absent marker to the literal "N/A" default until the env write lands.
     (tmp_path / "manifest.yml").write_text(_DANGLING, encoding="utf-8")
     mgr = _manager(tmp_path, monkeypatch)
     assert mgr.read_manifest()["db_url"] == "N/A"  # no raise

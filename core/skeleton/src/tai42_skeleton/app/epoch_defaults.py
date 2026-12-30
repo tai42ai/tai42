@@ -59,7 +59,7 @@ async def default_build_serving_app(epoch: Epoch) -> ASGIApp:
     on the epoch.
     """
     from tai42_skeleton.app.epoch import serving_app_builder
-    from tai42_skeleton.app.sub_mcp_app import SubAppLifespan
+    from tai42_skeleton.app.sub_mcp_lifespan import SubAppLifespan
 
     if epoch.core is None:
         raise RuntimeError("the generation under construction has no serving core — rebuild() did not install one")

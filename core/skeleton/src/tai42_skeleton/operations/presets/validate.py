@@ -1,6 +1,6 @@
-"""The dry-run verdict door: report whether a preset draft would be accepted.
+"""The dry-run doors, one per write that makes a preset's active version: the create's and the new version's.
 
-Runs the SAME pre-store checks the corresponding write route would.
+Each reports whether its write would accept the draft, running the checks the write runs and writing nothing.
 """
 
 from __future__ import annotations
@@ -9,132 +9,64 @@ from typing import Any
 
 from tai42_contract.manifest import ExtensionElement
 from tai42_contract.ownership import OwnershipAct
-from tai42_contract.presets import PresetBody, PresetInputMap, PresetOutputMap
-from tai42_contract.presets.errors import PresetNotFoundError
+from tai42_contract.presets import PresetInputMap, PresetOutputMap
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
 
-from tai42_skeleton.app import instance
-from tai42_skeleton.operations import BadRequestError, ConflictError, NotSupportedError, operation
-from tai42_skeleton.operations.adapter import validate_body
-from tai42_skeleton.operations.errors import OperationFailedError
+from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, NotSupportedError, operation
+from tai42_skeleton.operations.errors import ForbiddenError, OperationFailedError
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
-from tai42_skeleton.operations.presets.authoring import (
-    _combo_registry_error,
-    _dry_run_bind_error,
-    _dry_run_body_error,
-    _input_output_rules_error,
-    _input_schema_authoring_error,
-    _output_schema_error,
-    _write_validator_error,
-)
+from tai42_skeleton.operations.presets.authoring import _dry_run_body_error
 from tai42_skeleton.operations.presets.conflicted import refuse_conflicted
-from tai42_skeleton.operations.presets.models import PresetValidate
+from tai42_skeleton.operations.presets.create import checked_create_body
+from tai42_skeleton.operations.presets.models import PresetValidate, PresetVersionSave
 from tai42_skeleton.operations.presets.ownership import reached_preset
-from tai42_skeleton.operations.presets.readers import (
-    read_create_extensions,
-    read_edit_extensions,
-    read_input_map,
-    read_input_schema,
-    read_output_map,
-    read_output_schema,
-    read_state_binding,
+from tai42_skeleton.operations.presets.versions import (
+    LEFT_OUT,
+    active_version,
+    checked_version_body,
+    sent_version_draft,
 )
-from tai42_skeleton.operations.presets.taken_name import refuse_taken_name
 from tai42_skeleton.operations.presets.views import _verdict
-from tai42_skeleton.operations.reference_check import reference_fault_lines
-from tai42_skeleton.operations.reference_graph import (
-    assert_blob_references_resolve,
-    base_reference,
-    schema_references,
-)
 from tai42_skeleton.operations.response_models.presets import PresetValidateVerdict
 from tai42_skeleton.operations.versioning_gate import require_versioned_store
-from tai42_skeleton.presets.manager import preset_name_refusal
+
+#: The write's refusals of a draft, each a verdict here. Any other failure is not one and propagates.
+_REFUSALS = (BadRequestError, ConflictError, ForbiddenError)
 
 
-async def _validate_create(
+@operation(
+    summary="Validate a preset draft (dry-run)",
+    tags=["presets"],
+    errors=[BadRequestError, NotSupportedError, OperationFailedError],
+    request_model=PresetValidate,
+    response_model=PresetValidateVerdict,
+)
+async def validate_preset(
     name: str,
     base_tool: str,
-    description: str | None,
-    fixed_kwargs: dict[str, Any],
-    extensions: list[list[ExtensionElement]],
-    output_schema: TemplatedText | dict[str, Any] | None,
-    input_schema: TemplatedText | dict[str, Any] | None = None,
-    state_binding: StateBinding | None = None,
-    *,
-    input_map: TemplatedText | str | None = None,
-    output_map: TemplatedText | str | None = None,
-) -> dict[str, Any]:
-    """The create route's full pre-store verdict for a brand-new preset, as a verdict rather than a write.
-
-    Runs the exact ordered checks create runs before its store write (name safety →
-    quarantine → tool collision → duplicate → base rules), then the body model → combo →
-    schema → map rules → dry-run bake — as a ``valid``/``error`` verdict rather than a write. A
-    draft may omit ``description`` (``None``): the body rule's non-empty check is skipped for an
-    omitted value only, so an unfilled draft validates its structure and the create door applies
-    the rule; an explicit blank is a verdict.
-    """
-    name_refusal = preset_name_refusal(name)
-    if name_refusal is not None:
-        return _verdict(name_refusal)
-    try:
-        await refuse_taken_name(name)
-    except (BadRequestError, ConflictError) as exc:
-        return _verdict(exc.message)
-    base_refusal = instance.app.preset_manager.base_refusal(base_tool)
-    if base_refusal is not None:
-        return _verdict(base_refusal)
-    base_faults = await reference_fault_lines(
-        [base_reference(base_tool), *schema_references(output_schema, input_schema)]
-    )
-    if base_faults:
-        return _verdict("\n".join(base_faults))
-    return await _verdict_bind_chain(
-        base_tool,
-        fixed_kwargs,
-        name=name,
-        description=description,
-        output_schema=output_schema,
-        input_schema=input_schema,
-        input_map=input_map,
-        output_map=output_map,
-        extensions=extensions,
-        state_binding=state_binding,
-    )
-
-
-async def _verdict_bind_chain(
-    base_tool: str,
-    fixed_kwargs: dict[str, Any],
-    *,
-    name: str,
-    description: str | None,
-    output_schema: TemplatedText | dict[str, Any] | None,
-    input_schema: TemplatedText | dict[str, Any] | None = None,
-    input_map: TemplatedText | str | None = None,
-    output_map: TemplatedText | str | None = None,
+    description: str | None = None,
+    fixed_kwargs: dict[str, Any] | None = None,
     extensions: list[list[ExtensionElement]] | None = None,
+    output_schema: TemplatedText | dict[str, Any] | None = None,
+    input_schema: TemplatedText | dict[str, Any] | None = None,
+    input_map: PresetInputMap = None,
+    output_map: PresetOutputMap = None,
     state_binding: StateBinding | None = None,
 ) -> dict[str, Any]:
-    """The shared tail both modes run.
+    """Report whether a create would accept the draft, a taken name refused as the create refuses it.
 
-    Body model → combo → schema → map rules → bake → input support → validator → references → state binding.
-
-    Returns a verdict — the SAME chain the real create/save doors run, so the dry run never
-    reports valid on a draft the write door would 400. The draft is validated as the body
-    model first, as create validates it before its bind chain; ``extensions`` defaults to no
-    combos; ``description`` is ``None`` where a create draft omitted it. The document rules run
-    over the draft and its ``state_binding`` is validated (WITHOUT attaching) exactly as
-    create/save validate-and-attach it.
+    Both verdicts return 200; only a malformed request is a 400. A draft may leave ``description`` out,
+    which the create needs: every other rule is then judged. Nothing is written.
     """
+    require_versioned_store()
     try:
-        body = validate_body(
-            PresetBody,
+        body, _composed = await checked_create_body(
+            name,
             {
                 "base_tool": base_tool,
                 "description": description or "",
-                "fixed_kwargs": fixed_kwargs,
+                "fixed_kwargs": fixed_kwargs or {},
                 "extensions": extensions or [],
                 "output_schema": output_schema,
                 "input_schema": input_schema,
@@ -142,196 +74,52 @@ async def _verdict_bind_chain(
                 "output_map": output_map,
                 "state_binding": state_binding,
             },
-            "preset body",
         )
-    except BadRequestError as exc:
+    except _REFUSALS as exc:
         return _verdict(exc.message)
-    combos = body.extensions
-    combo_error = _combo_registry_error(combos)
-    if combo_error is not None:
-        return _verdict(combo_error)
-    schema_error = await _output_schema_error(output_schema, combos)
-    if schema_error is not None:
-        return _verdict(schema_error)
-    rules_error = await _input_output_rules_error(
-        name, extensions=combos, input_schema=input_schema, input_map=input_map, output_map=output_map
-    )
-    if rules_error is not None:
-        return _verdict(rules_error)
-    bind_error = await _dry_run_bind_error(
-        base_tool,
-        fixed_kwargs,
-        name=name,
-        description=body.description,
-        output_schema=output_schema,
-        input_schema=input_schema,
-        input_map=input_map,
-        output_map=output_map,
-        extensions=combos,
-    )
-    if bind_error is not None:
-        return _verdict(bind_error)
-    # A set ``input_schema`` over a base tool with no registered support is the same loud
-    # authoring error the write door raises — mirror it as an invalid verdict, never a
-    # silently-ignored schema the dry run passes.
-    input_schema_error = _input_schema_authoring_error(body)
-    if input_schema_error is not None:
-        return _verdict(input_schema_error)
-    write_validator_error = await _write_validator_error(name, body)
-    if write_validator_error is not None:
-        return _verdict(write_validator_error)
-    # The write doors' reference check; an extractor fault is not a verdict on the draft and propagates.
-    try:
-        await assert_blob_references_resolve(
-            base_reference(base_tool), base_tool, fixed_kwargs, "fixed_kwargs", body_root=True
-        )
-    except BadRequestError as exc:
-        return _verdict(exc.message)
-    # The document rules over the draft, its binding validated WITHOUT attaching — a dry run
-    # writes nothing. A store fault is not a verdict on the draft and propagates.
     return _verdict(await _dry_run_body_error(body, name=name, description_given=description is not None))
 
 
 @operation(
-    summary="Validate a preset draft (dry-run)",
+    summary="Validate a new preset version (dry-run)",
     tags=["presets"],
-    errors=[BadRequestError, NotSupportedError, OperationFailedError, *OWNER_ACT_ERRORS],
-    request_model=PresetValidate,
+    errors=[BadRequestError, NotFoundError, NotSupportedError, OperationFailedError, *OWNER_ACT_ERRORS],
+    request_model=PresetVersionSave,
     response_model=PresetValidateVerdict,
 )
-async def validate_preset(
+async def validate_version(
     name: str,
-    base_tool: str | None = None,
-    description: str | None = None,
     fixed_kwargs: dict[str, Any] | None = None,
-    extensions_present: bool = False,
-    extensions_value: Any = None,
-    output_schema_present: bool = False,
-    output_schema_value: Any = None,
-    input_schema_present: bool = False,
-    input_schema_value: Any = None,
-    input_map_present: bool = False,
-    input_map_value: PresetInputMap = None,
-    output_map_present: bool = False,
-    output_map_value: PresetOutputMap = None,
-    state_binding_present: bool = False,
-    state_binding_value: Any = None,
+    extensions: list[list[ExtensionElement]] | None = None,
+    output_schema: TemplatedText | dict[str, Any] | None = LEFT_OUT,
+    description: str | None = None,
+    input_schema: TemplatedText | dict[str, Any] | None = LEFT_OUT,
+    input_map: PresetInputMap = LEFT_OUT,
+    output_map: PresetOutputMap = LEFT_OUT,
+    state_binding: StateBinding | None = LEFT_OUT,
 ) -> dict[str, Any]:
-    """Report whether a preset draft would be accepted, running the SAME pre-store verdict the write route would.
+    """Report whether a save would accept the draft as a new version of the preset ``name``.
 
-    CREATE mode when no preset named ``name`` exists, VERSION mode when one does
-    (mode-resolved by a store lookup). Both verdicts return 200; only a malformed body is a
-    400. VERSION mode is a dry run of the owner's new version: a preset out of the caller's
-    reach is a 404.
+    The draft is read as the save reads it: a field left out keeps the active version's value, ``null``
+    clears a schema, a map or the state binding, ``[]`` the extensions. Both verdicts return 200. The
+    owner's act: a name no preset holds, or one out of the caller's reach, is a 404. Nothing is written.
     """
-    # Mode resolution needs the store; refuse cleanly on a store-less deploy exactly
-    # as the create route does before anything else.
     require_versioned_store()
-
-    store = instance.app.presets.store
-    try:
-        await store.get_preset(name)
-        active = await store.get_active_body(name)
-    except PresetNotFoundError:
-        active = None
-    else:
-        await reached_preset(name, OwnershipAct.NEW_VERSION)
-
-    if active is None:
-        # CREATE mode — base_tool is required (mirrors create's own 400), and the
-        # extension combos read under create semantics (explicit ``[]`` is rejected).
-        if base_tool is None:
-            raise BadRequestError("body must contain a non-empty string 'base_tool'")
-        extensions = read_create_extensions(extensions_present, extensions_value)
-        output_schema = read_output_schema(output_schema_value) if output_schema_present else None
-        input_schema = read_input_schema(input_schema_value) if input_schema_present else None
-        input_map = read_input_map(input_map_value) if input_map_present else None
-        output_map = read_output_map(output_map_value) if output_map_present else None
-        state_binding = read_state_binding(state_binding_value) if state_binding_present else None
-        return await _validate_create(
-            name,
-            base_tool,
-            description,
-            fixed_kwargs or {},
-            extensions,
-            output_schema,
-            input_schema,
-            state_binding,
-            input_map=input_map,
-            output_map=output_map,
-        )
-
-    # VERSION mode. A quarantined-but-still-bindable preset validates as invalid with the
-    # write doors' own refusal of a conflicted record, as a verdict.
+    await reached_preset(name, OwnershipAct.NEW_VERSION)
     try:
         refuse_conflicted(name)
-    except ConflictError as exc:
+        active = await active_version(name)
+        draft = sent_version_draft(
+            fixed_kwargs=fixed_kwargs,
+            extensions=extensions,
+            description=description,
+            output_schema=output_schema,
+            input_schema=input_schema,
+            input_map=input_map,
+            output_map=output_map,
+            state_binding=state_binding,
+        )
+        body = await checked_version_body(name, active.body, draft)
+    except _REFUSALS as exc:
         return _verdict(exc.message)
-
-    # base_tool carries forward and is not a version field; a provided value that
-    # differs is a loud verdict, never ignored.
-    if base_tool is not None and base_tool != active.base_tool:
-        return _verdict("base_tool differs from the preset's active base tool; a version cannot change the base tool")
-    # ``description`` IS a version field: None carries forward, an explicit string sets it;
-    # the body rule refuses a blank result.
-    new_description = active.description if description is None else description
-    edit_extensions = read_edit_extensions(extensions_present, extensions_value)
-    new_extensions = active.extensions if edit_extensions is None else edit_extensions
-    new_output_schema = read_output_schema(output_schema_value) if output_schema_present else active.output_schema
-    # ``input_schema`` is a version field under the SAME presence-flag carry-forward as
-    # output_schema: PRESENT (even ``null``) is the deliberate value, ABSENT carries the
-    # active value forward — mirroring the save-version door exactly.
-    new_input_schema = read_input_schema(input_schema_value) if input_schema_present else active.input_schema
-    # The maps follow the same presence-flag carry-forward.
-    new_input_map = read_input_map(input_map_value) if input_map_present else active.input_map
-    new_output_map = read_output_map(output_map_value) if output_map_present else active.output_map
-    # ``state_binding`` is a version field under the SAME presence-flag carry-forward:
-    # PRESENT (even ``null``) is the deliberate value (``null`` clears the binding), ABSENT
-    # carries the active binding forward — mirroring the save-version door exactly.
-    new_state_binding = read_state_binding(state_binding_value) if state_binding_present else active.state_binding
-
-    return await _validate_version(
-        name,
-        active.base_tool,
-        active.fixed_kwargs if fixed_kwargs is None else fixed_kwargs,
-        description=new_description,
-        output_schema=new_output_schema,
-        input_schema=new_input_schema,
-        input_map=new_input_map,
-        output_map=new_output_map,
-        extensions=new_extensions,
-        state_binding=new_state_binding,
-    )
-
-
-async def _validate_version(
-    name: str,
-    base_tool: str,
-    new_fixed_kwargs: dict[str, Any],
-    *,
-    description: str,
-    output_schema: TemplatedText | dict[str, Any] | None,
-    input_schema: TemplatedText | dict[str, Any] | None,
-    input_map: TemplatedText | str | None,
-    output_map: TemplatedText | str | None,
-    extensions: list[list[ExtensionElement]] | None,
-    state_binding: StateBinding | None,
-) -> dict[str, Any]:
-    """VERSION mode's verdict over the resolved fields: base and schema-id references → the shared tail."""
-    base_faults = await reference_fault_lines(
-        [base_reference(base_tool), *schema_references(output_schema, input_schema)]
-    )
-    if base_faults:
-        return _verdict("\n".join(base_faults))
-    return await _verdict_bind_chain(
-        base_tool,
-        new_fixed_kwargs,
-        name=name,
-        description=description,
-        output_schema=output_schema,
-        input_schema=input_schema,
-        input_map=input_map,
-        output_map=output_map,
-        extensions=extensions,
-        state_binding=state_binding,
-    )
+    return _verdict(await _dry_run_body_error(draft.admitted(body), name=name, description_given=True))

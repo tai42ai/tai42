@@ -18,8 +18,10 @@ as plain text.
 :func:`~tai42_skeleton.conversations.turn._resolve_channel_route` seam), refuses loudly when
 the resolved target has multichannel turned off, and otherwise mints a fresh single-use code
 for the ``sender`` address — rotating out any code already open for that same conversation. The
-RAW code is returned once, here, and never stored recoverably; composing an invite (typed code,
-or a channel-web ``?tai_pair=`` URL) around it is the operator's job, never the platform's.
+RAW code is returned once, here, and is never a key or a value of the code's store; the text that
+carries it to its recipient is kept in the conversation for that delivery and read there by nothing
+else, and a message ``notify_user`` sends stands whole in the notifications feed. Composing an invite
+(typed code, or a channel-web ``?tai_pair=`` URL) around it is the operator's job, never the platform's.
 """
 
 from __future__ import annotations
@@ -27,11 +29,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
-from tai42_contract.conversations import PAIR_CODE_PATTERN, MultichannelDisabledError
+from tai42_contract.conversations import PAIR_CODE_PATTERN, ConversationRoute, MultichannelDisabledError
 
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.address import canonical_address
 from tai42_skeleton.conversations.pair_codes import MintingConversation
+from tai42_skeleton.conversations.route_settings import route_settings
 
 
 @dataclass(frozen=True)
@@ -75,6 +78,13 @@ def classify(text: str) -> PairingAction:
     if match is not None:
         return Redeem(match.group(0))
     return Passthrough()
+
+
+async def mint_on_route(route: ConversationRoute, conversation: MintingConversation) -> tuple[str, datetime]:
+    """Mint a fresh pair code for ``conversation``, valid for ``route``'s pair-code lifetime: ``(code, expires_at)``."""
+    manager = cache.get_conversations_manager()
+    ttl_seconds = route_settings(route, manager.settings).pair_code_ttl_seconds
+    return await manager.pair_codes.mint(conversation, ttl_seconds)
 
 
 async def mint_pairing_code(channel: str, our_identity: str, sender: str) -> tuple[str, datetime]:
@@ -122,7 +132,7 @@ async def mint_pairing_code(channel: str, our_identity: str, sender: str) -> tup
         # conversation by, so the code redeems onto exactly this sender's thread.
         address=canonical_address(sender),
     )
-    return await manager.pair_codes.mint(conversation)
+    return await mint_on_route(route, conversation)
 
 
-__all__ = ["Link", "PairingAction", "Passthrough", "Redeem", "Unlink", "classify", "mint_pairing_code"]
+__all__ = ["Link", "PairingAction", "Passthrough", "Redeem", "Unlink", "classify", "mint_on_route", "mint_pairing_code"]

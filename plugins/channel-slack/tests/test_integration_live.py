@@ -1,6 +1,6 @@
 """Live integration tests against a real Slack workspace + Redis.
 
-Run with ``pytest -m integration``. Reads ``CHANNEL_SLACK_BOT_TOKEN`` /
+Run with ``pytest -m integration``. Reads ``SLACK_LIVE_TEST_BOT_TOKEN`` /
 ``CHANNEL_SLACK_DEFAULT_RECIPIENT`` / ``CHANNEL_SLACK_REDIS_URL`` from the
 environment; a selected test fails, naming each one that is unset. Outbound only:
 the reply leg is human-by-definition (proven by the offline flow tests), and nothing polls
@@ -18,16 +18,21 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 import redis.asyncio as redis_asyncio
+from pydantic import SecretStr
 from tai42_contract.channels import ChannelDelivery, ChannelDeliveryError
 from tai42_kit.clients.impl.http import HttpxClient
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.settings import reset_all_settings
 
 from tai42_channel_slack.channel import SlackChannel
+from tai42_channel_slack.client import auth_test
+from tai42_channel_slack.correlation import thread_key
+
+from .conftest import TEST_CONNECTION_ID, make_connection
 
 pytestmark = pytest.mark.integration
 
-_ENV_KEYS = ("CHANNEL_SLACK_BOT_TOKEN", "CHANNEL_SLACK_DEFAULT_RECIPIENT", "CHANNEL_SLACK_REDIS_URL")
+_ENV_KEYS = ("SLACK_LIVE_TEST_BOT_TOKEN", "CHANNEL_SLACK_DEFAULT_RECIPIENT", "CHANNEL_SLACK_REDIS_URL")
 
 _CORR_PREFIX = "channel:slack:corr:"
 
@@ -45,15 +50,21 @@ def _creds() -> dict[str, str]:
 
 
 @pytest.fixture
-async def live_clients(stub_app) -> AsyncIterator[redis_asyncio.Redis]:
-    """Real clients wired through the same stub facets the unit tests use."""
+async def live_clients(stub_app, connectors, monkeypatch) -> AsyncIterator[redis_asyncio.Redis]:
+    """Real clients, and the token's own workspace connected, through the stub facets the unit tests use."""
     creds = _creds()
+    monkeypatch.setenv("CHANNEL_SLACK_DEFAULT_CONNECTION", TEST_CONNECTION_ID)
     reset_all_settings()
     http = httpx.AsyncClient()
     redis = redis_asyncio.Redis.from_url(creds["CHANNEL_SLACK_REDIS_URL"], decode_responses=True)
     stub_app.clients.by_class[HttpxClient] = http
     stub_app.clients.by_class[RedisClient] = redis
     try:
+        token = creds["SLACK_LIVE_TEST_BOT_TOKEN"]
+        account = await auth_test(SecretStr(token))
+        connectors.connections[TEST_CONNECTION_ID] = make_connection(
+            workspace_id=account["team_id"], bot_user_id=account["user_id"], token=token
+        )
         yield redis
     finally:
         stub_app.clients.by_class.pop(HttpxClient, None)
@@ -77,9 +88,9 @@ async def test_deliver_posts_real_message(live_clients):
 
     outcome = await SlackChannel().deliver(delivery)
 
-    # The outcome carries the posted ts, which keys the correlation entry.
+    # The outcome names the workspace, the conversation and the posted ts, which key the correlation entry.
     [ts] = outcome.message_ids
-    stored_key = f"{_CORR_PREFIX}{ts}"
+    stored_key = f"{_CORR_PREFIX}{thread_key(outcome.our_identity, outcome.address, ts)}"
     stored = await redis.get(stored_key)
     assert stored is not None, "no correlation entry found for the delivered question"
     assert json.loads(stored)["callback_url"] == callback_url

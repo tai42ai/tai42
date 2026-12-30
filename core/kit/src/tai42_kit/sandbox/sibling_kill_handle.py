@@ -76,7 +76,8 @@ class SiblingKillExecHandle(SandboxExecHandle):
     checked. An exec whose stream shows it ended (:meth:`_ended_in_stream`) reads on to its end,
     past the grace. A stream still open past the grace otherwise is the runtime failing to end
     it, the provider's :meth:`_grace_error`, and the handle closes it. Until the stream ends,
-    or the grace does, the exec's stdin stays open to writes and to its end-of-input.
+    or the grace does, the exec's stdin stays open to writes and to its end-of-input. An exec
+    with no deadline runs, and its output is waited for, until it ends or a caller's kill does.
     """
 
     # How long the reader waits, summed, on the stream of an exec over by a stop before that
@@ -84,10 +85,9 @@ class SiblingKillExecHandle(SandboxExecHandle):
     # runtime takes to end the stream of an exec that has exited with nothing holding its output.
     _status_grace_seconds: ClassVar[float]
 
-    def __init__(self, *, exec_id: str, deadline: ExecDeadline) -> None:
-        """Bind the handle to exec ``exec_id``, bounded by the exec's ``deadline``."""
+    def __init__(self, *, exec_id: str, deadline: ExecDeadline | None) -> None:
+        """Bind the handle to exec ``exec_id``, bounded by the exec's ``deadline``, ``None`` by none."""
         self._exec_id = exec_id
-        self._deadline = deadline
         self._write_lock = asyncio.Lock()
         # Keeps the reads of the exec's stream one at a time: the reader's, and the deadline
         # kill's drain of what a signalled exec's stream carries.
@@ -266,8 +266,8 @@ class SiblingKillExecHandle(SandboxExecHandle):
         drained it.
         """
         while True:
-            if not self._stopped and self._deadline_stop.due():
-                await self._deadline_verdict()
+            if not self._stopped and (deadline := self._deadline_stop.due()) is not None:
+                await self._deadline_verdict(deadline)
                 continue
             if self._counted_messages:
                 return self._counted_messages.popleft()
@@ -275,26 +275,24 @@ class SiblingKillExecHandle(SandboxExecHandle):
                 raise self._drain_error
             if self._stream_ended:
                 return None
-            read, message = await self._read_within(max(self._bound_left(), 0.0))
+            read, message = await self._read_within(self._bound_left())
             if read:
                 return message
-            if not self._stopped or self._bound_left() > 0:
+            if not self._stopped or self._grace_left is None or self._grace_left > 0:
                 continue
             if self._ended_in_stream():
                 return await self._read_stream()
             self._grace_expired = True
             return None
 
-    def _bound_left(self) -> float:
-        """The time left of the read's bound: the grace's, once armed, or else the deadline's."""
-        if self._grace_left is None:
-            return self._deadline.at - asyncio.get_running_loop().time()
-        return self._grace_left
+    def _bound_left(self) -> float | None:
+        """The time left of the read's bound: the grace's, once armed, or else the deadline's, ``None`` with none."""
+        return self._deadline_stop.left() if self._grace_left is None else self._grace_left
 
-    async def _read_within(self, bound: float) -> tuple[bool, Any]:
+    async def _read_within(self, bound: float | None) -> tuple[bool, Any]:
         """Read the stream's next message, waiting at most ``bound``, a wake ending the wait first.
 
-        A message the stream holds already is read with a zero ``bound`` too. The time the read
+        A message the stream holds already is read with a ``bound`` that has passed too. The time the read
         waits is spent off the grace, when the grace was armed as the read began.
         """
         loop = asyncio.get_running_loop()
@@ -306,7 +304,7 @@ class SiblingKillExecHandle(SandboxExecHandle):
             if spends_grace and self._grace_left is not None:
                 self._grace_left -= loop.time() - started
 
-    async def _deadline_verdict(self) -> None:
+    async def _deadline_verdict(self, deadline: ExecDeadline) -> None:
         """Await the deadline's stop, started now should its timer not have run yet; an exec it found running times out.
 
         A caller's kill that returned meanwhile wins over the timeout. The timeout drops the
@@ -315,7 +313,7 @@ class SiblingKillExecHandle(SandboxExecHandle):
         verdict = await asyncio.shield(self._deadline_stop.start())
         if verdict.ran_past and not self._stopped:
             self._counted_messages.clear()
-            raise self._timeout_error(verdict.notes)
+            raise self._timeout_error(deadline, verdict.notes)
 
     async def _read_stream(self) -> Any:
         """The next message of the exec's stream, or ``None`` at its end, read one at a time.
@@ -352,10 +350,10 @@ class SiblingKillExecHandle(SandboxExecHandle):
         if chunk is not None:
             self._count(chunk)
 
-    def _timeout_error(self, notes: tuple[str, ...]) -> SandboxExecTimeoutError:
-        """The deadline's timeout, with the counts of the exec's output and carrying ``notes``, then the count's own."""
+    def _timeout_error(self, deadline: ExecDeadline, notes: tuple[str, ...]) -> SandboxExecTimeoutError:
+        """The timeout of ``deadline``, with the counts of the exec's output, carrying ``notes`` and the count's own."""
         timeout = SandboxExecTimeoutError(
-            timeout_seconds=self._deadline.timeout_seconds, stdout_len=self._stdout_len, stderr_len=self._stderr_len
+            timeout_seconds=deadline.timeout_seconds, stdout_len=self._stdout_len, stderr_len=self._stderr_len
         )
         for note in (*notes, *self._count_notes):
             timeout.add_note(note)

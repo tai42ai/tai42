@@ -1,46 +1,46 @@
-"""Settings: env round-trips, secret hygiene, and the fail-closed require helpers."""
+"""Settings: env round-trips, no account value among them, and the fail-closed require helper."""
 
 from __future__ import annotations
 
 import pytest
-from pydantic import SecretStr, ValidationError
+from pydantic import ValidationError
 from tai42_contract.channels import ChannelDeliveryError
-from tai42_kit.settings import NotConfiguredError, require_secret, reset_all_settings
+from tai42_kit.settings import reset_all_settings
 
 from tai42_channel_twilio.settings import (
     TwilioRedisSettings,
     TwilioSettings,
-    require_delivery_secret,
     require_delivery_setting,
     twilio_redis_settings,
     twilio_settings,
 )
 
+from .conftest import DEFAULT_CONNECTION_ID
+
 
 def test_env_round_trip(twilio_env):
     settings = TwilioSettings()
-    assert settings.account_sid == "ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-    assert settings.auth_token is not None
-    assert settings.auth_token.get_secret_value() == "testtoken"
-    # "From" arrives via the full-name alias, not the env_prefix.
-    assert settings.from_number == "+15550000001"
+    assert settings.default_connection == DEFAULT_CONNECTION_ID
     assert settings.default_recipient == "+15550000002"
     assert settings.allowed_recipients == ["+15550000003", "whatsapp:+15550000004"]
 
 
-def test_secrets_never_surface_in_repr_or_dump(twilio_env):
-    settings = TwilioSettings()
-    for exposed in (repr(settings), str(settings.model_dump())):
-        assert "testtoken" not in exposed
+def test_no_setting_holds_an_account_value():
+    assert set(TwilioSettings.model_fields) == {
+        "default_connection",
+        "allowed_recipients",
+        "default_recipient",
+        "api_base_url",
+        "http_timeout_seconds",
+        "dedupe_ttl",
+    }
 
 
 def test_no_env_constructs_cleanly_all_none(no_twilio_env):
-    # A library import never demands configuration: every credential/target
+    # A library import never demands configuration: every target
     # field defaults None.
     settings = TwilioSettings()
-    assert settings.account_sid is None
-    assert settings.auth_token is None
-    assert settings.from_number is None
+    assert settings.default_connection is None
     assert settings.allowed_recipients == []
     assert settings.default_recipient is None
 
@@ -93,37 +93,12 @@ def test_require_delivery_setting_raises_delivery_error_naming_env_var():
 
 
 def test_require_delivery_setting_empty_raises_delivery_error():
-    with pytest.raises(ChannelDeliveryError, match="set CHANNEL_TWILIO_FROM"):
-        require_delivery_setting("", "CHANNEL_TWILIO_FROM")
+    with pytest.raises(ChannelDeliveryError, match="set CHANNEL_TWILIO_DEFAULT_CONNECTION"):
+        require_delivery_setting("", "CHANNEL_TWILIO_DEFAULT_CONNECTION")
 
 
 def test_require_delivery_setting_passes_value_through():
     assert require_delivery_setting("+15550000002", "CHANNEL_TWILIO_DEFAULT_RECIPIENT") == "+15550000002"
-
-
-def test_require_delivery_secret_unset_raises_delivery_error_naming_env_var():
-    with pytest.raises(ChannelDeliveryError, match="set CHANNEL_TWILIO_AUTH_TOKEN"):
-        require_delivery_secret(None, "CHANNEL_TWILIO_AUTH_TOKEN")
-
-
-def test_require_delivery_secret_empty_raises_delivery_error():
-    with pytest.raises(ChannelDeliveryError, match="set CHANNEL_TWILIO_AUTH_TOKEN"):
-        require_delivery_secret(SecretStr(""), "CHANNEL_TWILIO_AUTH_TOKEN")
-
-
-def test_require_delivery_secret_returns_plaintext():
-    assert require_delivery_secret(SecretStr("tok"), "CHANNEL_TWILIO_AUTH_TOKEN") == "tok"
-
-
-def test_empty_env_secret_is_treated_as_missing(no_twilio_env, monkeypatch: pytest.MonkeyPatch):
-    # env_ignore_empty: an empty CHANNEL_TWILIO_AUTH_TOKEN= leaves the field
-    # None, so require_secret raises through the same fail-closed helper.
-    monkeypatch.setenv("CHANNEL_TWILIO_AUTH_TOKEN", "")
-    reset_all_settings()
-    settings = TwilioSettings()
-    assert settings.auth_token is None
-    with pytest.raises(NotConfiguredError, match="CHANNEL_TWILIO_AUTH_TOKEN"):
-        require_secret(settings.auth_token, "Twilio channel", "CHANNEL_TWILIO_AUTH_TOKEN")
 
 
 def test_api_base_url_default_and_override(no_twilio_env, monkeypatch: pytest.MonkeyPatch):

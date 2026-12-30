@@ -7,7 +7,8 @@ process; the plugin app is built from the ``CELERY_*`` environment, as the test 
 and its ``solo`` worker consumes ``QUEUE`` under ``HOSTNAME`` while the hub runs as the fork
 gate's engine loop, as the worker runtime runs it. It runs apart from the test process because
 Celery keeps a worker's running and revoked tasks process-wide: a second worker in the test
-process would answer for the first one's tasks. The process stops warmly on ``SIGTERM``.
+process would answer for the first one's tasks. The process stops warmly on celery's
+remote ``shutdown`` command.
 """
 
 from __future__ import annotations

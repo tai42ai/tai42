@@ -10,10 +10,10 @@ from tai42_contract.agent_kinds import AgentKind
 from tai42_contract.connectors import expand_way_hosts
 from tai42_contract.connectors.models import ConnectionRecord
 from tai42_contract.connectors.providers import ConnectorDescriptor, ConnectorWay
+from tai42_kit.utils.error_text import error_text
 
+from tai42_skeleton.connectors.providers.registry import usable_connector
 from tai42_skeleton.connectors.runtime.resolver import chosen_signin_record
-from tai42_skeleton.connectors.service.connection_service.validation import installed_connector
-from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.sessions.signin_order import SigninFallback, signin_credential
 
 
@@ -45,7 +45,7 @@ def _fallback_way_hosts(fallback: SigninFallback, connector: ConnectorDescriptor
 
 
 async def _read_way_hosts(connector_id: str, kind: AgentKind, owner: str) -> list[str]:
-    connector = installed_connector(connector_id).connector
+    connector = (await usable_connector(connector_id, owner)).descriptor
     credential = await signin_credential(connector_id, kind.signin_fallback_setting, owner, chosen_signin_record)
     if credential is None:
         return []

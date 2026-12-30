@@ -117,15 +117,15 @@ async def test_a_disabled_record_its_owner_shares_stays_in_the_view_until_enable
 ) -> None:
     stack = ownership_stack
     admin = await sign_in_person(stack, uniq, role="admin")
-    maker = seed_principal(stack, uniq)
+    maker = await sign_in_person(stack, uniq, role="editor")
     name = slug(uniq, "shared-disabled")
-    await create_owned(stack, PRESETS, maker, name)
+    await PRESETS.create(maker.account, name, None, {}, 200)
     await act_on_team_thing(admin.key, PRESETS.kind_key, name, "disable")
-    await PRESETS.share(as_key(stack, maker), name, "*")
+    await PRESETS.share(maker.account, name, "*")
 
-    rows = await team_things_rows(admin.key, owners=[maker.owner_id], kind=PRESETS.kind_key)
-    assert rows == [{"name": name, "kind": PRESETS.kind_key, "owner": maker.owner_id, "enabled": False}]
+    rows = await team_things_rows(admin.key, owners=[maker.principal], kind=PRESETS.kind_key)
+    assert rows == [{"name": name, "kind": PRESETS.kind_key, "owner": maker.principal, "enabled": False}]
 
     await act_on_team_thing(admin.key, PRESETS.kind_key, name, "enable")
 
-    assert await team_things_rows(admin.key, owners=[maker.owner_id], kind=PRESETS.kind_key) == []
+    assert await team_things_rows(admin.key, owners=[maker.principal], kind=PRESETS.kind_key) == []

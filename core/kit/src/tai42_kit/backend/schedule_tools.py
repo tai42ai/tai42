@@ -17,7 +17,7 @@ entered it decided (the backup restore), as they are given, and is refused outsi
 answers every stored schedule to the platform's own export alone.
 """
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -36,12 +36,15 @@ from tai42_contract.backend.scheduling import (
 )
 from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.ownership import (
+    LockRecords,
     OwnedKindRegistration,
     OwnershipAct,
     RecordDisabledError,
     RecordOutOfReachError,
+    RemovedRecords,
     sharing_act,
 )
+from tai42_contract.sessions import AGENT_TEMPLATE_KIND, SESSION_KIND
 
 from tai42_kit.backend.job_arguments import job_arguments
 from tai42_kit.backend.schedule_writes import (
@@ -49,13 +52,12 @@ from tai42_kit.backend.schedule_writes import (
     check_name_supported,
     check_next_run_supported,
     owned_schedule,
-    owned_stored_schedule,
     written_ownership,
 )
 from tai42_kit.backend.settings import BackendDispatchSettings
 from tai42_kit.backend.tool_surface import UnsupportedBackendTool, backend_tool
-from tai42_kit.backend.worker_fire import register_schedule_fire_store
-from tai42_kit.ownership import whole_store_registration
+from tai42_kit.backend.worker_fire import record_fire_error, register_schedule_fire_store
+from tai42_kit.ownership import held_name_gone, records_to_remove, whole_store_registration
 from tai42_kit.utils.runtime.schedule_util import normalize_schedule
 from tai42_kit.utils.schedule_export import assert_platform_schedule_export
 from tai42_kit.utils.schedule_subject import (
@@ -64,6 +66,7 @@ from tai42_kit.utils.schedule_subject import (
     SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
     SCHEDULE_TARGET_KIND_ARG,
     assert_platform_schedule_write,
+    pop_schedule_input,
     pop_schedule_target_kind,
 )
 
@@ -115,11 +118,11 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
     the stored job kwargs carry the fired tool under. ``label`` is the backend's name, as a
     refusal names it. ``module`` is the backend package the tools are registered as tools of
     (:func:`~tai42_kit.backend.tool_surface.backend_tool`). ``store`` is also where the worker
-    records a schedule's refused fire (:func:`~tai42_kit.backend.worker_fire.register_schedule_fire_store`),
+    records a schedule's failed fire (:func:`~tai42_kit.backend.worker_fire.register_schedule_fire_store`),
     so the listing reads the row error the fire writes.
     """
     register_schedule_fire_store(store)
-    tai42_app.ownership.register(schedule_registration(store))
+    tai42_app.ownership.register(schedule_registration(store, settings))
     tool = backend_tool(module)
 
     def status(state: str, name: str) -> dict[str, Any]:
@@ -161,18 +164,23 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         """Every stored schedule by name: a store promises no order."""
         return sorted(await store.read_all(), key=lambda stored: stored.name)
 
-    async def owner_wrote[T](name: str, act: OwnershipAct, write: Callable[[OwnedSchedule], Awaitable[T]]) -> T | None:
-        """``write`` made as the owner's ``act`` on the schedule ``name`` under its lock; ``None`` where not reached."""
+    async def owner_wrote[T](name: str, act: OwnershipAct, write: Callable[[StoredSchedule], Awaitable[T]]) -> T | None:
+        """``write`` made as the owner's ``act`` on the schedule ``name`` under its lock; ``None`` where not reached.
+
+        ``write`` is handed the schedule as read under the lock.
+        """
+        locked: list[StoredSchedule] = []
 
         async def read() -> OwnedSchedule:
-            stored = await owned_stored_schedule(store, name)
+            stored = await store.read(name)
             if stored is None:
                 raise RecordOutOfReachError(SCHEDULE_KIND, name)
-            return stored
+            locked.append(stored)
+            return owned_schedule(stored)
 
         try:
-            async with tai42_app.ownership.owners_write(SCHEDULE_KIND, name, act, read=read) as record:
-                return await write(record)
+            async with tai42_app.ownership.owners_write(SCHEDULE_KIND, name, act, read=read):
+                return await write(locked[-1])
         except RecordOutOfReachError:
             return None
 
@@ -309,18 +317,19 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
 
     @tool
     async def backend_delete_schedule(name: str) -> dict[str, Any]:
-        """Delete a schedule, its owner's act.
+        """Delete a schedule, its owner's act. The media its stored input held go with it.
 
         Replies ``{"status": "deleted", "name"}``, or ``not_found`` when no schedule of that name is
         the caller's own.
         """
-        deleted = await owner_wrote(name, OwnershipAct.DELETE, lambda _: store.delete(name))
+        deleted = await owner_wrote(name, OwnershipAct.DELETE, lambda stored: removed_schedule(store, stored))
         return status("deleted" if deleted else "not_found", name)
 
     async def reshare_schedule(name: str, share_with: list[str] | Literal["*"] | None) -> dict[str, Any]:
-        async def reshare(record: OwnedSchedule) -> OwnedSchedule | None:
-            updated = record.reshared(share_with)
-            return updated if await store.set_ownership(name, updated.stored_ownership()) else None
+        async def reshare(stored: StoredSchedule) -> OwnedSchedule | None:
+            updated = owned_schedule(stored).reshared(share_with)
+            await tai42_app.ownership.check_share_with(share_with)
+            return updated if await store.set_ownership(name, updated) else None
 
         updated = await owner_wrote(name, sharing_act(share_with), reshare)
         if updated is None:
@@ -334,6 +343,8 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
     async def backend_share_schedule(name: str, share_with: list[str] | Literal["*"]) -> dict[str, Any]:
         """Share a schedule with the principals named, or with ``"*"`` (the whole deployment), its owner's act.
 
+        A principal that does not exist is refused ``principal <id> does not exist``, and ``"*"`` to a caller
+        who may not share with everyone; nothing is shared then.
         Replies ``{"status": "shared", "name", "shared_with"}``, or ``not_found`` when no schedule
         of that name is the caller's own.
         """
@@ -471,14 +482,93 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         ).model_dump()
 
 
-def schedule_registration(store: ScheduleStore) -> OwnedKindRegistration:
-    """The schedule kind's ownership registration over ``store``."""
+async def removed_schedule(store: ScheduleStore, stored: StoredSchedule) -> bool:
+    """Remove the schedule ``stored`` and let go of the media its stored input holds; whether one was stored."""
+    held = pop_schedule_input(dict(stored.kwargs))
+    if held is None or not held.attachments:
+        return await store.delete(stored.name)
+    async with tai42_app.media.record_media_let_go("schedule", stored.name, held.attachments, ()):
+        return await store.delete(stored.name)
+
+
+def _targets_gone(removed: RemovedRecords) -> dict[tuple[ConversationTargetKind, str], str]:
+    """The words of each target a schedule may name that went with ``removed``, by the target's kind and name.
+
+    An agent template or a session is a target by its record's name, a tool by the name it was served under.
+    """
+    gone: dict[tuple[ConversationTargetKind, str], str] = {
+        ("tool", name): held_name_gone("tool", name) for name in removed.served_names
+    }
+    if removed.kind == AGENT_TEMPLATE_KIND:
+        gone |= {("agent", name): held_name_gone(removed.kind.noun.one, name) for name in removed.names}
+    if removed.kind == SESSION_KIND:
+        gone |= {("session", name): held_name_gone(removed.kind.noun.one, name) for name in removed.names}
+    return gone
+
+
+async def _pause_schedules_on(
+    store: ScheduleStore,
+    gone: dict[tuple[ConversationTargetKind, str], str],
+    tool_name_arg: str,
+    lock: LockRecords,
+) -> None:
+    """Pause each schedule whose target is one of ``gone``, the target's words its row's error.
+
+    The schedules are locked, then read again, so one deleted or pointed at another target since the
+    listing is left as it is. A store that holds no paused schedule takes the error alone.
+    """
+
+    def words_for(stored: StoredSchedule) -> str | None:
+        target_kind, target_name, _ = split_fired_target(stored.name, stored.kwargs, tool_name_arg)
+        return gone.get((target_kind, target_name))
+
+    if not gone:
+        return
+    candidates = [stored.name for stored in await store.read_all() if words_for(stored) is not None]
+    if not candidates:
+        return
+    await lock(candidates)
+    for name in candidates:
+        stored = await store.read(name)
+        words = None if stored is None else words_for(stored)
+        if words is None:
+            continue
+        if store.holds_paused:
+            await store.set_paused(name, True)
+        await record_fire_error(store, name, words)
+
+
+def schedule_registration(
+    store: ScheduleStore, settings: Callable[[], BackendDispatchSettings]
+) -> OwnedKindRegistration:
+    """The schedule kind's ownership registration over ``store``.
+
+    ``settings`` is read for the argument the stored job kwargs carry the fired target under.
+    """
 
     async def read_all() -> list[tuple[str, OwnedSchedule]]:
         return [(stored.name, owned_schedule(stored)) for stored in await store.read_all()]
 
     async def rewrite(name: str, _as_read: OwnedSchedule, record: OwnedSchedule) -> None:
-        if not await store.set_ownership(name, record.stored_ownership()):
+        if not await store.set_ownership(name, record):
             raise RecordOutOfReachError(SCHEDULE_KIND, name)
 
-    return whole_store_registration(SCHEDULE_KIND, read_all=read_all, rewrite=rewrite)
+    async def remove_with_owner(owner: str, names: Sequence[str]) -> list[str]:
+        stored = {schedule.name: schedule for schedule in await store.read_all()}
+        leaving = records_to_remove(owner, names, ((name, schedule.ownership) for name, schedule in stored.items()))
+        for name, ownership in leaving.items():
+            if ownership is not None:
+                await removed_schedule(store, stored[name])
+        return list(leaving)
+
+    async def told(removed: RemovedRecords, lock: LockRecords) -> None:
+        await _pause_schedules_on(store, _targets_gone(removed), settings().tool_name_arg, lock)
+
+    return whole_store_registration(
+        SCHEDULE_KIND,
+        read_all=read_all,
+        rewrite=rewrite,
+        remove_with_owner=remove_with_owner,
+        told=told,
+        share_route="/api/schedules/{schedule_name}/share",
+    )

@@ -106,6 +106,33 @@ async def test_on_conflict_replaces_row_in_place(store: tuple[MarketplaceInstall
     assert [r.ref for r in await s.list_installed() if token in r.ref] == [ref]
 
 
+async def test_restore_puts_a_replaced_row_back_whole(store: tuple[MarketplaceInstallStore, str]) -> None:
+    s, token = store
+    ref = f"tai42/{token}-tool"
+    await s.record(
+        ref,
+        "1.0.0",
+        "pypi",
+        None,
+        None,
+        None,
+        None,
+        {"v": 1},
+        contract_version="0.1.0",
+        skeleton_version="0.1.0",
+        route_mounts={"relay": "kept"},
+    )
+    before = await s.get(ref)
+    assert before is not None
+    await s.record(
+        ref, "2.0.0", "pypi", None, None, None, None, {"v": 2}, contract_version="0.2.0", skeleton_version="0.2.0"
+    )
+
+    await s.restore(before)
+
+    assert await s.get(ref) == before
+
+
 async def test_route_mounts_defaults_to_empty_when_omitted(store: tuple[MarketplaceInstallStore, str]) -> None:
     s, token = store
     ref = f"tai42/{token}-tool"

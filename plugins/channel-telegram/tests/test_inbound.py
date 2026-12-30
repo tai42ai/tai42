@@ -13,11 +13,11 @@ from typing import Any
 
 import httpx
 import pytest
-from pydantic import SecretStr
 from tai42_contract.channels import (
     AnswerForwardError,
     ChannelDelivery,
     ChannelDeliveryError,
+    Correlation,
     InboundAnswerOutcome,
 )
 from tai42_contract.conversations import InboundRejectionReason
@@ -30,17 +30,25 @@ from tai42_contract.interactions import (
     MediaTooLargeError,
     MediaTypeNotAllowedError,
 )
+from tai42_kit.interactions import MediaIngestOwn
 from tai42_kit.net import MediaFetchError, UrlGuardError
 from tai42_kit.settings import reset_all_settings
 
 import tai42_channel_telegram.inbound_media as inbound_media_module
+from tai42_channel_telegram.connections import Bot
+from tai42_channel_telegram.correlation import (
+    keep_ask_anchor,
+    release_ask,
+    scoped_correlation_key,
+    telegram_correlation_store,
+)
 from tai42_channel_telegram.inbound import _CONTENT_LABELS, _SERVICE_MEMBERS, inbound
-from tai42_channel_telegram.settings import TelegramSettings
 
-from .conftest import make_inbound_request
+from .conftest import BOT_ID, CONNECTION_ID, StubConnectors, make_inbound_request
 
 _CALLBACK = "https://example.test/api/interactions/callback/tkt"
 _VALID_HEADERS = {"X-Telegram-Bot-Api-Secret-Token": "s3cret_token"}
+_BOT = Bot(BOT_ID, "123456:test-token")
 
 
 def _reply_update(
@@ -70,7 +78,7 @@ def _body(response: Any) -> dict[str, Any]:
 def test_route_metadata(stub_app):
     sys.modules.pop("tai42_channel_telegram.inbound", None)
     importlib.import_module("tai42_channel_telegram.inbound")
-    routes = [r for r in stub_app.http.routes if r.path == "/inbound"]
+    routes = [r for r in stub_app.http.routes if r.path == "/inbound/{bot_id}"]
     assert routes
     route = routes[-1]
     assert route.methods == ["POST"]
@@ -91,13 +99,13 @@ async def test_valid_reply_invokes_shared_ladder_and_acks_forwarded(http_recorde
     assert len(channels.inbound_calls) == 1
     call = channels.inbound_calls[0]
     assert call.channel_id == "telegram"
-    assert call.correlation_key == "777:42"  # the replied-to anchor scoped by its chat
+    assert call.correlation_key == "123456:777:42"  # the replied-to anchor scoped by the bot and its chat
     assert call.answer == "the blue one"
     assert call.bridge.channel_id == "telegram"
     assert call.bridge.our_identity == "123456"  # the bot's numeric id
     assert call.bridge.client_address == "777"
     assert call.bridge.cap_key == "777"
-    assert call.bridge.provider_message_id == "5"  # the update id
+    assert call.bridge.provider_message_id == "123456:5"  # the bot and the update id
     assert call.bridge.medium_message_id == "1001"  # the reply's own message id
     assert call.bridge.bridge_text == "the blue one"
     # The plugin does not forward itself; the ladder owns that.
@@ -127,22 +135,6 @@ async def test_empty_env_secret_fails_closed(http_recorder, fake_redis, monkeypa
     )
     assert response.status_code == 500
     assert _body(response) == {"error": "channel misconfigured"}
-    assert http_recorder.requests == []
-
-
-async def test_empty_configured_secret_never_verifies_even_matching(
-    http_recorder, fake_redis, monkeypatch: pytest.MonkeyPatch
-):
-    # A set-but-empty SecretStr (constructed directly — the env layer drops
-    # empty vars) must fail CLOSED even when the header matches it byte-for-byte.
-    settings = TelegramSettings(webhook_secret=SecretStr(""))
-    # Patch the handler's own globals: `inbound` here is the function object,
-    # and a re-imported module elsewhere must not divert the patch target.
-    monkeypatch.setitem(inbound.__globals__, "telegram_settings", lambda: settings)
-    response = await inbound(
-        make_inbound_request(_reply_update(), headers={"X-Telegram-Bot-Api-Secret-Token": ""}),
-    )
-    assert response.status_code == 500
     assert http_recorder.requests == []
 
 
@@ -186,32 +178,6 @@ async def test_bridge_only_deployment_no_recipients_does_not_misconfigure(
     assert conversations.accept_calls[0]["client_address"] == "555"
 
 
-async def test_reply_from_allowlisted_chat_reaches_the_ladder(http_recorder, fake_redis, channels):
-    channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
-    response = await inbound(make_inbound_request(_reply_update(chat_id=888), headers=_VALID_HEADERS))
-    assert response.status_code == 200
-    assert _body(response) == {"data": {"status": "forwarded"}}
-    assert len(channels.inbound_calls) == 1
-
-
-async def test_reply_from_chat_allowlisted_only_by_username_reaches_the_ladder(
-    http_recorder, fake_redis, channels, monkeypatch: pytest.MonkeyPatch
-):
-    # The allowlist names the chat by @username alone; the update's numeric
-    # chat id appears nowhere in the configuration, yet the reply matches on
-    # "@" + chat.username and reaches the ladder.
-    monkeypatch.setenv("CHANNEL_TELEGRAM_ALLOWED_RECIPIENTS", "@ops_bot")
-    reset_all_settings()
-    channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
-    update = _reply_update(chat_id=424242, username="ops_bot")
-    response = await inbound(make_inbound_request(update, headers=_VALID_HEADERS))
-    assert response.status_code == 200
-    assert _body(response) == {"data": {"status": "forwarded"}}
-    assert len(channels.inbound_calls) == 1
-    assert channels.inbound_calls[0].answer == "the blue one"
-    assert channels.inbound_calls[0].bridge.client_address == "424242"
-
-
 async def test_oversized_body_413_bounded_while_streaming(http_recorder, fake_redis):
     request = make_inbound_request(
         headers=_VALID_HEADERS,
@@ -246,12 +212,12 @@ async def test_non_object_body_400(http_recorder, fake_redis, raw: bytes):
 async def test_out_of_scope_updates_are_acked_and_ignored(
     http_recorder, fake_redis, conversations, update: dict[str, Any]
 ):
-    fake_redis.data["channel:telegram:corr:42"] = _CALLBACK
+    fake_redis.store["channel:telegram:corr:123456:777:42"] = _CALLBACK
     response = await inbound(make_inbound_request(update, headers=_VALID_HEADERS))
     assert response.status_code == 200
     assert _body(response) == {"data": {"status": "ignored"}}
     assert http_recorder.requests == []
-    assert fake_redis.data["channel:telegram:corr:42"] == _CALLBACK
+    assert fake_redis.store["channel:telegram:corr:123456:777:42"] == _CALLBACK
     assert conversations.accept_calls == []
 
 
@@ -268,7 +234,7 @@ async def test_uncorrelated_routed_message_reaches_bridge_with_verbatim_args(htt
     assert call["our_identity"] == "123456"
     assert call["client_address"] == "777"
     assert call["text"] == "hello bridge"
-    assert call["provider_message_id"] == "7"
+    assert call["provider_message_id"] == "123456:7"
     assert call["medium_message_id"] == "1001"  # the message id a quote names
     assert call["locale"] is None  # no sender language_code on this update
 
@@ -344,7 +310,7 @@ async def test_pending_question_reply_resolves_ask_not_bridge(http_recorder, fak
 
 
 async def test_expired_force_reply_falls_through_to_bridge(http_recorder, fake_redis, conversations, channels):
-    # A ForceReply reply from a recipient chat whose question expired is a correlation
+    # A ForceReply reply whose question expired is a correlation
     # miss: the ladder returns NO_CORRELATION and the CALLER bridges it as a fresh turn
     # (never a silent ignore).
     channels.inbound_outcome = InboundAnswerOutcome.NO_CORRELATION
@@ -357,7 +323,7 @@ async def test_expired_force_reply_falls_through_to_bridge(http_recorder, fake_r
     call = conversations.accept_calls[0]
     assert call["client_address"] == "777"
     assert call["text"] == "the blue one"
-    assert call["provider_message_id"] == "5"
+    assert call["provider_message_id"] == "123456:5"
     assert call["medium_message_id"] == "1001"
 
 
@@ -423,17 +389,6 @@ async def test_message_without_integer_message_id_is_rejected(http_recorder, fak
     assert conversations.accept_calls == []
 
 
-async def test_malformed_bot_token_bridge_misconfigures(http_recorder, fake_redis, conversations, monkeypatch):
-    # our_identity is derived at the point of use; a token with no numeric prefix is
-    # a loud 500, never a silent default.
-    monkeypatch.setenv("CHANNEL_TELEGRAM_BOT_TOKEN", "no-colon-token")
-    reset_all_settings()
-    response = await inbound(make_inbound_request(_text_update(), headers=_VALID_HEADERS))
-    assert response.status_code == 500
-    assert _body(response) == {"error": "channel misconfigured"}
-    assert conversations.accept_calls == []
-
-
 def _park(target: Any, name: str, monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]:
     """Hold the first call of ``target.name`` until the test resumes it; returns (entered, resume)."""
     entered, resume = asyncio.Event(), asyncio.Event()
@@ -482,16 +437,12 @@ async def test_a_text_redelivered_while_the_first_is_handled_is_refused_503_and_
     assert len(conversations.accept_calls) == 1
 
 
-async def test_an_update_answered_non_2xx_is_handled_again_on_redelivery(
-    http_recorder, fake_redis, conversations, monkeypatch
-):
-    monkeypatch.setenv("CHANNEL_TELEGRAM_BOT_TOKEN", "no-colon-token")
-    reset_all_settings()
-    response = await inbound(make_inbound_request(_text_update(), headers=_VALID_HEADERS))
-    assert response.status_code == 500
+async def test_an_update_answered_non_2xx_is_handled_again_on_redelivery(http_recorder, fake_redis, conversations):
+    unreadable = _text_update()
+    del unreadable["message"]["message_id"]
+    response = await inbound(make_inbound_request(unreadable, headers=_VALID_HEADERS))
+    assert response.status_code == 400
 
-    monkeypatch.setenv("CHANNEL_TELEGRAM_BOT_TOKEN", "123456:test-token")
-    reset_all_settings()
     response = await inbound(make_inbound_request(_text_update(), headers=_VALID_HEADERS))
     assert response.status_code == 200
     assert len(conversations.accept_calls) == 1
@@ -506,7 +457,7 @@ async def test_ladder_bridged_outcome_acks_accepted(http_recorder, fake_redis, c
     assert response.status_code == 200
     assert _body(response) == {"data": {"status": "accepted"}}
     assert len(channels.inbound_calls) == 1
-    assert channels.inbound_calls[0].bridge.provider_message_id == "5"  # the update id — dedupes a redelivery
+    assert channels.inbound_calls[0].bridge.provider_message_id == "123456:5"  # the update id — dedupes a redelivery
 
 
 async def test_ladder_bridged_kept_outcome_acks_accepted(http_recorder, fake_redis, channels):
@@ -522,11 +473,11 @@ async def test_ladder_bridged_kept_outcome_acks_accepted(http_recorder, fake_red
 
 
 async def test_ladder_forward_error_propagates_so_telegram_redelivers(http_recorder, fake_redis, channels):
-    # A 401/413/5xx / transport fault surfaces as AnswerForwardError from the ladder;
-    # the plugin lets it propagate (-> 500) so Telegram redelivers and re-runs the
+    # A question whose own submit check failed surfaces as AnswerForwardError from the
+    # ladder; the plugin lets it propagate (-> 500) so Telegram redelivers and re-runs the
     # ladder — the answer is never silently lost.
-    channels.inbound_error = AnswerForwardError("interactions answer door rejected the answer: HTTP 500")
-    with pytest.raises(AnswerForwardError, match="HTTP 500"):
+    channels.inbound_error = AnswerForwardError("the question's submit check failed: timed out")
+    with pytest.raises(AnswerForwardError, match="submit check failed"):
         await inbound(make_inbound_request(_reply_update(), headers=_VALID_HEADERS))
 
 
@@ -613,20 +564,20 @@ def _button(text: str, callback_data: str) -> dict[str, Any]:
 
 def _seed_options(fake_redis: Any, options: list[str], message_id: int = 42, chat_id: int = 777) -> None:
     # The option side record is chat-scoped, exactly as the reader (get_options) looks
-    # it up: {chat_id}:{message_id} (a Telegram message_id is unique only per chat). Plain
+    # it up: {bot id}:{chat_id}:{message_id} (a Telegram message_id is unique only per chat). Plain
     # texts seed index-keyed records with no author-set id/description (the select /
     # suggested-reply ask shape); the wire token is the index.
     records = [
         {"callback_data": str(index), "text": text, "id": None, "description": None}
         for index, text in enumerate(options)
     ]
-    fake_redis.data[f"channel:telegram:opts:{chat_id}:{message_id}"] = json.dumps(records)
+    fake_redis.store[f"channel:telegram:opts:{BOT_ID}:{chat_id}:{message_id}"] = json.dumps(records)
 
 
 def _seed_option_records(fake_redis: Any, records: list[dict], message_id: int = 42, chat_id: int = 777) -> None:
     # Seed the side record with explicit StoredOption dumps (to exercise author-set ids /
     # descriptions and their carry-back as params on a bridged tap).
-    fake_redis.data[f"channel:telegram:opts:{chat_id}:{message_id}"] = json.dumps(records)
+    fake_redis.store[f"channel:telegram:opts:{BOT_ID}:{chat_id}:{message_id}"] = json.dumps(records)
 
 
 def _answered_callbacks(recorder: Any) -> list[httpx.Request]:
@@ -645,9 +596,9 @@ async def test_select_tap_maps_index_to_text_and_resolves_via_ladder(http_record
     assert _body(response) == {"data": {"status": "forwarded"}}
     assert len(channels.inbound_calls) == 1
     call = channels.inbound_calls[0]
-    assert call.correlation_key == "777:42"  # the anchor scoped by its chat
+    assert call.correlation_key == "123456:777:42"  # the anchor scoped by the bot and its chat
     assert call.answer == "blue"  # options[1]
-    assert call.bridge.provider_message_id == "9"  # the update id
+    assert call.bridge.provider_message_id == "123456:9"  # the bot and the update id
     assert call.bridge.medium_message_id is None  # a tap is no message of the end user's
     assert len(_answered_callbacks(http_recorder)) == 1
 
@@ -690,9 +641,9 @@ async def test_authored_id_tap_bridges_with_reply_id_and_description_params(
 
 
 async def test_answering_tap_forwards_reply_id_on_the_bridge_seam(http_recorder, fake_redis, channels):
-    # A tap that ANSWERS a pending ask (recipient chat, FORWARDED) still hands the ladder the
-    # author-set id via the InboundBridge params seam (the ladder forwards it to the callback
-    # door alongside the answer); the answer text is the resolved option text.
+    # A tap that ANSWERS a pending ask (FORWARDED) still hands the ladder the
+    # author-set id via the InboundBridge params seam (the ladder claims the answer with
+    # it); the answer text is the resolved option text.
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
     _seed_option_records(fake_redis, [{"callback_data": "yes-1", "text": "Yes", "id": "yes-1", "description": None}])
     response = await inbound(make_inbound_request(_callback_update(data="yes-1"), headers=_VALID_HEADERS))
@@ -715,19 +666,6 @@ async def test_minted_option_tap_bridges_without_params(http_recorder, fake_redi
     assert len(conversations.accept_calls) == 1
     assert conversations.accept_calls[0]["text"] == "b"
     assert conversations.accept_calls[0]["params"] is None
-
-
-async def test_tap_from_non_recipient_chat_bridges_without_ladder(http_recorder, fake_redis, channels, conversations):
-    # A tap from a chat that is not a configured recipient never reaches the answer
-    # ladder — the option text bridges directly (the same gate the typed-reply path uses).
-    # The side record is scoped to that tap's own chat (111).
-    _seed_options(fake_redis, ["x", "y"], chat_id=111)
-    response = await inbound(make_inbound_request(_callback_update(chat_id=111, data="0"), headers=_VALID_HEADERS))
-    assert response.status_code == 200
-    assert _body(response) == {"data": {"status": "accepted"}}
-    assert channels.inbound_calls == []
-    assert len(conversations.accept_calls) == 1
-    assert conversations.accept_calls[0]["text"] == "x"
 
 
 async def test_tap_with_no_option_record_bridges_the_tapped_label(http_recorder, fake_redis, channels, conversations):
@@ -760,7 +698,7 @@ async def test_tap_matching_no_live_option_bridges_the_tapped_label(
     # A token the live record does not hold (out of range, negative, non-numeric) is not an
     # answer: the tapped label bridges as a turn, and the live record is left as it was.
     _seed_options(fake_redis, ["only-one"])
-    stored = fake_redis.data["channel:telegram:opts:777:42"]
+    stored = fake_redis.store["channel:telegram:opts:123456:777:42"]
     keyboard = [[_button("only-one", "0")], [_button("Another", data)]]
     response = await inbound(
         make_inbound_request(_callback_update(data=data, keyboard=keyboard), headers=_VALID_HEADERS)
@@ -772,7 +710,7 @@ async def test_tap_matching_no_live_option_bridges_the_tapped_label(
     assert call["text"] == "Another"
     assert call["reply_to_medium_message_id"] == "42"
     assert call["params"] is None
-    assert fake_redis.data["channel:telegram:opts:777:42"] == stored
+    assert fake_redis.store["channel:telegram:opts:123456:777:42"] == stored
 
 
 @pytest.mark.parametrize(
@@ -854,27 +792,24 @@ async def test_callback_answer_failure_does_not_fail_webhook(http_recorder, fake
 
 
 async def test_typed_reply_correlation_key_is_scoped_by_the_replying_chat(http_recorder, fake_redis, channels):
-    # Two recipient chats (888 and 999) can each hold a pending ask anchored on the SAME
+    # Two chats (888 and 999) can each hold a pending ask anchored on the SAME
     # message_id 42. A typed reply from chat 888 is handed to the ladder under ITS OWN
-    # scoped key 888:42 — never 999:42 — so it can only ever resolve chat 888's ask. The
-    # store keys on the full string (channel:telegram:corr:888:42), so chat 999's ask,
-    # stored under 999:42, is untouched.
+    # scoped key, so it can only ever resolve chat 888's ask.
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
     await inbound(make_inbound_request(_reply_update(chat_id=888, replied_message_id=42), headers=_VALID_HEADERS))
     assert len(channels.inbound_calls) == 1
-    assert channels.inbound_calls[0].correlation_key == "888:42"
-    assert channels.inbound_calls[0].correlation_key != "999:42"
+    assert channels.inbound_calls[0].correlation_key == "123456:888:42"
 
 
 async def test_callback_tap_correlation_key_is_scoped_by_the_tapping_chat(http_recorder, fake_redis, channels):
     # The same isolation on the tap path: a button tap from chat 888 on an anchor whose
-    # message_id 42 is shared with another chat resolves under 888:42, never a bare 42 that
+    # message_id 42 is shared with another chat resolves under its own chat, never a bare 42 that
     # a same-id anchor in chat 999 would also match.
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
     _seed_options(fake_redis, ["red", "blue"], message_id=42, chat_id=888)
     await inbound(make_inbound_request(_callback_update(chat_id=888, message_id=42, data="1"), headers=_VALID_HEADERS))
     assert len(channels.inbound_calls) == 1
-    assert channels.inbound_calls[0].correlation_key == "888:42"
+    assert channels.inbound_calls[0].correlation_key == "123456:888:42"
     assert channels.inbound_calls[0].answer == "blue"
 
 
@@ -882,8 +817,8 @@ async def test_cross_chat_tap_finds_no_option_record_and_does_not_resolve(
     http_recorder, fake_redis, channels, conversations
 ):
     # Chat 999 delivered an options message anchored on message_id 42 (its side record is
-    # opts:999:42). A tap arriving from chat 888 carrying the same message_id 42 looks up
-    # opts:888:42 — a MISS — so it bridges its own tapped label in chat 888 and never resolves
+    # opts:123456:999:42). A tap arriving from chat 888 carrying the same message_id 42 looks up
+    # opts:123456:888:42 — a MISS — so it bridges its own tapped label in chat 888 and never resolves
     # chat 999's ask.
     _seed_options(fake_redis, ["red", "blue"], message_id=42, chat_id=999)
     keyboard = [[_button("Red", "0"), _button("Blue", "1")]]
@@ -899,15 +834,14 @@ async def test_cross_chat_tap_finds_no_option_record_and_does_not_resolve(
     assert call["client_address"] == "888"
     assert call["text"] == "Blue"
     # Chat 999's own side record is untouched.
-    assert fake_redis.data["channel:telegram:opts:999:42"]
+    assert fake_redis.store["channel:telegram:opts:123456:999:42"]
 
 
-# --- _resolve_answer guards on the ForceReply / recipient path ---
+# --- a reply with no update id ---
 
 
-async def test_recipient_reply_without_update_id_is_rejected(http_recorder, fake_redis, channels):
-    # A ForceReply reply from a recipient chat reaches _resolve_answer, but update_id is
-    # the bridge's idempotency key: a reply lacking it is malformed (400), never resolved
+async def test_reply_without_update_id_is_rejected(http_recorder, fake_redis, channels):
+    # update_id is the bridge's idempotency key: a reply lacking it is malformed (400), never resolved
     # or bridged without one.
     update = {
         "message": {
@@ -923,20 +857,6 @@ async def test_recipient_reply_without_update_id_is_rejected(http_recorder, fake
     assert channels.inbound_calls == []
 
 
-async def test_recipient_reply_with_malformed_bot_token_misconfigures(
-    http_recorder, fake_redis, channels, monkeypatch: pytest.MonkeyPatch
-):
-    # Resolving a recipient-chat answer derives this bot's numeric id from the token; a
-    # token with no numeric prefix is a loud 500 (channel misconfigured), never a silent
-    # resolve.
-    monkeypatch.setenv("CHANNEL_TELEGRAM_BOT_TOKEN", "no-colon-token")
-    reset_all_settings()
-    response = await inbound(make_inbound_request(_reply_update(), headers=_VALID_HEADERS))
-    assert response.status_code == 500
-    assert _body(response) == {"error": "channel misconfigured"}
-    assert channels.inbound_calls == []
-
-
 # --- _resolve_callback defensive guards ---
 
 
@@ -944,9 +864,8 @@ async def test_resolve_callback_non_dict_query_is_ignored(http_recorder, fake_re
     # The defensive guard for a non-dict callback_query (the inbound() caller checks this,
     # so it is only reachable by a direct call): acked-ignored, never a raise.
     from tai42_channel_telegram.inbound import _resolve_callback
-    from tai42_channel_telegram.settings import telegram_settings
 
-    response = await _resolve_callback(telegram_settings(), {"callback_query": "not-a-dict"})
+    response = await _resolve_callback(_BOT, {"callback_query": "not-a-dict"})
     assert response.status_code == 200
     assert _body(response) == {"data": {"status": "ignored"}}
 
@@ -1077,7 +996,20 @@ async def test_captioned_photo_fetches_ingests_and_bridges_served_attachment(
     assert ingest.kind_hint == "image"
     assert ingest.origin.channel_id == "telegram"
     assert ingest.origin.participant_identity == "777"
-    assert ingest.origin.message_id == "7"
+    assert ingest.origin.message_id == "123456:7"
+    assert ingest.own.model_dump(exclude_none=True) == {}
+
+
+async def test_a_file_is_ingested_under_the_bots_own_media_settings(
+    http_recorder, fake_redis, media, connectors: StubConnectors, monkeypatch: pytest.MonkeyPatch
+):
+    own = {"max_image_bytes": 10, "image_mime_allowlist": ["image/png"]}
+    connectors.connect(BOT_ID, _BOT_TOKEN, CONNECTION_ID, settings={"option_tap_ttl_seconds": 60, "media": own})
+    http_recorder.responder = _getfile_responder()
+    monkeypatch.setattr(inbound_media_module, "open_media_stream", _fake_open_stream(content_type="image/png"))
+    media.ingest_result = _ingested(MediaKind.IMAGE)
+    await inbound(make_inbound_request(_media_update(photo=[{"file_id": "big"}]), headers=_VALID_HEADERS))
+    assert media.ingest_calls[0].own == MediaIngestOwn.model_validate(own)
 
 
 async def test_captionless_document_bridges_served_attachment_and_sanitised_placeholder(
@@ -1173,15 +1105,15 @@ async def test_media_bridge_dedupe_key_is_the_update_id(
     http_recorder, fake_redis, conversations, media, monkeypatch: pytest.MonkeyPatch
 ):
     # The bridged media turn's provider_message_id and the ingest origin.message_id are BOTH the
-    # update id — the idempotency key a Telegram redelivery is deduped by.
+    # bot's update id — the idempotency key a Telegram redelivery is deduped by.
     http_recorder.responder = _getfile_responder()
     monkeypatch.setattr(inbound_media_module, "open_media_stream", _fake_open_stream(content_type="image/png"))
     media.ingest_result = _ingested(MediaKind.IMAGE)
     update = _media_update(photo=[{"file_id": "big", "file_size": 900}], update_id=4242)
     await inbound(make_inbound_request(update, headers=_VALID_HEADERS))
-    assert conversations.accept_calls[0]["provider_message_id"] == "4242"
+    assert conversations.accept_calls[0]["provider_message_id"] == "123456:4242"
     assert conversations.accept_calls[0]["medium_message_id"] == "1001"
-    assert media.ingest_calls[0].origin.message_id == "4242"
+    assert media.ingest_calls[0].origin.message_id == "123456:4242"
 
 
 async def test_getfile_permanent_failure_rejects_could_not_receive(
@@ -1252,7 +1184,7 @@ async def test_getfile_ok_false_body_rejects_could_not_receive(
     http_recorder, fake_redis, conversations, monkeypatch: pytest.MonkeyPatch
 ):
     # A 200 getFile body carrying ok:false (an unknown/expired file) is a PERMANENT
-    # TelegramFilePermanentError: the door notifies COULD_NOT_RECEIVE and acks, never a raise.
+    # TelegramRefusedError: the door notifies COULD_NOT_RECEIVE and acks, never a raise.
     http_recorder.responder = _getfile_responder(ok=False)
     update = _media_update(photo=[{"file_id": "gone", "file_size": 900}])
     response = await inbound(make_inbound_request(update, headers=_VALID_HEADERS))
@@ -1268,7 +1200,7 @@ async def test_getfile_missing_file_path_rejects_could_not_receive(
     http_recorder, fake_redis, conversations, monkeypatch: pytest.MonkeyPatch
 ):
     # A 200 getFile body that is ok:true but carries no file_path leaves nothing to fetch: a PERMANENT
-    # TelegramFilePermanentError -> the door notifies COULD_NOT_RECEIVE and acks, never a raise.
+    # TelegramRefusedError -> the door notifies COULD_NOT_RECEIVE and acks, never a raise.
     def responder(request: httpx.Request) -> httpx.Response:
         if str(request.url).endswith("/getFile"):
             return httpx.Response(200, json={"ok": True, "result": {}})
@@ -1292,7 +1224,7 @@ async def test_over_cap_media_rejects_too_large(
     monkeypatch.setattr(inbound_media_module, "open_media_stream", _fake_open_stream())
     media.ingest_error = MediaTooLargeError("declared media size exceeds the cap")
     update = _media_update(
-        document={"file_id": "doc1", "file_name": "big.pdf", "mime_type": "application/pdf", "file_size": 99_999_999},
+        document={"file_id": "doc1", "file_name": "big.pdf", "mime_type": "application/pdf", "file_size": 15_000_000},
     )
     response = await inbound(make_inbound_request(update, headers=_VALID_HEADERS))
     assert response.status_code == 200
@@ -1467,7 +1399,7 @@ async def test_rejected_media_with_caption_also_bridges_the_caption(
     monkeypatch.setattr(inbound_media_module, "open_media_stream", _fake_open_stream())
     media.ingest_error = MediaTooLargeError("over cap")
     update = _media_update(
-        document={"file_id": "doc1", "file_name": "big.pdf", "mime_type": "application/pdf", "file_size": 99_999_999},
+        document={"file_id": "doc1", "file_name": "big.pdf", "mime_type": "application/pdf", "file_size": 15_000_000},
         caption="please review",
     )
     response = await inbound(make_inbound_request(update, headers=_VALID_HEADERS))
@@ -1502,7 +1434,7 @@ async def test_media_reply_to_pending_ask_resolves_the_ask_with_ingested_params(
     assert len(media.ingest_calls) == 1  # the bytes are ingested FIRST, before the resolve/bridge split
     assert len(channels.inbound_calls) == 1
     call = channels.inbound_calls[0]
-    assert call.correlation_key == "777:42"  # the replied-to anchor scoped by its chat
+    assert call.correlation_key == "123456:777:42"  # the replied-to anchor scoped by the bot and its chat
     assert call.answer == "the blue one"  # the caption is the answer text
     assert call.bridge.params["media_kind"] == "image"
     assert call.bridge.params["media_id"] == _SERVED_ID  # the SERVED id, never the raw file_id
@@ -1542,7 +1474,7 @@ async def test_rejected_media_reply_leaves_the_ask_pending(
     monkeypatch.setattr(inbound_media_module, "open_media_stream", _fake_open_stream())
     media.ingest_error = MediaTooLargeError("over cap")
     update = _media_update(
-        photo=[{"file_id": "big", "file_size": 99_999_999}], caption="please review", reply_to_message_id=42
+        photo=[{"file_id": "big", "file_size": 15_000_000}], caption="please review", reply_to_message_id=42
     )
     response = await inbound(make_inbound_request(update, headers=_VALID_HEADERS))
     assert response.status_code == 200
@@ -1934,13 +1866,12 @@ async def test_an_over_cap_reply_param_value_is_dropped_with_a_warning_and_count
 async def test_an_over_bound_params_set_bridges_without_params_and_is_counted(fake_redis, conversations, caplog):
     # Telegram redelivers a 5xx forever: an over-bound set is DROPPED and the turn proceeds.
     from tai42_channel_telegram.inbound_bridge import _bridge
-    from tai42_channel_telegram.settings import telegram_settings
 
     before = _dropped("set")
     over_bound = {f"k{i}": "v" for i in range(17)}
     with caplog.at_level("WARNING"):
         await _bridge(
-            telegram_settings(),
+            _BOT,
             777,
             "hello",
             {"update_id": 9001},
@@ -1974,16 +1905,6 @@ async def test_a_reply_whose_ask_is_gone_bridges_with_the_replied_message_id(
     channels.inbound_outcome = InboundAnswerOutcome.NO_CORRELATION
     await inbound(make_inbound_request(_reply_update(replied_message_id=7), headers=_VALID_HEADERS))
 
-    (call,) = conversations.accept_calls
-    assert call["reply_to_medium_message_id"] == "7"
-
-
-async def test_a_reply_from_a_chat_outside_the_ask_list_bridges_with_the_replied_message_id(
-    http_recorder, fake_redis, conversations, channels
-):
-    await inbound(make_inbound_request(_reply_update(chat_id=555, replied_message_id=7), headers=_VALID_HEADERS))
-
-    assert channels.inbound_calls == []
     (call,) = conversations.accept_calls
     assert call["reply_to_medium_message_id"] == "7"
 
@@ -2069,17 +1990,6 @@ async def test_a_keyboard_tap_bridged_on_a_miss_carries_the_keyboard_message_id(
     assert call["reply_to_medium_message_id"] == "9"
 
 
-async def test_a_keyboard_tap_from_a_chat_outside_the_ask_list_carries_the_keyboard_message_id(
-    http_recorder, fake_redis, channels, conversations
-):
-    _seed_options(fake_redis, ["red", "blue"], message_id=9, chat_id=555)
-    await inbound(make_inbound_request(_callback_update(chat_id=555, message_id=9, data="1"), headers=_VALID_HEADERS))
-
-    assert channels.inbound_calls == []
-    (call,) = conversations.accept_calls
-    assert call["reply_to_medium_message_id"] == "9"
-
-
 @pytest.mark.parametrize("outcome", [InboundAnswerOutcome.FORWARDED, InboundAnswerOutcome.BRIDGED])
 async def test_a_media_reply_answering_an_ask_hands_the_ladder_bridge_the_replied_message_id(
     http_recorder, fake_redis, channels, media, monkeypatch: pytest.MonkeyPatch, outcome
@@ -2127,3 +2037,168 @@ async def test_a_refused_media_reply_bridges_its_caption_with_the_replied_messag
     (call,) = conversations.accept_calls
     assert call["text"] == "please"
     assert call["reply_to_medium_message_id"] == "42"
+
+
+# --- the bot the path names ---------------------------------------------------------------------
+
+
+def _delivery_keys(fake_redis: Any) -> list[str]:
+    return [key for key in fake_redis.store if ":seen:" in key]
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["no-connection", "refused-connection"])
+async def test_an_update_of_a_bot_no_connection_serves_is_acked_and_writes_nothing(
+    http_recorder, fake_redis, conversations, channels, connectors: StubConnectors, caplog, refused: bool
+):
+    if refused:
+        connectors.connect("654321", "654321:test-token", "c2")
+        connectors.refusals["c2"] = "the connection is in error"
+    with caplog.at_level("INFO"):
+        response = await inbound(make_inbound_request(_reply_update(), headers=_VALID_HEADERS, bot_id="654321"))
+
+    assert response.status_code == 200
+    assert _body(response) == {"data": {"status": "ignored"}}
+    assert fake_redis.store == {}
+    assert http_recorder.requests == []
+    assert channels.inbound_calls == []
+    assert conversations.accept_calls == []
+    assert any("654321" in record.getMessage() for record in caplog.records)
+
+
+async def test_a_wrong_secret_reads_no_connection(http_recorder, fake_redis, connectors: StubConnectors):
+    response = await inbound(make_inbound_request(_text_update()))
+    assert response.status_code == 401
+    assert connectors.reads == []
+
+
+async def test_one_update_id_at_two_bots_is_two_deliveries(
+    http_recorder, fake_redis, conversations, connectors: StubConnectors
+):
+    connectors.connect("654321", "654321:test-token", "c2")
+    for bot_id in (BOT_ID, "654321"):
+        response = await inbound(make_inbound_request(_text_update(), headers=_VALID_HEADERS, bot_id=bot_id))
+        assert _body(response) == {"data": {"status": "accepted"}}
+
+    assert [(call["our_identity"], call["provider_message_id"]) for call in conversations.accept_calls] == [
+        ("123456", "123456:7"),
+        ("654321", "654321:7"),
+    ]
+    assert _delivery_keys(fake_redis) == ["channel:telegram:123456:seen:7", "channel:telegram:654321:seen:7"]
+
+
+async def test_a_tap_at_one_bot_never_reads_the_options_of_another(
+    http_recorder, fake_redis, conversations, channels, connectors: StubConnectors
+):
+    # One person's chats with two bots share the chat id, and their message numbers repeat.
+    connectors.connect("654321", "654321:test-token", "c2")
+    _seed_options(fake_redis, ["red", "blue"])
+    update = _callback_update(data="1", keyboard=[[_button("Large", "1")]])
+    await inbound(make_inbound_request(update, headers=_VALID_HEADERS, bot_id="654321"))
+
+    assert channels.inbound_calls == []
+    (call,) = conversations.accept_calls
+    assert call["text"] == "Large"
+    (answered,) = _answered_callbacks(http_recorder)
+    assert "/bot654321:test-token/" in str(answered.url)
+
+
+# --- the asked chat answers, on the recipient list or not ---------------------------------------
+
+
+async def test_a_reply_from_a_chat_off_the_recipient_list_answers_its_question(
+    http_recorder, fake_redis, conversations, channels
+):
+    channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
+    response = await inbound(make_inbound_request(_reply_update(chat_id=555), headers=_VALID_HEADERS))
+
+    assert _body(response) == {"data": {"status": "forwarded"}}
+    (call,) = channels.inbound_calls
+    assert call.correlation_key == "123456:555:42"
+    assert call.answer == "the blue one"
+    assert conversations.accept_calls == []
+
+
+async def test_a_tap_from_a_chat_off_the_recipient_list_answers_its_question(
+    http_recorder, fake_redis, conversations, channels
+):
+    channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
+    _seed_options(fake_redis, ["red", "blue"], chat_id=555)
+    response = await inbound(make_inbound_request(_callback_update(chat_id=555, data="1"), headers=_VALID_HEADERS))
+
+    assert _body(response) == {"data": {"status": "forwarded"}}
+    (call,) = channels.inbound_calls
+    assert call.correlation_key == "123456:555:42"
+    assert call.answer == "blue"
+    assert conversations.accept_calls == []
+
+
+# --- a question that ended at another door ------------------------------------------------------
+
+
+async def _settled_question(fake_redis: Any) -> None:
+    """A question with two options, sent as message 42 of chat 777, then ended at another door."""
+    anchor = scoped_correlation_key(BOT_ID, "777", "42")
+    deadline = datetime.now(UTC) + timedelta(seconds=600)
+    correlation = Correlation(callback_url=_CALLBACK, interaction_id="int-1", ttl_deadline=deadline)
+    await telegram_correlation_store.reserve(anchor, correlation)
+    _seed_options(fake_redis, ["red", "blue"])
+    await keep_ask_anchor("int-1", anchor, ttl_seconds=600)
+    await release_ask("int-1")
+
+
+async def test_a_tap_after_the_settlement_is_the_persons_message(http_recorder, fake_redis, conversations, channels):
+    await _settled_question(fake_redis)
+    channels.inbound_outcome = InboundAnswerOutcome.FORWARDED  # would answer if ever consulted
+    update = _callback_update(data="1", keyboard=[[_button("Red", "0"), _button("Blue", "1")]])
+    response = await inbound(make_inbound_request(update, headers=_VALID_HEADERS))
+
+    assert _body(response) == {"data": {"status": "accepted"}}
+    assert channels.inbound_calls == []
+    (call,) = conversations.accept_calls
+    assert call["text"] == "Blue"
+    assert call["reply_to_medium_message_id"] == "42"
+
+
+async def test_a_reply_to_a_question_answered_elsewhere_enters_the_conversation(
+    http_recorder, fake_redis, conversations, channels
+):
+    await _settled_question(fake_redis)
+    response = await inbound(make_inbound_request(_reply_update(), headers=_VALID_HEADERS))
+
+    assert _body(response) == {"data": {"status": "accepted"}}
+    (asked,) = channels.inbound_calls
+    assert await asked.store.get_correlation(asked.correlation_key) is None
+    (call,) = conversations.accept_calls
+    assert call["text"] == "the blue one"
+
+
+# --- the bot download bound ---------------------------------------------------------------------
+
+
+async def test_a_file_over_the_download_bound_is_too_large_and_never_asked_for(
+    http_recorder, fake_redis, conversations, media
+):
+    document = {"file_id": "doc1", "mime_type": "application/pdf", "file_size": 20 * 1024 * 1024 + 1}
+    response = await inbound(make_inbound_request(_media_update(document=document), headers=_VALID_HEADERS))
+
+    assert _body(response) == {"data": {"status": "ignored"}}
+    (rejected,) = conversations.rejected_calls
+    assert rejected["reason"] is InboundRejectionReason.TOO_LARGE
+    assert rejected["sender_identity"] == "123456"
+    assert http_recorder.requests == []
+    assert media.ingest_calls == []
+    assert _delivery_keys(fake_redis) == ["channel:telegram:123456:seen:7", "channel:telegram:123456:seen:7:rejected"]
+
+
+@pytest.mark.parametrize("size", [20 * 1024 * 1024, None], ids=["at-the-bound", "undeclared"])
+async def test_a_file_within_the_download_bound_or_of_no_declared_size_is_fetched(
+    http_recorder, fake_redis, conversations, media, monkeypatch: pytest.MonkeyPatch, size: int | None
+):
+    http_recorder.responder = _getfile_responder()
+    monkeypatch.setattr(inbound_media_module, "open_media_stream", _fake_open_stream())
+    media.ingest_result = _ingested(MediaKind.DOCUMENT, mime="application/pdf")
+    document = {"file_id": "doc1", "mime_type": "application/pdf", "file_size": size}
+    response = await inbound(make_inbound_request(_media_update(document=document), headers=_VALID_HEADERS))
+
+    assert _body(response) == {"data": {"status": "accepted"}}
+    assert len(media.ingest_calls) == 1

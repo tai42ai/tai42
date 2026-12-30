@@ -15,9 +15,10 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.channel_doors import post_inbound
 from tai42_e2e.probe_records import wait_decoded_records
 
-from ._bridge_support import TELEGRAM_INBOUND_PATH, BridgeHarness, post_inbound, wait_channel_send_count
+from ._bridge_support import TELEGRAM_INBOUND_PATH, BridgeHarness, wait_channel_send_count
 from ._rejection_support import REJECTION_NOTICES, notices_to
 
 pytestmark = [

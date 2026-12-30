@@ -466,8 +466,8 @@ class FakeRecordRedis:
         # Captures the value THEN yields (as a real single-server redis does: each command runs
         # to completion server-side, so two concurrent readers both observe pre-write state).
         # This makes a non-atomic check-then-act genuinely interleave — the read ops
-        # (``get``/``hget``) yield, while the atomic burn ``getdel`` never does, so the
-        # single-use pair-code redeem stays exclusive.
+        # (``get``/``hget``) yield, while an ``eval`` never does, so the single-use
+        # pair-code redeem stays exclusive.
         value = self._strings.get(key)
         await asyncio.sleep(0)
         return value
@@ -483,12 +483,6 @@ class FakeRecordRedis:
         if px is not None:
             self.ttl_ms[key] = px
         return True
-
-    async def getdel(self, key: str) -> str | None:
-        # The atomic single-use burn — no yield inside, so two concurrent redeems admit
-        # exactly one winner.
-        self.ttl_ms.pop(key, None)
-        return self._strings.pop(key, None)
 
     # -- hash commands -------------------------------------------------------
     async def hgetall(self, key: str) -> dict[str, str]:
@@ -645,6 +639,12 @@ class FakeRecordRedis:
         self._hdel(keys[0], "turn_handed")
         return 1
 
+    def _session_turn_ended_script(self, keys: list[str], argv: list[str]) -> int:
+        if "data" not in self._hashes.get(keys[0], {}):
+            return -1
+        self._hset(keys[0], "session_turn_ended", "1")
+        return 1
+
     def _bump_attempt_script(self, keys: list[str], argv: list[str]) -> int:
         target = self._hashes.get(keys[0], {})
         if "data" not in target:
@@ -659,6 +659,18 @@ class FakeRecordRedis:
         self._zsets.get(thread_key, {}).pop(argv[0], None)
         if not self._zsets.get(thread_key):
             self._zsets.get(route_threads_key, {}).pop(argv[1], None)
+        return removed
+
+    def _drop_route_threads_script(self, keys: list[str], argv: list[str]) -> int:
+        route_key, route_threads_key, *thread_keys = keys
+        if self._exists(route_key):
+            return -1
+        for key in thread_keys:
+            self._drop(key)
+        held = self._zsets.get(route_threads_key, {})
+        removed = sum(held.pop(thread_id, None) is not None for thread_id in argv)
+        if not held:
+            self._drop(route_threads_key)
         return removed
 
     def _begin_send_script(self, keys: list[str], argv: list[str]) -> int:
@@ -860,6 +872,16 @@ class FakeRecordRedis:
             self._record_flagged(record_key, flag_key, provider_id)
         return 1
 
+    def _redeem_script(self, keys: list[str], argv: list[str]) -> list:
+        raw = self._strings.get(keys[0])
+        if raw is None:
+            return ["gone"]
+        minting, sender = json.loads(raw), json.loads(argv[0])
+        if all(minting[term] == sender[term] for term in minting if term != "route_name"):
+            return ["own"]
+        self._drop(keys[0])
+        return ["redeemed", raw]
+
     def _merge_script(self, keys: list[str], argv: list[str]) -> list:
         key_a, key_b, mark_a, mark_b, record_a, record_b = keys[:6]
         raw_a = self._strings.get(key_a)
@@ -898,6 +920,8 @@ class FakeRecordRedis:
                 if dup:
                     return ["duplicate_address", addr["address"]]
             survivor["addresses"].append(addr)
+        if survivor.get("locale") is None:
+            survivor["locale"] = absorbed.get("locale")
         index_key = argv[0] + survivor["target_kind"] + ":" + survivor["target_name"]
         absorbed_id, survivor_id = absorbed["person_id"], survivor["person_id"]
         for field, held in list(self._hashes.get(index_key, {}).items()):
@@ -1043,6 +1067,7 @@ class FakeRecordRedis:
             "conversations:record:delete": self._delete_script,
             "conversations:record:turn_handed": self._turn_handed_script,
             "conversations:record:turn_taken_back": self._turn_taken_back_script,
+            "conversations:record:session_turn_ended": self._session_turn_ended_script,
             "conversations:record:bump_attempt": self._bump_attempt_script,
             "conversations:record:begin_send": self._begin_send_script,
             "conversations:record:complete_send": self._complete_send_script,
@@ -1050,11 +1075,13 @@ class FakeRecordRedis:
             "conversations:record:ask_reply": self._ask_reply_script,
             "conversations:record:forget_sending": self._forget_sending_script,
             "conversations:record:index_outbound": self._index_outbound_script,
+            "conversations:pair_code:redeem": self._redeem_script,
             "conversations:person:merge": self._merge_script,
             "conversations:person:erase": self._erase_script,
             "conversations:person:read_for_erase": self._read_for_erase_script,
             "conversations:thread:outside_writer": self._outside_writer_script,
             "conversations:receipt:signal": self._signal_receipt_script,
+            "conversations:route:drop_threads": self._drop_route_threads_script,
         }
         if marker in scripted:
             return scripted[marker](keys, argv)

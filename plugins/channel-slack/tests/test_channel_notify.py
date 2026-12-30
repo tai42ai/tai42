@@ -1,5 +1,5 @@
 """Slack interactive notifications: reply/link/section rendering, header/footer and
-media composition, sender-identity handling, and token/recipient guards.
+media composition, the connection a send goes out as, and the recipient guards.
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ import json
 import httpx
 import pytest
 from tai42_contract.channels import (
+    ChannelAddressError,
     ChannelDeliveryError,
     ChannelInputError,
     ChannelNotification,
@@ -35,13 +36,15 @@ from tai42_channel_slack.channel import SlackChannel
 from .conftest import (
     TEST_ALLOWED_RECIPIENT,
     TEST_BOT_TOKEN,
-    TEST_BOT_USER_ID,
+    TEST_CONNECTION_ID,
     TEST_DEFAULT_RECIPIENT,
+    TEST_WORKSPACE_ID,
     _ok_response,
+    make_connection,
     make_delivery,
 )
 
-pytestmark = pytest.mark.usefixtures("slack_env")
+pytestmark = pytest.mark.usefixtures("slack_env", "connectors")
 
 
 async def test_notify_sends_plain_payload_returns_ts_and_writes_nothing(http_script, fake_redis):
@@ -56,7 +59,13 @@ async def test_notify_sends_plain_payload_returns_ts_and_writes_nothing(http_scr
     assert str(request.url) == "https://slack.com/api/chat.postMessage"
     assert request.headers["Authorization"] == f"Bearer {TEST_BOT_TOKEN}"
     payload = json.loads(request.content)
-    assert payload == {"channel": TEST_DEFAULT_RECIPIENT, "text": "Deploy finished."}
+    section = {"type": "section", "text": {"type": "mrkdwn", "text": "Deploy finished.", "verbatim": True}}
+    assert payload == {
+        "channel": TEST_DEFAULT_RECIPIENT,
+        "text": "Deploy finished.",
+        "blocks": [section],
+        "parse": "none",
+    }
     assert fake_redis.store == {}
     assert fake_redis.ttls == {}
 
@@ -109,7 +118,7 @@ async def test_notify_reply_option_description_folds_into_context_block(http_scr
 
     blocks = json.loads(http_script.requests[0].content)["blocks"]
     context = next(b for b in blocks if b["type"] == "context")
-    assert context["elements"] == [{"type": "mrkdwn", "text": "*Retry* — Run the step again"}]
+    assert context["elements"] == [{"type": "mrkdwn", "text": "*Retry* — Run the step again", "verbatim": True}]
     # The context precedes the actions block of buttons.
     assert blocks.index(context) < blocks.index(next(b for b in blocks if b["type"] == "actions"))
 
@@ -143,7 +152,7 @@ async def test_notify_sections_render_titled_button_groups(http_script, fake_red
 
     blocks = json.loads(http_script.requests[0].content)["blocks"]
     titles = [b["text"]["text"] for b in blocks if b["type"] == "section" and b["text"]["type"] == "mrkdwn"]
-    assert titles == ["*Fruit*", "*Veg*"]
+    assert titles == ["Pick:", "*Fruit*", "*Veg*"]
     action_ids = [e["action_id"] for b in blocks if b["type"] == "actions" for e in b["elements"]]
     assert action_ids == [f"{REPLY_ACTION_PREFIX}0", f"{REPLY_ACTION_PREFIX}1", f"{REPLY_ACTION_PREFIX}2"]
     assert json.loads(http_script.requests[0].content)["text"] == "Pick:\nFruit:\n• Apple\n• Pear\nVeg:\n• Carrot"
@@ -163,8 +172,11 @@ async def test_notify_header_and_footer_compose_the_interactive_message(http_scr
 
     blocks = json.loads(http_script.requests[0].content)["blocks"]
     assert blocks[0] == {"type": "image", "image_url": "https://cdn.test/banner.png", "alt_text": "banner"}
-    assert blocks[1] == {"type": "section", "text": {"type": "plain_text", "text": "Menu"}}
-    assert blocks[-1] == {"type": "context", "elements": [{"type": "mrkdwn", "text": "Powered by tai42"}]}
+    assert blocks[1] == {"type": "section", "text": {"type": "mrkdwn", "text": "Menu", "verbatim": True}}
+    assert blocks[-1] == {
+        "type": "context",
+        "elements": [{"type": "mrkdwn", "text": "Powered by tai42", "verbatim": True}],
+    }
 
 
 async def test_notify_header_non_image_degrades_to_link_line(http_script, fake_redis):
@@ -179,7 +191,10 @@ async def test_notify_header_non_image_degrades_to_link_line(http_script, fake_r
     await SlackChannel().notify(notification)
 
     blocks = json.loads(http_script.requests[0].content)["blocks"]
-    assert blocks[0] == {"type": "section", "text": {"type": "mrkdwn", "text": "<https://cdn.test/q3.pdf|Q3> (q3.pdf)"}}
+    assert blocks[0] == {
+        "type": "section",
+        "text": {"type": "mrkdwn", "text": "<https://cdn.test/q3.pdf|Q3> (q3.pdf)", "verbatim": True},
+    }
 
 
 async def test_notify_file_media_degrades_to_labelled_link_lines(http_script, fake_redis):
@@ -194,9 +209,18 @@ async def test_notify_file_media_degrades_to_labelled_link_lines(http_script, fa
     await SlackChannel().notify(ChannelNotification(message="Files:", media=media))
 
     blocks = json.loads(http_script.requests[0].content)["blocks"]
-    assert {"type": "section", "text": {"type": "mrkdwn", "text": "<https://cdn.test/a.pdf|Spec> (a.pdf)"}} in blocks
-    assert {"type": "section", "text": {"type": "mrkdwn", "text": "<https://cdn.test/clip.mp4|Demo>"}} in blocks
-    assert {"type": "section", "text": {"type": "mrkdwn", "text": "<https://cdn.test/note.mp3|audio>"}} in blocks
+    assert {
+        "type": "section",
+        "text": {"type": "mrkdwn", "text": "<https://cdn.test/a.pdf|Spec> (a.pdf)", "verbatim": True},
+    } in blocks
+    assert {
+        "type": "section",
+        "text": {"type": "mrkdwn", "text": "<https://cdn.test/clip.mp4|Demo>", "verbatim": True},
+    } in blocks
+    assert {
+        "type": "section",
+        "text": {"type": "mrkdwn", "text": "<https://cdn.test/note.mp3|audio>", "verbatim": True},
+    } in blocks
 
 
 async def test_notify_location_renders_section_with_openstreetmap_link(http_script, fake_redis):
@@ -210,7 +234,7 @@ async def test_notify_location_renders_section_with_openstreetmap_link(http_scri
     osm = "https://www.openstreetmap.org/?mlat=51.5&amp;mlon=-0.12#map=16/51.5/-0.12"
     assert {
         "type": "section",
-        "text": {"type": "mrkdwn", "text": f"*HQ*\n1 Test St\n<{osm}|View on OpenStreetMap>"},
+        "text": {"type": "mrkdwn", "text": f"*HQ*\n1 Test St\n<{osm}|View on OpenStreetMap>", "verbatim": True},
     } in blocks
 
 
@@ -241,15 +265,18 @@ async def test_notify_media_renders_image_and_link_blocks(http_script, fake_redi
 
     assert result.message_ids == ["1.1"]
     blocks = json.loads(http_script.requests[0].content)["blocks"]
-    assert blocks[0] == {"type": "section", "text": {"type": "plain_text", "text": "See below."}}
+    assert blocks[0] == {"type": "section", "text": {"type": "mrkdwn", "text": "See below.", "verbatim": True}}
     # A captionless image falls back to a generic alt text.
     assert {"type": "image", "image_url": "https://cdn.test/a.png", "alt_text": "image"} in blocks
-    assert {"type": "section", "text": {"type": "mrkdwn", "text": "<https://docs.test/x|doc>"}} in blocks
+    assert {
+        "type": "section",
+        "text": {"type": "mrkdwn", "text": "<https://docs.test/x|doc>", "verbatim": True},
+    } in blocks
 
 
 async def test_notify_media_only_posts_image_blocks_without_a_text_section(http_script, fake_redis):
     # A media-only notification (blank message, image only) posts the image block(s) ALONE — no
-    # leading text section (Slack rejects an empty plain_text) and an empty text fallback.
+    # leading text section (Slack rejects an empty section) and an empty text fallback.
     http_script.results.append(_ok_response(ts="2.2"))
     media = [MediaItem(kind=MediaKind.IMAGE, url="https://cdn.test/a.png", caption="a chart")]
     result = await SlackChannel().notify(ChannelNotification(message="", media=media))
@@ -283,10 +310,10 @@ async def test_notify_allowlisted_recipient_sends_to_it(http_script, fake_redis)
 
 
 async def test_notify_matching_sender_identity_sends_and_returns_ts(http_script, fake_redis):
-    # sender_identity naming this deployment's single bot identity is accepted.
+    # sender_identity names the workspace whose bot sends.
     http_script.results.append(_ok_response(ts="9.9"))
 
-    result = await SlackChannel().notify(ChannelNotification(message="bridge reply", sender_identity=TEST_BOT_USER_ID))
+    result = await SlackChannel().notify(ChannelNotification(message="bridge reply", sender_identity=TEST_WORKSPACE_ID))
 
     assert result.message_ids == ["9.9"]
     assert len(http_script.requests) == 1
@@ -298,7 +325,7 @@ async def test_notify_matching_sender_identity_bypasses_recipient_allowlist(http
     http_script.results.append(_ok_response(ts="7.7"))
 
     result = await SlackChannel().notify(
-        ChannelNotification(message="bridge reply", sender_identity=TEST_BOT_USER_ID, recipient="C0UNLISTED")
+        ChannelNotification(message="bridge reply", sender_identity=TEST_WORKSPACE_ID, recipient="C0UNLISTED")
     )
 
     assert result.message_ids == ["7.7"]
@@ -306,22 +333,10 @@ async def test_notify_matching_sender_identity_bypasses_recipient_allowlist(http
     assert payload["channel"] == "C0UNLISTED"
 
 
-async def test_notify_foreign_sender_identity_raises_typed_error_nothing_sent(http_script, fake_redis):
-    # sender_identity that is not this deployment's identity is refused — never a
-    # send from the wrong face.
-    with pytest.raises(ChannelDeliveryError, match="is not this channel's identity"):
-        await SlackChannel().notify(ChannelNotification(message="hi", sender_identity="U0OTHERBOT"))
-
-    assert http_script.requests == []
-
-
-async def test_notify_sender_identity_without_bot_user_id_raises_naming_env_var(http_script, fake_redis, monkeypatch):
-    # A sender_identity cannot be verified when the single identity is unconfigured.
-    monkeypatch.delenv("CHANNEL_SLACK_BOT_USER_ID")
-    reset_all_settings()
-
-    with pytest.raises(ChannelDeliveryError, match="CHANNEL_SLACK_BOT_USER_ID"):
-        await SlackChannel().notify(ChannelNotification(message="hi", sender_identity=TEST_BOT_USER_ID))
+async def test_notify_as_a_workspace_with_no_connection_is_refused_nothing_sent(http_script, fake_redis):
+    # Never a send from the wrong face.
+    with pytest.raises(ChannelAddressError, match="T0OTHER has no connection"):
+        await SlackChannel().notify(ChannelNotification(message="hi", sender_identity="T0OTHER"))
 
     assert http_script.requests == []
 
@@ -352,19 +367,6 @@ async def test_notify_no_recipient_and_no_default_raises_naming_env_var(http_scr
     assert http_script.requests == []
 
 
-async def test_notify_unconfigured_token_raises_naming_env_var(http_script, fake_redis, monkeypatch):
-    # notify shares deliver's config contract: a missing bot token is a
-    # delivery failure — ChannelDeliveryError naming the env var, raised
-    # before any request.
-    monkeypatch.delenv("CHANNEL_SLACK_BOT_TOKEN")
-    reset_all_settings()
-
-    with pytest.raises(ChannelDeliveryError, match="CHANNEL_SLACK_BOT_TOKEN"):
-        await SlackChannel().notify(ChannelNotification(message="hi"))
-
-    assert http_script.requests == []
-
-
 async def test_notify_ok_false_raises_with_slack_error(http_script, fake_redis):
     # Slack answers HTTP 200 even for a failed send — the JSON ok field is the
     # only success signal for notify exactly as for deliver.
@@ -384,15 +386,63 @@ async def test_notify_non_200_status_raises(http_script, fake_redis, status):
         await SlackChannel().notify(ChannelNotification(message="hi"))
 
 
-async def test_rotated_token_lands_on_next_deliver(http_script, fake_redis, monkeypatch):
-    http_script.results.append(_ok_response(ts="1.1"))
-    http_script.results.append(_ok_response(ts="2.2"))
+async def test_notify_with_no_default_connection_raises_naming_env_var(http_script, fake_redis, monkeypatch):
+    monkeypatch.delenv("CHANNEL_SLACK_DEFAULT_CONNECTION")
+    reset_all_settings()
+
+    with pytest.raises(ChannelAddressError, match="CHANNEL_SLACK_DEFAULT_CONNECTION"):
+        await SlackChannel().notify(ChannelNotification(message="hi"))
+
+    assert http_script.requests == []
+
+
+async def test_a_rewritten_token_lands_on_the_next_send(http_script, fake_redis, connectors):
+    http_script.results += [_ok_response(ts="1.1"), _ok_response(ts="2.2")]
 
     await SlackChannel().deliver(make_delivery())
-    monkeypatch.setenv("CHANNEL_SLACK_BOT_TOKEN", "xoxb-rotated-token")
-    reset_all_settings()
+    connectors.connections[TEST_CONNECTION_ID] = make_connection(token="xoxb-rotated-token")
     await SlackChannel().deliver(make_delivery())
 
     first, second = http_script.requests
     assert first.headers["Authorization"] == f"Bearer {TEST_BOT_TOKEN}"
     assert second.headers["Authorization"] == "Bearer xoxb-rotated-token"
+
+
+async def test_a_long_answer_with_a_button_is_split_into_sections_slack_takes(http_script, fake_redis):
+    http_script.results.append(_ok_response())
+    message = "\n".join(f"Line {index}: a step & what came of it." for index in range(400))
+    options: list[Option] = [ReplyOption(text="Go on")]
+
+    await SlackChannel().notify(ChannelNotification(message=message, options=options))
+
+    blocks = json.loads(http_script.requests[0].content)["blocks"]
+    sections = [block["text"]["text"] for block in blocks if block["type"] == "section"]
+    assert len(sections) > 1
+    assert all(len(section) <= 3000 for section in sections)
+    assert "\n".join(sections) == message.replace("&", "&amp;")
+    assert blocks[-1]["type"] == "actions"
+
+
+@pytest.mark.parametrize("options", [None, [ReplyOption(text="R&D")]], ids=["plain", "button"])
+async def test_an_answer_shows_as_typed_with_or_without_a_button(http_script, fake_redis, options):
+    http_script.results.append(_ok_response())
+    message = "Dana <dana@example.com> on List<String>, <!channel>: see https://x.y/form."
+
+    await SlackChannel().notify(ChannelNotification(message=message, options=options))
+
+    payload = json.loads(http_script.requests[0].content)
+    shown = "Dana &lt;dana@example.com&gt; on List&lt;String&gt;, &lt;!channel&gt;: see <https://x.y/form>."
+    assert payload["blocks"][0]["text"] == {"type": "mrkdwn", "text": shown, "verbatim": True}
+    assert payload["parse"] == "none"
+    assert payload["text"].split("\n")[0] == shown
+    if options is not None:
+        assert payload["blocks"][-1]["elements"][0]["text"]["text"] == "R&D"
+
+
+async def test_a_notification_of_a_place_alone_names_it_in_its_preview(http_script, fake_redis):
+    http_script.results.append(_ok_response())
+    location = LocationElement(latitude=51.5, longitude=-0.12, name="HQ")
+
+    await SlackChannel().notify(ChannelNotification(message="", location=location))
+
+    assert json.loads(http_script.requests[0].content)["text"].startswith("HQ — <https://www.openstreetmap.org/")

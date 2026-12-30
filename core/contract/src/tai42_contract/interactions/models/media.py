@@ -346,9 +346,9 @@ class IngestedMedia(BaseModel):
     is the ACTUAL bytes read; ``sha256`` is the computed hex digest; ``mime`` is the sniffed-and-
     agreed type; ``pending`` is ``True`` when the item was ingested without an ``origin.message_id``
     (retained under the short pending TTL until
-    :meth:`~tai42_contract.app.facets.media.AppMedia.bind_media` promotes it), ``False`` once bound
-    to the record's horizon. The channel builds both the typed ``attachments`` (from ``item``) and
-    the parity ``media_*`` params (from ``size``/``sha256``/``mime``) off ONE ingest.
+    :meth:`~tai42_contract.app.facets.media.AppMedia.bind_media` promotes it), ``False`` once bound,
+    kept for the installation's answer retention. The channel builds both the typed ``attachments``
+    (from ``item``) and the parity ``media_*`` params (from ``size``/``sha256``/``mime``) off ONE ingest.
     """
 
     item: MediaItem

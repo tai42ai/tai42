@@ -28,15 +28,18 @@ from tai42_channel_whatsapp.client import (
     send_template,
     send_video,
 )
+from tai42_channel_whatsapp.connection import SendingNumber
 
-from .conftest import _MESSAGES_URL, ALLOWED_A, PHONE_NUMBER_ID, FakeHttpx, FakeRedis, _accepted
+from .conftest import _MESSAGES_URL, ALLOWED_A, FakeHttpx, FakeRedis, _accepted
 
 pytestmark = pytest.mark.usefixtures("whatsapp_env")
 
 
-async def test_send_image_builder_with_and_without_caption(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_send_image_builder_with_and_without_caption(
+    number: SendingNumber, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
     fake_httpx.responses.append(_accepted())
-    await send_image(PHONE_NUMBER_ID, ALLOWED_A, "https://cdn.example/a.jpg", "Front view")
+    await send_image(number, ALLOWED_A, "https://cdn.example/a.jpg", "Front view")
     assert fake_httpx.calls[0]["json"] == {
         "messaging_product": "whatsapp",
         "to": ALLOWED_A,
@@ -45,14 +48,16 @@ async def test_send_image_builder_with_and_without_caption(fake_redis: FakeRedis
     }
 
     fake_httpx.responses.append(_accepted())
-    await send_image(PHONE_NUMBER_ID, ALLOWED_A, "https://cdn.example/b.jpg", None)
+    await send_image(number, ALLOWED_A, "https://cdn.example/b.jpg", None)
     assert fake_httpx.calls[1]["json"]["image"] == {"link": "https://cdn.example/b.jpg"}  # no caption key
 
 
-async def test_send_template_builder_with_and_without_parameters(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_send_template_builder_with_and_without_parameters(
+    number: SendingNumber, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
     fake_httpx.responses.append(_accepted())
     await send_template(
-        PHONE_NUMBER_ID,
+        number,
         ALLOWED_A,
         ChannelTemplate(name="status_update", language="en_US", parameters={"body_parameters": ["Jane", "A-42"]}),
     )
@@ -70,17 +75,19 @@ async def test_send_template_builder_with_and_without_parameters(fake_redis: Fak
     }
 
     fake_httpx.responses.append(_accepted())
-    await send_template(PHONE_NUMBER_ID, ALLOWED_A, ChannelTemplate(name="hello", language="en_US"))
+    await send_template(number, ALLOWED_A, ChannelTemplate(name="hello", language="en_US"))
     assert "components" not in fake_httpx.calls[1]["json"]["template"]  # no runtime args → no components
 
 
-async def test_send_template_builder_maps_header_media_and_buttons(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_send_template_builder_maps_header_media_and_buttons(
+    number: SendingNumber, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
     # The template's NAMED components map onto the Cloud API template-message components array:
     # a header component for header_media, a body component for body_parameters, and one button
     # component per buttons entry (quick-reply payload / url text suffix, positional by index).
     fake_httpx.responses.append(_accepted())
     await send_template(
-        PHONE_NUMBER_ID,
+        number,
         ALLOWED_A,
         ChannelTemplate(
             name="status_update",
@@ -105,10 +112,12 @@ async def test_send_template_builder_maps_header_media_and_buttons(fake_redis: F
     ]
 
 
-async def test_send_template_document_header_carries_filename(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_send_template_document_header_carries_filename(
+    number: SendingNumber, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
     fake_httpx.responses.append(_accepted())
     await send_template(
-        PHONE_NUMBER_ID,
+        number,
         ALLOWED_A,
         ChannelTemplate(
             name="report",
@@ -130,11 +139,11 @@ async def test_send_template_document_header_carries_filename(fake_redis: FakeRe
     ]
 
 
-async def test_send_template_audio_header_refused(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_send_template_audio_header_refused(number: SendingNumber, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # A template header carries no audio (no template header type for it) — a permanent refusal.
     with pytest.raises(ChannelInputError, match="header_media must be an image, video or document, not audio"):
         await send_template(
-            PHONE_NUMBER_ID,
+            number,
             ALLOWED_A,
             ChannelTemplate(
                 name="jingle",
@@ -186,9 +195,11 @@ def test_validate_template_rejects_a_header_media_kind_no_template_header_carrie
         )
 
 
-async def test_send_interactive_buttons_builder_shape(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_send_interactive_buttons_builder_shape(
+    number: SendingNumber, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
     fake_httpx.responses.append(_accepted())
-    await send_interactive_buttons(PHONE_NUMBER_ID, ALLOWED_A, "Pick", [("id0", "A"), ("id1", "B")])
+    await send_interactive_buttons(number, ALLOWED_A, "Pick", [("id0", "A"), ("id1", "B")])
     interactive = fake_httpx.calls[0]["json"]["interactive"]
     assert interactive["type"] == "button"
     assert interactive["action"]["buttons"] == [
@@ -197,10 +208,10 @@ async def test_send_interactive_buttons_builder_shape(fake_redis: FakeRedis, fak
     ]
 
 
-async def test_send_interactive_list_builder_shape(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_send_interactive_list_builder_shape(number: SendingNumber, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     fake_httpx.responses.append(_accepted())
     await send_interactive_list(
-        PHONE_NUMBER_ID,
+        number,
         ALLOWED_A,
         "Pick",
         "Choose an option",
@@ -214,12 +225,12 @@ async def test_send_interactive_list_builder_shape(fake_redis: FakeRedis, fake_h
     }
 
 
-async def test_send_interactive_list_multi_section_with_descriptions_and_header_footer(
-    fake_redis: FakeRedis, fake_httpx: FakeHttpx
+async def test_send_interactive_list_multi_section_with_descriptions_and_footer(
+    number: SendingNumber, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     fake_httpx.responses.append(_accepted())
     await send_interactive_list(
-        PHONE_NUMBER_ID,
+        number,
         ALLOWED_A,
         "Pick a dish",
         "Menu",
@@ -227,12 +238,10 @@ async def test_send_interactive_list_multi_section_with_descriptions_and_header_
             {"title": "Starters", "rows": [{"id": "s0", "title": "Soup", "description": "Tomato basil"}]},
             {"title": "Mains", "rows": [{"id": "m0", "title": "Steak"}]},
         ],
-        header={"type": "image", "image": {"link": "https://cdn.example/menu.jpg"}},
         footer="Prices include tax",
     )
     interactive = fake_httpx.calls[0]["json"]["interactive"]
     assert interactive["type"] == "list"
-    assert interactive["header"] == {"type": "image", "image": {"link": "https://cdn.example/menu.jpg"}}
     assert interactive["footer"] == {"text": "Prices include tax"}
     assert interactive["action"]["sections"] == [
         {"title": "Starters", "rows": [{"id": "s0", "title": "Soup", "description": "Tomato basil"}]},
@@ -240,9 +249,11 @@ async def test_send_interactive_list_multi_section_with_descriptions_and_header_
     ]
 
 
-async def test_send_interactive_cta_url_builder_shape(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_send_interactive_cta_url_builder_shape(
+    number: SendingNumber, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
     fake_httpx.responses.append(_accepted())
-    await send_interactive_cta_url(PHONE_NUMBER_ID, ALLOWED_A, "Review now", "Open portal", "https://portal.example/42")
+    await send_interactive_cta_url(number, ALLOWED_A, "Review now", "Open portal", "https://portal.example/42")
     interactive = fake_httpx.calls[0]["json"]["interactive"]
     assert interactive["type"] == "cta_url"
     assert interactive["body"] == {"text": "Review now"}
@@ -252,10 +263,12 @@ async def test_send_interactive_cta_url_builder_shape(fake_redis: FakeRedis, fak
     }
 
 
-async def test_send_interactive_buttons_header_footer_added_only_when_set(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_send_interactive_buttons_header_footer_added_only_when_set(
+    number: SendingNumber, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
     fake_httpx.responses.append(_accepted())
     await send_interactive_buttons(
-        PHONE_NUMBER_ID,
+        number,
         ALLOWED_A,
         "Pick",
         [("id0", "A")],
@@ -267,9 +280,11 @@ async def test_send_interactive_buttons_header_footer_added_only_when_set(fake_r
     assert interactive["footer"] == {"text": "footer line"}
 
 
-async def test_send_document_video_audio_location_builders(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_send_document_video_audio_location_builders(
+    number: SendingNumber, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
     fake_httpx.responses.append(_accepted())
-    await send_document(PHONE_NUMBER_ID, ALLOWED_A, "https://cdn.example/r.pdf", "Q3 report", "report.pdf")
+    await send_document(number, ALLOWED_A, "https://cdn.example/r.pdf", "Q3 report", "report.pdf")
     assert fake_httpx.calls[0]["json"] == {
         "messaging_product": "whatsapp",
         "to": ALLOWED_A,
@@ -278,11 +293,11 @@ async def test_send_document_video_audio_location_builders(fake_redis: FakeRedis
     }
 
     fake_httpx.responses.append(_accepted())
-    await send_video(PHONE_NUMBER_ID, ALLOWED_A, "https://cdn.example/clip.mp4", None)
+    await send_video(number, ALLOWED_A, "https://cdn.example/clip.mp4", None)
     assert fake_httpx.calls[1]["json"]["video"] == {"link": "https://cdn.example/clip.mp4"}  # no caption key
 
     fake_httpx.responses.append(_accepted())
-    await send_audio(PHONE_NUMBER_ID, ALLOWED_A, "https://cdn.example/a.mp3")
+    await send_audio(number, ALLOWED_A, "https://cdn.example/a.mp3")
     assert fake_httpx.calls[2]["json"] == {
         "messaging_product": "whatsapp",
         "to": ALLOWED_A,
@@ -291,7 +306,7 @@ async def test_send_document_video_audio_location_builders(fake_redis: FakeRedis
     }
 
     fake_httpx.responses.append(_accepted())
-    await send_location(PHONE_NUMBER_ID, ALLOWED_A, 51.5, -0.12, "Office", "1 High St")
+    await send_location(number, ALLOWED_A, 51.5, -0.12, "Office", "1 High St")
     assert fake_httpx.calls[3]["json"] == {
         "messaging_product": "whatsapp",
         "to": ALLOWED_A,
@@ -300,12 +315,14 @@ async def test_send_document_video_audio_location_builders(fake_redis: FakeRedis
     }
 
 
-async def test_mark_read_rides_send_and_posts_read_only_body(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_mark_read_rides_send_and_posts_read_only_body(
+    number: SendingNumber, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
     # The read receipt answers {"success": true} with NO messages[].id, so it rides
     # `send_request` (which `_post`'s id-guard would reject) and posts the read-only Graph
     # v23.0 body (no typing_indicator) to /{phone_number_id}/messages.
     fake_httpx.typing_response = queued_response(200, json={"success": True})
-    await mark_read(PHONE_NUMBER_ID, "wamid.IN")
+    await mark_read(number, "wamid.IN")
 
     assert len(fake_httpx.typing_calls) == 1
     signal = fake_httpx.typing_calls[0]
@@ -319,20 +336,24 @@ async def test_mark_read_rides_send_and_posts_read_only_body(fake_redis: FakeRed
     assert signal["headers"]["Authorization"].startswith("Bearer ")
 
 
-async def test_mark_read_raises_channel_delivery_error_on_rejection(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_mark_read_raises_channel_delivery_error_on_rejection(
+    number: SendingNumber, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
     # `send_request` classifies a non-2xx into ChannelDeliveryError; the inbound caller is
     # the one that swallows it, so the client function itself still raises loudly.
     fake_httpx.typing_response = queued_response(500, text="messages endpoint down")
     with pytest.raises(ChannelDeliveryError):
-        await mark_read(PHONE_NUMBER_ID, "wamid.IN")
+        await mark_read(number, "wamid.IN")
 
 
-async def test_mark_read_typing_rides_send_and_tolerates_no_message_id(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_mark_read_typing_rides_send_and_tolerates_no_message_id(
+    number: SendingNumber, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
     # Meta's combined mark-as-read + typing-indicator send answers {"success": true}
     # with NO messages[].id. It must ride `send_request` (which `_post`'s id-guard would
     # reject) and post the exact Graph v23.0 body to /{phone_number_id}/messages.
     fake_httpx.typing_response = queued_response(200, json={"success": True})
-    await mark_read_typing(PHONE_NUMBER_ID, "wamid.IN")
+    await mark_read_typing(number, "wamid.IN")
 
     assert len(fake_httpx.typing_calls) == 1
     signal = fake_httpx.typing_calls[0]
@@ -347,10 +368,10 @@ async def test_mark_read_typing_rides_send_and_tolerates_no_message_id(fake_redi
 
 
 async def test_mark_read_typing_raises_channel_delivery_error_on_rejection(
-    fake_redis: FakeRedis, fake_httpx: FakeHttpx
+    number: SendingNumber, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # `send_request` classifies a non-2xx into ChannelDeliveryError; the inbound caller is
     # the one that swallows it, so the client function itself still raises loudly.
     fake_httpx.typing_response = queued_response(500, text="typing endpoint down")
     with pytest.raises(ChannelDeliveryError):
-        await mark_read_typing(PHONE_NUMBER_ID, "wamid.IN")
+        await mark_read_typing(number, "wamid.IN")

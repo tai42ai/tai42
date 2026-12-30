@@ -73,7 +73,7 @@ def test_a_marker_written_by_one_worker_during_another_workers_profile_apply_is_
     monkeypatch.setenv("TAI_CONFIG_DIR_PATH", config_dir)
     manager = FileConfigManager(config_dir_path=config_dir)
     manager.replace_manifest(shared_manifest())
-    manager.replace_env({"M_PICK": "m_a", "M_GONE": "1"})
+    manager.replace_env({"M_PICK": "m__a", "M_GONE": "1"})
 
     ctx = multiprocessing.get_context("spawn")
     in_build, other_writing, persisted, marker_waiting = ctx.Event(), ctx.Event(), ctx.Event(), ctx.Event()
@@ -109,11 +109,11 @@ def test_a_marker_written_by_one_worker_during_another_workers_profile_apply_is_
     assert marker_outcome.startswith("refused (profile persisted first: True)"), marker_outcome
     assert "markers dangling" in marker_outcome
     assert "M_GONE" in marker_outcome
-    assert manager.read_env() == {"M_PICK": "m_b"}
+    assert manager.read_env() == {"M_PICK": "m__b"}
     stored = manager.read_manifest_preserved()
     assert "headers" not in stored["mcp"][0]["config"]
     # A fresh worker reads the stored manifest under the stored env and its system env.
     monkeypatch.delenv("M_GONE", raising=False)
-    monkeypatch.setenv("M_PICK", "m_b")
-    monkeypatch.setenv("M_SYSTEM", "m_c")
+    monkeypatch.setenv("M_PICK", "m__b")
+    monkeypatch.setenv("M_SYSTEM", "m__c")
     assert "N/A" not in str(manager.read_manifest())

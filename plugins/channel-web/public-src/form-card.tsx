@@ -148,7 +148,7 @@ export function FormCard({ item, onSubmitForm, locked }: FormCardProps): ReactEl
             formData={item.formData}
             pages={item.pages}
             reactions={null}
-            interactionId={null}
+            reactionTarget={null}
             sending={sending}
             onSubmit={submit}
             idPrefix={item.id}

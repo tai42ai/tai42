@@ -10,7 +10,6 @@ import fcntl
 import io
 import logging
 import os
-import re
 import tempfile
 import threading
 from collections import Counter
@@ -82,11 +81,6 @@ _span_locks = _ProcessSpanLocks()
 os.register_at_fork(after_in_child=_span_locks.reset_after_fork)
 
 
-# An env key is a shell-identifier: a letter/underscore then letters/digits/
-# underscores. Anything else (a newline, ``=``, a space) could inject a second
-# assignment or corrupt the parse, so it is rejected loudly.
-ENV_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-
 # Every config-store file is read and written in this encoding, never the locale's.
 _STORE_ENCODING = "utf-8"
 
@@ -119,13 +113,6 @@ def _parse_env_text(text: str) -> dict[str, str]:
     # Every line end is read as ``\n``, inside a quoted value too.
     parsed = dotenv_values(stream=io.StringIO(text, newline=None), interpolate=False)
     return {k: v for k, v in parsed.items() if v}
-
-
-def _refuse_invalid_env_keys(config: dict[str, str]) -> None:
-    """Raise :class:`ValueError` on the first key of *config* that is not a shell identifier."""
-    for key in config:
-        if not ENV_KEY_RE.fullmatch(key):
-            raise ValueError(f"invalid env key {key!r}: must match [A-Za-z_][A-Za-z0-9_]*")
 
 
 def _env_line(key: str, value: str, line_end: str = "\n") -> str:
@@ -350,13 +337,11 @@ class FileConfigManager(ConfigManager):
     def write_env(self, config: dict[str, str]) -> None:
         """Merge *config* into the ``.env`` file.
 
-        Every incoming key is validated against a shell-identifier charset
-        (raising :class:`ValueError` otherwise), and every value is serialized as
-        a double-quoted literal so a write followed by :meth:`read_env` is an exact
-        round-trip — a newline, ``#``, quote, or leading/trailing space survives
-        instead of injecting a key or being silently truncated. Only the lines of the keys
-        whose value *config* changes are touched, so comments, blank lines and every other
-        line stay as they are; a key given an empty / ``None`` value is removed.
+        Every value is serialized as a double-quoted literal so a write followed by
+        :meth:`read_env` is an exact round-trip — a newline, ``#``, quote, or
+        leading/trailing space survives instead of injecting a key or being silently
+        truncated. Only the lines of the keys whose value *config* changes are touched, so
+        comments, blank lines and every other line stay as they are; a key given an empty / ``None`` value is removed.
 
         Before the file is written, the merged content is re-parsed with the
         same parser as :meth:`read_env` and every value is compared to its parsed result; a
@@ -364,7 +349,6 @@ class FileConfigManager(ConfigManager):
         every key after it on the next reload) raises :class:`ValueError` naming the
         offending key, or the stored line whose open quote is the cause, and no write happens.
         """
-        _refuse_invalid_env_keys(config)
         path = self.env_path
         # The whole read-modify-write (re-read existing → merge → atomic write) runs
         # under the env sidecar lock so a concurrent worker's write cannot merge
@@ -380,12 +364,11 @@ class FileConfigManager(ConfigManager):
     def replace_env(self, config: dict[str, str]) -> None:
         """Replace the whole ``.env`` file with *config* (whole-map, NOT a merge).
 
-        Same charset validation, round-trip probe, value format, sidecar lock, and atomic
+        Same round-trip probe, value format, sidecar lock, and atomic
         write as :meth:`write_env`, except *config* becomes the ENTIRE file: a key absent
         from *config* is DELETED and no line of the old file survives. Empty / ``None``
         values are dropped.
         """
-        _refuse_invalid_env_keys(config)
         path = self.env_path
         # The whole write runs under the env sidecar lock so a concurrent worker's
         # write cannot interleave with this replace; unlike write_env there is no
@@ -427,7 +410,7 @@ class FileConfigManager(ConfigManager):
         This is the worker BOOT / runtime read, so it TOLERATES a marker whose var is
         not yet resolved — the fleet backup/import/convergence pattern seeds a manifest
         whose env is supplied AFTER boot, and an unresolved required marker transiently
-        materializes to ``pyaml_env``'s literal ``"N/A"`` until the env write lands.
+        materializes to the literal ``"N/A"`` until the env write lands.
         Refusing it here would abort boot for a legitimate deferred-env deployment. A
         mutation that INTRODUCES a dangling marker is still refused at the write/replace
         validation (:class:`~tai42_skeleton.config.service.ConfigService`) and by the

@@ -7,20 +7,23 @@ each run a build; each test makes its door's build the first that reads.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
 from tai42_contract.agent_kinds import SessionRuntime
 from tai42_contract.sessions import AgentTemplate, AgentTemplateBody
 from tai42_kit.time_testing import poll_until
+from tests._store_sql import execute_store_sql
 
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.user import DEPLOYMENT_KIND, DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.operations.sessions import fork_session, move_session_version, open_session
 from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.storage.stored_files import check_stored_file_use
 
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
+from ..ownership._acts_world import add_principal
 from .conftest import SessionWorld
 
 pytestmark = pytest.mark.integration
@@ -29,11 +32,15 @@ PINNED = "docs/notes.md"
 
 
 @pytest.fixture(autouse=True)
-def owner_s_stored_file(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``PINNED`` stored as the sessions' owner's, with the ownership rule on."""
+async def owner_s_stored_file(world: SessionWorld, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
+    """``PINNED`` stored as the sessions' owner's, with the ownership rule on and the owner's principal row there."""
+    await add_principal(DEPLOYMENT_PRINCIPAL, kind=DEPLOYMENT_KIND)
     files = install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership())
     files.own(PINNED, DEPLOYMENT_PRINCIPAL)
     set_ownership_gate(monkeypatch, enable=True)
+    yield
+    await execute_store_sql("DELETE FROM access_control_policies WHERE user_id = %s", (DEPLOYMENT_PRINCIPAL,))
+    await execute_store_sql("DELETE FROM access_control_principals WHERE user_id = %s", (DEPLOYMENT_PRINCIPAL,))
 
 
 def builds_read_the_stored_file(world: SessionWorld, monkeypatch: pytest.MonkeyPatch) -> list[str]:

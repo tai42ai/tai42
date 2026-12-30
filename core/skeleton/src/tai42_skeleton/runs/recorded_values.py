@@ -1,14 +1,12 @@
-"""A value and a failure's text as a store holds them, so a record never fails what it records.
+"""A value as a store holds it, so a record never fails what it records.
 
-A value its column or its reader refuses is left out and logged; a failure's text is always recorded, each character
-Postgres or Redis refuses replaced.
+A value its column or its reader refuses is left out and logged.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -17,9 +15,6 @@ from pydantic_core import PydanticSerializationError, to_jsonable_python
 from tai42_contract.secrets import mask_secrets
 
 logger = logging.getLogger(__name__)
-
-# A text and a ``jsonb`` string of Postgres refuse these characters.
-_REFUSED_CHARACTER = re.compile("[\x00\ud800-\udfff]")
 
 # A JSON reader on the wire parses 200 levels, and the envelope of the door that lists the value takes some of them.
 _DEEPEST_RECORDED = 180
@@ -116,38 +111,9 @@ def recordable[V](owner: str, part: str, encode: Callable[[V], Any], value: V) -
         return {}
 
 
-def failure_text(text: str) -> str:
-    """A failure's ``text`` as it is stored: each NUL and each lone surrogate replaced by U+FFFD."""
-    return _REFUSED_CHARACTER.sub("\ufffd", text)
-
-
-def _own_text(error: BaseException) -> str:
-    """``error``'s own text; empty, and logged, where its text method raises or returns none."""
-    try:
-        return str(error)
-    except Exception:
-        # The record must never replace the error it records.
-        logger.warning("the text of a %s cannot be read", type(error).__name__, exc_info=True)
-        return ""
-
-
-def error_text(error: BaseException) -> str:
-    """The text ``error`` is recorded by: its own, or its type's name where it gives none, as it is stored."""
-    return failure_text(_own_text(error) or type(error).__name__)
-
-
-def named_error_text(error: BaseException) -> str:
-    """The name of ``error``'s type and its text, the name alone where it gives none, as a failure's text is stored."""
-    name, text = type(error).__name__, _own_text(error)
-    return failure_text(f"{name}: {text}" if text else name)
-
-
 __all__ = [
     "RowJson",
-    "error_text",
-    "failure_text",
     "json_value",
-    "named_error_text",
     "recordable",
     "row_json",
     "row_value",

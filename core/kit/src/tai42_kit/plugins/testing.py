@@ -12,7 +12,7 @@ import importlib
 import pkgutil
 import sys
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from types import ModuleType
 from typing import Any
@@ -64,21 +64,34 @@ class RecordingTools(_RecordingFacet):
 
 
 class RecordingExtensions(_RecordingFacet):
-    """The ``extensions`` facet: each registered factory by its name in ``registered``, with its kind."""
+    """The ``extensions`` facet: each registered factory by its name in ``registered``, with its kind.
+
+    ``tool_refs`` holds the tool-references extractor of each extension that declares one.
+    """
 
     def __init__(self) -> None:
         """Start with no extension registered."""
         self.registered: dict[str, tuple[Any, Callable[..., Any]]] = {}
+        self.tool_refs: dict[str, Callable[..., Any]] = {}
 
     def registrations(self) -> dict[str, Any]:
-        """A copy of the registered factories."""
-        return {"registered": dict(self.registered)}
+        """A copy of the registered factories and of the declared extractors."""
+        return {"registered": dict(self.registered), "tool_refs": dict(self.tool_refs)}
 
-    def extension(self, f: Callable[..., Any] | None = None, *, kind: Any = None, name: str | None = None) -> Any:
+    def extension(
+        self,
+        f: Callable[..., Any] | None = None,
+        *,
+        kind: Any = None,
+        name: str | None = None,
+        tool_refs: Callable[..., Any] | None = None,
+    ) -> Any:
         """Register ``f`` under ``name``, or return the decorator that registers the factory it is given."""
 
         def register(func: Callable[..., Any]) -> Callable[..., Any]:
             self.registered[name or func.__name__] = (kind, func)
+            if tool_refs is not None:
+                self.tool_refs[name or func.__name__] = tool_refs
             return func
 
         return register(f) if callable(f) else register
@@ -129,15 +142,20 @@ class RecordingStorage(_RecordingFacet):
 
 
 class RecordingLifecycle(_RecordingFacet):
-    """The ``lifecycle`` facet's hook registrations, each kind in its own list in registration order."""
+    """The ``lifecycle`` facet's hook registrations, each kind in its own list in registration order.
+
+    ``drain_exemptions`` counts the calls of ``exempt_current_request_from_drain``.
+    """
 
     def __init__(self) -> None:
-        """Start with no hook registered."""
+        """Start with no hook registered and no exemption asked."""
         self.startup_hooks: list[Callable[..., Any]] = []
         self.shutdown_hooks: list[Callable[..., Any]] = []
         self.reload_hooks: list[Callable[..., Any]] = []
         self.post_swap_hooks: list[Callable[..., Any]] = []
         self.fleet_op_applied_hooks: list[Callable[..., Any]] = []
+        self.periodic_loops: list[Callable[[], Awaitable[None]]] = []
+        self.drain_exemptions: int = 0
 
     def registrations(self) -> dict[str, Any]:
         """A copy of each hook list."""
@@ -147,6 +165,7 @@ class RecordingLifecycle(_RecordingFacet):
             "reload_hooks": list(self.reload_hooks),
             "post_swap_hooks": list(self.post_swap_hooks),
             "fleet_op_applied_hooks": list(self.fleet_op_applied_hooks),
+            "periodic_loops": list(self.periodic_loops),
         }
 
     def on_startup(self, func: Callable[..., Any]) -> Callable[..., Any]:
@@ -173,6 +192,14 @@ class RecordingLifecycle(_RecordingFacet):
         """Record a fleet-op-applied hook."""
         self.fleet_op_applied_hooks.append(func)
         return func
+
+    def register_periodic_loop(self, cancel: Callable[[], Awaitable[None]]) -> None:
+        """Record a periodic loop by its cancel."""
+        self.periodic_loops.append(cancel)
+
+    def exempt_current_request_from_drain(self) -> None:
+        """Count one exemption."""
+        self.drain_exemptions += 1
 
 
 @contextmanager

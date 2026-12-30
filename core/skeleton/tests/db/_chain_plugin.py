@@ -73,7 +73,7 @@ _SHIPPED_CONNECTOR = f"""\
             fields:
               - key: api_key
                 label: API key
-                target: header
+                target: env
                 secret: true
 """
 
@@ -100,12 +100,12 @@ def connector_spec_yaml(*, uses: bool, dist: str = DIST, tools_module: str = TOO
     )
 
 
-def missing_connector_refusal(title: str, module: str = TOOLS_MODULE) -> str:
-    """The refusal of a ``tools`` row titled ``title`` loading the tool ``module`` of :func:`connector_spec_yaml`."""
-    return (
-        f"manifest: tools row {title!r} (module {module}) names no connector; "
-        f"its item chainprobe_ping declares connector {CONNECTOR}: set connector: {CONNECTOR}"
-    )
+#: The refusal of a manifest whose first ``tools`` row loads the tool of :func:`connector_spec_yaml` and names no
+#: connector.
+MISSING_CONNECTOR_REFUSAL = (
+    "manifest: tools.0 names no connector; "
+    f"its item chainprobe_ping declares connector {CONNECTOR}: set connector: {CONNECTOR}"
+)
 
 
 def server_spec_yaml() -> str:

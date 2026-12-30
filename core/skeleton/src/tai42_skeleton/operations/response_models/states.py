@@ -1,17 +1,18 @@
 """Wire models for the states operations.
 
 Cover ``/api/states*``, ``/api/state-templates*`` and ``/api/state-retention/prune``. The persisted
-wire shapes (``StateDeclaration``, ``StateTemplateDocument``, ``StateRecord``, ``ConsumerRow``,
+wire shapes (``StateDeclaration``, ``StateTemplateDocument``, ``StateRecord``,
 ``StateSubject``, ``HeldPendingSave``) live in :mod:`tai42_contract.states` and are imported and
 reused (or extended) here, never re-authored. A state's base or effective schema, an attachment's
-resolved parameters/declarations and a composed regime rule are typed ``JsonValue``.
+parameters/declarations and a composed regime rule are typed ``JsonValue``.
 """
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel
 from tai42_contract.states import (
-    ConsumerRow,
     HeldPendingSave,
     StateDeclaration,
     StateMigration,
@@ -20,8 +21,15 @@ from tai42_contract.states import (
     StateSubject,
     StateTemplateDocument,
 )
+from tai42_contract.states.attachments import StateAttachmentRow
+from tai42_contract.states.ownership import OwnershipView, StateTemplateView, StateView
+from tai42_contract.tools import ReferenceHolder
 
+from tai42_skeleton.operations._paging import PageCursor, page_size_field
 from tai42_skeleton.states.service.records import FoldMode
+
+#: Items a page of a paged states read holds when the request names no ``page_size``.
+DEFAULT_STATES_PAGE_SIZE = 200
 
 
 class HeldPendingSaveList(RootModel[list[HeldPendingSave]]):
@@ -31,10 +39,10 @@ class HeldPendingSaveList(RootModel[list[HeldPendingSave]]):
     """
 
 
-class StateDeclarationList(RootModel[list[StateDeclaration]]):
-    """The bare-list body of ``list_states`` — every declared state as its full ``StateDeclaration``.
+class StateDeclarationList(RootModel[list[StateView]]):
+    """The bare-list body of ``list_states`` — each declared state in the caller's reach as its full ``StateView``.
 
-    Base + composed effective schema, regimes and ``updated_at`` included.
+    Base + composed effective schema, regimes, ``updated_at`` and the ownership fields included.
     """
 
 
@@ -42,7 +50,7 @@ class StateAttachmentView(BaseModel):
     """One template attached on a state, as the served declaration read carries it.
 
     The ``template`` name, the ``path`` in the document where its fragment lands, and the
-    attachment's resolved ``parameters`` and static ``declarations`` (both arbitrary per-template JSON).
+    attachment's ``parameters`` as given and its ``declarations`` (both arbitrary per-template JSON).
     """
 
     template: str
@@ -51,15 +59,16 @@ class StateAttachmentView(BaseModel):
     declarations: dict[str, JsonValue]
 
 
-class ServedStateView(BaseModel):
+class ServedStateView(OwnershipView):
     """The full served declaration read of ``get_state``.
 
     The base ``schema`` and the
     composed ``effective_schema`` (both open JSON-Schema objects), the ``subject_kinds``
     the state serves and its ``default_subject_kind``, an optional ``retention_days``
     (``null`` to keep records forever), the state's ``attachments``, the absolute write-regime
-    rules ``regimes`` (each ``{path, regime}``), and ``updated_at`` (the ISO timestamp of
-    the last write, ``null`` before any). The Python attribute for the wire ``schema`` key
+    rules ``regimes`` (each ``{path, regime}``), ``updated_at`` (the ISO timestamp of
+    the last write, ``null`` before any), and whose the state is and whom it is shared with.
+    The Python attribute for the wire ``schema`` key
     is suffixed to avoid shadowing a ``BaseModel`` member; the wire key stays ``schema``
     via the alias.
     """
@@ -158,6 +167,21 @@ class StateAttachmentUpdateRequest(BaseModel):
     )
 
 
+class StateSubjectsQuery(BaseModel):
+    """The page of a state's subjects, or of their records, to read: one subject ``kind`` or every one."""
+
+    kind: str | None = Field(default=None, description="Restrict the page to this subject kind; omit for every kind.")
+    page_size: int = page_size_field("Subjects", DEFAULT_STATES_PAGE_SIZE)
+    cursor: PageCursor = None
+
+
+class StateWritesQuery(BaseModel):
+    """The page of a subject's write ledger to read."""
+
+    page_size: int = page_size_field("Writes", DEFAULT_STATES_PAGE_SIZE)
+    cursor: PageCursor = None
+
+
 class StateSearchRequest(BaseModel):
     """A record search: the ``filters`` a record's document must contain, and the page to read."""
 
@@ -165,7 +189,7 @@ class StateSearchRequest(BaseModel):
         default_factory=dict[str, JsonValue],
         description="The JSON object a matching document contains; an empty one is refused.",
     )
-    cursor: str | None = Field(default=None, description="The `next_cursor` of the page before; absent for the first.")
+    cursor: PageCursor = None
     page_size: int | None = Field(
         default=None, ge=1, description="Matches per page. A value over the server's cap is capped, never refused."
     )
@@ -216,15 +240,6 @@ class StateMigrationList(RootModel[list[StateMigrationEntry]]):
     """The bare-list body of ``list_state_migrations`` — every migration applied to the state, newest first."""
 
 
-class StateAttachmentRow(StateAttachmentView):
-    """One attachment as the ``list_state_attachments`` listing carries it.
-
-    The served :class:`StateAttachmentView` fields plus the ``state`` the attachment sits on.
-    """
-
-    state: str
-
-
 class StateAttachmentList(RootModel[list[StateAttachmentRow]]):
     """The bare-list body of ``list_state_attachments`` — every template attached on the state."""
 
@@ -243,6 +258,14 @@ class AttachAck(BaseModel):
     version: int
     migrated: int | None = None
     held: HeldPendingSaveList = Field(default_factory=lambda: HeldPendingSaveList([]))
+
+
+class AttachCheck(BaseModel):
+    """The verdict on an attach that would be admitted — the ``state`` and ``template`` asked."""
+
+    state: str
+    template: str
+    admitted: Literal[True]
 
 
 class AttachUpdateAck(BaseModel):
@@ -349,19 +372,18 @@ class FoldReport(BaseModel):
     merged_members: list[str] | None = None
 
 
-class StateConsumerList(RootModel[list[ConsumerRow]]):
-    """The bare-list body of ``state_consumers`` — everything that binds the state.
+class StateConsumerList(RootModel[list[ReferenceHolder]]):
+    """The bare-list body of ``state_consumers`` — every holder of the state.
 
-    Each is a ``ConsumerRow`` (hooks, schedules, presets and a plugin's own); the consumers of a kind
-    whose records the caller may not open are one ``withheld`` row, and an unlistable consumer family
-    is a labelled ``unavailable`` row.
+    The holders of a kind the caller may not read are one count holder.
     """
 
 
 class StateTemplateInstall(BaseModel):
     """A state template with the jq file its programs call: the shape a template is uploaded in and read back as.
 
-    ``jq`` is the stored text of the template's jq file, ``None`` when it has none.
+    ``jq`` is the text of the template's jq file, ``None`` when it has none: as typed to the template's owner, the
+    rendered copy the library runs to everyone else.
     """
 
     document: StateTemplateDocument
@@ -382,6 +404,14 @@ class StateTemplatePutRequest(BaseModel):
     )
 
 
+class StateTemplatePutQuery(BaseModel):
+    """Whether a template upload may overwrite the template already stored under its name."""
+
+    replace: bool = Field(
+        default=False, description="Overwrite the stored template of this name; without it an existing name is refused."
+    )
+
+
 class StateTemplatePutResponse(StateTemplateDocument):
     """The stored template document an upload answers.
 
@@ -393,19 +423,23 @@ class StateTemplatePutResponse(StateTemplateDocument):
     migrated: int | None = None
 
 
-class StateTemplateCatalogEntry(StateTemplateDocument):
+class StateTemplateCatalogEntry(StateTemplateView):
     """One state-template document in the catalog listing.
 
-    The stored :class:`StateTemplateDocument` plus ``attached_to`` (the number of states it is attached
-    on) and ``shipped_default`` (true when it is an unedited shipped default).
+    The stored document and its ownership fields plus ``attached_to_own`` and ``attached_to_others`` (the number of
+    the caller's states and of others' states it is attached on), ``delete_refusal`` (why the caller's delete of
+    it is refused: it is not theirs, or it is attached; else ``null``) and ``shipped_default`` (true when
+    it is an unedited shipped default).
     """
 
-    attached_to: int
+    attached_to_own: int
+    attached_to_others: int
+    delete_refusal: str | None
     shipped_default: bool
 
 
 class StateTemplateCatalog(RootModel[list[StateTemplateCatalogEntry]]):
-    """The bare-list body of ``list_state_templates`` — every platform state-template document with catalog columns."""
+    """The bare-list body of ``list_state_templates`` — each state-template document in reach with catalog columns."""
 
 
 class PruneResult(BaseModel):

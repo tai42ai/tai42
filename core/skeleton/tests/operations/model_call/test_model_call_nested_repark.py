@@ -41,7 +41,7 @@ async def platform(monkeypatch: pytest.MonkeyPatch, fake_redis: Any) -> AsyncIte
     that asks."""
     settings, longest = SimpleNamespace(chained_park_horizon_cap_hours=24 * 90), datetime.now(UTC) + timedelta(days=90)
     monkeypatch.setattr(persist, "model_call_settings", lambda: settings)
-    monkeypatch.setattr(thread_store, "latest_park_deadline", lambda _provider: longest)
+    monkeypatch.setattr(thread_store, "latest_park_deadline", lambda _provider, _retention: longest)
     async with asking_platform(monkeypatch, fake_redis) as started:
         await started.saved_call("nested", tools=["ask"], thread="n", checkpoint_provider=DURABLE)
         yield started
@@ -136,7 +136,7 @@ async def test_a_later_deadline_past_what_the_store_served_at_the_first_pause_re
     platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     served = {"until": datetime.now(UTC) + _LATER - timedelta(days=10)}
-    monkeypatch.setattr(thread_store, "latest_park_deadline", lambda _provider: served["until"])
+    monkeypatch.setattr(thread_store, "latest_park_deadline", lambda _provider, _retention: served["until"])
     await platform.saved_call("middle", tools=["nested"], thread="m", checkpoint_provider=DURABLE)
     platform.stores.script(step(tool_call("middle", input={"text": "go on"})))
     question = await _paused(platform, "middle")
@@ -154,7 +154,7 @@ async def test_a_waiting_calls_deadline_grows_no_further_than_what_its_store_ser
 ) -> None:
     await _paused(platform)
     serves = datetime.now(UTC) + _LATER
-    monkeypatch.setattr(thread_store, "latest_park_deadline", lambda _provider: serves)
+    monkeypatch.setattr(thread_store, "latest_park_deadline", lambda _provider, _retention: serves)
     _step, waited_on = await _waited_on("t")
     entry = await pause_index().read_entry(waited_on)
     assert isinstance(entry, dict)

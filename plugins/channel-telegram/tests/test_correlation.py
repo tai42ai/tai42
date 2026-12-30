@@ -2,7 +2,8 @@
 
 Conformance for the contract port: a NX reserve, a non-destructive peek, and an
 idempotent release round-trip on the fake redis, plus the one-pending-per-anchor
-guarantee the ``set_correlation`` NX enforces, and the per-item inbound claim.
+guarantee the ``set_correlation`` NX enforces, the anchor kept under a question's id,
+and the per-bot inbound claim.
 """
 
 from __future__ import annotations
@@ -11,7 +12,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from tai42_contract.channels import Correlation
+from redis.exceptions import ConnectionError as RedisConnectionError
+from tai42_contract.channels import ChannelDeliveryError, Correlation
 from tai42_kit.conversations.inbound_claim import DeliveryInFlightError
 from tai42_kit.conversations.pending_reply import PendingReplyExistsError
 from tai42_kit.settings import NotConfiguredError
@@ -20,6 +22,8 @@ from tai42_channel_telegram.correlation import (
     StoredOption,
     claim_delivery,
     get_options,
+    keep_ask_anchor,
+    release_ask,
     scoped_correlation_key,
     set_options,
     settle_delivery,
@@ -45,7 +49,7 @@ def _entry(callback_url: str = _CALLBACK, interaction_id: str = "int-1") -> Corr
 async def test_set_writes_prefixed_key_with_ttl(fake_redis):
     stored = await store.set_correlation("42", _entry(), ttl_seconds=600)
     assert stored is True
-    assert "channel:telegram:corr:42" in fake_redis.data
+    assert "channel:telegram:corr:42" in fake_redis.store
     assert fake_redis.ttls == {"channel:telegram:corr:42": 600}
 
 
@@ -57,7 +61,7 @@ async def test_get_round_trips_the_record(fake_redis):
     assert got.callback_url == _CALLBACK
     assert got.interaction_id == "int-99"
     # A peek is non-destructive: the reservation survives.
-    assert "channel:telegram:corr:42" in fake_redis.data
+    assert "channel:telegram:corr:42" in fake_redis.store
 
 
 async def test_get_unknown_returns_none(fake_redis):
@@ -67,7 +71,7 @@ async def test_get_unknown_returns_none(fake_redis):
 async def test_release_removes_key_and_is_idempotent(fake_redis):
     await store.set_correlation("42", _entry(), ttl_seconds=600)
     await store.release_correlation("42")
-    assert fake_redis.data == {}
+    assert fake_redis.store == {}
     assert fake_redis.ttls == {}
     # A second release on the now-free key is a no-op, never an error.
     await store.release_correlation("42")
@@ -119,34 +123,88 @@ async def test_specific_redis_url_configures_the_store(fake_redis):
     assert await store.get_correlation("99") is None
 
 
-async def test_scoped_key_isolates_the_same_message_id_across_chats(fake_redis):
-    # A Telegram message_id is unique only PER CHAT: two chats can each anchor a pending
-    # ask on message_id 42. The chat-scoped key keeps them in separate namespaces, so one
-    # chat's reply can never resolve the other's ask.
-    key_a = scoped_correlation_key("chatA", "42")
-    key_b = scoped_correlation_key("chatB", "42")
-    assert key_a == "chatA:42"
-    await store.set_correlation(key_a, _entry(interaction_id="ask-A"), ttl_seconds=600)
+@pytest.mark.parametrize("other", [("111", "chatB", "42"), ("222", "chatA", "42")], ids=["chat", "bot"])
+async def test_the_same_message_id_in_another_chat_or_at_another_bot_is_another_anchor(
+    fake_redis, other: tuple[str, str, str]
+):
+    # A message number recurs across chats, and across one person's chats with two bots.
+    held, free = scoped_correlation_key("111", "chatA", "42"), scoped_correlation_key(*other)
+    assert held == "111:chatA:42"
+    await store.set_correlation(held, _entry(interaction_id="ask-A"), ttl_seconds=600)
+    await set_options(held, _opts("red", "blue"), ttl_seconds=600)
 
-    # Chat B's reply carries the same message_id 42 but resolves NOTHING — its scoped key
-    # is a different Redis key entirely.
-    assert await store.get_correlation(key_b) is None
-    # Chat A's own reply still resolves its ask.
-    got = await store.get_correlation(key_a)
+    assert await store.get_correlation(free) is None
+    assert await get_options(free) is None
+    got = await store.get_correlation(held)
     assert got is not None
     assert got.interaction_id == "ask-A"
-    # The full Redis key is chat-namespaced.
-    assert "channel:telegram:corr:chatA:42" in fake_redis.data
-    assert "channel:telegram:corr:chatB:42" not in fake_redis.data
+    assert await get_options(held) == _opts("red", "blue")
+    assert set(fake_redis.store) == {"channel:telegram:corr:111:chatA:42", "channel:telegram:opts:111:chatA:42"}
 
 
-async def test_options_record_is_chat_scoped_the_same_way(fake_redis):
-    # The option side record scopes by chat identically: a tap in chat B carrying the same
-    # anchor message_id 42 finds no record, while chat A's own record resolves.
-    await set_options("chatA", "42", _opts("red", "blue"), ttl_seconds=600)
-    assert await get_options("chatB", "42") is None
-    assert await get_options("chatA", "42") == _opts("red", "blue")
-    assert "channel:telegram:opts:chatA:42" in fake_redis.data
+_ANCHOR = "111:chatA:42"
+
+
+async def _keep_question(interaction_id: str = "int-1") -> None:
+    await store.set_correlation(_ANCHOR, _entry(interaction_id=interaction_id), ttl_seconds=600)
+    await set_options(_ANCHOR, _opts("red", "blue"), ttl_seconds=600)
+    await keep_ask_anchor(interaction_id, _ANCHOR, ttl_seconds=600)
+
+
+async def test_a_question_keeps_its_anchor_under_its_own_id_for_its_lifetime(fake_redis):
+    await keep_ask_anchor("int-1", _ANCHOR, ttl_seconds=600)
+    assert fake_redis.store == {"channel:telegram:ask:int-1": _ANCHOR}
+    assert fake_redis.ttls == {"channel:telegram:ask:int-1": 600}
+
+
+async def test_releasing_a_question_drops_everything_kept_for_it_and_is_idempotent(fake_redis):
+    await _keep_question()
+    await release_ask("int-1")
+    assert fake_redis.store == {}
+    await release_ask("int-1")
+    assert fake_redis.store == {}
+
+
+async def test_releasing_a_question_already_answered_still_drops_its_options_and_anchor(fake_redis):
+    await _keep_question()
+    await store.release_correlation(_ANCHOR)
+    await release_ask("int-1")
+    assert fake_redis.store == {}
+
+
+async def test_releasing_a_question_leaves_the_correlation_another_question_holds(fake_redis):
+    await store.set_correlation(_ANCHOR, _entry(interaction_id="int-2"), ttl_seconds=600)
+    await keep_ask_anchor("int-1", _ANCHOR, ttl_seconds=600)
+    await release_ask("int-1")
+    held = await store.get_correlation(_ANCHOR)
+    assert held is not None
+    assert held.interaction_id == "int-2"
+    assert "channel:telegram:ask:int-1" not in fake_redis.store
+
+
+async def test_releasing_a_question_nothing_is_held_for_touches_no_other_record(fake_redis):
+    # A notification's options stand under an anchor no question kept.
+    await set_options(_ANCHOR, _opts("red"), ttl_seconds=600)
+    await release_ask("int-1")
+    assert await get_options(_ANCHOR) == _opts("red")
+
+
+async def test_a_store_fault_on_release_is_retryable_and_the_retry_finishes(
+    fake_redis, monkeypatch: pytest.MonkeyPatch
+):
+    await _keep_question()
+
+    async def down(*_: Any) -> int:
+        raise RedisConnectionError("store down")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(fake_redis, "delete", down)
+        with pytest.raises(ChannelDeliveryError, match="int-1") as excinfo:
+            await release_ask("int-1")
+    assert excinfo.value.retryable is True
+
+    await release_ask("int-1")
+    assert fake_redis.store == {}
 
 
 @pytest.mark.parametrize("ttl", [0, -3])
@@ -154,8 +212,8 @@ async def test_set_options_non_positive_ttl_raises(fake_redis, ttl: int):
     # A non-positive TTL would mint an options record with no expiry — refused loudly,
     # and nothing is written.
     with pytest.raises(ValueError, match="TTL must be positive"):
-        await set_options("chatA", "42", _opts("red", "blue"), ttl_seconds=ttl)
-    assert fake_redis.data == {}
+        await set_options(_ANCHOR, _opts("red", "blue"), ttl_seconds=ttl)
+    assert fake_redis.store == {}
 
 
 async def test_default_namespace_redis_url_configures_the_store(fake_redis, stub_app, monkeypatch: pytest.MonkeyPatch):
@@ -179,24 +237,33 @@ async def test_default_namespace_redis_url_configures_the_store(fake_redis, stub
 
 
 async def test_a_claimed_update_is_in_flight_then_done_for_the_dedupe_ttl(fake_redis):
-    claim = await claim_delivery("4242")
+    claim = await claim_delivery("111", "4242")
     assert claim is not None
     with pytest.raises(DeliveryInFlightError):
-        await claim_delivery("4242")
+        await claim_delivery("111", "4242")
 
     async with settle_delivery(claim):
         pass
 
-    assert await claim_delivery("4242") is None
-    assert fake_redis.data["channel:telegram:seen:4242"] == "done"
-    assert fake_redis.ttls["channel:telegram:seen:4242"] == 172_800
+    assert await claim_delivery("111", "4242") is None
+    assert fake_redis.store["channel:telegram:111:seen:4242"] == "done"
+    assert fake_redis.ttls["channel:telegram:111:seen:4242"] == 172_800
 
 
 async def test_a_failed_update_releases_its_claim_for_the_redelivery(fake_redis):
-    claim = await claim_delivery("4242")
+    claim = await claim_delivery("111", "4242")
     assert claim is not None
     with pytest.raises(RuntimeError):
         async with settle_delivery(claim):
             raise RuntimeError("handling failed")
 
-    assert await claim_delivery("4242") is not None
+    assert await claim_delivery("111", "4242") is not None
+
+
+async def test_the_same_update_id_at_two_bots_is_two_deliveries(fake_redis):
+    claim = await claim_delivery("111", "4242")
+    assert claim is not None
+    async with settle_delivery(claim):
+        pass
+
+    assert await claim_delivery("222", "4242") is not None

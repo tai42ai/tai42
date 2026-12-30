@@ -1,4 +1,4 @@
-"""An engine turn whose session identity cannot be rebuilt: its call and its execution refuse with one text."""
+"""An engine turn's bind: refused with one text where the session's identity or its agent is gone."""
 
 from __future__ import annotations
 
@@ -12,10 +12,14 @@ from typing import Any
 import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.agent_kinds import RuntimeRefused
+from tai42_contract.ownership import RecordOutOfReachError
+from tai42_contract.sessions import AGENT_TEMPLATE_KIND, AgentTemplate
 
 from tai42_skeleton.authz.execution import IdentityBindError
+from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
+from tai42_skeleton.sessions import template_reach
 from tai42_skeleton.sessions.act_refusals import ActRefusedError
-from tai42_skeleton.sessions.actor import engine_turns
+from tai42_skeleton.sessions.actor import engine_turns, turn_binds
 from tai42_skeleton.sessions.actor import held as held_module
 from tai42_skeleton.sessions.actor.engine_turns import EngineTurnCall, execute_engine_turn
 from tai42_skeleton.sessions.actor.held import Hold
@@ -86,3 +90,24 @@ async def test_the_execution_leaves_the_command_unapplied_with_the_same_text(
     assert unapplied == [("engine_turn_refused", _REFUSAL)]
     with pytest.raises(ActRefusedError, match=rf"^{_REFUSAL}$"):
         call.answer.result()
+
+
+async def test_a_bind_rebuilt_once_the_agent_is_deleted_refuses_the_act_in_a_held_name_s_words(
+    holder: Holder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def bound(record: Any) -> object:
+        return DEPLOYMENT_IDENTITY
+
+    async def no_input(session_id: str, number: int) -> None:
+        return None
+
+    async def gone(name: str) -> Any:
+        raise RecordOutOfReachError(AGENT_TEMPLATE_KIND, name)
+
+    monkeypatch.setattr(turn_binds, "bound_session_identity", bound)
+    monkeypatch.setattr(turn_binds, "input_of_turn", no_input)
+    monkeypatch.setattr(template_reach, "stored_template_ownership", gone)
+    holder.held.template = AgentTemplate(name="helper", version=1, kind="neutral", instructions="i", tools=["notes"])
+
+    with pytest.raises(ActRefusedError, match=r"^agent helper does not exist \(deleted\)$"):
+        await turn_binds.turn_bind(holder, 1)

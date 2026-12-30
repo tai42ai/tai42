@@ -10,17 +10,18 @@ One builder per message shape (text; interactive buttons / list / cta_url; image
 document, video, audio, location; template; flow) assembles the payload and hands
 it to the single ``_post`` send seam (auth, transport, error mapping, wamid
 extraction); each returns the send's :class:`SentMessage`: its ``wamid``
-(``messages[0].id``) and the recipient's ``wa_id`` (``contacts[0].wa_id``). The
+(``messages[0].id``) and the recipient as Meta echoes them. The
 interactive builders take an optional pre-built media ``header`` and text
 ``footer``; the template builder maps the template's named components
 (``header_media`` / ``body_parameters`` / ``buttons``). The send seam's auth, transport and
-error policy is :func:`~tai42_channel_whatsapp.graph.send_request`, which the Flow asset
+error policy is :func:`~tai42_channel_whatsapp.connection.graph_call`, which the Flow asset
 wrappers (:mod:`tai42_channel_whatsapp.flow_assets`) and :func:`mark_read` share.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, NamedTuple
+import re
+from typing import Any, NamedTuple
 
 from pydantic import ValidationError
 from tai42_contract.channels import (
@@ -36,26 +37,32 @@ from tai42_channel_whatsapp.channel.template_params import (
     TemplateButtonParam,
     parse_template_parameters,
 )
-from tai42_channel_whatsapp.graph import send_request
+from tai42_channel_whatsapp.connection import SendingNumber, graph_call
 from tai42_channel_whatsapp.settings import whatsapp_settings
 
-if TYPE_CHECKING:
-    pass
+# Meta's business-scoped user id, which names a person whose number it withholds.
+_VENDOR_ID = re.compile(r"[A-Za-z]{2}\.[A-Za-z0-9]{1,128}")
+
+
+def is_vendor_id(recipient: str) -> bool:
+    """Whether ``recipient`` is Meta's id of a person rather than a phone number."""
+    return _VENDOR_ID.fullmatch(recipient) is not None
 
 
 class SentMessage(NamedTuple):
     """One message the Cloud API accepted: its ``wamid`` and the ``wa_id`` it went to.
 
-    ``wa_id`` is Meta's WhatsApp id of the recipient (``contacts[0].wa_id``), the same id an
-    inbound message from them carries as ``from``; it may differ from the ``to`` the send named.
+    ``wa_id`` is the recipient as Meta echoes them, the same value an inbound message from them
+    names its sender by: their number in Meta's spelling, which may differ from the one the send
+    named, or Meta's id of them for a send to that id.
     """
 
     wamid: str
     wa_id: str
 
 
-def send_outcome(phone_number_id: str, sent: list[SentMessage]) -> SendOutcome:
-    """The :class:`SendOutcome` of the messages ``sent`` from ``phone_number_id``, in send order.
+def send_outcome(number: SendingNumber, sent: list[SentMessage]) -> SendOutcome:
+    """The :class:`SendOutcome` of the messages ``sent`` from ``number``, in send order.
 
     The address is the first message's ``wa_id``, the ``client_address`` an inbound message
     from that recipient carries. Raises :class:`ChannelDeliveryError` when nothing was sent.
@@ -63,77 +70,66 @@ def send_outcome(phone_number_id: str, sent: list[SentMessage]) -> SendOutcome:
     if not sent:
         raise ChannelDeliveryError("WhatsApp send produced no message")
     return SendOutcome(
-        our_identity=phone_number_id,
+        our_identity=number.phone_number_id,
         address=sent[0].wa_id,
         message_ids=[message.wamid for message in sent],
     )
 
 
-async def _post(phone_number_id: str, payload: dict[str, object]) -> SentMessage:
-    """Send one already-built message payload FROM ``phone_number_id``; return its :class:`SentMessage`.
+async def _post(number: SendingNumber, to: str, payload: dict[str, object]) -> SentMessage:
+    """Send one already-built message ``payload`` from ``number`` to ``to``; return its :class:`SentMessage`.
 
-    ``wamid`` is ``messages[0].id`` and ``wa_id`` is ``contacts[0].wa_id``. The send seam for
-    every message shape. Raises ``ChannelDeliveryError`` on the ``send_request`` failure modes or a
-    2xx that carries no message id or no contact ``wa_id``.
+    A phone number goes out in ``to`` as given and is echoed in ``contacts[0].wa_id``; Meta's id of a
+    person goes out in ``recipient`` and is echoed in ``contacts[0].user_id``. The send seam for every
+    message shape. Raises ``ChannelDeliveryError`` on the ``send_request`` failure modes or a 2xx that
+    carries no message id or no echoed recipient.
     """
-    url = f"{whatsapp_settings().api_base_url}/{phone_number_id}/messages"
-    response = await send_request(url, payload)
+    url = f"{whatsapp_settings().api_base_url}/{number.phone_number_id}/messages"
+    addressee, echoed = ("recipient", "user_id") if is_vendor_id(to) else ("to", "wa_id")
+    response = await graph_call(number, url, {"messaging_product": "whatsapp", addressee: to, **payload})
     body = response.json()
     messages = body.get("messages") or []
     if not messages or not messages[0].get("id"):
         raise ChannelDeliveryError("WhatsApp accepted the send but returned no message id")
     contacts = body.get("contacts") or []
     contact = contacts[0] if isinstance(contacts, list) and contacts else None
-    wa_id = contact.get("wa_id") if isinstance(contact, dict) else None
+    wa_id = contact.get(echoed) if isinstance(contact, dict) else None
     if not isinstance(wa_id, str) or not wa_id:
-        raise ChannelDeliveryError(f"WhatsApp accepted the send ({messages[0]['id']}) but returned no contact wa_id")
+        raise ChannelDeliveryError(f"WhatsApp accepted the send ({messages[0]['id']}) but returned no contact {echoed}")
     return SentMessage(wamid=messages[0]["id"], wa_id=wa_id)
 
 
-async def mark_read(phone_number_id: str, wamid: str) -> None:
+async def _post_receipt(number: SendingNumber, wamid: str, extra: dict[str, object]) -> None:
+    """Mark inbound ``wamid`` read, with the ``extra`` keys of the body.
+
+    Meta answers ``{"success": true}`` with no ``messages[].id``, so the answer is discarded and
+    :func:`_post`, which demands a message id, does not serve here.
+    """
+    url = f"{whatsapp_settings().api_base_url}/{number.phone_number_id}/messages"
+    await graph_call(number, url, {"messaging_product": "whatsapp", "status": "read", "message_id": wamid, **extra})
+
+
+async def mark_read(number: SendingNumber, wamid: str) -> None:
     """Mark inbound ``wamid`` read (the read receipt only, no typing indicator).
 
-    POSTs the mark-as-read body to ``{api}/{phone_number_id}/messages`` (Graph
-    v23.0). Meta answers ``{"success": true}`` with no ``messages[].id``, so this
-    rides ``send_request`` directly and discards the body — ``_post`` is unusable here (it
-    demands a returned message id). Raises ``ChannelDeliveryError`` on the ``send_request``
-    failure modes; the inbound caller swallows it — a read receipt must never fail a
-    batch.
+    Raises ``ChannelDeliveryError`` on the ``send_request`` failure modes.
     """
-    url = f"{whatsapp_settings().api_base_url}/{phone_number_id}/messages"
-    payload: dict[str, object] = {
-        "messaging_product": "whatsapp",
-        "status": "read",
-        "message_id": wamid,
-    }
-    await send_request(url, payload)
+    await _post_receipt(number, wamid, {})
 
 
-async def mark_read_typing(phone_number_id: str, wamid: str) -> None:
+async def mark_read_typing(number: SendingNumber, wamid: str) -> None:
     """Mark inbound ``wamid`` read and show a typing indicator to its sender.
 
-    POSTs the combined mark-as-read + typing-indicator body to
-    ``{api}/{phone_number_id}/messages`` (Graph v23.0). Meta answers
-    ``{"success": true}`` with no ``messages[].id``, so this rides ``send_request``
-    directly and discards the body — ``_post`` is unusable here (it demands a
-    returned message id). Re-marking read is idempotent, so the working-signal loop
-    re-sends this to refresh the indicator, which Meta dismisses after 25 s or on the
-    reply. Raises ``ChannelDeliveryError`` on the ``send_request`` failure modes.
+    Re-marking read is idempotent, so a repeat refreshes the indicator, which Meta dismisses
+    after 25 s or on the reply. Raises ``ChannelDeliveryError`` on the ``send_request`` failure modes.
     """
-    url = f"{whatsapp_settings().api_base_url}/{phone_number_id}/messages"
-    payload = {
-        "messaging_product": "whatsapp",
-        "status": "read",
-        "message_id": wamid,
-        "typing_indicator": {"type": "text"},
-    }
-    await send_request(url, payload)
+    await _post_receipt(number, wamid, {"typing_indicator": {"type": "text"}})
 
 
-async def send_message(phone_number_id: str, to: str, body: str) -> SentMessage:
+async def send_message(number: SendingNumber, to: str, body: str) -> SentMessage:
     """Send one WhatsApp text message; return its :class:`SentMessage`."""
-    payload = {"messaging_product": "whatsapp", "to": to, "type": "text", "text": {"body": body}}
-    return await _post(phone_number_id, payload)
+    payload = {"type": "text", "text": {"body": body}}
+    return await _post(number, to, payload)
 
 
 def header_object(header: MediaItem) -> dict[str, Any]:
@@ -157,24 +153,27 @@ def header_object(header: MediaItem) -> dict[str, Any]:
     raise ChannelInputError(f"WhatsApp interactive header cannot carry {header.kind.value} media")
 
 
-def _with_header_footer(
-    interactive: dict[str, Any], header: dict[str, Any] | None, footer: str | None
-) -> dict[str, Any]:
-    """``interactive`` with an optional media ``header`` and text ``footer`` added.
+async def _post_interactive(
+    number: SendingNumber,
+    to: str,
+    interactive: dict[str, Any],
+    *,
+    header: dict[str, Any] | None = None,
+    footer: str | None = None,
+) -> SentMessage:
+    """Send ``interactive`` with an optional media ``header`` and text ``footer``; return its :class:`SentMessage`.
 
-    The two pure enhancements every interactive shape (buttons/list/cta_url)
-    shares. Keys are added only when set, so a send without them is byte-identical
-    to the plain interactive.
+    Each key is added only when set.
     """
     if header is not None:
         interactive["header"] = header
     if footer:
         interactive["footer"] = {"text": footer}
-    return interactive
+    return await _post(number, to, {"type": "interactive", "interactive": interactive})
 
 
 async def send_interactive_buttons(
-    phone_number_id: str,
+    number: SendingNumber,
     to: str,
     body: str,
     buttons: list[tuple[str, str]],
@@ -188,27 +187,18 @@ async def send_interactive_buttons(
     button whose id the inbound webhook echoes back. ``header`` is an optional pre-built
     media-header object (:func:`header_object`) and ``footer`` an optional trailing line.
     """
-    interactive = _with_header_footer(
-        {
-            "type": "button",
-            "body": {"text": body},
-            "action": {"buttons": [{"type": "reply", "reply": {"id": bid, "title": title}} for bid, title in buttons]},
-        },
-        header,
-        footer,
-    )
-    payload = {"messaging_product": "whatsapp", "to": to, "type": "interactive", "interactive": interactive}
-    return await _post(phone_number_id, payload)
+    replies = [{"type": "reply", "reply": {"id": bid, "title": title}} for bid, title in buttons]
+    interactive = {"type": "button", "body": {"text": body}, "action": {"buttons": replies}}
+    return await _post_interactive(number, to, interactive, header=header, footer=footer)
 
 
 async def send_interactive_list(
-    phone_number_id: str,
+    number: SendingNumber,
     to: str,
     body: str,
     button_text: str,
     sections: list[dict[str, Any]],
     *,
-    header: dict[str, Any] | None = None,
     footer: str | None = None,
 ) -> SentMessage:
     """Send an interactive list message; return its :class:`SentMessage`.
@@ -216,20 +206,17 @@ async def send_interactive_list(
     ``button_text`` labels the list-opening button; ``sections`` is the Cloud-API
     ``action.sections`` array — one or more ``{title?, rows: [{id, title, description?}]}``
     groups, each row a selectable entry whose id the inbound webhook echoes back and whose
-    optional ``description`` renders as the row's secondary line. ``header``/``footer`` are
-    the optional media-header object and trailing line.
+    optional ``description`` renders as the row's secondary line. ``footer`` is the optional
+    trailing line. A list takes no media header.
     """
-    interactive = _with_header_footer(
-        {"type": "list", "body": {"text": body}, "action": {"button": button_text, "sections": sections}},
-        header,
-        footer,
+    action = {"button": button_text, "sections": sections}
+    return await _post_interactive(
+        number, to, {"type": "list", "body": {"text": body}, "action": action}, footer=footer
     )
-    payload = {"messaging_product": "whatsapp", "to": to, "type": "interactive", "interactive": interactive}
-    return await _post(phone_number_id, payload)
 
 
 async def send_interactive_cta_url(
-    phone_number_id: str,
+    number: SendingNumber,
     to: str,
     body: str,
     display_text: str,
@@ -244,70 +231,59 @@ async def send_interactive_cta_url(
     (``action.parameters = {display_text, url}``) — the single-link-option mapping; a tap
     OPENS the url and submits nothing. ``header``/``footer`` are the optional enhancements.
     """
-    interactive = _with_header_footer(
-        {
-            "type": "cta_url",
-            "body": {"text": body},
-            "action": {"name": "cta_url", "parameters": {"display_text": display_text, "url": url}},
-        },
-        header,
-        footer,
-    )
-    payload = {"messaging_product": "whatsapp", "to": to, "type": "interactive", "interactive": interactive}
-    return await _post(phone_number_id, payload)
+    action = {"name": "cta_url", "parameters": {"display_text": display_text, "url": url}}
+    interactive = {"type": "cta_url", "body": {"text": body}, "action": action}
+    return await _post_interactive(number, to, interactive, header=header, footer=footer)
 
 
-async def send_image(phone_number_id: str, to: str, link: str, caption: str | None) -> SentMessage:
+async def _post_media(
+    number: SendingNumber, to: str, kind: MediaKind, link: str, caption: str | None, filename: str | None = None
+) -> SentMessage:
+    """Send one link-sourced media message; ``caption`` and ``filename`` are added only when set."""
+    media = {"link": link}
+    if caption:
+        media["caption"] = caption
+    if filename:
+        media["filename"] = filename
+    return await _post(number, to, {"type": kind.value, kind.value: media})
+
+
+async def send_image(number: SendingNumber, to: str, link: str, caption: str | None) -> SentMessage:
     """Send a link-sourced image message; return its :class:`SentMessage`.
 
     ``link`` must be a public https URL (Meta fetches it) — a ``data:`` URI is
     rejected upstream at the channel, never handed here.
     """
-    image: dict[str, str] = {"link": link}
-    if caption:
-        image["caption"] = caption
-    payload = {"messaging_product": "whatsapp", "to": to, "type": "image", "image": image}
-    return await _post(phone_number_id, payload)
+    return await _post_media(number, to, MediaKind.IMAGE, link, caption)
 
 
 async def send_document(
-    phone_number_id: str, to: str, link: str, caption: str | None, filename: str | None
+    number: SendingNumber, to: str, link: str, caption: str | None, filename: str | None
 ) -> SentMessage:
     """Send a link-sourced document message; return its :class:`SentMessage`.
 
     ``filename`` is the display name WhatsApp shows for the download (per the Cloud API's
-    ``document`` object); ``caption`` an optional label. Both keys are added only when set.
+    ``document`` object); ``caption`` an optional label.
     """
-    document: dict[str, str] = {"link": link}
-    if caption:
-        document["caption"] = caption
-    if filename:
-        document["filename"] = filename
-    payload = {"messaging_product": "whatsapp", "to": to, "type": "document", "document": document}
-    return await _post(phone_number_id, payload)
+    return await _post_media(number, to, MediaKind.DOCUMENT, link, caption, filename)
 
 
-async def send_video(phone_number_id: str, to: str, link: str, caption: str | None) -> SentMessage:
+async def send_video(number: SendingNumber, to: str, link: str, caption: str | None) -> SentMessage:
     """Send a link-sourced video message; return its :class:`SentMessage`. ``caption`` optional."""
-    video: dict[str, str] = {"link": link}
-    if caption:
-        video["caption"] = caption
-    payload = {"messaging_product": "whatsapp", "to": to, "type": "video", "video": video}
-    return await _post(phone_number_id, payload)
+    return await _post_media(number, to, MediaKind.VIDEO, link, caption)
 
 
-async def send_audio(phone_number_id: str, to: str, link: str) -> SentMessage:
+async def send_audio(number: SendingNumber, to: str, link: str) -> SentMessage:
     """Send a link-sourced audio message; return its :class:`SentMessage`.
 
     The Cloud API's ``audio`` object carries no caption or filename — a caption on an
     audio item is dropped at the channel (a pure enhancement the medium cannot render).
     """
-    payload = {"messaging_product": "whatsapp", "to": to, "type": "audio", "audio": {"link": link}}
-    return await _post(phone_number_id, payload)
+    return await _post_media(number, to, MediaKind.AUDIO, link, None)
 
 
 async def send_location(
-    phone_number_id: str, to: str, latitude: float, longitude: float, name: str | None, address: str | None
+    number: SendingNumber, to: str, latitude: float, longitude: float, name: str | None, address: str | None
 ) -> SentMessage:
     """Send a location message; return its :class:`SentMessage`.
 
@@ -319,8 +295,8 @@ async def send_location(
         location["name"] = name
     if address:
         location["address"] = address
-    payload = {"messaging_product": "whatsapp", "to": to, "type": "location", "location": location}
-    return await _post(phone_number_id, payload)
+    payload = {"type": "location", "location": location}
+    return await _post(number, to, payload)
 
 
 def _template_header_component(header: MediaItem) -> dict[str, Any]:
@@ -358,7 +334,7 @@ def _template_button_component(index: int, button: TemplateButtonParam) -> dict[
     }
 
 
-async def send_template(phone_number_id: str, to: str, template: ChannelTemplate) -> SentMessage:
+async def send_template(number: SendingNumber, to: str, template: ChannelTemplate) -> SentMessage:
     """Send a pre-approved template message; return its :class:`SentMessage`.
 
     The template's opaque ``parameters`` are parsed into this channel's own
@@ -385,8 +361,8 @@ async def send_template(phone_number_id: str, to: str, template: ChannelTemplate
     template_obj: dict[str, object] = {"name": template.name, "language": {"code": template.language}}
     if components:
         template_obj["components"] = components
-    payload = {"messaging_product": "whatsapp", "to": to, "type": "template", "template": template_obj}
-    return await _post(phone_number_id, payload)
+    payload = {"type": "template", "template": template_obj}
+    return await _post(number, to, payload)
 
 
 # The default label on the chat button that OPENS a Flow, made explicit; the caller's own
@@ -395,7 +371,7 @@ _OPEN_LABEL = "Fill form"
 
 
 async def send_flow(
-    phone_number_id: str,
+    number: SendingNumber,
     to: str,
     body_text: str,
     flow_id: str,
@@ -423,8 +399,6 @@ async def send_flow(
     """
     flow_action_payload: dict[str, Any] = {"screen": screen, "data": data}
     payload = {
-        "messaging_product": "whatsapp",
-        "to": to,
         "type": "interactive",
         "interactive": {
             "type": "flow",
@@ -442,4 +416,4 @@ async def send_flow(
             },
         },
     }
-    return await _post(phone_number_id, payload)
+    return await _post(number, to, payload)

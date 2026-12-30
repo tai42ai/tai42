@@ -46,7 +46,6 @@ from tai42_contract.errors import OperationError, UnavailableError
 from tai42_skeleton.marketplace.errors import (
     ArtifactIntegrityError,
     ConnectorDeclarationError,
-    ConnectorInUseError,
     ContractIncompatibleError,
     InstallEnvError,
     InstallStateError,
@@ -68,6 +67,7 @@ from tai42_skeleton.marketplace.errors import (
     SkillPathEmptyError,
     UndeclaredServerCommandError,
     VersionRefusedError,
+    text_tail,
 )
 from tai42_skeleton.operations._broadcast import roll_outcome_body
 from tai42_skeleton.operations.errors import (
@@ -81,17 +81,6 @@ from tai42_skeleton.operations.errors import (
 
 logger = logging.getLogger(__name__)
 
-# Keep the tail of an oversized detail (a pip failure's captured output) for the
-# error envelope; the full text is logged whole. The prefix marks a cut.
-_ENVELOPE_DETAIL_CHARS = 4000
-
-
-def _truncate(text: str) -> str:
-    """The last ``_ENVELOPE_DETAIL_CHARS`` of ``text``, with a visible cut marker when text was dropped."""
-    if len(text) <= _ENVELOPE_DETAIL_CHARS:
-        return text
-    return f"... (truncated) {text[-_ENVELOPE_DETAIL_CHARS:]}"
-
 
 def _pip_failed_error(exc: MarketplaceError) -> OperationError:
     """A pip failure → 500.
@@ -101,7 +90,7 @@ def _pip_failed_error(exc: MarketplaceError) -> OperationError:
     """
     pip = cast("PipFailedError", exc)
     logger.error("marketplace pip failure: %s\n%s", pip, pip.output)
-    return OperationFailedError(operator_message(pip), extra={"pip_output": _truncate(pip.output)})
+    return OperationFailedError(operator_message(pip), extra={"pip_output": pip.output_tail()})
 
 
 def _artifact_integrity_error(exc: MarketplaceError) -> OperationError:
@@ -171,7 +160,6 @@ _ERROR_RULES: tuple[tuple[Callable[[MarketplaceError], bool], Callable[[Marketpl
         ),
         lambda e: BadRequestError(operator_message(e)),
     ),
-    (lambda e: isinstance(e, ConnectorInUseError), lambda e: ConflictError(operator_message(e))),
     (lambda e: isinstance(e, PublicRoutesNotAcceptedError), _public_routes_error),
     (lambda e: isinstance(e, RouteCollisionError), _route_collision_error),
     (lambda e: isinstance(e, ReservedRoutePrefixError), _reserved_prefix_error),
@@ -226,7 +214,10 @@ def _classified(exc: MarketplaceError) -> OperationError:
             return build(exc)
     # PipUnavailableError / InstallUnwindError / PluginMigrationError / ManifestComposeError /
     # LocalStateError / UnrunRollError / the base: the deployment environment failed the operation.
-    return OperationFailedError(_truncate(operator_message(exc)))
+    text = operator_message(exc)
+    # The answer carries the end of a long text; the log carries it whole.
+    logger.error("marketplace operation failed: %s", text)
+    return OperationFailedError(text_tail(text))
 
 
 def _with_roll(error: OperationError, exc: MarketplaceError) -> OperationError:

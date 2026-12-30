@@ -1,5 +1,5 @@
 """The route entry gate — the explicit flag, hashed multi-use codes (mint/get/list/
-revoke), the glob-escaped SCAN, and the per-bucket guess throttle."""
+revoke), the glob-escaped SCAN, the per-bucket count of wrong codes, and the admission that reads it."""
 
 from __future__ import annotations
 
@@ -9,10 +9,12 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from tai42_channel_web.routes.entry_admission import _entry_gate_outcome
 from tai42_channel_web.store.entry_gate import (
     EntryCode,
     check_entry_code,
-    entry_attempt_allowed,
+    count_wrong_entry,
+    entry_attempts_spent,
     get_entry_code,
     is_gate_enabled,
     list_entry_codes,
@@ -21,7 +23,7 @@ from tai42_channel_web.store.entry_gate import (
     set_gate,
 )
 
-from .conftest import IDENTITY, OTHER_IDENTITY, FakeRedis
+from .conftest import IDENTITY, OTHER_IDENTITY, FakeRedis, build_request
 
 pytestmark = pytest.mark.usefixtures("web_env")
 
@@ -120,22 +122,24 @@ async def test_list_is_ordered_oldest_first_whatever_the_scan_order(fake_redis: 
     assert [code.code_id for code in await list_entry_codes(IDENTITY)] == ["d", "a", "c", "b"]
 
 
-async def test_throttle_allows_up_to_the_cap_then_refuses(fake_redis: FakeRedis):
+async def test_the_cap_of_wrong_codes_spends_the_window(fake_redis: FakeRedis):
     bucket = "net-1.2.3.4"
-    key = f"channel:web:entry_throttle:{bucket}"
+    spent = []
     # The default cap is 10 per window.
-    allowed = [await entry_attempt_allowed(bucket) for _ in range(11)]
-    assert allowed == [True] * 10 + [False]
-    # The window is set once, on the first attempt.
-    assert fake_redis.ttls[key] == 300
-
-
-async def test_throttle_is_per_bucket(fake_redis: FakeRedis):
     for _ in range(10):
-        await entry_attempt_allowed("net-a")
-    assert await entry_attempt_allowed("net-a") is False
+        spent.append(await entry_attempts_spent(bucket))
+        await count_wrong_entry(bucket)
+    assert spent == [False] * 10
+    assert await entry_attempts_spent(bucket) is True
+    assert fake_redis.ttls[f"channel:web:entry_throttle:{bucket}"] == 300
+
+
+async def test_the_count_is_per_bucket(fake_redis: FakeRedis):
+    for _ in range(10):
+        await count_wrong_entry("net-a")
+    assert await entry_attempts_spent("net-a") is True
     # A different bucket has its own budget.
-    assert await entry_attempt_allowed("net-b") is True
+    assert await entry_attempts_spent("net-b") is False
 
 
 async def test_a_connection_lost_during_the_count_leaves_no_counter_without_an_end(
@@ -146,20 +150,40 @@ async def test_a_connection_lost_during_the_count_leaves_no_counter_without_an_e
 
     monkeypatch.setattr(fake_redis, "expire", lost)
     with pytest.raises(ConnectionError, match="connection lost"):
-        await entry_attempt_allowed("net-a")
+        await count_wrong_entry("net-a")
     assert set(fake_redis.store) == set(fake_redis.ttls)
 
 
-async def test_a_counter_left_without_an_end_gets_one_at_the_next_attempt(fake_redis: FakeRedis):
+async def test_a_later_wrong_code_does_not_move_the_end_of_the_window(fake_redis: FakeRedis):
     key = "channel:web:entry_throttle:net-a"
-    fake_redis.store[key] = "31"
-    assert await entry_attempt_allowed("net-a") is False
-    assert fake_redis.ttls[key] == 300
-
-
-async def test_a_later_attempt_does_not_move_the_end_of_the_window(fake_redis: FakeRedis):
-    key = "channel:web:entry_throttle:net-a"
-    await entry_attempt_allowed("net-a")
+    await count_wrong_entry("net-a")
     fake_redis.ttls[key] = 60
-    await entry_attempt_allowed("net-a")
+    await count_wrong_entry("net-a")
     assert fake_redis.ttls[key] == 60
+
+
+async def test_every_right_code_from_one_address_enters(fake_redis: FakeRedis):
+    await set_gate(IDENTITY, True)
+    raw_code, _ = await mint_entry_code(IDENTITY, None, None)
+    # Three times the default cap, all from one client bucket.
+    outcomes = [await _entry_gate_outcome(build_request(), IDENTITY, raw_code) for _ in range(30)]
+    assert outcomes == [None] * 30
+
+
+async def test_right_codes_between_wrong_ones_spend_nothing(fake_redis: FakeRedis):
+    await set_gate(IDENTITY, True)
+    raw_code, _ = await mint_entry_code(IDENTITY, None, None)
+    for _ in range(10):
+        assert await _entry_gate_outcome(build_request(), IDENTITY, raw_code) is None
+        assert await _entry_gate_outcome(build_request(), IDENTITY, "nope") == "unknown"
+    # At the cap every code is refused, a right one among them.
+    assert await _entry_gate_outcome(build_request(), IDENTITY, "nope") == "throttled"
+    assert await _entry_gate_outcome(build_request(), IDENTITY, raw_code) == "throttled"
+
+
+async def test_a_missing_code_spends_nothing(fake_redis: FakeRedis):
+    await set_gate(IDENTITY, True)
+    raw_code, _ = await mint_entry_code(IDENTITY, None, None)
+    for _ in range(11):
+        assert await _entry_gate_outcome(build_request(), IDENTITY, None) == "missing"
+    assert await _entry_gate_outcome(build_request(), IDENTITY, raw_code) is None

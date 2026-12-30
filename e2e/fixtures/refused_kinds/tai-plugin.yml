@@ -32,7 +32,7 @@ provides:
           credential:
             kind: form
             fields:
-              - {key: token, label: "Key", target: header, secret: true}
+              - {key: token, label: "Key", target: env, secret: true}
   - kind: agent-kind
     name: e2e-undeclared-kind
     module: tai_e2e_refusedkinds.undeclared_kind
@@ -45,4 +45,4 @@ provides:
           credential:
             kind: form
             fields:
-              - {key: token, label: "Key", target: header, secret: true}
+              - {key: token, label: "Key", target: env, secret: true}

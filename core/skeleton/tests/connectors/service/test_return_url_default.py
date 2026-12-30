@@ -27,7 +27,7 @@ async def test_start_connect_without_return_url_lands_on_the_declared_page(harne
     result = await start_connect(
         owner=OWNER,
         connector_id="acme",
-        way=None,
+        way="signin",
         fields={},
         return_url=None,
         origin=ORIGIN,

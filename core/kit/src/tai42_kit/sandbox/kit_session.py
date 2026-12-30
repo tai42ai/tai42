@@ -41,8 +41,10 @@ from tai42_contract.sandbox import (
 
 from tai42_kit.sandbox.exec_bounds import BoundedExecHandle
 from tai42_kit.sandbox.exec_channels import base_env_path, block_stdin, env_block, wrap_exec
+from tai42_kit.sandbox.exec_deadline import ExecDeadline, starting_within, timing_out_as
 from tai42_kit.sandbox.exec_kill import KILL_TIMEOUT_SECONDS
 from tai42_kit.sandbox.path_walk import WalkedPath, walk_workspace_path
+from tai42_kit.sandbox.session_lifecycle import read_session_for_command
 from tai42_kit.sandbox.session_marker import check_not_marker, entries_without_marker, is_marker_member
 from tai42_kit.sandbox.tar_members import check_tar_members, filter_tar_members
 from tai42_kit.sandbox.tar_stream import directory_put_members
@@ -106,8 +108,11 @@ class KitSandboxSession(SandboxSession):
         return await self._sandbox.session_info(self._row_id)
 
     async def _read_runtime(self) -> ManagedSandboxSession:
-        """The runtime session of the compute the row records now; a row whose compute is not up is refused."""
-        row = await self._sandbox.read_session(self._row_id)
+        """The runtime session of the compute the row records now."""
+        return await self._runtime_of(await self._sandbox.read_session(self._row_id))
+
+    async def _runtime_of(self, row: SessionRow) -> ManagedSandboxSession:
+        """The runtime session of the compute ``row`` records; a row whose compute is not up is refused."""
         if row.state != "running":
             raise SandboxSessionNotRunningError(row.id, row.state)
         return await self._sandbox.runtime_session(row)
@@ -123,15 +128,17 @@ class KitSandboxSession(SandboxSession):
         timeout_seconds: float,
     ) -> ExecResult:
         """Run ``argv`` to completion on the runtime session, ended at the exec output bound."""
-        runtime = await self._read_runtime()
+        deadline = ExecDeadline.from_now(timeout_seconds)
+        runtime, workdir = await self._ready_within(deadline, cwd)
         command, prefix = _under_environment(runtime, argv, env)
-        return await runtime._exec(
-            command,
-            cwd=await self._workdir(runtime, cwd),
-            stdin=prefix + (stdin or b"") if prefix else stdin,
-            timeout_seconds=timeout_seconds,
-            max_output_bytes=self._sandbox.sandbox_settings().exec_output_max_bytes,
-        )
+        with timing_out_as(timeout_seconds):
+            return await runtime._exec(
+                command,
+                cwd=workdir,
+                stdin=prefix + (stdin or b"") if prefix else stdin,
+                timeout_seconds=deadline.left(),
+                max_output_bytes=self._sandbox.sandbox_settings().exec_output_max_bytes,
+            )
 
     @failing_as_sandbox_error
     async def exec_start(
@@ -140,12 +147,34 @@ class KitSandboxSession(SandboxSession):
         *,
         cwd: str | None = None,
         env: dict[str, SecretStr] | None = None,
-        timeout_seconds: float,
+        timeout_seconds: float | None,
     ) -> SandboxExecHandle:
-        """Start ``argv`` interactively on the runtime session, its stream held to the exec output bound."""
-        runtime = await self._read_runtime()
+        """Start ``argv`` interactively on the runtime session, its stream held to the exec output bound.
+
+        With no deadline the stream is under no bound and the session's end is left as it is.
+        """
+        if timeout_seconds is None:
+            runtime = await self._read_runtime()
+            workdir = await self._workdir(runtime, cwd)
+            return await self._start(runtime, argv, env, workdir=workdir, timeout_seconds=None)
+        deadline = ExecDeadline.from_now(timeout_seconds)
+        runtime, workdir = await self._ready_within(deadline, cwd)
+        with timing_out_as(timeout_seconds):
+            inner = await self._start(runtime, argv, env, workdir=workdir, timeout_seconds=deadline.left())
+        max_bytes = self._sandbox.sandbox_settings().exec_output_max_bytes
+        return BoundedExecHandle(inner, max_bytes=max_bytes, timeout_seconds=timeout_seconds)
+
+    async def _start(
+        self,
+        runtime: ManagedSandboxSession,
+        argv: Sequence[str],
+        env: dict[str, SecretStr] | None,
+        *,
+        workdir: str,
+        timeout_seconds: float | None,
+    ) -> SandboxExecHandle:
+        """The runtime's interactive exec of ``argv``, its environment delivered; one it did not reach is killed."""
         command, prefix = _under_environment(runtime, argv, env)
-        workdir = await self._workdir(runtime, cwd)
         inner = await runtime._exec_start(command, cwd=workdir, timeout_seconds=timeout_seconds)
         if prefix:
             try:
@@ -157,7 +186,17 @@ class KitSandboxSession(SandboxSession):
                     timeout_seconds=KILL_TIMEOUT_SECONDS,
                     what="the kill of the sandbox exec its environment did not reach",
                 )
-        return BoundedExecHandle(inner, max_bytes=self._sandbox.sandbox_settings().exec_output_max_bytes)
+        return inner
+
+    async def _ready_within(self, deadline: ExecDeadline, cwd: str | None) -> tuple[ManagedSandboxSession, str]:
+        """The runtime session and the directory of a command that ends by ``deadline``, the session's end moved for it.
+
+        A deadline that passes first is the command's timeout.
+        """
+        async with starting_within(deadline):
+            row = await read_session_for_command(self._sandbox, self._row_id, run_seconds=deadline.timeout_seconds)
+            runtime = await self._runtime_of(row)
+            return runtime, await self._workdir(runtime, cwd)
 
     async def _workdir(self, runtime: ManagedSandboxSession, cwd: str | None) -> str:
         """The directory an exec runs in: the workspace root unset, an absolute ``cwd`` as given, else walked."""

@@ -1,16 +1,17 @@
 """The restored schedules' targets and stored inputs, checked as the create checks them, their media claimed by each.
 
 A row at a session or an agent names a target its owner may fire at and a stored input the input act would take, its
-media claimed for the schedule; a row the platform cannot read as a schedule record is the backend's to judge. Once the
-backend reports which rows it wrote, each written row's claims are settled and the media a stored schedule it was
-written over held that its stored input no longer names are released; a row it did not write drops the claims it
-made (every row, where the write raises), a claim of a stored schedule of its name standing.
+media claimed for the schedule; a row the platform cannot read as a schedule record is the backend's to judge. The
+media a stored schedule of a row's name holds that the row's input does not name are marked before the write. Once the
+backend reports which rows it wrote, each written row's claims are settled and those media made due; a row it did not
+write drops the claims it made and keeps the media its stored schedule names (every row, where the write raises), a
+claim of a stored schedule of its name standing.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from pydantic import ValidationError
@@ -19,23 +20,26 @@ from tai42_contract.errors import OperationError
 from tai42_contract.sessions import SessionInput
 from tai42_kit.model_refusals import refusals_text
 
-from tai42_skeleton.interactions.record_media_claims import RecordClaims
+from tai42_skeleton.interactions.record_media_claims import RecordClaims, settle_record_claims
 from tai42_skeleton.operations.record_target import (
     checked_record_target,
     claim_record_input,
     drop_record_input,
-    settle_record_input,
+    keep_media_let_go,
+    mark_media_let_go,
+    media_let_go,
+    release_media_let_go,
 )
 from tai42_skeleton.operations.schedule_inputs import stored_schedule_input
 
 
 @dataclass(frozen=True, slots=True)
 class _HandedRow:
-    """A row handed to the backend: its schedule's name, its stored input and its claims."""
+    """A row handed to the backend: its schedule's name, its claims and the media its write lets go."""
 
-    name: str | None
-    stored_input: SessionInput
-    claims: RecordClaims
+    name: str | None = None
+    claims: RecordClaims = field(default_factory=RecordClaims)
+    let_go: tuple[str, ...] = ()
 
 
 class ScheduleInputRestore:
@@ -51,10 +55,10 @@ class ScheduleInputRestore:
         try:
             record = ScheduleRecord.model_validate(row)
         except ValidationError:
-            self._handed.append(_HandedRow(name=None, stored_input=SessionInput(), claims=RecordClaims()))
+            self._handed.append(_HandedRow())
             return None
         if record.target_kind == "tool":
-            self._handed.append(_HandedRow(name=record.name, stored_input=SessionInput(), claims=RecordClaims()))
+            await self._hand(record.name, SessionInput(), RecordClaims())
             return None
         try:
             stored_input = stored_schedule_input(record.kwargs) or SessionInput()
@@ -66,27 +70,37 @@ class ScheduleInputRestore:
             claims = await claim_record_input("schedule", record.name, session_kind, stored_input, owner=owner)
         except OperationError as exc:
             return str(exc)
-        self._handed.append(_HandedRow(name=record.name, stored_input=stored_input, claims=claims))
+        await self._hand(record.name, stored_input, claims)
         return None
 
+    async def _hand(self, name: str, stored_input: SessionInput, claims: RecordClaims) -> None:
+        """Take the row as handed, then mark what its write lets go: a mark that raises leaves the row to abandon."""
+        let_go = media_let_go(self._held.get(name, []), stored_input.attachments)
+        self._handed.append(_HandedRow(name=name, claims=claims, let_go=let_go))
+        await mark_media_let_go("schedule", name, let_go)
+
     async def abandon(self) -> None:
-        """No row was written: drop the claims every handed row made."""
+        """No row was written: drop the claims every handed row made and keep the media its stored schedule names."""
         for row in self._handed:
             if row.name is not None:
-                await drop_record_input("schedule", row.name, row.claims)
+                await self._unwritten(row.name, row)
+
+    @staticmethod
+    async def _unwritten(name: str, row: _HandedRow) -> None:
+        await drop_record_input("schedule", name, row.claims)
+        await keep_media_let_go("schedule", name, row.let_go)
 
     async def settle(self, report: ScheduleImportReport) -> None:
-        """Settle each written row's claims and release what it replaced; drop the claims the others made."""
+        """Settle each written row's claims and release what it let go; take back what the others claimed and marked."""
         unwritten = set(report.skipped_existing) | {error.index for error in report.errors}
         for index, row in enumerate(self._handed):
             if row.name is None:
                 continue
             if index in unwritten:
-                await drop_record_input("schedule", row.name, row.claims)
+                await self._unwritten(row.name, row)
             else:
-                await settle_record_input(
-                    "schedule", row.name, row.claims, self._held.get(row.name, []), row.stored_input.attachments
-                )
+                await settle_record_claims("schedule", row.name, row.claims)
+                await release_media_let_go("schedule", row.name, row.let_go)
 
 
 def _named_media(kwargs: dict[str, Any]) -> list[str]:

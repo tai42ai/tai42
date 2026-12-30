@@ -7,6 +7,8 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
+from tai42_kit.utils.error_text import named_error_text
+
 from tai42_skeleton.app.bus.models import (
     TRANSPORT_ERRORS,
     OpOutcome,
@@ -17,7 +19,6 @@ from tai42_skeleton.app.bus.models import (
     _PresenceValue,
     heartbeat_interval,
 )
-from tai42_skeleton.runs.recorded_values import named_error_text
 
 if TYPE_CHECKING:
     from tai42_skeleton.app.bus_settings import BusSettings

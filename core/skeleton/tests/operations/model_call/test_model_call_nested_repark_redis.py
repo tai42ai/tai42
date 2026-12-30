@@ -17,8 +17,9 @@ from tai42_kit.settings import reset_all_settings
 from tai42_skeleton.operations.model_call import thread_store
 from tai42_skeleton.operations.model_call.names import stored_thread_name
 
-from ..._env_gated_tiers import require_real_redis
+from ..._env_gated_tiers import real_pg_given, require_real_redis
 from ..._fakes.scripted_chat import answer
+from ..._platform_chains import apply_platform_chains
 from ._asking_platform import ask_call, asking_platform, step, tool_call
 from ._rig import DURABLE
 
@@ -33,6 +34,9 @@ async def test_a_call_outlives_the_life_its_thread_had_when_the_nested_run_asks_
     monkeypatch.setenv("LLM_PROVIDER_CHECKPOINT", DURABLE)
     monkeypatch.setenv("LLM_PROVIDER_CHECKPOINT_CONN_STRING", require_real_redis("the checkpoint store's key expiry"))
     reset_all_settings()
+    if real_pg_given():
+        # The platform's start reads its tables wherever a database is configured.
+        await apply_platform_chains()
     registry = checkpoint_registry()
     try:
         async with asking_platform(monkeypatch, fake_redis) as platform:

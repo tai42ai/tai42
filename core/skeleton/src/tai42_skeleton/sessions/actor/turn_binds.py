@@ -12,7 +12,9 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
-from tai42_contract.sessions import SessionRecord
+from tai42_contract.ownership import RecordOutOfReachError
+from tai42_contract.sessions import AGENT_TEMPLATE_KIND, SessionRecord
+from tai42_kit.ownership import held_name_gone
 
 from tai42_skeleton.authz.execution import IdentityBindError, rebuild_door_identity
 from tai42_skeleton.sessions.act_refusals import ActRefusedError
@@ -42,10 +44,15 @@ def refused_where_unbound() -> Iterator[None]:
         raise ActRefusedError(str(refusal)) from refusal
 
 
+def agent_gone(name: str) -> str:
+    """What the agent ``name`` of a session reads as once it is deleted."""
+    return held_name_gone(AGENT_TEMPLATE_KIND.noun.one, name)
+
+
 async def bind_turn(holder: Holder, number: int, *, door: str, identity: Any) -> TurnBind:
     """Bind turn ``number`` as ``identity`` under ``door``, its reach computed now; kept while this hold lasts."""
     held = holder.held
-    bind = TurnBind(door=door, identity=identity, reach=await compute_tool_reach(held.template.tools, identity))
+    bind = TurnBind(door=door, identity=identity, reach=await compute_tool_reach(held.template, identity))
     held.turn_binds[number] = bind
     return bind
 
@@ -53,7 +60,8 @@ async def bind_turn(holder: Holder, number: int, *, door: str, identity: Any) ->
 async def turn_bind(holder: Holder, number: int) -> TurnBind:
     """Turn ``number``'s bind: the one this hold made, else rebuilt from its input or as the session's own.
 
-    Where its identity cannot be rebuilt, raises :class:`ActRefusedError` with the bind's text for the turn's door.
+    Where its identity cannot be rebuilt, raises :class:`ActRefusedError` with the bind's text for the turn's door;
+    where the session's agent is deleted, with a held name's words.
     """
     held = holder.held
     kept = held.turn_binds.get(number)
@@ -65,11 +73,15 @@ async def turn_bind(holder: Holder, number: int) -> TurnBind:
             door, identity = ENGINE_DOOR.name, await bound_session_identity(held.record)
         else:
             door, identity = row.door, await rebuild_door_identity(row.key or held.record.owner, door=row.door)
-    return await bind_turn(holder, number, door=door, identity=identity)
+    try:
+        return await bind_turn(holder, number, door=door, identity=identity)
+    except RecordOutOfReachError as gone:
+        raise ActRefusedError(agent_gone(held.template.name)) from gone
 
 
 __all__ = [
     "TurnBind",
+    "agent_gone",
     "bind_turn",
     "bound_session_identity",
     "refused_where_unbound",

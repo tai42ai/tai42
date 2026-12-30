@@ -10,6 +10,7 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from pydantic import TypeAdapter
 
 from tai42_tools_github._internal.tools.github_client import GITHUB_ACCEPT, GITHUB_API_VERSION
 from tai42_tools_github.tools.create_github_webhook import create_github_webhook
@@ -132,3 +133,11 @@ def test_missing_or_empty_token_raises(github_env: Callable[..., None], token: s
 def test_registration(load_registrations: Callable[[str], Any]) -> None:
     app = load_registrations("tai42_tools_github.tools.create_github_webhook")
     assert set(app.tools.registered) == {"create_github_webhook"}
+
+
+def test_the_schema_marks_the_secret_alone() -> None:
+    tool: Any = create_github_webhook
+    properties = TypeAdapter(tool).json_schema()["properties"]
+
+    assert properties["secret"] == {"format": "password", "title": "Secret", "type": "string", "writeOnly": True}
+    assert [name for name, schema in properties.items() if "writeOnly" in schema] == ["secret"]

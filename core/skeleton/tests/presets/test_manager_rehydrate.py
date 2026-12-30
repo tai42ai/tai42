@@ -9,10 +9,13 @@ import asyncio
 import logging
 
 import pytest
-from tai42_contract.presets import PresetBody, PresetSpec
+from tai42_contract.manifest import MCPConfig, TaiMCPConfig
+from tai42_contract.presets import PresetBody, PresetOwnership, PresetSeed, PresetSpec
+from tai42_contract.presets.errors import PresetNotFoundError
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
+from tai42_skeleton.presets.store import PresetStoreView
 
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.preset_ownership import DEPLOYMENT_PRESET, DEPLOYMENT_PRESET_FIELDS, store_preset_body
@@ -161,6 +164,30 @@ def test_rehydrate_idempotent_self_registration_no_conflict(versioning_pg: FakeV
     asyncio.run(run())
 
 
+def test_stored_presets_read_as_changed_once_another_worker_writes_one(versioning_pg: FakeVersioningPg):
+    async def run():
+        async with app.app_context(_manifest()):
+            mgr = app.preset_manager
+            assert await mgr.stored_presets_changed() is False
+            for name, base in (("ver", "weather"), ("no_base", "absent_tool")):
+                await app.presets.store.create_preset(
+                    PresetSpec(name=name, description="d", base_tool=base, fixed_kwargs={}),
+                    extensions=[],
+                    ownership=DEPLOYMENT_PRESET,
+                )
+            assert await mgr.stored_presets_changed() is True
+
+            # A conflicted record is one this worker has read, as a bound one is.
+            await mgr.rehydrate()
+            assert mgr.is_quarantined("no_base")
+            assert await mgr.stored_presets_changed() is False
+
+            await app.versioning.store.delete("preset", "ver")
+            assert await mgr.stored_presets_changed() is True
+
+    asyncio.run(run())
+
+
 def test_quarantine_reason_readable_and_cleared(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_manifest()):
@@ -174,10 +201,11 @@ def test_quarantine_reason_readable_and_cleared(versioning_pg: FakeVersioningPg)
 
             assert mgr.is_quarantined("weather")
             reason = mgr.quarantine_reason("weather")
-            assert reason is not None
-            assert "occupied by an existing tool" in reason
+            assert reason == "its name 'weather' is taken"
+            assert mgr.displaced_from("weather") == "weather"
             # A non-quarantined / unknown name carries no reason.
             assert mgr.quarantine_reason("nope") is None
+            assert mgr.displaced_from("nope") is None
             # Drop clears BOTH membership and the reason.
             mgr.drop_quarantine("weather")
             assert not mgr.is_quarantined("weather")
@@ -332,10 +360,10 @@ def test_rehydrate_quarantines_a_stored_body_its_input_or_output_rules_refuse(
     # A stored body (a restored backup, say) the preset's input and output rules refuse is
     # quarantined with the rule's own text, never bound. The store is empty, so a by-id map
     # names a template that is not stored.
-    monkeypatch.setattr(app._storage_registry, "_provider", InMemoryBytesStorage({}))
 
     async def run():
         async with app.app_context(_manifest()):
+            monkeypatch.setattr(app._storage_registry, "_provider", InMemoryBytesStorage({}))
             mgr = app.preset_manager
             body = PresetBody(base_tool="payload_echo", description="d", fixed_kwargs={"tag": "t1"}, **over)
             await app.versioning.store.create("preset", "stored", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS)
@@ -346,5 +374,193 @@ def test_rehydrate_quarantines_a_stored_body_its_input_or_output_rules_refuse(
             assert (mgr.quarantine_reason("stored") or "").startswith(reason)
             assert not mgr.is_registered("stored")
             assert "stored" not in await app.tools.get_tools()
+
+    asyncio.run(run())
+
+
+def test_rehydrate_binds_a_preset_over_a_live_tool_that_took_a_stored_preset_s_name(versioning_pg: FakeVersioningPg):
+    async def run():
+        async with app.app_context(_manifest()):
+            mgr = app.preset_manager
+            await store_preset_body("weather", "echo")
+            await store_preset_body("over", "weather", {"units": "v"})
+            await mgr.rehydrate()
+
+            assert mgr.is_quarantined("weather")
+            assert not mgr.is_quarantined("over")
+            assert await app.tools.run_tool("over", {"city": "x"}) == {"city": "x", "units": "v"}
+
+    asyncio.run(run())
+
+
+def test_rehydrate_conflicts_a_displaced_key_by_its_form(versioning_pg: FakeVersioningPg):
+    async def run():
+        async with app.app_context(_manifest()):
+            mgr = app.preset_manager
+            await store_preset_body("relay~1", "weather")
+            await mgr.rehydrate()
+
+            # The second key is one this worker has read no record of.
+            for key in ("relay~1", "relay~2"):
+                assert mgr.is_quarantined(key)
+                assert mgr.quarantine_reason(key) == "its name 'relay' is taken"
+                assert mgr.displaced_from(key) == "relay"
+            assert mgr.quarantined_names() == {"relay~1"}
+            assert "relay~1" not in await app.tools.get_tools()
+            with pytest.raises(ValueError, match="invalid preset name 'relay~1'"):
+                await mgr.reload("relay~1")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("seeded_as", [None, "elsewhere"])
+def test_rehydrate_displaces_a_preset_whose_name_a_seed_holds_unless_the_seed_wrote_it(
+    versioning_pg: FakeVersioningPg, seeded_as: str | None
+):
+    async def run():
+        async with app.app_context(_manifest()):
+            mgr = app.preset_manager
+            for name, mark in (("relay", seeded_as), ("status", "status")):
+                app.presets.register_seed(PresetSeed(name=name, description="d", base_tool="weather"))
+                await store_preset_body(name, "weather", ownership={**DEPLOYMENT_PRESET_FIELDS, "seeded_as": mark})
+            await mgr.rehydrate()
+
+            assert mgr.registered_names() == {"status"}
+            assert mgr.quarantined_names() == {"relay"}
+            assert mgr.displaced_from("relay") == "relay"
+            assert "relay" not in await app.tools.get_tools()
+
+    asyncio.run(run())
+
+
+def test_rehydrate_one_binds_a_stored_preset_whose_cause_is_gone(versioning_pg: FakeVersioningPg):
+    async def run():
+        async with app.app_context(_manifest()):
+            mgr = app.preset_manager
+            await store_preset_body("late", "absent_tool")
+            await mgr.rehydrate()
+
+            async def absent_tool(text: str) -> str:
+                """Answer the text."""
+                return text
+
+            app.tools.tool(absent_tool, force=True)
+            await mgr.rehydrate_one("late")
+            assert mgr.is_registered("late")
+            assert not mgr.is_quarantined("late")
+
+    asyncio.run(run())
+
+
+def test_a_bound_preset_answers_the_record_it_was_built_from(versioning_pg: FakeVersioningPg):
+    async def run():
+        async with app.app_context(_manifest()):
+            mgr = app.preset_manager
+            await store_preset_body("wv", "weather", {"units": "v"})
+            record = await app.presets.store.get_preset("wv")
+            await mgr.rehydrate()
+            assert mgr.bound_record_id("wv") == record.id
+
+            # Another record of the same body takes the name.
+            await app.versioning.store.delete("preset", "wv")
+            await store_preset_body("wv", "weather", {"units": "v"})
+            again = await app.presets.store.get_preset("wv")
+            assert again.id != record.id
+            await mgr.reload("wv")
+            assert mgr.bound_record_id("wv") == again.id
+            assert mgr.bound_record_id("absent") is None
+
+    asyncio.run(run())
+
+
+def test_rehydrate_names_a_refused_extension_combo_as_the_reason(versioning_pg: FakeVersioningPg):
+    async def run():
+        async with app.app_context(_manifest()):
+            mgr = app.preset_manager
+            body = PresetBody(base_tool="weather", description="d", fixed_kwargs={}, extensions=[["absent_ext"]])
+            await app.versioning.store.create("preset", "wv", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS)
+            await mgr.rehydrate()
+            reason = mgr.quarantine_reason("wv")
+            assert reason is not None
+            assert "absent_ext" in reason
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("base", "reason"),
+    [
+        ("gone", "tool gone does not exist (deleted)"),
+        ("other__gone", "tool other__gone does not exist (deleted)"),
+        ("remote_box__gone", "its base tool 'remote_box__gone' is not a registered tool"),
+    ],
+)
+def test_a_missing_base_reads_deleted_where_no_holder_stands_under_its_name(
+    versioning_pg: FakeVersioningPg, monkeypatch: pytest.MonkeyPatch, base: str, reason: str
+):
+    async def run():
+        async with app.app_context(_manifest()):
+            entry = TaiMCPConfig(title="Remote-Box", include=[], config=MCPConfig(type="http", url="http://x/mcp"))
+            monkeypatch.setattr(app._require_manifest(), "mcp", [entry])
+            await store_preset_body("over", base)
+            await app.preset_manager.rehydrate()
+            assert app.preset_manager.quarantine_reason("over") == reason
+
+    asyncio.run(run())
+
+
+def test_reconcile_binds_a_conflicted_preset_whose_base_is_back(versioning_pg: FakeVersioningPg):
+    async def run():
+        async with app.app_context(_manifest()):
+            mgr = app.preset_manager
+            await store_preset_body("late", "back_tool")
+            await store_preset_body("other", "absent_tool")
+            await mgr.rehydrate()
+            assert mgr.quarantined_names() == {"late", "other"}
+
+            async def back_tool(text: str) -> str:
+                """Answer the text."""
+                return text
+
+            app.tools.tool(back_tool, force=True)
+            await mgr.reconcile_bases({"back_tool"})
+            assert await app.tools.run_tool("late", {"text": "hi"}) == "hi"
+            assert mgr.quarantined_names() == {"other"}
+
+    asyncio.run(run())
+
+
+def test_reconcile_binds_a_displaced_preset_once_the_tool_of_its_name_is_gone(versioning_pg: FakeVersioningPg):
+    async def run():
+        async with app.app_context(_manifest()):
+            mgr = app.preset_manager
+            await store_preset_body("weather", "echo")
+            await mgr.rehydrate()
+            assert mgr.is_quarantined("weather")
+            app.tools.unregister_tool_base("weather")
+            app.tools.remove_tool("weather")
+            await mgr.reconcile_bases({"weather"})
+            assert await app.tools.run_tool("weather", {"text": "hi"}) == "hi"
+            assert mgr.quarantined_names() == frozenset()
+
+    asyncio.run(run())
+
+
+def test_rehydrate_goes_on_past_a_record_deleted_while_it_reads(
+    versioning_pg: FakeVersioningPg, monkeypatch: pytest.MonkeyPatch
+):
+    async def run():
+        async with app.app_context(_manifest()):
+            mgr = app.preset_manager
+            app.presets.register_seed(PresetSeed(name="relay", description="d", base_tool="weather"))
+            await store_preset_body("relay", "weather")
+            await store_preset_body("wv", "weather")
+
+            async def deleted_meanwhile(name: str) -> PresetOwnership:
+                raise PresetNotFoundError(name)
+
+            monkeypatch.setattr(PresetStoreView, "preset_ownership", staticmethod(deleted_meanwhile))
+            await mgr.rehydrate()
+            assert mgr.registered_names() == {"wv"}
 
     asyncio.run(run())

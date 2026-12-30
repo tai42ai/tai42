@@ -9,14 +9,13 @@ from __future__ import annotations
 
 import json
 import os
-import socket
 from typing import Any
 
 from pydantic import Field
 from pydantic_settings import SettingsConfigDict
 from tai42_contract.app import tai42_app
 from tai42_contract.secrets import SecretValue
-from tai42_contract.tools import ToolRetryPolicy
+from tai42_contract.tools import TOOL_META_TURN_TIMEOUT_SECONDS, ToolRetryPolicy
 from tai42_kit.clients import current_client_epoch
 from tai42_kit.settings import KeyMaterial, TaiBaseSettings
 
@@ -68,7 +67,7 @@ def e2e_secret_value(credential: str) -> dict:
 
 @tai42_app.tools.tool(tags={"e2e"})
 async def e2e_worker_info() -> dict:
-    """Report the identity + metrics/socket state of the process that ran this call.
+    """Report the identity + metrics state of the process that ran this call.
 
     ``name`` + ``generation`` are this process's bus identity — the stable slot name it
     holds for one claim's life and the monotonic life counter minted with that claim
@@ -76,8 +75,7 @@ async def e2e_worker_info() -> dict:
 
     ``value_class`` is the frozen ``prometheus_client`` value backend —
     ``MmapedValue`` when the multiproc env froze correctly, ``MutexValue`` when
-    it did not (the in-vivo probe). ``socket_class`` doubles as the
-    pristine-socket check (a proxy leak would leave a non-stdlib socket class)."""
+    it did not (the in-vivo probe)."""
     import prometheus_client.values
     from tai42_skeleton.app import instance
 
@@ -91,7 +89,6 @@ async def e2e_worker_info() -> dict:
         "generation": identity.generation,
         "value_class": value_class,
         "multiproc_dir_env": os.environ.get("PROMETHEUS_MULTIPROC_DIR"),
-        "socket_class": f"{socket.socket.__module__}.{socket.socket.__qualname__}",
     }
 
 
@@ -293,6 +290,12 @@ async def e2e_sleep(seconds: float) -> str:
         raise ValueError(f"e2e_sleep bound exceeded: {seconds} > 30 seconds")
     await asyncio.sleep(seconds)  # noqa: TID251 — the observed work under test, bounded above
     return "slept"
+
+
+@tai42_app.tools.tool(tags={"e2e"}, meta={TOOL_META_TURN_TIMEOUT_SECONDS: 2})
+async def e2e_sleep_own_timeout(seconds: float) -> str:
+    """Sleep ``seconds`` as ``e2e_sleep`` does, under a turn timeout of 2 seconds the tool declares."""
+    return await e2e_sleep(seconds)
 
 
 @tai42_app.tools.tool(tags={"e2e"})

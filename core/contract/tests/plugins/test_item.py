@@ -541,6 +541,29 @@ def test_a_connector_with_no_way_or_a_way_twice_is_refused_naming_the_item(
         )
 
 
+def test_a_way_s_setting_is_one_the_item_declares(connector_block: Callable[..., dict[str, Any]]):
+    from pydantic import ValidationError
+
+    from tai42_contract.plugins import PluginItem
+
+    way = {"id": "token", "label": "Token", "credential": {"kind": "form"}, "setting": "ACME_TOKEN_WAY"}
+    item = {
+        "kind": "tool",
+        "name": "x",
+        "module": "a.b",
+        "connector": connector_block(ways=[way], sub_services={}),
+        "description": "d",
+    }
+    with pytest.raises(
+        ValidationError,
+        match="plugin item x: connector acme way token names setting ACME_TOKEN_WAY, which the item does not declare",
+    ):
+        PluginItem.model_validate(item)
+    declared = PluginItem.model_validate({**item, "settings": [{"key": "ACME_TOKEN_WAY"}]})
+    assert declared.connector is not None
+    assert declared.connector.ways[0].setting == "ACME_TOKEN_WAY"
+
+
 def test_a_secret_setting_states_what_it_stands_for():
     from pydantic import ValidationError
 

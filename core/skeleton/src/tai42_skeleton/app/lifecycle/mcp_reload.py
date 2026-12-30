@@ -2,31 +2,49 @@
 
 import asyncio
 import logging
+from collections.abc import Iterable
+from dataclasses import replace
 from typing import Any
 
 from tai42_contract.manifest import TaiMCPConfig
 
 from tai42_skeleton.app import lifecycle as _lifecycle
+from tai42_skeleton.app.lifecycle.component_import import take_up_connectors
+from tai42_skeleton.app.lifecycle.mcp_probe import skipped_rows
 from tai42_skeleton.app.lifecycle.state import LifecycleState
+from tai42_skeleton.connectors.command_entry import CommandServerEntry
+from tai42_skeleton.connectors.managed_listing import served_prefix
+from tai42_skeleton.connectors.store.listing_store import listing_store_configured
 from tai42_skeleton.connectors.token_injection import evict_pooled_sessions
-from tai42_skeleton.presets.errors import PresetStoreReadError
 from tai42_skeleton.tools import mcp_health
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from tai42_skeleton.tools.mcp_start import StartId
+from tai42_skeleton.tools.naming import normalized_name
 
 logger = logging.getLogger(__name__)
+
+
+def _unknown_server(title: str) -> dict[str, Any]:
+    """The answer for a title of no server."""
+    return {
+        "title": title,
+        "status": "error",
+        "error": f"Unknown MCP '{title}' — no manifest entry and no connector's server has that title.",
+    }
 
 
 class McpReloadMixin(LifecycleState):
     """Targeted single-MCP reload/deregister and the dependent-preset reconcile methods."""
 
     async def _reload_mcp(self, title: str, *, ask_server: bool = True) -> dict[str, Any]:
-        """Re-probe the manifest MCP server ``title`` and, if viable, (re)attach its tools.
+        """Re-read the MCP server ``title``, probe it and, if viable, (re)attach its tools.
+
+        A manifest entry is re-read from the manifest, a connector's mounted server with its settings
+        and its kept listing from the store.
 
         ``ask_server`` (the reload route's) asks a managed entry's server even where a listing of it
         is kept; without it a kept listing binds with no request (the fleet op a connection's act
-        fires). Answers ``{"title", "status"}``: ``error`` (with an ``error`` message) for a title the
-        manifest does not carry, ``unavailable`` when the probe fails, and otherwise
+        fires). Answers ``{"title", "status"}``: ``error`` (with an ``error`` message) for a title of
+        no server, ``unavailable`` when the probe fails, and otherwise
         :meth:`_apply_reloaded_mcp`'s ``ok`` result. On a probe failure the server is
         re-recorded in ``list_failed_mcps`` and its existing tools are left intact (transient
         blips self-heal). A bind that fails after a good probe is recorded there too and
@@ -34,16 +52,20 @@ class McpReloadMixin(LifecycleState):
         after fixing the config. Only a successful reload replaces tools.
         """
         self._refresh_manifest_mcp()
-        manifest = self._manifest
-        mcp_map = (manifest.mcp_map if manifest else {}) or {}
-        if title not in mcp_map:
-            return {
-                "title": title,
-                "status": "error",
-                "error": f"Unknown MCP '{title}' — not present in the current manifest.",
-            }
+        await self._refresh_mounted_servers([title])
+        return await self._attach_mcp(title, ask_server=ask_server)
 
-        config = mcp_map[title]
+    async def _refresh_mounted_servers(self, titles: Iterable[str]) -> None:
+        """Re-read, with their settings and kept listings, the servers of each connector ``titles`` name one of."""
+        held = self._mounted_servers
+        for connector_id in {held[title].ref.connector_id for title in titles if title in held}:
+            held.update(await take_up_connectors(connector_id))
+
+    async def _attach_mcp(self, title: str, *, ask_server: bool) -> dict[str, Any]:
+        """Probe the server ``title`` as the generation holds it and bind its tools (:meth:`_reload_mcp`'s answers)."""
+        config = self._server_configs().get(title)
+        if config is None:
+            return _unknown_server(title)
         try:
             tools = await self._probe_mcp(config, ask_server=ask_server)
         except Exception as e:
@@ -51,6 +73,48 @@ class McpReloadMixin(LifecycleState):
             return {"title": title, "status": "unavailable"}
 
         return await self._bind_probed_mcp(title, config, tools)
+
+    async def _remount_connector(self, connector_id: str) -> list[dict[str, Any]]:
+        """Re-read the connector ``connector_id`` and mount, re-mount or unmount its servers here.
+
+        The caller holds the reload gate. A server binds from its kept listing with no request; one the
+        connector no longer has is detached. One server's failed bind, logged and answered ``error``,
+        leaves the others' results. Answers one result per server.
+        """
+        servers = await take_up_connectors(connector_id)
+        held = [title for title, server in self._mounted_servers.items() if server.ref.connector_id == connector_id]
+        results: list[dict[str, Any]] = []
+        for title in held:
+            if title not in servers:
+                del self._mounted_servers[title]
+                results.append(await self._deregister_mcp(title))
+        self._mounted_servers.update(servers)
+        return results + await self._attach_from_kept(servers)
+
+    async def _attach_from_kept(self, titles: Iterable[str]) -> list[dict[str, Any]]:
+        """Attach each of ``titles``, with no request to a server whose listing is kept, one at a time.
+
+        A bind that fails (recorded as the title's failure) is logged with its trace and answered coarsely
+        (``error``) so it does not lose the other titles' results.
+        """
+        results: list[dict[str, Any]] = []
+        for title in titles:
+            try:
+                results.append(await self._attach_mcp(title, ask_server=False))
+            except Exception:
+                logger.error("binding MCP %r from its kept listing failed", title, exc_info=True)
+                results.append({"title": title, "status": "error"})
+        return results
+
+    def _bind_listing(self, config: TaiMCPConfig, tools: list[Any]) -> None:
+        """Bind the server of ``config`` from its listing ``tools``; a mounted server is then held with it."""
+        server = self._mounted_servers.get(config.title)
+        if server is not None:
+            self._mcp_bound_listed_at[config.title] = server.listed_at
+            # With no store configured no listing is kept, and the server is held as a read of it answers.
+            if listing_store_configured():
+                self._mounted_servers[config.title] = replace(server, kept_tools=list(tools))
+        self._mcp_tools(config, tools)
 
     async def _apply_probe_outcome(
         self, title: str, config: TaiMCPConfig, outcome: Any, *, awaited: StartId | None
@@ -65,7 +129,7 @@ class McpReloadMixin(LifecycleState):
         start, a door that probes from a snapshot passes the snapshot's — so a record written
         meanwhile for a newer start is never replaced by an older start's outcome. It applies
         only while ``title`` is still failed, its record still waits on ``awaited``, and it is
-        still in the manifest with the ``config`` that was probed: a concurrent
+        still a server of the generation with the ``config`` that was probed: a concurrent
         reload/deregister/edit or a newer start may have cleared, replaced, removed or changed
         it meanwhile, and a stale outcome is not applied (``None``, logged with the reason);
         when the record still waits on ``awaited`` — its row was removed or edited while the
@@ -75,8 +139,7 @@ class McpReloadMixin(LifecycleState):
         failure of that bind is logged with its trace and answered coarsely (``error``) so it
         does not lose the other titles' results.
         """
-        manifest = self._manifest
-        mcp_map = (manifest.mcp_map if manifest else {}) or {}
+        mcp_map = self._server_configs()
         skipped = self._probe_outcome_skip_reason(title, config, awaited, mcp_map)
         if skipped is not None:
             logger.info("MCP server %r: probe outcome not applied — %s", title, skipped)
@@ -98,14 +161,11 @@ class McpReloadMixin(LifecycleState):
         The bind seam of the two doors that probe a server and apply its listing: the
         single-server reload and :meth:`_apply_probe_outcome`. Answers
         :meth:`_apply_reloaded_mcp`'s result. A bind that raises is recorded as the title's
-        failure through ``_record_failed_mcp`` — a stored-preset read failure keeps the record
-        :meth:`_apply_reloaded_mcp` writes for it — and propagates, so the failure reads back
-        from the title's failed record.
+        failure through ``_record_failed_mcp`` and propagates, so the failure reads back from the
+        title's failed record.
         """
         try:
             return await self._apply_reloaded_mcp(title, config, tools)
-        except PresetStoreReadError:
-            raise
         except Exception as exc:
             self._record_failed_mcp(config, exc)
             raise
@@ -123,7 +183,7 @@ class McpReloadMixin(LifecycleState):
             return "its failed record waits on another start"
         current = mcp_map.get(title)
         if current is None:
-            return "removed from the manifest while probed"
+            return "removed while probed"
         if current != config:
             return "its config was edited while probed"
         return None
@@ -135,7 +195,36 @@ class McpReloadMixin(LifecycleState):
             message += "; it is re-probed with its current config"
         self._record_failed_mcp(config, RuntimeError(message))
 
+    def _bound_listing(self, title: str) -> dict[str, Any]:
+        """Every tool name ``title`` binds now, with what its server lists the tool as (``None`` for a branch)."""
+        # Of two listed tools of one served name the first is the one bound.
+        prefix = served_prefix(self._mounted_servers, title)
+        listed = {normalized_name(prefix, tool.name): tool for tool in reversed(self._mcp_listed_tools.get(title, []))}
+        return {name: listed.get(name) for name in self._mcp_bound_tools.get(title, ())}
+
     async def _apply_reloaded_mcp(self, title: str, config: TaiMCPConfig, tools: list[Any]) -> dict[str, Any]:
+        """Rebind a freshly-probed MCP server's tools, telling the connected clients where that changes them.
+
+        A rebind that fails part way has changed them too.
+        """
+        before = self._bound_listing(title)
+        try:
+            return await self._rebind_mcp(title, config, tools)
+        finally:
+            if self._bound_listing(title) != before:
+                await self._session_registry.emit_list_changed("tool")
+
+    def _bound_from_its_listing(self, title: str, config: TaiMCPConfig) -> bool:
+        """Whether ``config`` is a command server's, bound here before from the kept listing it is held with."""
+        server = self._mounted_servers.get(title)
+        return (
+            isinstance(config, CommandServerEntry)
+            and server is not None
+            and title in self._mcp_bound_listed_at
+            and self._mcp_bound_listed_at[title] == server.listed_at
+        )
+
+    async def _rebind_mcp(self, title: str, config: TaiMCPConfig, tools: list[Any]) -> dict[str, Any]:
         """Bind a freshly-probed MCP server's tools and reconcile dependent presets.
 
         The registry-mutating half of a reload, split from the probe. This half
@@ -145,30 +234,22 @@ class McpReloadMixin(LifecycleState):
         concurrently but calls this ONE server at a time; the single-server reload calls
         it once.
         """
-        # The stored presets' names, read before anything is touched: a store that cannot
-        # be read leaves the bound tools as they are, and a failed title's record names
-        # the store.
-        try:
-            preset_names = await self.preset_manager.stored_preset_names()
-        except PresetStoreReadError as exc:
-            if title in self._failed_mcps:
-                self._record_failed_mcp(config, exc)
-            raise
-
         # Heal the entry this reload manages: drop every pooled dispatch session of this title, one
         # per caller's credential, so each caller's next dispatch builds a fresh one. The pools are
-        # per event loop; this runs on the serving loop, whose pool dispatch uses.
-        await evict_pooled_sessions(title, _lifecycle.FastMCPClient())
+        # per event loop; this runs on the serving loop, whose pool dispatch uses. A command server's
+        # processes end only at a bind that follows a listing: bound again from the same one, they serve on.
+        if not self._bound_from_its_listing(title, config):
+            await evict_pooled_sessions(title, _lifecycle.FastMCPClient())
 
         # Clean reload: drop any tools this MCP previously bound, then rebind.
         old_bound = set(self._mcp_bound_tools.get(title, set()))
         for name in sorted(old_bound):
             try:
-                remove_surface_tool(self._fast_mcp, name)
+                self._tool_binding.remove_tool(name)
             except Exception:
                 logger.warning("reload_mcp: could not remove stale tool %s", name, exc_info=True)
 
-        self._mcp_tools(config, tools, preset_names)
+        self._bind_listing(config, tools)
         new_bound = set(self._mcp_bound_tools.get(title, set()))
 
         # Symmetry with _deregister_mcp: a tool this MCP no longer serves must ALSO
@@ -187,16 +268,9 @@ class McpReloadMixin(LifecycleState):
             "status": "ok",
             "tools": sorted(new_bound),
         }
-        # A name the (re)bind refused because a stored preset owns it — surfaced
-        # loudly so the caller sees the returning server did NOT clobber the preset.
-        conflicts = sorted(self._mcp_preset_conflicts.get(title, set()))
-        if conflicts:
-            result["preset_conflicts"] = conflicts
-        # A tool the (re)bind skipped because it advertised an unusable schema — surfaced
-        # loudly so the caller sees which tools this server did NOT bind.
-        unusable = sorted(self._mcp_unusable_tools.get(title, set()))
-        if unusable:
-            result["skipped_tools"] = unusable
+        skipped = self._mcp_skipped_tools.get(title, {})
+        if skipped:
+            result["skipped_tools"] = skipped_rows(skipped)
         return result
 
     async def _reconcile_after_mcp_reload(self, title: str, old_bound: set[str], new_bound: set[str]) -> None:
@@ -225,8 +299,7 @@ class McpReloadMixin(LifecycleState):
         :meth:`_apply_probe_outcome`.
         """
         self._refresh_manifest_mcp()
-        manifest = self._manifest
-        mcp_map = (manifest.mcp_map if manifest else {}) or {}
+        mcp_map = self._server_configs()
         titles = list(self._failed_mcps.keys())
         awaited = {t: self._start_awaited_by(t) for t in titles}
         known = [t for t in titles if t in mcp_map]
@@ -241,32 +314,18 @@ class McpReloadMixin(LifecycleState):
             result = await self._apply_probe_outcome(title, mcp_map[title], probe, awaited=awaited[title])
             if result is not None:
                 out.append(result)
-        out.extend(
-            {
-                "title": title,
-                "status": "error",
-                "error": f"Unknown MCP '{title}' — not present in the current manifest.",
-            }
-            for title in unknown
-        )
+        out.extend(_unknown_server(title) for title in unknown)
         return out
 
     async def _bind_listed_titles(self, titles: list[str]) -> list[dict[str, Any]]:
         """Bind each of ``titles`` from its kept listing, whether bound or failed here before, one at a time.
 
-        The fleet op a connection's act fires for the entries it listed; the caller holds the reload
-        gate. Each title goes through :meth:`_reload_mcp` with no request to a server whose listing is
-        kept; a bind that fails (recorded as the title's failure there) is logged with its trace and
-        answered coarsely (``error``) so it does not lose the other titles' results.
+        The fleet op a connection's act fires for the servers it listed; the caller holds the reload
+        gate. The manifest and the listed connectors are re-read once.
         """
-        results: list[dict[str, Any]] = []
-        for title in titles:
-            try:
-                results.append(await self._reload_mcp(title, ask_server=False))
-            except Exception:
-                logger.error("binding MCP %r from its kept listing failed", title, exc_info=True)
-                results.append({"title": title, "status": "error"})
-        return results
+        self._refresh_manifest_mcp()
+        await self._refresh_mounted_servers(titles)
+        return await self._attach_from_kept(titles)
 
     async def _deregister_mcp(self, title: str) -> dict[str, Any]:
         """Detach one MCP server's tools and close its pooled sessions — the removal counterpart of ``reload_mcp``.
@@ -279,6 +338,8 @@ class McpReloadMixin(LifecycleState):
         self._refresh_manifest_mcp()
         bound = sorted(self._mcp_bound_tools.pop(title, set()))
         self._mcp_listed_tools.pop(title, None)
+        self._mcp_skipped_tools.pop(title, None)
+        self._mcp_bound_listed_at.pop(title, None)
         failed = self._failed_mcps.pop(title, None) is not None
         # The title ceases to exist here — clear its passive health so a removed
         # MCP leaves no residue behind in the process-wide store.
@@ -287,7 +348,7 @@ class McpReloadMixin(LifecycleState):
             return {"title": title, "status": "absent"}
         for name in bound:
             try:
-                remove_surface_tool(self._fast_mcp, name)
+                self._tool_binding.remove_tool(name)
             except Exception:
                 logger.warning("deregister_mcp: could not remove tool %s", name, exc_info=True)
             self._tool_registry.unregister_tool_base(name)
@@ -296,6 +357,7 @@ class McpReloadMixin(LifecycleState):
         # dependent preset is left bound to a base that no longer exists.
         if bound:
             await self.preset_manager.reconcile_bases(set(bound))
+            await self._session_registry.emit_list_changed("tool")
         # Last, so a close that fails leaves no tool bound.
         await evict_pooled_sessions(title, _lifecycle.FastMCPClient())
         return {"title": title, "status": "ok", "removed": bound}

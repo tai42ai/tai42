@@ -19,6 +19,7 @@ from tai42_contract.channels import SettlementEnd
 from . import events, records, serde, ttl
 from .address import ADDRESS_FIELDS, AskAddress
 from .keys import _StoreKeys
+from .reads import _text_fields
 
 # Which door a park's answer/outcome is addressed to. ``"user"`` asks reserve from
 # ``open_key`` under ``max_concurrent``; ``"caller"`` asks (and the waiting outcomes
@@ -49,6 +50,7 @@ class _PruneFields:
 
     ``remaining`` is the group's post-decrement count (``None`` when the prune carries no group, so
     the count/pending-index cleanup is skipped — a subject-erase member reached without its group).
+    ``entry_ids`` are the question's entries in its group's list.
     """
 
     to: AskTo
@@ -62,6 +64,7 @@ class _PruneFields:
     sender_identity: str | None
     timeout_at: datetime
     remaining: int | None
+    entry_ids: list[str]
 
 
 class _StoreWritesBase(_StoreKeys):
@@ -121,16 +124,17 @@ class _StoreWritesBase(_StoreKeys):
         pipe.pexpireat(key, deadline_ms)
         pipe.zadd(self.settle_due_index_key, {interaction_id: now_ms})
 
-    @staticmethod
     async def _read_prune_fields(
-        pipe: Any, state_key: str, group_id: str | None, count: str | bytes | None
+        self, pipe: Any, interaction_id: str, group_id: str | None, count: str | bytes | None
     ) -> _PruneFields:
-        """Read the denormalized fields a pending question's prune writes from, in one HMGET (pre-MULTI phase).
+        """Read what a pending question's prune writes from (pre-MULTI phase).
 
+        Its denormalized fields in one HMGET, and its group's list once.
         ``count`` is the group's pending count, read before the question's status. A state no
         longer pending in this read changed under the caller's WATCH since its status read (it
         lapsed or resolved): raises ``WatchError``, so the caller's transaction loop reads again.
         """
+        state_key = self.state_key(interaction_id)
         values = await cast("Awaitable[list[str | bytes | None]]", pipe.hmget(state_key, _PRUNE_FIELDS))
         state = {name: serde.as_str(value) for name, value in zip(_PRUNE_FIELDS, values, strict=True)}
         if state["status"] != "pending":
@@ -159,7 +163,16 @@ class _StoreWritesBase(_StoreKeys):
             sender_identity=state["sender_identity"],
             timeout_at=datetime.fromisoformat(timeout_at),
             remaining=remaining,
+            entry_ids=await self._read_entry_ids(pipe, group_id, interaction_id) if group_id is not None else [],
         )
+
+    async def _read_entry_ids(self, pipe: Any, group_id: str, interaction_id: str) -> list[str]:
+        """The ids of ``interaction_id``'s entries in its group's list (pre-MULTI phase): they are held nowhere else."""
+        return [
+            serde.as_str(entry_id)
+            for entry_id, entry in await pipe.xrange(self.group_key(group_id))
+            if _text_fields(entry)["interaction_id"] == interaction_id
+        ]
 
     def _queue_prune(
         self,
@@ -171,7 +184,7 @@ class _StoreWritesBase(_StoreKeys):
         reason: str | None,
         mark: str | None = None,
     ) -> None:
-        """Enqueue a pending question's prune: its state, every pending index, its removed event, the settle it owes.
+        """Enqueue a pending question's prune: its state, list entry, pending indexes, removed event and owed settle.
 
         A prune before the deadline withdraws the question, so it owes its delivering channel a
         ``withdrawn`` settle. The run index is the caller's: a kill keeps the member there until its
@@ -192,6 +205,8 @@ class _StoreWritesBase(_StoreKeys):
         if prune.media_ids and group_id is not None:
             pipe.srem(self.media_index_key(group_id), *prune.media_ids)
         if group_id is not None:
+            if prune.entry_ids:
+                pipe.xdel(self.group_key(group_id), *prune.entry_ids)
             count_key = self.count_key(group_id)
             pipe.decr(count_key)
             if prune.remaining is not None and prune.remaining <= 0:  # the group's last open question

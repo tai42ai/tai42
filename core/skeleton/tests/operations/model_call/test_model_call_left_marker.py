@@ -93,7 +93,7 @@ async def test_a_pause_whose_step_carried_no_usage_figures(rig: Rig) -> None:
 
 
 async def test_a_question_whose_deadline_outlives_the_thread(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(thread_store, "latest_park_deadline", lambda _provider: datetime.now(UTC))
+    monkeypatch.setattr(thread_store, "latest_park_deadline", lambda _provider, _retention: datetime.now(UTC))
     rig.script(_calls("ask"))
     with pytest.raises(PauseExpiryExceedsRetentionError):
         await _call(rig, "ask me", tools=["ask"])

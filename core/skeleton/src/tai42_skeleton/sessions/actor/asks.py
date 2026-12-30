@@ -3,11 +3,11 @@
 A raise drafts the ask as the session's (``SessionAskPlace``: addressed to the owner, stored toward
 ``session_answer`` with the session's own identity), logs its ``ask`` event — the session ``waiting`` at a turn's first
 pending ask — then persists it — refused where the machinery holds it withdrawn — so no answer reaches an ask the log
-does not hold, and delivers it to the address of the route its turn came through where the log holds no end of it by
-then; an ask withdrawn meanwhile is never delivered. An ask whose turn or open work ended before its ``ask`` event is
-written is refused, nothing of it logged. A raise whose persist or delivery fails withdraws the ask it
-logged, ``failed``, where the log holds no end of it yet, and raises. A bridge call's ask waits for its end, handed by
-the ``answer`` command or by its withdrawal.
+does not hold, publishes the event, so a reader the live stream wakes finds the ask answerable, and delivers it to the
+address of the route its turn came through where the log holds no end of it by then; an ask withdrawn meanwhile is
+never delivered. An ask whose turn or open work ended before its ``ask`` event is written is refused, nothing of it
+logged. A raise whose persist or delivery fails withdraws the ask it logged, ``failed``, where the log holds no end of
+it yet, and raises. A bridge call's ask waits for its end, handed by the ``answer`` command or by its withdrawal.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from tai42_contract.secrets import SecretValue
 from tai42_contract.states import StateContext
 
 from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.person_thread import key_address
 from tai42_skeleton.interactions.ask.errors import InteractionLimitError, InteractionTimeoutError, no_answer_text
@@ -44,7 +45,7 @@ from tai42_skeleton.interactions.store import AskWithdrawnError
 from tai42_skeleton.interactions.withdrawal import ask_withdrawn_text
 from tai42_skeleton.sessions.act_refusals import ActRefusedError, turn_ended_text, work_not_open_text
 from tai42_skeleton.sessions.actor.address_replies import input_address, origin_address
-from tai42_skeleton.sessions.actor.ask_ends import new_waiter, withdraw_failed_ask
+from tai42_skeleton.sessions.actor.ask_ends import new_waiter, signed_message, withdraw_failed_ask
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.actor.kind_events import refuse_unrecordable
 from tai42_skeleton.sessions.actor.turn_binds import bound_session_identity, refused_where_unbound, turn_bind
@@ -52,6 +53,7 @@ from tai42_skeleton.sessions.inputs import input_of_turn
 from tai42_skeleton.sessions.log import LoggedEvent, ask_ended
 from tai42_skeleton.sessions.settings import sessions_settings
 from tai42_skeleton.sessions.turn_rows import turn_run_id
+from tai42_skeleton.sessions.writes import publish_committed
 
 if TYPE_CHECKING:
     from tai42_contract.sessions import SessionRecord
@@ -145,7 +147,8 @@ async def _answered_address(held: HeldSession, turn: int) -> AnsweredAddress | N
     channel = door_channel(route.door)
     if channel is None:
         return None
-    return AnsweredAddress(channel, await _participant_address(held, turn, route, key), route.our_identity)
+    address = await _participant_address(held, turn, route, key)
+    return AnsweredAddress(channel, address, route.our_identity, route.route_name)
 
 
 def _ask_event(draft: AskDraft, site: AskSite, expiry_at: datetime) -> dict[str, Any]:
@@ -183,18 +186,23 @@ def _end_before_the_ask(held: HeldSession, record: SessionRecord, site: AskSite)
 
 
 async def _log_ask(held: HeldSession, site: AskSite, data: dict[str, Any]) -> LoggedEvent:
-    """Log the ``ask`` event, stamped with the open work it waits on; a turn's ask sets a running session waiting.
+    """Log the ``ask`` event unpublished, stamped with the open work it waits on.
 
-    An ask whose turn or open work has ended is refused, nothing written.
+    A turn's ask sets a running session waiting and pauses the working sign of the message the turn answers, in the
+    write, ahead of any end of the ask. An ask whose turn or open work has ended is refused, nothing written.
     """
     logged = None
     async with held.fenced() as write:
         record = await held.reread(write)
         refusal = _end_before_the_ask(held, record, site)
         if refusal is None:
-            logged = await write.append(held.session_id, site.turn, "ask", data, site.frame_id, work_id=site.work_id)
-            if site.work_id is None and record.state == "running":
-                await write.set(held.session_id, state="waiting")
+            logged = await write.append(
+                held.session_id, site.turn, "ask", data, site.frame_id, work_id=site.work_id, publish=False
+            )
+            if site.work_id is None:
+                working_signal.question_sent(signed_message(held, site.turn), str(data["ask_id"]))
+                if record.state == "running":
+                    await write.set(held.session_id, state="waiting")
     if logged is None:
         # Raised outside the write, where a failure ends the hold.
         raise ActRefusedError(refusal)
@@ -202,18 +210,20 @@ async def _log_ask(held: HeldSession, site: AskSite, data: dict[str, Any]) -> Lo
     return logged
 
 
-async def _persist_and_deliver(
+async def _persist_publish_and_deliver(
     draft: AskDraft, site: AskSite, identity: Any, logged: LoggedEvent, session_id: str
 ) -> None:
-    """Persist the logged ask as ``identity``, then deliver it where the log holds no end of it by then.
+    """Persist the logged ask as ``identity``, publish its event, then deliver it where the log holds no end of it.
 
-    A persist the machinery refuses as withdrawn wrote nothing: the log holds the ask's end, nothing is delivered.
+    A persist the machinery refuses as withdrawn wrote nothing: the log holds the ask's end, nothing is delivered. An
+    ask not persisted needs no publish of its own: its end's event has the readers of the stream read the log.
     """
     try:
         with execution_identity_scope(identity), _refused_by_the_machinery(site):
             prepared = await draft.persist()
     except AskWithdrawnError:
         return
+    await publish_committed(session_id, [logged])
     if await ask_ended(logged) is None:
         await deliver_session_ask(prepared, session_id)
     else:
@@ -230,7 +240,7 @@ async def raise_session_ask(
     verifier: Any,
     expiry_at: datetime | None,
 ) -> RaisedAsk:
-    """Raise the ask as the session's: logged, persisted and delivered.
+    """Raise the ask as the session's: logged, persisted, published and delivered.
 
     A bridge call's ask has its waiter registered under its id before the log holds it. The machinery's refusal of the
     kind's ask, at its draft or its persist, is raised as the act's refusal; a bridge call's ask raises the machinery's
@@ -266,7 +276,7 @@ async def raise_session_ask(
     try:
         logged = await _log_ask(held, site, asked)
         try:
-            await _persist_and_deliver(draft, site, bind.identity, logged, held.session_id)
+            await _persist_publish_and_deliver(draft, site, bind.identity, logged, held.session_id)
         except Exception:
             async with held.fenced() as write:
                 await withdraw_failed_ask(held, write, logged)

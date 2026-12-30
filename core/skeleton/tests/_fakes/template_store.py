@@ -25,6 +25,9 @@ class RecordingTemplateStore:
     async def upload_template(self, path: str, content: str) -> None:
         self.uploaded[path] = content
 
+    def literal_includes(self, content: str) -> frozenset[str]:
+        return frozenset()
+
     async def delete_template(self, path: str, *, standing: AbstractAsyncContextManager[object]) -> None:
         async with standing:
             self.deleted.append(path)

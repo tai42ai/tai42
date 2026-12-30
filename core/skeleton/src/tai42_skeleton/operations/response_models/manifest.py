@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from pydantic import BaseModel, RootModel
-from tai42_contract.manifest import ExtensionElement
+from tai42_contract.manifest import ExtensionElement, MCPServerOwnSettings
 
 
 class ManifestExtensionMap(BaseModel):
@@ -65,9 +65,8 @@ class McpEnvRefList(RootModel[list[McpEnvRef]]):
 class FailedMcp(BaseModel):
     """An MCP server skipped by the viability check — title, coarse status, and credential-free failure detail.
 
-    ``category`` is the coarse, credential-free cause (``preset_store`` when the preset
-    store could not be read while the server's tools were being bound, ``auth`` for a
-    401/403, ``unreachable`` for a transport error or a start that outran the start budget,
+    ``category`` is the coarse, credential-free cause (``auth`` for a 401/403, ``unreachable`` for
+    a transport error or a start that outran the start budget,
     ``starting`` for a start still in progress when the caller stopped waiting (it binds on
     completion), ``error`` otherwise); ``message``
     is the redacted exception message (URL-embedded credentials stripped); ``http_status``
@@ -94,16 +93,37 @@ class McpHealth(BaseModel):
     failing_since: str | None
 
 
+class McpSkippedTool(BaseModel):
+    """One tool an MCP server's bind skipped, under its served name.
+
+    ``reason`` is ``unusable_schema`` where its input schema cannot be adapted, else the text that refuses its name.
+    """
+
+    name: str
+    reason: str
+
+
+class McpCustomConnector(BaseModel):
+    """The custom connector an MCP server is of: its display name and its owner's."""
+
+    display_name: str
+    owner_display_name: str
+
+
 class McpStatusSnapshot(BaseModel):
     """The live MCP-binding snapshot.
 
-    ``bound`` maps each server title to its bound tool names, ``failed`` lists the skipped servers, and
-    ``health`` maps every bound and failed title to its dispatch-health block.
+    ``bound`` maps each server title to its bound tool names, ``failed`` lists the skipped servers,
+    ``skipped`` maps each title whose bind skipped a tool to the tools it skipped,
+    ``health`` maps every bound and failed title to its dispatch-health block, and
+    ``custom_connectors`` maps each title of a custom connector's server to that connector's names.
     """
 
     bound: dict[str, list[str]]
     failed: list[FailedMcp]
+    skipped: dict[str, list[McpSkippedTool]]
     health: dict[str, McpHealth]
+    custom_connectors: dict[str, McpCustomConnector]
 
 
 class McpAdvertisedTool(BaseModel):
@@ -111,10 +131,10 @@ class McpAdvertisedTool(BaseModel):
 
     ``name`` is its served name and ``title``/``description`` the server's; ``selected`` says whether the
     entry's selection admits it, ``bound`` whether the live binding carries it, and ``unbound_reason`` why a
-    selected tool is not bound (``None`` otherwise): a preset owns its name (``preset_conflict``), its
-    input schema cannot be adapted (``unusable_schema``), or no bind of the server has applied the entry's
-    current selection to it yet (``pending_bind``): a bind is in progress, or the entry was re-read after the
-    server's bind and the server's next reload binds it.
+    selected tool is not bound (``None`` otherwise): its input schema cannot be adapted (``unusable_schema``),
+    its served name is too long (``name_too_long``), or it is not bound for any other cause
+    (``pending_bind``): a bind is in progress, the entry was re-read after the server's bind and the
+    server's next reload binds it, or its name is taken.
     """
 
     name: str
@@ -122,17 +142,21 @@ class McpAdvertisedTool(BaseModel):
     description: str | None
     selected: bool
     bound: bool
-    unbound_reason: Literal["preset_conflict", "unusable_schema", "pending_bind"] | None
+    unbound_reason: Literal["unusable_schema", "name_too_long", "pending_bind"] | None
 
 
-class McpAdvertisedTools(BaseModel):
-    """A server's advertised tools with the entry's stored selection lists.
+class McpAdvertisedTools(MCPServerOwnSettings):
+    """A server's advertised tools with the entry's stored selection lists and its own settings.
 
+    ``display_name`` and ``owner_display_name`` are a custom connector's and its owner's, ``None`` for any
+    other server.
     ``unadvertised`` holds the names of the set list (``include`` when non-empty, else ``exclude``) that the
     server no longer advertises.
     """
 
     title: str
+    display_name: str | None
+    owner_display_name: str | None
     include: list[str]
     exclude: list[str]
     tools: list[McpAdvertisedTool]

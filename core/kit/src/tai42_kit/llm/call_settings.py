@@ -5,21 +5,30 @@ takes neither, and that provider's client looks its own key up. A call that sets
 proxy, or a transport or HTTP client of its own — is sent to a server the caller chose, so no key of the deployment
 goes with it: not the deployment's configured key, and not the provider's key variable in the host's environment,
 which the provider's client reads when it is handed no key. Such a call carries its own key, or :data:`NO_KEY` in
-its place, and none of the deployment's extra model parameters.
+its place, and none of the deployment's extra model parameters. Its settings hold :data:`OWN_CHANNEL`, under which
+the build keeps off it the custom headers, the organization and the project the host's environment sets for the
+provider's client.
 """
 
 import asyncio
 from collections.abc import Mapping
 from typing import Any
 
-from tai42_kit.llm._carry import NO_KEY, field_names, is_blank
-from tai42_kit.llm._provider_build import Connection
+from tai42_kit.llm._carry import NO_KEY, OWN_CHANNEL, is_blank
+from tai42_kit.llm._provider_build import ProviderBuild
 from tai42_kit.llm.classifier import classifier_build
 from tai42_kit.llm.embedding import embedding_build
-from tai42_kit.llm.models import chat_build, chat_setting_names
+from tai42_kit.llm.models import chat_build
 from tai42_kit.llm.settings import ClassifierSettings, EmbeddingSettings, LLMSettings, llm_provider_settings
 
-__all__ = ["NO_KEY", "DeploymentSettings", "selected_provider", "settings_for_call", "settings_for_call_async"]
+__all__ = [
+    "NO_KEY",
+    "OWN_CHANNEL",
+    "DeploymentSettings",
+    "selected_provider",
+    "settings_for_call",
+    "settings_for_call_async",
+]
 
 type DeploymentSettings = LLMSettings | EmbeddingSettings | ClassifierSettings
 
@@ -33,8 +42,9 @@ def settings_for_call(provider: str, deployment: DeploymentSettings, given: Mapp
     The deployment's address and key are taken only where the deployment selects ``provider``. A channel setting
     or a key given null or empty is not given. Where ``given`` sets a channel setting of the provider's build, the
     deployment's address, key and ``model_kwargs`` are left out, the provider's check runs over ``given``, and
-    a call that names no key (in any form the build takes one) gets :data:`NO_KEY`. A deployment setting gives way
-    to the call's own, under whichever name of the same field the call gives it.
+    a call that names no key (in any form the build takes one) gets :data:`NO_KEY`, and :data:`OWN_CHANNEL` is set.
+    A deployment setting gives way to the call's own, under whichever name of the same field the call gives it. A
+    ``provider`` or an :data:`OWN_CHANNEL` among ``given`` raises ``ValueError``.
     """
     return _merged(provider, selected_provider(deployment), deployment, given)
 
@@ -59,16 +69,26 @@ def _merged(provider: str, selected: str, deployment: DeploymentSettings, given:
         configured = _without(configured, _ADDRESS_AND_KEY)
     if not given:
         return configured
-    connection = _connection(provider, deployment)
+    if "provider" in given:
+        raise ValueError(f"{provider}: provider: is not a setting of the model; it is named beside the settings")
+    if OWN_CHANNEL in given:
+        raise ValueError(f"{provider}: {OWN_CHANNEL}: is not a setting of the model")
+    build = _build(provider, deployment)
+    connection = build.connection()
     reached = connection.channel | connection.key
     given = {name: value for name, value in given.items() if name not in reached or not is_blank(value)}
     own_channel = not connection.channel.isdisjoint(given)
     if own_channel:
-        connection.check(given)
+        with build.refusals_named(provider, given):
+            connection.check(given)
         configured = _without(configured, (*_ADDRESS_AND_KEY, "model_kwargs"))
-    merged = {**_beside(provider, deployment, configured, given), **given}
-    if own_channel and connection.key.isdisjoint(given) and not connection.key_elsewhere(given):
-        merged["api_key"] = NO_KEY
+    merged = {**_beside(build, configured, given), **given}
+    if own_channel:
+        with build.refusals_named(provider, given):
+            keyless = connection.key.isdisjoint(given) and not connection.key_elsewhere(given)
+        if keyless:
+            merged["api_key"] = NO_KEY
+        merged[OWN_CHANNEL] = True
     return merged
 
 
@@ -76,30 +96,19 @@ def _without(settings: Mapping[str, Any], names: tuple[str, ...]) -> dict[str, A
     return {name: value for name, value in settings.items() if name not in names}
 
 
-def _beside(
-    provider: str, deployment: DeploymentSettings, configured: Mapping[str, Any], given: Mapping[str, Any]
-) -> dict[str, Any]:
+def _beside(build: ProviderBuild[Any], configured: Mapping[str, Any], given: Mapping[str, Any]) -> dict[str, Any]:
     """The settings of ``configured`` the call does not give itself, flat or inside its ``model_kwargs``."""
+    nested = given.get("model_kwargs")
     taken = tuple(
         name
-        for own in {*given, *(given.get("model_kwargs") or {})}
-        for name in _setting_names(provider, deployment, own)
+        # A ``model_kwargs`` that is no object names no setting; the build refuses it.
+        for own in {*given, *(nested if isinstance(nested, Mapping) else ())}
+        for name in build.setting_names(own)
     )
     left = _without(configured, taken)
     if "model_kwargs" in left:
         left["model_kwargs"] = _without(left["model_kwargs"], taken)
     return left
-
-
-def _setting_names(provider: str, deployment: DeploymentSettings, name: str) -> frozenset[str]:
-    """Every name ``provider``'s build takes the setting ``name`` under."""
-    match deployment:
-        case LLMSettings():
-            return chat_setting_names(provider, name)
-        case EmbeddingSettings():
-            return field_names(embedding_build(provider).import_class(), name) | {name}
-        case ClassifierSettings():
-            return field_names(classifier_build(provider).import_class(), name) | {name}
 
 
 def selected_provider(deployment: DeploymentSettings) -> str:
@@ -113,11 +122,11 @@ def selected_provider(deployment: DeploymentSettings) -> str:
             return llm_provider_settings().classifier
 
 
-def _connection(provider: str, deployment: DeploymentSettings) -> Connection:
+def _build(provider: str, deployment: DeploymentSettings) -> ProviderBuild[Any]:
     match deployment:
         case LLMSettings():
-            return chat_build(provider).connection()
+            return chat_build(provider)
         case EmbeddingSettings():
-            return embedding_build(provider).connection()
+            return embedding_build(provider)
         case ClassifierSettings():
-            return classifier_build(provider).connection()
+            return classifier_build(provider)

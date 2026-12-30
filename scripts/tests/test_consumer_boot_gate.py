@@ -595,23 +595,12 @@ def test_read_provides_reads_network_permission():
     [
         (
             "tai42-channel-telegram",
-            {
-                "CHANNEL_TELEGRAM_BOT_TOKEN",
-                "CHANNEL_TELEGRAM_WEBHOOK_SECRET",
-                "TAI_PUBLIC_BASE_URL",
-                "CHANNEL_TELEGRAM_DEFAULT_RECIPIENT",
-                "CHANNEL_TELEGRAM_API_BASE_URL",
-            },
-            {"CHANNEL_TELEGRAM_API_BASE_URL", "TAI_PUBLIC_BASE_URL"},
+            {"CHANNEL_TELEGRAM_WEBHOOK_SECRET", "CHANNEL_TELEGRAM_API_BASE_URL"},
+            {"CHANNEL_TELEGRAM_API_BASE_URL"},
         ),
         (
             "tai42-channel-slack",
-            {
-                "CHANNEL_SLACK_BOT_USER_ID",
-                "CHANNEL_SLACK_BOT_TOKEN",
-                "CHANNEL_SLACK_SIGNING_SECRET",
-                "CHANNEL_SLACK_API_BASE_URL",
-            },
+            {"CHANNEL_SLACK_SIGNING_SECRET", "CHANNEL_SLACK_API_BASE_URL"},
             {"CHANNEL_SLACK_API_BASE_URL"},
         ),
     ],
@@ -656,11 +645,11 @@ def test_connection_error_only_boot_is_external_service():
     # reaching the configured (black-holed) endpoint: it needs an external service.
     log = (
         "RuntimeError: lifecycle handlers failed: "
-        "_register_telegram_webhook: ConnectError('All connection attempts failed')\n"
+        "register_with_the_vendor: ConnectError('All connection attempts failed')\n"
     )
     failure = gate.parse_boot_failure(log)
     assert gate.is_external_service_only(failure) is True
-    assert gate.external_service_handlers(failure) == ("_register_telegram_webhook",)
+    assert gate.external_service_handlers(failure) == ("register_with_the_vendor",)
 
 
 def test_guard_error_boot_is_not_external_service():

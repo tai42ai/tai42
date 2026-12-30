@@ -22,6 +22,7 @@ from .conftest import (
     _seed_pending,
     _seed_pending_select,
     interactive_payload,
+    make_connection,
     message_payload,
     signed_request,
 )
@@ -244,24 +245,17 @@ async def test_blank_title_tap_while_a_question_is_pending_gets_one_unreadable_n
     assert await _pending_intact(fake_redis)
 
 
-@pytest.mark.parametrize(
-    ("missing", "payload"),
-    [
-        ("from", message_payload(text="   ", wa_id="")),
-        ("phone_number_id", message_payload(text="   ", phone_number_id="")),
-    ],
-)
-async def test_a_rejection_the_channel_cannot_reply_to_is_logged(
-    missing, payload, handler, stub_app, fake_redis: FakeRedis, caplog: pytest.LogCaptureFixture
+async def test_a_rejection_of_a_message_naming_no_sender_is_logged(
+    handler, stub_app, fake_redis: FakeRedis, caplog: pytest.LogCaptureFixture
 ):
     with caplog.at_level("WARNING"):
-        result = await handler(signed_request(payload))
+        result = await handler(signed_request(message_payload(text="   ", wa_id="")))
 
     assert result.status_code == 200
     assert stub_app.conversations.accept_calls == []
     assert stub_app.conversations.rejected_calls == []
     warnings = [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
-    assert any(_WAMID in message and f"no {missing}" in message for message in warnings)
+    assert any(_WAMID in message and "no sender" in message for message in warnings)
 
 
 async def test_expired_question_reply_reaches_bridge(handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
@@ -346,8 +340,9 @@ async def test_bridge_overflow_propagates_and_does_not_dedupe(
 async def test_multi_number_two_phone_number_ids_route_independently(
     handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
-    # One credential fronts two phone_number_ids; each inbound bridges under its
-    # own our_identity.
+    # Two numbers, a connection each: every inbound bridges under its own our_identity.
+    stub_app.connectors.hold(make_connection("00000000-0000-4000-8000-00000000000a", "11111111111111"))
+    stub_app.connectors.hold(make_connection("00000000-0000-4000-8000-00000000000b", "22222222222222"))
     await handler(signed_request(message_payload(wamid="wamid.A", phone_number_id="11111111111111", text="to A")))
     await handler(signed_request(message_payload(wamid="wamid.B", phone_number_id="22222222222222", text="to B")))
 
