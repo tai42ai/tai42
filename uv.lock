@@ -6701,7 +6701,7 @@ docs = [
 
 [[package]]
 name = "tai42-tools-elevenlabs"
-version = "1.0.0"
+version = "0.0.0"
 source = { editable = "plugins/tools-elevenlabs" }
 dependencies = [
     { name = "pydantic" },
