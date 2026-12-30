@@ -37,13 +37,22 @@ class _FakeTools:
     def __init__(self) -> None:
         self.calls: list[SimpleNamespace] = []
 
-    async def run_tool(self, key: str, arguments: Any, *, offload_sync: bool = False, extras: Any = None) -> Any:
+    async def run_tool(
+        self,
+        key: str,
+        arguments: Any,
+        *,
+        offload_sync: bool = False,
+        extras: Any = None,
+        raise_failed_result: bool = False,
+    ) -> Any:
         self.calls.append(
             SimpleNamespace(
                 key=key,
                 arguments=dict(arguments),
                 offload_sync=offload_sync,
                 extras=dict(extras or {}),
+                raise_failed_result=raise_failed_result,
                 context=current_state_context(),
             )
         )
@@ -88,6 +97,22 @@ async def test_fire_schedule_door_hands_the_fire_to_its_tool_through_the_hand_ov
     assert run.context.door == "schedule"
     assert run.context.thread is None
     assert run.context.candidates.by_kind == {"person": "p-1"}
+
+
+@pytest.mark.parametrize("receives_outcome", [False, True], ids=["worker-fire", "run-once-create"])
+async def test_only_a_fire_no_live_receiver_reads_has_a_failed_call_s_result_raised(
+    app: _FakeApp, receives_outcome: bool
+) -> None:
+    await fire_schedule_door(
+        "greet",
+        {"m": "hi"},
+        subject=None,
+        state_binding=None,
+        binding_owner=None,
+        contract=None,
+        receives_outcome=receives_outcome,
+    )
+    assert [run.raise_failed_result for run in app.tools.calls] == [not receives_outcome]
 
 
 async def test_fire_schedule_door_start_expr_replaces_kwargs(app: _FakeApp) -> None:

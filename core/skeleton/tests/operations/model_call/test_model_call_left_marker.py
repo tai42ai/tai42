@@ -12,13 +12,8 @@ from typing import Any
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.graph import START, MessagesState, StateGraph
-from tai42_contract.interactions import (
-    SUSPENDED_INTERACTION_MARKER_KEY,
-    MalformedParkMarkerError,
-    RunFailed,
-    SuspendedInteraction,
-)
-from tai42_kit.interactions.park_marker import read_suspended_interaction_marker, suspended_interaction_marker
+from tai42_contract.interactions import RunFailed, SuspendedInteraction
+from tai42_kit.interactions.park_marker import suspended_interaction_marker
 from tai42_kit.llm.loop import INTERRUPTED_TOOL_RESULT
 from tai42_kit.llm.thread_write import write_thread_messages
 from tai42_kit.time_testing import poll_until, wait_reached
@@ -70,8 +65,8 @@ async def _read_by_the_next_call(rig: Rig, **arguments: Any) -> dict[str, Any]:
     return {place.tool_call_id: place.content for place in places}
 
 
-async def _thread_left_with(rig: Rig, content: str, *, provider: str) -> None:
-    """A thread whose last line is ``ask``'s result, ``content``, its worker lost before it did anything more."""
+async def _thread_left_paused(rig: Rig, marker: dict[str, Any], *, provider: str) -> None:
+    """A thread whose last line is ``ask``'s pause, ``marker``, its worker lost before it did anything more."""
 
     def _written(state: MessagesState) -> dict[str, Any]:
         return {}
@@ -80,8 +75,8 @@ async def _thread_left_with(rig: Rig, content: str, *, provider: str) -> None:
     graph.add_node("written", _written)
     graph.add_edge(START, "written")
     writer = graph.compile(checkpointer=await thread_store.thread_saver(provider))
-    asked = [HumanMessage("ask me"), _calls("ask"), ToolMessage(content, tool_call_id="ask", name="ask")]
-    await write_thread_messages(writer, _THREAD, asked)
+    paused = ToolMessage(json.dumps(marker), artifact=marker, tool_call_id="ask", name="ask")
+    await write_thread_messages(writer, _THREAD, [HumanMessage("ask me"), _calls("ask"), paused])
 
 
 async def test_a_pause_whose_step_carried_no_usage_figures(rig: Rig) -> None:
@@ -169,18 +164,9 @@ async def test_a_marker_left_by_a_lost_worker(rig: Rig, provider: str) -> None:
     marker = suspended_interaction_marker(
         "q1", None, "model_call_resume", interaction_ids=["q1"], caller_interaction_ids=[]
     )
-    await _thread_left_with(rig, json.dumps(marker), provider=provider)
+    await _thread_left_paused(rig, marker, provider=provider)
 
     assert await _read_by_the_next_call(rig, provider=provider) == {"ask": _ENDED}
-
-
-async def test_a_malformed_marker_is_read_as_the_error_the_pause_gives_it(rig: Rig) -> None:
-    content = json.dumps({SUSPENDED_INTERACTION_MARKER_KEY: {"interaction_id": "q1"}})
-    with pytest.raises(MalformedParkMarkerError) as malformed:
-        read_suspended_interaction_marker(content)
-    await _thread_left_with(rig, content, provider=DURABLE)
-
-    assert await _read_by_the_next_call(rig) == {"ask": str(malformed.value)}
 
 
 async def test_a_checkpoint_at_a_point_where_the_thread_stood_paused(rig: Rig) -> None:

@@ -74,7 +74,7 @@ from tai42_skeleton.operations.response_models.conversations import (
 from tai42_skeleton.ownership import acting_owns, check_act, owners_write, records_in_reach
 
 from .backend import _require_backend
-from .record_reach import assert_record_reader, record_view
+from .record_reach import reads_route, record_view
 from .target_reference import assert_session_target_owned, conversation_target_reference
 
 # The ``operations.conversations`` package instance THIS submodule belongs to, captured from
@@ -472,7 +472,7 @@ async def get_conversation_message(route_name: str, message_id: str) -> dict[str
     route = await _route_named(route_name)
     stored = await _require_backend().records.get_record(message_id)
     record = stored if stored is not None and stored.route_name == route_name else None
-    await assert_record_reader(route, record.client_address if record is not None else None)
+    await reads_route(route, [] if record is None else [record.client_address])
     if record is None:
         raise NotFoundError(f"conversation record not found: {message_id!r}")
     return record_view(record, route, delivers=True)

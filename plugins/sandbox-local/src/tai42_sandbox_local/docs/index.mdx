@@ -25,20 +25,41 @@ sandbox_module: tai42_sandbox_local.provider
   `/sbin`. A create or a prepare on a host that lacks one is refused before anything
   is made, naming each missing tool: `the local provider needs pasta on the host for
   the egress tier`.
+- util-linux 2.38 or later. Every command enters its session with `nsenter --wdns`,
+  which an earlier `nsenter` does not have: sessions open there and every command in
+  them fails. Ubuntu 22.04's util-linux (2.37.2) is earlier.
 - `pasta` from passt release `2024_07_26` or later. An earlier `pasta` answers a
   session's DNS queries over UDP only, so a lookup over TCP fails; Ubuntu 24.04's
   `passt` package (2024-02-20) is earlier, so build passt from a later release there.
 - Unprivileged user namespaces allowed for the server's user, and in them a `tmpfs`, a
   bind mount, a `proc` mount and `pivot_root`. On Ubuntu 24.04 that is
-  `kernel.apparmor_restrict_unprivileged_userns=0`. In a container the server needs a
-  seccomp profile that admits `unshare`, `clone` with namespace flags, `mount` and
-  `pivot_root` (Docker's default profile admits them only with `CAP_SYS_ADMIN`). A
-  host that denies one fails the create with a `SandboxError` naming the step:
+  `kernel.apparmor_restrict_unprivileged_userns=0`. A host that denies one fails the
+  create with a `SandboxError` naming the step:
   `the local provider could not start the namespace holder: ...`.
+- The directory of `SANDBOX_LOCAL_ROOT`, existing and writable by the server's user. An
+  ordinary user cannot make the default, `/var/lib/tai-sandbox-local`, so make it
+  before the first session: `sudo install -d -o <user> /var/lib/tai-sandbox-local`,
+  `<user>` the server's.
 - `python3` with its `venv` module, and `npm` with the `node` it runs on, on
   `SANDBOX_LOCAL_BASE_PATH`, where a prepared environment names `pip` or `npm` packages.
 - The server runs under an init process (`docker run --init`, or an init as the
   entrypoint — the published `tai` image runs under `tini`): see Stopping a command.
+
+### In a container
+
+A server that runs in a Docker container needs all of the above inside it, and four
+options of the container, each of which Docker's defaults deny:
+
+| Option | Why |
+| --- | --- |
+| `--security-opt seccomp=<profile.json>` | A profile that admits `unshare`, `clone` with namespace flags, `setns`, `mount`, `umount2` and `pivot_root`: Docker's default profile with these added. |
+| `--security-opt apparmor=unconfined` | On a host with AppArmor, Docker's own AppArmor profile denies every mount. |
+| `--security-opt systempaths=unconfined` | Docker masks paths of `/proc`, and the kernel then refuses a session its own `proc` mount. |
+| `--device /dev/net/tun` | `pasta` makes a session's network interface with it. |
+
+In the platform's Compose bundle, a second file, `docker-compose.host-sandbox.yml`, gives
+`serve` and `backend` these options; see
+[`sandbox-local` in the Compose bundle](/operate/sandbox#sandbox-local-in-the-compose-bundle).
 
 ## Configuration
 

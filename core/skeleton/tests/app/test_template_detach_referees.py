@@ -20,6 +20,7 @@ from tai42_kit.utils.schedule_subject import SCHEDULE_STATE_BINDING_ARG
 import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.app import template_detach_referees
 
+from .._fakes.schedule_store import FakeScheduleStore
 from ..versioning.conftest import FakeVersioningPg
 
 _BINDS_T1 = {"states": [{"state": "status", "subject_expr": {"content": ".x"}, "templates": ["t1"]}]}
@@ -205,7 +206,7 @@ async def test_hook_referee_blocks_on_binding_hook(monkeypatch) -> None:
 # -- schedules ---------------------------------------------------------------
 
 
-async def test_schedule_referee_blocks_on_binding_schedule(monkeypatch) -> None:
+async def test_schedule_referee_blocks_on_binding_schedule(schedule_store: FakeScheduleStore) -> None:
     # A stored schedule row carries its door binding under the kit's reserved
     # ``backend_schedule_state_binding`` key (the create door's ``state_binding`` is re-stamped
     # there, never left as a plain ``state_binding`` tool kwarg), so the referee reads it there.
@@ -220,16 +221,12 @@ async def test_schedule_referee_blocks_on_binding_schedule(monkeypatch) -> None:
             ownership=ScheduleOwnership(owner="deployment", visibility="private", enabled=True, shared_with=None),
         )
 
-    async def fake_export() -> list[ScheduleRecord]:
-        return [
-            _record("nightly", {SCHEDULE_STATE_BINDING_ARG: _BINDS_T1}),
-            _record("weekly", {SCHEDULE_STATE_BINDING_ARG: _BINDS_OTHER}),
-            _record("plain", {}),  # no binding -> no objection
-        ]
+    schedule_store.records = [
+        _record("nightly", {SCHEDULE_STATE_BINDING_ARG: _BINDS_T1}),
+        _record("weekly", {SCHEDULE_STATE_BINDING_ARG: _BINDS_OTHER}),
+        _record("plain", {}),  # no binding -> no objection
+    ]
 
-    import tai42_skeleton.operations.schedules as schedules_mod
-
-    monkeypatch.setattr(schedules_mod, "export_schedules_raw", fake_export)
     assert await template_detach_referees._schedule_detach_referee("status", "t1") == [
         ReferenceHolder(
             kind="schedule", tag="schedules", name="nightly", summary="schedule 'nightly'", owned_kind="schedules"
@@ -242,15 +239,7 @@ async def test_schedule_referee_blocks_on_binding_schedule(monkeypatch) -> None:
     ]
 
 
-async def test_schedule_referee_feature_off_is_empty(monkeypatch) -> None:
-    from tai42_skeleton.operations import NotSupportedError
-
-    async def fake_export() -> list[ScheduleRecord]:
-        raise NotSupportedError("schedules off")
-
-    import tai42_skeleton.operations.schedules as schedules_mod
-
-    monkeypatch.setattr(schedules_mod, "export_schedules_raw", fake_export)
+async def test_schedule_referee_feature_off_is_empty() -> None:
     assert await template_detach_referees._schedule_detach_referee("status", "t1") == []
 
 

@@ -4,9 +4,8 @@ A ``TaiBaseSettings`` subclass reading the ``CHANNEL_WEB_`` env group through
 accessors cached by ``tai42_kit.settings.settings_cache`` (dropped on a soft
 restart). This channel holds no vendor secret: its chat routes are public and
 authenticate the visitor by the session cookie alone, and the only backing store
-is a plugin-owned Redis holding the session registrations, the transcripts, and
-the pending-question records (``CHANNEL_WEB_REDIS_URL`` etc., falling back
-per-field to the shared ``TAI_DEFAULT_*`` namespace).
+is a plugin-owned Redis (``CHANNEL_WEB_REDIS_URL`` etc., falling back per-field
+to the shared ``TAI_DEFAULT_*`` namespace).
 """
 
 from __future__ import annotations
@@ -137,12 +136,12 @@ def web_settings() -> WebSettings:
 
 
 class WebRedisSettings(RedisConnectionSettings):
-    """Connection for the plugin-owned transcript store (``CHANNEL_WEB_REDIS_URL`` etc.)."""
+    """Connection for the plugin-owned store (``CHANNEL_WEB_REDIS_URL`` etc.)."""
 
     model_config = SettingsConfigDict(env_prefix="CHANNEL_WEB_")
 
 
 @settings_cache
 def web_redis_settings() -> WebRedisSettings:
-    """The cached web transcript-store Redis settings."""
+    """The cached Redis settings of the plugin-owned store."""
     return WebRedisSettings()

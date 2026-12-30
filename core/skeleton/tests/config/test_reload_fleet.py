@@ -133,6 +133,18 @@ async def test_a_targeted_reload_of_clean_workers_rolls_nothing(monkeypatch: pyt
     assert not outcome.roll.decision.rolls_over("serve-c")
 
 
+async def test_a_targeted_reload_expects_its_targets_at_the_lives_its_census_saw(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    enable_bus(monkeypatch)
+    bus = _fleet(**{"serve-b": _CLEAN})
+    service, _admin, _bus = _service(FakeConfigStore(), bus=bus, orchestrate=_orchestrate_spy()[0])
+
+    await service.reload_fleet(["serve-b"], change="the fleet soft restart")
+
+    assert bus.expected_at_start_calls == [{"serve-b": 1}]
+
+
 class _CensusDownBus(FakeBus):
     """A :class:`FakeBus` whose census cannot be read, so the reload's op-start census fails."""
 
@@ -148,13 +160,16 @@ class _CensusDownBus(FakeBus):
             "the publish-time census stands in for the membership (a worker whose presence fades during the "
             "local apply may go unreported) and no recycle target is pinned",
         ),
-        (["serve-b"], "no recycle target is pinned"),
+        (
+            ["serve-b"],
+            "a named target off the publish-time census is expected at the last life its slot minted and no recycle "
+            "target is pinned",
+        ),
     ],
 )
 async def test_a_reload_whose_op_start_census_fails_says_what_it_goes_on_without(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, targets: list[str] | None, without: str
 ) -> None:
-    # A reload naming its targets takes no op-start membership, so a failed read costs it only the pin.
     enable_bus(monkeypatch)
     bus = _CensusDownBus(origin="serve-writer", remotes=["serve-b"])
     bus.remote_payloads["serve-b"] = dict(_CLEAN)

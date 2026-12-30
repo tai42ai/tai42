@@ -18,6 +18,9 @@ the host's loop. The kit resources bound to the host's loop are the host's, rele
 
 A function that returns no coroutine returns its value as rq returns it. A return value rq cannot store
 fails the job.
+
+rq keeps of a failure its traceback text alone, so a run that failed with an outcome leaves it in the job's
+``meta`` (:data:`RUN_FAILURE_META`) before the job fails.
 """
 
 from __future__ import annotations
@@ -28,10 +31,15 @@ import threading
 from _thread import LockType
 from collections.abc import Coroutine
 from contextlib import closing
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Final
 
 from rq.job import Job
+from tai42_contract.interactions import RunTerminalFailed
 from tai42_kit.backend import PrivateLoop, SharedLoop
+from tai42_kit.backend.job_end import stored_failure
+
+#: The key of a job's ``meta`` holding the failed end of its latest run, where that run failed with one.
+RUN_FAILURE_META: Final = "run_failure"
 
 
 class LoopJob(Job, abc.ABC):
@@ -49,9 +57,17 @@ class LoopJob(Job, abc.ABC):
         """
         if not self.func:
             raise ValueError("Cannot execute job: function is None")
-        result = self.func(*self.args, **self.kwargs)
-        if asyncio.iscoroutine(result):
-            result = self._run_coroutine(result)
+        # A job run again still holds what its run before left.
+        if self.meta.pop(RUN_FAILURE_META, None) is not None:
+            self.save_meta()
+        try:
+            result = self.func(*self.args, **self.kwargs)
+            if asyncio.iscoroutine(result):
+                result = self._run_coroutine(result)
+        except RunTerminalFailed as failure:
+            self.meta[RUN_FAILURE_META] = stored_failure(failure)
+            self.save_meta()
+            raise
         self.serializer.dumps(result)
         return result
 

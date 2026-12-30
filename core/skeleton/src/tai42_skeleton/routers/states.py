@@ -166,8 +166,8 @@ from tai42_skeleton.operations.states_outbox import (
 API_STATES_DOOR = DoorDeclaration(
     name="api:states",
     identity="caller",
-    thread="one-shot",
-    may_start=("tool-run",),
+    thread="none",
+    may_start=(),
     studio_page="states",
     owner=__name__,
 )
@@ -236,6 +236,7 @@ async def _extract_detach(request: Request) -> dict[str, Any]:
 
 async def _extract_attach_declarations(request: Request) -> dict[str, Any]:
     body = await read_json_object(request)
+    _refuse_unknown_fields(body, "declarations", "options")
     ctx: dict[str, Any] = {"declarations": _require_object(body, "declarations")}
     if "options" in body:
         ctx["options"] = _require_object(body, "options")

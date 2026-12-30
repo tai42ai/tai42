@@ -127,6 +127,13 @@ def _opt_str(body: dict, key: str) -> str | None:
     return value
 
 
+def _opt_bool(body: dict, key: str) -> bool:
+    value = body.get(key, False)
+    if not isinstance(value, bool):
+        raise BadRequestError(f"{key} must be a boolean")
+    return value
+
+
 def _opt_dict(body: dict, key: str) -> dict[str, Any] | None:
     value = body.get(key)
     if value is None:
@@ -154,6 +161,7 @@ async def _extract_add_scope_url(request: Request) -> dict:
         "scope_id": _require_str(body, "scope_id"),
         "url": _require_str(body, "url"),
         "pattern": _opt_str(body, "pattern"),
+        "keep_pattern": _opt_bool(body, "keep_pattern"),
     }
 
 
@@ -164,7 +172,11 @@ async def _extract_remove_scope_url(request: Request) -> dict:
 
 async def _extract_pin_public_route(request: Request) -> dict:
     body = await read_json_object(request)
-    return {"url": _require_str(body, "url"), "pattern": _opt_str(body, "pattern")}
+    return {
+        "url": _require_str(body, "url"),
+        "pattern": _opt_str(body, "pattern"),
+        "keep_pattern": _opt_bool(body, "keep_pattern"),
+    }
 
 
 async def _extract_unpin_public_route(request: Request) -> dict:

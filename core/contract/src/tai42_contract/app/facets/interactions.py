@@ -106,8 +106,9 @@ class AppInteractions(Protocol):
         open reacting form, type-validates ``partial_values`` against the stored schema, runs the
         asker's handler through ``run_tool`` under the stored rebound identity with a deadline,
         validates the returned FORM UPDATE (``values``/``errors`` for declared fields, a ``null``
-        value clearing its field, ``options`` for option-bearing fields, ``display`` for declared
-        slots), and returns it.
+        value clearing its field, ``options`` for option-bearing fields, adding to the choices the
+        form was sent with only where ``reactions.choices`` names the field, ``display`` for
+        declared slots), and returns it.
         STATELESS: it never records an answer, resolves the interaction, or rewrites the request.
         A handler that raises or misses the deadline surfaces LOUDLY, never a stale/silent value.
         Raises a :class:`~tai42_contract.interactions.FormReactionError` on a closed interaction, a
@@ -473,7 +474,9 @@ class AppInteractions(Protocol):
         of the preset dispatches its park sat under, captured at the park for the routing keyed
         ``chain_key``, apply in order, innermost first. A stage that refuses the result settles it
         to a :class:`~tai42_contract.interactions.RunFailed` naming the preset. With no stages
-        captured for the key the result is returned unchanged.
+        captured for the key the result is returned unchanged. A state binding or a follow-up in
+        force that names ``chain_key`` as its run is the call's own: the binding's updates apply and
+        the follow-up is started over a good end.
         """
         ...
 

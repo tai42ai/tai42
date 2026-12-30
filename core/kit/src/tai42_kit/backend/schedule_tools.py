@@ -2,19 +2,17 @@
 
 :func:`register_schedule_tools` registers them over a backend's
 :class:`~tai42_contract.backend.schedule_store.ScheduleStore`: list, get, update, pause, resume,
-run now, exists, delete, share, unshare, the write of a schedule at a session or an agent, and the export/import
-pair, and registers the schedule's
-owned kind over the same store. Each tool has one argument list and one reply on every backend; a
-status reply is ``{"status": ..., "name": name}``. What a store cannot represent is refused here,
-before any write: a name it cannot hold, a cadence its scheduler cannot fire, a next run that
+run now, exists, delete, share, unshare, the write of a schedule at a session or an agent, and the import,
+and registers the schedule's owned kind over the same store. Each tool has one argument list and one reply
+on every backend; a status reply is ``{"status": ..., "name": name}``. What a store cannot represent is
+refused here, before any write: a name it cannot hold, a cadence its scheduler cannot fire, a next run that
 is no date, a paused schedule on a store that holds none.
 
 Every tool that names a schedule asks the one ownership check of it: the list answers the
 caller's reach, a get is a read, run now a use, and every write — update, pause, resume, delete,
 share, unshare — the owner's, decided and made under the schedule's lock. A schedule the caller
 does not reach answers as one that is not stored. The import writes the records the platform door that
-entered it decided (the backup restore), as they are given, and is refused outside one; the export
-answers every stored schedule to the platform's own export alone.
+entered it decided (the backup restore), as they are given, and is refused outside one.
 """
 
 from collections.abc import Awaitable, Callable, Sequence
@@ -52,50 +50,24 @@ from tai42_kit.backend.schedule_writes import (
     check_name_supported,
     check_next_run_supported,
     owned_schedule,
+    split_fired_target,
     written_ownership,
 )
 from tai42_kit.backend.settings import BackendDispatchSettings
+from tai42_kit.backend.stored_schedules import register_schedule_store
 from tai42_kit.backend.tool_surface import UnsupportedBackendTool, backend_tool
-from tai42_kit.backend.worker_fire import record_fire_error, register_schedule_fire_store
+from tai42_kit.backend.worker_fire import record_fire_error
 from tai42_kit.ownership import held_name_gone, records_to_remove, whole_store_registration
 from tai42_kit.utils.runtime.schedule_util import normalize_schedule
-from tai42_kit.utils.schedule_export import assert_platform_schedule_export
 from tai42_kit.utils.schedule_subject import (
-    SCHEDULE_DOOR_ARG,
     SCHEDULE_RUNS_AS_ARG,
     SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
-    SCHEDULE_TARGET_KIND_ARG,
     assert_platform_schedule_write,
     pop_schedule_input,
-    pop_schedule_target_kind,
 )
 
 #: The message of an update given no change.
 NO_CHANGES = "No changes provided; nothing updated."
-
-
-def split_fired_target(
-    name: str, kwargs: dict[str, Any], tool_name_arg: str
-) -> tuple[ConversationTargetKind, str, dict[str, Any]]:
-    """The fired target's kind and name, and the record's own kwargs, of a stored schedule's job kwargs.
-
-    The kwargs the writer derives from the record (:func:`~tai42_kit.backend.schedule_writes.fired_kwargs`: the
-    target and the schedule door's signal) are left out of the rest. ``kwargs`` is left untouched. A schedule
-    without its target in its kwargs was not created through the backend's schedule door, and raises ``ValueError``.
-    """
-    rest = dict(kwargs)
-    target_name = rest.pop(tool_name_arg, None)
-    rest.pop(SCHEDULE_DOOR_ARG, None)
-    try:
-        target_kind = pop_schedule_target_kind(rest)
-    except TypeError as exc:
-        raise ValueError(f"schedule {name!r} carries a malformed target kind: {exc}") from exc
-    if target_name is None or target_kind is None:
-        raise ValueError(
-            f"schedule {name!r} carries no {tool_name_arg!r} or no {SCHEDULE_TARGET_KIND_ARG!r}; "
-            "it was not created through this backend's schedule door"
-        )
-    return target_kind, target_name, rest
 
 
 def paused_import_refusal(name: str, label: str) -> str:
@@ -112,16 +84,16 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
     label: str,
     module: str,
 ) -> None:
-    """Register the thirteen schedule tools of one backend over ``store``, and the schedule kind over it.
+    """Register the twelve schedule tools of one backend over ``store``, and the schedule kind over it.
 
     ``settings`` is the backend's settings accessor, read at each call for the tool-name argument
     the stored job kwargs carry the fired tool under. ``label`` is the backend's name, as a
     refusal names it. ``module`` is the backend package the tools are registered as tools of
-    (:func:`~tai42_kit.backend.tool_surface.backend_tool`). ``store`` is also where the worker
-    records a schedule's failed fire (:func:`~tai42_kit.backend.worker_fire.register_schedule_fire_store`),
-    so the listing reads the row error the fire writes.
+    (:func:`~tai42_kit.backend.tool_surface.backend_tool`). ``store`` is also registered as the
+    generation's schedule store (:func:`~tai42_kit.backend.stored_schedules.register_schedule_store`), where the
+    worker records a schedule's failed fire, so the listing reads the row error the fire writes.
     """
-    register_schedule_fire_store(store)
+    register_schedule_store(store, settings)
     tai42_app.ownership.register(schedule_registration(store, settings))
     tool = backend_tool(module)
 
@@ -393,36 +365,10 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
             )
 
     @tool
-    async def backend_export_schedules() -> list[dict[str, Any]]:
-        """Export every schedule, by name, as a ``ScheduleRecord`` dump that ``backend_import_schedules`` takes back.
-
-        Each record carries the schedule's ``name``, the ``target_kind`` and ``target_name`` it fires, its ``args`` and
-        ``kwargs``, its ``cadence``, ``paused`` and its ``ownership`` — its definition, never its
-        runtime state. Entered by the platform's own export alone; a direct dispatch is refused with
-        ``DirectScheduleExportError`` before any schedule is read.
-        """
-        assert_platform_schedule_export()
-        records: list[dict[str, Any]] = []
-        for stored in await stored_by_name():
-            target_kind, target_name, kwargs = split_fired_target(stored.name, stored.kwargs, settings().tool_name_arg)
-            record = ScheduleRecord(
-                name=stored.name,
-                target_kind=target_kind,
-                target_name=target_name,
-                args=stored.args,
-                kwargs=kwargs,
-                cadence=stored.cadence,
-                paused=stored.paused,
-                ownership=stored.ownership,
-            )
-            records.append(record.model_dump(mode="json"))
-        return records
-
-    @tool
     async def backend_import_schedules(
         schedules: list[dict[str, Any]], mode: ScheduleImportMode = "skip"
     ) -> dict[str, Any]:
-        """Write schedule records produced by ``backend_export_schedules`` for the platform door that entered it.
+        """Write schedule records, as a backup holds them, for the platform door that entered it.
 
         The backend half of the platform's own schedule write (the backup restore): that door
         decided each record's ownership and reserved kwargs, which are written as given. A dispatch

@@ -738,9 +738,10 @@ async def state_consumers(name: str) -> list[dict[str, Any]]:
     response_model=PruneResult,
 )
 async def prune_state_retention() -> dict[str, Any]:
-    """Delete every record past its state's ``retention_days`` horizon.
+    """Delete every record past its state's retention.
 
-    A record that a save not yet applied writes is kept; a parked save keeps none. Returns
+    A state's retention is its ``retention_days``, else the deployment's default; with neither, its
+    records are kept forever. A record that a save not yet applied writes is kept; a parked save keeps none. Returns
     the per-state deleted counts and the saves found held by a failed save or by a reply's
     outcome before the delete, except one the asking turn itself holds.
     """

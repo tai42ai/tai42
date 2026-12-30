@@ -75,3 +75,8 @@ class AccessOffOwnership:
         if record is not None:
             await self.check(record, OwnershipAct.EDIT, name=name)
         yield UpsertDecision(owner=self.acting if record is None else record.owner, record=record)
+
+    @asynccontextmanager
+    async def owned_create(self, kind: OwnedKind) -> AsyncIterator[str]:
+        """Yield the acting principal, the created record's owner."""
+        yield self.acting

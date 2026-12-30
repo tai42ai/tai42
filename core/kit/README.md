@@ -137,16 +137,19 @@ each with one argument list on every backend. The schedule tools also give one r
 shape on every backend; the task and worker views reply with what the backend reports.
 `tai42_kit.backend.register_schedule_tools` registers the twelve schedule tools
 (`SCHEDULE_TOOLS`: list, get, update, pause, resume, run now, exists, delete,
-share, unshare, export, import) over the backend's `ScheduleStore`, each asking the
-one ownership check of the schedule it names, and registers the schedule's owned kind
-with `tai42_app.ownership` over the same store; and
+share, unshare, import, and the write of a schedule at a session or an agent) over the
+backend's `ScheduleStore`, each that names a schedule asking the one ownership check of
+it. It registers the schedule's owned kind with `tai42_app.ownership` over the same
+store, and the store itself as the schedule store of the generation it is registered
+in, whose every schedule `stored_schedule_records()` reads in process, with no tool
+run; and
 `register_inspection_tools` registers the twelve task and worker tools
 (`INSPECTION_TOOLS`) over its worker inspection, a subclass of
 `tai42_kit.backend.BackendInspection`. `register_follow_up` registers the hidden
 `backend_follow_up` tool over its `TaskDoor`: the platform runs it when a task with a
 `callback_kwargs` paused to ask and then ended, and it queues the callback over that end,
-which runs once. A backend passes its package name
-(`__name__`) as `module`: the tools are registered as tools of that package,
+which runs once, and runs nothing over an error result. A backend passes its
+package name (`__name__`) as `module`: the tools are registered as tools of that package,
 tagged `backend`.
 
 What a backend cannot serve is still registered and raises

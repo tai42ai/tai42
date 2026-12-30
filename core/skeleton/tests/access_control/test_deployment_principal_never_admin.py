@@ -30,7 +30,7 @@ from .._fakes.memory_versioned_store import MemoryVersionedStore
 from .._fakes.resolved_caller import resolve_caller_as_admin
 from .conftest import FakeAccessControlPg
 
-pytestmark = pytest.mark.usefixtures("provider", "redis")
+pytestmark = pytest.mark.usefixtures("provider", "redis", "process_app_bound")
 
 _REFUSAL = "principal 'deployment' is the deployment's own and is never made an admin"
 _ADMIN_BODY = {"scopes": ["*"], "policy_data": {}, "condition": None}

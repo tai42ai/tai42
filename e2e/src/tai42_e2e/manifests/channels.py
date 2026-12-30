@@ -17,6 +17,7 @@ from tai42_e2e.manifests.feature_env import _base_env, _memory_checkpoint_env, _
 from tai42_e2e.manifests.neutral_accounts import with_accounts_sign_in
 from tai42_e2e.manifests.tool_entries import (
     _CORE_ROUTERS,
+    _EXTENSION_MODULES,
     _INTERACTIONS_ENTRY,
     _PROJECTED_API_TOOLS,
     _builtin_entries,
@@ -237,7 +238,7 @@ def _twilio_channel_env(
 
 def _web_channel_env(res: StackResources) -> dict[str, str]:
     """The web channel's env — the same on every leg: it has no vendor, so there is no
-    stub base URL to point at and no real/mock split. Its own transcript store, the
+    stub base URL to point at and no real/mock split. Its own store, the
     plain-http cookie relaxation (the harness serves the chat page over ``http``, and a
     ``Secure`` cookie is never stored there — every visitor would get a fresh session),
     and the limiter windows for its own public route family.
@@ -395,6 +396,7 @@ def build_channel_accounts_stack(res: StackResources, variants: Variants) -> Sta
         "default_routers": "none",
         "lifecycle_modules": [variants.identity.lifecycle_module],
         "channel_modules": [LINE_CHANNEL_MODULE, TWO_WAY_CHANNEL_MODULE],
+        "extensions_modules": _EXTENSION_MODULES,
         "connectors": _connector_rows([fake_item_connector(LINE_CHANNEL), fake_item_connector(TWO_WAY_CHANNEL)]),
         "routers_modules": [
             *_CORE_ROUTERS,

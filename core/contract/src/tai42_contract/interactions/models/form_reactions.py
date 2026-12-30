@@ -25,8 +25,9 @@ class FormReactions(BaseModel):
     a reaction before it is accepted — the server runs that check on every answer door before
     it records, so a client that ran it first only shows errors early and can never bypass it.
     ``choices`` names the fields whose CHOICE LIST a
-    reaction may supply or replace while the form is open (the slots for a date just
-    picked, say): for such a field the platform's static submit check validates its TYPE
+    reaction may supply or replace with choices the form was not sent with (the slots for a
+    date just picked, say); the list any other field was sent with it may only shorten, reorder or
+    relabel. For a named field the platform's static submit check validates its TYPE
     only — never membership in the send-time list, which the reaction replaced — so the
     consumer owns membership at the ``submitted`` event. A form declaring any ``choices``
     field therefore MUST also set ``submitted`` (the request model raises otherwise), so an

@@ -91,11 +91,8 @@ dependencies = [
     # Meta-side encryption of a data-endpoint request and decryption of its reply.
     "cryptography>=44",
     # The Celery client library the celery-backend census pings the control plane
-    # with (never tai42_backend_celery — the harness does not import the SUT), plus
-    # the celery-pydantic serializer so the census can deserialize the backend's
-    # ``application/x-pydantic`` control replies.
+    # with (never tai42_backend_celery — the harness does not import the SUT).
     "celery>=5.6,<6",
-    "celery-pydantic>=1.0,<2",
     # The synchronous S3 read-back client the storage-axis harness asserts stored
     # objects with, aligned to storage-s3's botocore>=1.40,<1.41 floor.
     "boto3>=1.40,<1.41",
@@ -164,6 +161,8 @@ tai42_e2e_kinds = ["py.typed", "tai-plugin.yml"]
 # scoped rootdir here and the repo-root rootdir of a whole-repo run.
 # Every run writes a JUnit report next to where pytest is invoked.
 addopts = ["--import-mode=importlib", "--junitxml=junit.xml"]
+# The family whose report carries a case's own properties (``record_property``).
+junit_family = "xunit1"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]

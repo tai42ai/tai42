@@ -514,7 +514,7 @@ def no_web_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     unconfigured/fail-closed branches."""
     for var in _ENV_VARS:
         monkeypatch.delenv(var, raising=False)
-    # The transcript store also falls back to the shared default namespace.
+    # The store also falls back to the shared default namespace.
     monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)
     reset_all_settings()
     try:

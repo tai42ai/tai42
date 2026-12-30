@@ -31,6 +31,7 @@ from tai42_skeleton.tools.programs_attach_guard import (
     schedule_holder,
 )
 
+from .._fakes.schedule_store import FakeScheduleStore
 from ._binding_save_fixtures import STATE as _STATE
 from ._binding_save_fixtures import TEMPLATE as _TEMPLATE
 from ._binding_save_fixtures import Stored as _Stored
@@ -196,10 +197,11 @@ async def test_a_free_template_reads_no_stored_binding(svc: StatesService, monke
     assert stored.reads == 0
 
 
-async def test_the_stored_door_bindings_are_read_from_every_holder_family(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_stored_door_bindings_are_read_from_every_holder_family(
+    monkeypatch: pytest.MonkeyPatch, schedule_store: FakeScheduleStore
+) -> None:
     import tai42_skeleton.conversations.cache as cache_mod
     import tai42_skeleton.hooks.cache as hooks_cache
-    import tai42_skeleton.operations.schedules as schedules_mod
     from tai42_skeleton.app import instance
     from tai42_skeleton.conversations.managers.redis_conversations_manager import RedisConversationsManager
     from tai42_skeleton.conversations.settings import ConversationsSettings
@@ -232,21 +234,18 @@ async def test_the_stored_door_bindings_are_read_from_every_holder_family(monkey
 
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: SimpleNamespace(list_hooks=list_hooks))
 
-    async def export() -> list[ScheduleRecord]:
-        def record(name: str, kwargs: dict[str, Any]) -> ScheduleRecord:
-            return ScheduleRecord(
-                name=name,
-                target_kind="tool",
-                target_name="send",
-                kwargs=kwargs,
-                cadence=IntervalCadence(every=60),
-                paused=False,
-                ownership=ScheduleOwnership(owner="k-fire", visibility="private", enabled=True, shared_with=None),
-            )
+    def record(name: str, kwargs: dict[str, Any]) -> ScheduleRecord:
+        return ScheduleRecord(
+            name=name,
+            target_kind="tool",
+            target_name="send",
+            kwargs=kwargs,
+            cadence=IntervalCadence(every=60),
+            paused=False,
+            ownership=ScheduleOwnership(owner="k-fire", visibility="private", enabled=True, shared_with=None),
+        )
 
-        return [record("nightly", {SCHEDULE_STATE_BINDING_ARG: raw}), record("unbound", {})]
-
-    monkeypatch.setattr(schedules_mod, "export_schedules_raw", export)
+    schedule_store.records = [record("nightly", {SCHEDULE_STATE_BINDING_ARG: raw}), record("unbound", {})]
 
     assert await programs_attach_guard._stored_door_bindings() == [
         (preset_holder("echo-run"), binding),

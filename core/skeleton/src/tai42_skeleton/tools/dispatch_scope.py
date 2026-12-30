@@ -23,7 +23,6 @@ from tai42_contract.interactions import RunEnd
 from tai42_contract.tools import (
     ToolInvocation,
     current_tool_invocation,
-    get_run_delivery_id,
     reset_current_tool_invocation,
     set_current_tool_invocation,
     tool_call_frame,
@@ -175,6 +174,9 @@ async def dispatch_scope(
     which applies that binding and opens the run's own empty preset output stage frame stack, so a
     park inside the run sorts the frames it sits under and no stack leaks into another run.
     """
+    # Function-local: the interactions package imports this one.
+    from tai42_skeleton.interactions.run_end import ending_run_id
+
     outermost = outermost_run()
     admitted = await admit_outermost_dispatch(key, run_kind) if outermost else None
     scope = DispatchScope(attempt_sink=None if outermost else _call_attempts.get())
@@ -222,7 +224,7 @@ async def dispatch_scope(
                                 door_owner,
                                 scope,
                                 outermost=outermost,
-                                run_delivery_id=None if continues_chain is not None else get_run_delivery_id(),
+                                run_delivery_id=None if continues_chain is not None else ending_run_id(),
                             ),
                         ):
                             with preset_stamp:

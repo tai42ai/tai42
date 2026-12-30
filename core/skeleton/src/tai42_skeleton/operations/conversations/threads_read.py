@@ -6,6 +6,7 @@ route message search and the failed-delivery listing.
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 from tai42_contract.conversations import ConversationRoute, PersonAddress
@@ -41,7 +42,13 @@ from .models import (
     ThreadListQuery,
     TranscriptQuery,
 )
-from .record_reach import addresses_on, assert_record_reader, record_view, routes_in_reach
+from .record_reach import (
+    addressed_to_the_acting_principal,
+    addresses_on,
+    reads_route,
+    record_view,
+    routes_in_reach,
+)
 from .routes import _route_in_reach, _route_named, _validate_route_name
 
 
@@ -176,20 +183,26 @@ async def get_conversation_thread(
     ``q`` filters to records whose inbound text or answer contains that substring — a BOUNDED
     scan (the searched text lives inside the record content blob), so a page that spent its
     scan budget answers ``truncated: true`` LOUDLY and its ``next_cursor`` goes on to the
-    records not looked at yet. A ``q`` read never answers the unknown-thread
-    404: that 404 below is gated on an UNFILTERED read, so under ``q`` an unknown thread and one
-    that matched nothing alike read as an EMPTY page.
+    records not looked at yet. A filtered read — by ``q``, or a linked program's read of a person
+    thread, below — that matched nothing is an EMPTY page, never the unknown-thread 404: that 404
+    is gated on an UNFILTERED read, so under ``q`` an unknown route-keyed thread reads as an EMPTY
+    page too.
 
     The thread is read by the route's readers, decided by the one check as the route's own read
     is (its owner, and its sharees while it is enabled), and on an api-door route by the
     principal a route-keyed thread's address names. The route's owner reads whole records;
     every other reader the caller-safe projection, which withholds the internal detail of the
-    route key's run. Anyone else, the route unknown or not, meets the one check's 404, and a
-    sharee reading a disabled route its 409. A thread that is absent or keyed to another route answers the uniform
-    thread not-found. A ``cursor`` no page returned is a 400. Over HTTP, a query the door's model refuses
-    (a missing or blank ``thread_id``, a ``page_size`` that is no integer or below 1, an unknown
-    ``order``) is a 422 naming its members; as a tool call, a blank ``thread_id``, a ``page_size``
-    below 1 or an unknown ``order`` is a 400.
+    route key's run. A linked person's thread is read under an api-door route also by a linked
+    program: the principal one of the person's addresses on that route names. It reads, of that
+    route's records, those addressed to it — its messages and the replies to them — as the
+    caller-safe projection, through the same BOUNDED scan as ``q``. Anyone else, the route
+    unknown or not, meets the one check's 404, and a sharee reading a disabled route its 409.
+
+    A thread that is absent or keyed to another route answers the uniform thread not-found. A
+    ``cursor`` no page returned is a 400. Over HTTP, a query the door's model refuses (a missing
+    or blank ``thread_id``, a ``page_size`` that is no integer or below 1, an unknown ``order``)
+    is a 422 naming its members; as a tool call, a blank ``thread_id``, a ``page_size`` below 1 or
+    an unknown ``order`` is a 400.
 
     A thread the index still holds but whose rows have expired under the retention TTL is
     NOT that 404: it reads as an empty page carrying the indexed ``total``, until the prune
@@ -200,11 +213,13 @@ async def get_conversation_thread(
 
     Returns ``{"items", "total", "page_size", "next_cursor", "order", "examined", "truncated",
     "unreadable", "person_id", "person_addresses"}``, where ``total`` counts the thread's indexed
-    records for an unfiltered read, or the matches this page of a bounded ``q`` scan found,
+    records for an unfiltered read, or the matches this page of a filtered read found,
     ``next_cursor`` is ``None`` on the last page, ``examined`` counts the records this page looked
-    at, ``unreadable`` the members whose row was gone or unparseable, ``person_id`` names who the
-    person of a person thread is now, and ``person_addresses`` holds that person's addresses on
-    the routes the caller reads (both ``None`` for a route-keyed thread).
+    at (on a linked program's page, those of its own it found), ``truncated`` is set when a
+    filtered read spent its scan budget before the page filled, ``unreadable`` counts the members
+    met whose row was gone or unparseable, ``person_id`` names who the person of a person thread
+    is now, and ``person_addresses`` holds that person's addresses on the routes the caller reads,
+    empty for a reader of none (both ``None`` for a route-keyed thread).
     """
     _validate_route_name(route_name)
     if not thread_id.strip():
@@ -237,10 +252,8 @@ async def get_conversation_thread(
         )
     route = await _route_named(route_name)
     # An id outside the grammar, or keyed to another route, names no reader beyond the route's.
-    own_address = (
-        parsed.client_address if isinstance(parsed, RouteThreadId) and parsed.route_name == route_name else None
-    )
-    await assert_record_reader(route, own_address)
+    keyed = [parsed.client_address] if isinstance(parsed, RouteThreadId) and parsed.route_name == route_name else []
+    await reads_route(route, keyed)
     transcript, unreadable = await manager.records.list_thread_records(
         route_name, thread_id, limit=limit, after=after, newest_first=order == "desc", q=needle
     )
@@ -306,18 +319,43 @@ async def _read_person_thread(
 ) -> dict[str, Any]:
     """Return one page of a LINKED person's AGGREGATED transcript, keyed by ``bridge:@person:{person_id}``.
 
-    The stored messages of the thread ``person_id`` names, merged across the routes it is listed on
-    that the caller reads, whoever the person has become. A person thread names no principal, so
-    the route's readers alone read it: the supplied ``route_name`` is read through the one check
-    (out of reach, unknown or not, the one 404; a disabled one a sharee reads a 409) and must be one
-    the thread is listed on. An unknown person, or a route the thread is not listed on, answers the
-    uniform thread not-found. An empty aggregate is that 404 for an unfiltered read; under a ``q``
-    search it is an empty page (the person is real, the search simply matched nothing).
+    A reader of ``route_name`` through the one check reads the stored messages of the thread
+    ``person_id`` names, merged across the routes it is listed on that the caller reads, whoever the
+    person has become. On an api-door route the principal one of the person's addresses on it names
+    reads that route's leg alone, cut to the records addressed to it; ``examined`` then counts those
+    it found, never the ones passed over, which are another principal's. Anyone else meets the one
+    check's refusal (out of reach, unknown or not, the one 404; a disabled route a sharee reads a
+    409), whether the person exists or not.
+
+    To a reader, an unknown person, or a route the thread is not listed on, is the uniform thread
+    not-found, and so is an empty aggregate of an unfiltered read; an empty filtered read, by ``q``
+    or by the principal's addresses, is an empty page.
     """
-    await _route_in_reach(route_name)
+    route = await _route_named(route_name)
     listed = await listed_person(manager.persons, person_id)
+    held = [] if listed is None else [row.address for row in listed.person.addresses if route_name in row.routes]
+    reader = await reads_route(route, held)
     if listed is None or route_name not in listed.routes:
         raise _thread_not_found(thread_id)
+    if not reader:
+        transcript, unreadable = await manager.records.list_person_thread_records(
+            [route_name],
+            thread_id,
+            limit=limit,
+            after=after,
+            newest_first=order == "desc",
+            q=q,
+            keep=addressed_to_the_acting_principal(route),
+        )
+        return _transcript_response(
+            dataclasses.replace(transcript, examined=len(transcript.records)),
+            {route_name: route},
+            limit=limit,
+            order=order,
+            unreadable=unreadable,
+            person_id=listed.person.person_id,
+            person_addresses=[],
+        )
     reached = await routes_in_reach(manager, listed.routes)
     transcript, unreadable = await manager.records.list_person_thread_records(
         list(reached), thread_id, limit=limit, after=after, newest_first=order == "desc", q=q

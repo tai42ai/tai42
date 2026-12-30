@@ -11,6 +11,7 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
+from tai42_contract.presets import PresetBody
 from tai42_contract.template import TemplateBodyError, TemplateNotFoundError
 from tai42_kit.settings import reset_all_settings
 
@@ -36,6 +37,7 @@ from .._fakes.content_fixtures import (
     locked_pdf,
 )
 from .._fakes.memory_storage import InMemoryBytesStorage
+from .._fakes.owned_records import FixtureRecord, registered_records
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_agents import serve_stored_agents
 from .._fakes.stored_file_ownership import (
@@ -55,6 +57,7 @@ from .._fakes.template_holders import (
 )
 from .._fakes.template_store import RecordingTemplateStore
 from .._http_responses import response_data, response_error, response_json
+from .._process_app import run_in_app_context
 from ._json_body_stand_in import json_body_stand_in
 
 
@@ -261,6 +264,64 @@ def test_with_access_control_off_a_refused_delete_over_http_names_the_identities
         "remove those references first"
     )
     assert list(provider.items) == ["jq/gate"]
+
+
+def _deleted_beside_a_preset(monkeypatch, files, **fields):
+    """The delete door's answer for a stored ``maps/shape`` beside a preset of ``fields``, and what is left stored."""
+    provider = InMemoryBytesStorage({"maps/shape": b"."})
+    files.own("maps/shape")
+    preset = PresetBody.model_validate(
+        {"base_tool": "echo", "description": "d", "input_schema": {"type": "object"}, **fields}
+    )
+    answers = []
+
+    async def bodies(_facet):
+        return {"p": preset}
+
+    async def delete() -> None:
+        registered_records(monkeypatch, {"presets": {"p": FixtureRecord(owner="maker")}})
+        fresh_referees(monkeypatch).register(template_delete_referees._preset_referee)
+        with monkeypatch.context() as while_deleting:
+            while_deleting.setattr(instance.app, "_bus", FakeBus())
+            answers.append(await router.delete_template(json_body_stand_in({"path": "maps/shape"})))
+
+    monkeypatch.setattr(template_delete_referees, "_skeleton_store_configured", lambda: True)
+    monkeypatch.setattr(type(instance.app._presets_facet), "list_active_bodies", bodies)
+    serve_stored_agents(monkeypatch, {})
+    resource_manager = ResourceManager(
+        provider,
+        on_evicted=instance.app._fire_template_evicted,
+        held_templates=app_held_templates,
+        held_alone=agent_holders_of,
+        stored_uses=EveryStoredIdUsable,
+        stored_ids_starting_with=stored_ids_starting_with,
+    )
+    fake_app = SimpleNamespace(storage=SimpleNamespace(resource_manager=resource_manager))
+    monkeypatch.setattr(templates_ops, "tai42_app", fake_app)
+    run_in_app_context({"tools": [{"title": "fx", "module": "tests.presets._fixtures", "include": ["echo"]}]}, delete)
+    return answers[0], list(provider.items)
+
+
+@pytest.mark.parametrize("field", ["input_map", "output_map"])
+@pytest.mark.usefixtures("admin_caller")
+def test_deleting_the_file_a_preset_s_map_names_is_409_naming_the_preset(monkeypatch, files, field):
+    resp, stored = _deleted_beside_a_preset(monkeypatch, files, **{field: {"id": "maps/shape"}})
+    assert resp.status_code == 409
+    assert response_error(resp) == (
+        "file maps/shape cannot be deleted — held by:\n"
+        f"- preset 'p' names 'maps/shape' at {field}\n"
+        "remove those references first"
+    )
+    assert stored == ["maps/shape"]
+
+
+@pytest.mark.parametrize("field", ["input_map", "output_map"])
+@pytest.mark.usefixtures("admin_caller")
+def test_a_file_a_preset_s_map_names_only_under_ignore_missing_is_deleted(monkeypatch, files, field):
+    optional = {"content": "{% include 'maps/shape' ignore missing %}."}
+    resp, stored = _deleted_beside_a_preset(monkeypatch, files, **{field: optional})
+    assert resp.status_code == 200
+    assert stored == []
 
 
 async def test_delete_traversal_rejected(manager):

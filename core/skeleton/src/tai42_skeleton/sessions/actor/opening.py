@@ -12,6 +12,7 @@ returned.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from tai42_contract.agent_kinds import Acknowledged, AcknowledgedAsk, AcknowledgedTurn, EngineState, ResolvedInput
@@ -198,7 +199,8 @@ async def _hold_open_turn(holder: Holder, open_turn: AcknowledgedTurn) -> Resolv
 async def _reattach(holder: Holder, acknowledged: Acknowledged) -> tuple[EngineState, str | None]:
     """``kind.attach`` where the compute is up: the engine's state and the message of the kind's report of its end.
 
-    A report during the call is read as ``gone``, whatever the member returned.
+    A report during the call is read as ``gone``, whatever the member returned. An engine found up holds credentials
+    whose expiry this holder does not know: their renewal is due at once.
     """
     held = holder.held
     if not await running_handle(held):
@@ -210,6 +212,8 @@ async def _reattach(holder: Holder, acknowledged: Acknowledged) -> tuple[EngineS
     if reported is not None:
         engine_state = "gone"
     held.engine_up = engine_state != "gone"
+    if held.engine_up:
+        held.credentials_due = datetime.now(UTC)
     return engine_state, reported
 
 

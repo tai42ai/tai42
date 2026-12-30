@@ -21,7 +21,7 @@ from rq.registry import FailedJobRegistry
 from rq_scheduler import scheduler as vendor_scheduler
 from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRecord, StoredSchedule
 from tai42_contract.sessions import HandedInput
-from tai42_kit.backend.testing import RecordingFireStore, fire_store_on
+from tai42_kit.backend.testing import RecordingFireStore, schedule_store_on
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.schedule_subject import (
@@ -80,7 +80,7 @@ def fire_store() -> Any:
     store = RecordingFireStore(
         StoredSchedule(name=_SCHEDULE, cadence=IntervalCadence(every=60), paused=False, ownership=SCHEDULE_OWNERSHIP)
     )
-    with fire_store_on(store):
+    with schedule_store_on(store, rq_settings):
         yield store
 
 

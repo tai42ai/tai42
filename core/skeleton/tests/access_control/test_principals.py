@@ -150,13 +150,26 @@ async def test_create_principal_creates_row_and_applies_role(
     assert pg.policy("svc") is not None
 
 
-@pytest.mark.parametrize("user_id", ["ci/runner", ".", "..", "ci\\runner", "ci\nrunner", "ci\x7frunner"])
+@pytest.mark.parametrize("user_id", [".", "..", "ci\\runner", "ci\nrunner", "ci\x7frunner"])
 def test_the_create_refuses_an_id_no_principal_s_address_can_carry(user_id: str) -> None:
     with pytest.raises(ValidationError, match="user_id"):
         principals_ops.PrincipalCreate(user_id=user_id, kind="service", display_name="S", role="editor")
 
 
-@pytest.mark.parametrize("user_id", [None, "ci-runner", "ci runner", "ci%2Frunner", "auth0|42", "a@b.example", "né"])
+@pytest.mark.parametrize(
+    "user_id",
+    [
+        None,
+        "ci-runner",
+        "ci runner",
+        "ci%2Frunner",
+        "auth0|42",
+        "a@b.example",
+        "né",
+        "ci/runner",
+        "idp:https://issuer.example/:sub",
+    ],
+)
 def test_the_create_takes_an_id_a_principal_s_address_carries(user_id: str | None) -> None:
     created = principals_ops.PrincipalCreate(user_id=user_id, kind="service", display_name="S", role="editor")
     assert created.user_id == user_id
@@ -174,11 +187,11 @@ async def test_the_create_route_answers_a_4xx_naming_an_id_its_routes_cannot_car
         action="fenced",
         door=TEST_ROUTES_DOOR.name,
     )
-    body = {"user_id": "ci/runner", "kind": "service", "display_name": "S", "role": "editor"}
+    body = {"user_id": "..", "kind": "service", "display_name": "S", "role": "editor"}
     refused = await create(json_request("POST", "/api/auth/principals", body=body))
     assert refused.status_code == 422
     assert "user_id" in bytes(refused.body).decode()
-    assert pg.principal("ci/runner") is None
+    assert pg.principal("..") is None
 
 
 async def test_a_key_left_over_from_a_removed_principal_does_not_work_for_one_created_under_its_id(

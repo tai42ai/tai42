@@ -1,6 +1,7 @@
 """A run that answers a failed call's result: its row says ``error`` with the result's text, no state update applies.
 
 Called directly, through a preset, and through a branch over either, by every in-process door and the MCP edge.
+A caller that asks for it gets that failure raised in place of the result.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
+from tai42_contract.errors import ErrorKind, FailedCallResultError, error_kind
 from tai42_contract.states import StateAttach, StateBinding, StateUpdate
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ToolInvocation, reset_current_tool_invocation, set_current_tool_invocation
@@ -64,6 +66,13 @@ async def _edge(name: str, arguments: dict[str, Any]) -> None:
     await edge_call(name, arguments)
 
 
+async def _raising(name: str, arguments: dict[str, Any]) -> None:
+    with pytest.raises(FailedCallResultError, match=r"^upstream down$") as raised:
+        await app.tools.run_tool(name, arguments, raise_failed_result=True)
+    assert raised.value.tool_name == name
+    assert error_kind(raised.value) is ErrorKind.UNKNOWN
+
+
 type _Door = Callable[[str, dict[str, Any]], Awaitable[None]]
 
 
@@ -106,6 +115,31 @@ def test_a_failed_calls_result_is_the_runs_failure(
         async with app.app_context(Manifest.model_validate(_MANIFEST)):
             await app.preset_manager.register(_PRESET, _TOOL, {}, [["exta"]], "d")
             assert await recorded.call(door, way, {"case": case}) == expected
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("way", [_TOOL, _PRESET, f"{_TOOL}_exta", f"{_PRESET}_exta"])
+def test_a_failed_calls_result_is_raised_where_the_caller_asks_it_and_its_row_stays_the_failure(
+    recorded: _Recorded, way: str
+) -> None:
+    async def run() -> None:
+        async with app.app_context(Manifest.model_validate(_MANIFEST)):
+            await app.preset_manager.register(_PRESET, _TOOL, {}, [["exta"]], "d")
+            assert await recorded.call(_raising, way, {"case": "failed"}) == ("error", "upstream down", 0)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("raised", [False, True], ids=["returned", "raised"])
+def test_a_failed_calls_result_reaches_its_caller_as_it_asked(raised: bool) -> None:
+    async def run() -> None:
+        async with app.app_context(Manifest.model_validate(_MANIFEST)):
+            if raised:
+                await _raising(_TOOL, {"case": "failed"})
+            else:
+                assert (await app.tools.run_tool(_TOOL, {"case": "failed"}))["isError"] is True
+            assert await app.tools.run_tool(_TOOL, {"case": "text"}, raise_failed_result=raised) == "hi"
 
     asyncio.run(run())
 

@@ -12,6 +12,7 @@ def test_default_bounds_match_the_design():
     assert s.max_concurrent_turns == 10
     assert s.thread_queue_depth == 20
     assert s.per_address_turns_per_hour == 20
+    assert s.deferred_turns_per_hour == 120
     assert s.sync_wait_max_seconds == 120
     assert s.delivery_max_attempts == 8
     assert s.delivery_grace_seconds == 3600

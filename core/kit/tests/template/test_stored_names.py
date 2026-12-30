@@ -21,6 +21,14 @@ def test_an_inline_body_names_an_include_under_ignore_missing_and_each_one_of_a_
     assert stored_ids_named(TemplatedText(content=body)) == ["parts/extra", "parts/custom", "parts/default"]
 
 
+def test_the_required_ids_leave_out_one_named_only_under_ignore_missing() -> None:
+    optional = '{% include "parts/a" ignore missing %}{% include ["parts/b", "parts/c"] ignore missing %}'
+    assert stored_ids_named(TemplatedText(content=optional), required_only=True) == []
+    both = optional + '{% include "parts/b" %}{% import "macros/m" as m %}'
+    assert stored_ids_named(TemplatedText(content=both), required_only=True) == ["parts/b", "macros/m"]
+    assert stored_ids_named(TemplatedText(id="jq/gate"), required_only=True) == ["jq/gate"]
+
+
 def test_an_inline_body_loading_nothing_or_a_computed_name_names_nothing() -> None:
     assert stored_ids_named(TemplatedText(content=".ready")) == []
     assert stored_ids_named(TemplatedText(content="{% include name %}")) == []

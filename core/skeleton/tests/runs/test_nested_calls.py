@@ -22,7 +22,7 @@ from fastmcp.tools.base import ToolResult
 from fastmcp.utilities.types import Image
 from pydantic import BaseModel
 from tai42_contract.connectors.models import ResolvedConnection
-from tai42_contract.errors import ErrorKind
+from tai42_contract.errors import ErrorKind, FailedCallResultError
 from tai42_contract.interactions import SuspendedInteraction
 from tai42_contract.monitoring import TokenUsage
 from tai42_contract.secrets import SecretText, SecretValue, unwrap_secrets
@@ -459,6 +459,24 @@ async def test_a_failed_call_is_an_entry_with_its_error_and_what_it_used_stays_o
     usage = platform.terminal["usage"]
     assert (usage.input_tokens, usage.cost_usd) == (2, 0.5)
     assert platform.terminal["connections"] == [entry["connection"]]
+
+
+async def test_a_failed_call_s_result_raised_for_its_caller_is_an_entry_with_the_failure(platform: _Platform) -> None:
+    @platform.app.tools.tool(force=True)
+    async def refusing() -> ToolResult:
+        """Answer a failed call's result."""
+        return ToolResult(content="the relay is down", is_error=True)
+
+    @platform.app.tools.tool(force=True)
+    async def asking() -> str:
+        """Ask for a failed call's result as a raise, and answer the failure."""
+        with pytest.raises(FailedCallResultError) as raised:
+            await platform.app.tools.run_tool("refusing", {}, raise_failed_result=True)
+        return str(raised.value)
+
+    assert await platform.app.tools.run_tool("asking", {}) == "the relay is down"
+    [entry] = platform.calls
+    assert (entry["name"], entry["ok"], entry["error"]) == ("refusing", False, "the relay is down")
 
 
 async def test_a_call_whose_costs_add_up_past_a_float_s_range_answers_and_its_entry_and_row_hold_no_cost(

@@ -106,11 +106,35 @@ async def _share(stack: TaiStack, owner: SeededKey, name: str, *sharees: SeededK
     await api_of(stack, owner).post(f"/api/variables/{name}/share", json=body)
 
 
+async def _disabled_while_shared(stack: TaiStack, owner: SeededKey, name: str) -> None:
+    """Disable ``owner``'s shared variable ``name``, which stays shared as it was.
+
+    An administrator disables a private variable alone; its owner shares it again while it is disabled.
+    """
+    api, path = api_of(stack, owner), f"/api/variables/{name}"
+    shared_with = (await api.get(path))["shared_with"]
+    await api.post(f"{path}/unshare")
+    await act_on_team_thing(stack.api(), "variables", name, "disable")
+    await api.post(f"{path}/share", json={"with": shared_with})
+
+
+async def _transferred_while_shared(
+    stack: TaiStack, former: SeededKey, things: list[tuple[str, str]], to: SeededKey
+) -> SeededKey:
+    """An administrator transfers each shared variable of ``things`` to ``to``, disabled for the act alone."""
+    for _kind, name in things:
+        await _disabled_while_shared(stack, former, name)
+    receiver = await transferred(stack, former, things, to)
+    for kind, name in things:
+        await act_on_team_thing(stack.api(), kind, name, "enable")
+    return receiver
+
+
 async def _read(stack: TaiStack, tool: CodeTool, caller: SeededKey, *names: str) -> dict[str, str]:
     """What the function reads of ``names``, the same on both replicas."""
     ports = (stack.port_a, stack.port_b)
     first, second = [
-        await ask(stack, tool.served("read"), caller.token, port=port, names=list(names)) for port in ports
+        await ask(stack, tool.served("read"), caller.token, replica_port=port, names=list(names)) for port in ports
     ]
     assert first == second
     return first
@@ -169,7 +193,7 @@ async def test_a_variable_its_owner_may_not_use_fails_the_call_before_the_functi
         await holder_api.post(f"/api/variables/{name}/unshare")
         reason = f"not {owner.owner_id}'s to use"
     elif taken == "disabled":
-        await act_on_team_thing(stack.api(), "variables", name, "disable")
+        await _disabled_while_shared(stack, holder, name)
         reason = "disabled"
     else:
         await holder_api.delete(f"/api/variables/{name}")
@@ -185,7 +209,7 @@ async def test_a_variable_its_owner_may_not_use_fails_the_call_before_the_functi
 # -- a change of owner -----------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("move", [transferred, kept], ids=["transfer", "keep"])
+@pytest.mark.parametrize("move", [_transferred_while_shared, kept], ids=["transfer", "keep"])
 async def test_a_moved_secret_fails_the_calls_that_read_it_until_its_new_owner_enters_a_value(
     stack: TaiStack, uniq: Callable[[str], str], move: Move
 ) -> None:

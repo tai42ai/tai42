@@ -153,11 +153,13 @@ class TranscriptEnvelope(BaseModel):
     """A page of a thread's records (whole records for the route's owner, else the caller_view subset).
 
     ``order`` is the direction served; ``next_cursor`` is ``null`` on the last page; ``examined`` counts the
-    records this page looked at; ``truncated`` is ``true`` when a search spent its budget before the page
-    filled, so more matches may lie past ``next_cursor``; ``unreadable`` counts the members whose row was
-    gone or unparseable, omitted from the page. ``person_id`` names the linked person a person thread
-    belongs to now and ``person_addresses`` their addresses on the routes the caller reads, each with those
-    of its routes (both ``null`` for a route-keyed thread).
+    records this page looked at; ``truncated`` is ``true`` when a filtered read — a search, or a linked
+    program's read of a person thread — spent its budget before the page filled, so more matches may lie
+    past ``next_cursor``; ``total`` counts the matches this page found on a filtered read, the thread's
+    indexed records otherwise; ``unreadable`` counts the members whose row was gone or unparseable, omitted
+    from the page. ``person_id`` names the linked person a person thread belongs to now and
+    ``person_addresses`` their addresses on the routes the caller reads, each with those of its routes,
+    empty for a reader of none (both ``null`` for a route-keyed thread).
     """
 
     items: list[ConversationRecordView]

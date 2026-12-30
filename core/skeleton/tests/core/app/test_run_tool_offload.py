@@ -12,6 +12,7 @@ import time
 from unittest.mock import MagicMock
 
 import pytest
+from tai42_contract.app import tai42_app
 
 from tai42_skeleton.app import server as server_module
 from tai42_skeleton.tools.binding import ToolBinding
@@ -33,6 +34,7 @@ def _binding_for(fn) -> ToolBinding:
     app_mock.preset_manager.is_registered.return_value = False  # a plain tool key, never a registered preset
     binding = ToolBinding(app_mock)
     app_mock._tool_binding = binding
+    tai42_app.bind(app_mock)
     binding.get_tool = async_returning(function_tool_running(fn))
     return binding
 
@@ -134,6 +136,7 @@ def test_offload_true_still_resolves_a_ctx_tool():
     app_mock.preset_manager.is_registered.return_value = False  # a plain tool key, never a registered preset
     binding = ToolBinding(app_mock)
     app_mock._tool_binding = binding
+    tai42_app.bind(app_mock)
     binding.get_tool = async_returning(FunctionTool.from_function(ctx_tool))
     server = FastMCP("ctx-test")
 

@@ -16,7 +16,8 @@ events, with the values filled so far, to :func:`react` — the single seam that
   LOUDLY — never a stale or silent value;
 * validates the returned FORM UPDATE against the form's own schema (values/errors only for
   declared fields, a ``null`` value clearing its field, options only for option-bearing fields,
-  display only for declared slots);
+  adding choices to the list a field was sent with only where ``choices`` names it, display
+  only for declared slots);
 * tells a failed handler or a refused update once per window as a platform event
   (:func:`~tai42_skeleton.interactions.reaction_failed.tell_reaction_failed`);
 * returns the update, STATELESS: it never records an answer, resolves the interaction, or
@@ -56,6 +57,7 @@ from tai42_contract.interactions import (
     FormReactionRequestError,
     FormReactions,
     PageAdvancedEvent,
+    QuestionFormat,
     SubmittedEvent,
 )
 from tai42_contract.interactions.models import takes_choice_list
@@ -74,6 +76,7 @@ from tai42_kit.utils.run_bound import RunBound, bounded_run
 
 from tai42_skeleton.interactions.answer_check import schema_mismatch
 from tai42_skeleton.interactions.continuation_frame import continuation_frame
+from tai42_skeleton.interactions.form_shapes import unsent_choices
 from tai42_skeleton.interactions.reaction_failed import ReactionFailureKind, tell_reaction_failed
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
 from tai42_skeleton.interactions.store import InteractionStore
@@ -193,6 +196,16 @@ def _validate_update_options(options: Any, properties: dict[str, Any]) -> None:
             raise FormReactionHandlerError(f"reaction update options for {name!r} are malformed: {exc}") from exc
 
 
+def _refuse_unsent_choices(options: dict[str, Any], payload: dict[str, Any], time_zone: str | None) -> None:
+    question = QuestionFormat(answer_format=AnswerFormat.FORM, format_payload=payload, time_zone=time_zone)
+    unsent = unsent_choices(question, options)
+    if unsent:
+        raise FormReactionHandlerError(
+            f"reaction update options add choices the form was not sent with "
+            f"to fields not named in reactions.choices: {unsent}"
+        )
+
+
 def _validate_update_errors(errors: Any, declared: set[str]) -> None:
     if not isinstance(errors, dict):
         raise FormReactionHandlerError("reaction update 'errors' must be an object")
@@ -240,8 +253,9 @@ def _validate_update(
     # Validate a handler's returned FORM UPDATE against the form's own schema: only the four
     # known keys; values/errors only for declared fields (values additionally type-fit the
     # schema, a ``None`` value clearing its field); options only for option-bearing fields, each a
-    # non-empty list of FormOption; display only for declared display slots. A violation is a
-    # handler bug, surfaced loudly. The times are returned in the one spelling a control takes.
+    # non-empty list of FormOption, adding to the choices the field was sent with only where
+    # ``choices`` names it; display only for declared display slots. A violation is a handler bug,
+    # surfaced loudly. The times are returned in the one spelling a control takes.
     if not isinstance(update, dict):
         raise FormReactionHandlerError("reaction handler must return a form update object")
     extra = set(update) - {"values", "options", "errors", "display"}
@@ -256,6 +270,7 @@ def _validate_update(
     if update.get("options") is not None:
         _validate_update_options(update["options"], properties)
         update = {**update, "options": options_with_times_written(schema, update["options"], time_zone)}
+        _refuse_unsent_choices(update["options"], payload, time_zone)
     if update.get("errors") is not None:
         _validate_update_errors(update["errors"], declared)
     if update.get("display") is not None:

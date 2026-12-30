@@ -658,7 +658,7 @@ test.describe('', { tag: declared }, () => {
       };
       await control(request, 'forget-client', { client_id: registrations.at(-1)?.client_id });
       await control(request, 'expire-access-tokens', {});
-      expect(JSON.stringify(await echo())).toContain('reconnect_required');
+      await expect(echo()).rejects.toThrow('is in error: the sign-in could not be renewed');
 
       await page.reload();
       const yours = card(page, 'Your connection');

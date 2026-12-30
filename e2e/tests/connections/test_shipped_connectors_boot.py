@@ -48,7 +48,6 @@ _GITHUB_SUB_SERVICES = {
     "code_security",
     "secret_protection",
     "dependabot",
-    "notifications",
     "orgs",
     "users",
     "gists",

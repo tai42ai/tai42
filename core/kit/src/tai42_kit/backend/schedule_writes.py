@@ -31,12 +31,14 @@ from tai42_contract.backend.scheduling import (
     ScheduleRowError,
     posix_to_utc_iso,
 )
+from tai42_contract.conversation_target import ConversationTargetKind
 
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_DOOR_ARG,
     SCHEDULE_RUNS_AS_ARG,
     SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
     SCHEDULE_TARGET_KIND_ARG,
+    pop_schedule_target_kind,
 )
 
 
@@ -95,6 +97,30 @@ def fired_kwargs(record: ScheduleRecord, tool_name_arg: str) -> dict[str, Any]:
         SCHEDULE_TARGET_KIND_ARG: record.target_kind,
         tool_name_arg: record.target_name,
     }
+
+
+def split_fired_target(
+    name: str, kwargs: dict[str, Any], tool_name_arg: str
+) -> tuple[ConversationTargetKind, str, dict[str, Any]]:
+    """The fired target's kind and name, and the record's own kwargs, of a stored schedule's job kwargs.
+
+    The kwargs the writer derives from the record (:func:`fired_kwargs`: the target and the schedule door's
+    signal) are left out of the rest. ``kwargs`` is left untouched. A schedule without its target in its kwargs
+    was not created through the backend's schedule door, and raises ``ValueError``.
+    """
+    rest = dict(kwargs)
+    target_name = rest.pop(tool_name_arg, None)
+    rest.pop(SCHEDULE_DOOR_ARG, None)
+    try:
+        target_kind = pop_schedule_target_kind(rest)
+    except TypeError as exc:
+        raise ValueError(f"schedule {name!r} carries a malformed target kind: {exc}") from exc
+    if target_name is None or target_kind is None:
+        raise ValueError(
+            f"schedule {name!r} carries no {tool_name_arg!r} or no {SCHEDULE_TARGET_KIND_ARG!r}; "
+            "it was not created through this backend's schedule door"
+        )
+    return target_kind, target_name, rest
 
 
 def read_stored_ownership(name: str, raw: bytes | str | None, location: str) -> ScheduleOwnership:

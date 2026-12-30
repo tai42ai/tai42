@@ -198,7 +198,7 @@ works; the row carries the later of the two failures.
 - A tool with its own `queue` parameter cannot take a `sync_task` or
   `async_task` branch.
 - A job does not wait for another job: it chains the next one with
-  `callback_kwargs`, which runs only when the job succeeds (a callback job that
+  `callback_kwargs`, which runs only when the job succeeds with no error result (a callback job that
   finds its predecessor failed or unfinished raises). For a job that pauses to ask it
   runs once the paused run ends well, over that end. `sync_task` and
   `backend_task_result` (given a `timeout`)
@@ -209,6 +209,12 @@ works; the row carries the later of the two failures.
   a process recycle rather than in place.
 - A running worker keeps the Redis connection it built at boot, so a change to
   `ARQ_REDIS_URL` converges through a process recycle too.
+- A running worker consumes the queue it started on, so a change to
+  `ARQ_QUEUE_NAME` converges through a process recycle too. The stored schedules stay
+  under the old name, where they are neither listed nor run: export them before the change
+  and import them after it, as the
+  [README](https://github.com/tai42ai/tai42/blob/main/plugins/backend-arq/README.md#upgrading-carry-the-schedules-over)
+  shows.
 - arq cannot honour a relative interval: a schedule with `relative: true` is
   refused on create, update and import.
 - arq keeps no per-worker record: `backend_ping_worker`, `backend_list_active_workers`,

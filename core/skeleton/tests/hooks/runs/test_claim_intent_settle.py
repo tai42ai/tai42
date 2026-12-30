@@ -488,8 +488,8 @@ async def test_a_second_resume_that_cannot_be_told_after_a_first_one_committed_o
     manager = hook_runs.use(backend.manager())
     both = '[{id: "i1", payload: {value: 1}}, {id: "i2", payload: {value: 1}}]'
     await manager.register(real_hook("a", resume_expr=TemplatedText(content=both), start_expr=None))
-    await real_world.park("i1")
-    await real_world.park("i2")
+    await real_world.park("i1", run="rd-1")
+    await real_world.park("i2", run="rd-1")
     as_process(monkeypatch, DEAD)
     original = manager._mark_acted
     commits: list[str] = []

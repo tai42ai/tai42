@@ -23,11 +23,18 @@ from typing import Any, Concatenate, Literal
 
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import ErrorKind, error_kind
-from tai42_contract.interactions import ParkableRunFailedError, ParkedEntryGoneError, ToolHandOver, VisitAct
+from tai42_contract.interactions import (
+    ParkableRunFailedError,
+    ParkedEntryGoneError,
+    RunTerminalFailed,
+    ToolHandOver,
+    VisitAct,
+)
 from tai42_contract.monitoring import SpanKind
 from tai42_kit.utils.error_text import failure_text, named_error_text
 
 from tai42_skeleton.authz.execution import bind_execution_identity
+from tai42_skeleton.interactions.terminal_failure import failed_outcome_detail
 from tai42_skeleton.monitoring import get_monitoring
 from tai42_skeleton.operations.errors import NotFoundError
 from tai42_skeleton.states.context import state_context
@@ -105,9 +112,11 @@ async def interrupted_disposition(job: HookRun, *, attempts_used: int) -> Dispos
 
 
 def _last_error_text(exc: BaseException) -> str:
-    """The ``last_error`` an exception records; a failed take keeps the stored failure it carried."""
+    """The ``last_error`` an exception records; a failed run's, taken or ended here, keeps the failure it carried."""
     if isinstance(exc, ParkableRunFailedError):
         return failure_text(f"{exc}: {exc.error!r}")
+    if isinstance(exc, RunTerminalFailed):
+        return failure_text(failed_outcome_detail(exc.outcome))
     return named_error_text(exc)
 
 

@@ -525,9 +525,9 @@ async def _apply_one_seed(seed: PresetSeed) -> None:
             logger.info("preset seeds: %r created concurrently by a sibling — treating as present", seed.name)
         else:
             return
-    # A sibling's boot create lands store-side only — it does not fan out to this worker at
-    # boot — so the stored record may be bound by nothing here, and one held as conflicted may
-    # have lost its cause.
+    # A sibling's create fans out to the workers on the census, so in a worker booting
+    # alongside, which has no row yet, the stored record may be bound by nothing, and one held as
+    # conflicted may have lost its cause.
     if instance.app._tool_binding.name_holder(seed.name) is None:
         await instance.app.preset_manager.rehydrate_one(seed.name)
 

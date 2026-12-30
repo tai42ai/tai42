@@ -32,10 +32,11 @@ _PROPERTIES: dict[str, Any] = {
     "a/b": {"type": "string"},
 }
 _LISTS = {"plan": [{"value": "a"}, {"value": "b"}], "extras": [{"value": "x"}, {"value": "y"}]}
+_REACTIONS = {"field_changed": ["note"], "submitted": True, "choices": ["plan", "extras"]}
 
 
 def _question(**parts: Any) -> QuestionRecord:
-    return make_question(_PROPERTIES, **{"options": _LISTS, **parts})
+    return make_question(_PROPERTIES, **{"options": _LISTS, "reactions": _REACTIONS, **parts})
 
 
 def _view(question: QuestionRecord, **parts: Any) -> ViewRecord:

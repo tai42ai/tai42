@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import tarfile
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -46,6 +46,7 @@ from tai42_kit.sandbox.conformance_harness import (
     wrapped_primitive,
 )
 from tai42_kit.sandbox.session import PathEntry
+from tai42_kit.sandbox.tar_stream import tar_members
 from tai42_kit.time_testing import in_virtual_time, poll_until
 
 from ..stream_drain import drain  # noqa: TID252 shared across the suite's packages
@@ -110,14 +111,19 @@ async def test_a_directory_put_carrying_the_marker_as_an_entry_is_refused_and_la
         (("file", "../../out.txt", b"x"), SandboxTarMemberOutsideWorkspaceError, "tar member ../../out.txt leaves"),
         (("file", "/etc/x", b"x"), SandboxTarMemberOutsideWorkspaceError, "tar member /etc/x leaves the workspace"),
         (("file", "outside/x", b"x"), SandboxTarMemberOutsideWorkspaceError, "tar member outside/x leaves"),
-        (("hard", "h", "kept.txt"), SandboxRefusedError, "tar member h is a hard link, which a directory put"),
+        (
+            ("hard", "h", "held.txt"),
+            SandboxRefusedError,
+            "tar member h is a hard link to held.txt, which no file, link or fifo of the tar before it lays",
+        ),
     ],
-    ids=["stepping-out", "absolute", "through-a-link-out", "a-hard-link"],
+    ids=["stepping-out", "absolute", "through-a-link-out", "a-hard-link-to-the-workspace-s-file"],
 )
 async def test_a_directory_put_with_a_member_it_refuses_is_refused_before_the_runtime_unpacks_it(
     monkeypatch: pytest.MonkeyPatch, member: tuple[str, str, bytes | str], refusal: type[Exception], text: str
 ) -> None:
     _, session = await _session("member-out")
+    await session.put_file("sub/held.txt", b"held")
     await session.exec(["ln", "-s", "/elsewhere", "sub/outside"], timeout_seconds=5)
     unpacked: list[str] = []
 
@@ -129,6 +135,85 @@ async def test_a_directory_put_with_a_member_it_refuses_is_refused_before_the_ru
         await session.put_file("sub", tar_of(("file", "kept.txt", b"x"), member), directory=True)
     assert str(refused.value).startswith(text)
     assert unpacked == []
+
+
+async def test_a_hard_link_to_a_member_before_it_lands_as_a_file_of_its_own() -> None:
+    _, session = await _session("second-name")
+    await session.put_file("d", tar_of(("file", "f", b"x"), ("hard", "h", "f")), directory=True)
+    assert (await session.get_file("d/f"), await session.get_file("d/h")) == (b"x", b"x")
+    got = tar_members(await session.get_file("d", directory=True))
+    assert [(member.name, member.type) for member in got if not member.isdir()] == [
+        ("./f", tarfile.REGTYPE),
+        ("./h", tarfile.REGTYPE),
+    ]
+
+
+async def test_a_directory_put_whose_hard_links_copies_pass_the_bound_is_refused_before_the_runtime_unpacks_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sandbox, session = await _session("copies-bound")
+    unpacked: list[str] = []
+
+    async def _unpack_anything(path: str, tar_stream: bytes, *, existing_directory: str) -> None:
+        unpacked.append(path)
+
+    monkeypatch.setattr(await runtime_of(session), "_put_directory", _unpack_anything)
+    body = b"x" * 20_000
+    given = tar_of(("file", "f", body), *(("hard", f"h{n}", "f") for n in range(5)))
+    limit = len(given)
+    with (
+        overridden_settings(sandbox, put_file_max_bytes=limit),
+        pytest.raises(SandboxPutFileBoundError) as refused,
+    ):
+        await session.put_file("d", given, directory=True)
+    assert limit < refused.value.size <= limit + len(body) + tarfile.BLOCKSIZE
+    assert unpacked == []
+
+
+async def test_a_hard_link_to_an_earlier_link_leads_no_member_outside() -> None:
+    _, session = await _session("moved-away")
+    given = tar_of(
+        ("dir", "a", None),
+        ("dir", "b", None),
+        ("file", "b/f", b"f"),
+        ("sym", "x", "a"),
+        ("sym", "x/f", ".."),
+        ("sym", "x", "b"),
+        ("file", "h", b"h"),
+        ("hard", "h", "x/f"),
+        ("file", "h/escaped.txt", b"outside"),
+    )
+    with pytest.raises(
+        SandboxTarMemberOutsideWorkspaceError, match=r"^tar member h/escaped\.txt leaves the workspace$"
+    ):
+        await session.put_file(".", given, directory=True)
+    assert await session.list_dir(".") == []
+
+
+@pytest.mark.parametrize("keyword", ["path", "linkpath", "size", "GNU.sparse.name", "GNU.sparse.size"])
+async def test_a_directory_put_whose_global_header_says_where_or_how_long_its_members_are_is_refused(
+    monkeypatch: pytest.MonkeyPatch, keyword: str
+) -> None:
+    # The engines that unpack a put pass over a global header: they would lay this member at its own name, the marker.
+    _, session = await _session("global-header")
+    unpacked: list[str] = []
+
+    async def _unpack_anything(path: str, tar_stream: bytes, *, existing_directory: str) -> None:
+        unpacked.append(path)
+
+    monkeypatch.setattr(await runtime_of(session), "_put_directory", _unpack_anything)
+    header = tarfile.TarInfo.create_pax_global_header({"comment": "x", keyword: "0"})
+    with pytest.raises(SandboxRefusedError) as refused:
+        await session.put_file(".", header + tar_of(("file", SESSION_MARKER_NAME, b"forged")), directory=True)
+    assert str(refused.value) == f"the tar's global header sets {keyword}, which not every unpack reads"
+    assert unpacked == []
+
+
+async def test_a_directory_put_carries_a_global_header_that_names_no_member() -> None:
+    _, session = await _session("global-comment")
+    header = tarfile.TarInfo.create_pax_global_header({"comment": "0123abcd", "mtime": "1"})
+    await session.put_file("d", header + tar_of(("file", "kept.txt", b"kept")), directory=True)
+    assert await session.get_file("d/kept.txt") == b"kept"
 
 
 async def test_a_member_s_runtime_failure_is_the_put_s(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -146,6 +231,32 @@ async def test_a_member_s_runtime_failure_is_the_put_s(monkeypatch: pytest.Monke
     with pytest.raises(SandboxError) as failed:
         await session.put_file(".", tar_of(("file", "kept.txt", b"x")), directory=True)
     assert failed.value is failure
+
+
+async def test_a_directory_put_is_finished_with_the_last_member_at_each_landing_once_it_is_unpacked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, session = await _session("member-landed")
+    runtime = await runtime_of(session)
+    calls: list[tuple[str, str, dict[str, str]]] = []
+
+    async def unpack(path: str, tar_stream: bytes, *, existing_directory: str) -> None:
+        calls.append(("unpacked", path, {}))
+
+    async def finish(path: str, landed: Mapping[str, tarfile.TarInfo]) -> None:
+        calls.append(("finished", path, {landing: member.name for landing, member in landed.items()}))
+
+    monkeypatch.setattr(runtime, "_put_directory", unpack)
+    monkeypatch.setattr(runtime, "_finish_directory_put", finish)
+    stream = tar_of(
+        ("sym", "l", "sub"), ("file", "l/f", b"1"), ("file", "sub/f", b"2"), ("file", "l/g", b"3"), ("sym", "l", ".")
+    )
+    await session.put_file(".", stream, directory=True)
+    root = runtime.workspace_path
+    assert calls == [
+        ("unpacked", root, {}),
+        ("finished", root, {f"{root}/l": "l", f"{root}/sub/f": "sub/f", f"{root}/sub/g": "l/g"}),
+    ]
 
 
 def _a_member_of_every_kind() -> bytes:

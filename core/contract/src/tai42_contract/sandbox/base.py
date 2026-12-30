@@ -180,10 +180,14 @@ class SessionSandbox(ABC):
         With ``directory``, a path at something that is not a directory is refused with
         :class:`SandboxNotADirectoryError`, ``data`` that is no tar stream with
         :class:`SandboxNotATarStreamError`, a member that lands outside the workspace or is named by
-        an absolute path with :class:`SandboxTarMemberOutsideWorkspaceError`, and one that is no
-        directory, regular file, symbolic link or fifo, a hard link among them, with
-        :class:`SandboxRefusedError`, each before anything is unpacked. A symbolic-link member is
-        written with its target as given; one whose own name ends in ``.`` or ``..``, and one named
+        an absolute path with :class:`SandboxTarMemberOutsideWorkspaceError`, and one under a file, or
+        that is no directory, regular file, symbolic link or fifo, with :class:`SandboxRefusedError`, each
+        before anything is unpacked; so is a tar whose global header sets a member's name, link target or
+        size. A hard-link member whose target names a regular file, symbolic link or fifo among the
+        members before it lands as a copy of that member under its own name, two entries sharing
+        nothing, and the put-file bound counts the copy; any other hard link is refused with
+        :class:`SandboxRefusedError` before anything is unpacked. A symbolic-link member
+        is written with its target as given; one whose own name ends in ``.`` or ``..``, and one named
         where a directory stands, is refused with :class:`SandboxRefusedError` before anything is
         unpacked.
         """
@@ -341,6 +345,15 @@ class Sandbox(ABC):
     @abstractmethod
     async def capabilities(self) -> ProviderCapabilities:
         """The facets this provider offers as they stand now; a create refuses a spec asking for another."""
+
+    @abstractmethod
+    async def refuse_unheld_caps(self, *, cpu: float | None, memory_mb: int | None) -> None:
+        """Refuse a cap among the given that this provider cannot hold on a session now; nothing is made.
+
+        The refusal is a :class:`SandboxSpecRejectedError` naming each such cap. A provider whose answer is
+        fixed answers from its capabilities. Asked before a profile naming a cap is saved and at every
+        session create.
+        """
 
     @property
     @abstractmethod

@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from starlette.routing import Match
+from starlette.routing import Match, Route
 
 from tai42_skeleton.app.raw_path_route import RawPathRoute, SpaFallbackRoute
 
@@ -121,6 +121,26 @@ def test_record_doors_are_marked_raw_path_matched() -> None:
     assert all(m.raw_path_matched for m in record)
 
 
+def test_the_principal_and_person_limits_doors_are_marked_raw_path_matched() -> None:
+    from tai42_skeleton.app.route_registry import load_all_routes, route_registry
+
+    load_all_routes()
+    prefixes = ("/api/auth/principals/{user_id}", "/api/limits/{person}")
+    doors = [m for m in route_registry.routes() if m.path.startswith(prefixes)]
+    assert len(doors) == 5
+    assert all(m.raw_path_matched for m in doors)
+
+
+def test_a_principal_id_with_a_slash_reaches_its_door_as_one_segment() -> None:
+    path = "/api/auth/principals/{user_id}"
+    sent = "/api/auth/principals/idp:https:%2F%2Fissuer.example%2F:sub"
+    match, params = _match(RawPathRoute(path, endpoint=_endpoint, methods=["PUT"]), sent, method="PUT")
+    assert match is Match.FULL
+    assert params == {"user_id": "idp:https://issuer.example/:sub"}
+    decoded, _ = Route(path, endpoint=_endpoint, methods=["PUT"]).matches(_scope(sent, method="PUT"))
+    assert decoded is Match.NONE
+
+
 def test_the_doors_of_one_titled_entry_are_marked_raw_path_matched() -> None:
     from tai42_skeleton.app.route_registry import load_all_routes, route_registry
 
@@ -135,8 +155,6 @@ def test_the_doors_of_one_titled_entry_are_marked_raw_path_matched() -> None:
 def test_use_raw_path_key_upgrades_the_served_routes_to_raw_path_routes() -> None:
     # The served-table counterpart: registering the record doors into an app and applying
     # ``use_raw_path_key`` upgrades every one of them to a ``RawPathRoute`` in place.
-    from starlette.routing import Route
-
     _RECORD_PREFIX = "/api/states/{name}/records/{target_kind}"
     endpoints = [
         _RECORD,
@@ -194,8 +212,6 @@ def test_spa_fallback_strips_root_path_before_the_api_check() -> None:
 
 
 def test_use_spa_fallback_route_upgrades_the_catch_all_in_place() -> None:
-    from starlette.routing import Route
-
     from tai42_skeleton.app.http import HttpSurface
 
     table: list[Route] = [

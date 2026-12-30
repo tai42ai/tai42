@@ -28,6 +28,7 @@ from tai42_skeleton.access_control.principals_mixin import PrincipalGuard
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.operations import ConflictError
 
+from .._fakes.app_storage import install_app_storage
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.configuration_race import Pause, lower_to_private, lowering_reads_the_configurations, race_lowering
 from .._fakes.memory_storage import InMemoryTextStorage
@@ -44,7 +45,7 @@ from .conftest import ACL_MATCH, OWNER, FakeAccessControlPg, FakeRedis, SpyApiKe
 
 S = access_control_settings()
 
-pytestmark = pytest.mark.usefixtures("seed_owner")
+pytestmark = pytest.mark.usefixtures("seed_owner", "process_app_bound")
 
 
 # -- first-mintable resolution -------------------------------------------------
@@ -445,7 +446,9 @@ _NOT_EVERYONE = "principal p1 names file jq/acl, which is not shared with everyo
 
 
 def _record_acl(storage_records: HeldStoredFiles, shared_with: list[str] | str | None) -> None:
-    """Record ``jq/acl`` as its maker ``x``'s file, private (``None``) or shared with ``shared_with``."""
+    """Store ``jq/acl`` as its maker ``x``'s file, private (``None``) or shared with ``shared_with``."""
+    assert isinstance(storage_records._provider, InMemoryTextStorage)
+    storage_records._provider.items["jq/acl"] = ".ok"
     if shared_with is None:
         storage_records.own("jq/acl", "x")
     else:
@@ -501,7 +504,8 @@ async def test_edit_of_a_principal_policy_refuses_a_file_not_shared_with_everyon
     assert pg.policy_body("p1") == before
 
     _record_acl(records, "*")
-    committed = await api_key_lifecycle.edit_user_payload("p1", condition=TemplatedText(id="jq/acl"))
+    with bound_caller_identity("root", is_admin=True):
+        committed = await api_key_lifecycle.edit_user_payload("p1", condition=TemplatedText(id="jq/acl"))
     assert committed is not None
     assert committed["condition"] == {"id": "jq/acl"}
     assert pg.policy("p1")["condition"] == {"id": "jq/acl"}
@@ -513,6 +517,7 @@ async def test_an_administrator_s_edit_of_a_principal_policy_naming_another_make
     pg.add_principal("p1")
     pg.add_policy("p1")
     before = pg.policy_body("p1")
+    install_app_storage(monkeypatch, InMemoryTextStorage({"jq/acl": ".ok"}))
     records = stage_another_makers_private_file(monkeypatch, "jq/acl", maker="x")
 
     with bound_caller_identity("root", is_admin=True):
@@ -569,7 +574,8 @@ async def _restore(pg: FakeAccessControlPg) -> Any:
 
 async def _edit(pg: FakeAccessControlPg) -> Any:
     _provisioned(pg)
-    return await api_key_lifecycle.edit_user_payload("p1", condition=TemplatedText(id="jq/acl"))
+    with bound_caller_identity("root", is_admin=True):
+        return await api_key_lifecycle.edit_user_payload("p1", condition=TemplatedText(id="jq/acl"))
 
 
 #: Each principal door, and the store write it lands inside the hold.
@@ -673,7 +679,8 @@ async def _restore_with_no_policy_row(pg: FakeAccessControlPg) -> Any:
 
 
 async def _edit_with_no_policy_row(pg: FakeAccessControlPg) -> Any:
-    return await api_key_lifecycle.edit_user_payload("p1", condition=TemplatedText(id="jq/acl"))
+    with bound_caller_identity("root", is_admin=True):
+        return await api_key_lifecycle.edit_user_payload("p1", condition=TemplatedText(id="jq/acl"))
 
 
 @pytest.mark.parametrize("door", [_restore_with_no_policy_row, _edit_with_no_policy_row], ids=["restore", "edit"])
@@ -701,7 +708,7 @@ async def test_a_principal_door_that_finds_no_policy_row_answers_none_bumps_noth
 
 
 class _ReleaseFails(HeldStoredFiles):
-    """The records over an empty content store, whose hold's exit — its connection's commit — raises after the block."""
+    """The records over its own content store, whose hold's exit — its connection's commit — raises after the block."""
 
     def __init__(self) -> None:
         super().__init__(InMemoryTextStorage({}))
@@ -729,6 +736,7 @@ async def test_a_hold_whose_release_raises_after_the_principal_write_committed_i
     write: str,
 ) -> None:
     records = install_stored_file_ownership(monkeypatch, _ReleaseFails())
+    install_app_storage(monkeypatch, records._provider)
     set_ownership_gate(monkeypatch, enable=True)
     records.redis = redis
     _record_acl(records, "*")

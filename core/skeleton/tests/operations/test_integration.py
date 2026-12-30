@@ -209,11 +209,11 @@ def test_skeleton_operation_projects_at_boot():
             # The tool-edge authorization governs the projected tool: the MCP edge is
             # installed and the tool name resolves back to its operation.
             assert any(isinstance(m, McpToolEdgeMiddleware) for m in app._fast_mcp.middleware)
-            resolved = resolve_dispatch(
+            resolved = await resolve_dispatch(
                 "list_system_kinds",
                 {},
-                tool_registry=getattr(app, "_tool_registry", None),
-                preset_manager=getattr(app, "preset_manager", None),
+                tools=app.tools,
+                preset_manager=app.preset_manager,
             )
             assert resolved is not None
             assert resolved.operation.name == "list_system_kinds"

@@ -18,16 +18,20 @@ from tai42_kit.sandbox import ComputeMarkers, ReadyEnvironment
 
 from tai42_sandbox_docker.container_config import (
     MARKER_MAC,
+    EngineCaps,
     build_container_config,
     container_name,
+    effective_caps,
+    engine_caps,
     home_volume_name,
     random_mac_address,
+    refuse_unheld_by_engine,
     reported_caps,
     session_image,
     workspace_volume_name,
 )
 
-from .conftest import session_spec
+from .conftest import CAPLESS_ENGINE_INFO, HOLDING_ENGINE_INFO, session_spec
 
 _MAC = "02:00:5e:10:00:01"
 
@@ -35,6 +39,7 @@ _MAC = "02:00:5e:10:00:01"
 def _config(
     *,
     way_hosts: tuple[str, ...] = (),
+    image_user: str = "",
     default_cpu: float | None = None,
     default_memory_mb: int | None = None,
     **fields: Any,
@@ -44,6 +49,7 @@ def _config(
     return build_container_config(
         spec,
         image=session_image(spec, None),
+        image_user=image_user,
         markers=markers,
         mac_address=_MAC,
         default_cpu=default_cpu,
@@ -99,6 +105,11 @@ def test_the_labels_are_the_kits_markers_and_the_mac_alone() -> None:
         "tai42.sandbox.way_hosts": "192.0.2.1/32,2001:db8::1/128",
         "tai42.sandbox.docker.mac": _MAC,
     }
+
+
+@pytest.mark.parametrize(("image_user", "named"), [("box:staff", "box:staff"), ("", "0")])
+def test_the_container_names_its_image_s_user_or_root_where_the_image_names_none(image_user: str, named: str) -> None:
+    assert _config(image_user=image_user)["User"] == named
 
 
 def test_the_specs_env_is_nowhere_in_the_payload() -> None:
@@ -164,6 +175,59 @@ def test_no_cap_is_set_where_neither_names_one() -> None:
 def test_a_cap_that_is_not_positive_is_rejected(fields: dict[str, Any], named: str) -> None:
     with pytest.raises(SandboxSpecRejectedError, match=named):
         _config(**fields)
+
+
+@pytest.mark.parametrize(
+    ("info", "held"),
+    [
+        (HOLDING_ENGINE_INFO, EngineCaps(cpu=True, memory=True)),
+        (CAPLESS_ENGINE_INFO, EngineCaps(cpu=False, memory=False)),
+        ({**HOLDING_ENGINE_INFO, "MemoryLimit": False}, EngineCaps(cpu=True, memory=False)),
+    ],
+    ids=["both", "neither", "cpu-alone"],
+)
+def test_the_caps_an_engine_holds_are_read_each_from_its_own_field(info: dict[str, Any], held: EngineCaps) -> None:
+    assert engine_caps(info) == held
+
+
+@pytest.mark.parametrize(
+    ("asked", "defaults", "effective"),
+    [
+        ((1.5, 512), (2.0, 1024), (1.5, 512)),
+        ((None, None), (2.0, 1024), (2.0, 1024)),
+        ((1.5, None), (None, 1024), (1.5, 1024)),
+        ((None, None), (None, None), (None, None)),
+    ],
+    ids=["asked", "defaults", "one-of-each", "none"],
+)
+def test_the_caps_in_effect_are_the_asked_ones_then_the_defaults(
+    asked: tuple[float | None, int | None],
+    defaults: tuple[float | None, int | None],
+    effective: tuple[float | None, int | None],
+) -> None:
+    assert effective_caps(*asked, *defaults) == effective
+
+
+@pytest.mark.parametrize(
+    ("held", "refusal"),
+    [
+        (
+            EngineCaps(cpu=False, memory=False),
+            "the Docker engine cannot enforce cpu 1.5 (CPUCfsQuota false), memory_mb 512 (MemoryLimit false)",
+        ),
+        (EngineCaps(cpu=True, memory=False), "the Docker engine cannot enforce memory_mb 512 (MemoryLimit false)"),
+    ],
+    ids=["neither", "cpu-alone"],
+)
+def test_each_cap_the_engine_does_not_hold_is_named_in_the_refusal(held: EngineCaps, refusal: str) -> None:
+    with pytest.raises(SandboxSpecRejectedError) as refused:
+        refuse_unheld_by_engine(1.5, 512, held=held)
+    assert str(refused.value) == refusal
+
+
+def test_caps_the_engine_holds_or_nobody_names_are_not_refused() -> None:
+    refuse_unheld_by_engine(1.5, 512, held=EngineCaps(cpu=True, memory=True))
+    refuse_unheld_by_engine(None, None, held=EngineCaps(cpu=False, memory=False))
 
 
 def test_a_session_runs_its_spec_s_image() -> None:

@@ -301,6 +301,46 @@ async def test_a_mapping_failure_logs_the_value_free_result_shape(conversations_
     assert all(secret not in r.getMessage() for r in caplog.records)
 
 
+@pytest.mark.parametrize(
+    ("reply_expr", "failed_with"),
+    [
+        pytest.param(None, "ValueError", id="a malformed part"),
+        pytest.param(".", "_ReplyArrayError", id="a program's malformed part"),
+        pytest.param(".[0].note | error", "JqEvaluationError", id="a raising program"),
+    ],
+)
+async def test_a_result_that_maps_to_no_reply_leaves_none_of_its_content_in_the_log(
+    conversations_env, monkeypatch, caplog, reply_expr, failed_with
+):
+    channel = FakeChannel()
+    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_expr=reply_expr)), channel)
+    secret = "PRIVATE-zulu"
+    _wire_tool(monkeypatch, lambda kw: [{"message": "hello", "note": secret}])
+
+    with caplog.at_level(logging.DEBUG):
+        message_id = await turn_module.accept(
+            "twilio",
+            "+15550001111",
+            "+15550002222",
+            "+15550002222",
+            "hi",
+            "PID1",
+            medium_message_id=None,
+            reply_to_medium_message_id=None,
+        )
+        await _settle()
+
+    record = await _store().get_record(message_id)
+    assert record is not None
+    assert record.answer_status == "error"
+    # The formatted log, tracebacks included.
+    assert secret not in caplog.text
+    assert [logged.getMessage() for logged in caplog.records if logged.levelno == logging.ERROR] == [
+        "conversations: mapping the run's result to a reply for route 'tool-line' failed with "
+        f"{failed_with}; the result had shape: type=list len=1 first=dict"
+    ]
+
+
 async def test_result_shape_is_a_value_free_structural_walk():
     # The descriptor walks the structure two levels deep: key NAMES at both levels, each value at
     # the second level as its type and approximate serialized size, a list as its length and first

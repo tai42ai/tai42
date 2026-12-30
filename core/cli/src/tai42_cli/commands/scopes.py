@@ -53,7 +53,8 @@ def add_scope_url(
 ) -> None:
     """Map a URL to a scope (optionally with a dynamic match pattern).
 
-    A URL mapped again leaves its old scope; a scope left with no URL is removed from every key that holds it.
+    A URL mapped again leaves its old scope and keeps no pattern it had unless ``--pattern`` gives one; a scope left
+    with no URL is removed from every key that holds it.
 
     Example: ``tai scopes add read /api/tools``
     """
@@ -138,7 +139,8 @@ def pin_public_route(
     registry does not describe. A route declared public at registration needs no pin, and a
     pin never re-protects a declared-public route.
 
-    A URL pinned public leaves its scope; a scope left with no URL is removed from every key that holds it.
+    A URL pinned public leaves its scope and keeps no pattern it had unless ``--pattern`` gives one; a scope left
+    with no URL is removed from every key that holds it.
 
     Example: ``tai scopes public-pin /metrics``
     """

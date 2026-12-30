@@ -264,13 +264,52 @@ def _unshared_compute_pool() -> Iterator[None]:
 
 @pytest.fixture
 def result_backend(monkeypatch: pytest.MonkeyPatch) -> CacheBackend:
-    """An in-memory result backend for the plugin's tasks, which a task run in the test process reads its state from."""
+    """An empty in-memory result backend for the plugin's tasks, read by a task run in the test process."""
+    from celery.backends import cache
+    from kombu.utils.functional import LRUCache
+
     from tai42_backend_celery.core.app import celery_app
     from tai42_backend_celery.core.tasks import AsyncTask
 
+    # Celery's in-memory store is one for the process.
+    monkeypatch.setattr(cache, "_DUMMY_CLIENT_CACHE", LRUCache())
     backend = CacheBackend(app=celery_app, url="memory://")
     monkeypatch.setattr(AsyncTask, "backend", backend)
     return backend
+
+
+@pytest.fixture
+def stored_results(result_backend: CacheBackend, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A tool's task run in this process stores its end as a worker does, and every reader reads it there."""
+    from celery.result import AsyncResult
+
+    from tai42_backend_celery.core import inspection, task_door
+    from tai42_backend_celery.core.tasks import tool_execution
+
+    monkeypatch.setattr(tool_execution, "store_eager_result", True)
+    for reader in (task_door, inspection):
+        monkeypatch.setattr(
+            reader, "AsyncResult", lambda task_id, app=None: AsyncResult(task_id, app=app, backend=result_backend)
+        )
+    yield
+    tool_execution.close_loop()
+
+
+@pytest.fixture
+def failed_run_task(stored_results: None) -> str:
+    """The id of a finished task whose tool's run failed with an outcome and a reply, stored as a worker stores it."""
+    from tai42_contract.interactions import RunTerminalFailed
+
+    from tai42_backend_celery.core.tasks import tool_execution
+
+    stub_app_instance.tools.run_error = RunTerminalFailed(
+        {"status": "error", "code": 7}, reply="Try again tomorrow.", run_delivery_id="run-1"
+    )
+    try:
+        tool_execution.apply(kwargs={"backend_tool_name": "probe"}, task_id="failed-run")
+    finally:
+        stub_app_instance.tools.run_error = None
+    return "failed-run"
 
 
 @pytest.fixture

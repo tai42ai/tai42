@@ -47,7 +47,7 @@ def test_derive_cron_or_interval() -> None:
 
 def test_read_stored_cadence_reads_a_cadence_dump() -> None:
     raw = IntervalCadence(every=60).model_dump_json()
-    assert records.read_stored_cadence("s", raw, "arq:schedule:*") == IntervalCadence(every=60.0)
+    assert records.read_stored_cadence("s", raw, "arq:queue:schedule:*") == IntervalCadence(every=60.0)
 
 
 @pytest.mark.parametrize(
@@ -60,10 +60,10 @@ def test_read_stored_cadence_reads_a_cadence_dump() -> None:
 )
 def test_read_stored_cadence_refuses_an_un_reset_hash(raw: bytes | None) -> None:
     with pytest.raises(records.ScheduleStoreFormatError) as caught:
-        records.read_stored_cadence("nightly", raw, "arq:schedule:*")
+        records.read_stored_cadence("nightly", raw, "arq:queue:schedule:*")
     assert str(caught.value) == (
         "arq schedule 'nightly' is stored in a format this backend no longer reads; delete the keys "
-        "matching 'arq:schedule:*' and re-create the schedules"
+        "matching 'arq:queue:schedule:*' and re-create the schedules"
     )
 
 
@@ -130,10 +130,10 @@ def test_dispatch_surface_is_the_shared_group_under_this_prefix() -> None:
 
 
 def test_settings_key_helpers() -> None:
-    settings = ArqSettings()
-    assert settings.arq_schedule_key("x") == "arq:schedule:x"
-    assert settings.arq_schedule_pattern == "arq:schedule:*"
-    assert settings.arq_schedule_lock_key("x") == "arq:lock:schedule:x"
+    settings = ArqSettings(queue_name="stack-a")
+    assert settings.arq_schedule_key("x") == "stack-a:schedule:x"
+    assert settings.arq_schedule_pattern == "stack-a:schedule:*"
+    assert settings.arq_schedule_lock_key("x") == "stack-a:lock:schedule:x"
 
 
 def test_arq_settings_accessor_cached() -> None:

@@ -162,13 +162,20 @@ def test_a_message_carries_its_forms_choices_written(message: type[Any]) -> None
     }
 
 
+def test_a_reaction_may_list_a_time_the_form_was_sent_with_in_either_spelling() -> None:
+    schema, _ = _form("enum", "time", "9:30", "14:00")
+    written = _validate_update({"options": {"at": [{"value": "9:30"}]}}, schema, {"schema": schema}, _ZONE)
+    assert written == {"options": {"at": [{"value": "09:30", "label": "9:30"}]}}
+
+
 def test_a_list_a_reaction_sends_is_written() -> None:
     schema, _ = _form("sent", "date-time")
     update = {
         "options": {"at": [{"value": "2026-07-01T09:30", "label": "Morning"}]},
         "values": {"at": "2026-07-01T09:30"},
     }
-    written = _validate_update(update, schema, {}, _ZONE)
+    payload = {"schema": schema, "reactions": {"choices": ["at"], "submitted": True}}
+    written = _validate_update(update, schema, payload, _ZONE)
     instant = "2026-07-01T09:30:00+02:00"
     assert written == {"options": {"at": [{"value": instant, "label": "Morning"}]}, "values": {"at": instant}}
 

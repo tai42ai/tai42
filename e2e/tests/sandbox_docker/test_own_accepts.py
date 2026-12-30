@@ -17,6 +17,8 @@ import pytest
 from tai42_kit.sandbox import MARKER_WORKSPACE
 from tai42_kit.sandbox.conformance_harness import overridden_settings
 
+from tai42_e2e.waiting import wait_for_async
+
 from ._support import (
     ALLOW_HOST,
     WAY_HOST,
@@ -49,6 +51,23 @@ def _accepts_of(mac_address: str, rules: list[str]) -> list[str]:
     return [rule for rule in rules if mac_address.lower() in rule.lower()]
 
 
+async def _listed_as_stopped(sandbox: DockerSandbox, workspace_key: str) -> None:
+    """Wait until the engine's container list, which a recovery reads, shows ``workspace_key``'s container stopped.
+
+    The engine answers a kill once the container has stopped, and its list a moment later.
+    """
+    docker = await sandbox._engine.client()
+
+    async def stopped() -> bool:
+        filters = label_filter(f"{MARKER_WORKSPACE}={workspace_key}")
+        [container] = await docker.containers.list(all="true", filters=filters)
+        return container["State"] == "exited"
+
+    await wait_for_async(
+        stopped, deadline=30.0, message=f"the engine never listed the container of {workspace_key} as stopped"
+    )
+
+
 async def test_own_accepts_stand_through_a_reload_and_go_at_the_end(sandbox: DockerSandbox) -> None:
     session = await sandbox.create_session(session_spec("own-reload", network="none", way_hosts=[WAY_HOST.host]))
     mac_address = await mac_address_of(sandbox, session)
@@ -73,6 +92,7 @@ async def test_the_recovery_removes_the_accepts_of_a_container_stopped_outside(s
     session = await sandbox.create_session(session_spec("own-stopped", network="none", way_hosts=[WAY_HOST.host]))
     mac_address = await mac_address_of(sandbox, session)
     await (await container_of(sandbox, session)).kill()
+    await _listed_as_stopped(sandbox, "own-stopped")
 
     await sandbox.recover_orphans()
 

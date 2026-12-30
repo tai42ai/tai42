@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+
 import pytest
 from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 
@@ -19,34 +22,33 @@ from tai42_skeleton.operations.errors import PermissionDeniedError
 async def _decide(name: str, arguments: dict | None = None) -> None:
     """The request caller's decision on dispatching ``name`` with ``arguments``; returns on an allow."""
     await authorize_caller_tool_call(
-        name, arguments or {}, tool_registry=app._tool_registry, preset_manager=app.preset_manager
+        name,
+        arguments or {},
+        tools=app.tools,
+        preset_manager=app.preset_manager,
     )
 
 
-def _bind_caller(user_id: str, scopes: tuple[str, ...]):
-    """Bind a caller as the resource guard does — id, effective scopes and verified claims
-    as one set — returning the reset thunk."""
+@contextmanager
+def bound_caller(user_id: str, scopes: tuple[str, ...]) -> Iterator[None]:
+    """A caller bound as the resource guard does — id, effective scopes and verified claims as one set."""
     tokens = (
         set_request_user_id(user_id),
         set_request_effective_scopes(scopes),
         set_request_identity_claims({"sub": user_id}),
     )
-
-    def _reset() -> None:
+    try:
+        yield
+    finally:
         reset_request_user_id(tokens[0])
         reset_request_effective_scopes(tokens[1])
         reset_request_identity_claims(tokens[2])
 
-    return _reset
-
 
 async def decide_as(user_id: str, scopes: tuple[str, ...], tool: str, arguments: dict | None = None) -> None:
     """The decision on ``tool`` for ``user_id`` holding ``scopes``; returns on an allow."""
-    reset = _bind_caller(user_id, scopes)
-    try:
+    with bound_caller(user_id, scopes):
         await _decide(tool, arguments)
-    finally:
-        reset()
 
 
 async def denied_as(

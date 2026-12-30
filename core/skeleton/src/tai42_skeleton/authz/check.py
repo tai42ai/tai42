@@ -39,6 +39,7 @@ from tai42_skeleton.access_control.standing import (
     StandingDenied,
     StandingDenyReason,
     jq_passes,
+    live_contexts,
     resolve_standing,
 )
 from tai42_skeleton.access_control.verifier import AccessControlVerifier, is_always_public_prefix
@@ -330,13 +331,13 @@ async def _authorize_pinned_route(
 
 @dataclass
 class _PinnedPrincipal:
-    """Principal resolved for a pinned tool-edge decision: its standing, the fresh live context, and its claims.
+    """Principal resolved for a pinned tool-edge decision: its standing, the fresh live contexts, and its claims.
 
     ``claims`` are the caller's verified token claims (a fire's synthetic owner claim).
     """
 
     standing: Standing
-    context: dict[str, Any]
+    contexts: dict[str, dict[str, Any]]
     claims: dict[str, Any]
 
 
@@ -377,7 +378,7 @@ async def _resolve_principal_policies(
     version: int,
     is_built: bool,
 ) -> _PinnedPrincipal:
-    """Resolve the caller's standing and live context pinned to ``version``.
+    """Resolve the caller's standing and live contexts pinned to ``version``.
 
     One order for every door (:func:`~tai42_skeleton.access_control.standing.resolve_standing`):
     a principal with no policy (what a deleted key reads as) or a disabled one is denied; a
@@ -401,7 +402,7 @@ async def _resolve_principal_policies(
         standing = await resolve_standing(
             enforcer, user_id, version=version, verified_claims=claims, bound_fingerprint=bound_fingerprint
         )
-        context = await enforcer.get_live_context(user_id)
+        contexts = await live_contexts(enforcer, standing)
     except StandingDenied as denied:
         if denied.reason is StandingDenyReason.FINGERPRINT_MISMATCH:
             # Imported at call time: the execution module imports this one.
@@ -413,7 +414,7 @@ async def _resolve_principal_policies(
     except Exception as exc:
         logger.warning("authz: policy/context fetch failed for %s — denying", user_id, exc_info=True)
         raise PermissionDeniedError("access denied") from exc
-    return _PinnedPrincipal(standing=standing, context=context, claims=claims)
+    return _PinnedPrincipal(standing=standing, contexts=contexts, claims=claims)
 
 
 def _pinned_scope_set(caller_identity: CallerIdentity, standing: Standing, is_built: bool) -> list[str]:
@@ -456,7 +457,7 @@ async def _enforce_pinned_conditions(
 
     The passes are the backend's (:func:`~tai42_skeleton.access_control.standing.jq_passes`):
     the key's condition first, then — for an owned key whose owner carries one — the
-    owner's as a SEPARATE pass over the OWNER's policy_data + scopes. Two sequential
+    owner's as a SEPARATE pass over the OWNER's policy_data + scopes + live context. Two sequential
     enforce calls are semantically AND; never concatenate the jq strings.
 
     A background run presents no token, so its ``.identity`` carries only the stored owner
@@ -467,7 +468,7 @@ async def _enforce_pinned_conditions(
         principal.standing,
         user_id=user_id,
         claims=principal.claims,
-        live_context=principal.context,
+        contexts=principal.contexts,
         scopes=scopes,
         now=time.time(),
     )

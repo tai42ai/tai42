@@ -15,7 +15,7 @@ from tai42_skeleton.operations.response_models.api_keys import RouteMappingList,
 from tai42_skeleton.operations.response_models.shared import StringList
 
 from .models import _DISABLED_CODE, _DISABLED_MESSAGE, PublicRoutePin, PublicRouteUnpin
-from .scopes import recorded_route_change, route_write_refusal
+from .scopes import recorded_route_change, route_pattern_arg, route_write_refusal
 
 
 def _served_routes() -> list[Any]:
@@ -133,18 +133,18 @@ async def list_public_routes() -> list[str]:
     request_model=PublicRoutePin,
     response_model=RouteWriteAck,
 )
-async def pin_public_route(url: str, pattern: str | None) -> dict[str, Any]:
+async def pin_public_route(url: str, pattern: str | None, keep_pattern: bool = False) -> dict[str, Any]:
     """Pin ``url`` public (optionally with a dynamic match ``pattern``).
 
-    A url pinned public leaves its scope; a scope left with no url is removed from every key that
-    holds it.
+    A url pinned public leaves its scope and keeps no pattern it had unless the request gives one or
+    says ``keep_pattern``; a scope left with no url is removed from every key that holds it.
     """
     # OFF: access control disabled → refuse the pin with a named, machine-readable
     # reason rather than operate the AC store under the synthetic admin.
     if not _pkg.access_control_settings().enable:
         raise NotSupportedError(_DISABLED_MESSAGE, extra={"code": _DISABLED_CODE})
     try:
-        change = await management.pin_route_public(url, pattern)
+        change = await management.pin_route_public(url, route_pattern_arg(pattern, keep_pattern))
     except ValueError as exc:
         # A url under a reserved management prefix cannot be pinned public — the
         # control plane must not be usable to de-authenticate itself.

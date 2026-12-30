@@ -326,11 +326,12 @@ always converges to a single person for that target.
 
 Both doors join persons. On the `channel` door the address is the medium's (a phone
 number, a chat id, ...); on the `api` door it is the composed caller/end-user
-string. A linked person's merged conversation is read by the route's readers. An API
-caller whose address belongs to a linked person reads, as any caller, its own messages
-one by one (`GET /api/conversations/{route_name}/messages/{message_id}`). Errors are
-uniform: an unknown, expired, or already-redeemed code all get the same refusal reply,
-so the wording reveals nothing about whether a code ever existed.
+string. The route's readers read a linked person's merged conversation. An API caller
+whose address belongs to a linked person reads its own part of it, its messages and the
+replies to them, from the transcript
+(`GET /api/conversations/{route_name}/transcript`). Errors are uniform: an unknown,
+expired, or already-redeemed code all get the same refusal reply, so the wording reveals
+nothing about whether a code ever existed.
 
 Person **scope is per target**: pairing on one `(target_kind, target_name)` never
 links addresses on any other target.

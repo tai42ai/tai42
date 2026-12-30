@@ -63,7 +63,7 @@ def resolve_run_tier(app: TaiMCP, key: str) -> RouteAction | None:
     It is the tier of the tool ``key`` settles on, so a preset over a fenced tool, a branch of
     one, and a branch of that preset are all fenced.
     """
-    return app.tools.tier(settle_name(key, presets=app.preset_manager, branches=app.tools).name)
+    return app.tools.tier(settle_name(key, presets=app.preset_manager, branches=app.tools))
 
 
 def runs_only_for_an_administrator(app: TaiMCP, key: str) -> bool:

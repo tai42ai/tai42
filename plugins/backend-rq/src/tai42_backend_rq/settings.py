@@ -11,19 +11,13 @@ here, under this group's own ``RQ_`` prefix; the host shares ``manifest_key`` al
 
 from __future__ import annotations
 
-import os
 from typing import Any, ClassVar
 
 from pydantic import Field
 from pydantic_settings import SettingsConfigDict
-from tai42_kit.backend import BackendDispatchSettings
+from tai42_kit.backend import BackendDispatchSettings, at_worker_url
 from tai42_kit.clients import RedisConnectionSettingsBase
 from tai42_kit.settings import TaiBaseSettings, settings_cache
-
-# Holds the address a worker was given on its command line, for its whole process: the process env
-# outlives a config reload's re-import of this module, and every work-horse inherits it. RQ_REDIS_URL is
-# left alone: the host reads a change of it as a value this process is yet to be respawned for.
-_WORKER_REDIS_URL_ENV = "TAI42_RQ_WORKER_REDIS_URL"
 
 
 class RqRedisSettings(RedisConnectionSettingsBase):
@@ -111,20 +105,11 @@ def rq_settings() -> RqSettings:
     return RqSettings()
 
 
-def serve_worker_redis_url(redis_url: str) -> None:
-    """Make ``redis_url`` the address of every connection of this worker process, across its config reloads."""
-    os.environ[_WORKER_REDIS_URL_ENV] = redis_url
-
-
 def rq_client_kwargs() -> dict[str, Any]:
     """The kit Redis client kwargs for this backend's connection settings, read as bytes.
 
     The URL, the connection cap, the socket timeouts and the connection retry, all from
-    :class:`RqRedisSettings`, but the URL of a worker given its own (:func:`serve_worker_redis_url`).
+    :class:`RqRedisSettings`, but the URL of a worker given its own (:func:`~tai42_kit.backend.serve_worker_url`).
     Responses stay bytes, the shape RQ reads.
     """
-    kwargs = {**rq_settings().redis.client_kwargs(), "decode_responses": False}
-    worker_url = os.environ.get(_WORKER_REDIS_URL_ENV)
-    if worker_url:
-        kwargs["url"] = worker_url
-    return kwargs
+    return at_worker_url({**rq_settings().redis.client_kwargs(), "decode_responses": False})

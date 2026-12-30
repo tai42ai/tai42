@@ -15,6 +15,7 @@ from typing import Any, Literal, cast
 
 from redis.exceptions import WatchError
 from tai42_contract.channels import SettlementEnd
+from tai42_contract.interactions import InteractionResponse
 
 from . import events, records, serde, ttl
 from .address import ADDRESS_FIELDS, AskAddress
@@ -42,6 +43,18 @@ _PRUNE_FIELDS = (
     "sender_identity",
     "timeout_at",
 )
+
+
+@dataclass(frozen=True)
+class CancelReply:
+    """The reply a cancel leaves the question's waiting asker.
+
+    ``response`` ends the wait as an answer does; ``blocking_grace_seconds`` is the slack past the deadline the
+    asker's last read may take.
+    """
+
+    response: InteractionResponse
+    blocking_grace_seconds: float
 
 
 @dataclass(frozen=True)
@@ -96,6 +109,12 @@ class _StoreWritesBase(_StoreKeys):
             return
         for target_kind, target_name, kind, key in records.iter_subject_keys(json.loads(subjects)):
             pipe.srem(self.subject_parks_key(target_kind, target_name, kind, key), member)
+
+    def _queue_reply(self, pipe: Any, interaction_id: str, response_json: str, reply_ttl: int) -> None:
+        """Enqueue the reply that wakes the question's waiting asker, its list expiring after ``reply_ttl`` seconds."""
+        reply_key = self.reply_key(interaction_id)
+        pipe.rpush(reply_key, response_json)
+        pipe.expire(reply_key, reply_ttl)
 
     def _queue_settle_due(
         self,

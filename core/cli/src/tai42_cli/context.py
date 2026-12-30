@@ -92,7 +92,7 @@ def resolve_api_key(*, from_stdin: bool) -> str:
     from_config = load_config().get("api_key")
     if isinstance(from_config, str) and from_config:
         return from_config
-    return typer.prompt("API key", hide_input=True)
+    return typer.prompt("API key", hide_input=True, err=True)
 
 
 def _positive_seconds(value: float, *, name: str, source: str) -> float:

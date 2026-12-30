@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 import time
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from tai42_contract.app import tai42_app
@@ -40,6 +40,7 @@ from tai42_skeleton.sessions.input_content import InputContentRefusedError
 from tai42_skeleton.sessions.input_shaping import ShapedInput
 
 from .._fakes.binding_save_seam import patch_binding_save
+from .._fakes.schedule_store import FakeScheduleStore
 from ..conversations.fetched_media import media_door, stored_ask_image, uploads_of
 
 pytestmark = pytest.mark.usefixtures("access_control_off")
@@ -55,7 +56,15 @@ class _ScheduleBackend:
         self.written: list[dict[str, Any]] = []
         self.refusal: Exception | None = None
 
-    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras: object = None) -> Any:
+    async def run_tool(
+        self,
+        key: str,
+        arguments: dict,
+        *,
+        offload_sync: bool = False,
+        extras: object = None,
+        raise_failed_result: bool = False,
+    ) -> Any:
         if key == "backend_get_schedule":
             if self.stored_input is None:
                 return {"status": "not_found", "name": arguments["name"]}
@@ -143,6 +152,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         "_impl",
         SimpleNamespace(
             tools=SimpleNamespace(run_tool=lambda *a, **k: state.backend.run_tool(*a, **k)),
+            preset_manager=None,
             interactions=state.hand_over,
             storage=SimpleNamespace(resource_manager=StoredTemplates()),
         ),
@@ -171,6 +181,24 @@ async def test_a_recurring_schedule_at_an_agent_writes_its_target_and_stored_inp
     assert written["kwargs"][SCHEDULE_INPUT_ARG] == {"text": "the morning digest", "attachments": ["m1"]}
     assert written["kwargs"][SCHEDULE_CONTRACT_ARG]["start_expr"]["content"] == "{text: .text}"
     assert world.hand_over.fires == []
+
+
+@pytest.mark.parametrize("target_kind", ["session", "agent"])
+async def test_a_recurring_schedule_whose_start_program_does_not_compile_is_refused_with_nothing_written(
+    world, target_kind: Literal["session", "agent"]
+) -> None:
+    with pytest.raises(BadRequestError, match=r"^invalid schedule: start_expr is refused: "):
+        await schedules_ops.create_schedule(
+            target_kind,
+            "helper",
+            {},
+            input=SessionInput(text="the digest", attachments=["m1"]),
+            cadence=_EVERY_MINUTE,
+            start_expr=TemplatedText(content="{"),
+        )
+
+    assert world.claimed == []
+    assert world.backend.written == []
 
 
 async def test_unnamed_schedules_at_one_agent_that_fire_differently_all_stay(
@@ -564,28 +592,25 @@ async def test_a_run_once_schedule_s_program_keeps_the_upload_its_create_s_input
 
 
 async def test_the_schedule_s_media_reader_answers_what_its_stored_input_names(
-    monkeypatch: pytest.MonkeyPatch,
+    schedule_store: FakeScheduleStore,
 ) -> None:
-    async def exported() -> list[ScheduleRecord]:
-        return [
-            ScheduleRecord.model_validate(
-                {
-                    "name": name,
-                    "target_kind": "agent",
-                    "target_name": "helper",
-                    "kwargs": kwargs,
-                    "cadence": {"kind": "interval", "every": 60.0, "relative": False},
-                    "paused": False,
-                    "ownership": {"owner": "alice", "visibility": "private", "enabled": True, "shared_with": None},
-                }
-            )
-            for name, kwargs in (
-                ("morning", {SCHEDULE_INPUT_ARG: {"text": "hi", "attachments": ["m1"]}}),
-                ("plain", {}),
-            )
-        ]
-
-    monkeypatch.setattr(schedules_ops, "export_schedules_raw", exported)
+    schedule_store.records = [
+        ScheduleRecord.model_validate(
+            {
+                "name": name,
+                "target_kind": "agent",
+                "target_name": "helper",
+                "kwargs": kwargs,
+                "cadence": {"kind": "interval", "every": 60.0, "relative": False},
+                "paused": False,
+                "ownership": {"owner": "alice", "visibility": "private", "enabled": True, "shared_with": None},
+            }
+        )
+        for name, kwargs in (
+            ("morning", {SCHEDULE_INPUT_ARG: {"text": "hi", "attachments": ["m1"]}}),
+            ("plain", {}),
+        )
+    ]
 
     assert await schedules_ops.schedule_names_media("morning", "m1") is True
     assert await schedules_ops.schedule_names_media("morning", "m2") is False

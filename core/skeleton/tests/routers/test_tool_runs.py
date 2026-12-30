@@ -124,7 +124,9 @@ def wired(monkeypatch):
         tools = RunnableTools(registered if registered is not None else {"alpha", "slow"})
         # The submit path drives the shared visit through ``tai42_app.interactions``, so the
         # fake impl carries that seam.
-        monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=tools, interactions=_interactions_double()))
+        monkeypatch.setattr(
+            tai42_app, "_impl", SimpleNamespace(tools=tools, preset_manager=None, interactions=_interactions_double())
+        )
         return tools
 
     yield SimpleNamespace(
@@ -929,7 +931,9 @@ async def test_slow_sync_tool_over_liveness_ttl_is_not_marked_lost(monkeypatch):
         return {"echo": x}
 
     monkeypatch.setattr(
-        tai42_app, "_impl", SimpleNamespace(tools=_real_binding_for(slow_sync), interactions=_interactions_double())
+        tai42_app,
+        "_impl",
+        SimpleNamespace(tools=_real_binding_for(slow_sync), preset_manager=None, interactions=_interactions_double()),
     )
 
     try:

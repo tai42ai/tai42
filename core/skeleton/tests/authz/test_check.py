@@ -4,9 +4,9 @@ the scope + jq-fence decision, and HTTP↔MCP parity for the same operation."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib
 import re
-from contextlib import contextmanager
 from typing import cast
 from urllib.parse import quote
 
@@ -40,6 +40,7 @@ from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.template import NoStorageProviderError
 
 from .._fakes.access_control_gate import set_access_control
+from ..access_control.conftest import FakeRedis, install_access_control_stores
 from .conftest import FENCED_TEMPLATE_ROUTE, PROBE_ROUTES, SHADOW_ROUTE
 
 
@@ -890,6 +891,29 @@ def test_owned_key_owner_condition_parity_http_mcp(ac_env, bound_app):
     assert no_claims_write is False
 
 
+@pytest.mark.parametrize(
+    ("key_used", "owner_used", "admitted"),
+    [("0", "5", False), ("5", "0", True), ("0", "not-json", False)],
+    ids=["owner-over-the-limit", "key-over-the-limit", "owner-usage-unreadable"],
+)
+def test_the_owner_condition_reads_the_owners_own_usage(ac_env, bound_app, monkeypatch, key_used, owner_used, admitted):
+    settings = AccessControlSettings()
+    usage = {
+        f"{settings.context_prefix}key1": {"used": key_used},
+        f"{settings.context_prefix}owner1": {"used": owner_used},
+    }
+    install_access_control_stores(monkeypatch, ac_env, FakeRedis(hashes=usage))
+    ac_env.add_route("/api/things/wipe", "things")
+    ac_env.add_policy("key1", scopes=["things"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
+    ac_env.add_policy(
+        "owner1", scopes=["things"], policy_data={"limit": 5}, condition={"content": ".context.used < .policy.limit"}
+    )
+    meta = _op(OperationRegistry())
+    identity = CallerIdentity(user_id="key1", effective_scopes=("things",), claims={OWNER_USER_ID_CLAIM: "owner1"})
+    with contextlib.nullcontext() if admitted else pytest.raises(PermissionDeniedError, match="access denied"):
+        asyncio.run(check(identity, meta, {}, settings=settings))
+
+
 def test_owned_key_denied_when_owner_disabled(ac_env, bound_app):
     """The owner second-pass mirrors the HTTP backend fail-closed: a delegated key
     whose owner is DISABLED is denied at the tool edge (before the scope check)."""
@@ -1087,7 +1111,7 @@ async def _login_route_handler(request):
     return Response()
 
 
-@contextmanager
+@contextlib.contextmanager
 def _recorded_login_route(*, pre_auth: bool = True):
     """Record the public login route for the test, restoring the prior surface after.
 

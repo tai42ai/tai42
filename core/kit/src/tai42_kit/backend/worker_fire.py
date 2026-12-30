@@ -8,13 +8,15 @@ job carries, once, through the interactions facade, as the job's door:
   fired through the schedule door (:func:`~tai42_kit.backend.schedule_fire.fire_schedule_door` for a ``tool``
   target, :func:`~tai42_kit.backend.schedule_fire.fire_schedule_input` for a ``session`` or an ``agent``), bound to the
   schedule's ``runs_as`` pair, the key one of the schedule's owner's, and asked of the one
-  ownership check as a use; a fire that fails, a refused bind or use among them, is recorded as the
-  schedule's row error on the backend's schedule store (:func:`register_schedule_fire_store`), and one
-  that worked clears it, each only where the error it replaces was not written after the fire read the row:
-  what another writer put there meanwhile stands;
+  ownership check as a use; a fire that fails, a refused bind or use and a tool that answers a failed
+  call's result among them, is recorded as the schedule's row error on the backend's schedule store
+  (:func:`~tai42_kit.backend.stored_schedules.schedule_store`), and one that worked clears it, each only
+  where the error it replaces was not written after the fire read the row: what another writer put there
+  meanwhile stands;
 * every other job — a background task's, and the callback after it — is the ``continuation`` door's
   run, bound to the identity its submitter had bound, under the state context its submitter had
-  deposited and the record frames it ran under (:func:`job_frame`); a job carrying a context is
+  deposited and the record frames it ran under (:func:`job_frame`), and, where a run waits for the task, as a
+  call of that run (:func:`~tai42_kit.backend.waiting_run.waited_job_frame`); a job carrying a context is
   driven receiver-less through ``visit`` (a park stays subject-tracked), one carrying none goes straight
   to ``run_tool``. The callback job opens the frame itself, before it renders, and fires its tool inside
   it (:func:`fire_in_job_frame`).
@@ -37,6 +39,8 @@ from tai42_contract.ownership import OwnershipAct, RecordOutOfReachError
 
 from tai42_kit.backend.schedule_fire import fire_schedule_door, fire_schedule_input
 from tai42_kit.backend.schedule_writes import owned_schedule
+from tai42_kit.backend.stored_schedules import schedule_store
+from tai42_kit.backend.waiting_run import WaitingRun, pop_waiting_run, waited_job_frame
 from tai42_kit.utils.error_text import error_text
 from tai42_kit.utils.run_bound import run_bound
 from tai42_kit.utils.schedule_subject import (
@@ -72,7 +76,8 @@ class JobSignals:
     job that fires none; ``target_kind``, ``schedule_input``, ``subject``, ``state_binding`` and ``contract`` ride a
     schedule's job alone (its input a ``session`` or ``agent`` target's),
     ``context`` and ``record_frames`` (the records the job runs under, outermost first) a task's or a callback's
-    job alone, and ``follow_up``, what follows a run that pauses, a task's. ``runs_as`` and ``fingerprint``
+    job alone, and ``follow_up``, what follows a run that pauses, and ``waiting``, the run that waits for the job, a
+    task's. ``runs_as`` and ``fingerprint``
     are the identity the job binds, both ``None`` when it carries none.
     """
 
@@ -87,6 +92,7 @@ class JobSignals:
     context: StateContext | None
     record_frames: tuple[RecordFrame, ...]
     follow_up: RunFollowUp | None
+    waiting: WaitingRun | None
 
 
 def pop_job_signals(kwargs: dict[str, Any]) -> JobSignals:
@@ -110,12 +116,16 @@ def pop_job_signals(kwargs: dict[str, Any]) -> JobSignals:
         context=pop_forwarded_state_context(kwargs),
         record_frames=pop_forwarded_record_frames(kwargs),
         follow_up=pop_follow_up(kwargs),
+        waiting=pop_waiting_run(kwargs),
     )
     if signals.schedule is not None and (
-        signals.context is not None or signals.record_frames or signals.follow_up is not None
+        signals.context is not None
+        or signals.record_frames
+        or signals.follow_up is not None
+        or signals.waiting is not None
     ):
         raise TypeError(
-            "a schedule's job carries a forwarded state context, record frames or a follow-up; "
+            "a schedule's job carries a forwarded state context, record frames, a follow-up or a waiting run; "
             "only a task's job carries one"
         )
     if signals.schedule is None and (
@@ -150,7 +160,11 @@ async def backend_fire(tool_name: str, arguments: Any, signals: JobSignals, *, j
         return await _fire_schedule(tool_name, arguments, signals, signals.schedule, job_id)
 
     async with job_frame(signals):
-        with follow_up_scope(signals.follow_up):
+        with (
+            follow_up_scope(signals.follow_up)
+            if signals.waiting is None
+            else waited_job_frame(signals.waiting, signals.follow_up, signals.record_frames)
+        ):
             return await fire_in_job_frame(tool_name, arguments, signals)
 
 
@@ -195,7 +209,7 @@ async def _fire_schedule(target_name: str, arguments: Any, signals: JobSignals, 
     A fire the job's time budget cut is a failure too; one cancelled by anything else, a worker's stop
     among them, records none.
     """
-    store = _schedule_fire_store()
+    store = schedule_store()
     stored = await store.read(schedule)
     if stored is None:
         raise RecordOutOfReachError(SCHEDULE_KIND, schedule)
@@ -276,31 +290,6 @@ async def record_fire_error(store: ScheduleStore, schedule: str, message: str) -
     await store.set_fire_error(schedule, _row_error(message))
 
 
-@dataclass
-class _FireStoreSlot:
-    store: ScheduleStore | None = None
-
-
-_FIRE_STORE = _FireStoreSlot()
-
-
-def register_schedule_fire_store(store: ScheduleStore) -> None:
-    """Make ``store`` the schedule store a schedule's job records its failed fire on.
-
-    Registered with the store a backend's schedule tools read
-    (:func:`~tai42_kit.backend.schedule_tools.register_schedule_tools`), so a row's ``error`` is read
-    where the fire writes it.
-    """
-    _FIRE_STORE.store = store
-
-
-def _schedule_fire_store() -> ScheduleStore:
-    store = _FIRE_STORE.store
-    if store is None:
-        raise RuntimeError("a schedule's job fired in a process whose backend registered no schedule store")
-    return store
-
-
 def visit_return(outcome: VisitOutcome) -> Any:
     """The worker-job return for a ``visit``-driven run: the result, else the re-park sentinel, else ``None``.
 
@@ -323,6 +312,5 @@ __all__ = [
     "job_frame",
     "pop_job_signals",
     "record_fire_error",
-    "register_schedule_fire_store",
     "visit_return",
 ]

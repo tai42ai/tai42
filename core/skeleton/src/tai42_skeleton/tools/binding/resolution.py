@@ -1,4 +1,4 @@
-"""Tool lookup, the execution-identity authorization seam, and retry-policy resolution over the live server."""
+"""Tool lookup, the bound execution identity, and retry-policy resolution over the live server."""
 
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -30,9 +30,9 @@ def mcp_server_title(module: str) -> str | None:
 
 
 class _ResolutionMixin(_ToolBindingBase):
-    """Resolves a tool name to its bound ``Tool``, authorizes a dispatch, and reads a dispatch's retry policy."""
+    """Resolves a tool name to its bound ``Tool`` and reads a dispatch's bound identity and retry policy."""
 
-    # -- execution-identity seam ----------------------------------------------
+    # -- execution identity ----------------------------------------------------
 
     @staticmethod
     def _bound_execution_identity() -> "CallerIdentity | None":
@@ -43,38 +43,6 @@ class _ResolutionMixin(_ToolBindingBase):
         from tai42_skeleton.authz.execution_identity import get_execution_identity
 
         return get_execution_identity()
-
-    async def _authorize_execution_dispatch(
-        self, identity: "CallerIdentity", tool_name: str, call_arguments: dict[str, Any]
-    ) -> None:
-        """Authorize one tool dispatch against the bound execution ``identity``.
-
-        A denial raises ``PermissionDeniedError`` out of the dispatch.
-
-        Call ONLY with a non-``None`` identity. The registries handed to the decision are
-        the live ones, so a reload is reflected immediately; an unsettled surface is
-        retried once behind the reload gate, since a background fire has no client to
-        retry it and would otherwise be lost.
-        """
-        from tai42_skeleton.app.reload_gate import reload_gate
-        from tai42_skeleton.authz.execution import authorize_execution_tool_call
-        from tai42_skeleton.authz.resolver import OperationSurfaceUnsettledError
-
-        async def _authorize() -> None:
-            await authorize_execution_tool_call(
-                identity,
-                tool_name,
-                call_arguments,
-                tool_registry=self._tool_registry,
-                preset_manager=self._app.preset_manager,
-            )
-
-        try:
-            await _authorize()
-        except OperationSurfaceUnsettledError:
-            if not await reload_gate.wait_out():
-                raise
-            await _authorize()
 
     # -- lookup / invocation ---------------------------------------------------
 

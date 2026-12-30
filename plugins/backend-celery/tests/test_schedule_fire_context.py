@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 from celery.backends.cache import CacheBackend
 from tai42_contract.backend import IntervalCadence, ScheduleRowError, StoredSchedule
-from tai42_kit.backend.testing import RecordingFireStore, fire_store_on
+from tai42_kit.backend.testing import RecordingFireStore, schedule_store_on
 from tai42_kit.utils.schedule_subject import (
     FORWARDED_STATE_CONTEXT_ARG,
     SCHEDULE_CONTRACT_ARG,
@@ -47,7 +47,7 @@ async def test_scheduled_fire_with_key_and_contract_drives_the_door(stub_app, mo
     )
     stub_app.tools.run_result = "ok"
     arg = celery_settings().tool_name_arg
-    with fire_store_on(store):
+    with schedule_store_on(store, celery_settings):
         await run_tool(
             "task-1",
             **{
@@ -85,7 +85,7 @@ async def test_scheduled_fire_whose_tool_fails_records_it_on_the_schedule_s_row(
         )
     )
     monkeypatch.setattr(stub_app.tools, "run_error", RuntimeError("the tool is down"))
-    with fire_store_on(store), pytest.raises(RuntimeError, match="the tool is down"):
+    with schedule_store_on(store, celery_settings), pytest.raises(RuntimeError, match="the tool is down"):
         await run_tool(
             "task-1",
             **{
@@ -148,7 +148,7 @@ def test_a_scheduled_fire_at_an_agent_hands_its_input_over_under_the_celery_task
         SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp-1",
     }
     try:
-        with fire_store_on(store):
+        with schedule_store_on(store, celery_settings):
             tool_execution.apply(kwargs=kwargs, task_id="task-1").get()
     finally:
         tool_execution.close_loop()  # close the task loop opened by apply()

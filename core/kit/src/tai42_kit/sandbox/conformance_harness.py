@@ -49,6 +49,10 @@ if TYPE_CHECKING:
 type Primitive = Callable[..., Awaitable[Any]]
 """A provider primitive as :func:`wrapped_primitive` hands it to a wrap, and as the wrap gives it back."""
 
+# The caps the suite asks for.
+SUITE_CPU = 0.5
+SUITE_MEMORY_MB = 128
+
 # An exec output bound no case's output reaches.
 _BEYOND_ANY_OUTPUT = 1 << 62
 
@@ -118,6 +122,10 @@ class SandboxConformanceConfig:
     path a spec names — one whose home is mounted at one path, or whose every process is on the
     host's own filesystem — sets ``check_home_path`` False. ``environment_template`` is the one
     environment every item that prepares one prepares: a provider that prepares environments names one.
+
+    ``cap_refusal`` is the exact refusal the provider gives the suite's caps, at the question of the caps
+    alone and at a session asking them, where the runtime behind it holds no cap the provider offers;
+    ``None`` where it holds them.
     """
 
     image: str
@@ -132,6 +140,7 @@ class SandboxConformanceConfig:
     home_path: str = "/home/conformance"
     check_home_path: bool = True
     environment_template: EnvironmentTemplate | None = None
+    cap_refusal: str | None = None
 
     def __post_init__(self) -> None:
         """Refuse a refused verb the suite does not know, and a provider preparing environments with no template."""
@@ -237,6 +246,13 @@ def environment_template_of(config: SandboxConformanceConfig) -> EnvironmentTemp
     template = config.environment_template
     assert template is not None  # noqa: S101 (the config names a template wherever the provider prepares environments)
     return template
+
+
+def suite_caps_refusal(config: SandboxConformanceConfig) -> str | None:
+    """The refusal the suite's caps get: the kit's where the provider offers none, else the config's own."""
+    if not config.supports.caps:
+        return "this provider does not enforce the resource caps cpu, memory_mb"
+    return config.cap_refusal
 
 
 async def moment_past_retention(sandbox: ManagedSandbox, cache_key: str) -> datetime:

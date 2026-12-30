@@ -100,7 +100,8 @@ async def test_a_hand_off_and_a_release_that_raise(error: Exception) -> None:
         await roll_handoff._carry_in_this_member(cast(Any, SimpleNamespace(carry_roll=_raising(error))), op, "serve-a")
     bus = cast(Any, SimpleNamespace(publish=_raising(error)))
     bound = cast(Any, SimpleNamespace(seconds_left=lambda: 60))
-    assert await roll_handoff._release_answer(bus, "serve-a", op, bound) == f"the bus failed: {name}"
+    member = WorkerIdentity(name="serve-a", kind=WorkerKind.serve, pid=1, generation=1)
+    assert await roll_handoff._release_answer(bus, member, op, bound) == f"the bus failed: {name}"
 
 
 @textless_errors

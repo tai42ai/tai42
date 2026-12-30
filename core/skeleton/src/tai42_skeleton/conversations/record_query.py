@@ -10,6 +10,7 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum, auto
+from functools import partial
 from typing import Literal
 
 from redis.asyncio import Redis as AsyncRedis
@@ -352,7 +353,7 @@ class RecordQueryMixin(RecordStoreBase):
         gone or unparseable is logged, skipped and COUNTED in the returned unreadable total; the
         index is left alone — a shorter page is a truthful count, never a silent cut.
 
-        With ``q`` the read is a bounded text search (:meth:`_search_threads`), and ``total`` is the
+        With ``q`` the read is a bounded text search (:meth:`_filtered_records`), and ``total`` is the
         number of matches this page found.
         """
         thread_key = self.settings.keyspace.thread_index_key(route_name, thread_id)
@@ -366,8 +367,15 @@ class RecordQueryMixin(RecordStoreBase):
         after: SortedSetPosition | None,
         newest_first: bool,
         q: str | None,
+        keep: Callable[[ConversationRecord], bool] | None = None,
     ) -> tuple[TranscriptPage, int]:
-        """One page past ``after`` of the records of ``thread_keys`` as one order, with a count of the unreadable."""
+        """One page past ``after`` of the records of ``thread_keys`` as one order, with a count of the unreadable.
+
+        ``q`` and ``keep`` each filter the records by the bounded scan; with both, a record passes both.
+        """
+        filters: list[Callable[[ConversationRecord], bool]] = [] if keep is None else [keep]
+        if q is not None:
+            filters.append(partial(_record_matches, needle=q.lower()))
         merged: list[SortedSetPosition] = []
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
             total = 0
@@ -375,9 +383,14 @@ class RecordQueryMixin(RecordStoreBase):
                 total += int(await awaited(r.zcard(key)))
             if total == 0:
                 return TranscriptPage(records=[], total=0, examined=0), 0
-            if q is not None:
-                return await self._search_threads(
-                    r, thread_keys, limit=limit, after=after, newest_first=newest_first, needle=q.lower()
+            if filters:
+                return await self._filtered_records(
+                    r,
+                    thread_keys,
+                    limit=limit,
+                    after=after,
+                    newest_first=newest_first,
+                    keep=lambda record: all(admits(record) for admits in filters),
                 )
             for key in thread_keys:
                 merged += await members_after(r, key, after, limit + 1, descending=newest_first)
@@ -402,7 +415,7 @@ class RecordQueryMixin(RecordStoreBase):
             records
         )
 
-    async def _search_threads(
+    async def _filtered_records(
         self,
         r: AsyncRedis,
         thread_keys: list[str],
@@ -410,11 +423,13 @@ class RecordQueryMixin(RecordStoreBase):
         limit: int,
         after: SortedSetPosition | None,
         newest_first: bool,
-        needle: str,
+        keep: Callable[[ConversationRecord], bool],
     ) -> tuple[TranscriptPage, int]:
-        """One page of the text search over ``thread_keys`` merged into one order, with a count of unreadable members.
+        """One page of the records ``keep`` admits over ``thread_keys`` merged into one order.
 
-        Each candidate costs a full row read (the searched text lives inside the JSON blob), so the scan
+        Returned with a count of the unreadable members met.
+
+        Each candidate costs a full row read (what ``keep`` reads lives inside the JSON blob), so the scan
         stops once ``limit`` records matched, once it examined :data:`_FILTER_RECORD_SCAN` candidates (the
         page is then ``truncated``), or at the end of every index. ``next`` is the last candidate examined,
         so the next page passes over none.
@@ -422,7 +437,7 @@ class RecordQueryMixin(RecordStoreBase):
         candidates = walk_merged(
             r, thread_keys, descending=newest_first, window=_records._FILTER_SCAN_WINDOW, after=after
         )
-        scan = await self._scan_records(r, candidates, needle, limit=limit, budget=_records._FILTER_RECORD_SCAN)
+        scan = await self._scan_records(r, candidates, keep, limit=limit, budget=_records._FILTER_RECORD_SCAN)
         page = TranscriptPage(
             records=scan.found,
             total=len(scan.found),
@@ -433,15 +448,21 @@ class RecordQueryMixin(RecordStoreBase):
         return page, scan.unreadable
 
     async def _scan_records(
-        self, r: AsyncRedis, candidates: AsyncIterator[SortedSetPosition], needle: str, *, limit: int, budget: int
+        self,
+        r: AsyncRedis,
+        candidates: AsyncIterator[SortedSetPosition],
+        keep: Callable[[ConversationRecord], bool],
+        *,
+        limit: int,
+        budget: int,
     ) -> _Scan[ConversationRecord]:
-        """The bounded scan of the records ``candidates`` name for ``needle``."""
+        """The bounded scan of the records ``candidates`` name for those ``keep`` admits."""
 
         async def take(position: SortedSetPosition) -> ConversationRecord | _Passed:
             record = await self._load_searched_record(r, position.member)
             if record is None:
                 return _Passed.UNREADABLE
-            return record if _record_matches(record, needle) else _Passed.NO_MATCH
+            return record if keep(record) else _Passed.NO_MATCH
 
         return await _scan(candidates, take, limit=limit, budget=budget)
 
@@ -454,6 +475,7 @@ class RecordQueryMixin(RecordStoreBase):
         after: SortedSetPosition | None = None,
         newest_first: bool = False,
         q: str | None = None,
+        keep: Callable[[ConversationRecord], bool] | None = None,
     ) -> tuple[TranscriptPage, int]:
         """One page of a LINKED person's aggregated transcript past ``after``: a k-way merge over N per-route indexes.
 
@@ -469,11 +491,13 @@ class RecordQueryMixin(RecordStoreBase):
         cross-index ties page deterministically — and cut to ``limit``. A member whose row is gone or
         unparseable is logged, skipped and COUNTED in the returned unreadable total.
 
-        With ``q`` the read is a bounded text search (:meth:`_search_threads`), and ``total`` is the
-        number of matches this page found.
+        ``q`` keeps the records whose text matches it and ``keep`` those it admits. With either the read is
+        a bounded scan (:meth:`_filtered_records`), and ``total`` is the number of matches this page found.
         """
         thread_keys = [self.settings.keyspace.thread_index_key(route_name, thread_id) for route_name in route_names]
-        return await self._merged_records(thread_keys, limit=limit, after=after, newest_first=newest_first, q=q)
+        return await self._merged_records(
+            thread_keys, limit=limit, after=after, newest_first=newest_first, q=q, keep=keep
+        )
 
     async def search_route_messages(
         self, route_name: str, *, limit: int, after: RouteSearchPosition | None = None, q: str
@@ -491,7 +515,7 @@ class RecordQueryMixin(RecordStoreBase):
         is gone or unparseable is logged LOUDLY, skipped and COUNTED in the returned unreadable total, never
         a silent cut.
         """
-        needle = q.lower()
+        matches = partial(_record_matches, needle=q.lower())
         found: list[ConversationRecord] = []
         examined = unreadable = visited = 0
         truncated = False
@@ -510,7 +534,7 @@ class RecordQueryMixin(RecordStoreBase):
                     after=behind,
                 )
                 scan = await self._scan_records(
-                    r, records, needle, limit=limit - len(found), budget=_records._FILTER_RECORD_SCAN - examined
+                    r, records, matches, limit=limit - len(found), budget=_records._FILTER_RECORD_SCAN - examined
                 )
                 found += scan.found
                 examined += scan.examined

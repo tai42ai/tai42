@@ -335,14 +335,14 @@ class DockerSandboxSession(ManagedSandboxSession):
         """Write ``data`` to the resolved ``path``, its missing directories made under ``existing_directory``.
 
         The archive is extracted at ``existing_directory``, carrying entries for the directories still missing, so
-        no directory that exists takes a tar entry's owner or mode.
+        no directory that exists takes a tar entry's mode or the owner a put gives.
         """
         await self._put_archive(
             existing_directory, _tar_single_member(posixpath.relpath(path, existing_directory), data)
         )
 
     async def _put_directory(self, path: str, tar_stream: bytes, *, existing_directory: str) -> None:
-        """Unpack ``tar_stream`` as it is into the resolved directory ``path``, made first where it is missing.
+        """Unpack ``tar_stream`` into the resolved directory ``path``, made first where it is missing.
 
         A missing directory is made, as a file put makes it, by an archive of the directories still missing extracted
         at ``existing_directory``; ``path`` itself is made as the stream's own ``.`` entry describes it, since the
@@ -385,9 +385,17 @@ class DockerSandboxSession(ManagedSandboxSession):
         return listed_entries(result, path=path)
 
     async def _put_archive(self, directory: str, archive: bytes) -> None:
-        """Extract ``archive`` at the container's ``directory``."""
+        """Extract ``archive`` at the container's ``directory``, every entry owned by the user the container names."""
         try:
-            await self._container.put_archive(directory, archive)
+            async with engine_response(
+                self._container.docker,
+                f"containers/{self._container.id}/archive",
+                "PUT",
+                params={"path": directory, "copyUIDGID": "true"},
+                headers={"Content-Type": "application/x-tar"},
+                data=archive,
+            ):
+                pass
         except DockerError as exc:
             raise self._engine.engine_error(exc) from exc
 

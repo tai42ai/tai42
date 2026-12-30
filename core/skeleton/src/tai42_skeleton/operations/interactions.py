@@ -439,13 +439,14 @@ async def react_interaction(interaction_id: str, event: dict, values: dict) -> d
 async def cancel_interaction(interaction_id: str) -> dict:
     """Cancel a pending interaction — WITHDRAW one specific ask without answering or deleting its thread.
 
-    The mirror of ``answer_interaction`` for the terminal-without-an-answer case: it
-    takes the pending question's whole run down through the status-gated kill seam
+    The mirror of ``answer_interaction`` for the terminal-without-an-answer case. A run
+    parked on the question is taken down whole through the status-gated kill seam
     (``kill_park``) — every open ask of the run, nested runs and the callers waiting on it —
-    so NO continuation fires — nothing of the run is resumed — and the removed event
-    rides tagged ``reason="cancelled"`` so a live operator surface tells a deliberate
-    withdrawal apart from a timeout/expiry removal. A door that started the run is delivered
-    the ``withdrawn`` terminal: nothing is said to the person.
+    so NO continuation fires — nothing of the run is resumed — and a door that started it is
+    delivered the ``withdrawn`` terminal: nothing is said to the person. An asker that waits
+    for the answer in its call is told at once that the question was cancelled, and goes on.
+    The removed event rides tagged ``reason="cancelled"`` so a live operator surface tells a
+    deliberate withdrawal apart from a timeout/expiry removal.
 
     A session's ask is no run chain: its cancel withdraws it — the ask leaves every inbox — and
     fires its stored continuation with the cancel provenance, so its session hands the withdrawal

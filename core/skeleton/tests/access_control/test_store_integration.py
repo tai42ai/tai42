@@ -26,7 +26,13 @@ from tests._store_sql import a_statement_waits_on_a_lock, execute_store_sql
 
 from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.settings import access_control_settings
-from tai42_skeleton.access_control.store import PostgresAccessControlStore, RouteChange, public_route, scope_route
+from tai42_skeleton.access_control.store import (
+    KEEP_PATTERN,
+    PostgresAccessControlStore,
+    RouteChange,
+    public_route,
+    scope_route,
+)
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 
 from .._env_gated_tiers import require_real_pg
@@ -122,6 +128,18 @@ async def test_route_url_unique_upsert_repoints_in_place(store: tuple[PostgresAc
     assert await s.get_all_existing_patterns() == {}
     scopes = await s.get_all_existing_scopes()
     assert scopes[url] == f"scope-{token}-b"
+
+
+async def test_a_repoint_told_to_keep_the_pattern_moves_the_url_with_it(
+    store: tuple[PostgresAccessControlStore, str],
+) -> None:
+    s, token = store
+    url = f"/{token}/x"
+    pattern = rf"/{token}/x/\d+"
+    await s.place_routes([scope_route(f"scope-{token}-a", url, pattern=pattern)])
+    await s.place_routes([scope_route(f"scope-{token}-b", url, KEEP_PATTERN)])
+    assert await s.fetch_route(url) == f"scope-{token}-b"
+    assert (await s.get_all_existing_patterns())[url] == pattern
 
 
 async def test_scope_strip_cascade_runs_as_real_array_remove(store: tuple[PostgresAccessControlStore, str]) -> None:

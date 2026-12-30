@@ -10,9 +10,10 @@ leg's OLD route-keyed thread — the key is fixed at accept, BEFORE the merge la
 turn still belongs to the pre-link thread. The very NEXT api message keys the aggregated
 ``bridge:@person:{id}`` thread instead. Then, after a post-merge message on each leg, the
 SAME api caller, neither owner nor sharee of either route, polls its post-merge record: the
-record's address names the caller, whichever thread it keys. The person thread names no
-principal, so it is read by the routes' readers alone, and once both routes are shared with the
-caller it is served BOTH legs' records — the full merged history, not the api leg's slice.
+record's address names the caller, whichever thread it keys. One of the person's addresses on the
+api route names the caller too, so under that route it reads the person thread's records
+addressed to it, and nothing of the channel leg. Once both routes are shared with the caller it
+is a reader of both and is served BOTH legs' records — the full merged history.
 """
 
 from __future__ import annotations
@@ -135,10 +136,19 @@ async def test_api_caller_joins_a_person_and_reads_the_merged_thread(
     assert polled["answer"] == api_text
     assert "attempts" not in polled
 
-    # The person thread names no principal: the same caller reads the route's own not-found.
+    # An address of the person on the api route names the same caller: it reads the person
+    # thread's record addressed to it, as the caller projection, and not the channel leg's.
+    own = await caller.get(transcript_path(route_api, person_thread))
+    assert own["total"] == 1, own
+    (own_record,) = own["items"]
+    assert own_record["inbound_text"] == api_text
+    assert own_record["caller_principal"] == principal
+    assert "attempts" not in own_record
+    assert own["person_id"] == person_thread.removeprefix(_PERSON_PREFIX)
+    assert own["person_addresses"] == []
+
     # Shared both routes, it is served BOTH legs' post-merge records — the merged history,
     # aggregated across the person's routes.
-    await caller.get(transcript_path(route_api, person_thread), expect=404)
     for route_name in (route_api, route_ch):
         await bridge.api().post(f"/api/conversations/{route_name}/share", json={"with": [principal]})
     transcript = await caller.get(transcript_path(route_api, person_thread))

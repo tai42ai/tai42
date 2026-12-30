@@ -235,7 +235,8 @@ class RqInspection(BackendInspection):
         A job RQ does not hold is ready with the text ``Task <id> not found``; a finished one whose
         result RQ no longer retains is ready with ``No result found for task <id>``; a stopped or
         cancelled one is ready with ``Task <id> did not complete (status: <status>)``. A failed
-        task raises ``RuntimeError`` carrying its stored traceback text.
+        task raises ``RuntimeError`` carrying its stored traceback text, or, from it, the
+        ``RunTerminalFailed`` its run failed with.
         """
         async with _sync_redis() as conn:
             outcome = await wait_for_job_outcome(Job(task_id, connection=conn), timeout)
@@ -244,8 +245,8 @@ class RqInspection(BackendInspection):
                 return True, JobStatus.FINISHED.value, value
             case JobResultGone():
                 return True, JobStatus.FINISHED.value, f"No result found for task {task_id}"
-            case JobFailed(reason=reason):
-                raise RuntimeError(f"Task {task_id} failed: {reason}")
+            case JobFailed() as failed:
+                raise failed.error(f"Task {task_id}")
             case JobEnded(status=status):
                 return True, status.value, f"Task {task_id} did not complete (status: {status.value})"
             case JobNotFound():

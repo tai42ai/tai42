@@ -1699,6 +1699,9 @@ class _RecordingBus:
             raise self.census_error
         return dict.fromkeys(sorted(self.live), 1)
 
+    async def begin_life(self) -> None:
+        return None
+
     async def subscribe(self, callback: Any, on_ready: Any = None, failure_payload: Any = None) -> None:
         await asyncio.Event().wait()
 
@@ -1718,13 +1721,21 @@ class _RecordingBus:
         own = published_env_readers()
         return {own.digest: own.readers} if own.digest in digests else {}
 
-    async def validate_targets(self, targets: Any) -> None:
-        return None
+    async def validate_targets(self, targets: Any) -> dict[str, int]:
+        return {}
 
     async def publish(
-        self, op: FleetOp, targets: Any, local: Any, *, expected_at_start: dict[str, int] | None = None
+        self,
+        op: FleetOp,
+        targets: Any,
+        local: Any,
+        *,
+        expected_at_start: dict[str, int] | None = None,
+        sent: asyncio.Future[None] | None = None,
     ) -> FleetResult:
         self.expected_at_start_calls.append(expected_at_start)
+        if sent is not None:
+            sent.set_result(None)
         if self.fail:
             raise RuntimeError("worker gh-2 did not confirm within timeout")
         wire = fleet_op_wire(op)

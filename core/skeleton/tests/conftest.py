@@ -77,6 +77,7 @@ from tai42_contract.interactions import reset_resume_continuation_tool, set_resu
 from tai42_contract.presets import PresetOwnership
 from tai42_contract.states import StateContext
 from tai42_contract.tools import tool_call_frame
+from tai42_kit.backend import stored_schedules
 from tai42_kit.clients.base import advance_client_epoch
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.doors import register_door
@@ -133,6 +134,7 @@ from ._fakes.ownership_check import admit_every_use, every_registered_preset, he
 from ._fakes.person_limits import MemoryPersonLimits, install_person_limits
 from ._fakes.preset_ownership import DEPLOYMENT_PRESET
 from ._fakes.recording_monitoring import RecordingMonitoring
+from ._fakes.schedule_store import FakeScheduleStore, register_fake_schedule_store
 from ._identity_provider import DEFAULT_IDENTITY_PROVIDER, keep_identity_provider_registered
 from ._integration_loop_release import integration_test_releases_its_loop, loop_resources_released
 from ._interactions_store import configure_interactions_store
@@ -407,6 +409,22 @@ def open_reach() -> Iterator[None]:
     """The open reach in force for the test."""
     with open_reach_in_force():
         yield
+
+
+@pytest.fixture(autouse=True)
+def _no_schedule_store() -> Iterator[None]:
+    """Each test starts with no scheduling backend's store, whatever an earlier boot registered."""
+    with stored_schedules.registrations_fresh():
+        yield
+
+
+@pytest.fixture
+def schedule_store(_no_schedule_store: None) -> FakeScheduleStore:
+    """The store of an installed scheduling backend, holding no schedule until the test gives it some.
+
+    A start of the app after it builds a generation without it.
+    """
+    return register_fake_schedule_store()
 
 
 @pytest.fixture(autouse=True)

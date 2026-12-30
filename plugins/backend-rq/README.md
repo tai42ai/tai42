@@ -68,12 +68,10 @@ Importing the package registers, as an import side-effect on the global
   entrypoint (`worker` / `beat` / `dashboard`).
 - **The `backend_*` tool surface**, registered by the kit over this backend's
   worker inspection and schedule store as tools of `tai42_backend_rq` (see below).
-  `backend_list_schedules`, `backend_delete_schedule`,
-  `backend_export_schedules`, and `backend_import_schedules` are the marker
-  tools the host probes for scheduling availability and uses for the backup
-  round-trip; the export is entered by the platform's own export and the import
-  by its backup restore, which decides each row first; a direct call to either
-  is refused.
+  `backend_list_schedules` and `backend_delete_schedule` are the marker tools the
+  host probes for scheduling availability; `backend_import_schedules` is entered by
+  the platform's backup restore, which decides each row first, and a direct call to
+  it is refused.
 - **Three BACKEND tool extensions** via `@tai42_app.extensions.extension`:
   `sync_task` (queue and wait for the result), `async_task` (queue and return
   the job id), and `schedule_task` (register a recurring schedule from the
@@ -92,7 +90,7 @@ tool with its own `queue` parameter cannot take a `sync_task` or `async_task`
 branch. Recurring schedules carry no queue: `beat` puts them on
 `RQ_QUEUE_NAME`, so they need a worker without a label.
 
-A callback runs only when its job succeeds: the callback job is queued on the
+A callback runs only when its job succeeds with no error result: the callback job is queued on the
 job's success, and a callback job that finds its predecessor failed or still
 unfinished raises. The result of a job with a callback is kept until the
 callback has read it, however long the callback waits for a worker, and from
@@ -288,7 +286,8 @@ cannot serve raises `tai42_kit.backend.UnsupportedBackendTool` (a
 `NotImplementedError`).
 
 Task/worker tools: `backend_task_status`, `backend_task_result` (raises the
-task's stored failure — the persisted traceback text — when the task FAILED; an
+task's stored failure when the task FAILED — the persisted traceback text, or, from it,
+the `RunTerminalFailed` the tool's run failed with, its outcome and reply kept; an
 unfinished task replies `Task <id> is not ready (status: <status>)`),
 `backend_cancel_task` (RQ's own `Job.cancel` for a job no worker has claimed; a
 schedule's name is no task: the reply is `Task <name> not found` and the schedule
@@ -340,12 +339,12 @@ contract's `ScheduleDetail`: the listing row plus `args` and `kwargs`),
 is paused; replies `resumed` or `not_found`), `backend_pause_schedule` (raises
 `UnsupportedBackendTool` and leaves the schedule as it is — RQ has no paused-schedule
 state), `backend_run_schedule_now`, `backend_update_schedule`,
-`backend_export_schedules`, `backend_import_schedules` (the contract's `ScheduleRecord`
+`backend_import_schedules` (the contract's `ScheduleRecord`
 rows and `ScheduleImportReport`; per-row errors surfaced as `{"index", "name",
 "error"}`, never swallowed; a name RQ takes as no job id (one holding anything but
 letters, numbers, underscores and dashes), a cadence RQ cannot fire (a relative interval
-among them) or a paused row is a per-row error; the export entered by the platform's own
-export alone, the import by its backup restore alone, a direct call refused). A status
+among them) or a paused row is a per-row error; entered by the platform's backup restore
+alone, a direct call refused). A status
 reply is `{"status", "name"}`; an update given no change replies `skipped` with `No
 changes provided; nothing updated.`
 

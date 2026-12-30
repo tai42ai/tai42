@@ -52,8 +52,8 @@ from tai42_skeleton.operations.settings_profiles import rollback_profile as _rol
 API_CONFIG_DOOR = DoorDeclaration(
     name="api:config",
     identity="caller",
-    thread="one-shot",
-    may_start=("tool-run",),
+    thread="none",
+    may_start=(),
     studio_page="settings",
     owner=__name__,
 )

@@ -97,20 +97,7 @@ CORE_TOOL_DOORS = frozenset(
 )
 
 # The management doors whose request dispatches a backend tool.
-MANAGEMENT_DOORS = frozenset(
-    {
-        "api:schedules",
-        "api:backup",
-        "api:presets",
-        "api:states",
-        "api:templates",
-        "api:storage",
-        "api:jq-library",
-        "api:manifest",
-        "api:config",
-        "api:marketplace",
-    }
-)
+MANAGEMENT_DOORS = frozenset({"api:schedules", "api:backup"})
 
 # The first-party plugins' own doors, declared by their installed distributions.
 FIRST_PARTY_PLUGIN_DOORS = frozenset(
@@ -118,7 +105,7 @@ FIRST_PARTY_PLUGIN_DOORS = frozenset(
         "plugin:tai42/accounts-postgres",
         "plugin:tai42/accounts-postgres:public",
         "plugin:tai42/channel-web",
-        "plugin:tai42/channel-whatsapp",
+        "plugin:tai42/channel-whatsapp:public",
     }
 )
 

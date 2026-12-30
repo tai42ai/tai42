@@ -17,10 +17,18 @@ channel_modules:
   - tai42_channel_web.register
 ```
 
-The only backing store is a plugin-owned Redis holding the session
-registrations, the transcripts, and the pending-question records
-(`CHANNEL_WEB_REDIS_URL`, falling back per-field to the shared `TAI_DEFAULT_*`
-namespace).
+The only backing store is a plugin-owned Redis (`CHANNEL_WEB_REDIS_URL`, falling
+back per-field to the shared `TAI_DEFAULT_*` namespace). It holds the chats — the
+session registrations, the transcripts, and the pending-question and form records —
+and what an operator set on each route: its [entry gate](#entry-gate), the gate's
+entry codes, and its [words](#words).
+
+<Warning>
+Do not empty this store to remove old chats. Clearing it deletes every entry gate and
+entry code with them, so **every gated page opens to anyone with its link** until its gate
+is enabled again, and every route goes back to the built-in words. Old transcripts are
+deleted on their own, `CHANNEL_WEB_TRANSCRIPT_TTL_SECONDS` after their last entry.
+</Warning>
 
 ## Configuration
 
@@ -29,7 +37,7 @@ stream, and entry-gate caps are the tunables.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `CHANNEL_WEB_REDIS_URL` | unset | Connection for the session, transcript, and pending-question store. |
+| `CHANNEL_WEB_REDIS_URL` | unset | Connection for the plugin's store, which holds the chats and each route's entry gate, entry codes, and words. |
 | `CHANNEL_WEB_PAGE_TITLE` | `Chat` | The chat page's `<title>`. |
 | `CHANNEL_WEB_STORE_OFF_TITLE` | `Chat is unavailable` | The heading of the page served while the deployment runs no chat store. |
 | `CHANNEL_WEB_STORE_OFF_TEXT` | `This chat is not switched on. Please contact the site owner.` | The sentence of that page. |

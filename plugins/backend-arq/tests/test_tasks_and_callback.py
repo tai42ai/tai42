@@ -22,8 +22,9 @@ from tai42_kit.utils.schedule_subject import (
 
 from tai42_backend_arq import tasks
 from tai42_backend_arq.settings import ArqSettings, TaskFailedError, arq_settings
+from tai42_backend_arq.task_door import ArqTaskDoor
 
-from .conftest import FakeJob, handle_of
+from .conftest import FakeJob, backend_tools, built_worker, handle_of
 
 _CONTEXT = {
     "door": "api",
@@ -53,9 +54,9 @@ class _Ctx:
 
 async def test_tool_execution_runs_named_tool(stub_app) -> None:
     stub_app.tools.reply = AsyncMock(return_value={"out": 1})
-    ctx = {"redis": _Ctx(), "job_id": "job-9"}
+    ctx = {"redis": _Ctx(), "job_id": "job-9", tasks.JOB_TIMEOUT_KEY: 300}
 
-    out = await tasks.tool_execution(ctx, backend_tool_name="mytool", text="hi")
+    out = await tasks.tool_execution(ctx, {"backend_tool_name": "mytool", "text": "hi"})
 
     assert out == {"out": 1}
     stub_app.tools.reply.assert_awaited_once_with("mytool", {"text": "hi"})
@@ -64,33 +65,35 @@ async def test_tool_execution_runs_named_tool(stub_app) -> None:
 async def test_tool_execution_chains_the_callback_after_the_tool_succeeds(stub_app) -> None:
     stub_app.tools.reply = AsyncMock(return_value={"out": 1})
     redis = _Ctx()
-    ctx = {"redis": redis, "job_id": "job-9"}
+    ctx = {"redis": redis, "job_id": "job-9", tasks.JOB_TIMEOUT_KEY: 300}
 
-    await tasks.tool_execution(ctx, backend_tool_name="mytool", callback_kwargs={"tool": "next"})
+    await tasks.tool_execution(ctx, {"backend_tool_name": "mytool", "callback_kwargs": {"tool": "next"}})
 
     assert redis.enqueued == [("callback_job", "job-9", {"tool": "next"})]
 
 
 async def test_tool_execution_fails_when_its_callback_was_not_confirmed_as_queued(stub_app) -> None:
     stub_app.tools.reply = AsyncMock(return_value={"out": 1})
-    ctx = {"redis": _Ctx(confirms=False), "job_id": "job-9"}
+    ctx = {"redis": _Ctx(confirms=False), "job_id": "job-9", tasks.JOB_TIMEOUT_KEY: 300}
 
     with pytest.raises(RuntimeError, match=r"^arq did not confirm that the callback of job job-9 was queued$"):
-        await tasks.tool_execution(ctx, backend_tool_name="mytool", callback_kwargs={"tool": "next"})
+        await tasks.tool_execution(ctx, {"backend_tool_name": "mytool", "callback_kwargs": {"tool": "next"}})
 
 
 async def test_tool_execution_chains_no_callback_when_the_tool_fails(stub_app) -> None:
     stub_app.tools.reply = AsyncMock(side_effect=RuntimeError("tool blew up"))
     redis = _Ctx()
-    ctx = {"redis": redis, "job_id": "job-9"}
+    ctx = {"redis": redis, "job_id": "job-9", tasks.JOB_TIMEOUT_KEY: 300}
 
     with pytest.raises(RuntimeError, match="tool blew up"):
-        await tasks.tool_execution(ctx, backend_tool_name="mytool", callback_kwargs={"tool": "next"})
+        await tasks.tool_execution(ctx, {"backend_tool_name": "mytool", "callback_kwargs": {"tool": "next"}})
 
     assert redis.enqueued == []
 
 
 # -- callback_job ------------------------------------------------------------------------
+
+_CALLBACK_CTX: dict[str, Any] = {"redis": object(), tasks.JOB_TIMEOUT_KEY: 300}
 
 
 def _bind_job(monkeypatch, job: FakeJob, callback_timeout: int = 5) -> None:
@@ -103,7 +106,7 @@ async def test_callback_job_runs_callback_over_result(monkeypatch, stub_app) -> 
     stub_app.tools.reply = AsyncMock(return_value="chained")
 
     out = await tasks.callback_job(
-        {"redis": object()},
+        _CALLBACK_CTX,
         "job-1",
         {"tool": "next_tool", "expr": {"content": "{v: .value}"}},
     )
@@ -115,13 +118,13 @@ async def test_callback_job_runs_callback_over_result(monkeypatch, stub_app) -> 
 async def test_callback_job_raises_on_a_missing_predecessor(monkeypatch) -> None:
     _bind_job(monkeypatch, FakeJob(statuses=[JobStatus.not_found], result=None))
     with pytest.raises(RuntimeError, match=r"^callback predecessor job job-1 not found$"):
-        await tasks.callback_job({"redis": object()}, "job-1", CallbackSchema())
+        await tasks.callback_job(_CALLBACK_CTX, "job-1", CallbackSchema())
 
 
 async def test_callback_job_raises_on_a_predecessor_unfinished_at_the_timeout(monkeypatch) -> None:
     _bind_job(monkeypatch, FakeJob(statuses=[JobStatus.in_progress], result=None), callback_timeout=0)
     with pytest.raises(TimeoutError, match=r"^callback predecessor job job-1 still in_progress after 0 seconds$"):
-        await tasks.callback_job({"redis": object()}, "job-1", CallbackSchema())
+        await tasks.callback_job(_CALLBACK_CTX, "job-1", CallbackSchema())
 
 
 async def test_a_callback_job_is_cut_ahead_of_its_budget_its_wait_for_the_predecessor_included(monkeypatch) -> None:
@@ -129,9 +132,9 @@ async def test_a_callback_job_is_cut_ahead_of_its_budget_its_wait_for_the_predec
     monkeypatch.setattr(
         tasks, "job_handle", handle_of(lambda *a, **kw: FakeJob(statuses=[JobStatus.in_progress] * 1000, result=None))
     )
-    monkeypatch.setattr(tasks, "arq_settings", lambda: ArqSettings(callback_timeout=30, task_timeout=1))
+    monkeypatch.setattr(tasks, "arq_settings", lambda: ArqSettings(callback_timeout=30))
     with pytest.raises(TimeoutError, match="the run exceeded its 1s time budget"):
-        await tasks.callback_job({"redis": object()}, "job-1", {"tool": "t"})
+        await tasks.callback_job({**_CALLBACK_CTX, tasks.JOB_TIMEOUT_KEY: 1}, "job-1", {"tool": "t"})
 
 
 async def test_callback_job_propagates_unexpected_poll_error(monkeypatch) -> None:
@@ -139,7 +142,7 @@ async def test_callback_job_propagates_unexpected_poll_error(monkeypatch) -> Non
     # is not a domain outcome: it propagates so arq marks the callback job failed.
     _bind_job(monkeypatch, FakeJob(statuses=[ConnectionError("redis gone")], result=None))
     with pytest.raises(ConnectionError, match="redis gone"):
-        await tasks.callback_job({"redis": object()}, "job-1", CallbackSchema())
+        await tasks.callback_job(_CALLBACK_CTX, "job-1", CallbackSchema())
 
 
 async def test_callback_job_raises_the_failed_predecessors_failure(monkeypatch) -> None:
@@ -148,7 +151,7 @@ async def test_callback_job_raises_the_failed_predecessors_failure(monkeypatch) 
         FakeJob(statuses=[JobStatus.complete], result=TaskFailedError("ValueError", "ValueError('job failed')", None)),
     )
     with pytest.raises(TaskFailedError, match="job failed"):
-        await tasks.callback_job({"redis": object()}, "job-1", CallbackSchema())
+        await tasks.callback_job(_CALLBACK_CTX, "job-1", CallbackSchema())
 
 
 async def test_callback_job_raises_when_callback_execution_fails(monkeypatch, stub_app) -> None:
@@ -158,7 +161,7 @@ async def test_callback_job_raises_when_callback_execution_fails(monkeypatch, st
     _bind_job(monkeypatch, FakeJob(statuses=[JobStatus.complete], result={"value": 3}))
     monkeypatch.setattr(tasks, "callback_execution", AsyncMock(side_effect=RuntimeError("callback blew up")))
     with pytest.raises(RuntimeError, match="callback blew up"):
-        await tasks.callback_job({"redis": object()}, "job-1", CallbackSchema(tool="next"))
+        await tasks.callback_job(_CALLBACK_CTX, "job-1", CallbackSchema(tool="next"))
 
 
 async def test_callback_job_raises_an_aborted_predecessor_as_a_failure(monkeypatch) -> None:
@@ -167,7 +170,38 @@ async def test_callback_job_raises_an_aborted_predecessor_as_a_failure(monkeypat
     read as a cancellation of the callback job itself."""
     _bind_job(monkeypatch, FakeJob(statuses=[JobStatus.complete], result=asyncio.CancelledError("CancelledError()")))
     with pytest.raises(TaskFailedError, match=r"CancelledError\(\)"):
-        await tasks.callback_job({"redis": object()}, "job-1", CallbackSchema())
+        await tasks.callback_job(_CALLBACK_CTX, "job-1", CallbackSchema())
+
+
+# -- the worker's own time limit -----------------------------------------------------------
+
+
+# arq's own ``Worker.close`` closes its pool through redis-py's deprecated ``close``.
+@pytest.mark.filterwarnings("ignore:Call to deprecated close:DeprecationWarning")
+@pytest.mark.parametrize("callback", [None, CallbackSchema(tool="slow")], ids=["tool", "callback"])
+async def test_a_job_runs_under_the_time_limit_its_worker_was_started_with(
+    monkeypatch, stub_app, queue, bind_pool, callback: CallbackSchema | None
+) -> None:
+    bind_pool(queue)
+    monkeypatch.setenv("ARQ_TASK_TIMEOUT", "1")
+    reset_all_settings()
+    ended: list[str] = []
+
+    async def body(name: str, arguments: dict[str, Any]) -> str:
+        if name == "slow":
+            await asyncio.sleep(1.2)
+        ended.append(name)
+        return name
+
+    stub_app.tools.reply = body
+    first = "slow" if callback is None else "quick"
+    await ArqTaskDoor().submit((), {arq_settings().tool_name_arg: first}, {}, callback)
+
+    async with built_worker("--burst", "--job-timeout", "30") as runtime:
+        await asyncio.wait_for(runtime.run_on_loop(), 10)
+
+    assert await backend_tools().backend_list_failed_tasks() == []
+    assert ended == (["slow"] if callback is None else ["quick", "slow"])
 
 
 # -- callback_execution -------------------------------------------------------------------
@@ -318,7 +352,7 @@ async def test_callback_job_that_asks_parks_under_the_forwarded_identity(monkeyp
     _bind_job(monkeypatch, FakeJob(statuses=[JobStatus.complete], result={"value": 3}))
     cb = CallbackSchema(tool="follow", carried_kwargs=dict(_FORWARDED))
 
-    out = await tasks.callback_job({"redis": object()}, "job-1", cb)
+    out = await tasks.callback_job(_CALLBACK_CTX, "job-1", cb)
 
     assert out is sentinel
     assert stub_app.interactions.binds == [("continuation", "svc", "fp-1")]

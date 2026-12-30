@@ -281,7 +281,7 @@ def test_principals_create_help_says_what_an_id_may_not_hold(monkeypatch: pytest
         raise AssertionError("help sends no request")
 
     result = run_cli(monkeypatch, handler, ["principals", "create", "--help"])
-    assert "not '.' or '..', with no '/', '\\' or control character" in visible(result.output)
+    assert "not '.' or '..', with no backslash or control character" in visible(result.output)
 
 
 def test_principals_create_kind_choices_are_the_kinds_the_contract_lets_an_administrator_add() -> None:

@@ -14,7 +14,7 @@ from contextlib import AsyncExitStack
 from typing import TYPE_CHECKING, Any
 
 from tai42_contract.app import tai42_app
-from tai42_contract.errors import ErrorKind
+from tai42_contract.errors import FailedCallResultError
 from tai42_contract.monitoring import RunAttribution, TraceContext
 from tai42_contract.ownership import RecordFrame
 from tai42_contract.states.errors import DeferredCallRefusedError
@@ -37,13 +37,12 @@ if TYPE_CHECKING:
     from fastmcp.tools.base import Tool
 
 
-class DeferredCallErrorResultError(Exception):
-    """A deferred tool call came back as an error result; its error kind is the one the result carries."""
+class DeferredCallErrorResultError(FailedCallResultError):
+    """A deferred tool call came back as an error result."""
 
-    def __init__(self, tool: str, text: str, kind: ErrorKind) -> None:
-        """Name the ``tool``, the ``text`` it answered and the failure's ``kind``."""
-        super().__init__(f"tool {tool!r} answered an error: {text}")
-        self.__tai_error_kind__ = kind
+    def __str__(self) -> str:
+        """The tool's name before the text it answered."""
+        return f"tool {self.tool_name!r} answered an error: {self.text}"
 
 
 class _DeferredToolCall(FailureNotingCall):

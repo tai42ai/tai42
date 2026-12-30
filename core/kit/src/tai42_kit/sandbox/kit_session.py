@@ -46,6 +46,7 @@ from tai42_kit.sandbox.exec_kill import KILL_TIMEOUT_SECONDS
 from tai42_kit.sandbox.path_walk import WalkedPath, walk_workspace_path
 from tai42_kit.sandbox.session_lifecycle import read_session_for_command
 from tai42_kit.sandbox.session_marker import check_not_marker, entries_without_marker, is_marker_member
+from tai42_kit.sandbox.tar_hard_links import hard_links_as_copies
 from tai42_kit.sandbox.tar_members import check_tar_members, filter_tar_members
 from tai42_kit.sandbox.tar_stream import directory_put_members
 from tai42_kit.sandbox.verb_failures import failing_as_sandbox_error
@@ -229,7 +230,8 @@ class KitSandboxSession(SandboxSession):
 
         A path under a file is refused, and a put at a directory or at another kind than a regular file. With
         ``directory``, a path at something that is not a directory is refused, and before the runtime unpacks any of
-        it ``data`` that is no tar stream, or holds a member :func:`check_tar_members` refuses.
+        it ``data`` that is no tar stream, or holds a member :func:`check_tar_members` refuses. A hard link to an
+        earlier member lands as a copy of it, which the bound counts; any other is refused.
         """
         limit = self._sandbox.sandbox_settings().put_file_max_bytes
         if len(data) > limit:
@@ -245,11 +247,17 @@ class KitSandboxSession(SandboxSession):
                 if walked.entry is not None and walked.entry.kind != "directory":
                     raise SandboxNotADirectoryError(path)
                 members = await asyncio.to_thread(directory_put_members, data)
+                rewritten = await asyncio.to_thread(hard_links_as_copies, members, data, limit=limit)
+                if rewritten is not data:
+                    # What is judged is what the runtime unpacks.
+                    data = rewritten
+                    members = await asyncio.to_thread(directory_put_members, data)
                 landing = check_tar_members(members, path=walked.path, root=runtime.workspace_path, stat=runtime._stat)
-                await _named(landing, path=path)
+                landed = await _named(landing, path=path)
                 await _named(
                     runtime._put_directory(walked.path, data, existing_directory=walked.existing_directory), path=path
                 )
+                await _named(runtime._finish_directory_put(walked.path, landed), path=path)
                 return
             if walked.entry is not None:
                 _check_regular_file(walked.entry, path)

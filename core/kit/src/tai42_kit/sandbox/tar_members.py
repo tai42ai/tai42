@@ -29,7 +29,6 @@ _CARRIED_TYPES = frozenset({tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE, 
 _REFUSED_TYPE_NAMES = {
     tarfile.CHRTYPE: "a character device",
     tarfile.BLKTYPE: "a block device",
-    tarfile.LNKTYPE: "a hard link",
 }
 
 _DIRECTORY = PathEntry("directory", None)
@@ -45,19 +44,23 @@ _EXTENDING_TYPES = frozenset(
 _NO_SPARSE_MAP = b"0\n".ljust(tarfile.BLOCKSIZE, tarfile.NUL)
 
 
-async def check_tar_members(members: Iterable[tarfile.TarInfo], *, path: str, root: str, stat: PathStat) -> None:
+async def check_tar_members(
+    members: Iterable[tarfile.TarInfo], *, path: str, root: str, stat: PathStat
+) -> dict[str, tarfile.TarInfo]:
     """Refuse a tar that, unpacked in the resolved directory ``path``, writes outside ``root`` or at the marker.
+
+    The answer is, by the absolute path each lands at, the last member of the tar landing there.
 
     Each member is judged where it lands: its name walked from ``path`` through ``stat``'s answers and what the
     members before it lay. A member that is no directory lands in place of the file, link or fifo standing at its name,
     a link there not followed; a file or fifo lands on a directory standing there; a symbolic link named where a
     directory stands raises :class:`SandboxRefusedError`. A symbolic link is carried whatever it points at, since what
-    goes through it is judged. A member that is no directory, regular file, symbolic link or
-    fifo, a hard link among them, raises :class:`SandboxRefusedError`. A member landing outside or named by an absolute
-    path raises :class:`SandboxTarMemberOutsideWorkspaceError`; one landing at the marker,
+    goes through it is judged. A member that is no directory, regular file, symbolic link or fifo raises
+    :class:`SandboxRefusedError`. A member landing outside or named by an absolute path raises
+    :class:`SandboxTarMemberOutsideWorkspaceError`; one landing at the marker,
     :class:`~tai42_contract.sandbox.SandboxPlatformPathError`. Past those, a symbolic link inside ``root`` whose name
-    ends in ``.`` or ``..`` raises :class:`SandboxRefusedError`. The members are a whole tar's, so a refusal comes
-    before any is unpacked.
+    ends in ``.`` or ``..``, and a member under something that is no directory, raise :class:`SandboxRefusedError`.
+    The members are a whole tar's, so a refusal comes before any is unpacked.
     """
     landings = _Landings(path=path, root=root, stat=stat)
     for member in members:
@@ -70,6 +73,12 @@ async def check_tar_members(members: Iterable[tarfile.TarInfo], *, path: str, ro
             await landings.check(member)
         except SandboxPathOutsideWorkspaceError as outside:
             raise SandboxTarMemberOutsideWorkspaceError(member.name) from outside
+    return landings.landed
+
+
+def unpacked_name(name: str) -> str:
+    """A tar's ``name`` as the unpackers read it: each ``..`` taken out with the component before it, a link or not."""
+    return posixpath.normpath(name.lstrip("/"))
 
 
 async def walk_member_landing(
@@ -77,20 +86,22 @@ async def walk_member_landing(
 ) -> tuple[str, str | None]:
     """Where a tar member named ``name``, unpacked in ``path``, lands, and the deepest directory that exists on the way.
 
-    Its name is read as the unpackers read it, each ``..`` taken out with the component before it, a link or not, then
-    walked through ``stat``'s answers. A ``directory`` member is walked whole. Any other lands at its own last
-    component in its walked directory, in place of what stands there: a link there is not followed. A directory
-    standing there is the deepest existing one, kept for the members after it.
+    Its name is read by :func:`unpacked_name`, then walked through ``stat``'s answers. A ``directory`` member is walked
+    whole. Any other lands at its own last component in its walked directory, in place of what stands there: a link
+    there is not followed. A directory standing there is the deepest existing one, kept for the members after it.
+    Under something that is no directory there is no such directory: ``None``.
     """
     # A name ending in "", "." or ".." names a directory, reached through every component, as a directory member is.
     names_a_directory = posixpath.basename(name.rstrip("/")) in ("", ".", "..")
-    name = posixpath.normpath(name.lstrip("/"))
+    name = unpacked_name(name)
     if directory or names_a_directory:
         walked = await walk_workspace_path(posixpath.join(path, name), root=root, stat=stat)
         return walked.path, walked.existing_directory
     head, last = posixpath.split(name)
     walked_head = await walk_workspace_path(posixpath.join(path, head), root=root, stat=stat)
     landing = posixpath.join(walked_head.path, last)
+    if walked_head.entry is not None and walked_head.entry.kind != "directory":
+        return landing, None
     if walked_head.existing_directory != walked_head.path:
         return landing, walked_head.existing_directory
     standing = await stat(landing)
@@ -103,7 +114,8 @@ class _Landings:
     """Where a tar's members land in ``path``, read in the tar's order.
 
     ``_entries`` holds what is at each path: the runtime's answer, asked once, under what the tar's members lay.
-    ``_made`` holds the directories the tar makes, where the runtime has nothing.
+    ``_made`` holds the directories the tar makes, where the runtime has nothing. ``landed`` holds the last member
+    that landed at each path.
     """
 
     def __init__(self, *, path: str, root: str, stat: PathStat) -> None:
@@ -112,6 +124,7 @@ class _Landings:
         self._runtime_stat = stat
         self._entries: dict[str, PathEntry | None] = {}
         self._made: set[str] = set()
+        self.landed: dict[str, tarfile.TarInfo] = {}
 
     async def check(self, member: tarfile.TarInfo) -> None:
         """Refuse ``member`` by where it lands, or keep what it lays for the members after it."""
@@ -131,8 +144,10 @@ class _Landings:
             raise SandboxRefusedError(
                 f"tar member {member.name} is a link named where a directory stands, which a directory put does not lay"
             )
-        if existing_directory is not None:
-            self._lay(landing, _laid_entry(member), existing_directory=existing_directory)
+        if existing_directory is None:
+            raise SandboxRefusedError(f"tar member {member.name} lies under a file")
+        self._lay(landing, _laid_entry(member), existing_directory=existing_directory)
+        self.landed[landing] = member
 
     async def _stat(self, path: str) -> PathEntry | None:
         if path not in self._entries:

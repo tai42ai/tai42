@@ -44,8 +44,18 @@ _Network = Annotated[
         help="The network tier; tai sandbox info prints the provider's. Unset, the most the person's reach allows.",
     ),
 ]
-_Cpu = Annotated[float | None, typer.Option("--cpu", help="CPU cores. Unset, the provider's default.")]
-_MemoryMb = Annotated[int | None, typer.Option("--memory-mb", help="Memory in MiB. Unset, the provider's default.")]
+_Cpu = Annotated[
+    float | None,
+    typer.Option(
+        "--cpu", help="CPU cores. Unset, the provider's default. A limit the provider cannot hold is refused."
+    ),
+]
+_MemoryMb = Annotated[
+    int | None,
+    typer.Option(
+        "--memory-mb", help="Memory in MiB. Unset, the provider's default. A limit the provider cannot hold is refused."
+    ),
+]
 _DiskClass = Annotated[
     str | None,
     typer.Option("--disk-class", help="A disk class named on the provider's page. Unset, the provider's default."),

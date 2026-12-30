@@ -56,10 +56,10 @@ pytestmark = [
 _COULD_NOT_RECEIVE = "That attachment could not be received."
 _SHARED = [{"is_share": True, "text": "the shared message", "channel_id": "C0SHARED"}]
 
-# What one turn carries: its words, the file's kind and name, and where the platform serves the file.
+# What one turn carries: its words, the file's kind, and where the platform serves the file.
 _TURN = (
     '{{key: "{probe}", value: ({{words: .message, kind: (.params.media_kind // ""), '
-    'name: (.params.media_filename // ""), served: (.attachments[0].url // "")}} | tostring)}}'
+    'served: (.attachments[0].url // "")}} | tostring)}}'
 )
 
 
@@ -79,8 +79,8 @@ class _Door:
         )
         return await post_inbound(self.stack, SLACK_INBOUND_PATH, inbound)
 
-    async def turns(self, count: int) -> list[tuple[str, str, str, bool]]:
-        """The ``count`` turns so far, each its words, its file's kind and name, and whether the file is served."""
+    async def turns(self, count: int) -> list[tuple[str, str, bool]]:
+        """The ``count`` turns so far, each its words, its file's kind, and whether the file is served."""
 
         async def answered() -> bool:
             return len(self.slack.sends_matching(self.reply)) >= count
@@ -89,15 +89,7 @@ class _Door:
         records = decoded_records(self.stack, self.probe)
         assert len(records) == count, records
         seen = [json.loads(record["value"]) for record in records]
-        return [
-            (
-                turn["words"],
-                turn["kind"],
-                turn["name"],
-                MEDIA_REFERENCE.fullmatch(turn["served"]) is not None,
-            )
-            for turn in seen
-        ]
+        return [(turn["words"], turn["kind"], MEDIA_REFERENCE.fullmatch(turn["served"]) is not None) for turn in seen]
 
     def picture(self, name: str, *, fail_times: int = 0, team: str = SLACK_TEAM) -> dict[str, Any]:
         """A picture the workspace ``team`` holds, its download failing ``fail_times`` first; its Slack file object."""
@@ -191,8 +183,8 @@ async def test_each_file_is_a_turn_and_only_the_workspaces_own_sees_the_token(
     assert (shared.status_code, shared.json()) == (200, {"status": "accepted"})
 
     assert await door.turns(2) == [
-        ("two pictures", "image", "own.png", True),
-        ("[image]", "image", "elsewhere.png", True),
+        ("two pictures", "image", True),
+        ("[image]", "image", True),
     ]
     (fetched,) = target_server.records[before:]
     assert "authorization" not in {name.lower() for name in fetched.headers}
@@ -218,7 +210,7 @@ async def test_a_second_workspaces_file_and_reply_go_by_its_own_token(
             occurred_in=SLACK_TEAM,
         )
         assert (shared.status_code, shared.json()) == (200, {"status": "accepted"})
-        assert await door.turns(1) == [("R&D: the page (https://example.com/a)", "image", "own.png", True)]
+        assert await door.turns(1) == [("R&D: the page (https://example.com/a)", "image", True)]
         (reply,) = fake_slack.sends_matching(door.reply)
         assert (reply["channel"], reply["token"]) == (channel, token)
         drawn = f"{door.reply} R&amp;D: <https://example.com/b>"
@@ -259,7 +251,7 @@ async def test_a_file_without_its_details_is_looked_up_and_one_slack_withholds_i
         assert (await door.share(channel, files, event_id, text="have a look")).status_code == 200
 
     # The words ride the file that arrived; the notice stands once.
-    assert await door.turns(1) == [("have a look", "image", "later.png", True)]
+    assert await door.turns(1) == [("have a look", "image", True)]
     assert door.told(channel) == [_COULD_NOT_RECEIVE]
     token = channel_account_fields("slack")["bot_token"]
     assert [call.payload for call in door.slack.calls.named("files.info", token)] == [
@@ -277,7 +269,7 @@ async def test_in_a_questions_thread_the_words_answer_and_the_file_does_not(
         ts = post["ts"]
         bare = await door.share(SLACK_DEFAULT_RECIPIENT, [door.picture("first.png")], _event(), thread_ts=ts)
         assert bare.json() == {"status": "accepted"}
-        assert await door.turns(1) == [("[image]", "image", "first.png", True)]
+        assert await door.turns(1) == [("[image]", "image", True)]
         assert await is_pending(stack, stack.port_b, root_token, question)
 
         # The file goes first: a fault there leaves the question to Slack's redelivery, words and all.
@@ -290,7 +282,7 @@ async def test_in_a_questions_thread_the_words_answer_and_the_file_does_not(
         again = await door.share(SLACK_DEFAULT_RECIPIENT, files, event_id, **spoken)
         assert again.json() == {"status": "forwarded"}
         assert await asyncio.wait_for(task, timeout=15.0) == f"{answer} R&D"
-        assert (await door.turns(2))[1] == ("[image]", "image", "second.png", True)
+        assert (await door.turns(2))[1] == ("[image]", "image", True)
         assert door.told(SLACK_DEFAULT_RECIPIENT)[1:] == [UNSUPPORTED_TEXT]
 
 
@@ -303,8 +295,8 @@ async def test_a_passing_fault_leaves_the_message_to_slacks_redelivery(door: _Do
     again = await door.share(channel, files, event_id, text="two pictures")
     assert (again.status_code, again.json()) == (200, {"status": "accepted"})
     assert await door.turns(2) == [
-        ("two pictures", "image", "whole.png", True),
-        ("[image]", "image", "late.png", True),
+        ("two pictures", "image", True),
+        ("[image]", "image", True),
     ]
     assert door.told(channel) == []
 
@@ -321,7 +313,7 @@ async def test_a_shared_message_is_told_and_the_words_beside_it_arrive(door: _Do
     )
     shared = await post_inbound(door.stack, SLACK_INBOUND_PATH, inbound)
     assert (shared.status_code, shared.json()) == (200, {"status": "accepted"})
-    assert await door.turns(1) == [("see R&D on the page (https://example.com/a)", "", "", False)]
+    assert await door.turns(1) == [("see R&D on the page (https://example.com/a)", "", False)]
     assert door.told(channel) == [UNSUPPORTED_TEXT]
 
 
@@ -329,5 +321,5 @@ async def test_a_shared_message_is_told_and_the_file_beside_it_arrives(door: _Do
     channel = _conversation()
     shared = await door.share(channel, [door.picture("beside.png")], _event(), text="and this", attachments=_SHARED)
     assert (shared.status_code, shared.json()) == (200, {"status": "accepted"})
-    assert await door.turns(1) == [("and this", "image", "beside.png", True)]
+    assert await door.turns(1) == [("and this", "image", True)]
     assert door.told(channel) == [UNSUPPORTED_TEXT]

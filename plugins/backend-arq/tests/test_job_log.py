@@ -84,9 +84,9 @@ async def test_the_start_line_keeps_its_try_and_its_delay(
     arguments: dict[str, Any] = {arq_settings().tool_name_arg: "t", "value": value}
     job = await queue.enqueue_job(
         "tool_execution",
+        arguments,
         _job_try=2,
         _defer_until=datetime.now(UTC) - timedelta(seconds=5),
-        **arguments,
     )
     assert job is not None
 

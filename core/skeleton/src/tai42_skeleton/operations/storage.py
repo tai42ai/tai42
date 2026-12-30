@@ -107,8 +107,8 @@ from tai42_skeleton.template.errors import NoStorageProviderError, PartialDirect
 API_STORAGE_DOOR = DoorDeclaration(
     name="api:storage",
     identity="caller",
-    thread="one-shot",
-    may_start=("tool-run",),
+    thread="none",
+    may_start=(),
     studio_page="storage",
     owner=__name__,
 )

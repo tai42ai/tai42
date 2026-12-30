@@ -178,7 +178,7 @@ def test_an_identity_gate_failure_of_its_own_propagates_unchanged(monkeypatch):
                 raise GateDeniedError("not allowed")
 
             monkeypatch.setattr(app._tool_binding, "_bound_execution_identity", lambda: object())
-            monkeypatch.setattr(app._tool_binding, "_authorize_execution_dispatch", _deny)
+            monkeypatch.setattr("tai42_skeleton.authz.execution.authorize_bound_dispatch", _deny)
 
             with pytest.raises(GateDeniedError):
                 await handle.invoke({"q": "x"})

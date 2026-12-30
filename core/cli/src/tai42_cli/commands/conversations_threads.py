@@ -66,8 +66,11 @@ def get_transcript(
     r"""Read one thread's transcript.
 
     Read by the route's owner and those it is shared with, and on an api-door route by the
-    principal the thread's id names. The route's owner gets whole records; every other reader
-    the caller-safe projection. An unknown thread, or a route out of reach, is a plain 404.
+    principal the thread's id names or, on a linked person's thread, the principal one of the
+    person's addresses on the route names, who reads its own records on that route. The route's
+    owner gets whole records; every other reader the caller-safe projection. An unknown thread, or
+    a route out of reach, is a plain 404. On such a principal's read of a linked person's thread
+    ``total`` counts the page's matches, and an empty result is an empty page.
 
     ``--order asc`` (the default) reads oldest first; ``--order desc`` reads newest first,
     so the first page always holds the latest messages — the order a live tail wants. Each page

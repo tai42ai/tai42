@@ -4,6 +4,8 @@ Over ``ownership_stack`` (access control on, the fake sandbox provider, sessions
 
 - a session keeps the profile's name and its five values, which are what its sandbox is created with, and a sharee's
   is made from the owner's profile, whoever reaches it;
+- a CPU or memory limit, which the provider here does not hold, is refused as a profile naming it is saved, and an
+  edit that leaves a standing one as it is saves;
 - a change of the profile's values, or of the profile the template names, reaches the next open and no session that
   stands; a fork reads its own version's profile anew;
 - a profile unshared from the template's owner, disabled or deleted refuses the next open and the next fork, and a
@@ -24,8 +26,10 @@ import pytest
 from tai42_contract.sandbox_profiles import DEFAULT_SANDBOX_PROFILE
 
 from tai42_e2e.httpapi import ApiClient, refusal_of
-from tai42_e2e.sandbox_profiles import create_sandbox_profile, sandbox_profile_path
+from tai42_e2e.index_pages import listed_rows
+from tai42_e2e.sandbox_profiles import SANDBOX_PROFILES_PATH, create_sandbox_profile, sandbox_profile_path
 from tai42_e2e.seeded_records import seed_sandbox_profile
+from tai42_e2e.seeding import ROOT_OWNER_ID
 from tai42_e2e.session_log import event, input_reply
 from tai42_e2e.session_rows import session_compute, state
 from tai42_e2e.session_setup import close, opened, person_key, template
@@ -84,7 +88,7 @@ async def test_a_sharee_s_session_is_made_with_the_values_of_the_owner_s_profile
     stack = ownership_stack
     root, owner, sharee = stack.api(), person_key(stack, uniq), person_key(stack, uniq)
     owner_api, sharee_api = owner.api(stack.base_url()), sharee.api(stack.base_url())
-    limits = {"network": "none", "cpu": 0.5, "memory_mb": 512, "disk_class": "fast-ssd", "idle_seconds": 900}
+    limits: dict[str, Any] = {"network": "none", "disk_class": "fast-ssd", "idle_seconds": 900}
     profile = await create_sandbox_profile(root, uniq, shared_with=[owner.owner_id], **limits)
     agent = await template(owner_api, uniq, sandbox_profile=profile)
     await owner_api.post(f"/api/agents/{agent}/share", json={"with": [sharee.owner_id]})
@@ -93,16 +97,33 @@ async def test_a_sharee_s_session_is_made_with_the_values_of_the_owner_s_profile
         out_of_reach("sandbox profile", profile),
     )
 
-    session = (await sharee_api.post("/api/sessions", json={"agent": agent}))["id"]
+    session = await opened(sharee_api, agent)
 
-    assert await _snapshot(sharee_api, session) == {"sandbox_profile": profile, **limits}
-    # The provider caps nothing, so it refuses the create by the caps the create asks for.
-    failed = await event(sharee_api, session, "session.failed")
-    assert failed["data"] == {
-        "code": "create_refused",
-        "message": "this provider does not enforce the resource caps cpu, memory_mb",
-    }
+    held = {"sandbox_profile": profile, "cpu": None, "memory_mb": None}
+    assert await _snapshot(sharee_api, session) == {**held, **limits}
     await close(sharee_api, session)
+
+
+async def test_a_cap_the_provider_cannot_hold_is_refused_at_the_create_and_the_edit(
+    ownership_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    root = ownership_stack.api()
+    name, standing = uniq("capped"), await create_sandbox_profile(root, uniq)
+    before = await root.get(sandbox_profile_path(standing))
+    refusal = "this provider does not enforce the resource caps"
+
+    body = {"name": name, "idle_seconds": 60, "cpu": 0.5, "memory_mb": 512}
+    assert await root.post(SANDBOX_PROFILES_PATH, json=body, expect=400) == {"error": f"{refusal} cpu, memory_mb"}
+    assert name not in await listed_rows(root, SANDBOX_PROFILES_PATH)
+    refused = await root.put(sandbox_profile_path(standing), json={"memory_mb": 512}, expect=400)
+    assert refused == {"error": f"{refusal} memory_mb"}
+    assert await root.get(sandbox_profile_path(standing)) == before
+
+    # Written past the save, as a restored backup writes one.
+    restored = uniq("restored")
+    seed_sandbox_profile(ownership_stack, restored, owner=ROOT_OWNER_ID, idle_seconds=60, cpu=0.5)
+    edited = await root.put(sandbox_profile_path(restored), json={"description": "x", "cpu": 0.5})
+    assert (edited["description"], edited["cpu"]) == ("x", 0.5)
 
 
 async def test_a_change_of_values_reaches_the_next_open_and_fork_and_no_session_that_stands(

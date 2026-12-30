@@ -1,8 +1,8 @@
 """The schedule store: the vendor's durable home of a backend's schedules.
 
 A backend implements :class:`ScheduleStore` over its own schedule storage; the platform's
-schedule tools (list, get, update, pause, resume, run now, exists, delete, export, import)
-read and write through it. Its :class:`ScheduleWriter` part is what every write door needs
+schedule tools (list, get, update, pause, resume, run now, exists, delete, import) and
+its in-process read of every schedule go through it. Its :class:`ScheduleWriter` part is what every write door needs
 (the schedule branch tool included): the one writer, and the names and cadences it honours. A read hands
 back a :class:`StoredSchedule`: the definition as stored, the fired target's kind and name still
 inside its ``kwargs``.

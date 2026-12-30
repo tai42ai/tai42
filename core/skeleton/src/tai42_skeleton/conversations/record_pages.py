@@ -59,8 +59,8 @@ class TranscriptPage:
 
     Oldest first by default, newest first under ``newest_first``. For an unfiltered read that total
     is the thread's indexed record count and a ``total`` of 0 is a thread the index no longer holds
-    at all; for a ``q`` search it is the number of matches this page of a bounded scan FOUND.
-    ``examined`` is how many records this page looked at. ``truncated`` is True when a search spent
+    at all; for a filtered read it is the number of matches this page of a bounded scan FOUND.
+    ``examined`` is how many records this page looked at. ``truncated`` is True when a filtered read spent
     its budget before the index was exhausted, so matches may lie past ``next`` — surfaced LOUDLY,
     never a silent cut. ``next`` is the place in the thread's index the next page reads after,
     ``None`` when no record lies past the page.

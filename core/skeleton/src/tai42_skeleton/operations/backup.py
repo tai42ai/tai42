@@ -18,7 +18,6 @@ router and reaches these shared helpers from here.
 
 from __future__ import annotations
 
-import inspect
 import logging
 from typing import Any
 
@@ -53,13 +52,6 @@ class BackupImport(BaseModel):
     # Per keyed record: ``skip`` (default) leaves an existing record untouched,
     # ``overwrite`` upserts it. Mode-less sections (manifest, env, tokens) ignore it.
     mode: BackupMode = "skip"
-
-
-async def _maybe_await(value: Any) -> Any:
-    """Await ``value`` when a section's exporter/importer was async; a sync one returns directly."""
-    if inspect.isawaitable(value):
-        return await value
-    return value
 
 
 def _registered_section_names() -> set[str]:

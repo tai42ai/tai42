@@ -532,9 +532,9 @@ class _PgCursor:
                     p["policy_data"] = _unwrap(policy_data)
                     p["condition"] = _unwrap(condition)
                     self.rowcount = 1
-        elif norm.startswith("SELECT DISTINCT scope_id FROM access_control_routes WHERE url = ANY"):
+        elif norm.startswith("SELECT url, scope_id, pattern FROM access_control_routes WHERE url = ANY"):
             (urls,) = params
-            self._all = [(scope_id,) for scope_id in {r["scope_id"] for r in pg.routes if r["url"] in urls}]
+            self._all = [(r["url"], r["scope_id"], r["pattern"]) for r in pg.routes if r["url"] in urls]
         elif norm.startswith("SELECT url, scope_id FROM access_control_routes"):
             matched = pg.routes
             if "<>" in norm:

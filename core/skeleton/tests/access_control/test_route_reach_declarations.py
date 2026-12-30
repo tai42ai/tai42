@@ -42,7 +42,7 @@ from tai42_skeleton.access_control.policy import policy_enforcer
 from tai42_skeleton.access_control.projection import _build_admits
 from tai42_skeleton.access_control.role_surface import EDITOR_JQ, VIEWER_JQ
 from tai42_skeleton.access_control.settings import AccessControlSettings, access_control_settings
-from tai42_skeleton.access_control.standing import resolve_standing
+from tai42_skeleton.access_control.standing import live_contexts, resolve_standing
 from tai42_skeleton.access_control.user import TaiUser
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.app.mount_map import bind_module
@@ -187,8 +187,8 @@ class _Doors:
         enforcer = policy_enforcer(access_control_settings())
         version = await enforcer.current_policy_version()
         standing = await resolve_standing(enforcer, caller, version=version, verified_claims={})
-        context = await enforcer.get_live_context(caller)
-        admits = await _build_admits(enforcer, standing, standing.effective_scopes, {}, context, caller, version)
+        contexts = await live_contexts(enforcer, standing)
+        admits = await _build_admits(enforcer, standing, standing.effective_scopes, {}, contexts, caller, version)
         async with bound_conditions_view(standing):
             return await admits(path, method)
 

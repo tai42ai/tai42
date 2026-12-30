@@ -24,7 +24,7 @@ from tai42_e2e.manifests import build_channel_accounts_stack
 from tai42_e2e.manifests.sessions import RECORDING_CHANNEL_MODULE
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.team_things import act_on_team_thing
-from tai42_e2e.tool_runs import run_result
+from tai42_e2e.tool_calls import answer_of, call_as
 from tai42_e2e.variants import Variants
 from tai42_e2e_fixtures.line_steps import line_identity
 from tai42_e2e_fixtures.recording_channel_names import RECORDING_CHANNEL
@@ -184,7 +184,8 @@ async def test_the_event_tool_takes_a_line_route_by_its_name_and_the_answer_goes
     await wait_sends_to(stack, LINE_CHANNEL, sender)
 
     event = {"event_id": uniq("event"), "kind": "status", "payload": {"text": "it is ready"}}
-    await run_result(person.api, "send_conversation_event", {"route_name": name, "event": event, "address": sender})
+    arguments = {"route_name": name, "event": event, "address": sender}
+    answer_of(await call_as(stack, person.token, "send_conversation_event", arguments))
 
     sent = await wait_sends_to(stack, LINE_CHANNEL, sender, count=2)
     assert [(send["text"], send["connection_id"]) for send in sent] == [

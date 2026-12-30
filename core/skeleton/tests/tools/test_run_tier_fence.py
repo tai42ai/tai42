@@ -20,7 +20,7 @@ from typing import cast
 from unittest.mock import MagicMock
 
 import pytest
-from tai42_contract.app import RouteAction
+from tai42_contract.app import RouteAction, tai42_app
 from tai42_contract.tools import ClientToolError
 
 import tai42_skeleton.operations._authority as authority
@@ -92,6 +92,7 @@ def _binding(
     app_mock.preset_manager.get_spec.side_effect = _get_spec
     binding = ToolBinding(app_mock)
     app_mock._tool_binding = binding
+    tai42_app.bind(app_mock)
     binding.get_tool = async_returning(function_tool_running(_echo))  # type: ignore[method-assign]
     return binding
 

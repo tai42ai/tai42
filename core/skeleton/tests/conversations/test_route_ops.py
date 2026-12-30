@@ -20,6 +20,7 @@ from tai42_kit.clients.testing import client_ctx_yielding
 from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.app.ownership_facet import OwnershipFacet
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.record_scripts import _DROP_ROUTE_THREADS_LUA
 from tai42_skeleton.conversations.records import ConversationRecordStore
@@ -39,6 +40,7 @@ from .._fakes.jq_owner_views import serve_owner_views
 from .._fakes.live_principals import every_owner_live
 from .._fakes.memory_resource_manager import resource_manager_holding
 from .._fakes.memory_storage import InMemoryTextStorage
+from .._fakes.owned_records import FixtureRecord, registered_records
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.session_target_owner import sessions_owned_by
 from .._fakes.stored_file_ownership import HeldStoredFiles, install_stored_file_ownership
@@ -1465,13 +1467,17 @@ async def test_bound_route_recheck_refuses_a_save_that_would_break_it(wired, mon
     )
     # The write-chain helper reads routes through the conversations module's manager.
     monkeypatch.setattr(conv_pkg, "get_conversations_manager", lambda: wired)
+    own = FixtureRecord(owner="svc")
+    monkeypatch.setattr(instance.app, "ownership", OwnershipFacet(instance.app), raising=False)
+    registered_records(monkeypatch, {"routes": {"r1": own}, "presets": {"echo-preset": own}})
 
     good = PresetBody(base_tool="echo-tool", description="d", fixed_kwargs={})
-    await assert_bound_routes_still_bind("echo-preset", good, SaveWrite())  # the new version still binds → no refusal
+    # The new version still binds → no refusal.
+    await assert_bound_routes_still_bind("echo-preset", good, SaveWrite(), active=good)
 
     bad = PresetBody(base_tool="echo-tool", description="d", fixed_kwargs={"broken": True})
     with pytest.raises(ConflictError) as refused:
-        await assert_bound_routes_still_bind("echo-preset", bad, SaveWrite())
+        await assert_bound_routes_still_bind("echo-preset", bad, SaveWrite(), active=good)
     assert str(refused.value) == (
         "preset 'echo-preset' cannot be saved — the new version would leave conversation route(s) unable to "
         "bind: route 'r1', bound to preset 'echo-preset': the new version cannot bind it "
@@ -1481,12 +1487,15 @@ async def test_bound_route_recheck_refuses_a_save_that_would_break_it(wired, mon
 
 async def test_bound_route_recheck_ignores_a_preset_no_route_binds(wired, monkeypatch):
     """A save of a preset no route targets is never refused by the re-check."""
+    from tai42_contract.presets import PresetBody
+
     import tai42_skeleton.conversations as conv_pkg
     from tai42_skeleton.operations.presets.bound_route_gate import SaveWrite, assert_bound_routes_still_bind
 
     monkeypatch.setattr(conv_pkg, "get_conversations_manager", lambda: wired)
     # No routes exist at all — the re-check finds nothing to refuse.
-    await assert_bound_routes_still_bind("echo-preset", None, SaveWrite())
+    body = PresetBody(base_tool="echo-tool", description="d")
+    await assert_bound_routes_still_bind("echo-preset", body, SaveWrite(), active=body)
 
 
 async def test_a_route_bound_to_the_preset_is_a_delete_holder(wired, monkeypatch):

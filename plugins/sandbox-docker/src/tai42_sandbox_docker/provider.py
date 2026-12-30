@@ -62,6 +62,7 @@ from tai42_kit.sandbox import (
 )
 from tai42_kit.sandbox.create_checks import check_prepare_reach
 from tai42_kit.sandbox.network import ReachPolicy
+from tai42_kit.sandbox.verb_failures import failing_as_sandbox_error
 from tai42_kit.utils.uncancellable_wait import finish_after_failure
 
 from tai42_sandbox_docker.attach import ExecAttacher
@@ -70,9 +71,12 @@ from tai42_sandbox_docker.container_config import (
     MARKER_MAKE,
     build_container_config,
     container_name,
+    effective_caps,
+    engine_caps,
     label_filter,
     random_mac_address,
     refuse_unenforceable,
+    refuse_unheld_by_engine,
     reported_caps,
     session_image,
     volume_name,
@@ -162,6 +166,20 @@ class DockerSandbox(ManagedSandbox):
             environment=SandboxEnvironmentCapability(form="image", apt=True, custom_image=True),
         )
 
+    @failing_as_sandbox_error
+    async def refuse_unheld_caps(self, *, cpu: float | None, memory_mb: int | None) -> None:
+        """Refuse a cap given that the engine cannot hold; it is asked only where there is one."""
+        if cpu is None and memory_mb is None:
+            return
+        docker = await self._engine.client()
+        async with self._engine.typed_errors():
+            info = await docker.system.info()
+        refuse_unheld_by_engine(cpu, memory_mb, held=engine_caps(info))
+
+    def _effective_caps(self, spec: SandboxSessionSpec) -> tuple[float | None, int | None]:
+        settings = self._settings()
+        return effective_caps(spec.cpu, spec.memory_mb, settings.default_cpu, settings.default_memory_mb)
+
     async def _ready_engine_for(self, spec: SandboxSessionSpec, image: str | None) -> None:
         """Refuse what of ``spec`` the engine cannot enforce, then ready the engine for ``image`` on its tier."""
         settings = self._settings()
@@ -225,6 +243,7 @@ class DockerSandbox(ManagedSandbox):
         config = build_container_config(
             spec,
             image=image,
+            image_user=await self._image_user(docker, image),
             markers=markers,
             mac_address=mac_address,
             default_cpu=settings.default_cpu,
@@ -441,10 +460,7 @@ class DockerSandbox(ManagedSandbox):
         """
         base_image = str(definition.base_image)
         await self._ready_engine("egress", base_image)
-        async with self._engine.typed_errors():
-            # An engine may leave the field out for an image that names no user.
-            base_user = (await docker.images.inspect(base_image))["Config"].get("User", "")
-        context = build_context(environment_dockerfile(definition, base_user))
+        context = build_context(environment_dockerfile(definition, await self._image_user(docker, base_image)))
         async with contextlib.AsyncExitStack() as build:
             async with self._filter_installed(docker) as reach:
                 check_prepare_reach(definition, reach)
@@ -462,6 +478,12 @@ class DockerSandbox(ManagedSandbox):
                     )
             async with self._engine.typed_errors():
                 await read_build_output(response.content, cache_key, renew)
+
+    async def _image_user(self, docker: Any, name: str) -> str:
+        """The user the engine's image ``name`` names; ``""`` where it names none."""
+        async with self._engine.typed_errors():
+            # An engine may leave the field out for an image that names no user.
+            return (await docker.images.inspect(name))["Config"].get("User", "")
 
     async def _image_id(self, docker: Any, name: str) -> str | None:
         """The id of the engine's image ``name``; ``None`` where none stands under it."""

@@ -1,12 +1,12 @@
 """A fake scheduling backend for the schedule door tests: the contract's names and models, in memory.
 
 It implements the protocol a real backend implements — the marker tools
-(``backend_list_schedules`` / ``backend_delete_schedule``), the backup pair
-(``backend_export_schedules`` / ``backend_import_schedules``) and, in the sibling
+(``backend_list_schedules`` / ``backend_delete_schedule``), the backup's
+``backend_import_schedules``, the schedule store it registers and, in the sibling
 ``schedule_ext`` module, the ``schedule_task`` extension — over one in-memory store. Each
 stored job carries its fired tool under :data:`TOOL_NAME_KEY`, a key that is NOT the
 platform's default tool-name argument, so the platform can only learn a schedule's tool
-from the ``target_name`` field the backend splits out.
+from the ``target_name`` field the kit splits out.
 
 ``demo_report`` records every invocation, so a guard that must never reach the base tool is
 proved by an empty record. ``plain_task`` has no schedule branch, so scheduling it on a
@@ -14,7 +14,8 @@ cadence raises the missing-extension error. ``list_rows_override`` makes the lis
 whatever a test sets, so a malformed backend answer can be exercised.
 """
 
-from typing import Any
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
 
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import (
@@ -25,16 +26,38 @@ from tai42_contract.backend import (
     ScheduleListRow,
     ScheduleOwnership,
     ScheduleRecord,
+    StoredSchedule,
 )
+from tai42_kit.backend import register_schedule_store
+from tai42_kit.backend.schedule_writes import fired_kwargs, split_fired_target
+
+if TYPE_CHECKING:
+    from tai42_contract.backend import ScheduleStore
+    from tai42_kit.backend import BackendDispatchSettings
 
 #: The fake backend's own tool-name key inside a stored job's kwargs.
 TOOL_NAME_KEY = "fake_target"
 
 
 demo_calls: list[dict] = []
-#: name -> {"args", "kwargs" (with TOOL_NAME_KEY), "cadence" (dumped), "paused", "ownership" (dumped)}
+#: name -> {"args", "kwargs" (as the job fires, its target among them), "cadence" (dumped), "paused",
+#: "ownership" (dumped)}
 store: dict[str, dict[str, Any]] = {}
 list_rows_override: list[Any] | None = None
+
+
+class _Store:
+    """The registered store: the entries of :data:`store` as a backend answers them."""
+
+    async def read_all(self) -> list[StoredSchedule]:
+        return [StoredSchedule.model_validate({"name": name, **entry}) for name, entry in store.items()]
+
+
+def _settings() -> "BackendDispatchSettings":
+    return cast("BackendDispatchSettings", SimpleNamespace(tool_name_arg=TOOL_NAME_KEY))
+
+
+register_schedule_store(cast("ScheduleStore", _Store()), _settings)
 
 
 @tai42_app.tools.tool
@@ -79,7 +102,7 @@ def backend_get_schedule(name: str) -> dict:
     entry = store.get(name)
     if entry is None:
         return {"status": "not_found", "name": name}
-    return {"name": name, "kwargs": {k: v for k, v in entry["kwargs"].items() if k != TOOL_NAME_KEY}}
+    return {"name": name, "kwargs": split_fired_target(name, entry["kwargs"], TOOL_NAME_KEY)[2]}
 
 
 @tai42_app.tools.tool
@@ -87,28 +110,6 @@ def backend_delete_schedule(name: str) -> dict:
     """Remove a stored schedule."""
     store.pop(name, None)
     return {"status": "deleted", "name": name}
-
-
-@tai42_app.tools.tool
-def backend_export_schedules() -> list:
-    """Every stored schedule as a ``ScheduleRecord`` dump, the tool split out of its own key."""
-    records = []
-    for name, entry in store.items():
-        kwargs = dict(entry["kwargs"])
-        tool = kwargs.pop(TOOL_NAME_KEY)
-        records.append(
-            ScheduleRecord(
-                name=name,
-                target_kind="tool",
-                target_name=tool,
-                args=entry["args"],
-                kwargs=kwargs,
-                cadence=SCHEDULE_CADENCE_ADAPTER.validate_python(entry["cadence"]),
-                paused=entry["paused"],
-                ownership=entry["ownership"],
-            ).model_dump(mode="json")
-        )
-    return records
 
 
 @tai42_app.tools.tool
@@ -129,7 +130,7 @@ def backend_import_schedules(schedules: list[dict], mode: ScheduleImportMode = "
             continue
         store[record.name] = {
             "args": record.args,
-            "kwargs": {**record.kwargs, TOOL_NAME_KEY: record.target_name},
+            "kwargs": fired_kwargs(record, TOOL_NAME_KEY),
             "cadence": record.cadence.model_dump(mode="json"),
             "paused": record.paused,
             "ownership": record.ownership.model_dump(mode="json"),

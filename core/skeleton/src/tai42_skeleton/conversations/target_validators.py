@@ -3,8 +3,8 @@
 The body behind ``app.conversations.register_target_validator``: a plugin registers a bind
 validator for the one target it OWNS, keyed ``(kind, name)``. The route bind check
 (:func:`target_bind_refusal_lines`) resolves a route's target to its registered owner (an agent
-template or a session is its own name; a tool walks its ``parent_tool`` chain, so a preset inherits
-its base tool's owner), runs the platform's OWN rules plus that one owner validator, and returns the refusal
+template or a session is its own name; a tool settles on its base tool, so a preset and an extension
+branch inherit its owner), runs the platform's OWN rules plus that one owner validator, and returns the refusal
 lines a route write joins into the 422. The validators are passed the route's full create model
 and the target's candidate body, so an owner can judge a not-yet-active version of the target.
 
@@ -16,7 +16,6 @@ target's bind gate out from under it.
 
 from __future__ import annotations
 
-from fastmcp.tools.tool_transform import TransformedTool
 from tai42_contract.conversations import (
     ConversationRoute,
     ConversationRouteCreate,
@@ -28,6 +27,7 @@ from tai42_contract.presets import PresetBody
 from tai42_contract.presets.errors import PresetNotFoundError
 from tai42_kit.db import component_store_configured
 
+from tai42_skeleton.core.settled_name import settle_name
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.presets.baked import baked_closest_to_base
 
@@ -109,36 +109,28 @@ async def runs_model_call(target_name: str) -> bool:
     return await instance.app.tools.run_kind(target_name) == MODEL_CALL_RUN_KIND
 
 
-async def _resolve_base_tool_name(target_name: str) -> str:
-    """Walk a tool target's ``parent_tool`` chain to its root base tool name.
+def _resolve_base_tool_name(target_name: str) -> str:
+    """The base tool a tool target runs, reached through the presets and extension branches over it.
 
-    A preset is a transform of its base tool, so a preset resolves to the base tool it is built on.
     A name the live registry does not know resolves to itself — its existence is asserted before the
     bind check runs, so a miss here is nothing to walk.
     """
     from tai42_skeleton.app import instance
-    from tai42_skeleton.tools.binding import UnknownToolError
 
-    try:
-        tool_obj = await instance.app.tools.get_tool(target_name)
-    except UnknownToolError:
-        return target_name
-    while isinstance(tool_obj, TransformedTool):
-        tool_obj = tool_obj.parent_tool
-    return tool_obj.name
+    return settle_name(target_name, presets=instance.app.preset_manager, branches=instance.app.tools)
 
 
-async def _resolve_target_owner(create: ConversationRouteCreate) -> tuple[str, str]:
+def _resolve_target_owner(create: ConversationRouteCreate) -> tuple[str, str]:
     """The ``(kind, name)`` a route's target RESOLVES to.
 
-    An ``agent`` template or a ``session`` target is its own name. A ``tool`` target walks its
-    ``parent_tool`` chain to its base tool. This is the owner the registered validator — and the
+    An ``agent`` template or a ``session`` target is its own name. A ``tool`` target settles
+    on its base tool. This is the owner the registered validator — and the
     platform's asking-model-call rule — key on, so a second name for the same thing cannot bind around
     a check.
     """
     if create.target_kind != "tool":
         return (create.target_kind, create.target_name)
-    return ("tool", await _resolve_base_tool_name(create.target_name))
+    return ("tool", _resolve_base_tool_name(create.target_name))
 
 
 async def _platform_target_lines(
@@ -149,8 +141,10 @@ async def _platform_target_lines(
     A ``tool`` target that resolves to a model call whose ``tools``, as the target bakes them, name ``ask`` must carry
     both ``reply_expr`` (to map the run's question back to a reply) and ``resume_expr`` (to resume the paused run), or
     a caller-ask on the turn has no path back. Any other target carries no platform bind rule here. The refusal line
-    names the preset and the model call it runs.
+    names the preset, for a branch the one it was produced from, and the model call it runs.
     """
+    from tai42_skeleton.app import instance
+
     kind, name = owner
     if kind != "tool" or create.target_name == name or not await runs_model_call(name):
         return []
@@ -162,7 +156,7 @@ async def _platform_target_lines(
     if not missing:
         return []
     return [
-        f"preset {create.target_name!r} runs model call {name!r}, which can ask its caller "
+        f"preset {instance.app.tools.base_of(create.target_name)!r} runs model call {name!r}, which can ask its caller "
         f"(its tools include {CALLER_ASK_TOOL!r}) "
         f"but the route declares no {' and no '.join(missing)}: a caller-ask has no reply/resume path"
     ]
@@ -174,13 +168,14 @@ async def target_bind_refusal_lines(create: ConversationRouteCreate, candidate_b
     Resolves the route's target to its registered owner, runs the platform's own rules (the
     asking model call's reply/resume rule, by resolution) plus the one validator registered for that owner,
     and returns the joined refusal lines (empty = allow). ``candidate_body`` is the target's stored
-    body (a preset's body, or ``None`` when the target is not a preset); it lets the owner — and the
+    body (a preset's body, for an extension branch its preset's, or ``None`` when no preset stands behind
+    the target); it lets the owner — and the
     platform rule — judge a not-yet-active version of the target. The target's existence is asserted before
     this runs, so a name with no live target is nothing to validate here.
     """
     from tai42_skeleton.app import instance
 
-    owner = await _resolve_target_owner(create)
+    owner = _resolve_target_owner(create)
     lines = await _platform_target_lines(create, candidate_body, owner)
     validator = instance.app.target_validator(*owner)
     if validator is not None:
@@ -189,10 +184,11 @@ async def target_bind_refusal_lines(create: ConversationRouteCreate, candidate_b
 
 
 async def active_target_candidate_body(target_kind: str, target_name: str) -> PresetBody | None:
-    """The target's active stored body, or ``None`` when the target is not a preset.
+    """The target's active stored body, or ``None`` when no preset stands behind the target.
 
     The candidate body the bind check judges on the create/import path (where the target's active
-    version IS the candidate). A ``tool`` target that is a preset yields its active body; an agent
+    version IS the candidate). A ``tool`` target that is a preset, or an extension branch of
+    one, yields the preset's active body; an agent
     template, a base tool, or a store-less deployment yields ``None``.
     """
     from tai42_skeleton.app import instance
@@ -200,6 +196,6 @@ async def active_target_candidate_body(target_kind: str, target_name: str) -> Pr
     if target_kind != "tool" or not component_store_configured(SKELETON_COMPONENT):
         return None
     try:
-        return await instance.app.presets.store.get_active_body(target_name)
+        return await instance.app.presets.store.get_active_body(instance.app.tools.base_of(target_name))
     except PresetNotFoundError:
         return None

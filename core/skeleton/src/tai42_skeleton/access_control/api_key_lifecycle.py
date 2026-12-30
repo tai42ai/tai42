@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM, UNIVERSAL_SCOPE
-from tai42_contract.template import TemplatedText
+from tai42_contract.template import TemplatedText, TemplateRenderError
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
@@ -44,6 +44,7 @@ from tai42_skeleton.access_control.management import (
     is_minted_policy,
     write_principal_policy_held,
 )
+from tai42_skeleton.access_control.policy import RenderedCondition, render_condition
 from tai42_skeleton.access_control.policy_rows import refuse_disabled_claim_at_mint
 from tai42_skeleton.access_control.settings import AccessControlSettings, access_control_settings
 from tai42_skeleton.access_control.store import access_control_store
@@ -84,6 +85,24 @@ def _orphaned_key_refusal(user_id: str) -> ValueError:
     )
 
 
+def refuse_empty_render(rendered: RenderedCondition) -> None:
+    """Raise ``ValueError`` for a configured condition that rendered empty, which every door denies."""
+    if rendered.configured and not rendered.text:
+        raise ValueError(
+            "condition renders empty, which denies at enforcement and would lock the key out; "
+            "author a condition that renders to a non-empty jq expression"
+        )
+
+
+async def _refuse_empty_condition(condition: TemplatedText | None) -> None:
+    """Refuse a condition that renders empty or does not render as authored; ``ValueError`` names why."""
+    try:
+        rendered = await render_condition(condition)
+    except TemplateRenderError as exc:
+        raise ValueError(str(exc)) from exc
+    refuse_empty_render(rendered)
+
+
 async def _refuse_unmintable_policy(
     scopes: list[str], policy_data: dict[str, Any] | None, condition: TemplatedText | None
 ) -> None:
@@ -106,6 +125,7 @@ async def _refuse_unmintable_policy(
         for scope in scopes:
             if scope != UNIVERSAL_SCOPE and scope not in valid:
                 raise ValueError(f"scope {scope!r} does not exist or has no urls assigned")
+    await _refuse_empty_condition(condition)
 
 
 async def add_user_api_key(
@@ -152,8 +172,8 @@ async def add_user_api_key(
     owner is not an enabled principal (unless ``owner_may_be_disabled``), if
     ``policy_data`` carries the ``disabled`` claim, if the key has neither a scope nor a
     condition, if any requested scope does not exist (has
-    no url mapping), or if the condition names a stored template id the store lacks — all
-    checked BEFORE any write, so a user error never leaves a half-provisioned key. Then:
+    no url mapping), or if the condition names a stored template id the store lacks, renders
+    empty or does not render — all checked BEFORE any write, so a user error never leaves a half-provisioned key. Then:
 
     1. the provider's ``provision`` writes the identity/key record FIRST — the key
        authenticates but GRANTS NOTHING until the policy below exists;
@@ -237,6 +257,7 @@ async def _edit_principal_policy(
     async def write(guard: PrincipalGuard, holds: AsyncExitStack) -> dict[str, Any] | None:
         if isinstance(condition, TemplatedText):
             await holds.enter_async_context(hold_principal_condition_files(user_id, condition))
+            await _refuse_empty_condition(condition)
         return await guard.update_policy_fields(user_id, updates)
 
     return await write_principal_policy_held(access_control_store().principal_guard_txn(), write)
@@ -263,7 +284,7 @@ async def edit_user_payload(
     (the key's own use of the file), or, on a principal's own row, names a stored id the records
     lack or a stored file not shared with everyone (checked before any write, the files it names
     then held through the write's commit and its invalidation; a stored condition the edit does not supply is not
-    read), if any supplied scope
+    read), if a supplied condition renders empty or does not render, if any supplied scope
     does not exist, or if the edit leaves the policy with neither a scope nor a condition
     (the message names the repair for a key or for a principal). A
     principal's own row is written under the last-admin guard: an edit that demotes the
@@ -286,6 +307,7 @@ async def edit_user_payload(
         return await _edit_principal_policy(user_id, updates, condition)
     if isinstance(condition, TemplatedText):
         await assert_templates_usable(condition_template_refs(condition), ValueError)
+        await _refuse_empty_condition(condition)
     policy = await store.update_policy_fields(user_id, updates)
     if policy is not None:
         await policy_version.record_policy_change()

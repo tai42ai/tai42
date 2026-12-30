@@ -711,8 +711,8 @@ test.describe('', { tag: declared }, () => {
       await beside.reload();
       await expect(accountCell(row)).toHaveText('Not connected');
       await expect(sharedCell(row)).toHaveText('—');
-      expect(JSON.stringify(await reflect())).toContain(
-        `you have no connection for ${WIDGETS.service}: connect it`,
+      await expect(reflect()).rejects.toThrow(
+        `ended failed: you have no connection for ${WIDGETS.service}: connect it`,
       );
       await beside.context().close();
     });

@@ -31,7 +31,7 @@ an administrator ends a principal through the principals door, the member action
   ownership completer from its record's tally, the notification naming the revoked connection and the vendor's
   ``failed`` answer once;
 - an OAuth reconnect whose callback completes after its owner's disable is refused as the owner's ended standing, the
-  connection the end revoked staying revoked.
+  connection the end revoked staying revoked and the grant the callback brought revoked at the vendor.
 """
 
 from __future__ import annotations
@@ -47,11 +47,7 @@ import httpx
 import pytest
 from tai42_contract.accounts import OwnedChoice
 from tai42_contract.connectors.types import CustomConnectorRecord, NoCredential
-from tai42_skeleton.connectors.custom.store import (
-    create_custom_connector,
-    delete_custom_connector,
-    read_custom_connector,
-)
+from tai42_skeleton.connectors.custom.store import create_custom_connector, delete_custom_connector
 
 from tai42_e2e import wait_absent_async, wait_for_async
 from tai42_e2e.connections import authorize, complete
@@ -654,9 +650,10 @@ async def test_a_variable_s_connectors_are_told_before_its_owner_s_removal_and_n
             assert variable not in listed
         async with await connect_stack_postgres_async(stack.resources) as conn:
             for each in records:
-                stored = await read_custom_connector(each.connector_id, conn=conn)
-                assert stored is not None
-                assert stored.definition == each.definition
+                read = await conn.execute(
+                    "SELECT definition FROM custom_connectors WHERE connector_id = %s", (each.connector_id,)
+                )
+                assert await read.fetchone() == (each.definition,)
 
 
 async def test_a_removal_whose_worker_died_after_its_connections_step_is_completed_from_its_tally_and_told_once(
@@ -729,9 +726,13 @@ async def test_an_oauth_reconnect_completed_after_its_owner_s_disable_is_refused
             oauth_idp.release_code_exchanges()
         status, completed = await completing
 
-        assert (status, completed) == (400, {"kind": "failed", "reason": "OwnerEndedError"})
+        reason = f"a record of kind connection cannot be owned by principal {holder.owner_id}: the principal has ended"
+        assert (status, completed) == (400, {"kind": "failed", "reason": reason})
         assert revoked_by_the_end == revoked_before_the_end + 1
-        assert len(oauth_idp.revoked_tokens) == revoked_by_the_end
+        # The grant the callback brought is held by no record: it is revoked too, and nothing else is.
+        *earlier, fresh = oauth_idp.revoked_tokens
+        assert len(earlier) == revoked_by_the_end
+        assert fresh not in earlier
         await enable_principal(admin.key, holder.owner_id)
         stored = await holder_api.get(f"/api/connections/{connection}")
         assert (stored["state"], stored["vendor_revocation"]) == ("revoked", "revoked"), stored

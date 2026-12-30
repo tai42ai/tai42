@@ -11,6 +11,8 @@ resolution and the shared ownership predicate those ops call are pinned in
 
 from __future__ import annotations
 
+import inspect
+
 import pytest
 from fastmcp.exceptions import ToolError, ValidationError
 from fastmcp.tools import Tool
@@ -401,6 +403,11 @@ async def test_edit_and_revoke_disabled_refuse(monkeypatch):
     with pytest.raises(NotSupportedError) as revoke_exc:
         await ops.revoke_api_key("u")
     assert revoke_exc.value.extra["code"] == "access-control-disabled"
+
+
+@pytest.mark.parametrize("write", [ops.add_scope_url, ops.pin_public_route])
+def test_a_route_write_offers_keep_pattern_as_optional(write):
+    assert inspect.signature(write).parameters["keep_pattern"].default is False
 
 
 @pytest.mark.parametrize("url", ["/a\\b", "/a%00b", "/a%01b"])

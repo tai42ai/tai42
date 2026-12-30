@@ -29,7 +29,6 @@ host's ``uvx`` and ``npx`` dirs to it, so the host carries both runners.
 
 from __future__ import annotations
 
-import shutil
 from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -38,7 +37,7 @@ import pytest
 
 from tai42_e2e import Infra, StackConfig, StackResources, wait_for_async
 from tai42_e2e.booting import boot_stack
-from tai42_e2e.child_env import child_path
+from tai42_e2e.child_env import child_path, host_program_dirs
 from tai42_e2e.manifests import build_core_stack
 from tai42_e2e.manifests.manifest_mcp import served_tool_name
 from tai42_e2e.settings import HarnessSettings
@@ -86,24 +85,15 @@ _SERVERS = {
 }
 
 
-def _runner_dirs() -> list[str]:
-    """The host dirs holding the package runners, in :data:`_RUNNERS` order, each once."""
-    dirs: list[str] = []
-    for runner in _RUNNERS:
-        found = shutil.which(runner)
-        if found is None:
-            raise RuntimeError(f"a built stack for the package-runner servers needs `{runner}` on the host PATH")
-        parent = str(Path(found).parent)
-        if parent not in dirs:
-            dirs.append(parent)
-    return dirs
-
-
 def _build_package_runner_stack(res: StackResources, variants: Variants) -> StackConfig:
     """The core profile with the host's package runners on its children's ``PATH`` and a
     start budget of :data:`_START_BUDGET_S`."""
     base = build_core_stack(res, variants)
-    env = {**base.env, "PATH": child_path(*_runner_dirs()), "TAI_MCP_MCP_PROBE_TIMEOUT": str(_START_BUDGET_S)}
+    env = {
+        **base.env,
+        "PATH": child_path(*host_program_dirs(*_RUNNERS)),
+        "TAI_MCP_MCP_PROBE_TIMEOUT": str(_START_BUDGET_S),
+    }
     return replace(base, name="package-runners", env=env)
 
 

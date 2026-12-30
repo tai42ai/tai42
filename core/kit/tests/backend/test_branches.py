@@ -28,7 +28,7 @@ from tai42_contract.extensions import ExtensionKind
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.secrets import SecretValue
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY
-from tai42_contract.tools import ComposedToolRef
+from tai42_contract.tools import ComposedToolRef, RunDelivery, run_delivery
 
 from tai42_kit.backend import (
     ASYNC_TASK_EXTENSION,
@@ -48,6 +48,7 @@ from tai42_kit.utils.schedule_subject import (
     SCHEDULE_STAMPED_DOOR_OPTS,
     SCHEDULE_STATE_BINDING_ARG,
     SCHEDULE_STATE_BINDING_REQUEST_KEY,
+    WAITING_RUN_ARG,
     ReservedScheduleKeyError,
     platform_schedule_write,
 )
@@ -168,6 +169,26 @@ async def test_a_submit_hands_the_door_the_prepared_kwargs_the_options_and_the_c
     assert submitted.options == {"countdown": 9, "priority": 2}
     assert isinstance(submitted.callback, CallbackSchema)
     assert submitted.callback.tool == "follow_up"
+
+
+@pytest.mark.parametrize(("extension", "carries"), [(SYNC_TASK_EXTENSION, True), (ASYNC_TASK_EXTENSION, False)])
+async def test_the_job_of_a_waited_branch_alone_carries_the_run_that_waits(
+    branch: Callable[..., Callable[..., Any]], door: FakeTaskDoor, extension: str, carries: bool
+) -> None:
+    with run_delivery(RunDelivery("run-1", None)):
+        await branch(extension)(1)
+
+    [submitted] = door.submitted
+    assert (WAITING_RUN_ARG in submitted.kwargs) is carries
+    json.dumps(submitted.kwargs)
+
+
+async def test_a_waited_branch_called_outside_any_run_carries_none(
+    branch: Callable[..., Callable[..., Any]], door: FakeTaskDoor
+) -> None:
+    await branch(SYNC_TASK_EXTENSION)(1)
+
+    assert WAITING_RUN_ARG not in door.submitted[0].kwargs
 
 
 async def test_a_submit_hands_the_door_the_timing_options_read(

@@ -20,7 +20,7 @@ from tai42_kit.interactions import park_wait
 from tai42_kit.interactions.outcome_text import failed_outcome_text
 from tai42_kit.interactions.park_adoption import fire_terminal_chain
 from tai42_kit.interactions.park_index import ResolutionRecord
-from tai42_kit.time_testing import STAYS_CLEAR_S, park_until, poll_until, wait_reached
+from tai42_kit.time_testing import STAYS_CLEAR_S, park_until, wait_reached
 
 from tai42_skeleton.interactions import continuation
 from tai42_skeleton.operations.model_call.pause import resume
@@ -196,45 +196,6 @@ async def test_a_cancelled_resume_records_its_end_and_its_holder_is_told_by_a_de
     assert len(holder.sent) == 1
     assert platform.tool_lines("t") == [failed_outcome_text(aborted)]
     assert await platform.live_steps("t") == []
-
-
-async def test_a_resume_cancelled_again_while_its_holder_is_told_still_tells_it(
-    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    held = HeldTool()
-    platform.app.tools.tool(force=True, name="slow")(held.tool.run)
-    question, _chain = await _holding_a_nested_question(platform, "slow", to="caller")
-    platform.stores.script(step(tool_call("slow", "n2")))
-    holder = platform.stores.script(answer("went on without it"))
-    fire, telling, released = fire_terminal_chain, asyncio.Event(), asyncio.Event()
-    cut: list[ChainedResume] = []
-
-    async def _held_fire(routing: ChainedResume, notice: Any, *, notes: Any) -> Any:
-        telling.set()
-        try:
-            await park_until(released)
-        except asyncio.CancelledError:
-            cut.append(routing)
-            raise
-        return await fire(routing, notice, notes=notes)
-
-    monkeypatch.setattr(park_wait, "fire_terminal_chain", _held_fire)
-    resuming = asyncio.create_task(platform.resume(question, "blue"))
-    await wait_reached(held.running, "the resumed run's tool call")
-    resuming.cancel()
-    await wait_reached(telling, "the holder's notice")
-    resuming.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await resuming
-    assert cut == []
-    released.set()
-
-    async def told() -> bool:
-        return await platform.live_steps("t") == []
-
-    await poll_until(told)
-    assert len(holder.sent) == 1
-    assert platform.tool_lines("t") == [failed_outcome_text({"status": "aborted", "reason": "CancelledError"})]
 
 
 async def test_a_holders_failed_end_raised_by_the_fire_comes_back_as_the_outermost_outcome(

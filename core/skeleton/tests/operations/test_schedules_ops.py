@@ -33,6 +33,7 @@ passthrough is the tool's own answer rather than a failure of the door.
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -49,15 +50,19 @@ from tai42_contract.backend import (
     ScheduleCreate,
 )
 from tai42_contract.errors import UnavailableError
+from tai42_contract.interactions import AnswerFormat, InteractionRequest, SuspendedInteraction
 from tai42_contract.interactions.door_contract import DoorContractError
 from tai42_contract.ownership import RecordOutOfReachError
+from tai42_contract.states import StateContext
 from tai42_contract.template import TemplateBodyError
 from tai42_kit.backend.testing import StoredTemplates
 from tai42_kit.utils.data import JqEvaluationError
-from tai42_kit.utils.schedule_export import assert_platform_schedule_export
 from tai42_kit.utils.schedule_subject import SCHEDULE_INPUT_ARG
 
 from tai42_skeleton.authz.resolver import OperationSurfaceUnsettledError
+from tai42_skeleton.interactions import visit as visit_module
+from tai42_skeleton.interactions.settings import InteractionsSettings
+from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations import (
     BadRequestError,
     NotFoundError,
@@ -76,7 +81,10 @@ from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError, refusals
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.binding_save_seam import patch_binding_save
 from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.jq_owner_views import serve_owner_views
+from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.tool_hand_over import visit_handed_over
+from .._interactions_store import configure_interactions_store
 from .._log_assertions import assert_nothing_logged, assert_one_error_logged, assert_one_warning_naming
 
 pytestmark = pytest.mark.usefixtures("access_control_off")
@@ -93,10 +101,21 @@ class _FakeTools:
     async def get_tools(self) -> dict:
         return {name: SimpleNamespace(name=name) for name in self._registered}
 
+    def base_of(self, name: str) -> str:
+        return name
+
     async def has_tool(self, key: str) -> bool:
         return key in self._registered
 
-    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras: object = None) -> object:
+    async def run_tool(
+        self,
+        key: str,
+        arguments: dict,
+        *,
+        offload_sync: bool = False,
+        extras: object = None,
+        raise_failed_result: bool = False,
+    ) -> object:
         if key == "backend_get_schedule":
             return {"status": "not_found", "name": arguments["name"]}
         if self._run_exc is not None:
@@ -113,7 +132,15 @@ class _DispatchRecordingTools(_FakeTools):
         super().__init__(*args, **kwargs)
         self.dispatched: list[dict] = []
 
-    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras: object = None):
+    async def run_tool(
+        self,
+        key: str,
+        arguments: dict,
+        *,
+        offload_sync: bool = False,
+        extras: object = None,
+        raise_failed_result: bool = False,
+    ):
         if key == "backend_get_schedule":
             return {"status": "not_found", "name": arguments["name"]}
         self.dispatched.append(dict(arguments))
@@ -175,8 +202,9 @@ def install(monkeypatch: pytest.MonkeyPatch, serve_tools):
             "_impl",
             SimpleNamespace(
                 tools=fake,
+                preset_manager=None,
                 interactions=_FakeScheduleInteractions(),
-                storage=SimpleNamespace(resource_manager=None),
+                storage=SimpleNamespace(resource_manager=StoredTemplates()),
             ),
         )
         return fake
@@ -365,7 +393,6 @@ async def test_a_run_once_create_whose_expression_fails_is_a_400_with_its_words(
 
     monkeypatch.setattr(schedules_ops, "authorize_submitted_tool", _noop_authz)
     tools = install(_RecordingTools(set(_MARKERS) | {"mytool"}))
-    monkeypatch.setattr(cast(Any, tai42_app)._impl, "storage", SimpleNamespace(resource_manager=StoredTemplates()))
     exprs: dict[str, Any] = {field: TemplatedText(content=program)}
 
     with caplog.at_level(logging.WARNING), pytest.raises(BadRequestError) as caught:
@@ -471,7 +498,15 @@ async def test_create_binds_the_platform_s_schedule_write_around_the_recurring_d
     seen: dict[str, bool] = {}
 
     class _RecordingTools(_FakeTools):
-        async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras: object = None):
+        async def run_tool(
+            self,
+            key: str,
+            arguments: dict,
+            *,
+            offload_sync: bool = False,
+            extras: object = None,
+            raise_failed_result: bool = False,
+        ):
             seen["in_write"] = in_platform_schedule_write()
             return await super().run_tool(key, arguments, offload_sync=offload_sync, extras=extras)
 
@@ -494,7 +529,15 @@ async def test_a_tool_schedule_written_over_one_with_a_stored_input_lets_that_on
     steps: list[tuple[str, str]] = []
 
     class _StoredInputTools(_FakeTools):
-        async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras: object = None):
+        async def run_tool(
+            self,
+            key: str,
+            arguments: dict,
+            *,
+            offload_sync: bool = False,
+            extras: object = None,
+            raise_failed_result: bool = False,
+        ):
             if key == "backend_get_schedule":
                 return {
                     "name": arguments["name"],
@@ -745,7 +788,15 @@ async def test_run_once_schedule_applies_binding_around_start_without_injecting_
     seen: dict = {}
 
     class _Tools(_FakeTools):
-        async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras: object = None):
+        async def run_tool(
+            self,
+            key: str,
+            arguments: dict,
+            *,
+            offload_sync: bool = False,
+            extras: object = None,
+            raise_failed_result: bool = False,
+        ):
             inv = current_tool_invocation()
             seen["binding"] = inv.state_binding if inv is not None else None
             seen["owner"] = inv.binding_owner if inv is not None else None
@@ -801,6 +852,7 @@ def _install_with_interactions(
         "_impl",
         SimpleNamespace(
             tools=tools,
+            preset_manager=None,
             interactions=interactions,
             storage=SimpleNamespace(resource_manager=None),
         ),
@@ -868,7 +920,15 @@ async def test_a_run_once_create_with_access_control_on_fires_now_as_the_caller(
     dispatched: list[tuple[dict, str | None]] = []
 
     class _Recording(_FakeTools):
-        async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras: object = None):
+        async def run_tool(
+            self,
+            key: str,
+            arguments: dict,
+            *,
+            offload_sync: bool = False,
+            extras: object = None,
+            raise_failed_result: bool = False,
+        ):
             bound = get_execution_identity()
             dispatched.append((dict(arguments), bound.principal if bound is not None else None))
             return await super().run_tool(key, arguments, offload_sync=offload_sync, extras=extras)
@@ -907,9 +967,46 @@ async def test_run_once_returns_the_caller_ask_entries_for_an_asks_outcome(monke
     assert result == [{"id": "c1", "status": "asking", "to": "caller", "question": "proceed?", "answer_format": "free"}]
 
 
+async def test_run_once_without_a_subject_answers_with_its_tools_question(
+    monkeypatch, serve_tools, fake_redis, fake_client_ctx
+) -> None:
+    # The fire goes through the shared visit, over a tool parked on its caller's question.
+    configure_interactions_store(monkeypatch)
+    monkeypatch.setattr(visit_module, "client_ctx", fake_client_ctx)
+    store = InteractionStore(InteractionsSettings().key_prefix)
+    now = datetime.now(UTC)
+    deadline = now + timedelta(hours=1)
+    question = InteractionRequest(
+        interaction_id="c1",
+        group_id="g1",
+        question="proceed?",
+        answer_format=AnswerFormat.TEXT,
+        reply_to=store.reply_key("c1"),
+        created_at=now,
+        timeout_at=deadline,
+        mode="async",
+        to="caller",
+        continuation_tool="resume_tool",
+        continuation_identity="svc-key",
+        continuation_state_context=StateContext(door="schedule", candidates=None, thread=None),
+        expiry_at=deadline,
+    )
+    await store.add(fake_redis, question, idle_ttl=86400, to="caller")
+    paused = SuspendedInteraction(interaction_id="c1", interaction_ids=["c1"], caller_interaction_ids=["c1"])
+
+    class _Visiting(_FakeScheduleInteractions):
+        async def hand_over_to_tool(self, fire):
+            return await visit_handed_over(visit_module.visit, fire)
+
+    fake = _FakeTools(set(_MARKERS) | {"mytool"}, run_result=paused)
+    _install_with_interactions(monkeypatch, serve_tools, fake, _Visiting())
+    [asked] = await schedules_ops.create_schedule("tool", "mytool", {})
+    assert (asked["id"], asked["question"]) == ("c1", "proceed?")
+
+
 async def test_run_once_returns_the_park_notice_for_a_parked_outcome(monkeypatch, serve_tools) -> None:
     # A run-once fire whose door parks a user ask maps to the park notice: the parked interaction ids.
-    from tai42_contract.interactions import SuspendedInteraction, VisitOutcome
+    from tai42_contract.interactions import VisitOutcome
 
     _install_with_interactions(
         monkeypatch,
@@ -931,7 +1028,15 @@ class _RecordingTools(_FakeTools):
         super().__init__(registered, run_result="ran")
         self.ran: list[str] = []
 
-    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras: object = None) -> object:
+    async def run_tool(
+        self,
+        key: str,
+        arguments: dict,
+        *,
+        offload_sync: bool = False,
+        extras: object = None,
+        raise_failed_result: bool = False,
+    ) -> object:
         if key == "backend_get_schedule":
             return {"status": "not_found", "name": arguments["name"]}
         self.ran.append(key)
@@ -941,7 +1046,6 @@ class _RecordingTools(_FakeTools):
 @pytest.mark.parametrize("field", ["start_expr", "cancel_expr", "resume_expr", "extras_expr"])
 async def test_create_refuses_a_contract_naming_an_id_the_store_lacks(install, monkeypatch, field: str) -> None:
     from tai42_contract.template import TemplatedText
-    from tests._fakes.memory_storage import InMemoryTextStorage
 
     from tai42_skeleton.app import instance
 
@@ -952,6 +1056,72 @@ async def test_create_refuses_a_contract_naming_an_id_the_store_lacks(install, m
         await schedules_ops.create_schedule("tool", "mytool", {}, cadence=_EVERY_MINUTE, **exprs)
     assert caught.value.message == f"invalid schedule: stored id 'jq/start' at {field} is not a stored template"
     assert tools.ran == []
+
+
+@pytest.mark.parametrize("field", ["start_expr", "cancel_expr", "resume_expr", "extras_expr"])
+@pytest.mark.parametrize("program", ["{", "$asks[0].id"], ids=["mistyped", "undeclared-variable"])
+async def test_a_recurring_create_whose_expression_does_not_compile_is_a_400_and_writes_nothing(
+    install, field: str, program: str
+) -> None:
+    from tai42_contract.template import TemplatedText
+
+    tools = install(_RecordingTools(set(_MARKERS) | {"mytool", "mytool_schedule_task"}))
+    exprs: dict[str, Any] = {field: TemplatedText(content=program)}
+    with pytest.raises(BadRequestError, match=rf"^invalid schedule: {field} is refused: "):
+        await schedules_ops.create_schedule("tool", "mytool", {}, cadence=_EVERY_MINUTE, **exprs)
+    assert tools.ran == []
+
+
+async def test_a_recurring_create_whose_stored_expression_does_not_compile_is_a_400(install, monkeypatch) -> None:
+    from tai42_contract.template import TemplatedText
+
+    from .._fakes.stored_file_ownership import install_held_stored_files
+
+    install_held_stored_files(monkeypatch, InMemoryTextStorage({"jq/start": "{"}))
+    tools = install(_RecordingTools(set(_MARKERS) | {"mytool", "mytool_schedule_task"}))
+    cast(Any, tai42_app).storage.resource_manager.templates["jq/start"] = "{"
+    with pytest.raises(BadRequestError, match=r"^invalid schedule: start_expr is refused: "):
+        await schedules_ops.create_schedule(
+            "tool", "mytool", {}, cadence=_EVERY_MINUTE, start_expr=TemplatedText(id="jq/start")
+        )
+    assert tools.ran == []
+
+
+@pytest.mark.parametrize(
+    "empty",
+    [{"content": ""}, {"content": "{% if cancels %}.id{% endif %}", "kwargs": {"cancels": False}}],
+    ids=["empty-text", "renders-empty"],
+)
+async def test_a_recurring_create_takes_expressions_that_read_parked_and_one_that_renders_empty(
+    install, monkeypatch, empty: dict[str, Any]
+) -> None:
+    from tai42_contract.template import TemplatedText
+
+    from tai42_skeleton.app import instance
+
+    tools = install(_RecordingTools(set(_MARKERS) | {"mytool", "mytool_schedule_task"}))
+    monkeypatch.setattr(cast(Any, tai42_app)._impl.storage, "resource_manager", instance.app.storage.resource_manager)
+    await schedules_ops.create_schedule(
+        "tool",
+        "mytool",
+        {},
+        cadence=_EVERY_MINUTE,
+        start_expr=TemplatedText(content="{waiting: ($parked | length)}"),
+        cancel_expr=TemplatedText.model_validate(empty),
+    )
+    assert tools.ran == ["mytool_schedule_task"]
+
+
+async def test_a_recurring_create_compiles_its_expression_in_its_owner_s_view(install) -> None:
+    from tai42_contract.template import TemplatedText
+
+    asked = serve_owner_views(deployment="def marked: tostring;")
+    tools = install(_RecordingTools(set(_MARKERS) | {"mytool", "mytool_schedule_task"}))
+    await schedules_ops.create_schedule(
+        "tool", "mytool", {}, cadence=_EVERY_MINUTE, start_expr=TemplatedText(content="{word: (.n | marked)}")
+    )
+    assert asked == ["deployment"]
+    assert tools.ran == ["mytool_schedule_task"]
 
 
 async def test_create_binding_an_account_is_a_400_and_fires_nothing(install, monkeypatch) -> None:
@@ -1094,23 +1264,10 @@ async def test_list_rows_carrying_kwargs_are_a_structured_500(install) -> None:
     )
 
 
-async def test_the_raw_export_is_dispatched_as_the_platform_s_own_export(install) -> None:
-    class _ExportTools(_FakeTools):
-        async def run_tool(self, key: str, arguments: dict, **_: object) -> object:
-            assert_platform_schedule_export()
-            return []
-
-    install(_ExportTools(_MARKERS | {"backend_export_schedules"}))
-    assert await schedules_ops.export_schedules_raw() == []
+async def test_a_schedule_s_media_is_not_answered_for_where_no_backend_registered_a_store() -> None:
+    with pytest.raises(RuntimeError, match="no scheduling backend registered a schedule store"):
+        await schedules_ops.schedule_names_media("nightly", "m1")
 
 
-async def test_an_export_that_is_not_schedule_records_is_a_structured_500(install) -> None:
-    legacy = {"name": "n", "kwargs": {}, "schedule": {"__type__": "interval", "every": 5}, "paused": False}
-    install(_FakeTools(_MARKERS | {"backend_export_schedules"}, run_result=[legacy]))
-    with pytest.raises(OperationFailedError) as caught:
-        await schedules_ops.export_schedules_raw()
-    assert caught.value.message == (
-        "the scheduling backend's backend_export_schedules returned records that are not ScheduleRecord: "
-        "0.target_kind: Field required; 0.target_name: Field required; 0.cadence: Field required; "
-        "0.ownership: Field required; 0: Extra inputs are not permitted"
-    )
+async def test_no_schedule_is_stored_where_no_backend_registered_a_store() -> None:
+    assert await schedules_ops.stored_schedules() == []

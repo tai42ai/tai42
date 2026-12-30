@@ -13,7 +13,10 @@ from typing import Any
 
 from rq.exceptions import NoSuchJobError
 from rq.job import Job, JobStatus
+from tai42_contract.interactions import RunTerminalFailed
+from tai42_kit.backend.job_end import revived_failure
 
+from tai42_backend_rq.job_loop import RUN_FAILURE_META
 from tai42_backend_rq.job_status import ENDED_STATUSES
 
 #: Seconds between two reads of a job still running.
@@ -37,9 +40,18 @@ class JobResultGone:
 
 @dataclass(frozen=True)
 class JobFailed:
-    """The job failed; ``reason`` is RQ's stored traceback text."""
+    """The job failed; ``reason`` is RQ's stored traceback text, ``run_failure`` what its run failed with, if stored."""
 
     reason: str
+    run_failure: RunTerminalFailed | None = None
+
+    def error(self, job: str) -> Exception:
+        """The error a read of ``job``'s result raises: what its run failed with, else RQ's stored traceback text."""
+        failed = RuntimeError(f"{job} failed: {self.reason}")
+        if self.run_failure is None:
+            return failed
+        self.run_failure.__cause__ = failed
+        return self.run_failure
 
 
 @dataclass(frozen=True)
@@ -76,7 +88,11 @@ def read_job_outcome(job: Job) -> JobOutcome:
         return JobResultGone() if result is None else JobFinished(result.return_value)
     if status == JobStatus.FAILED:
         result = job.latest_result()
-        return JobFailed(result.exc_string if result is not None and result.exc_string else _NO_FAILURE_DETAILS)
+        end = job.meta.get(RUN_FAILURE_META)
+        return JobFailed(
+            result.exc_string if result is not None and result.exc_string else _NO_FAILURE_DETAILS,
+            None if end is None else revived_failure(end),
+        )
     if status in ENDED_STATUSES:
         return JobEnded(status)
     return JobRunning(status)

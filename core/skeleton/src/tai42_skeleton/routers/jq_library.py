@@ -37,8 +37,8 @@ async def _extract_files(request: Request) -> dict[str, Any]:
 API_JQ_LIBRARY_DOOR = DoorDeclaration(
     name="api:jq-library",
     identity="caller",
-    thread="one-shot",
-    may_start=("tool-run",),
+    thread="none",
+    may_start=(),
     studio_page=None,
     owner=__name__,
 )

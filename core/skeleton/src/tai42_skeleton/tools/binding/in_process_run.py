@@ -1,8 +1,8 @@
 """A tool's run in process: the body one attempt runs, and the answer made of its return once the attempts are over.
 
 A preset runs as a direct call of its base does: its body is its base's on the arguments the preset makes of its
-caller's, and its output stage is applied to the reduced return, so what a reduction or a stage refuses fails no
-attempt.
+caller's, decided for the bound identity on those arguments where they are made. Its output stage is applied to the
+reduced return, so what a reduction or a stage refuses fails no attempt.
 """
 
 from __future__ import annotations
@@ -68,10 +68,16 @@ def in_process_body(name: str, tool: Tool, fastmcp: FastMCP) -> InProcessBody:
 
 
 def _preset_body(tool: PresetTool, base_body: InProcessBody) -> InProcessBody:
-    """The body of the preset ``tool``: ``base_body`` on the arguments it makes, under the preset's frames."""
+    """The body of the preset ``tool``: ``base_body`` on the arguments it makes, under the preset's frames.
+
+    The bound identity's call of the base is authorized on those arguments before anything runs on them.
+    """
+    # Imported here: ``authz`` reaches back into this package.
+    from tai42_skeleton.authz.execution import authorize_bound_dispatch
 
     async def run_preset(arguments: Mapping[str, Any]) -> Any:
         base_arguments = await tool.base_arguments(arguments)
+        await authorize_bound_dispatch(tool.parent_tool.name, base_arguments)
         with await preset_connection_of(tool, base_arguments) or nullcontext(), preset_frame(tool.name, tool.stage):
             return await base_body(base_arguments)
 

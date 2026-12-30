@@ -24,13 +24,16 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from celery import Task, states
 from celery.backends.base import DisabledBackend
 from celery.exceptions import Ignore
+from tai42_contract.interactions import RunTerminalFailed
 from tai42_kit.backend import CallbackSchema, SharedLoop, callback_execution
 from tai42_kit.backend.job_context import running_job
+from tai42_kit.backend.job_end import stored_failure
 from tai42_kit.backend.job_run import run_dispatched_tool
 
 from tai42_backend_celery.core import job_slots
 from tai42_backend_celery.core.app import celery_app
 from tai42_backend_celery.core.settings import celery_settings
+from tai42_backend_celery.core.stored_failure import StoredRunFailure
 from tai42_backend_celery.core.task_loops import PrivateLoops
 
 if TYPE_CHECKING:
@@ -123,12 +126,17 @@ class AsyncTask(Task):
         (:func:`~tai42_kit.backend.job_context.running_job`), so a tool it runs that would wait for
         another job's result refuses.
 
+        A run that failed for whoever waits for it is raised as the failure Celery stores whole
+        (:class:`~tai42_backend_celery.core.stored_failure.StoredRunFailure`).
+
         A job refused before ``coroutine`` started (no loop to run it on, a shared loop let go)
         closes ``coroutine``, as the loops close the job they refuse.
         """
         try:
             with job_slots.in_process_job(self.app), running_job():
                 return self.loops.run(job_slots.in_job(self.app, coroutine, label=f"{self.name} {self.request.id}"))
+        except RunTerminalFailed as failure:
+            raise StoredRunFailure(stored_failure(failure), str(failure)) from failure
         finally:
             # The loops close the job's wrapper; a wrapper closed before it started leaves its coroutine unclosed.
             if inspect.getcoroutinestate(coroutine) == inspect.CORO_CREATED:
@@ -166,13 +174,14 @@ async def run_tool(job_id: str, /, **kwargs: Any) -> Any:
 
 
 @celery_app.task(name=CALLBACK_TASK, base=AsyncTask, bind=True)
-def callback_task(self: AsyncTask, result: Any, callback: CallbackSchema) -> Any:
-    """Run a :class:`CallbackSchema` over the parent task's result.
+def callback_task(self: AsyncTask, result: Any, callback: CallbackSchema | dict[str, Any]) -> Any:
+    """Run ``callback``, the fields of a :class:`CallbackSchema`, over the parent task's result.
 
     Linked to ``tool_execution`` via ``apply_async(link=...)``: Celery runs it only after the
     parent succeeded, and ``result`` is the parent's return value, handed to the jq inputs as-is.
     """
-    return self.run_async(callback_execution(result, callback, settings=celery_settings()))
+    spec = CallbackSchema.model_validate(callback)
+    return self.run_async(callback_execution(result, spec, settings=celery_settings()))
 
 
 @celery_app.task(name=TOOL_EXECUTION_TASK, base=AsyncTask, bind=True)

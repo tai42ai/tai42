@@ -5,8 +5,9 @@ resolves its own jqs to plain values and hands them to :func:`visit`, which runs
 cancel / resume / take / start order ONCE for every caller, in this fixed order:
 
 1. Check EVERYTHING before doing anything — every id names a live entry of the run's own
-   parked list; ``cancel`` ∩ ``resume`` is refused; resume items are all ``to="caller"``, ``asking``
-   and belong to ONE step of ONE held run; a payload on a ``finished``/``failed`` entry is refused;
+   parked list, its subject's parks (for a run that addresses no subject, the caller asks it names
+   that are parked on none); ``cancel`` ∩ ``resume`` is refused; resume items are all ``to="caller"``, ``asking``
+   and belong to ONE held run; a take is one, alone; a payload on a ``finished``/``failed`` entry is refused;
    each resume payload passes the ask's declared answer check; a resume carrying non-empty extras is
    refused; the start's extras keys are declared by the target. A structural refusal or an answer
    mismatch raises with NOTHING cancelled and NOTHING resumed.
@@ -159,7 +160,7 @@ async def visit(
                 action="resumed", cancelled=cancelled, kind=kind, result=value, asks=asks, suspended=suspended
             )
         if takes:
-            value = await _take_all(store, takes, on_act)
+            value = await _take_one(store, takes[0], on_act)
             return VisitOutcome(action="taken", cancelled=cancelled, kind="result", result=value)
         if start is not None:
             if on_act is not None:
@@ -201,12 +202,20 @@ async def _pre_check(
         raise VisitRequestError(
             "multi_run", "a visit resolves one held run: a live resume and a settled take cannot share one visit"
         )
+    if len(takes) > 1:
+        raise VisitRequestError(
+            "multi_run",
+            f"a visit resolves one held run: one waiting outcome is taken per visit, not {len(takes)}",
+        )
 
-    parked = await _parked_index(store, candidates) if (cancel or resume) else {}
-    for iid in (*cancel, *(item.id for item in resume)):
+    named = [*cancel, *(item.id for item in resume)]
+    parked = await _parked_index(store, candidates, named) if named else {}
+    for iid in named:
         if iid not in parked:
             raise ParkedEntryGoneError(f"interaction {iid!r} is not parked on this run's subject")
     effective_answers = _check_resumes(resumes, parked)
+    if store is not None and len(resumes) > 1:
+        await _check_one_run(store, resumes)
     _check_takes(takes, parked)
     if extras:
         await _assert_extras_declared(target_name, extras)
@@ -219,12 +228,11 @@ async def _pre_check(
 
 
 def _check_resumes(resumes: list[ResumeItem], parked: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """Raise for any resume item that is not a live ``to="caller"``, ``asking`` ask of ONE held step.
+    """Raise for any resume item that is not a live ``to="caller"``, ``asking`` ask.
 
     Every entry exists (the id guard already ran). A ``to="user"`` id, a payload on a
-    ``finished``/``failed`` entry, resume items spanning two steps/runs, a payload the ask's
-    declared answer format rejects, or an answer the store cannot hold and read back each raise here
-    BEFORE anything is cancelled or resumed.
+    ``finished``/``failed`` entry, a payload the ask's declared answer format rejects, or an answer
+    the store cannot hold and read back each raise here BEFORE anything is cancelled or resumed.
 
     Returns the EFFECTIVE answer per resume id — what ``check_answer`` returns for the ask's
     format (identical to the raw payload for every format but FORM, whose conditionally-hidden
@@ -232,9 +240,6 @@ def _check_resumes(resumes: list[ResumeItem], parked: dict[str, dict[str, Any]])
     answer door records the same effective answer.
     """
     effective_answers: dict[str, Any] = {}
-    if not resumes:
-        return effective_answers
-    steps: set[tuple[str | None, tuple[str, ...] | None]] = set()
     for item in resumes:
         entry = parked[item.id]
         if entry.get("to") == "user":
@@ -248,8 +253,6 @@ def _check_resumes(resumes: list[ResumeItem], parked: dict[str, dict[str, Any]])
             )
         if status != "asking":
             raise ParkedEntryGoneError(f"interaction {item.id!r} is no longer asking (status {status!r})")
-        asked_by = tuple(entry["asked_by"]) if entry.get("asked_by") is not None else None
-        steps.add((entry.get("group_id"), asked_by))
         answer = check_answer(
             QuestionFormat(
                 answer_format=AnswerFormat(entry["answer_format"]),
@@ -263,11 +266,25 @@ def _check_resumes(resumes: list[ResumeItem], parked: dict[str, dict[str, Any]])
         except UnstorableJsonError as exc:
             raise AnswerMismatchError(str(exc)) from exc
         effective_answers[item.id] = answer
-    if len(steps) > 1:
-        raise VisitRequestError(
-            "multi_run", "resume items must belong to ONE step of ONE held run (same group_id and asked_by)"
-        )
     return effective_answers
+
+
+async def _check_one_run(store: InteractionStore, resumes: list[ResumeItem]) -> None:
+    """Raise unless every resume item was asked by ONE held run: one delivery id and one ``asked_by`` chain.
+
+    A nested run asks under the delivery id of the run that started it, so the chain tells the two apart.
+    """
+    runs: set[tuple[str | None, tuple[str, ...]]] = set()
+    async with client_ctx(RedisClient, interactions_settings().redis) as r:
+        for item in resumes:
+            state = await store.get_state(r, item.id)
+            if state is None:
+                raise ParkedEntryGoneError(f"interaction {item.id!r} vanished before its resume claim")
+            runs.add((state.request.run_delivery_id, tuple(state.request.asked_by)))
+    if len(runs) > 1:
+        raise VisitRequestError(
+            "multi_run", "resume items must belong to ONE held run (same run_delivery_id and asked_by)"
+        )
 
 
 def _caller_response(interaction_id: str, answer: Any) -> InteractionResponse:
@@ -327,13 +344,20 @@ async def _assert_extras_declared(target_name: str, extras: Mapping[str, Any]) -
 
 
 async def _parked_index(
-    store: InteractionStore | None, candidates: SubjectCandidates | None
+    store: InteractionStore | None, candidates: SubjectCandidates | None, ids: list[str]
 ) -> dict[str, dict[str, Any]]:
-    """The run's own parked list as ``{id: entry}`` — the pre-check's id match reads it."""
-    if store is None or candidates is None:
+    """The run's own parked list as ``{id: entry}``.
+
+    Every park of the subject the run addresses; for a run that addresses none, those of ``ids`` that
+    are caller asks parked on no subject.
+    """
+    if store is None:
         return {}
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
-        entries = await store.list_parked_for(r, candidates)
+        if candidates is None:
+            entries = await store.caller_asks_without_subject(r, ids)
+        else:
+            entries = await store.list_parked_for(r, candidates)
     return {entry["id"]: entry for entry in entries}
 
 
@@ -384,10 +408,6 @@ async def _drive_resumes(
     result: Any = None
     for item in resumes:
         result = await _resume_one(store, candidates, item, receives_outcome, effective_answers[item.id], on_act)
-        # The answer was claimed and its continuation driven: record this id on the
-        # ambient run record's resumed-interaction list. A pre-check refusal raises
-        # before ever reaching here, so nothing is recorded for a refused visit.
-        note_resumed_interaction(item.id)
     return result
 
 
@@ -438,6 +458,9 @@ async def _resume_one(
         )
         if not claimed:
             raise ParkedEntryGoneError(f"interaction {item.id!r} was resolved by another caller before this resume")
+        # The answer is this visit's from here on, however its drive ends: record this id on the
+        # ambient run record's resumed-interaction list.
+        note_resumed_interaction(item.id)
         if on_act is not None:
             await on_act(VisitAct(action="resume", interaction_ids=(item.id,), phase="committed"))
         fingerprint = await store.continuation_fingerprint(r, item.id)
@@ -495,36 +518,33 @@ def _resumer_context(park_context: StateContext | None) -> StateContext | None:
 # --- take ------------------------------------------------------------------
 
 
-async def _take_all(
+async def _take_one(
     store: InteractionStore | None,
-    takes: list[TakeItem],
+    take: TakeItem,
     on_act: Callable[[VisitAct], Awaitable[None]] | None,
 ) -> Any:
-    """Atomically take each waiting outcome; return the LAST result (``failed`` re-raises).
+    """Atomically take the waiting outcome; return its result (``failed`` re-raises).
 
-    ``on_act`` hears ``before`` right before each claim call and ``committed`` right after it took
+    ``on_act`` hears ``before`` right before the claim call and ``committed`` right after it took
     the outcome.
     """
     if store is None:
         raise ParkedEntryGoneError("no interactions store is configured")
-    result: Any = None
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
-        for item in takes:
-            if on_act is not None:
-                await on_act(VisitAct(action="take", interaction_ids=(item.id,), phase="before"))
-            outcome = await store.claim_outcome(r, item.id)
-            if outcome is None:
-                raise ParkedEntryGoneError(f"interaction {item.id!r} has no waiting outcome to take (already taken)")
-            if on_act is not None:
-                await on_act(VisitAct(action="take", interaction_ids=(item.id,), phase="committed"))
-            # The waiting outcome was atomically claimed (taken): record this id on the
-            # ambient run record's resumed-interaction list, then surface a ``failed``
-            # outcome to the caller. A miss above raises before recording anything.
-            note_resumed_interaction(item.id)
-            if outcome.status == "failed":
-                raise ParkableRunFailedError(outcome.result)
-            result = outcome.result
-    return result
+        if on_act is not None:
+            await on_act(VisitAct(action="take", interaction_ids=(take.id,), phase="before"))
+        outcome = await store.claim_outcome(r, take.id)
+        if outcome is None:
+            raise ParkedEntryGoneError(f"interaction {take.id!r} has no waiting outcome to take (already taken)")
+        if on_act is not None:
+            await on_act(VisitAct(action="take", interaction_ids=(take.id,), phase="committed"))
+        # The waiting outcome was atomically claimed (taken): record this id on the
+        # ambient run record's resumed-interaction list, then surface a ``failed``
+        # outcome to the caller. A miss above raises before recording anything.
+        note_resumed_interaction(take.id)
+        if outcome.status == "failed":
+            raise ParkableRunFailedError(outcome.result)
+        return outcome.result
 
 
 # --- start -----------------------------------------------------------------
@@ -695,8 +715,8 @@ async def _open_step_sentinel(
 async def _entries_for(
     store: InteractionStore | None, candidates: SubjectCandidates | None, ids: list[str]
 ) -> list[ParkedEntry]:
-    """The full parked entries of ``ids``, read back off the run's subject list after a park."""
-    index = await _parked_index(store, candidates)
+    """The full parked entries of ``ids``, read back off the run's own parked list after a park."""
+    index = await _parked_index(store, candidates, ids)
     return [ParkedEntry(**index[iid]) for iid in ids if iid in index]
 
 

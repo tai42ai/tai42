@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from celery.exceptions import TimeoutError as CeleryTimeoutError
 from tai42_contract.backend import ScheduledTask
+from tai42_contract.interactions import RunTerminalFailed
 from tai42_kit.backend import UnsupportedBackendTool
 
 from tai42_backend_celery.core import inspection
@@ -273,6 +274,18 @@ async def test_task_result_raises_the_task_s_failure(tools, monkeypatch):
     _patch_async_result(monkeypatch, _FakeAsyncResult(ready=True, status="FAILURE", failure=ValueError("boom")))
     with pytest.raises(ValueError, match="boom"):
         await tools.backend_task_result("t5", timeout=1)
+
+
+@pytest.mark.parametrize("options", [{}, {"timeout": 5}])
+async def test_task_result_raises_a_failed_run_with_its_outcome_and_its_reply(tools, failed_run_task, options):
+    assert await tools.backend_task_status(failed_run_task) == "FAILURE"
+    with pytest.raises(RunTerminalFailed) as raised:
+        await tools.backend_task_result(failed_run_task, **options)
+    assert raised.value.outcome == {"status": "error", "code": 7}
+    assert raised.value.reply == "Try again tomorrow."
+    # What Celery logs and shows of the failure is its text, not what the run left.
+    text = "run reached a terminal to deliver FAILED"
+    assert (str(raised.value), repr(raised.value)) == (text, f"RunTerminalFailed({text!r})")
 
 
 async def test_task_status_reads_the_result_backend_s_state(tools, monkeypatch):

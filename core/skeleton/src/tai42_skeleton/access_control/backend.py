@@ -33,6 +33,7 @@ from tai42_skeleton.access_control.standing import (
     StandingDenied,
     StandingDenyReason,
     jq_passes,
+    live_contexts,
     resolve_standing,
 )
 from tai42_skeleton.access_control.user import TaiUser
@@ -47,7 +48,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class _AuthorizedPolicy:
-    """The principal resolved for a request: its standing, the fresh live context, and the policy version read once.
+    """The principal resolved for a request: its standing, the fresh live contexts, and the policy version read once.
 
     The standing carries the caller's and the owner's policies and the effective owner-attenuated
     scopes the request is enforced and finalized with; every later term of the decision keys on
@@ -55,7 +56,7 @@ class _AuthorizedPolicy:
     """
 
     standing: Standing
-    dynamic_context: dict[str, Any]
+    contexts: dict[str, dict[str, Any]]
     version: int
 
 
@@ -370,7 +371,7 @@ class AccessControlAuthBackend:
 
     async def _resolve_authorized_policy(self, access_token: AccessToken, user_id: str) -> _AuthorizedPolicy:
         # 2 & 3. The policy version (read ONCE for the whole decision), the principal's standing
-        # at it, and the live context (fresh). A credential that verifies against a principal the
+        # at it, and the live contexts (fresh). A credential that verifies against a principal the
         # policy store no longer knows (the residue mid-revoke), a disabled principal, an owned
         # key whose owner is gone or disabled, or a credential whose owner claim is not the
         # stored owner is denied here — "authenticated" never means "has no standing". A backend
@@ -380,7 +381,7 @@ class AccessControlAuthBackend:
         try:
             version = await enforcer.current_policy_version()
             standing = await resolve_standing(enforcer, user_id, version=version, verified_claims=access_token.claims)
-            dynamic_context = await enforcer.get_live_context(user_id)
+            contexts = await live_contexts(enforcer, standing)
         except StandingDenied as denied:
             _log_standing_denial(denied)
             raise AuthorizationError("Access Denied", principal=user_id) from denied
@@ -389,7 +390,7 @@ class AccessControlAuthBackend:
             # deny the caller with a generic message that leaks no internal detail.
             logger.exception("access_control: policy/context fetch failed for user %s", user_id)
             raise AuthorizationError("Access Denied", principal=user_id) from e
-        return _AuthorizedPolicy(standing=standing, dynamic_context=dynamic_context, version=version)
+        return _AuthorizedPolicy(standing=standing, contexts=contexts, version=version)
 
     async def _enforce_conditions(
         self,
@@ -401,7 +402,7 @@ class AccessControlAuthBackend:
         authorized: _AuthorizedPolicy,
     ) -> None:
         # 4 & 5. Enforce the key's own condition, then (for an owned key whose owner carries
-        # one) the OWNER's as a separate pass over the owner's policy data and scopes. Both read
+        # one) the OWNER's as a separate pass over the owner's policy data, scopes and live context. Both read
         # ``.request.path`` as the canonical, root-stripped path every door shares. Two passes
         # are an AND — no jq string concatenation (splicing is injection-shaped).
         standing = authorized.standing
@@ -409,7 +410,7 @@ class AccessControlAuthBackend:
             standing,
             user_id=user_id,
             claims=access_token.claims,
-            live_context=authorized.dynamic_context,
+            contexts=authorized.contexts,
             scopes=standing.effective_scopes,
             now=time.time(),
         )

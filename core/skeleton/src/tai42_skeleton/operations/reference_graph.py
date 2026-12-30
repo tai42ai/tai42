@@ -15,17 +15,19 @@ from pydantic import TypeAdapter, ValidationError
 from tai42_contract.conversations import TargetConversationConfig
 from tai42_contract.conversations.routes import ConversationRoute
 from tai42_contract.presets import PRESET_KIND, PresetBody
-from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ComposedToolRef, TemplateRef
 from tai42_kit.model_refusals import refusals_text
 from tai42_kit.template.stored_names import stored_ids_named
 from tai42_kit.typed_stored_refs import TemplatedTextAt, ToolCall, typed_stored_refs
 
+from tai42_skeleton.access_control.feature_reach import readable_feature_tags
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations.errors import BadRequestError, OperationFailedError
 from tai42_skeleton.operations.record_reach import names_in_reach
 from tai42_skeleton.operations.reference_check import RegistryReference, as_template_ref, assert_references_resolve
+from tai42_skeleton.presets.definition import preset_schema_refs
 from tai42_skeleton.template.stored_refs import StoredRefSetting, stored_ref_settings
+from tai42_skeleton.tools import holder_kinds
 from tai42_skeleton.tools.template_slots import annotated_stored_refs
 
 logger = logging.getLogger(__name__)
@@ -35,6 +37,9 @@ MAX_REFERENCE_DEPTH = 32
 
 # The ``code`` a stored walk's 500 carries when an active preset body cannot be walked.
 STORED_PRESET_UNREADABLE = "stored-preset-unreadable"
+
+# The ``code`` a holder check's 500 carries when a setting of the deployment cannot be walked.
+STORED_SETTING_UNREADABLE = "stored-setting-unreadable"
 
 
 class ReferenceShapeError(ValueError):
@@ -50,28 +55,15 @@ def base_reference(base_tool: str) -> RegistryReference:
     return RegistryReference("base tool", base_tool)
 
 
-_SCHEMA_SLOT: TypeAdapter[Any] = TypeAdapter(PresetBody.model_fields["output_schema"].rebuild_annotation())
-
-
-def schema_references(output_schema: Any, input_schema: Any) -> list[RegistryReference]:
-    """A preset's ``output_schema`` and ``input_schema`` stored ids, each at its own field.
-
-    Each value is read as the preset body reads it, so ``{"id": ...}`` names a stored template.
-    """
-    refs: list[RegistryReference] = []
-    for site, value in (("output_schema", output_schema), ("input_schema", input_schema)):
-        schema = _SCHEMA_SLOT.validate_python(value)
-        if isinstance(schema, TemplatedText):
-            refs += [
-                RegistryReference("stored id", resource_id, "template", site)
-                for resource_id in stored_ids_named(schema)
-            ]
-    return refs
-
-
 def body_head_references(body: PresetBody) -> list[RegistryReference]:
-    """A preset body's base tool and its schema ids: the references checked before any render."""
-    return [base_reference(body.base_tool), *schema_references(body.output_schema, body.input_schema)]
+    """A preset body's base tool and its schema ids: the references checked before any render.
+
+    A map is checked by its render alone, which passes over an absent file named under ``ignore missing``.
+    """
+    return [
+        base_reference(body.base_tool),
+        *(RegistryReference("stored id", ref.id, "template", ref.site) for ref in preset_schema_refs(body)),
+    ]
 
 
 def settled_target(name: str) -> str | None:
@@ -251,6 +243,37 @@ async def setting_references(setting: StoredRefSetting) -> list[RegistryReferenc
 async def settings_references(env: Mapping[str, str]) -> list[tuple[StoredRefSetting, list[RegistryReference]]]:
     """Each setting whose type can name stored files that ``env`` gives a value, with its references."""
     return [(setting, await setting_references(setting)) for setting in stored_ref_settings(env)]
+
+
+async def _unreadable_setting_error(setting: StoredRefSetting, fault: Exception) -> OperationFailedError:
+    """The 500 for ``setting``'s walk ``fault``, as the acting caller may read it.
+
+    A caller whose role reads the settings reads its name and the fault, ``code``
+    :data:`STORED_SETTING_UNREADABLE`; any other caller reads a 500 that names no setting and quotes
+    nothing of it.
+    """
+    if await readable_feature_tags({holder_kinds.SETTING.tag}):
+        text = f"setting {setting.env_var}: {fault}" if isinstance(fault, ExtractorFaultError) else str(fault)
+        return OperationFailedError(text, extra={"code": STORED_SETTING_UNREADABLE, "setting": setting.env_var})
+    return OperationFailedError(
+        "a setting you may not read cannot be read by the reference walk; ask an administrator to correct it"
+    )
+
+
+async def deployment_settings_references(
+    env: Mapping[str, str],
+) -> list[tuple[StoredRefSetting, list[RegistryReference]]]:
+    """:func:`settings_references` of the settings the deployment holds, read to find what they hold.
+
+    The first one the walk cannot read is answered as the 500 of :func:`_unreadable_setting_error`.
+    """
+    walked: list[tuple[StoredRefSetting, list[RegistryReference]]] = []
+    for setting in stored_ref_settings(env):
+        try:
+            walked.append((setting, await setting_references(setting)))
+        except (ValueError, ExtractorFaultError) as exc:
+            raise await _unreadable_setting_error(setting, exc) from exc
+    return walked
 
 
 async def kwargs_template_refs(tool: str, kwargs: Mapping[str, Any]) -> list[TemplateRef]:

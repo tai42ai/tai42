@@ -2,11 +2,13 @@
 
 A ``bridge:@person:{id}`` thread's records live in one per-route index PER ROUTE; the read is
 a k-way merge across them, so one full created_at-ordered history is served (never a partial
-leg), over the api-leg and the channel-leg records alike. A person thread names no principal,
-so the route's readers alone read it: the supplied ``route_name`` is read through the one
-check, and the aggregate spans the person's routes the caller reaches; a record of a route the
-caller owns is served whole, any other as the caller projection. The supplied ``route_name``
-must be one the thread is listed on; any other answers the one uniform not-found."""
+leg), over the api-leg and the channel-leg records alike. The route's readers read it: the
+supplied ``route_name`` is read through the one check, and the aggregate spans the person's
+routes the caller reaches; a record of a route the caller owns is served whole, any other as
+the caller projection. On an api-door route the principal one of the person's addresses on it
+names reads it too: the records of that route's leg addressed to it, as the caller projection.
+The supplied ``route_name`` must be one the thread is listed on; any other answers a reader the
+one uniform not-found."""
 
 from __future__ import annotations
 
@@ -20,12 +22,13 @@ from tai42_contract.conversations import (
     Person,
     PersonAddress,
 )
-from tai42_contract.ownership import RecordOutOfReachError
+from tai42_contract.ownership import RecordDisabledError, RecordOutOfReachError
 from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import persons as persons_module
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_ids import PERSON_THREAD_PREFIX
 from tai42_skeleton.operations import conversations as ops
@@ -331,6 +334,56 @@ async def test_an_aggregated_search_page_that_fills_stops_there(fake):
     assert (second.examined, second.next) == (2, None)
 
 
+async def test_an_aggregated_read_keeps_the_records_its_predicate_admits_past_the_cut(fake):
+    await _seed_two_legs(fake, 5, matching=set())
+
+    pages, after = [], None
+    while not pages or after is not None:
+        page, _ = await _store().list_person_thread_records(
+            ["line-a", "line-b"],
+            _THREAD,
+            limit=1,
+            after=after,
+            keep=lambda record: record.message_id in {"m1", "m4"},
+        )
+        pages.append(page)
+        after = page.next
+
+    assert [[r.message_id for r in page.records] for page in pages] == [["m1"], ["m4"], []]
+    assert [(page.total, page.examined, page.truncated) for page in pages] == [
+        (1, 2, False),
+        (1, 3, False),
+        (0, 0, False),
+    ]
+
+
+async def test_an_aggregated_read_by_predicate_reports_truncated_on_budget(fake, monkeypatch):
+    monkeypatch.setattr(records_module, "_FILTER_RECORD_SCAN", 2)
+    await _seed_two_legs(fake, 3, matching=set())
+
+    first, _ = await _store().list_person_thread_records(
+        ["line-a", "line-b"], _THREAD, limit=10, keep=lambda record: record.message_id == "m2"
+    )
+    second, _ = await _store().list_person_thread_records(
+        ["line-a", "line-b"], _THREAD, limit=10, after=first.next, keep=lambda record: record.message_id == "m2"
+    )
+
+    assert (first.records, first.total, first.truncated) == ([], 0, True)
+    assert [r.message_id for r in second.records] == ["m2"]
+    assert (second.truncated, second.next) == (False, None)
+
+
+async def test_an_aggregated_search_by_predicate_keeps_the_records_both_admit(fake):
+    await _seed_two_legs(fake, 4, matching={0, 1})
+
+    page, _ = await _store().list_person_thread_records(
+        ["line-a", "line-b"], _THREAD, limit=10, q="widget", keep=lambda record: record.route_name == "line-b"
+    )
+
+    assert [r.message_id for r in page.records] == ["m1"]
+    assert (page.total, page.examined) == (1, 4)
+
+
 # -- the transcript door: authz + both directions ----------------------------
 
 
@@ -393,8 +446,8 @@ async def test_a_sharee_reads_the_legs_of_the_routes_it_reaches_as_the_caller_pr
     [("bob", False, "chat-api"), ("root", True, "chat-api"), ("alice", False, "line-b")],
 )
 async def test_a_caller_outside_the_named_route_is_out_of_reach(fake, monkeypatch, principal, is_admin, route_name):
-    # ``alice`` reaches ``chat-api`` alone; the person thread names no principal, so no api
-    # address of hers opens another route's read.
+    # ``alice`` reaches ``chat-api`` alone: an address opens the thread under the api route it is
+    # on, never under another. The others hold no address of the person.
     await _seed_both_legs(fake)
     serve_read_routes(monkeypatch, _shared_with_alice(_api_route("chat-api")), _channel_route("line-b"))
     with (
@@ -402,6 +455,113 @@ async def test_a_caller_outside_the_named_route_is_out_of_reach(fake, monkeypatc
         pytest.raises(RecordOutOfReachError, match=rf"^route {route_name} is not yours or does not exist$"),
     ):
         await ops.get_conversation_thread(route_name, _THREAD)
+
+
+def _channel_leg() -> PersonAddress:
+    return _addr(door="channel:twilio", address="+2000", routes=["line-b"], our_identity="+15550009999")
+
+
+def _api_leg(address: str) -> PersonAddress:
+    return _addr(door="api:conversations-messages", address=address, routes=["chat-api"])
+
+
+async def _seed_two_programs(fake) -> None:
+    """Both legs, the api one holding alice's message and carol's, each answered by a session reply."""
+    await _seed_both_legs(fake)
+    _seed_person(fake, _person([_api_leg("alice/u7"), _channel_leg(), _api_leg("carol/u9")]))
+    message = _person_record("api-2", "chat-api", door="api:conversations-messages", created_at=11.0)
+    await create_record(
+        _store(), message.model_copy(update={"client_address": "carol/u9", "caller_principal": "carol"})
+    )
+    for reply_id, address, answered, created_at in (
+        ("reply-2", "carol/u9", "api-2", 12.0),
+        ("reply-1", "alice/u7", "api-1", 13.0),
+    ):
+        reply = _person_record(reply_id, "chat-api", door="api:conversations-messages", created_at=created_at)
+        sent = {
+            "client_address": address,
+            "caller_principal": SESSION_REPLY_PRINCIPAL,
+            "origin": "operator",
+            "inbound_text": "",
+            "turn_message_id": answered,
+        }
+        await create_record(_store(), reply.model_copy(update=sent))
+
+
+def _message_ids(read: dict) -> list[str]:
+    return [item["message_id"] for item in read["items"]]
+
+
+async def test_the_principal_an_address_names_reads_its_messages_and_the_replies_to_them(fake, monkeypatch):
+    await _seed_two_programs(fake)
+    serve_read_routes(monkeypatch, _api_route("chat-api"), _channel_route("line-b"))
+    with reading_as(monkeypatch, "alice"):
+        read = await ops.get_conversation_thread("chat-api", _THREAD)
+    assert _message_ids(read) == ["api-1", "reply-1"]
+    assert read["items"][1]["answer"] == "answer reply-1"
+    assert all("error" not in item for item in read["items"])
+    # Its own records alone are counted; the other program's two are passed over.
+    assert (read["total"], read["examined"]) == (2, 2)
+    assert (read["truncated"], read["next_cursor"]) == (False, None)
+    assert read["person_id"] == _PERSON_ID
+    assert read["person_addresses"] == []
+
+
+async def test_the_read_of_the_principal_an_address_names_is_a_filtered_page(fake, monkeypatch):
+    await _seed_two_programs(fake)
+    serve_read_routes(monkeypatch, _api_route("chat-api"), _channel_route("line-b"))
+    with reading_as(monkeypatch, "alice"):
+        newest = await ops.get_conversation_thread("chat-api", _THREAD, order="desc")
+        unmatched = await ops.get_conversation_thread("chat-api", _THREAD, q="nothing holds this")
+        first = await ops.get_conversation_thread("chat-api", _THREAD, page_size=1)
+        second = await ops.get_conversation_thread("chat-api", _THREAD, page_size=1, cursor=first["next_cursor"])
+    assert _message_ids(newest) == ["reply-1", "api-1"]
+    assert (unmatched["items"], unmatched["total"], unmatched["examined"]) == ([], 0, 0)
+    assert _message_ids(first) == ["api-1"]
+    assert _message_ids(second) == ["reply-1"]
+
+
+async def test_a_principal_no_address_of_the_person_names_is_out_of_reach(fake, monkeypatch):
+    # The unlink took alice's address off the person; the other id names no person at all.
+    await _seed_both_legs(fake)
+    _seed_person(fake, _person([_channel_leg()]))
+    serve_read_routes(monkeypatch, _api_route("chat-api"), _channel_route("line-b"))
+    for thread_id in (_THREAD, f"{PERSON_THREAD_PREFIX}nobody"):
+        with (
+            reading_as(monkeypatch, "alice"),
+            pytest.raises(RecordOutOfReachError, match=r"^route chat-api is not yours or does not exist$"),
+        ):
+            await ops.get_conversation_thread("chat-api", thread_id)
+
+
+async def test_a_sharee_of_a_disabled_route_reads_only_by_an_address_of_the_person(fake, monkeypatch):
+    await _seed_both_legs(fake)
+    disabled = _api_route("chat-api").model_copy(
+        update={"visibility": "shared", "shared_with": ["alice", "bob"], "enabled": False}
+    )
+    serve_read_routes(monkeypatch, disabled, _channel_route("line-b"))
+    with reading_as(monkeypatch, "bob"), pytest.raises(RecordDisabledError, match=r"^route chat-api is disabled$"):
+        await ops.get_conversation_thread("chat-api", _THREAD)
+    with reading_as(monkeypatch, "alice"):
+        assert _message_ids(await ops.get_conversation_thread("chat-api", _THREAD)) == ["api-1"]
+
+
+async def test_the_principal_an_address_names_reads_on_after_a_link_absorbed_the_person(fake, monkeypatch):
+    await _seed_both_legs(fake)
+    serve_read_routes(monkeypatch, _api_route("chat-api"), _channel_route("line-b"))
+    survivor = _person([_channel_leg(), _api_leg("alice/u7")])
+    _seed_person(fake, survivor.model_copy(update={"person_id": "P0"}))
+    fake._strings.pop(ConversationsSettings().keyspace.person_key(_PERSON_ID))
+    fake.seed_absorbed(_PERSON_ID, "P0")
+
+    with reading_as(monkeypatch, "alice"):
+        absorbed = await ops.get_conversation_thread("chat-api", _THREAD)
+        surviving = await ops.get_conversation_thread("chat-api", f"{PERSON_THREAD_PREFIX}P0")
+
+    assert _message_ids(absorbed) == ["api-1"]
+    assert absorbed["person_id"] == "P0"
+    # The thread its next message goes to, holding nothing of it yet: an empty page, no 404.
+    assert (surviving["items"], surviving["total"], surviving["person_id"]) == ([], 0, "P0")
 
 
 @pytest.mark.usefixtures(the_route_owner_reading.__name__)

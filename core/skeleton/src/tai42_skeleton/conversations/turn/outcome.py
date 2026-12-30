@@ -98,7 +98,7 @@ class _ResolvedOutcome:
 class _FailedOutcome:
     """A turn that ended failed.
 
-    ``error`` is the internal detail kept on the record and in the logs; ``reply`` is the target's
+    ``error`` is the internal detail kept on the record; ``reply`` is the target's
     own participant-facing text (``RunTerminalFailed.reply``), ``None`` when the target gave none.
     ``owed`` is the catalogue member of the platform's line owed when the target gave none.
     ``leading_parts`` are messages delivered ahead of the failure line (an owed first-contact

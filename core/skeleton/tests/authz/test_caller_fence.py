@@ -46,7 +46,7 @@ def test_the_config_operations_project_as_tools_with_the_action_classes_the_matr
             projected = await app.tools.get_tools()
             for name in (_SECRET_OP, _FENCED_OP, _GRANTABLE_OP):
                 assert name in projected, f"{name} is not projected as an MCP tool"
-                assert resolve_dispatch(name, {}, tool_registry=None, preset_manager=None) is not None, (
+                assert await resolve_dispatch(name, {}, tools=None, preset_manager=None) is not None, (
                     f"{name} does not resolve to an operation at the tool edge"
                 )
 

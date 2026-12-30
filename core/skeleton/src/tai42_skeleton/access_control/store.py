@@ -85,12 +85,23 @@ def _canonical_url(url: str) -> str:
     return canonicalize_path(url)
 
 
+@dataclass(frozen=True, slots=True)
+class KeepPattern:
+    """A writer's word that a url keeps the pattern its row holds; a url with no row gets none."""
+
+
+KEEP_PATTERN: Final = KeepPattern()
+
+
 class RouteRow(NamedTuple):
-    """One row of the route table: a canonical url, the scope id or public marker it holds, its pattern."""
+    """One row of the route table: a canonical url, the scope id or public marker it holds, its pattern.
+
+    A row to write may carry ``KEEP_PATTERN`` in place of its pattern.
+    """
 
     url: str
     scope_id: str
-    pattern: str | None
+    pattern: str | KeepPattern | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,7 +117,7 @@ class RouteChange:
     rewritten: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
-def scope_route(scope_id: str, url: str, pattern: str | None = None) -> RouteRow:
+def scope_route(scope_id: str, url: str, pattern: str | KeepPattern | None = None) -> RouteRow:
     """The row mapping ``url`` to ``scope_id``, the url in its canonical form and the ``pattern`` verbatim.
 
     The universal grant ``"*"`` is not a route scope: removing such a route's last url would cascade
@@ -117,7 +128,7 @@ def scope_route(scope_id: str, url: str, pattern: str | None = None) -> RouteRow
     return RouteRow(_canonical_url(url), scope_id, pattern)
 
 
-def public_route(url: str, pattern: str | None = None) -> RouteRow:
+def public_route(url: str, pattern: str | KeepPattern | None = None) -> RouteRow:
     """The row pinning ``url`` public, the url in its canonical form and the ``pattern`` verbatim.
 
     Raises ``ValueError`` when ``url`` falls under a reserved management prefix
@@ -237,7 +248,8 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         """Write ``routes``, each url once, as one change of the route table, committed whole or not at all.
 
         Any prior binding of a url — its scope AND its pattern — is replaced, so a re-point, a
-        pattern change and a pattern drop all leave exactly the row given. A scope the whole change
+        pattern change and a pattern drop all leave exactly the row given. A ``KEEP_PATTERN`` is the
+        pattern the url holds under the lock, none where it has no row. A scope the whole change
         leaves with no url is stripped from every policy that lists it.
         """
         async with (
@@ -246,7 +258,8 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
             conn.transaction(),
             conn.cursor() as cur,
         ):
-            left = await self._lock_routes(cur, [route.url for route in routes])
+            held = await self._lock_routes(cur, [route.url for route in routes])
+            stored = {row.url: row.pattern for row in held}
             await cur.execute(
                 "INSERT INTO access_control_routes (url, scope_id, pattern) "
                 "SELECT * FROM unnest(%s::text[], %s::text[], %s::text[]) "
@@ -254,10 +267,10 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
                 (
                     [route.url for route in routes],
                     [route.scope_id for route in routes],
-                    [route.pattern for route in routes],
+                    [stored.get(route.url) if route.pattern is KEEP_PATTERN else route.pattern for route in routes],
                 ),
             )
-            return await self._strip_emptied_scopes(cur, left)
+            return await self._strip_emptied_scopes(cur, {row.scope_id for row in held})
 
     async def remove_url_from_scope(self, url: str) -> RouteChange | None:
         """Unmap ``url``; ``None``, with nothing written, where it is not mapped.
@@ -273,14 +286,14 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
             conn.transaction(),
             conn.cursor() as cur,
         ):
-            left = await self._lock_routes(cur, [url])
-            if not left:
+            held = await self._lock_routes(cur, [url])
+            if not held:
                 return None
             await cur.execute("DELETE FROM access_control_routes WHERE url = %s", (url,))
-            return await self._strip_emptied_scopes(cur, left)
+            return await self._strip_emptied_scopes(cur, {row.scope_id for row in held})
 
-    async def _lock_routes(self, cur: Any, urls: list[str]) -> set[str]:
-        """Lock the route table against every other writer and return the values the rows of ``urls`` hold.
+    async def _lock_routes(self, cur: Any, urls: list[str]) -> list[RouteRow]:
+        """Lock the route table against every other writer and return the rows of ``urls`` as they stand under it.
 
         The mode conflicts with itself and with any insert, update or delete of a route, and with no
         read, a grant's ``FOR SHARE`` among them. It is a statement of its own: each later one reads
@@ -288,8 +301,8 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         with the holder's write of that row.
         """
         await cur.execute("LOCK TABLE access_control_routes IN SHARE ROW EXCLUSIVE MODE")
-        await cur.execute("SELECT DISTINCT scope_id FROM access_control_routes WHERE url = ANY(%s)", (urls,))
-        return {row[0] for row in await cur.fetchall()}
+        await cur.execute("SELECT url, scope_id, pattern FROM access_control_routes WHERE url = ANY(%s)", (urls,))
+        return [RouteRow(*row) for row in await cur.fetchall()]
 
     async def _strip_emptied_scopes(self, cur: Any, left: set[str]) -> RouteChange:
         """Strip from every policy each of the scopes ``left`` that no route maps to any more."""

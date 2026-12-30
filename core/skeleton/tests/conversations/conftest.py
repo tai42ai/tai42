@@ -38,6 +38,7 @@ from tai42_contract.conversations import (
     conversation_door_kind,
 )
 from tai42_contract.interactions.models import MediaKind
+from tai42_contract.presets import PresetBody
 from tai42_contract.sessions import AgentTemplateOwnership
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ToolRunKind
@@ -369,8 +370,10 @@ MODEL_CALL_BASE = "model_call"
 
 
 class _OpsFakeTools:
-    def __init__(self, tools: dict[str, Any]) -> None:
+    def __init__(self, tools: dict[str, Any], branches: dict[str, str] | None = None) -> None:
         self._tools = tools
+        # Each extension branch in ``tools`` with the tool it was produced from.
+        self._branches = dict(branches or {})
         self._delete_referees: list[Any] = []
 
     async def run_kind(self, key: str) -> ToolRunKind:
@@ -396,12 +399,10 @@ class _OpsFakeTools:
         return key in self._tools
 
     def branches_of(self, base: str) -> list[str]:
-        # No tool in this registry carries extension branches.
-        return []
+        return [branch for branch, origin in self._branches.items() if origin == base]
 
     def base_of(self, name: str) -> str:
-        # No name in this registry is a branch, so each is its own base.
-        return name
+        return self._branches.get(name, name)
 
     def register_delete_referee(self, referee: Any) -> None:
         self._delete_referees.append(referee)
@@ -436,21 +437,37 @@ class _OpsFakePresets:
 
 
 class _OpsFakePresetManager:
-    """The ``app.preset_manager`` slice the delete gather reads; this suite holds no quarantined record."""
+    """The ``app.preset_manager`` slice over the registry's presets, each a transformed tool; none is quarantined."""
+
+    def __init__(self, tools: dict[str, Any]) -> None:
+        self._tools = tools
+
+    def is_registered(self, name: str) -> bool:
+        from fastmcp.tools.tool_transform import TransformedTool
+
+        return isinstance(self._tools.get(name), TransformedTool)
+
+    def get_spec(self, name: str) -> PresetBody:
+        return PresetBody(base_tool=self._tools[name].parent_tool.name, description="d")
 
     def is_quarantined(self, _name: str) -> bool:
         return False
 
 
 class _OpsFakeApp:
-    def __init__(self, tools: dict[str, Any], by_id: dict[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        tools: dict[str, Any],
+        by_id: dict[str, str] | None = None,
+        branches: dict[str, str] | None = None,
+    ) -> None:
         from tai42_skeleton.app.facets import StatesFacet
         from tai42_skeleton.states.service import StatesService
 
-        self.tools = _OpsFakeTools(tools)
+        self.tools = _OpsFakeTools(tools, branches)
         self.channels = _FakeChannels(FakeChannel())
         self.presets = _OpsFakePresets()
-        self.preset_manager = _OpsFakePresetManager()
+        self.preset_manager = _OpsFakePresetManager(tools)
         self._target_validator_registry = TargetBindValidatorRegistry()
         self.conversations = ConversationsFacet(self)  # pyright: ignore[reportArgumentType]
         # The provider holds what the resource manager serves, so the stored-id check finds it.
@@ -590,8 +607,8 @@ def wired(monkeypatch, record_redis):
 
     from tai42_skeleton.app import instance
 
-    # A tool registry of base tools and a preset over a plain tool (so the bind check's owner
-    # resolution walks the ``parent_tool`` chain to the base).
+    # A tool registry of base tools, presets over them and an extension branch of a preset (so the bind
+    # check's owner resolution walks to the base).
     echo_tool = _plain_tool("echo-tool")
     model_call_tool = _model_call_face_tool()
     tools = {
@@ -600,11 +617,14 @@ def wired(monkeypatch, record_redis):
         "echo-preset": _preset_tool(echo_tool, "echo-preset"),
         MODEL_CALL_BASE: model_call_tool,
         "call-preset": _preset_tool(model_call_tool, "call-preset"),
+        "call-preset_exta": _plain_tool("call-preset_exta"),
+        "outer-preset": _preset_tool(_plain_tool("call-preset_exta"), "outer-preset"),
         **{name: _plain_tool(name) for name in ("relay", "mute")},
     }
     app = _OpsFakeApp(
         tools,
         by_id={"route-payload": "{message: .message}", "route-reply": ".result.reply // null"},
+        branches={"call-preset_exta": "call-preset"},
     )
     monkeypatch.setattr(instance, "_app", app)
     # Every object the fake app's provider holds is a stored file a write may name.

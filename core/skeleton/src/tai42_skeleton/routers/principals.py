@@ -97,3 +97,7 @@ read_principal_end = register_operation_route(
     method="GET",
     action="fenced",
 )
+
+# A person's id may hold a slash: these doors match on the raw path, so an encoded ``%2F``
+# stays inside its one segment.
+tai42_app.http.use_raw_path_key("/api/auth/principals/{user_id}")

@@ -5,6 +5,8 @@ standing + context, and the policy decision that renders the condition and enfor
 
 from __future__ import annotations
 
+import contextlib
+
 import pytest
 from fastmcp.server.auth import AccessToken
 from starlette.authentication import AuthenticationError
@@ -333,6 +335,29 @@ async def test_owned_key_owner_condition_denies_while_key_passes(monkeypatch, bo
     monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
     backend = auth_backend(_OwnedKeyVerifier("key1", "owner1"), settings)
     with pytest.raises(AuthorizationError):
+        await authenticate_and_decide(backend, http_connection({"X-Api-Key": "k"}, path="/x"))
+
+
+@pytest.mark.parametrize(
+    ("key_used", "owner_used", "admitted"),
+    [("0", "5", False), ("5", "0", True), ("0", "not-json", False)],
+    ids=["owner-over-the-limit", "key-over-the-limit", "owner-usage-unreadable"],
+)
+async def test_the_owner_condition_reads_the_owners_own_usage(
+    monkeypatch, bound_app, pg, key_used, owner_used, admitted
+):
+    settings = AccessControlSettings()
+    pg.add_policy("key1", scopes=["a"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})  # no key condition
+    pg.add_policy(
+        "owner1", scopes=["a"], policy_data={"limit": 5}, condition={"content": ".context.used < .policy.limit"}
+    )
+    usage = {
+        f"{settings.context_prefix}key1": {"used": key_used},
+        f"{settings.context_prefix}owner1": {"used": owner_used},
+    }
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis(hashes=usage)))
+    backend = auth_backend(_OwnedKeyVerifier("key1", "owner1"), settings)
+    with contextlib.nullcontext() if admitted else pytest.raises(AuthorizationError):
         await authenticate_and_decide(backend, http_connection({"X-Api-Key": "k"}, path="/x"))
 
 

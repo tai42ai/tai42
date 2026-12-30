@@ -14,11 +14,15 @@ import pytest
 from arq.constants import job_key_prefix
 from arq.jobs import JobStatus
 from tai42_contract.backend import IntervalCadence, ScheduleRecord, ScheduleRowError
-from tai42_kit.backend.testing import fire_store_on
-from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, SCHEDULE_TARGET_KIND_ARG
+from tai42_kit.backend.stored_schedules import stored_schedule_records
+from tai42_kit.backend.testing import schedule_store_on
+from tai42_kit.loop_bound import release_loop_bound_resources
+from tai42_kit.settings import reset_all_settings
+from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, SCHEDULE_TARGET_KIND_ARG, platform_schedule_write
 
 from tai42_backend_arq import schedule_store, scheduler, tasks
 from tai42_backend_arq.records import ScheduleStoreFormatError
+from tai42_backend_arq.schedule_hashes import read_schedule_hashes
 from tai42_backend_arq.schedule_store import ArqScheduleStore
 from tai42_backend_arq.settings import TaskFailedError, arq_settings
 
@@ -31,6 +35,7 @@ from .conftest import (
     backend_tools,
     built_worker,
     handle_of,
+    stack_named,
     unlocked_schedule,
 )
 
@@ -64,7 +69,7 @@ def _job_type(**results: Any) -> type:
 
 def _seed(redis: Any, name: str, *, definition: bool = True, **overrides: bytes) -> str:
     """Seed the hash of ``name``; with ``definition`` the run it names has its arq job definition."""
-    key = f"arq:schedule:{name}"
+    key = arq_settings().arq_schedule_key(name)
     mapping: dict[bytes, bytes] = {
         b"target": b"tool_execution",
         b"args": meteorjson.dumps(["a"]),
@@ -284,7 +289,7 @@ async def test_transition_never_resurrects_deleted_schedule(fake_redis, monkeypa
 
     assert result is None
     assert fake_redis.enqueued == []
-    assert "arq:schedule:gone" not in fake_redis._store
+    assert arq_settings().arq_schedule_key("gone") not in fake_redis._store
 
 
 async def test_transition_with_full_definition_creates_missing_schedule(fake_redis, monkeypatch) -> None:
@@ -306,7 +311,7 @@ async def test_transition_with_full_definition_creates_missing_schedule(fake_red
     )
 
     assert job is not None
-    assert fake_redis._store["arq:schedule:fresh"][b"target"] == b"tool_execution"
+    assert fake_redis._store[arq_settings().arq_schedule_key("fresh")][b"target"] == b"tool_execution"
     assert fake_redis.enqueued[0][0] == "task_scheduler"
 
 
@@ -343,7 +348,7 @@ async def test_abort_schedule_task_noop_without_job_or_key(fake_redis, monkeypat
     )
 
     # Missing key: nothing happens.
-    await scheduler.abort_schedule_task("arq:schedule:absent")
+    await scheduler.abort_schedule_task(arq_settings().arq_schedule_key("absent"))
 
     # Present key without a pending job id: nothing to abort.
     key = _seed(fake_redis, "s1", job_id=b"")
@@ -393,13 +398,8 @@ async def test_task_scheduler_runs_target_and_reschedules(fake_redis, monkeypatc
     assert redis.targets == [
         (
             "tool_execution",
-            ("a",),
-            {
-                "_job_id": "pending-1-run",
-                "_queue_name": "arq:queue",
-                "backend_tool_name": "t",
-                "backend_schedule_target_kind": "tool",
-            },
+            ({"backend_tool_name": "t", "backend_schedule_target_kind": "tool"}, "a"),
+            {"_job_id": "pending-1-run", "_queue_name": "arq:queue"},
         )
     ]
     # Rescheduled: the hash now points at the replacement scheduler job.
@@ -620,14 +620,15 @@ def worked_queue(queue, bind_pool, monkeypatch) -> Any:
     return queue
 
 
-async def _store_due(name: str, every: float) -> None:
-    """A stored interval schedule of the tool ``name``, due now."""
+async def _store_due(name: str, every: float, inputs: dict[str, Any] | None = None) -> None:
+    """A stored interval schedule of the tool ``name`` with ``inputs``, due now."""
     store = ArqScheduleStore()
     await store.write(
         ScheduleRecord(
             name=name,
             target_kind="tool",
             target_name=name,
+            kwargs=inputs or {},
             cadence=IntervalCadence(every=every),
             paused=False,
             ownership=SCHEDULE_OWNERSHIP,
@@ -677,6 +678,57 @@ async def test_schedules_due_together_run_without_waiting_for_a_slot_of_their_ow
 
 
 @_WORKS
+@pytest.mark.parametrize("run_now", [False, True], ids=["fire", "run-now"])
+async def test_a_schedule_s_tool_gets_its_inputs_named_as_arq_s_own_arguments(
+    stub_app, worked_queue, run_now: bool
+) -> None:
+    inputs = {"function": "f", "ctx": "c"}
+    got: list[dict[str, Any]] = []
+    ran = asyncio.Event()
+
+    async def body(key: str, arguments: dict[str, Any]) -> None:
+        got.append(arguments)
+        ran.set()
+
+    stub_app.tools.reply.side_effect = body
+    await _store_due("s1", 3600, inputs)
+    if run_now:
+        assert await ArqScheduleStore().update("s1", cadence=None, next_run_at_ts=datetime.now(UTC).timestamp() + 3600)
+        assert await backend_tools().backend_run_schedule_now("s1") == {"status": "queued", "name": "s1"}
+
+    await _work_until(ran)
+
+    assert got == [inputs]
+    assert await backend_tools().backend_list_failed_tasks() == []
+
+
+@_WORKS
+@pytest.mark.usefixtures("queue")
+async def test_a_worker_given_its_redis_address_fires_the_schedules_stored_there(
+    stub_app, redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(scheduler, "schedule_lock", unlocked_schedule)
+    monkeypatch.setattr(schedule_store, "schedule_lock", unlocked_schedule)
+    ran = asyncio.Event()
+
+    async def body(key: str, arguments: dict[str, Any]) -> None:
+        ran.set()
+
+    stub_app.tools.reply.side_effect = body
+    try:
+        await _store_due("s1", 3600)
+        # Nothing listens on the settings' address.
+        monkeypatch.setenv("ARQ_REDIS_URL", "redis://127.0.0.1:1/0")
+        reset_all_settings()
+
+        await _work_until(ran, "--redis-url", redis_url)
+
+        stub_app.tools.reply.assert_awaited_once_with("s1", {})
+    finally:
+        await release_loop_bound_resources()
+
+
+@_WORKS
 @pytest.mark.parametrize("options", [(), ("--max-jobs", "1"), ("--keep-result", "0")], ids=["default", "one-slot", "0"])
 async def test_a_long_run_holds_back_its_own_schedule_s_next_one_and_no_other(
     stub_app, worked_queue, options: tuple[str, ...]
@@ -709,14 +761,41 @@ async def test_a_schedule_runs_after_a_cancel_of_its_own_job(stub_app, worked_qu
     ran = asyncio.Event()
     stub_app.tools.reply.side_effect = lambda key, arguments: ran.set()
     await _store_due("s1", 3600)
-    own_job = (await worked_queue.hget("arq:schedule:s1", "job_id")).decode()
+    own_job = (await worked_queue.hget(arq_settings().arq_schedule_key("s1"), "job_id")).decode()
 
     assert await backend_tools().backend_cancel_task(own_job) == f"Task {own_job} not found"
     await _work_until(ran)
 
-    next_run = (await worked_queue.hget("arq:schedule:s1", "job_id")).decode()
+    next_run = (await worked_queue.hget(arq_settings().arq_schedule_key("s1"), "job_id")).decode()
     assert next_run != own_job
     assert await worked_queue.zscore(SETTINGS_QUEUE, next_run) is not None
+
+
+@_WORKS
+async def test_a_schedule_exported_under_one_queue_name_is_restored_and_fires_under_another(
+    stub_app, worked_queue
+) -> None:
+    fired: list[str] = []
+    ran = asyncio.Event()
+
+    async def body(key: str, arguments: dict[str, Any]) -> None:
+        fired.append(key)
+        ran.set()
+
+    stub_app.tools.reply.side_effect = body
+    with stack_named("arq"):
+        await _store_due("nightly", 1)
+        exported = meteorjson.dumps([record.model_dump(mode="json") for record in await stored_schedule_records()])
+    assert await worked_queue.exists("arq:schedule:nightly")
+    assert await backend_tools().backend_list_schedules() == []
+
+    with platform_schedule_write():
+        report = await backend_tools().backend_import_schedules(meteorjson.loads(exported))
+
+    assert (report["created"], report["errors"]) == (1, [])
+    assert [row["name"] for row in await backend_tools().backend_list_schedules()] == ["nightly"]
+    await _work_until(ran)
+    assert set(fired) == {"nightly"}
 
 
 @pytest.mark.parametrize(
@@ -889,7 +968,7 @@ async def test_two_concurrent_watchdogs_restart_a_stalled_schedule_once(arq_redi
             ownership=SCHEDULE_OWNERSHIP,
         )
     )
-    lost_run = (await arq_redis.hget("arq:schedule:lost", "job_id")).decode()
+    lost_run = (await arq_redis.hget(arq_settings().arq_schedule_key("lost"), "job_id")).decode()
     await arq_redis.delete(job_key_prefix + lost_run)
     await arq_redis.zrem(SETTINGS_QUEUE, lost_run)
 
@@ -899,9 +978,27 @@ async def test_two_concurrent_watchdogs_restart_a_stalled_schedule_once(arq_redi
         scheduler.recover_stalled_schedules({"redis": _MeetAtTheLock(arq_redis, barrier)}),
     )
 
-    restarted_run = (await arq_redis.hget("arq:schedule:lost", "job_id")).decode()
+    restarted_run = (await arq_redis.hget(arq_settings().arq_schedule_key("lost"), "job_id")).decode()
     assert restarted_run != lost_run
     assert [job.job_id for job in await arq_redis.queued_jobs(queue_name=SETTINGS_QUEUE)] == [restarted_run]
+
+
+async def test_watchdog_leaves_another_stack_s_lost_schedule_as_it_is(arq_redis, caplog) -> None:
+    with stack_named("stack-b"):
+        await _store_due("theirs", 3600)
+        their_key = arq_settings().arq_schedule_key("theirs")
+    lost_run = (await arq_redis.hget(their_key, "job_id")).decode()
+    await arq_redis.delete(job_key_prefix + lost_run)
+    await arq_redis.zrem("stack-b", lost_run)
+    theirs = await arq_redis.hgetall(their_key)
+
+    with caplog.at_level("WARNING", logger=scheduler.__name__):
+        await scheduler.recover_stalled_schedules({"redis": arq_redis})
+
+    assert caplog.messages == []
+    assert await arq_redis.hgetall(their_key) == theirs
+    assert await arq_redis.zcard(SETTINGS_QUEUE) == 0
+    assert await read_schedule_hashes(arq_redis) == {}
 
 
 async def test_watchdog_does_not_resurrect_schedule_deleted_mid_recovery(fake_redis, monkeypatch) -> None:
@@ -1036,10 +1133,10 @@ async def test_a_fire_s_outcome_lands_where_the_watchdog_cleared_its_later_error
     stub_app.tools.reply = watchdog_clears_meanwhile
     job = {arq_settings().tool_name_arg: "t", SCHEDULE_DOOR_ARG: "s1", SCHEDULE_TARGET_KIND_ARG: "tool"}
     with (
-        fire_store_on(ArqScheduleStore()),
+        schedule_store_on(ArqScheduleStore(), arq_settings),
         pytest.raises(RuntimeError, match="the target is down") if fails else nullcontext(),
     ):
-        await tasks.tool_execution({"redis": fake_redis, "job_id": "job-1"}, **job)
+        await tasks.tool_execution({"redis": fake_redis, "job_id": "job-1", tasks.JOB_TIMEOUT_KEY: 300}, job)
 
     stored = await ArqScheduleStore().read("s1")
     assert stored is not None
@@ -1073,10 +1170,10 @@ async def test_a_fire_s_outcome_is_its_schedule_s_error_once_the_watchdog_s_fail
     stub_app.tools.reply = watchdog_looks_meanwhile
     job = {arq_settings().tool_name_arg: "t", SCHEDULE_DOOR_ARG: "s1", SCHEDULE_TARGET_KIND_ARG: "tool"}
     with (
-        fire_store_on(store),
+        schedule_store_on(store, arq_settings),
         pytest.raises(RuntimeError, match="the target is down") if fails else nullcontext(),
     ):
-        await tasks.tool_execution({"redis": fake_redis, "job_id": "job-1"}, **job)
+        await tasks.tool_execution({"redis": fake_redis, "job_id": "job-1", tasks.JOB_TIMEOUT_KEY: 300}, job)
     if not fails:
         ended = await error()
         assert ended is not None

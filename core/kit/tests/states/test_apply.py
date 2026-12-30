@@ -253,18 +253,18 @@ def test_partition_guarded_skips_a_failing_guard_and_strips_the_guard_from_the_r
     unguarded = {"op": "remove", "path": ["c"]}
     applied, skipped = partition_guarded({"w": "t"}, [passing, failing, unguarded])
     assert applied == [{"op": "set", "path": ["a"], "value": 1}, unguarded]
-    assert skipped == [failing]
+    assert skipped == [(1, failing)]
     assert "guard" in passing
 
 
-def test_guard_skip_rows_name_each_skipped_op_and_the_guard() -> None:
-    ops = [
-        {"op": "set", "path": ["a"], "value": 1, "guard": {"absent": ["a"]}},
-        {"op": "remove", "path": ["b"]},
+def test_guard_skip_rows_name_each_skipped_op_its_place_and_the_guard() -> None:
+    skipped = [
+        (0, {"op": "set", "path": ["a"], "value": 1, "guard": {"path": ["w"], "expected": "t"}}),
+        (2, {"op": "remove", "path": ["b"], "guard": {"path": ["w"], "expected": "t"}}),
     ]
-    assert guard_skip_rows(ops) == [
-        {"op": "set", "path": ["a"], "reason": "guard"},
-        {"op": "remove", "path": ["b"], "reason": "guard"},
+    assert guard_skip_rows(skipped) == [
+        {"index": 0, "op": "set", "path": ["a"], "reason": "guard"},
+        {"index": 2, "op": "remove", "path": ["b"], "reason": "guard"},
     ]
     assert guard_skip_rows([]) == []
 

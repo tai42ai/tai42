@@ -67,8 +67,8 @@ from tai42_skeleton.operations.marketplace import marketplace_upgrade_all as _ma
 API_MARKETPLACE_DOOR = DoorDeclaration(
     name="api:marketplace",
     identity="caller",
-    thread="one-shot",
-    may_start=("tool-run",),
+    thread="none",
+    may_start=(),
     studio_page="marketplace",
     owner=__name__,
 )

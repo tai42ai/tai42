@@ -27,11 +27,10 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 type _Entry = tuple[str, bytes, str]
 
-_FILE, _DIR, _SYM, _HARD, _FIFO = (
+_FILE, _DIR, _SYM, _FIFO = (
     tarfile.REGTYPE,
     tarfile.DIRTYPE,
     tarfile.SYMTYPE,
-    tarfile.LNKTYPE,
     tarfile.FIFOTYPE,
 )
 
@@ -298,7 +297,6 @@ async def test_a_member_after_a_link_named_by_its_parent_lands_nowhere(
     [
         (tarfile.CHRTYPE, "a character device"),
         (tarfile.BLKTYPE, "a block device"),
-        (tarfile.LNKTYPE, "a hard link"),
         (tarfile.CONTTYPE, "of type b'7'"),
     ],
 )
@@ -311,45 +309,22 @@ async def test_a_member_of_a_type_a_directory_put_does_not_carry_is_refused(
     assert workspace.asked == [str(workspace.root / "first.txt")]
 
 
-_HARD_LINKS = [
-    pytest.param([("./a/f", _FILE, "f"), ("./h", _HARD, "./a/f")], id="to-an-earlier-member"),
-    pytest.param([("h", _HARD, "inside.txt")], id="to-the-workspace-s-file"),
-    pytest.param([("h", _HARD, "../beside/secret")], id="to-a-file-outside"),
-    pytest.param([("h", _HARD, "/etc/passwd")], id="to-an-absolute-path-outside"),
-    pytest.param([("h", _HARD, "out/secret")], id="through-the-workspace-s-link"),
-    pytest.param([("out", _HARD, "inside.txt")], id="at-the-workspace-s-link"),
-    pytest.param([("../..", _HARD, "inside.txt")], id="named-by-a-parent-s-parent"),
-    pytest.param([("h", _HARD, SESSION_MARKER_NAME)], id="to-the-marker"),
-    pytest.param([("h", _HARD, f"rootlink/{SESSION_MARKER_NAME}")], id="to-the-marker-through-a-link"),
-    pytest.param([("h", _HARD, "sub")], id="to-a-directory"),
-    pytest.param([("h", _HARD, "missing")], id="to-nothing"),
-    pytest.param(
-        [
-            ("a", _DIR, ""),
-            ("b", _DIR, ""),
-            ("b/f", _FILE, "f"),
-            ("x", _SYM, "a"),
-            ("x/f", _SYM, ".."),
-            ("x", _SYM, "b"),
-            ("h", _FILE, "h"),
-            ("h", _HARD, "x/f"),
-            ("h/escaped.txt", _FILE, "outside"),
-        ],
-        id="over-a-file-to-a-member-a-later-link-moves-away",
-    ),
+_UNDER_A_FILE = [
+    pytest.param([], "inside.txt/x", id="the-workspace-s-file"),
+    pytest.param([("f", _FILE, "f")], "f/x", id="the-tar-s-file"),
+    pytest.param([("h", _SYM, "."), ("h", _FIFO, "")], f"h/{SESSION_MARKER_NAME}", id="a-fifo-over-the-tar-s-link"),
+    pytest.param([("rootlink", _FIFO, "")], f"rootlink/{SESSION_MARKER_NAME}", id="a-fifo-over-the-workspace-s-link"),
 ]
 
 
-@pytest.mark.parametrize("entries", _HARD_LINKS)
-async def test_a_hard_link_is_refused_whatever_it_links_to(workspace: _Workspace, entries: list[_Entry]) -> None:
+@pytest.mark.parametrize(("made", "name"), _UNDER_A_FILE)
+async def test_a_member_under_something_that_is_no_directory_is_refused_before_anything_is_unpacked(
+    workspace: _Workspace, made: list[_Entry], name: str
+) -> None:
     with pytest.raises(SandboxRefusedError) as refused:
-        await workspace.put(_tar(_FIRST, *entries))
-    assert type(refused.value) is SandboxRefusedError
-    hard_link = next(entry for entry in entries if entry[1] == _HARD)
-    assert str(refused.value) == f"tar member {hard_link[0]} is a hard link, which a directory put does not carry"
+        await workspace.put(_tar(_FIRST, *made, (name, _FILE, "x")))
+    assert str(refused.value) == f"tar member {name} lies under a file"
     assert not (workspace.root / "first.txt").exists()
-    assert not (workspace.root.parent / "escaped.txt").exists()
-    assert (workspace.root / SESSION_MARKER_NAME).read_text() == "platform"
 
 
 _ON_A_DIRECTORY = [

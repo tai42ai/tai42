@@ -38,6 +38,7 @@ _OVER = "This question is no longer available."
 _WAITING = "Sending your answer…"
 _SENT = "Your answer was sent."
 _CHECK = {"submitted": True}
+_LISTING = {**_CHECK, "field_changed": ["name"], "choices": ["plan"]}
 _PROPERTIES: dict[str, Any] = {
     "name": {"type": "string"},
     "plan": {"type": "string", "control": "dropdown"},
@@ -267,15 +268,16 @@ async def test_a_submit_on_a_question_that_is_over_draws_so(slack, forwarded):
 
 
 async def test_a_pick_its_list_lacks_keeps_the_form_open_and_is_never_passed_on(slack, forwarded, interactions):
-    modal = await _opened(slack, required=["plan"], reactions={"field_changed": ["name"]})
+    modal = await _opened(slack, required=["plan"], reactions=_LISTING)
     modal.enter("name", "Alice")
     response = await field_changed(make_bot(), modal.change("name"))
     modal.enter("plan", "a")
     interactions.react_result = {"options": {"plan": [{"value": "c"}]}}
     await work(response)
+    interactions.react_result = {}
     interactions.shape_judge = _needs("plan")
 
-    await press_submit(modal)
+    await _submitted(modal)
 
     assert forwarded == []
     assert "plan is required" in modal.under("plan")[0]
@@ -331,17 +333,18 @@ async def test_a_refusal_at_the_review_draws_the_fields_with_the_reason(slack, c
 async def test_a_pick_cleared_before_the_review_is_held_to_its_shape_at_the_reviews_submit(
     slack, forwarded, interactions
 ):
-    modal = await _opened(slack, pages=_pages("name", "plan"), reactions={"field_changed": ["name"]})
+    modal = await _opened(slack, pages=_pages("name", "plan"), reactions=_LISTING)
     modal.enter("name", "Alice")
     response = await field_changed(make_bot(), modal.change("name"))
     modal.enter("plan", "a")
     interactions.react_result = {"options": {"plan": [{"value": "c"}]}}
     await work(response)
+    interactions.react_result = {}
     interactions.shape_judge = _needs("plan")
-    await press_submit(modal)
+    await _submitted(modal)
     assert modal.fields == []
 
-    await press_submit(modal)
+    await _submitted(modal)
 
     assert forwarded == []
     assert "plan is required" in modal.under("plan")[0]
@@ -380,7 +383,7 @@ async def test_an_answer_the_check_leaves_alone_is_the_doors_to_judge(slack, cha
 
 
 async def test_a_refusing_check_leaves_the_form_open_on_its_whole_update(slack, forwarded, interactions):
-    modal = await _opened(slack, reactions=_CHECK)
+    modal = await _opened(slack, reactions=_LISTING)
     modal.enter("name", "Alice")
     modal.enter("plan", "a")
     interactions.react_result = {
@@ -402,7 +405,7 @@ async def test_a_refusing_check_leaves_the_form_open_on_its_whole_update(slack, 
 
 async def test_a_check_whose_new_list_lacks_a_required_pick_keeps_the_form_open(slack, forwarded, interactions):
     wording = {"form": {"fields": {"plan": {"required": "Choose a plan."}}}}
-    modal = await _opened(slack, reactions=_CHECK, wording=wording)
+    modal = await _opened(slack, reactions=_LISTING, wording=wording)
     modal.enter("plan", "a")
     interactions.react_result = {"options": {"plan": [{"value": "c"}]}}
     interactions.shape_judge = _needs("name", "plan")

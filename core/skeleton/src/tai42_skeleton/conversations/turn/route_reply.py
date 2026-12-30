@@ -52,26 +52,31 @@ async def mapped_reply(
     """The outcome a run's ``result`` (or its caller ``asks``) maps to through the route's reply.
 
     The reply (:func:`_tool_reply`) is an answer, or a silent outcome when it is null or blank. A
-    reply the route cannot map is the turn's error outcome (:func:`_reply_failure`), logged with the
-    value-free shape of ``result`` (:func:`~tai42_skeleton.conversations.turn.tool_result._result_shape`):
-    the structure the run returned is the ground truth of a mapping fault, never its content values.
+    reply the route cannot map is the turn's error outcome (:func:`_reply_failure`), logged by
+    :func:`log_unmapped_result`.
     """
     try:
         parts = _reply_parts(await _tool_reply(route, result, turn=turn, asks=asks, parked=parked))
     except Exception as exc:
-        logger.exception("conversations: mapping the run's reply for route %r failed", route.route_name, exc_info=exc)
-        try:
-            logger.exception(
-                "conversations: the run's result that failed to map for route %r had shape: %s",
-                route.route_name,
-                _result_shape(result),
-            )
-        except Exception:
-            logger.exception("conversations: result-shape diagnostic failed")
+        log_unmapped_result(route, result, exc)
         return _tool_error(_reply_failure(route, exc), failure_kind="reply_failed")
     if parts is None:
         return _SilentOutcome()
     return _ResolvedOutcome(parts=parts)
+
+
+def log_unmapped_result(route: ConversationRoute, result: object, exc: Exception) -> None:
+    """Log that ``result`` could not be made a reply through ``route``: ``exc``'s class and the result's shape.
+
+    The text of ``exc`` and of its causes can quote the result, so neither it nor a traceback is logged: the
+    failed outcome's record carries it.
+    """
+    logger.error(
+        "conversations: mapping the run's result to a reply for route %r failed with %s; the result had shape: %s",
+        route.route_name,
+        type(exc).__name__,
+        _result_shape(result),
+    )
 
 
 def _reply_failure(route: ConversationRoute, exc: Exception) -> str:
@@ -225,4 +230,4 @@ async def rebuild_late_reply_turn(
     )
 
 
-__all__ = ["mapped_reply", "rebuild_late_reply_turn"]
+__all__ = ["log_unmapped_result", "mapped_reply", "rebuild_late_reply_turn"]

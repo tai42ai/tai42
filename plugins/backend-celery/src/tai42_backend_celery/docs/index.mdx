@@ -335,7 +335,7 @@ recycle), and a change of what it was started with is a restart by its superviso
 ## Quirks
 
 - A job does not wait for another job: it chains the next one with
-  `callback_kwargs`, which runs only when the job succeeds; for a job that pauses to ask, once the paused
+  `callback_kwargs`, which runs only when the job succeeds with no error result; for a job that pauses to ask, once the paused
   run ends well, over that end. `sync_task` and `backend_task_result` (given a `timeout`)
   are for callers outside a job and raise `RuntimeError` inside one.
 - `CELERY_MANIFEST_KEY` and `CELERY_TOOL_NAME_ARG` pin wiring built at boot — a

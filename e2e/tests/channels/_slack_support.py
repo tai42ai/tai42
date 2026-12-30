@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterator
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from typing import Any
 
@@ -95,13 +95,14 @@ async def asked(
     *,
     auth: str | None = None,
     lands_in: str | None = None,
+    call: Callable[..., Coroutine[Any, Any, object]] = ask_over,
     **arguments: Any,
 ) -> AsyncIterator[tuple[asyncio.Task[object], dict[str, Any]]]:
-    """``question`` asked on slack under the key ``auth`` while the block runs: the task that resolves with its answer,
-    and its post, which Slack puts in the conversation ``lands_in`` where one is given."""
+    """``question`` asked on slack under the key ``auth`` while the block runs: the task that resolves as ``call`` does,
+    with its answer, and its post, which Slack puts in the conversation ``lands_in`` where one is given."""
     ask = {"question": question, "channel": "slack", **arguments}
     with nullcontext() if lands_in is None else landing_in(slack, lands_in):
-        task = asyncio.create_task(ask_over(stack.mcp(port=stack.port_a, auth=auth), ask))
+        task = asyncio.create_task(call(stack.mcp(port=stack.port_a, auth=auth), ask))
         try:
             post = await (wait_one_send(slack, question) if lands_in is None else landed(slack, question, lands_in))
             await find_pending(stack, stack.port_b, auth, question)

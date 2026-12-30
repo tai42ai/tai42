@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -14,14 +15,17 @@ from langchain_core.tools import ToolException
 from mcp.types import Annotations, BlobResourceContents, EmbeddedResource, ResourceLink, TextContent
 from pydantic import AnyUrl
 from pydantic_core import to_jsonable_python
+from tai42_contract.interactions import SUSPENDED_INTERACTION_MARKER_KEY, SuspendedInteraction
 from tai42_contract.presets import PresetSpec
 from tai42_contract.tools import ClientToolError
 
+from tai42_kit.interactions.park_marker import suspended_interaction_marker
 from tai42_kit.llm.platform_tools import (
     DuplicateToolNameError,
     UncarriedMediaResultError,
     check_unique_tool_names,
     current_tool_call_id,
+    message_pause,
     on_error,
     platform_tool_handle,
     preset_arguments_schema,
@@ -407,3 +411,26 @@ def test_on_error_answers_a_tool_exception_with_its_text() -> None:
 
 def test_on_error_lets_any_other_exception_propagate() -> None:
     assert on_error(RuntimeError("a platform fault"), _request()) is None
+
+
+_PAUSE = SuspendedInteraction(
+    interaction_id="q1", expiry_at=datetime(2030, 1, 2, tzinfo=UTC), resume_owner="go_on", caller_interaction_ids=["q1"]
+)
+_PAUSE_MARKER = suspended_interaction_marker(
+    "q1", _PAUSE.expiry_at, "go_on", interaction_ids=["q1"], caller_interaction_ids=["q1"]
+)
+
+
+@pytest.mark.parametrize("by_preset", [False, True])
+@pytest.mark.parametrize(
+    ("result", "paused"), [(_PAUSE, True), (_PAUSE_MARKER, False), (json.dumps(_PAUSE_MARKER), False)]
+)
+async def test_only_a_call_that_returned_a_pause_is_read_as_one(result: Any, paused: bool, by_preset: bool) -> None:
+    call = _RecordingCall(result=result)
+    preset = PresetSpec(name="lookup", base_tool="base")
+    handle = preset_tool_handle(preset, call, _OPEN) if by_preset else platform_tool_handle("lookup", "", call, _OPEN)
+
+    message = await handle.ainvoke(_tool_call("lookup", {}))
+
+    assert json.loads(message.content) == _PAUSE_MARKER
+    assert message_pause(message) == (_PAUSE_MARKER[SUSPENDED_INTERACTION_MARKER_KEY] if paused else None)

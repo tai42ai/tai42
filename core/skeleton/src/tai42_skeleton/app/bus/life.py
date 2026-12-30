@@ -1,21 +1,24 @@
 """One process life on the census: its slot claim, its presence heartbeat and its presence row.
 
-A life begins with the claim (``{kind}-{n}``, won by ``SET NX`` and a fresh generation) the
-subscription makes on its first connect, and ends with :meth:`WorkerBusLifeMixin.leave_census`,
-which the process's stop runs once its shutdown handlers are over and before its resources are
-torn down: the heartbeat is joined, then the claim and the row are deleted in one step. Between the two the
-heartbeat renews the claim and rewrites the row — on a thread of its own, or, in a process run under a
-process prelude, as a task of the subscription's loop (:class:`_Heartbeat`) — while the subscription is
-connected and through the whole stop. While the subscription runs it supervises the heartbeat: one
-that ends (a transport error, a lost slot) takes the subscription down with it, and the reconnect
-starts a new one. Nothing beats while the reconnect backs off: the row lives on its TTL meanwhile,
-and a backoff that outlasts the TTL leaves the life off the census until the reconnect registers
-its row again, even once the bus is reachable again. Once the subscription ended on purpose, at
-the stop, nothing restarts the heartbeat: one that ends then is logged at ERROR, with its cause,
-the moment it ends, and the row lapses at its TTL while the process still runs. The row reads
-``recycling``, with the drain the process announced, from the moment the life begins leaving —
-its departure decision or the first stop signal (:meth:`mark_recycling`), kept across a
-reconnect — until the life ends.
+A life begins with the claim (``{kind}-{n}``, won by ``SET NX`` and a fresh generation)
+:meth:`WorkerBusLifeMixin.begin_life` makes before the process's first startup write, or, where the
+bus did not answer then, with the subscription's first connect. The subscription re-verifies the
+claim on every connect and writes the row, so the census lists the life only from then on. The life
+ends with :meth:`WorkerBusLifeMixin.leave_census`, which the process's stop runs once its shutdown
+handlers are over and before its resources are torn down: the heartbeat is joined, then the claim
+and the row are deleted in one step. The heartbeat renews the claim from the claim on, and rewrites
+the row once the subscription wrote it — on a thread of its own, or, in a process run under a
+process prelude, as a task of the subscription's loop (:class:`_Heartbeat`) — until the subscription
+joins, while it is connected and through the whole stop. While the subscription runs it supervises
+the heartbeat: one that ends (a transport error, a lost slot) takes the subscription down with it,
+and the reconnect starts a new one. Nothing beats while the reconnect backs off: the row lives on
+its TTL meanwhile, and a backoff that outlasts the TTL leaves the life off the census until the
+reconnect registers its row again, even once the bus is reachable again. Once the subscription ended
+on purpose, at the stop, nothing restarts the heartbeat: one that ends then is logged at ERROR, with
+its cause, the moment it ends, and the row lapses at its TTL while the process still runs. The row
+reads ``recycling``, with the drain the process announced, from the moment the life begins leaving —
+its departure decision or the first stop signal (:meth:`mark_recycling`), kept across a reconnect —
+until the life ends.
 """
 
 from __future__ import annotations
@@ -225,9 +228,10 @@ class _Heartbeat:
 class WorkerBusLifeMixin:
     """The census-life surface of :class:`WorkerBus`: claim a slot, keep its row fresh, end the life.
 
-    The subscription (:class:`~tai42_skeleton.app.bus.subscribe.WorkerBusSubscribeMixin`) claims
-    the slot and starts the heartbeat on its first connect; the life outlives the subscription's
-    deliberate end and is ended by :meth:`leave_census`.
+    :meth:`begin_life` claims the slot and starts the heartbeat; the subscription
+    (:class:`~tai42_skeleton.app.bus.subscribe.WorkerBusSubscribeMixin`) joins the life begun, or
+    begins it where none is held. The life outlives the subscription's deliberate end and is ended
+    by :meth:`leave_census`.
     """
 
     if TYPE_CHECKING:
@@ -250,6 +254,27 @@ class WorkerBusLifeMixin:
         def identity(self) -> WorkerIdentity:
             """This worker's identity, supplied by the composed :class:`WorkerBus`."""
             ...
+
+    async def begin_life(self) -> None:
+        """Claim this process's slot and start the life's heartbeat, before the process's first startup write.
+
+        No presence row is written: the census lists the life once the subscription writes its
+        row. The claim is tried once. A bus that does not answer is logged at ERROR and leaves the
+        claim to the subscription, and the identity stays unminted until then; any other error
+        raises. A no-op on the busless variant.
+        """
+        if self._local:
+            return
+        try:
+            async with _pkg.client_ctx(RedisClient, self._settings.redis, fresh=True) as conn:
+                await self._establish_identity(conn)
+                self._life_heartbeat(self.identity.name)
+        except TRANSPORT_ERRORS:
+            logger.error(
+                "worker bus: the slot could not be claimed at the start (bus unreachable); the subscription claims it "
+                "when the bus answers, and a startup write that must reach the fleet fails until then",
+                exc_info=True,
+            )
 
     async def _establish_identity(self, r: Any) -> None:
         """(Re)establish this process's claimed slot identity on a (re)connect.
@@ -309,14 +334,23 @@ class WorkerBusLifeMixin:
         )
         return bool(result)
 
-    def _start_heartbeat(self, name: str, presence_key: str) -> _Heartbeat:
+    def _life_heartbeat(self, name: str) -> _Heartbeat:
+        """This life's running heartbeat, started when none runs; one that ended on its own is logged first."""
+        heartbeat = self._heartbeat
+        if heartbeat is not None:
+            if not heartbeat.done.done():
+                return heartbeat
+            self._heartbeat_failure(heartbeat, name)
+        return self._start_heartbeat(name)
+
+    def _start_heartbeat(self, name: str) -> _Heartbeat:
         """Start this life's heartbeat and record it as the bus's one live heartbeat."""
-        heartbeat = _Heartbeat(f"tai-worker-bus-heartbeat-{name}", lambda: self._heartbeat_main(presence_key))
+        heartbeat = _Heartbeat(f"tai-worker-bus-heartbeat-{name}", self._heartbeat_main)
         self._heartbeat = heartbeat
         heartbeat.start()
         return heartbeat
 
-    async def _heartbeat_main(self, presence_key: str) -> None:
+    async def _heartbeat_main(self) -> None:
         """The heartbeat's body: the beat loop over a connection of its own.
 
         redis-py's asyncio connections belong to the loop that opened them, so a
@@ -325,9 +359,9 @@ class WorkerBusLifeMixin:
         is fresh for the same reason).
         """
         async with _pkg.client_ctx(RedisClient, self._settings.redis, fresh=True) as conn:
-            await self._heartbeat_loop(conn, presence_key)
+            await self._heartbeat_loop(conn)
 
-    async def _heartbeat_loop(self, r: Any, presence_key: str) -> None:
+    async def _heartbeat_loop(self, r: Any) -> None:
         """Renew the claim then refresh presence at ``ttl/3``, on the heartbeat's loop.
 
         The compare-token renew runs FIRST on every beat; the presence write follows
@@ -353,20 +387,22 @@ class WorkerBusLifeMixin:
             presence = self._presence
             if presence is not None:
                 presence.beat_at = _utcnow_iso()
-                await self._set_presence(r, presence_key, presence)
+                await self._set_presence(r, name, presence)
 
-    async def _write_presence(self, r: Any, presence_key: str, presence: _PresenceValue) -> None:
+    async def _write_presence(self, r: Any, name: str, presence: _PresenceValue) -> None:
         """A renew-gated presence write: renew the claim FIRST, then serialize the whole in-memory value.
 
         Skipped on a renew miss (the heartbeat's own miss raises SlotLostError to
         re-mint), so no presence write is unguarded and an ex-owner in the loss-lag never
         regresses the census under its stale name.
         """
-        if not await self._renew_claim(r, self.identity.name):
+        if not await self._renew_claim(r, name):
             return
-        await self._set_presence(r, presence_key, presence)
+        await self._set_presence(r, name, presence)
 
-    async def _set_presence(self, r: Any, presence_key: str, presence: _PresenceValue) -> None:
+    async def _set_presence(self, r: Any, name: str, presence: _PresenceValue) -> None:
+        # The key and the index member derive from the one name the caller renewed: the
+        # subscription can mint a new name while the heartbeat runs.
         # The presence write and the index membership land in ONE transaction, so a
         # presence key never exists without its index member: the census reads the index
         # (SMEMBERS) and then GET/PTTLs each member's key, so a member missing while its
@@ -386,8 +422,8 @@ class WorkerBusLifeMixin:
         pipe = r.pipeline(transaction=True)
         pipe.set(body_key, readers.body, px=2 * row_ttl_ms, nx=True)
         pipe.pexpire(body_key, 2 * row_ttl_ms, gt=True)
-        pipe.set(presence_key, presence.model_dump_json(), px=row_ttl_ms)
-        pipe.sadd(self._settings.presence_index, self.identity.name)
+        pipe.set(self._settings.presence_key(name), presence.model_dump_json(), px=row_ttl_ms)
+        pipe.sadd(self._settings.presence_index, name)
         await pipe.execute()
 
     def _heartbeat_failure(self, heartbeat: _Heartbeat, name: str) -> BaseException:
@@ -476,7 +512,7 @@ class WorkerBusLifeMixin:
                 if not await self._renew_claim(r, name):
                     return
                 presence.beat_at = _utcnow_iso()
-                await self._set_presence(r, self._settings.presence_key(name), presence)
+                await self._set_presence(r, name, presence)
         except TRANSPORT_ERRORS:
             logger.warning(
                 "worker bus: recycling-state write for %s failed — the heartbeat's next beat carries it; "

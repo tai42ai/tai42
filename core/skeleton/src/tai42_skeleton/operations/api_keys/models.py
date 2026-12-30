@@ -20,11 +20,16 @@ NonEmptyText = Annotated[str, Field(min_length=1)]
 
 
 class ScopeUrlAdd(BaseModel):
-    """Add a URL (optionally a match ``pattern``) to a scope."""
+    """Add a URL (optionally a match ``pattern``) to a scope.
+
+    ``keep_pattern`` keeps the dynamic pattern the url holds today (a url with none gets none); it is
+    refused beside a ``pattern``.
+    """
 
     scope_id: str
     url: str
     pattern: str | None = None
+    keep_pattern: bool = False
 
 
 class ScopeUrlRemove(BaseModel):
@@ -113,10 +118,15 @@ class ClaimLinkCreate(BaseModel):
 
 
 class PublicRoutePin(BaseModel):
-    """Pin a URL public (optionally with a dynamic match ``pattern``)."""
+    """Pin a URL public (optionally with a dynamic match ``pattern``).
+
+    ``keep_pattern`` keeps the dynamic pattern the url holds today (a url with none gets none); it is
+    refused beside a ``pattern``.
+    """
 
     url: str
     pattern: str | None = None
+    keep_pattern: bool = False
 
 
 class PublicRouteUnpin(BaseModel):

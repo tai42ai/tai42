@@ -41,8 +41,8 @@ from tai42_skeleton.operations.templates import upload_template as _upload_templ
 API_TEMPLATES_DOOR = DoorDeclaration(
     name="api:templates",
     identity="caller",
-    thread="one-shot",
-    may_start=("tool-run",),
+    thread="none",
+    may_start=(),
     studio_page="storage",
     owner=__name__,
 )

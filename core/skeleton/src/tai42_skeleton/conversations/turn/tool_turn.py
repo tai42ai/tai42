@@ -285,8 +285,7 @@ async def _run_tool_turn(
             # VALUE-FREE: a jq runtime error embeds the offending payload input (the
             # participant's text and opaque entry params) in its text, and this detail is both
             # logged and persisted into the record — so it names the error CLASS only, never its
-            # message and never ``exc_info``. The adjacent tool-run/reply-mapping paths keep their
-            # diagnosable text: they render the tool's own output, not the platform's jq input.
+            # message and never ``exc_info``.
             logger.error(  # noqa: TRY400 the error's text can repeat what a person typed, so no traceback
                 "conversations: evaluating the door contract for route %r failed with %s",
                 route.route_name,

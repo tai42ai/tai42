@@ -80,7 +80,9 @@ class _FakeTools:
         self.offloads: list[bool] = []
         self.result: Any = "ran"
 
-    async def run_tool(self, key: str, arguments: Any, *, offload_sync: bool = False) -> Any:
+    async def run_tool(
+        self, key: str, arguments: Any, *, offload_sync: bool = False, raise_failed_result: bool = False
+    ) -> Any:
         self.calls.append((key, arguments))
         self.ran_as.append(bound_identity())
         self.detached_seen.append(in_detached_run())
@@ -239,7 +241,7 @@ async def test_a_callback_is_cut_ahead_of_its_job_budget_whatever_its_expression
         await asyncio.sleep(1)
         return await render(text, locales)
 
-    async def hang(key: str, arguments: Any, *, offload_sync: bool = False) -> None:
+    async def hang(key: str, arguments: Any, *, offload_sync: bool = False, raise_failed_result: bool = False) -> None:
         bound = run_bound()
         assert bound is not None
         try:

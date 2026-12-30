@@ -595,8 +595,10 @@ class AppStates(Protocol):
         ...
 
     async def prune_expired(self) -> PruneResult:
-        """Delete records past their state's ``retention_days`` and return the per-state deletion counts.
+        """Delete records past their state's retention and return the per-state deletion counts.
 
+        A state's retention is its ``retention_days``, else the deployment's default; with neither, its records
+        are kept forever.
         A record that a save not yet applied writes is kept; a parked save keeps none. ``held`` names the saves
         found held by a failed save or by a reply's outcome before the delete, except one the asking turn
         itself holds. Asks nothing.

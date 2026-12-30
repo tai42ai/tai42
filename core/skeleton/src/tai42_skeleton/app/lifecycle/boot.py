@@ -11,6 +11,7 @@ from fastmcp.server.providers import LocalProvider
 from fastmcp.tools import Tool
 from tai42_contract.app import tai42_app
 from tai42_kit.accounts.registry import reset_registry as reset_accounts_registry
+from tai42_kit.backend.stored_schedules import reset_registry as reset_schedule_store_registry
 from tai42_kit.doors import reset_registry as reset_door_registry
 from tai42_kit.utils.data.jq_library import bind_library_provider
 
@@ -113,6 +114,10 @@ class BootMixin(LifecycleState):
         # (the declaring step, then each route-registering module at its import), so a door whose
         # declarer the pass no longer runs is gone from the generation it builds.
         reset_door_registry()
+
+        # Clear the schedule store's write-target generation: a scheduling backend registers its store
+        # again on this pass's import, so one the manifest no longer names leaves none.
+        reset_schedule_store_registry()
 
         # Empty the sub-MCP mounts of the generation being built, for this pass's modules and
         # handlers to register its own. The serving generation keeps its mounts until the swap.

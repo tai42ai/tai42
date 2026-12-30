@@ -341,7 +341,7 @@ class ConversationRecord(BaseModel):
     answer_parts: list[AnswerPart] | None = None
     error: str | None = None
     # What the platform knows of a failed turn where it makes the failure. Carried from the outcome to the
-    # failed-turn event alone: never stored, and no read door serves it.
+    # failed-turn event and the log line of a failure owed no line: never stored, and no read door serves it.
     failure_kind: TurnFailureKind | None = Field(default=None, exclude=True)
     # The message_id of the turn that took this record's place: set (non-blank) EXACTLY on a
     # ``merged``/``superseded`` overlap outcome — the channel-door terminal ``merged``/

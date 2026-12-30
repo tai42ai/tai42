@@ -2,7 +2,8 @@
 ``mid_turn`` and the turn reads on, the kind handed the input's text as recorded, the usage the lost holder logged the
 turn's until the kind reports a newer one, the binding stored with the input applied at the turn's end in the view of
 the owner its parts carry. A version move a lost holder left part way, run again by the next, names the
-version the session stood on when the move began.
+version the session stood on when the move began. An engine still up with work open has its credentials resolved and
+placed with no input sent, a refusal the session's ``error``.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from tai42_contract.agent_kinds import (
@@ -23,6 +25,7 @@ from tai42_contract.agent_kinds import (
     TurnUsage,
     UsageEvent,
 )
+from tai42_contract.connectors.models import ResolvedConnection
 from tai42_contract.sessions import AgentTemplateBody, SessionInput
 from tai42_contract.states import (
     StateAttach,
@@ -38,9 +41,10 @@ from tai42_kit.time_testing import park_until, poll_until, wait_reached
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.connectors.runtime.refresh import SAFETY_MARGIN_SECONDS
 from tai42_skeleton.operations.sessions import get_session, move_session_version
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
-from tai42_skeleton.sessions.actor import moves
+from tai42_skeleton.sessions.actor import compute, engine, moves
 from tai42_skeleton.sessions.actor.running_holders import _HOLDERS
 from tai42_skeleton.sessions.input_binding import BoundInput, bind_input
 from tai42_skeleton.sessions.input_shaping import ShapedInput
@@ -59,6 +63,7 @@ from .conftest import (
     call_held_between,
     hold_ended,
     holder_lost,
+    resolved_connection,
     taken_by_the_next_holder,
     turn_held_open,
     turn_row,
@@ -218,3 +223,69 @@ async def test_a_version_move_cut_after_its_first_write_and_run_again_names_the_
 
     (moved,) = await world.until_event(session_id, "session.agent_version")
     assert moved.data == {"from": 1, "to": 2}
+
+
+async def _taken_over_with_work_open(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch, handed_to_the_next: ResolvedConnection | None
+) -> str:
+    """A session whose turn left work open, its engine still up when the next holder took it over.
+
+    Its sign-in resolves to ``handed_to_the_next`` from the loss of the first holder on, ``None`` a refusal.
+    """
+    expires_at = datetime.now(UTC) + timedelta(hours=1)
+    handed: list[ResolvedConnection | None] = [resolved_connection(shared=False, expires_at=expires_at)]
+
+    async def resolve(connector: str, owner: str) -> ResolvedConnection | None:
+        return handed[-1]
+
+    async def no_way_hosts(kind: object, owner: str) -> list[str]:
+        return []
+
+    async def attach(rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
+        return "idle"
+
+    monkeypatch.setattr(engine, "resolve_signin_connection", resolve)
+    monkeypatch.setattr(compute, "session_way_hosts", no_way_hosts)
+    world.kind.signin_connector = "acme"
+    world.kind.start_work = "w-1"
+    session_id = await world.opened()
+    await world.send(session_id, "hi")
+    await world.until_event(session_id, "turn.ended")
+    await world.until_work_open(session_id, "w-1")
+    _, task = _HOLDERS[session_id]
+    await holder_lost(session_id)
+    await hold_ended(task)
+    assert world.kind.credentials_seen == [["acme"]]
+
+    handed.append(handed_to_the_next)
+    world.kind.attach = attach  # type: ignore[method-assign]
+    await taken_by_the_next_holder(session_id)
+    return session_id
+
+
+async def test_an_engine_taken_over_with_work_open_has_its_credentials_placed_and_their_next_renewal_set(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    expires_at = datetime.now(UTC) + timedelta(hours=2)
+    session_id = await _taken_over_with_work_open(
+        world, monkeypatch, resolved_connection(shared=False, expires_at=expires_at)
+    )
+
+    await poll_until(lambda: len(world.kind.credentials_seen) == 2)
+
+    assert world.kind.credentials_seen[-1] == ["acme"]
+    holder, _ = _HOLDERS[session_id]
+    assert holder.held.credentials_due == expires_at - timedelta(seconds=SAFETY_MARGIN_SECONDS)
+    assert len(await world.events_named(session_id, "turn.started")) == 1
+
+
+async def test_an_engine_taken_over_whose_credentials_are_refused_writes_the_session_s_error(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_id = await _taken_over_with_work_open(world, monkeypatch, None)
+
+    (refused,) = await world.until_event(session_id, "error")
+
+    assert (refused.turn, refused.data["code"]) == (0, "credential_unresolved")
+    assert len(world.kind.credentials_seen) == 1
+    assert "shutdown" not in world.kind.calls

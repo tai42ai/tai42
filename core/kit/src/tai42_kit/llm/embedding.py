@@ -18,6 +18,7 @@ from tai42_kit.llm._carry import (
     carried,
     field_names,
     fields_lifted,
+    first_try_counted,
     parameters,
     refuse_twice,
     set_client_option,
@@ -86,9 +87,9 @@ def _mistral_class() -> type[Any]:
 def _build_mistral_embedding(cls: type[Any], kwargs: dict[str, Any]) -> Embeddings:
     # ``max_concurrent_requests`` is declared but never read by the class.
     kwargs = _renamed("mistral", kwargs, _MISTRAL_NAMES)
-    return replay_embeddings_class(cls)(
-        **carried("mistral", kwargs, cls, frozenset(), unsent=frozenset({"max_concurrent_requests"}), model=_MODEL)
-    )
+    unsent = frozenset({"max_concurrent_requests"})
+    built = carried("mistral", kwargs, cls, frozenset(), unsent=unsent, model=_MODEL)
+    return first_try_counted(replay_embeddings_class(cls)(**built))
 
 
 def _mistral_connection(cls: type[Any]) -> Connection:

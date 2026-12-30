@@ -35,6 +35,7 @@ from tai42_skeleton.app.bus.ops import ReloadConfig
 from tai42_skeleton.config.deployment_env import published_env_readers
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
+from ..._fakes.client_ctx import client_ctx_on_server, client_ctx_raising
 from .conftest import (
     _make_nonmember_bus,
     _noop_op,
@@ -63,8 +64,8 @@ def _counted_beats(bus: WorkerBus, monkeypatch: pytest.MonkeyPatch) -> list[str]
     beats: list[str] = []
     real_set = bus._set_presence
 
-    async def counting_set(r: Any, presence_key: str, presence: _PresenceValue) -> None:
-        await real_set(r, presence_key, presence)
+    async def counting_set(r: Any, name: str, presence: _PresenceValue) -> None:
+        await real_set(r, name, presence)
         if threading.current_thread() is not threading.main_thread():
             beats.append(presence.beat_at)
 
@@ -161,6 +162,93 @@ async def test_establish_identity_keeps_held_claim_but_remints_a_lost_one(
         await client.aclose()
 
 
+# -- the life begun before the subscription -------------------------------------
+
+
+def _unclaimed_bus() -> WorkerBus:
+    """A bus as the process builds it: no identity until it claims a slot."""
+    bus = make_bus()
+    bus._identity = None
+    return bus
+
+
+async def test_a_life_begun_before_the_subscription_is_the_one_the_subscription_joins(
+    wire_bus_client: None, server: fakeredis.FakeServer
+) -> None:
+    bus = _unclaimed_bus()
+    settings = bus._settings
+    probe: Any = aioredis.FakeRedis(server=server, decode_responses=True)
+    await bus.begin_life()
+    begun = bus.identity
+    heartbeat = bus._heartbeat
+    assert heartbeat is not None
+    assert not heartbeat.done.done()
+    assert await probe.get(settings.slot_key(begun.name)) == bus._claim_token
+    # The census lists the life only once the subscription writes its row.
+    assert await probe.exists(settings.presence_key(begun.name)) == 0
+    assert await bus.census() == []
+
+    task, joined = await _spawn_subscriber(bus, _noop_op)
+    try:
+        assert joined == begun
+        assert bus._heartbeat is heartbeat
+        assert len(_live_heartbeat_threads()) == 1
+    finally:
+        await _stop(task)
+
+    assert await probe.exists(settings.slot_key(begun.name), settings.presence_key(begun.name)) == 0
+    await probe.aclose()
+
+
+async def test_a_slot_lost_before_the_subscription_leaves_its_new_holder_s_row_alone(
+    wire_bus_client: None, server: fakeredis.FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The claim lapses and another worker takes the slot before the life's heartbeat meets the loss:
+    # the subscription joins under a new name, and no beat writes to the row of the old one.
+    monkeypatch.setattr(life_module, "heartbeat_interval", lambda _ttl: 0.5)
+    bus = _unclaimed_bus()
+    settings = bus._settings
+    beats = _counted_beats(bus, monkeypatch)
+    probe: Any = aioredis.FakeRedis(server=server, decode_responses=True)
+    await bus.begin_life()
+    lost = bus.identity.name
+    await probe.set(settings.slot_key(lost), "foreign-token", px=15000)
+    await probe.set(settings.presence_key(lost), '{"new":"holder"}', px=15000)
+
+    task = _start(bus, _noop_op)
+    try:
+        await poll_until(lambda: bool(beats))
+        assert bus.identity.name != lost
+        assert await probe.get(settings.presence_key(lost)) == '{"new":"holder"}'
+        assert await probe.smembers(settings.presence_index) == {bus.identity.name}
+    finally:
+        await _stop(task)
+        await probe.aclose()
+
+
+async def test_a_claim_the_bus_does_not_answer_is_left_to_the_subscription(
+    monkeypatch: pytest.MonkeyPatch, server: fakeredis.FakeServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    bus = _unclaimed_bus()
+    monkeypatch.setattr(bus_module, "client_ctx", client_ctx_raising(RedisConnectionError, "connection refused"))
+    with caplog.at_level(logging.ERROR, logger="tai42_skeleton.app.bus"):
+        await bus.begin_life()
+
+    (error,) = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert "could not be claimed at the start" in error.getMessage()
+    assert error.exc_info is not None
+    assert bus._heartbeat is None
+    with pytest.raises(RuntimeError, match="not minted"):
+        _ = bus.identity
+
+    monkeypatch.setattr(bus_module, "client_ctx", client_ctx_on_server(server))
+    task, joined = await _spawn_subscriber(bus, _noop_op)
+    try:
+        assert (joined.name, joined.generation) == ("serve-1", 1)
+    finally:
+        await _stop(task)
+
+
 # -- the heartbeat lives off the subscription loop ------------------------------
 
 
@@ -229,9 +317,9 @@ async def test_heartbeat_beats_off_the_subscription_loop(
     beats: list[tuple[asyncio.AbstractEventLoop, str]] = []
     real_heartbeat = worker._heartbeat_loop
 
-    async def recording_heartbeat(r: object, presence_key: str) -> None:
+    async def recording_heartbeat(r: object) -> None:
         beats.append((asyncio.get_running_loop(), threading.current_thread().name))
-        await real_heartbeat(r, presence_key)
+        await real_heartbeat(r)
 
     monkeypatch.setattr(worker, "_heartbeat_loop", recording_heartbeat)
     task = _start(worker, _noop_op)
@@ -258,9 +346,9 @@ async def test_under_a_process_prelude_the_heartbeat_beats_as_a_task_of_the_subs
     beats: list[tuple[asyncio.AbstractEventLoop, threading.Thread]] = []
     real_heartbeat = worker._heartbeat_loop
 
-    async def recording_heartbeat(r: object, presence_key: str) -> None:
+    async def recording_heartbeat(r: object) -> None:
         beats.append((asyncio.get_running_loop(), threading.current_thread()))
-        await real_heartbeat(r, presence_key)
+        await real_heartbeat(r)
 
     monkeypatch.setattr(worker, "_heartbeat_loop", recording_heartbeat)
     task = _start(worker, _noop_op)
@@ -373,7 +461,7 @@ async def test_set_presence_writes_key_and_index_member_in_one_pipeline(server) 
     )
     key = bus._settings.presence_key(bus.identity.name)
 
-    await bus._set_presence(recording, key, presence)
+    await bus._set_presence(recording, bus.identity.name, presence)
 
     # The reader body and its life, the row and the index SADD ride ONE pipeline, in that order —
     # a presence key never exists without its index member or without the body its digest names.
@@ -412,8 +500,8 @@ async def test_a_beat_with_a_short_ttl_never_cuts_a_shared_reader_body_below_a_l
         )
 
     long_key = long_bus._settings.presence_key(long_bus.identity.name)
-    await long_bus._set_presence(inner, long_key, presence())
-    await short_bus._set_presence(inner, short_bus._settings.presence_key(short_bus.identity.name), presence())
+    await long_bus._set_presence(inner, long_bus.identity.name, presence())
+    await short_bus._set_presence(inner, short_bus.identity.name, presence())
 
     body_key = long_bus._settings.env_readers_key(published_env_readers().digest)
     assert await inner.pttl(body_key) > 45_000 >= await inner.pttl(long_key)
@@ -575,10 +663,10 @@ async def test_a_second_departure_announce_writes_nothing_and_keeps_the_first_dr
     announce_writes: list[str] = []
     real_set = bus._set_presence
 
-    async def recording_set(r: Any, presence_key: str, presence: _PresenceValue) -> None:
+    async def recording_set(r: Any, name: str, presence: _PresenceValue) -> None:
         if threading.current_thread() is threading.main_thread():
             announce_writes.append(presence.state.value)
-        await real_set(r, presence_key, presence)
+        await real_set(r, name, presence)
 
     try:
         await bus.mark_recycling()

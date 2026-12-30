@@ -25,7 +25,7 @@ from tai42_skeleton.tools.retry import ToolRetryRegistry
 from ..._fakes.async_returning import async_returning
 from ..._fakes.function_tool import function_tool_running
 
-pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
+pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform", "process_app_bound")
 
 
 @pytest.fixture

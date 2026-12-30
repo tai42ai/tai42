@@ -98,7 +98,6 @@ def test_top_package_import_is_the_whole_discovery_surface(stub_app) -> None:
     for marker in (
         "backend_list_schedules",
         "backend_delete_schedule",
-        "backend_export_schedules",
         "backend_import_schedules",
     ):
         assert marker in stub_app.tools.registered

@@ -48,7 +48,7 @@ async def web_stream(request: Request) -> Response:
     The transcript is keyed by ``(identity, visitor id)``, so a visitor only ever
     sees the conversation their own session addresses — and only on the web route
     their session was minted on, refused as a missing session otherwise. An
-    unconfigured transcript store answers a plain 501+code up front rather than
+    unconfigured store answers a plain 501+code up front rather than
     sending 200 + SSE headers and then dying mid-body, and an over-cap caller a plain
     503 that names which ceiling it hit — each open stream pins a dedicated Redis
     connection for its whole life.

@@ -12,7 +12,7 @@ import contextlib
 import json
 import logging
 import math
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from itertools import batched
 from typing import TYPE_CHECKING, Any, cast
@@ -63,6 +63,11 @@ def _text_fields(raw: dict[str | bytes, str | bytes]) -> dict[str, str]:
 def _pending_for_a_person(fields: dict[str, str]) -> bool:
     """Whether a state hash holds a question a person has yet to answer; a caller ask is for the calling run."""
     return fields.get("status") == "pending" and fields.get("to") != "caller"
+
+
+def _caller_ask_without_subject(fields: dict[str, str]) -> bool:
+    """Whether a state hash holds a question to the calling run, parked on no subject."""
+    return fields.get("to") == "caller" and "subjects" not in fields
 
 
 def _unreadable(interaction_id: str, group_id: str, fields: dict[str, str], exc: Exception) -> UnreadableQuestion:
@@ -585,28 +590,41 @@ class _StoreReads(_StoreKeys):
                 if member not in seen:
                     seen.add(member)
                     members.append(member)
+        return await self._parked_entries(r, members)
+
+    async def caller_asks_without_subject(self, r: Redis, ids: Iterable[str]) -> list[dict[str, Any]]:
+        """The parked entries of ``ids`` that are caller asks parked on no subject, de-duplicated.
+
+        In the shape and order of :meth:`list_parked_for`. A park on a subject and a person's question are left out;
+        so is an id whose state hash is gone, and, logged, one that cannot be read.
+        """
+        return await self._parked_entries(r, dict.fromkeys(ids), reads=_caller_ask_without_subject)
+
+    async def _parked_entries(
+        self, r: Redis, members: Iterable[str], *, reads: Callable[[dict[str, str]], bool] | None = None
+    ) -> list[dict[str, Any]]:
+        """The entries of ``members`` in :meth:`list_parked_for`'s order, those whose state hash ``reads`` admits."""
         dated: list[tuple[float, dict[str, Any]]] = []
         for member in members:
             try:
-                found = await self._parked_entry(r, member)
-            except _UNREADABLE:
-                logger.exception(
-                    "interactions: the parked entry %s cannot be read and was left out of its subject's", member
+                fields = _text_fields(
+                    await cast("Awaitable[dict[str | bytes, str | bytes]]", r.hgetall(self.state_key(member)))
                 )
+                found = await self._parked_entry(r, member, fields) if reads is None or reads(fields) else None
+            except _UNREADABLE:
+                logger.exception("interactions: the parked entry %s cannot be read and was left out", member)
                 continue
             if found is not None:
                 dated.append(found)
         dated.sort(key=lambda found: (found[0], found[1]["id"]))
         return [entry for _at_ms, entry in dated]
 
-    async def _parked_entry(self, r: Redis, member: str) -> tuple[float, dict[str, Any]] | None:
-        """``(at_ms, entry)`` of one subject-index member, or ``None`` when its record is gone.
+    async def _parked_entry(self, r: Redis, member: str, fields: dict[str, str]) -> tuple[float, dict[str, Any]] | None:
+        """``(at_ms, entry)`` of ``member``, whose state hash is ``fields``, or ``None`` when its record is gone.
 
         The full entry + ``status``, and the epoch milliseconds it is ordered by: infinity where it has no time.
         """
-        raw_state = await cast("Awaitable[dict[str | bytes, str | bytes]]", r.hgetall(self.state_key(member)))
-        if raw_state:
-            fields = {serde.as_str(k): serde.as_str(v) for k, v in raw_state.items()}
+        if fields:
             if fields.get("status") == "pending":
                 return self._entry_from_state(member, fields, "asking")
             # Answered: it is ``running`` while its continuation-due record still stands.
@@ -621,11 +639,11 @@ class _StoreReads(_StoreKeys):
             return math.inf, {"id": member, "status": "running"}
         raw_outcome = await cast("Awaitable[dict[str | bytes, str | bytes]]", r.hgetall(self.outcome_key(member)))
         if raw_outcome:
-            fields = {serde.as_str(k): serde.as_str(v) for k, v in raw_outcome.items()}
-            return int(fields["created_at_ms"]), {
+            outcome = _text_fields(raw_outcome)
+            return int(outcome["created_at_ms"]), {
                 "id": member,
-                "status": fields["status"],
-                "error" if fields["status"] == "failed" else "result": json.loads(fields["result"]),
+                "status": outcome["status"],
+                "error" if outcome["status"] == "failed" else "result": json.loads(outcome["result"]),
             }
         return None
 

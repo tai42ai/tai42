@@ -104,7 +104,7 @@ test.describe('', { tag: declared }, () => {
     await dialog.getByRole('button', { name: 'Install only', exact: true }).click();
     await expect(dialog).toBeHidden();
     const row = connectorRow(page, IOTA.service);
-    await expect(row).toContainText('Marketplace · tai42/iota');
+    await expect(row).toContainText('Marketplace · iota');
     await expect(accountCell(row)).toHaveText('Not connected');
     await expect(
       page.getByRole('button', { name: `Install and connect ${IOTA.service}` }),

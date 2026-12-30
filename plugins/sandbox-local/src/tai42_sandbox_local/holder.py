@@ -1,8 +1,8 @@
 """The holder of a session's namespaces: the process that sets them up, keeps them open and writes their rules.
 
-It runs as ``python -m tai42_sandbox_local.holder`` under :func:`holder_argv`, the first process of
-the session's pid namespace: every process of the session ends with it, and it reaps what they leave
-behind. Before it keeps the namespaces open it
+It is :func:`main`, run by the command of :func:`holder_argv` as the first process of the session's
+pid namespace: every process of the session ends with it, and it reaps what they leave behind. Before
+it keeps the namespaces open it
 
 - opens its rule door, two fifos of the compute directory its root hides,
 - brings the loopback up and builds the session's root,
@@ -28,6 +28,7 @@ import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import NoReturn
 
 from tai42_sandbox_local.session_root import DiskMount, RootPlan, SystemMounts, build_session_root
@@ -40,6 +41,12 @@ RULES_FIFO = "rules"
 RESULT_FIFO = "result"
 
 _READ_BYTES = 64 * 1024
+
+# Run with the directory this package stands in and the plan: the running process may find the package on
+# a search path the interpreter does not start with. Put last, the directory covers no standard module.
+_START = (
+    "import sys; sys.path.append(sys.argv[1]); from tai42_sandbox_local.holder import main; sys.exit(main(sys.argv[2]))"
+)
 
 
 @dataclass(frozen=True)
@@ -77,8 +84,9 @@ def holder_argv(unshare: str, plan: HolderPlan) -> list[str]:
         "--mount-proc",
         "--",
         sys.executable,
-        "-m",
-        "tai42_sandbox_local.holder",
+        "-c",
+        _START,
+        str(Path(__file__).parents[1]),
         json.dumps(asdict(plan)),
     ]
 
@@ -255,7 +263,3 @@ def main(argument: str) -> int:
         return 0
     _reap()
     serve(rules, result, woken, plan)
-
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv[1]))

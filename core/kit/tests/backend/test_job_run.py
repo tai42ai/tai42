@@ -117,7 +117,9 @@ class _ToolRuns:
         self.runs: list[tuple[str, dict[str, Any]]] = []
         self.seen: list[tuple[bool, float | None, list[str]]] = []
 
-    async def run_tool(self, name: str, kwargs: dict[str, Any], *, offload_sync: bool) -> str:
+    async def run_tool(
+        self, name: str, kwargs: dict[str, Any], *, offload_sync: bool, raise_failed_result: bool = False
+    ) -> str:
         assert offload_sync is True
         self.runs.append((name, dict(kwargs)))
         bound = run_bound()

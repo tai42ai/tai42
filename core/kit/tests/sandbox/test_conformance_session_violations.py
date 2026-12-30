@@ -2,7 +2,8 @@
 session property it certifies.
 
 These drive the checks of :mod:`tai42_kit.sandbox.conformance_session` against deliberately
-non-conformant fakes: one that offers other facets than its config says, lets an
+non-conformant fakes: one that offers other facets than its config says, answers the question of the
+caps otherwise than its config says, lets an
 ephemeral workspace outlive its session, destroys a persistent one at its reap or brings it up
 without what its disks held, keeps a reaped session resolvable, answers a file where nothing is, alters a
 stored one or fails its read, answers a file as a directory and fails the path under it, makes no
@@ -36,6 +37,7 @@ from tai42_kit.sandbox.conformance_session import (
     check_persistent_survives_reap,
     check_reap_and_destroy,
     check_spec_rejection,
+    check_the_save_s_question_answers_as_the_open,
     check_touch_extends,
     check_two_sessions_at_once,
     check_workspace_path,
@@ -229,6 +231,28 @@ async def test_a_provider_that_does_not_offer_what_its_config_supports_is_caught
     config = fake_config(FakeSandbox(reject_caps=False))
     with pytest.raises(AssertionError, match="not what its config supports"):
         await check_capabilities(with_permissive_policy(sandbox), config)
+
+
+async def test_the_caps_question_answered_with_the_refusal_the_config_states_passes() -> None:
+    sandbox = FakeSandbox(reject_caps=False, cap_refusal="the engine holds no cap")
+    config = fake_config(sandbox, cap_refusal="the engine holds no cap")
+    await check_the_save_s_question_answers_as_the_open(sandbox, config)
+
+
+@pytest.mark.parametrize(
+    ("answered", "failure"),
+    [
+        (None, "the question of the caps was not refused"),
+        ("another text", "the refusal of the question of the caps does not carry the contract's text"),
+    ],
+)
+async def test_the_caps_question_not_answered_with_the_refusal_the_config_states_is_caught(
+    answered: str | None, failure: str
+) -> None:
+    sandbox = FakeSandbox(reject_caps=False, cap_refusal=answered)
+    config = fake_config(sandbox, cap_refusal="the engine holds no cap")
+    with pytest.raises(AssertionError, match=failure):
+        await check_the_save_s_question_answers_as_the_open(sandbox, config)
 
 
 async def test_an_ephemeral_workspace_that_outlives_its_session_is_caught() -> None:

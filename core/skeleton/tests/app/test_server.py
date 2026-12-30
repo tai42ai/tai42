@@ -25,6 +25,7 @@ from fastmcp.tools.function_tool import FunctionTool
 from starlette.routing import Mount
 from starlette.testclient import TestClient
 from starlette.types import ASGIApp
+from tai42_contract.app import tai42_app
 from tai42_contract.errors import OperationError
 from tai42_contract.extensions import ExtensionKind
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
@@ -844,7 +845,7 @@ def test_run_tool_rejects_non_function_tool():
     a = _fresh()
     a._manifest = Manifest()
     a._tool_binding.get_tool = AsyncMock(return_value=MagicMock(meta=None))  # not a FunctionTool
-    with pytest.raises(RuntimeError, match="no callable body"):
+    with tai42_app.bound(a), pytest.raises(RuntimeError, match="no callable body"):
         asyncio.run(a.tools.run_tool("k", {}))
 
 

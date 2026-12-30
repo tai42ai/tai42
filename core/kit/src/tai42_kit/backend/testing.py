@@ -19,13 +19,21 @@ from typing import Any, cast
 
 from tai42_contract.backend import StoredSchedule
 from tai42_contract.backend.schedule_store import ScheduleStore
-from tai42_contract.interactions import ToolHandOver, VisitOutcome
+from tai42_contract.interactions import (
+    RunEndRecord,
+    ToolHandOver,
+    VisitOutcome,
+    deferred_binding_scope,
+    follow_up_scope,
+)
 from tai42_contract.ownership import RecordFrame
+from tai42_contract.presets import PresetParkStages
 from tai42_contract.sessions import HandedInput, RecordInputFire
 from tai42_contract.states import StateContext
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
 
-from tai42_kit.backend import worker_fire
+from tai42_kit.backend import stored_schedules
+from tai42_kit.backend.settings import BackendDispatchSettings
 from tai42_kit.plugins.testing import RecordingLifecycle, RecordingTools
 from tai42_kit.utils.detached_util import in_detached_run
 from tai42_kit.utils.run_bound import run_bound
@@ -38,8 +46,8 @@ __all__ = [
     "RecordingWorkerTools",
     "StoredTemplates",
     "WorkerLifecycle",
-    "fire_store_on",
     "host_loop_on_thread",
+    "schedule_store_on",
     "sleep_then",
 ]
 
@@ -107,7 +115,13 @@ class RecordingWorkerTools(RecordingTools):
         return self.run_result
 
     async def run_tool(
-        self, key: str, arguments: dict[str, Any], *, offload_sync: bool = False, extras: dict[str, Any] | None = None
+        self,
+        key: str,
+        arguments: dict[str, Any],
+        *,
+        offload_sync: bool = False,
+        extras: dict[str, Any] | None = None,
+        raise_failed_result: bool = False,
     ) -> Any:
         """Record the run and what it saw, then answer through ``reply``."""
         self.run_calls.append((key, arguments))
@@ -130,7 +144,8 @@ class RecordingFireInteractions:
     input as queued on the session the target names (``hand_over_failure`` set: raises it).
     ``record_frames`` are the records in force, set by a test at a submit and bound by a job for its
     run. A follow-up is claimed once per completion id, each claim's id in ``follow_ups_claimed``; a
-    delivery is authorized for the id ``delivering`` alone.
+    delivery is authorized for the id ``delivering`` alone. ``end_record`` is the end record of the
+    run in force.
     """
 
     def __init__(self) -> None:
@@ -147,6 +162,7 @@ class RecordingFireInteractions:
         self.record_frames: tuple[RecordFrame, ...] = ()
         self.follow_ups_claimed: list[str] = []
         self.delivering: str | None = None
+        self.end_record = RunEndRecord(run_delivery_id="run-1", nested=False, stages=PresetParkStages())
 
     def current_fire_identity(self) -> tuple[str, str] | None:
         """The fire identity a test set."""
@@ -164,6 +180,24 @@ class RecordingFireInteractions:
             yield
         finally:
             self.record_frames = kept
+
+    def run_record_frames(self) -> tuple[RecordFrame, ...]:
+        """The record frames in force."""
+        return self.record_frames
+
+    def capture_run_end_record(self) -> RunEndRecord:
+        """The end record in force."""
+        return self.end_record
+
+    @contextmanager
+    def run_end_record_bound(self, record: RunEndRecord) -> Iterator[None]:
+        """Put ``record`` in force for the block, the state binding and the follow-up around it withheld."""
+        kept, self.end_record = self.end_record, record
+        try:
+            with deferred_binding_scope(None), follow_up_scope(None):
+                yield
+        finally:
+            self.end_record = kept
 
     def assert_delivery_authorized(self, completion_id: str | None) -> None:
         """Raise unless ``completion_id`` is the one ``delivering`` names."""
@@ -309,18 +343,18 @@ class RecordingFireStore:
 
 
 @contextmanager
-def fire_store_on(store: ScheduleStore | RecordingFireStore) -> Iterator[None]:
-    """Make ``store`` the schedule store every fire reads for the block; the one before it after.
+def schedule_store_on(
+    store: ScheduleStore | RecordingFireStore, settings: Callable[[], BackendDispatchSettings]
+) -> Iterator[None]:
+    """Run the block on ``store`` as the committed schedule store; on exit the registrations of entry are back.
 
-    A :class:`RecordingFireStore` holds the two calls a fire makes on the store, so it stands in
-    for the whole store here.
+    ``settings`` is the backend's settings accessor the reads of the stored schedules take. A
+    :class:`RecordingFireStore` holds the two calls a fire makes on the store, so it stands in for the whole
+    store at a fire.
     """
-    kept = worker_fire._FIRE_STORE.store
-    worker_fire._FIRE_STORE.store = cast("ScheduleStore", store)
-    try:
+    with stored_schedules.registrations_fresh():
+        stored_schedules.register_schedule_store(cast("ScheduleStore", store), settings)
         yield
-    finally:
-        worker_fire._FIRE_STORE.store = kept
 
 
 class _CountingWriter:

@@ -10,9 +10,9 @@ Each tool (a) refuses a run with no accountable execution identity, (b) applies 
 OWN authorization — ``authz.check`` over the door route's registered template, the same decision
 the HTTP edge runs — and only then (c) calls the door in-process. The turn's authority stays the
 route's runs_as key; the principal the run's execution identity acts as is only the accountable
-principal the door buckets on and records. The doors submit with no live client and no sync wait, so a tool returns
-the accepted receipt at once and the turn's answer is delivered by the ROUTE's own configured
-delivery.
+principal the door records and, outside a deferred call, buckets on. The doors submit with no live client and no
+sync wait, so a tool returns the accepted receipt at once and the turn's answer is delivered by the ROUTE's own
+configured delivery.
 """
 
 from __future__ import annotations
@@ -111,8 +111,8 @@ async def send_conversation_message(
 
     The message enters ``route_name``'s conversation as a turn run AS the route's execution
     key — no key is handed to the run. The run's execution identity is the accountable
-    principal the turn buckets on and records; the SAME authorization the HTTP door applies
-    to an external sender is applied to this run before the door runs. The turn's answer is
+    principal the door records and, outside a deferred call, buckets on; the SAME authorization
+    the HTTP door applies to an external sender is applied to this run before the door runs. The turn's answer is
     delivered by the route's own configured delivery (its signed callback or its poll
     record), never inline.
 
@@ -144,7 +144,8 @@ async def send_conversation_message(
             under an enabled gate.
         PermissionDeniedError: The run's identity is not authorized to send to ``route_name``.
         ConversationRouteResolutionError: No api conversation route named ``route_name``.
-        AddressRateLimitedError: The route's per-principal rate cap is exceeded.
+        AddressRateLimitedError: The route's per-principal rate cap is exceeded, or, in a deferred call,
+            the conversation's deferred-call cap.
     """
     from tai42_skeleton.conversations import submit_api_message
     from tai42_skeleton.routers.conversations import send_conversation_message as _door
@@ -205,7 +206,8 @@ async def send_conversation_event(
         PermissionDeniedError: The run's identity is not authorized to send to ``route_name``.
         ConversationRouteResolutionError: No conversation route named ``route_name``.
         ThreadNotFoundError: No such thread on the route (an event never mints a thread).
-        AddressRateLimitedError: The route's per-principal rate cap is exceeded.
+        AddressRateLimitedError: The route's per-principal rate cap is exceeded, or, in a deferred call,
+            the conversation's deferred-call cap.
     """
     from tai42_skeleton.conversations import submit_event
     from tai42_skeleton.routers.conversations import send_conversation_event as _door

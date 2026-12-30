@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from tai42_contract.backend import SCHEDULE_CADENCE_KEY, SCHEDULE_NAME_KEY
 
 from tai42_skeleton.access_control import role_grants as role_grants_module
 from tai42_skeleton.access_control.role_gate import reset_route_index
@@ -44,7 +45,11 @@ def _manifest() -> Manifest:
     return Manifest.model_validate(
         {
             "api_tools": {"enabled": True},
-            "tools": [{"title": "fxt", "module": "tests.app._fixtures.extended_tools", "include": ["shout"]}],
+            "extensions_modules": ["tests.app._fixtures.schedule_ext"],
+            "tools": [
+                {"title": "fxt", "module": "tests.app._fixtures.extended_tools", "include": ["shout"]},
+                {"title": "sched", "module": "tests.app._fixtures.schedule_tools", "include": ["plain_task"]},
+            ],
             # Exactly the probe router: it carries both action-classes the matrix needs.
             "routers_modules": [_PROBE_ROUTER],
             "default_routers": "none",
@@ -125,5 +130,63 @@ def test_a_grantable_operation_the_caller_holds_passes(ac) -> None:
         async with app.app_context(_manifest()):
             with bound_request_caller_id("k-scoped"):
                 await authorize_submitted_tool(_GRANTABLE_OP, _GRANTABLE_ARGS)
+
+    asyncio.run(run())
+
+
+@pytest.mark.usefixtures("preset_use_admitted", "every_preset_has_an_owner", "preset_manager_restored")
+def test_a_submitted_preset_is_decided_on_the_arguments_it_makes(ac) -> None:
+    async def run() -> None:
+        async with app.app_context(_manifest()):
+            await app.preset_manager.register(
+                "probe_move",
+                _FENCED_OP,
+                {},
+                [["schedule_task"]],
+                "d",
+                input_schema={
+                    "type": "object",
+                    "properties": {"where": {"type": "string"}},
+                    "required": ["where"],
+                    "additionalProperties": False,
+                },
+                input_map="{target: .where}",
+            )
+            schedule = {SCHEDULE_NAME_KEY: "nightly", SCHEDULE_CADENCE_KEY: {"kind": "crontab", "minute": "0"}}
+            calls = (
+                ("probe_move", {"where": "deploy"}),
+                ("probe_move_schedule_task", {"where": "deploy", **schedule}),
+            )
+            for name, arguments in calls:
+                with bound_request_caller_id("k-admin"):
+                    await authorize_submitted_tool(name, arguments)
+                with (
+                    bound_request_caller_id("k-scoped"),
+                    pytest.raises(PermissionDeniedError, match=f"POST {_FENCED_PATH} is not permitted"),
+                ):
+                    await authorize_submitted_tool(name, arguments)
+
+    asyncio.run(run())
+
+
+@pytest.mark.usefixtures("preset_use_admitted", "every_preset_has_an_owner", "preset_manager_restored")
+def test_a_submitted_preset_whose_inputs_cannot_be_made_is_decided_on_what_was_typed(ac) -> None:
+    # The run may complete the inputs, and decides again on what the preset makes there.
+    async def run() -> None:
+        async with app.app_context(_manifest()):
+            await app.preset_manager.register("probe_deploy", _FENCED_OP, {"target": "deploy"}, [], "d")
+            await app.preset_manager.register(
+                "probe_move",
+                _FENCED_OP,
+                {},
+                [],
+                "d",
+                input_schema={"type": "object", "properties": {"where": {"type": "string"}}},
+                input_map="{target: .where}",
+            )
+            with bound_request_caller_id("k-admin"):
+                await authorize_submitted_tool("probe_deploy", {"day": "mon"})
+                with pytest.raises(PermissionDeniedError, match="missing path argument 'target'"):
+                    await authorize_submitted_tool("probe_move", {"where": 1})
 
     asyncio.run(run())

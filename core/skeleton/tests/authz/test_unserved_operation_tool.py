@@ -54,7 +54,7 @@ def _manifest(*routers: str) -> Manifest:
 
 
 async def _decide(name: str) -> None:
-    await authorize_caller_tool_call(name, {}, tool_registry=app._tool_registry, preset_manager=app.preset_manager)
+    await authorize_caller_tool_call(name, {}, tools=app.tools, preset_manager=app.preset_manager)
 
 
 @pytest.mark.usefixtures("door_context")
@@ -79,7 +79,7 @@ def test_an_operation_whose_route_is_not_served_is_not_listed_and_its_call_is_an
                         with pytest.raises(UnknownToolError):
                             await app.tools.run_tool(name, {})
                         await _decide(name)
-                        assert resolve_dispatch(name, {}, tool_registry=None, preset_manager=None) is None
+                        assert await resolve_dispatch(name, {}, tools=None, preset_manager=None) is None
                         assert name not in live
                         assert name not in listed
 
@@ -93,12 +93,12 @@ def test_a_reload_that_drops_a_router_drops_its_operations_tool(monkeypatch: pyt
     async def run() -> None:
         async with app.app_context(_manifest(_CONFIG_ROUTER)):
             assert _CONFIG_OPERATION in await app.tools.get_tools()
-            assert resolve_dispatch(_CONFIG_OPERATION, {}, tool_registry=None, preset_manager=None) is not None
+            assert await resolve_dispatch(_CONFIG_OPERATION, {}, tools=None, preset_manager=None) is not None
 
             await reload_with(app, _manifest())
 
             assert _CONFIG_OPERATION not in await app.tools.get_tools()
-            assert resolve_dispatch(_CONFIG_OPERATION, {}, tool_registry=None, preset_manager=None) is None
+            assert await resolve_dispatch(_CONFIG_OPERATION, {}, tools=None, preset_manager=None) is None
             with bound_caller_identity("alice"), pytest.raises(UnknownToolError):
                 await app.tools.run_tool(_CONFIG_OPERATION, {})
 

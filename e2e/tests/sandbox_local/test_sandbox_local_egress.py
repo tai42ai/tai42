@@ -29,7 +29,7 @@ async def test_a_namespace_that_fails_the_reload_is_ended_and_the_others_take_it
     # The harness breaks the namespace's door: no fifo stands where the reload writes the rules.
     (broken_compute / "rules").unlink()
     with overridden_settings(sandbox, egress_allow=[allowed.host]):
-        ended = await apply_reach(sandbox, dict, tick=False)
+        ended = await apply_reach(sandbox, dict)
         assert ended == [f"ended the session {broken.id}: its compute did not take the reach in force"]
         row = await sandbox.read_session(broken.id)
         assert row.state == "asleep"

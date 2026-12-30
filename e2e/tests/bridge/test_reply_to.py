@@ -533,8 +533,8 @@ async def test_an_api_message_naming_an_earlier_message_carries_its_answer(
     body = {"external_user_id": user, "text": uniq("rt-api-2"), "reply_to_message_id": sent["message_id"]}
     await api.post(path, json={**body, "wait_seconds": 20}, expect=200)
 
-    malformed = await api.request_raw("POST", path, json={**body, "reply_to_message_id": "not-a-message-id"})
-    assert malformed.status_code == 400, malformed.text
+    blank = await api.request_raw("POST", path, json={**body, "reply_to_message_id": " "})
+    assert blank.status_code == 400, blank.text
 
     other = {**body, "external_user_id": uniq("rt-api-other"), "wait_seconds": 20}
     await api.post(path, json=other, expect=200)

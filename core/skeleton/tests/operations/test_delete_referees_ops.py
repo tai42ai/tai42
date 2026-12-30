@@ -20,7 +20,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tai42_contract.backend import IntervalCadence, ScheduleOwnership, ScheduleRecord
 from tai42_contract.presets import PresetBody
 from tai42_contract.tools import ReferenceHolder
 from tai42_contract.versioning.errors import DocumentNotFoundError
@@ -40,6 +39,7 @@ from .._fakes.caller_reach import bound_caller
 from .._fakes.mcp_surface import presets_and_tools_removed_after
 from .._fakes.owned_records import FixtureRecord, registered_records
 from .._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS, store_preset_body
+from .._fakes.served_holders import serve_hook, serve_schedule, serve_states
 from .._fakes.stored_settings import serve_stored_settings
 from .._fakes.templated_setting import HANDLER_ENV, prompted_settings_registered
 from .._interactions_store import configure_interactions_store
@@ -443,57 +443,23 @@ def test_a_delete_of_a_record_whose_name_a_live_tool_holds_removes_nothing(versi
 _NAMES_P = {"plan": {"steps": [{"id": "s1", "tool": "p"}]}}
 
 
-def _serve_hook(monkeypatch: pytest.MonkeyPatch, target: str, tool_kwargs: dict[str, Any]) -> None:
-    import tai42_skeleton.hooks.cache as hooks_cache
-
-    async def list_hooks() -> dict[str, Any]:
-        return {
-            "relay-hook": SimpleNamespace(
-                name="relay-hook", target_kind="tool", target_name=target, tool_kwargs=tool_kwargs
-            )
-        }
-
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: SimpleNamespace(list_hooks=list_hooks))
-    registered_records(monkeypatch, {"hooks": {"relay-hook": FixtureRecord(owner="deployment")}})
-
-
 def _hook_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
-    _serve_hook(monkeypatch, "p", {})
+    serve_hook(monkeypatch, "p", {})
     return "hook 'relay-hook' targets 'p'"
 
 
 def _hook_arguments_hold_p(monkeypatch: pytest.MonkeyPatch) -> str:
-    _serve_hook(monkeypatch, "plan_tool", _NAMES_P)
+    serve_hook(monkeypatch, "plan_tool", _NAMES_P)
     return "hook 'relay-hook' names 'p' at tool_kwargs > step 's1'"
 
 
-def _serve_schedule(monkeypatch: pytest.MonkeyPatch, target: str, kwargs: dict[str, Any]) -> None:
-    import tai42_skeleton.operations.schedules as schedules_mod
-
-    async def export() -> list[ScheduleRecord]:
-        return [
-            ScheduleRecord(
-                name="nightly",
-                target_kind="tool",
-                target_name=target,
-                kwargs=kwargs,
-                cadence=IntervalCadence(every=30.0),
-                paused=False,
-                ownership=ScheduleOwnership(owner="deployment", visibility="private", enabled=True, shared_with=None),
-            )
-        ]
-
-    monkeypatch.setattr(schedules_mod, "export_schedules_raw", export)
-    registered_records(monkeypatch, {"schedules": {"nightly": FixtureRecord(owner="deployment")}})
-
-
 def _schedule_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
-    _serve_schedule(monkeypatch, "p", {})
+    serve_schedule(monkeypatch, "p", {})
     return "schedule 'nightly' fires 'p'"
 
 
 def _schedule_arguments_hold_p(monkeypatch: pytest.MonkeyPatch) -> str:
-    _serve_schedule(monkeypatch, "plan_tool", _NAMES_P)
+    serve_schedule(monkeypatch, "plan_tool", _NAMES_P)
     return "schedule 'nightly' names 'p' at tool_kwargs > step 's1'"
 
 
@@ -551,32 +517,13 @@ def _park_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
     return "1 parked interaction park resuming into 'p'"
 
 
-def _serve_states(monkeypatch: pytest.MonkeyPatch, *, records: int, waiting: list[tuple[int, str, str]]) -> None:
-    import tai42_skeleton.states.db as states_db
-    import tai42_skeleton.states.store as states_store
-
-    async def outstanding(_self: Any, _targets: list[str]) -> list[Any]:
-        return []
-
-    async def counts(_self: Any, _kind: str, names: list[str]) -> dict[str, int]:
-        return {name: records for name in names if name == "p" and records}
-
-    async def calls(_self: Any, _tools: list[str]) -> list[tuple[int, str, str]]:
-        return waiting
-
-    monkeypatch.setattr(states_db, "states_store_configured", lambda: True)
-    monkeypatch.setattr(states_store.PostgresStatesStore, "outbox_outstanding_on_targets", outstanding)
-    monkeypatch.setattr(states_store.PostgresStatesStore, "count_records_for_targets", counts)
-    monkeypatch.setattr(states_store.PostgresStatesStore, "outbox_calls_waiting_on", calls)
-
-
 def _state_records_hold_p(monkeypatch: pytest.MonkeyPatch) -> str:
-    _serve_states(monkeypatch, records=2, waiting=[])
+    serve_states(monkeypatch, "p", records=2, waiting=[])
     return "2 state records under target tool/p"
 
 
 def _deferred_call_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
-    _serve_states(monkeypatch, records=0, waiting=[(7, "calls", "p")])
+    serve_states(monkeypatch, "p", records=0, waiting=[(7, "calls", "p")])
     return "pending state save 7 (calls) has yet to run its deferred call of 'p'"
 
 

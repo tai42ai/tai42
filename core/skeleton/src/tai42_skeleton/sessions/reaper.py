@@ -1,29 +1,28 @@
 """The sessions' walk: once per interval, every session not yet removed, acted on by a command its holder executes.
 
 A tick walks only while a sandbox provider and the skeleton store back sessions, read at the tick. Its lock, a Redis
-``SET NX PX`` of the interval's length, spares a second worker's loop a walk inside one interval and holds nothing once
-a walk outlasts it: the session's hold, its fence and each command's precondition read at execution keep two walks
-from both acting on one session. Per session, in order: past its deadline, the ``expire``; idle with its compute up,
-the ``sleep``; held by nobody with something to hold, its take-over by this worker; past its ``removal_at``,
-``closed`` or ``expired``, the ``remove``. A walk that wrote a command is a sender: it tries the hold after the write,
-as every sender does. A failure on one session is that session's, logged, and the walk goes on; a failure outside a
-session's command raises and the loop restarts at the next tick.
+``SET NX PX`` of the interval's length under the bus key root, so each installation on one Redis has its own, spares a
+second worker's loop a walk inside one interval and holds nothing once a walk outlasts it: the session's hold, its fence
+and each command's precondition read at execution keep two walks from both acting on one session. Per session, in order:
+past its deadline, the ``expire``; idle with its compute up, the ``sleep``; held by nobody with something to hold, its
+take-over by this worker; past its ``removal_at``, ``closed`` or ``expired``, the ``remove``. A walk that wrote a
+command is a sender: it tries the hold after the write, as every sender does. A failure on one session is that
+session's, logged, and the walk goes on; a failure outside a session's command raises and the loop restarts at the next
+tick.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import secrets
 from datetime import UTC, datetime
 from typing import Final
 
 from tai42_contract.app import tai42_app
 from tai42_contract.sessions import SessionRecord
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.db import component_store_configured
 
+from tai42_skeleton.app.interval_lock import take_interval_lock
 from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.sessions.actor.compute import compute_state
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
@@ -35,16 +34,13 @@ from tai42_skeleton.sessions.writes import session_write
 
 logger = logging.getLogger(__name__)
 
-_LOCK_KEY: Final = "tai42:sessions:walk"
-
 _WALK_SQL: Final = f"SELECT {RECORD_COLUMNS} FROM sessions ORDER BY id"  # noqa: S608 -- constant fragment
 
 _PENDING_SQL: Final = "SELECT kind FROM session_commands WHERE session_id = %s AND done_at IS NULL"
 
 
 async def _walk_lock(interval: int) -> bool:
-    async with client_ctx(RedisClient, sessions_settings().redis) as redis:
-        return bool(await redis.set(_LOCK_KEY, secrets.token_hex(8), nx=True, px=interval * 1000))
+    return await take_interval_lock("sessions:walk", interval, sessions_settings().redis)
 
 
 async def _sessions() -> list[SessionRecord]:

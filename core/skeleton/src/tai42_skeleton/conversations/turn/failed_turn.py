@@ -45,7 +45,8 @@ def log_failure_without_line(record: ConversationRecord, *, failed: str) -> None
     """Log ``record`` at ERROR when its stored outcome is a failure that sends no line; a no-op for any other outcome.
 
     Such a failure reaches no one through the conversation, so it is logged with its record, its route
-    and its detail; a failure that delivers a line was logged where it happened. ``failed`` names what
+    and its detail, or its kind alone where no reply could be made of the run's result: that detail can
+    quote the result. A failure that delivers a line was logged where it happened. ``failed`` names what
     the record is the failure of, its id included.
     """
     if record.answer_status != "error" or record.answer is not None:
@@ -55,7 +56,7 @@ def log_failure_without_line(record: ConversationRecord, *, failed: str) -> None
         "record carries the error: %s",
         failed,
         record.route_name,
-        record.error,
+        record.failure_kind if record.failure_kind == "reply_failed" else record.error,
     )
 
 

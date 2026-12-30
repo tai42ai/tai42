@@ -557,7 +557,12 @@ test.describe('', { tag: declared }, () => {
         await button(dialog, 'Retry').click();
         await expect(refusal).toHaveCount(0);
 
-        const answered = page.waitForResponse((answer) => checks(new URL(answer.url())));
+        // The Retry's own answer, for the template's place, may still be on its way.
+        const answered = page.waitForResponse(
+          (answer) =>
+            checks(new URL(answer.url())) &&
+            (answer.request().postDataJSON() as { path: string[] }).path.length === 0,
+        );
         await dialog.getByRole('combobox', { name: 'Attachment path', exact: true }).click();
         await page.getByRole('option', { name: '(root)', exact: true }).click();
         expect((await answered).status()).toBe(409);

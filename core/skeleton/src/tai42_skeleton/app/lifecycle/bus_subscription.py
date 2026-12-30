@@ -71,6 +71,28 @@ class BusSubscriptionMixin(LifecycleState):
             raise RuntimeError("the worker bus is not built — call read_boot_manifest first")
         return bus
 
+    @property
+    def starting(self) -> bool:
+        """Whether this process is starting: its startup writes run and it serves nothing yet."""
+        return self._starting
+
+    def own_startup_publish(self, task: asyncio.Task[FleetResult]) -> None:
+        """Hold ``task``, a fleet publish of the start, until it ends or the stop cancels it."""
+        self._startup_publishes.add(task)
+        task.add_done_callback(self._startup_publishes.discard)
+
+    def log_startup_publish_failure(self, task: asyncio.Task[FleetResult]) -> None:
+        """Log a failure of ``task`` at ERROR: its message is sent, so the start reads its outcome no more."""
+        task.add_done_callback(self._log_task_exception)
+
+    async def _cancel_startup_publishes(self) -> None:
+        """Cancel the start's fleet publishes still running and await their end."""
+        publishes = list(self._startup_publishes)
+        for publish in publishes:
+            publish.cancel()
+        # A cancelled publish ends silently; one that raised was reported by the start or by its done-callback.
+        await asyncio.gather(*publishes, return_exceptions=True)
+
     def stop_began(self, reason: str) -> bool:
         """Begin this worker's leaving because its process was asked to stop, from outside, for ``reason``.
 
@@ -90,8 +112,8 @@ class BusSubscriptionMixin(LifecycleState):
     def _build_bus(self, kind: WorkerKind) -> WorkerBus:
         """Construct this process's one worker bus.
 
-        With ``TAI_BUS_REDIS_URL`` set the real bus joins the fleet (its slot name + generation minted on
-        the first claim at subscribe time), announcing this app's :attr:`exit_drain` when it leaves;
+        With ``TAI_BUS_REDIS_URL`` set the real bus joins the fleet (its slot name + generation minted when
+        the lifespan begins its life), announcing this app's :attr:`exit_drain` when it leaves;
         otherwise the no-op ``WorkerBus.local`` variant — legal only under the boot rules that permit
         a busless deployment (single worker, file mode, no backend).
         """
@@ -105,12 +127,14 @@ class BusSubscriptionMixin(LifecycleState):
 
         Owned by ``app_context``; runs until cancelled at shutdown. The subscription reconnects with backoff
         internally and fires ``on_ready`` (the self-resync) after subscribe+presence-register on every
-        (re)connect. A delivered op that fails replies ``failed`` with the statement
+        (re)connect. The startup writes are over by then, so the process is no longer
+        :attr:`starting`. A delivered op that fails replies ``failed`` with the statement
         :func:`_failed_op_statement` makes of its failure.
         """
         bus = self._bus
         if bus is None:
             raise RuntimeError("bus subscription spawned before the bus was built")
+        self._starting = False
         self._bus_subscription_task = asyncio.create_task(
             bus.subscribe(self._apply_bus_op, on_ready=self._resync_on_ready, failure_payload=_failed_op_statement),
             name=BUS_SUBSCRIPTION_TASK,

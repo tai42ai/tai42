@@ -70,7 +70,7 @@ class ArqTaskDoor:
             # Registered before the enqueue, so a by-id lookup never misses a sent job.
             await register_queue(arq_redis, queue_name)
             job = await arq_redis.enqueue_job(
-                "tool_execution", *args, _queue_name=queue_name, **job_kwargs, **enqueue_opts
+                "tool_execution", job_kwargs, *args, _queue_name=queue_name, **enqueue_opts
             )
         return ArqJobRef(job_id=assert_queued(job, f"the job on queue {queue_name!r}").job_id, queue_name=queue_name)
 
@@ -81,7 +81,8 @@ class ArqTaskDoor:
     async def wait(self, handle: ArqJobRef, timeout: float) -> Any:
         """Wait for the job's result; a failed or aborted job raises ``TaskFailedError``.
 
-        A job's own failure always arrives as ``TaskFailedError``, so a ``TimeoutError`` here is
+        A failed run's outcome raises ``RunTerminalFailed`` from it. A job's own failure always
+        arrives as one of the two, so a ``TimeoutError`` here is
         the wait running out on an unfinished job.
         """
         async with pool.arq_connection() as arq_redis:

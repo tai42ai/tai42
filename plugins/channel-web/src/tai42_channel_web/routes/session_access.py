@@ -1,4 +1,4 @@
-"""The caller's session and the transcript-store gate.
+"""The caller's session and the store gate.
 
 Read the chat a body names, resolve that chat's cookie to its registration, decide whether
 it serves a route, mint a fresh one, and refuse when no store is configured.
@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 # The page recognises this code and stops reconnecting: no store means no session
 # registration, no transcript, and no stream — the whole channel is switched off.
-_STORE_OFF = "web channel transcript store is not configured"
+_STORE_OFF = "web channel store is not configured"
 _STORE_OFF_CODE = "web_transcript_store_off"
 
 # The page recognises this code and re-opens the chat URL to be minted a session.
@@ -49,7 +49,7 @@ _CROSS_ORIGIN_CODE = "origin_mismatch"
 
 
 def _store_configured() -> bool:
-    """Whether a transcript store is configured.
+    """Whether a store is configured.
 
     Without one a session cannot be registered, so every door but the asset door refuses
     with 501.

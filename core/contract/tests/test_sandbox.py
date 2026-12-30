@@ -718,6 +718,7 @@ def test_sandbox_abstract_methods_pinned_by_name():
             "list_prepared_environments",
             "remove_expired_prepared_environments",
             "capabilities",
+            "refuse_unheld_caps",
             "reap_interval_seconds",
         }
     )

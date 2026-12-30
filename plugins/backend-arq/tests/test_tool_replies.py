@@ -15,7 +15,7 @@ from .conftest import SCHEDULE_OWNERSHIP_JSON, SCHEDULE_OWNERSHIP_ROW
 
 
 def _seed(redis: Any, name: str = "s1", *, paused: bool = False) -> str:
-    key = f"arq:schedule:{name}"
+    key = arq_settings().arq_schedule_key(name)
     redis._store[key] = {
         b"target": b"tool_execution",
         b"args": meteorjson.dumps([]),

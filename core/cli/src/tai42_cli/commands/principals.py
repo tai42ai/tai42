@@ -59,7 +59,7 @@ def create_principal(
         typer.Option(
             "--user",
             help="The principal's id (omitted = server-minted): not '.' or '..', "
-            "with no '/', '\\' or control character.",
+            "with no backslash or control character.",
         ),
     ] = None,
 ) -> None:

@@ -3,9 +3,10 @@ thread listing.
 
 Each is the route's readers', decided by the one check as the route's own read is: its owner,
 and its sharees while it is enabled. On an api-door route the record and the transcript have
-one more reader: the principal the record's address names at the poll, the principal a
-route-keyed thread's address names at the transcript. The route's owner reads the whole
-record, every other reader the caller projection. Each deny asserts the SPECIFIC typed error.
+one more reader: the principal the record's address names at the poll; at the transcript, the
+principal a route-keyed thread's address names and, on a linked person's thread, the one an
+address of the person on the route names. The route's owner reads the whole record, every other
+reader the caller projection. Each deny asserts the SPECIFIC typed error.
 """
 
 from __future__ import annotations

@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_contract.backend import ScheduleRecord
 from tai42_contract.sessions import AgentTemplateOwnership
 from tai42_kit.utils.schedule_subject import SCHEDULE_INPUT_ARG, in_platform_schedule_write
 
@@ -25,6 +26,7 @@ from tai42_skeleton.sessions import template_reach
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.schedule_store import FakeScheduleStore
 
 _OWNERSHIP = {"owner": "alice", "visibility": "private", "enabled": True, "shared_with": None}
 
@@ -169,17 +171,14 @@ async def test_a_hook_restored_over_a_stored_one_releases_what_that_one_held(sto
 
 
 class _ScheduleBackend:
-    """The backend's export and import: the stored rows exported, each imported row answered as ``outcome`` says."""
+    """The backend's import: each imported row answered as ``outcome`` says."""
 
-    def __init__(self, stored: list[dict[str, Any]] | None = None) -> None:
-        self.stored = stored or []
+    def __init__(self) -> None:
         self.forwarded: list[list[Any]] = []
         self.outcome: dict[int, str] = {}
         self.failure: Exception | None = None
 
     async def run_tool(self, key: str, arguments: dict[str, Any]) -> Any:
-        if key == "backend_export_schedules":
-            return self.stored
         assert in_platform_schedule_write()
         rows = arguments["schedules"]
         self.forwarded.append(rows)
@@ -201,7 +200,7 @@ class _ScheduleBackend:
 
 
 @pytest.fixture
-def backend(monkeypatch: pytest.MonkeyPatch) -> _ScheduleBackend:
+def backend(monkeypatch: pytest.MonkeyPatch, schedule_store: FakeScheduleStore) -> _ScheduleBackend:
     tool = _ScheduleBackend()
     monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=tool))
     return tool
@@ -295,9 +294,9 @@ async def test_a_schedule_restore_whose_backend_write_fails_drops_every_row_s_cl
 
 
 async def test_a_schedule_restored_over_a_stored_one_releases_what_that_one_held(
-    backend: _ScheduleBackend, media: SimpleNamespace
+    backend: _ScheduleBackend, media: SimpleNamespace, schedule_store: FakeScheduleStore
 ) -> None:
-    backend.stored = [_schedule("digest", **_held("m-old", "m-kept"))]
+    schedule_store.records = [ScheduleRecord.model_validate(_schedule("digest", **_held("m-old", "m-kept")))]
 
     with import_mode("overwrite"):
         report = await schedules_section._import_schedules([_schedule("digest", **_held("m-kept"))])
@@ -308,9 +307,11 @@ async def test_a_schedule_restored_over_a_stored_one_releases_what_that_one_held
 
 
 async def test_a_schedule_restore_that_writes_no_row_over_a_stored_one_keeps_what_that_one_holds(
-    backend: _ScheduleBackend, media: SimpleNamespace
+    backend: _ScheduleBackend, media: SimpleNamespace, schedule_store: FakeScheduleStore
 ) -> None:
-    backend.stored = [_schedule(name, **_held(f"m-{name}")) for name in ("refused", "written")]
+    schedule_store.records = [
+        ScheduleRecord.model_validate(_schedule(name, **_held(f"m-{name}"))) for name in ("refused", "written")
+    ]
     rows = [_schedule(name, **_held()) for name in ("refused", "written")]
     backend.outcome = {0: "error"}
     with import_mode("overwrite"):
@@ -327,13 +328,16 @@ async def test_a_schedule_restore_that_writes_no_row_over_a_stored_one_keeps_wha
 
 
 async def test_a_schedule_restore_that_fails_after_the_backend_s_write_answers_what_was_written(
-    backend: _ScheduleBackend, media: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    backend: _ScheduleBackend,
+    media: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    schedule_store: FakeScheduleStore,
 ) -> None:
     async def lost(kind: str, record_id: str, claims: RecordClaims) -> None:
         raise ConnectionError("media store lost")
 
     monkeypatch.setattr(schedule_input_restore, "settle_record_claims", lost)
-    backend.stored = [_schedule("digest", **_held("m-old"))]
+    schedule_store.records = [ScheduleRecord.model_validate(_schedule("digest", **_held("m-old")))]
     backend.outcome = {1: "error"}
     media.lost.add("m-gone")
     rows = [

@@ -227,7 +227,9 @@ class _SupervisedRunContext:
 async def _run_submitted(tool_name: str, arguments: dict[str, Any], extras: Mapping[str, Any]) -> Any:
     """Dispatch a background submit's tool as the submit's detached run, which its door starts as ``tool-submit``."""
     with detached_submit_run():
-        return await tai42_app.tools.run_tool(tool_name, arguments, offload_sync=True, extras=extras)
+        return await tai42_app.tools.run_tool(
+            tool_name, arguments, offload_sync=True, extras=extras, raise_failed_result=True
+        )
 
 
 def _spawn_supervisor(run_id: str, tool_name: str, arguments: dict[str, Any], submit_context: StateContext) -> None:
@@ -323,7 +325,8 @@ def _visit_terminal_fields(tool_name: str, outcome: VisitOutcome, resumed: list[
 
     Both carry their value with wrapped secrets masked to the placeholder (a background run has no
     live-caller door to reveal them to). A value holding a non-finite float, which JSON cannot carry,
-    raises :class:`~tai42_skeleton.utils.finite_json.NonFiniteNumberError`.
+    raises :class:`~tai42_skeleton.utils.finite_json.NonFiniteNumberError`. A tool that raises or answers
+    a failed call's result gives no outcome: its run is ``failed``.
     """
     if outcome.kind in ("result", "none"):
         status, value = _SUCCEEDED, outcome.result
@@ -423,9 +426,10 @@ async def _supervise(
     scope: the background-submit task is a fresh root that inherited none, and the inline
     ``run_recorded`` task re-binds the same values it already carries.
 
-    ``propagate_failure`` governs a RAISING tool: the failure is recorded either way, but
-    when set the ORIGINAL exception is re-raised AFTER the record is written, so an inline
-    caller's own failure surfacing (the hooks fan-out's per-hook error log) still fires.
+    ``propagate_failure`` governs a tool that raises or answers a failed call's result: the
+    failure is recorded either way, but when set the ORIGINAL exception is re-raised AFTER the
+    record is written, so an inline caller's own failure surfacing (the hooks fan-out's per-hook
+    error log) still fires.
     The detached submit supervisor leaves it off — it is the top of its task, with no caller
     to propagate to, so a recorded failure is the whole outcome (a re-raise would only reach
     the done-callback's generic task-failure log).
@@ -481,7 +485,7 @@ async def _supervise(
                             # does, so the record carries the one park-answer shape both direct doors
                             # return.
                             result = await tai42_app.tools.run_tool(
-                                tool_name, arguments, offload_sync=True, extras=extras
+                                tool_name, arguments, offload_sync=True, extras=extras, raise_failed_result=True
                             )
                             outcome = await tai42_app.interactions.normalise_started(result)
                         else:
@@ -505,8 +509,9 @@ async def _supervise(
                         # answer is delivered out of band by the run's own resumer, so it terminates
                         # PARKED carrying the shared run answer (``kind`` ``asks`` or ``parked``) —
                         # the SAME shape a poller reads off the sync door, so a caller-ask park is
-                        # answerable through ``resume_parked``. A value JSON cannot carry raises here
-                        # and is recorded as the run's failure below.
+                        # answerable through ``resume_parked``. A failed call's result gives no
+                        # outcome (the dispatch raised it): it is recorded as the run's failure below,
+                        # as is a value JSON cannot carry, which raises here.
                         fields = _visit_terminal_fields(tool_name, outcome, resumed)
                     except asyncio.CancelledError as cancel:
                         # A drain (process shutdown OR an epoch retire) cancelled this run
@@ -611,7 +616,9 @@ async def run_recorded(
         # blocks the event loop — the OFF branch only skips recording, not the offload.
         detached_token = mark_detached_run()
         try:
-            await tai42_app.tools.run_tool(tool_name, arguments, offload_sync=True, extras=extras)
+            await tai42_app.tools.run_tool(
+                tool_name, arguments, offload_sync=True, extras=extras, raise_failed_result=True
+            )
         finally:
             reset_detached_run(detached_token)
         return

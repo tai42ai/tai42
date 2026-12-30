@@ -37,29 +37,34 @@ def guard_passes(doc: dict[str, Any], guard: dict[str, Any]) -> bool:
 
 def partition_guarded(
     current: dict[str, Any], ops: list[dict[str, Any]]
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[list[dict[str, Any]], list[tuple[int, dict[str, Any]]]]:
     """Split ``ops`` into ``(applied, guard_skipped)`` against ``current``.
 
     An op whose ``guard`` fails against ``current`` (:func:`guard_passes`) lands in
-    ``guard_skipped``; every other op is copied WITHOUT its ``guard`` key into ``applied``
+    ``guard_skipped`` with its index in ``ops``; every other op is copied WITHOUT its ``guard`` key into ``applied``
     (the guard is a compare-and-set gate, not an operation). The persisted write path and
     the in-scope unit-of-work projection both partition here, so a guard decides the same way
     whichever computes the result.
     """
     applied: list[dict[str, Any]] = []
-    guard_skipped: list[dict[str, Any]] = []
-    for op in ops:
+    guard_skipped: list[tuple[int, dict[str, Any]]] = []
+    for index, op in enumerate(ops):
         guard = op.get("guard")
         if guard is not None and not guard_passes(current, guard):
-            guard_skipped.append(op)
+            guard_skipped.append((index, op))
         else:
             applied.append({k: v for k, v in op.items() if k != "guard"})
     return applied, guard_skipped
 
 
-def guard_skip_rows(ops: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The ``skipped`` rows a write reports for the ops its guards skipped: ``{op, path, reason: "guard"}``."""
-    return [{"op": op.get("op"), "path": op.get("path"), "reason": "guard"} for op in ops]
+def guard_skip_rows(guard_skipped: list[tuple[int, dict[str, Any]]]) -> list[dict[str, Any]]:
+    """The ``skipped`` rows a write reports for the ops its guards skipped: ``{index, op, path, reason: "guard"}``.
+
+    ``index`` is the op's place in the batch, counted from 0: two ops of one batch may share their kind and path.
+    """
+    return [
+        {"index": index, "op": op.get("op"), "path": op.get("path"), "reason": "guard"} for index, op in guard_skipped
+    ]
 
 
 class _Absent:

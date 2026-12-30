@@ -391,11 +391,12 @@ class _BindCheckApp:
     with a validator on the base tool ``gated`` that refuses every route."""
 
     class _Tools:
-        async def get_tool(self, key: str) -> object:
-            return SimpleNamespace(name=key)
+        def base_of(self, name: str) -> str:
+            return name
 
     def __init__(self) -> None:
         self.tools = _BindCheckApp._Tools()
+        self.preset_manager = SimpleNamespace(is_registered=lambda _name: False)
         self._target_validator_registry = TargetBindValidatorRegistry()
 
         async def _refuse(create, candidate_body):

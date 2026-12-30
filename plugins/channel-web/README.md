@@ -286,7 +286,7 @@ Settings are read from the `CHANNEL_WEB_` environment group (see `WebSettings` /
 
 | Env var | Required | Meaning |
 |---|---|---|
-| `CHANNEL_WEB_REDIS_URL` | yes | Session registrations + transcript replay store (plugin-owned Redis); falls back to `TAI_DEFAULT_REDIS_URL` |
+| `CHANNEL_WEB_REDIS_URL` | yes | The plugin-owned Redis store: the chats, and each route's [entry gate](#entry-gate), entry codes and words. Clearing it opens every gated page. Falls back to `TAI_DEFAULT_REDIS_URL` |
 | `CHANNEL_WEB_REDIS_MAX_CONNECTIONS` … | no | The rest of the kit `RedisConnectionSettings` fields, same names under this prefix |
 | `CHANNEL_WEB_PAGE_TITLE` | no (`Chat`) | The chat page's `<title>` |
 | `CHANNEL_WEB_STORE_OFF_TITLE` | no (`Chat is unavailable`) | The heading of the page the chat page door serves while no store is configured |

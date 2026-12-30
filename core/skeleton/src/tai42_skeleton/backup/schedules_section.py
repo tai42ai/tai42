@@ -9,25 +9,23 @@ from __future__ import annotations
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import (
-    SCHEDULE_EXPORT_TOOL,
     SCHEDULE_IMPORT_TOOL,
     SCHEDULE_KIND,
     ScheduleImportError,
     ScheduleImportReport,
     ScheduleOwnership,
-    ScheduleRecord,
 )
 from tai42_contract.backup import BackupSectionReport
 from tai42_contract.interactions import ParkableDoorMixin
 from tai42_contract.states import StateBinding
 from tai42_contract.states.errors import StatesError
+from tai42_kit.backend import stored_schedule_records
 from tai42_kit.backup.import_mode import current_import_mode
 from tai42_kit.backup.report import section_report
 from tai42_kit.model_refusals import refusals_text
-from tai42_kit.utils.schedule_export import platform_schedule_export
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_CONTRACT_ARG,
     SCHEDULE_RUNS_AS_ARG,
@@ -45,23 +43,10 @@ if TYPE_CHECKING:
     from tai42_skeleton.backup.schedule_input_restore import ScheduleInputRestore
     from tai42_skeleton.tools.binding_save import BindingSave
 
-_SCHEDULE_RECORDS: TypeAdapter[list[ScheduleRecord]] = TypeAdapter(list[ScheduleRecord])
-
-
-async def _stored_schedules() -> list[ScheduleRecord]:
-    """The backend's export validated as ``list[ScheduleRecord]``.
-
-    An unbound backend has no export tool, so ``run_tool`` raises the unknown-tool error and the
-    router records it per-section; an export of another shape raises loudly the same way.
-    """
-    with platform_schedule_export():
-        raw = await tai42_app.tools.run_tool(SCHEDULE_EXPORT_TOOL, {})
-    return _SCHEDULE_RECORDS.validate_python(raw)
-
 
 async def _export_schedules() -> list[dict[str, Any]]:
-    """The stored schedules (:func:`_stored_schedules`), dumped."""
-    return [record.model_dump(mode="json") for record in await _stored_schedules()]
+    """The stored schedules, dumped; raises where no backend registered a schedule store."""
+    return [record.model_dump(mode="json") for record in await stored_schedule_records()]
 
 
 async def _schedule_definition_refusal(
@@ -71,9 +56,9 @@ async def _schedule_definition_refusal(
 
     ``save`` is the restore's open binding save region, ``None`` exactly when no row carries a
     binding. A binding or contract that breaks its model is named by its field paths and rules,
-    never its values, as is the archived ownership of a row with a binding, whose programs compile as its
-    owner's; a stored id the records lack and a binding the states store refuses are named by their own
-    text. Any other error propagates.
+    never its values, as is the archived ownership of a row with either, whose programs compile as its
+    owner's; a stored id the records lack, an expression that does not compile and a binding the states
+    store refuses are named by their own text. Any other error propagates.
     """
     raw = _row_binding(row)
     raw_contract = kwargs.get(SCHEDULE_CONTRACT_ARG)
@@ -88,7 +73,7 @@ async def _schedule_definition_refusal(
     except ValidationError as exc:
         return refusals_text(ParkableDoorMixin, exc)
     try:
-        owner = ScheduleOwnership.model_validate(row.get("ownership")).owner if binding is not None else None
+        owner = ScheduleOwnership.model_validate(row.get("ownership")).owner
     except ValidationError as exc:
         return refusals_text(ScheduleOwnership, exc)
     name = row.get("name")
@@ -117,8 +102,9 @@ async def _check_schedule_rows(
     a row of any other shape carries none in a form the platform can read and is forwarded
     untouched for the backend to judge (it refuses a row that is not a ``ScheduleRecord`` as a
     per-row error). A refusal (a key the write rule refuses or no fire could run under, a malformed
-    contract or binding, a stored id the records lack, a binding the states store refuses, a target or
-    stored input the create refuses) keeps the row from the backend; any other error fails the section.
+    contract or binding, a stored id the records lack, an expression that does not compile, a binding the
+    states store refuses, a target or stored input the create refuses) keeps the row from the backend; any
+    other error fails the section.
     """
     forwarded: list[Any] = []
     positions: list[int] = []
@@ -175,7 +161,7 @@ async def _import_schedules(payload: Any) -> BackupSectionReport:
     from tai42_skeleton.backup.schedule_input_restore import ScheduleInputRestore
 
     mode = current_import_mode()
-    stored = await _stored_schedules()
+    stored = await stored_schedule_records()
     standing = {record.name for record in stored} if mode == "skip" else set()
     document = list(enumerate(payload)) if isinstance(payload, list) else []
     rows = [(index, row) for index, row in document if not _names_standing(row, standing)]

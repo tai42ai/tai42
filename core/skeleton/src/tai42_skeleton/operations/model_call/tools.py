@@ -4,8 +4,8 @@ The reach is computed once at the call's start by the one reach computation a se
 passed as the empty list. Each tool of the reach is bound by name as the kit adapter's handle, with the tool's
 description and arguments, whose call is the tool's client-tool handle; a preset is a tool of its own name,
 description and arguments whose call runs its base tool through the base's handle. A call that comes back as a pause
-is the reserved marker the pause's hook reads, keyed by the pause this run records; a nested run's pause this run may
-not take over is the tool's error the model reads.
+is answered with the pause this run records, which the pause's hook reads; a nested run's pause this run may not take
+over is the tool's error the model reads.
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ from tai42_contract.interactions import NestedParkOwnershipError, SuspendedInter
 from tai42_contract.presets import PresetSpec
 from tai42_contract.tools import ClientTool
 from tai42_kit.interactions.park_adoption import resolve_park_adoption
-from tai42_kit.interactions.park_marker import suspended_interaction_marker
 from tai42_kit.llm.platform_tools import (
     ToolCall,
     current_tool_call_id,
@@ -57,7 +56,7 @@ class ModelTools:
 
 
 def _taken_over(tool: str, result: Any, questions: DriveQuestions) -> Any:
-    """``result`` as the tool message's value: a pause becomes the marker of the pause this run records."""
+    """``result`` as the handle is given it: a pause becomes the pause this run records."""
     if not isinstance(result, SuspendedInteraction):
         return result
     try:
@@ -68,13 +67,7 @@ def _taken_over(tool: str, result: Any, questions: DriveQuestions) -> Any:
         raise ToolException(str(exc)) from exc
     if key == result.interaction_id:
         questions.note(result.interaction_ids)
-    return suspended_interaction_marker(
-        key,
-        result.expiry_at,
-        owner,
-        interaction_ids=list(result.interaction_ids),
-        caller_interaction_ids=list(result.caller_interaction_ids),
-    )
+    return result.model_copy(update={"interaction_id": key, "resume_owner": owner})
 
 
 def _client_call(clients: dict[str, ClientTool], questions: DriveQuestions) -> ToolCall:

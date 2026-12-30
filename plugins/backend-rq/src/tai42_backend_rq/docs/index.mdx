@@ -204,7 +204,7 @@ need a worker without a label.
 - A tool with its own `queue` parameter cannot take a `sync_task` or
   `async_task` branch.
 - A job does not wait for another job: it chains the next one with
-  `callback_kwargs`, which runs only when the job succeeds (a callback job that
+  `callback_kwargs`, which runs only when the job succeeds with no error result (a callback job that
   finds its predecessor failed or unfinished raises). The job's result is kept until
   its callback has read it, and from then on for the worker's result TTL. For a job that pauses to ask it runs once the
   paused run ends well, over that end. `sync_task` and

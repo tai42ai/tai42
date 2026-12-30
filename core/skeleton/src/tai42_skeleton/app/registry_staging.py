@@ -1,14 +1,14 @@
 """Coordinated staged-registration lifecycle for every per-generation global.
 
 An epoch build stages each code-populated global — the connector, connect-ask step, connection
-steps, agent-kind, identity, accounts, door and operation registries, plus the monitoring
-backend, the Studio plugin registry and the route registry's ``/api`` shape index — into a fresh
-generation off to the side, and promotes them ALL TOGETHER only if the build succeeds.
+steps, agent-kind, identity, accounts, door, schedule store and operation registries, plus the
+monitoring backend, the Studio plugin registry and the route registry's ``/api`` shape index —
+into a fresh generation off to the side, and promotes them ALL TOGETHER only if the build succeeds.
 A failed build drops every staged generation untouched, so the live epoch keeps serving
 against a complete, unmutated set of globals.
 
-The identity, accounts and door registries live in the kit, where plugins register into them
-without an app handle; every one of these globals stands on the kit's staged-generation
+The identity, accounts, door and schedule store registries live in the kit, where plugins
+register into them without an app handle; every one of these globals stands on the kit's staged-generation
 primitives, and this skeleton helper is the ONE place their staging is driven in
 lockstep. ``begin`` runs after ``reset_all_settings`` in the build+swap primitive;
 ``commit`` runs in the no-await swap stretch; ``abort`` runs on the failure branch. The
@@ -22,6 +22,7 @@ from typing import Protocol
 
 from tai42_kit.access_control import registry as identity_registry
 from tai42_kit.accounts import registry as accounts_registry
+from tai42_kit.backend import stored_schedules as schedule_store_registry
 from tai42_kit.doors import registry as door_registry
 
 from tai42_skeleton.app.route_registry import route_registry
@@ -49,6 +50,7 @@ _STAGED_GLOBALS: tuple[_StagedGlobal, ...] = (
     identity_registry,
     accounts_registry,
     door_registry,
+    schedule_store_registry,
     operation_registry,
     monitoring_registry,
     studio_registry,

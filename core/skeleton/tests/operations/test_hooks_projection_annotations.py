@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 
 from fastmcp.tools import Tool
+from tai42_contract.interactions.door_contract import PARKED_VARIABLE_ANNOTATION, RESUME_EXPR_RETURNS
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
 
 from tai42_skeleton.operations.decorator import operation_metadata_of
@@ -23,12 +24,6 @@ from tai42_skeleton.operations.projection import _make_tool
 
 _DELIVERY_BLURB = (
     "the parsed webhook delivery (structured bodies merged top-level with query params; arbitrary text under raw_body)"
-)
-_PARKED_VARIABLE = (
-    "parked",
-    "the run's currently parked interactions on the hook's subject — each with its id, status, to, "
-    "asked_by, question and answer-format fields",
-    [{"id": "i-42", "status": "asking", "to": "caller", "asked_by": ["main"], "answer_format": "confirm"}],
 )
 
 HOOK_CONDITION_PAYLOAD = {
@@ -46,7 +41,7 @@ _DOOR_PAYLOADS = {
     "start_expr": expression_annotation(
         label="start expression",
         blurb=_DELIVERY_BLURB,
-        variables=[_PARKED_VARIABLE],
+        variables=[PARKED_VARIABLE_ANNOTATION],
         returns="an object — the fired tool's kwargs (the hook's static tool_kwargs win on a key clash)",
         caveats=[
             "absent fires the tool with its static tool_kwargs only; a present start expression "
@@ -57,22 +52,19 @@ _DOOR_PAYLOADS = {
     "cancel_expr": expression_annotation(
         label="cancel expression",
         blurb=_DELIVERY_BLURB,
-        variables=[_PARKED_VARIABLE],
+        variables=[PARKED_VARIABLE_ANNOTATION],
         returns="null (cancel nothing), a parked interaction id, or a list of ids to cancel",
     ),
     "resume_expr": expression_annotation(
         label="resume expression",
         blurb=_DELIVERY_BLURB,
-        variables=[_PARKED_VARIABLE],
-        returns=(
-            "null (resume nothing), {id, payload} to resume an ask with an answer, a bare id to "
-            "take a waiting outcome, or a list of these"
-        ),
+        variables=[PARKED_VARIABLE_ANNOTATION],
+        returns=RESUME_EXPR_RETURNS,
     ),
     "extras_expr": expression_annotation(
         label="extras expression",
         blurb=_DELIVERY_BLURB,
-        variables=[_PARKED_VARIABLE],
+        variables=[PARKED_VARIABLE_ANNOTATION],
         returns="the extras mapping handed to the started target; null for no extras",
     ),
 }

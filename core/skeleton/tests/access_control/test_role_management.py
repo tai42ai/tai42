@@ -576,6 +576,21 @@ async def test_a_single_tag_edit_starts_from_the_served_map_and_fixes_it():
 
 
 @pytest.mark.usefixtures("based")
+async def test_a_role_covering_a_group_named_with_a_space_is_edited_listed_and_created(monkeypatch):
+    commit_generation(route_registry, *_BASE_AREA, ProbeRoute("/api/grouped", tags=("My Plugin",)))
+    edited = await roles_ops.modify_role_grants("editor", upsert={"base": "read"})
+    assert edited["grants"] == {"base": "read", "My Plugin": "write"}
+    assert await resolve_role_grants("editor", 2) == {"base": "read", "My Plugin": "write"}
+
+    again = await roles_ops.modify_role_grants("editor", upsert={"My Plugin": "read"})
+    assert again["grants"] == {"base": "read", "My Plugin": "read"}
+    assert (await _listed_roles(monkeypatch))["editor"]["grants"] == {"base": "read", "My Plugin": "read"}
+
+    created = await roles_ops.create_role("ops", "x", "editor", {"My Plugin": "read"})
+    assert created["grants"] == {"My Plugin": "read"}
+
+
+@pytest.mark.usefixtures("based")
 async def test_a_single_tag_removal_reads_against_the_served_map():
     with pytest.raises(NotFoundError, match="added"):
         await roles_ops.modify_role_grants("editor", remove=["added"])
@@ -669,8 +684,8 @@ async def test_a_role_without_a_map_on_a_tier_that_gives_no_level_raises_at_the_
 
 
 def test_a_stored_role_holds_its_map_to_the_served_role_s_checks():
-    with pytest.raises(ValueError, match="whitespace"):
-        StoredRole(name="r", description="", grants={"a tag": "read"})
+    with pytest.raises(ValueError, match="non-empty feature-group"):
+        StoredRole(name="r", description="", grants={"": "read"})
 
 
 async def test_new_tag_is_fail_closed_none(mem, pg, redis, monkeypatch):

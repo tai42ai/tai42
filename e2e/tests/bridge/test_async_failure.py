@@ -13,12 +13,8 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, WHATSAPP_INBOUND_PATH, post_inbound
-from tai42_e2e.manifests import (
-    BRIDGE_TWILIO_CLIENT,
-    BRIDGE_TWILIO_FROM,
-    BRIDGE_WHATSAPP_CLIENT,
-    BRIDGE_WHATSAPP_PHONE_ID,
-)
+from tai42_e2e.fresh_digits import fresh_digits
+from tai42_e2e.manifests import BRIDGE_WHATSAPP_CLIENT, BRIDGE_WHATSAPP_PHONE_ID
 from tai42_e2e.recorded_sends import wait_one_send
 
 from ._bridge_support import BridgeHarness, drive_status_to_failed, post_twilio_status
@@ -42,8 +38,8 @@ pytestmark = [
 async def test_twilio_failed_status_flips_the_record(
     status: str, bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
-    identity = BRIDGE_TWILIO_FROM
-    client = BRIDGE_TWILIO_CLIENT
+    # One route holds an account, and the stack outlives the case: each case routes a number of its own.
+    identity, client = f"+1555{fresh_digits(7)}", f"+1555{fresh_digits(7)}"
     exec_key = uniq("l9-tw-exec")
     agent = await bridge.session_target(exec_key)
     route_name = uniq("l9-tw-route").replace("_", "-")

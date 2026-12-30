@@ -11,6 +11,7 @@ from tai42_skeleton import conversations as conversations_package
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import ConflictError
+from tai42_skeleton.operations import conversations as conversation_ops
 from tai42_skeleton.operations import presets as preset_ops
 
 from ...conversations.conftest import FakeManager, _api_route
@@ -36,6 +37,7 @@ async def _active() -> tuple[int, Any]:
     return record.active_version, (await instance.app.presets.store.get_active_body("p")).fixed_kwargs
 
 
+@pytest.mark.usefixtures("access_control_off")
 async def test_a_version_that_can_ask_is_refused_at_the_save_and_at_the_rollback(
     versioning_pg: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -46,6 +48,7 @@ async def test_a_version_that_can_ask_is_refused_at_the_save_and_at_the_rollback
         route = _api_route("chat").model_copy(update={"target_kind": "tool", "target_name": "p"})
         manager = FakeManager(route)
         monkeypatch.setattr(conversations_package, "get_conversations_manager", lambda: manager)
+        monkeypatch.setattr(conversation_ops, "get_conversations_manager", lambda: manager)
 
         with pytest.raises(ConflictError) as saved:
             await _save(["weather", "ask"])

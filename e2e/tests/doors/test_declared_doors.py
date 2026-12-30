@@ -7,9 +7,10 @@ Over ``doors_stack`` (the default router set, the stub channel registered, acces
 - every row is a whole declaration;
 - the system door is the platform's own: identity ``platform``, a one-shot run of its own that
   starts a tool run, no Studio page, owned by the app lifecycle;
-- every door that runs a tool starts the model call beside the tool run, and every management door
-  whose request dispatches a backend tool starts a tool run, one-shot but on ``api:schedules``, whose
-  run-once create at a session or an agent writes an input;
+- every door that runs a tool starts the model call beside the tool run; of the management doors
+  ``api:schedules`` and ``api:backup`` alone, whose requests dispatch backend tools, start a tool run:
+  one-shot on ``api:backup``, in a session on ``api:schedules``, whose run-once create at a session or
+  an agent writes an input;
 - the doors outside ``/api/*`` start nothing and continue nothing.
 """
 

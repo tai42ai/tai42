@@ -147,6 +147,18 @@ def carried(
     return built
 
 
+def first_try_counted[M: BaseModel](model: M) -> M:
+    """``model``, whose library counts the first try in ``max_retries``, set to try again as often as it was asked to.
+
+    The given number is read off the built model, so the library has already judged it. One the library chose itself
+    stands, as does a null one.
+    """
+    settings: Any = model
+    if "max_retries" in settings.model_fields_set and settings.max_retries is not None:
+        settings.max_retries += 1
+    return model
+
+
 def _option_path(path: tuple[str, ...]) -> str:
     return "".join([path[0], *(f"[{part!r}]" for part in path[1:])])
 

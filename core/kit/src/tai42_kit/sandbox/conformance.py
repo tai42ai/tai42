@@ -131,6 +131,7 @@ SANDBOX_CONFORMANCE_ITEMS: tuple[SandboxConformanceItem, ...] = (
     SandboxConformanceItem(conformance_deadline.check_slow_read_of_large_output),
     SandboxConformanceItem(conformance_deadline.check_kill_after_deadline),
     SandboxConformanceItem(conformance_session.check_capabilities),
+    SandboxConformanceItem(conformance_session.check_the_save_s_question_answers_as_the_open),
     SandboxConformanceItem(conformance_session.check_file_transfer),
     SandboxConformanceItem(conformance_session.check_workspace_path),
     SandboxConformanceItem(conformance_session.check_labels_round_trip),

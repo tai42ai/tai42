@@ -33,11 +33,8 @@ from tai42_contract.conversations import (
     conversation_door_kind,
     door_channel,
 )
-from tai42_contract.template import TemplatedText, TemplateRenderError
+from tai42_contract.template import TemplatedText
 from tai42_kit.template.stored_names import reads_stored_text
-from tai42_kit.utils.data.jq_errors import JqProgramError
-from tai42_kit.utils.data.jq_library import bound_view
-from tai42_kit.utils.data.jq_util import compile_check
 
 from tai42_skeleton.channels.registry import resolve_channel
 from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError, load_connection
@@ -45,6 +42,7 @@ from tai42_skeleton.conversations.address import answers_for, canonical_address
 from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
 from tai42_skeleton.conversations.target_validators import active_target_candidate_body, target_bind_refusal_lines
 from tai42_skeleton.storage.references import assert_templates_recorded, assert_templates_usable
+from tai42_skeleton.template.expression_check import ExpressionRefusedError, assert_expression_compiles
 from tai42_skeleton.template.stored_refs import route_template_refs
 
 # The named jq variables each expression may read, declared at compilation so an author
@@ -130,19 +128,11 @@ def _route_exprs(route: ConversationRoute) -> list[tuple[str, TemplatedText, tup
 
 
 async def _assert_expr_compiles(owner: str, field: str, text: TemplatedText, variables: tuple[str, ...]) -> None:
-    """Render ``text`` and compile it in ``owner``'s view of the jq library, declaring ``variables``.
-
-    A render or compile fault refuses, naming the field.
-    """
+    """Refuse the route whose expression ``text`` does not render or compile (:func:`assert_expression_compiles`)."""
     try:
-        program = await tai42_app.storage.resource_manager.render_templated_text(text)
-    except TemplateRenderError as exc:
-        raise RouteWriteRefusedError(f"{field} {exc}") from exc
-    try:
-        async with bound_view(owner):
-            await compile_check(program, variables=variables)
-    except JqProgramError as exc:
-        raise RouteWriteRefusedError(f"{field} is refused: {exc}") from exc
+        await assert_expression_compiles(field, text, owner=owner, variables=variables)
+    except ExpressionRefusedError as exc:
+        raise RouteWriteRefusedError(str(exc)) from exc
 
 
 async def _assert_stored_exprs_compile(route: ConversationRoute) -> None:

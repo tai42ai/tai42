@@ -36,6 +36,7 @@ from tai42_skeleton.operations import (
 from tai42_skeleton.operations._broadcast import fleet_fanout
 from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.errors import OperationFailedError
+from tai42_skeleton.operations.holders import dropped_branch_holders, holders_refusal
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.presets import fanout
 from tai42_skeleton.operations.presets.activation import ActivationNotAnnouncedError, announce_activation
@@ -118,8 +119,9 @@ async def checked_version_body(
 
     The one check of the save and of its dry run, so neither lets through what the other refuses; it
     writes nothing. In order: the body model, the schema ids, the live registry's rules
-    (:func:`_assert_body_accepted`), the branch names, the conversation routes bound to the preset or to
-    one that composes it. An input schema carried forward was judged at the save that sent it.
+    (:func:`_assert_body_accepted`), the branch names, the presets, hooks and schedules using a
+    branch it drops, the conversation routes bound to the preset or to one that composes it. An input
+    schema carried forward was judged at the save that sent it.
     """
     body = _body_over(active, draft)
     await _assert_version_accepted(
@@ -146,7 +148,24 @@ async def _assert_version_accepted(
     await assert_references_resolve(body_head_references(body))
     await _assert_body_accepted(body, name=name, judge_input_schema=judge_input_schema, enforce_tier=enforce_tier)
     await refuse_taken_name(name, body.extensions, replaces=active)
-    await assert_bound_routes_still_bind(name, body, write)
+    await _refuse_dropping_a_used_branch(name, body, write, active=active)
+    await assert_bound_routes_still_bind(name, body, write, active=active)
+
+
+async def _refuse_dropping_a_used_branch(
+    name: str, body: PresetBody, write: PresetWrite, *, active: PresetBody
+) -> None:
+    """Raise the 409 naming the presets, hooks and schedules using a branch ``active`` binds and ``body`` drops."""
+    dropped = sorted(added_branch_names(name, active.extensions, body.extensions))
+    if not dropped:
+        return
+    holders = await dropped_branch_holders(name, dropped)
+    if holders:
+        raise await holders_refusal(
+            f"{write.refusal_opening(name)} drops {', '.join(map(repr, dropped))}",
+            holders,
+            "remove those references first",
+        )
 
 
 async def _clear_new_branch_rows(name: str, prior: PresetBody, body: PresetBody, tx: VersionedStoreTransaction) -> None:
